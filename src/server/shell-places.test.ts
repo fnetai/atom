@@ -292,7 +292,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       const kinds = await page!.evaluate<{ name: string; chevron: boolean; height: number; isFolder: boolean }[]>(`[...document.querySelectorAll(".phone-atom-row")].map(r => ({ name: r.querySelector(".phone-atom-name").textContent, chevron: !!r.querySelector(".chevron"), height: Math.round(r.getBoundingClientRect().height), isFolder: !!r.querySelector(".atom-kind-folder") }))`);
       const inner = kinds.find(row => row.name === "inner")!;
       const today = kinds.find(row => row.name === "today")!;
-      expect([said.inner, inner.chevron, today.chevron, inner.isFolder, today.isFolder]).toEqual([expected.today, true, false, true, false]);
+      expect([said.inner, inner.chevron, today.chevron, inner.isFolder, today.isFolder]).toEqual([expected.today, false, false, true, false]);
       expect(new Set(kinds.map(row => row.height)).size).toBe(1);
 
       // FL1, UX10: in Columns Inspector, Content holds user fields; Info holds Kind, Path, Changed (in full, UX14), and Type sits under the closed More disclosure.
@@ -311,7 +311,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
         await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.info .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`),
       );
       expect(infoBeforeMore.Kind).toBe("Document");
-      expect(infoBeforeMore.Changed).toBe(expected["four days in full"]!);
+      expect(infoBeforeMore.Changed).toBe(`${expected["four days in full"]!}, by avioos`);
       expect(infoBeforeMore.Type).toBeUndefined();
       await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Type")`)).toBe(true);
@@ -347,8 +347,8 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.querySelector(".atoms-phone-list .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-phone-list .empty-view .empty-sentence")`)).toBe(true);
       // MK3: a folder's About is in its More options sheet (UX11).
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
-      expect(await page!.press("About")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.press("Info")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-phone-list .empty-view")`)).toBe(true);
@@ -604,14 +604,14 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       const grant = await k.create({ parent_id: sysList.id, doc: { name: ids.lister!, type: "atom.rbac.user", role_id: ownerRole } });
       listerGrants.push(grant.id);
 
-      // 1. As root in Columns: all 11 secret folders under `system` render with "Protected" tag and lock icon.
+      // 1. As root in Columns: all 11 secret folders under `system` render with lock icon and screen-reader "Protected" (no duplicate visible tag).
       await visit("root", `/atoms/${sysId}`);
       expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "vault")`)).toBe(true);
-      const sysDetails = await page!.evaluate<Record<string, string | null>>(
-        `Object.fromEntries([...document.querySelectorAll(".column.last .col-row")].map(r => [r.querySelector(".col-row-name").textContent, r.querySelector(".col-row-tag")?.textContent ?? null]))`,
+      const sysDetails = await page!.evaluate<Record<string, { hidden: string | null; tag: string | null }>>(
+        `Object.fromEntries([...document.querySelectorAll(".column.last .col-row")].map(r => [r.querySelector(".col-row-name").textContent, { hidden: r.querySelector(".visually-hidden")?.textContent ?? null, tag: r.querySelector(".col-row-tag")?.textContent ?? null }]))`,
       );
       for (const secretName of ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault", "agents", "held"]) {
-        expect([secretName, sysDetails[secretName]]).toEqual([secretName, "Protected"]);
+        expect([secretName, sysDetails[secretName]]).toEqual([secretName, { hidden: "Protected", tag: null }]);
       }
 
       // 2. Non-app secret folder (`sign-in`): clicking renders NO empty column in Columns, shows "Protected by avioos" in Inspector (never "This folder is empty").

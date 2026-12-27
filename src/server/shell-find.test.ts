@@ -239,6 +239,9 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // On an app's band (AppView): search button opens the box over the open app frame.
     await page!.go(`${origin}/atoms/${ids.work}`);
+    if (!(await page!.evaluate<boolean>(`Boolean(document.querySelector(".atoms-info-pane"))`))) {
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
+    }
     expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in Viewer")`)).toBe(true);
     expect(await page!.press("Open in Viewer")).toBe(true);
     await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);

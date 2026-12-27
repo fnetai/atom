@@ -66,7 +66,7 @@ export function registerMineOnly(fn: () => boolean): void {
 }
 
 /** The view an address says; null where it says none (SC1). An address says ids, never names. */
-export function viewOf(path: string): View | null {
+function viewOf(path: string): View | null {
   const parts = path.replace(/\/+$/, "").split("/").slice(1);
   if (parts.length === 0) return { place: "home" };
   if (parts.length === 1 && parts[0] === "you") return { place: "you", entry: null, agent: null };
@@ -234,7 +234,7 @@ export function replaceStepState(patch: Partial<StepInput>): void {
  * kept for the way back to it (UX5). `before`: what changes with the view, made inside the move,
  * so that what slides away is the view as it was before the press (UX18).
  */
-export function go(view: View, step: StepInput = {}, focus = true, direction: Move | null = null, scroll: Scrolls = scrolled(), before?: () => void): void {
+export function go(view: View, step: StepInput = {}, focus = true, direction: Move | null = null, scroll: Scrolls = scrolled(), before?: () => void, forcePush = false): void {
   // A change not drawn yet is made at the address it was for, before the address changes.
   settle();
   const now = stepOf(history.state);
@@ -249,7 +249,7 @@ export function go(view: View, step: StepInput = {}, focus = true, direction: Mo
     }
   }
   const address = addressOf(view);
-  if (address === location.pathname && same(now, next)) {
+  if (!forcePush && address === location.pathname && same(now, next)) {
     writeStep("replace", address, { ...now, ...next });
   } else {
     const sameF = (now.focus?.[0] ?? null) === (f?.[0] ?? null);
@@ -648,6 +648,14 @@ let pendingFocus = false;
 /** Cancels any deferred title focus so programmatic row focus after failed Forward or Don't allow wins. */
 export function clearPendingFocus(): void {
   pendingFocus = false;
+}
+
+/** UX4: a title that had the focus is about to be replaced (a waiting view's): the title drawn in its place takes it. */
+export function passTitleFocusOn(): void {
+  const active = document.activeElement;
+  if (active === null || active === document.body || active !== findViewTitle()) return;
+  pendingFocus = true;
+  setTimeout(refocusPending);
 }
 
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */

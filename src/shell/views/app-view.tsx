@@ -118,7 +118,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
           <>
             {showEdit ? (
               <Button kind="plain" busy={busy} onClick={() => void startEdit()}>
-                Edit
+                {showDraftNotice ? "Continue draft" : "Edit"}
               </Button>
             ) : null}
             {showDone ? (
@@ -127,7 +127,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
               </Button>
             ) : null}
             {columns.value ? null : (
-              <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: isBuiltin ? nameOf(atom) : asWords(app.name) })}>
+              <IconButton label={`Info ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: isBuiltin ? nameOf(atom) : asWords(app.name) })}>
                 <InfoIcon />
               </IconButton>
             )}
@@ -136,11 +136,8 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         search={openFind}
       />
-      {!waiting && showDraftNotice ? (
-        <DraftBar
-          message="You have a draft that is not saved"
-          action={can_edit === true ? { label: "Continue", disabled: busy, onClick: () => void startEdit() } : undefined}
-        />
+      {!waiting && showDraftNotice && can_edit !== true ? (
+        <DraftBar message="You have a draft that is not saved" />
       ) : null}
       {!waiting && !isBuiltin ? (
         <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>

@@ -5,6 +5,20 @@
   flex-direction: column;
   gap: var(--space-4);
 }
+.inspector-name-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.inspector-name-row .inspector-name {
+  flex: 1;
+  min-width: 0;
+}
+.inspector-name-row .inspector-actions-btn {
+  flex: none;
+  opacity: 1;
+}
 .inspector-name {
   font-size: var(--text-title);
   font-weight: 700;
@@ -13,10 +27,15 @@
 .inspector-open {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
 }
 .inspector-open .button {
   flex: 1;
+}
+.inspector-open .inspector-actions-btn {
+  flex: none;
+  opacity: 1;
 }
 .inside-open {
   border: 0;
@@ -88,10 +107,13 @@
 }
 .inspector-pane .protected-note,
 .inspector-pane .source,
+.inspector-pane .list.inset,
 .atoms-info-pane .protected-note,
 .atoms-info-pane .source,
+.atoms-info-pane .list.inset,
 .explorer-info-wrap .protected-note,
-.explorer-info-wrap .source {
+.explorer-info-wrap .source,
+.explorer-info-wrap .list.inset {
   background: var(--tile-bg);
 }
 .inspector-preview-icon {

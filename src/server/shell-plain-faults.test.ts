@@ -426,7 +426,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
   test("VersionRuns vault error uses role=alert", async () => {
     await page.go(`${origin}/atoms/${regVerId}`);
-    expect(await clickWhen(page, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await waitUntil(async () => page.evaluate<boolean>(`[...document.querySelectorAll(".inspector button")].some(b => /Let run|Edit runs/i.test(b.textContent ?? ""))`))).toBe(true);
     await page.evaluate(`(() => {
       window.__origFetch = window.fetch.bind(window);

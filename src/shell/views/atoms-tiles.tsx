@@ -50,7 +50,7 @@ import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { saidWhen } from "../when";
 import { said } from "../words";
-import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder, useSelectionOfFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 
 export function AtomsTiles() {
@@ -64,6 +64,7 @@ export function AtomsTiles() {
   const drafts = draftIds.value;
   const activeId = chosenId.value;
   void foldersVersion.value;
+  useSelectionOfFolder(folder?.id ?? null);
 
   useEffect(() => {
     if (folder !== null && pApp === null && !isProtectedFolder(folder, above)) {
@@ -333,7 +334,7 @@ export function AtomsTiles() {
 
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
+      <AtomsBar path={folderPath} canMake={making.may} newPending={making.pending} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners waiting={false} />
       {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
@@ -343,7 +344,7 @@ export function AtomsTiles() {
         own="var(--info-width)"
         min="var(--info-min)"
         restMin="var(--list-min)"
-        label="Width of About"
+        label="Width of Info"
         controlsId="atoms-info-pane"
         class="atoms-body-split"
         print

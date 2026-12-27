@@ -15,7 +15,11 @@ import {
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
+import { columnsInfoOpen, infoChoice, infoOpen } from "../atoms-store";
 import { binToast, selectionTargets } from "../changing";
+import { atomsView } from "../prefs";
+import { atomsOpen } from "../state";
+import { listPanelDefault } from "../ui/atoms-layout";
 import { atomsWide } from "../ui/layout";
 import { SelectionBar as BaseSelectionBar } from "../ui/selection-bar";
 import { Foot, UndoToast } from "../ui/undo-toast";
@@ -63,7 +67,14 @@ export function AtomsFoot() {
   const phoneMode = !wide && phoneSelectMode.value;
   const published = selectionTargets.value;
   const targets = published ?? [];
-  const showBar = published !== null && (phoneMode || selSize >= 2);
+  const panelShowing =
+    wide &&
+    (atomsView.value === "columns" && !atomsOpen.value
+      ? columnsInfoOpen.value
+      : atomsView.value === "list" && !atomsOpen.value
+        ? (infoChoice.value ?? listPanelDefault.value)
+        : infoOpen.value);
+  const showBar = published !== null && (phoneMode || (selSize >= 2 && !panelShowing));
   const [groups, setGroups] = useState<ResolvedActionGroup[]>([]);
 
   useEffect(() => {

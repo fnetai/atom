@@ -2,6 +2,85 @@
    (Columns, List, Tiles, Explorer), Open reading/editing surface, and Phone List/Read. */
 
 /* ---- Desktop & Tablet top bar controls ---- */
+.atoms-bar-lead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  width: 100%;
+}
+.atoms-bar-lead .crumbs-host {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+/* A change by an agent asks for a little more room, so its time and sign stand before the path unfolds. */
+.atoms-bar-lead .crumbs-host:has(+ .atoms-bar-meta .atoms-bar-by-icon) {
+  flex-basis: 9.5rem;
+}
+.atoms-bar-meta {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.atoms-bar-meta.narrow {
+  max-width: 6rem;
+}
+.atoms-bar-sep {
+  flex: none;
+  white-space: pre;
+}
+.atoms-bar-when {
+  flex: none;
+  white-space: nowrap;
+}
+.atoms-bar-by {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 12rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.atoms-bar-by-icon {
+  flex: none;
+  margin-inline-start: var(--space-1);
+}
+.atoms-bar-by-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atoms-bar-meta.narrow .atoms-bar-by {
+  max-width: 6rem;
+}
+.by-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: bottom;
+}
+.by-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atoms-view-waiting {
+  flex: 1;
+  min-height: 0;
+  background: var(--pane);
+}
 .atoms-bar-actions {
   display: inline-flex;
   align-items: center;
@@ -112,6 +191,10 @@
 }
 .atoms-new-icon {
   color: var(--accent-ink);
+}
+.atoms-new-placeholder {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* ---- Split body with optional trailing About pane ---- */
@@ -276,30 +359,6 @@
   flex-direction: column;
   background: var(--pane);
 }
-.explorer-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-height: var(--explorer-bar);
-  padding: 0 var(--space-4);
-  border-bottom: var(--hairline) solid var(--line);
-  background: var(--pane);
-}
-.explorer-bar-start {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.explorer-bar-end {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
 .explorer-back {
   display: inline-flex;
   align-items: center;
@@ -319,23 +378,8 @@
 .explorer-back:hover {
   background: var(--selected);
 }
-.explorer-title {
-  margin: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-body);
-  font-weight: 600;
-  color: var(--ink);
-}
-.explorer-meta {
-  flex: none;
-  font-size: var(--text-caption);
-  color: var(--soft);
-  white-space: nowrap;
-}
-.explorer-action-btn {
+.explorer-action-btn,
+.edit-place {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -350,6 +394,9 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+}
+.edit-place {
+  visibility: hidden;
 }
 .explorer-action-btn:hover:not(:disabled) {
   background: var(--selected);
@@ -539,20 +586,13 @@
   inset-inline-end: var(--space-4);
   transform: none;
 }
-/* Desktop/Tablet with Explorer bar (even when tree is hidden or file opened from List): below its bar. */
-.shell.wide .main:has(.explorer-bar) .actions-waiting-overlay {
-  top: calc(var(--explorer-bar) + var(--space-3));
-}
-/* Centred inside the active `.split-rest` content pane regardless of resized tree or About widths. */
+/* Centred inside the active `.split-rest` content pane regardless of resized tree or Info widths. */
 .split-rest > .actions-waiting-overlay {
   position: absolute;
   top: var(--space-3);
   inset-inline-start: 50%;
   transform: translateX(-50%);
   z-index: 40;
-}
-.split-rest:has(> .explorer-content .explorer-bar) > .actions-waiting-overlay {
-  top: calc(var(--explorer-bar) + var(--space-3));
 }
 .atoms-explorer:not(.narrow-split):has(.explorer-tree-pane):has(.atoms-info-pane) .split-rest > .actions-waiting-overlay {
   top: auto;

@@ -151,13 +151,13 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     // Toggling About updates column divider aria-valuemax while keeping .columns mounted.
     const maxWithInspector = await page!.evaluate<number>(`Number(document.querySelector('.split-handle[data-split-name="column-0"]').getAttribute("aria-valuemax"))`);
     await page!.evaluate(`window.__origCols = document.querySelector('.columns');`);
-    await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
     await nextFrames(page!, 2);
     const maxWithoutInspector = await page!.evaluate<number>(`Number(document.querySelector('.split-handle[data-split-name="column-0"]').getAttribute("aria-valuemax"))`);
     expect(maxWithoutInspector).toBeGreaterThan(maxWithInspector + 200);
     expect(await page!.evaluate<boolean>(`document.querySelector('.columns') === window.__origCols`)).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
     await nextFrames(page!, 2);
 
@@ -360,7 +360,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ "column-0": 18 }))`);
       await page!.go(`${origin}/atoms/${folderA}`);
       expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 2`)).toBe(true);
-      await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+      await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
       expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
       await nextFrames(page!, 2);
       const closedFit = await page!.evaluate<{ stripRight: number; mainRight: number }>(`({
@@ -372,7 +372,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       // Reload with kept width in storage, close About again, and confirm it still fills full width.
       await page!.reload();
       expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 2`)).toBe(true);
-      await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+      await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
       expect(await page!.until(`document.querySelector('.columns.full') !== null && document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
       await nextFrames(page!, 2);
       const closedReload = await page!.evaluate<{ stripRight: number; mainRight: number }>(`({
@@ -385,7 +385,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await page!.evaluate(`localStorage.removeItem("atom.panes")`);
       await page!.go(`${origin}/atoms/${deepest}`);
       expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
-      await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+      await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="Info"]').click()`);
       expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
       await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
       await nextFrames(page!, 2);
@@ -408,7 +408,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await page!.evaluate(`localStorage.removeItem("atom.panes")`);
       await page!.go(`${origin}/atoms/${deepest}`);
       expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
-      await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+      await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="Info"]').click()`);
       expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
       await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
       await nextFrames(page!, 2);
@@ -431,7 +431,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(Math.abs(closedLastMid.scrollL - closedLastBefore.scrollL), "About closed last narrow scrollLeft").toBeLessThanOrEqual(1);
 
       // Reopen About for hold checks.
-      await page!.evaluate(`if (!document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+      await page!.evaluate(`if (!document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="Info"]').click()`);
       expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
 
       // Deep path (7 folders total) at 1000 px and 1280 px, strip at end — held divider tracks pointer without jumping About or scrolling.
@@ -861,10 +861,10 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
         await page!.go(`${origin}/atoms/${deepest}`);
         expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
         if (!scenario.aboutOpen) {
-          await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+          await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="Info"]').click()`);
           expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
         } else {
-          await page!.evaluate(`if (!document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+          await page!.evaluate(`if (!document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="Info"]').click()`);
           expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
         }
         await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
@@ -1010,10 +1010,10 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
 
     // Closing and reopening About keeps the exact same .columns node mounted.
     await page!.evaluate(`window.__origCols = document.querySelector('.columns');`);
-    await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector('.columns') === window.__origCols`)).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector('.columns') === window.__origCols`)).toBe(true);
 
@@ -1106,24 +1106,23 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await setDesktop(page!, 1280, 800, "reduce");
       await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ "column-1": 11 }));`);
       await page!.go(`${origin}/atoms/${sysId}`);
-      expect(await page!.until(`document.querySelectorAll('.column.last .col-row-tag').length > 0 && Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 176) <= 2`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll('.column.last .col-row .visually-hidden').length > 0 && Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 176) <= 2`)).toBe(true);
       await nextFrames(page!, 2);
 
-      const protectedCheck = await page!.evaluate<Array<{ name: string; cut: number; tagW: number }>>(`(() => {
-        return [...document.querySelectorAll('.column.last .col-row')].filter(r => r.querySelector('.col-row-tag')).map(r => {
+      const protectedCheck = await page!.evaluate<Array<{ name: string; cut: number; hasTag: boolean }>>(`(() => {
+        return [...document.querySelectorAll('.column.last .col-row')].filter(r => r.querySelector('.visually-hidden')).map(r => {
           const n = r.querySelector('.col-row-name');
-          const t = r.querySelector('.col-row-tag');
           return {
             name: (n?.textContent ?? "").trim(),
             cut: n ? n.scrollWidth - n.clientWidth : 999,
-            tagW: Math.round(t.getBoundingClientRect().width),
+            hasTag: r.querySelector('.col-row-tag') !== null,
           };
         });
       })()`);
       expect(protectedCheck.length).toBeGreaterThan(0);
       for (const row of protectedCheck) {
         expect(row.cut, `protected row ${row.name} name cut`).toBeLessThanOrEqual(1);
-        expect(row.tagW, `protected row ${row.name} tag width`).toBe(0);
+        expect(row.hasTag, `protected row ${row.name} duplicate tag`).toBe(false);
       }
 
       const hp1 = await handlePoint(page!, '.split-handle.last');

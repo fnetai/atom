@@ -175,7 +175,7 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       h1Text: document.querySelector(".focus-title")?.textContent.trim() ?? "",
       sideBar: document.querySelector(".side-bar") !== null,
       searchBtn: document.querySelector('.top-bar-end button[aria-label="Search"]') !== null,
-      crumbCount: document.querySelectorAll(".crumb").length,
+      crumbCount: document.querySelectorAll(".crumbs .crumb").length,
       docTitle: document.title,
       said: document.querySelector(".shell-said")?.textContent.trim() ?? "",
       treeLabels: [...document.querySelectorAll('[role="treeitem"]')].map(el => el.textContent.trim()),
@@ -212,16 +212,16 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     await p.evaluate(`document.querySelector('[data-list-id="${kitchenId}"]')?.focus()`);
     await expectFocus(p, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(kitchenId)}`, { label: "Kitchen row focused" });
     await pressKey(p, "Enter", "Enter", 13);
-    expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${kitchenId}`)} && document.querySelectorAll(".crumb").length === 2`)).toBe(true);
-    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".crumb")].map(c => c.textContent.trim())`)).toEqual(["Renovation", "Kitchen"]);
+    expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${kitchenId}`)} && document.querySelectorAll(".crumbs .crumb").length === 2`)).toBe(true);
+    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".crumbs .crumb")].map(c => c.textContent.trim())`)).toEqual(["Renovation", "Kitchen"]);
     expect(await p.evaluate<string>(`document.title`)).toBe("Kitchen – Renovation – avioos");
     await pressKey(p, "Escape", "Escape", 27);
     await nextFrames(p, 2);
     expect(await p.evaluate<boolean>(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
 
     // Click Renovation crumb -> back to root of Focus with empty crumbs.
-    expect(await clickWhen(p, `[...document.querySelectorAll(".crumb")].find(c => c.textContent.trim() === "Renovation")`)).toBe(true);
-    expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)} && document.querySelectorAll(".crumb").length === 0`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll(".crumbs .crumb")].find(c => c.textContent.trim() === "Renovation")`)).toBe(true);
+    expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)} && document.querySelectorAll(".crumbs .crumb").length === 0`)).toBe(true);
 
     // Leave Focus after having moved inside -> new non-Focus step, "Left Focus" announced, Back re-enters Focus.
     expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);

@@ -339,6 +339,26 @@ export async function showPasswordSignIn(page: Page): Promise<void> {
   }
 }
 
+/** Notes on every page loaded from now on when the shell's watch is ready, for `watchReady`. */
+export async function followWatch(page: Page): Promise<void> {
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const Real = window.WebSocket;
+      window.WebSocket = class extends Real {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message", e => { if (String(e.data).includes('"kind":"ready"')) window.__watchReady = true; });
+        }
+      };
+    })()`,
+  });
+}
+
+/** Waits until the page hears of changes: what is changed on the server before that is not told to it. */
+export function watchReady(page: Page): Promise<boolean> {
+  return page.until(`window.__watchReady === true`);
+}
+
 /** Flushes `count` browser animation frames so synchronous/microtask/paint effects settle deterministically. */
 export async function nextFrames(page: Page, count = 2): Promise<void> {
   await page.evaluate(

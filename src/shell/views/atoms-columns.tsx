@@ -60,7 +60,7 @@ import { SplitHandle, readPaneWidth } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
 import { said } from "../words";
-import { AtomsBanners, AtomsBar, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsBar, EmptyOf, MultiSelectInfoPanel, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
 
@@ -674,7 +674,7 @@ function FolderColumn({
                     <span class="col-row-name">
                       <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
                     </span>
-                    {locked ? <span class="col-row-tag">Protected</span> : null}
+                    {locked ? <span class="visually-hidden">Protected</span> : null}
                     {isDraft ? <span class="tree-draft">Draft</span> : null}
                     {dir ? <Chevron /> : null}
                   </button>
@@ -1037,8 +1037,10 @@ export function AtomsColumns() {
   );
 
   const inspectorEl = panelOpen ? (
-    <Pane id="inspector" domId="atoms-columns-inspector" as="aside" label="About" print class="inspector-pane">
-      {chosen === null ? (
+    <Pane id="inspector" domId="atoms-columns-inspector" as="aside" label="Info" print class="inspector-pane">
+      {selectedIds.value.size >= 2 ? (
+        <MultiSelectInfoPanel />
+      ) : chosen === null ? (
         <Empty>Choose an atom to see it here.</Empty>
       ) : (
         <Inspector
@@ -1068,6 +1070,7 @@ export function AtomsColumns() {
       <AtomsBar
         path={folderPath}
         canMake={making.may}
+        newPending={making.pending}
         onMake={making.open}
         onMakeFile={making.openFile}
         protectedAction={protectedAction}

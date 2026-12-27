@@ -34,9 +34,12 @@ export interface DraftRecord {
   at: string;
 }
 
+export type LineEndingKind = "lf" | "crlf" | "mixed" | "none";
+
 export interface TextFormat {
   hasBom: boolean;
   lineEnding: "\r\n" | "\n";
+  lineEndings?: LineEndingKind;
 }
 
 export interface ParsedLoadedText {
@@ -60,13 +63,24 @@ export function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
-/** Detects leading UTF-8 BOM and CRLF vs LF line endings while producing canonical LF text. */
-export function detectTextFormat(raw: string): ParsedLoadedText {
+/** Pure inspection of UTF-8 BOM and LF / CRLF / mixed line endings shared by editor and Info. */
+export function inspectTextFormat(raw: string): { hasBom: boolean; lineEndings: LineEndingKind; lineEnding: "\r\n" | "\n" } {
   const hasBom = raw.startsWith("\uFEFF");
   const withoutBom = hasBom ? raw.slice(1) : raw;
-  const lineEnding: "\r\n" | "\n" = withoutBom.includes("\r\n") ? "\r\n" : "\n";
+  const hasCrlf = withoutBom.includes("\r\n");
+  const withoutCrlf = hasCrlf ? withoutBom.replace(/\r\n/g, "") : withoutBom;
+  const hasLf = withoutCrlf.includes("\n");
+  const lineEndings: LineEndingKind = hasCrlf && hasLf ? "mixed" : hasCrlf ? "crlf" : hasLf ? "lf" : "none";
+  const lineEnding: "\r\n" | "\n" = hasCrlf ? "\r\n" : "\n";
+  return { hasBom, lineEndings, lineEnding };
+}
+
+/** Detects leading UTF-8 BOM and CRLF/LF/mixed line endings while producing canonical LF text. */
+export function detectTextFormat(raw: string): ParsedLoadedText {
+  const { hasBom, lineEnding, lineEndings } = inspectTextFormat(raw);
+  const withoutBom = hasBom ? raw.slice(1) : raw;
   const display = withoutBom.replace(/\r\n/g, "\n");
-  return { format: { hasBom, lineEnding }, display, originalRaw: raw };
+  return { format: { hasBom, lineEnding, lineEndings }, display, originalRaw: raw };
 }
 
 /** Restores original BOM and line endings byte-exact unless the user explicitly changed them. */

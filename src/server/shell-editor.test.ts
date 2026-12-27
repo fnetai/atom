@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "editor-e2e-admin-2026";
 const silentLog: Log = { info() {}, error() {} };
@@ -192,17 +192,16 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
   async function clickEdit(): Promise<void> {
     const before = await page.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
-    expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
-    expect(await page.press("Edit")).toBe(true);
+    expect(await clickWhen(page, `[...document.querySelectorAll(".atoms-bar-actions button, .phone-read-bar button, .top-bar button")].find(b => b.textContent.trim() === "Edit" || b.textContent.trim() === "Continue draft")`)).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(before)}`)).toBe(true);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`!!document.querySelector(".cm-content") && !!document.querySelector("[data-role='save']")`))).toBe(true);
   }
 
   async function clickDone(): Promise<void> {
     const before = await page.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
-    expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
     await page.evaluate(`(() => {
-      const btn = [...document.querySelectorAll(".explorer-bar button, .top-bar button")].find(b => b.textContent.trim() === "Done");
+      const btn = [...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].find(b => b.textContent.trim() === "Done");
       btn?.focus();
     })()`);
     expect(await page.press("Done")).toBe(true);
@@ -251,37 +250,60 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Click Edit -> shell bar shows Done (not Edit), Save & Discard are inside the app.
     await clickEdit();
-    expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
-    expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".explorer-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
 
     // Edit text and wait for debounced draft save (`Draft kept, not saved yet`).
     await replaceEditorText("Unsaved draft line.\n");
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet"`))).toBe(true);
 
-    // Click Done -> returns to reading mode AND shell shows "You have a draft that is not saved" with "Continue" button!
+    // Click Done -> returns to reading mode AND shell replaces Edit with "Continue draft" (no band above text), keeping focus on it.
     await clickDone();
-    expect(await page.until(`document.querySelector(".draft-bar-text")?.textContent === "You have a draft that is not saved" && document.querySelector("button.draft-bar-action")?.textContent === "Continue"`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent?.trim() === "Continue draft") && !document.querySelector(".draft-bar")`)).toBe(true);
+    await expectFocus(page, `document.activeElement?.textContent?.trim() === "Continue draft"`, { label: "Done with unsaved draft focuses Continue draft" });
     // Reading view shows the saved text (not the unsaved draft).
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="read-text"]')?.textContent === "Plain text content.\\n"`))).toBe(true);
 
-    // Pressing Continue opens Edit mode directly with the draft intact!
-    expect(await clickWhen(page, `document.querySelector("button.draft-bar-action")`)).toBe(true);
-    expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
+    // Pressing Continue draft opens Edit mode directly with the draft intact!
+    expect(await clickWhen(page, `[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].find(b => b.textContent?.trim() === "Continue draft")`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("Unsaved draft line.") === true`))).toBe(true);
     await evalInAppFrame(`document.querySelector("[data-role='discard']").click()`);
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("Plain text content.") === true && document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("Plain text content.") === true && document.querySelector(".status-text")?.dataset.state === "clean" && document.querySelector(".status-text")?.textContent === ""`))).toBe(true);
     // Editor is STILL open (`Done` still visible in bar!).
-    expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
 
-    // Click Done -> draft notice is GONE!
+    // Pressing the Save button moves focus to the text on success, and to Reload latest on conflict.
+    await openRead(textId);
+    await clickEdit();
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`Boolean(document.querySelector(".cm-content"))`))).toBe(true);
+    await replaceEditorText("Saved focus text.\n");
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector("[data-role='save']")?.hidden === false && document.querySelector("[data-role='save']")?.disabled === false`))).toBe(true);
+    await evalInAppFrame(`document.querySelector("[data-role='save']").focus(); document.querySelector("[data-role='save']").click();`);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".cm-editor")?.contains(document.activeElement) === true`))).toBe(true);
+
+    // Server changes behind the editor's back -> pressing Save meets conflict and focuses Reload latest.
+    expect(
+      (await req(atom, "PATCH", `/api/v1/atoms/${textId}`, { session: admin, body: { doc: { name: "plain.txt", type: "atom.file.text", text: "Server newer.\n" } } })).status,
+    ).toBe(200);
+    await replaceEditorText("Conflicting local edit.\n");
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector("[data-role='save']")?.hidden === false && document.querySelector("[data-role='save']")?.disabled === false`))).toBe(true);
+    await evalInAppFrame(`document.querySelector("[data-role='save']").focus(); document.querySelector("[data-role='save']").click();`);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector("[data-role='conflict-banner']")?.hidden === false && document.activeElement?.getAttribute("data-role") === "reload-latest"`))).toBe(true);
+    await evalInAppFrame(`document.querySelector("[data-role='reload-latest']").click()`);
+    await evalInAppFrame(`document.querySelector("[data-role='confirm-discard']").click()`);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector("[data-role='conflict-banner']")?.hidden === true`))).toBe(true);
     await clickDone();
-    expect(await page.until(`!document.querySelector(".draft-bar")`)).toBe(true);
+    await req(atom, "PATCH", `/api/v1/atoms/${textId}`, { session: admin, body: { doc: { name: "plain.txt", type: "atom.file.text", text: "Plain text content.\n" } } });
+
+    // Edit button restored, no draft notice.
+    expect(await page.until(`!document.querySelector(".draft-bar") && [...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
   }, 30_000);
 
   test("FL15: 300 KiB draft flushed on blur via ordinary fetch inside 1 s retiring window survives leaving and returning", async () => {
     await openRead(bigDraftId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean"`))).toBe(true);
 
     // Insert 300 KiB (well above the 64 KiB keepalive cap AND above the 256 KiB 2-second debounce threshold!).
     const payload = "B".repeat(300 * 1024) + "\nEND-MARKER-300K";
@@ -300,8 +322,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Reopen in Edit -> all 300 KiB is right there!
     await openRead(bigDraftId);
-    expect(await page.until(`document.querySelector(".draft-bar-text")?.textContent === "You have a draft that is not saved"`)).toBe(true);
-    await clickEdit();
+    expect(await page.until(`[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].some(b => b.textContent?.trim() === "Continue draft") && !document.querySelector(".draft-bar")`)).toBe(true);
+    await clickWhen(page, `[...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].find(b => b.textContent?.trim() === "Continue draft")`);
     expect(
       await waitUntil(() =>
         evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet" && document.querySelector("[data-role='save']").disabled === false`),
@@ -309,7 +331,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     ).toBe(true);
     // Verify via Save that the full 300 KiB text is in the editor state (CodeMirror virtualizes offscreen DOM lines).
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
     const savedAtom = (await atom.kernel.get(bigDraftId))!;
     expect((savedAtom.doc.text as string).length).toBe(payload.length);
     expect((savedAtom.doc.text as string).endsWith("END-MARKER-300K")).toBe(true);
@@ -319,7 +341,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     // Part A: Held PUT during Save.
     await openRead(heldPutId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean" && document.querySelector(".status-text")?.textContent === "" && document.querySelector("[data-role='save']")?.hidden === true && document.querySelector("[data-role='discard']")?.hidden === true`))).toBe(true);
 
     // Intercept the next `PUT /draft` inside the iframe and hold it open until released.
     await evalInAppFrame(`(() => {
@@ -349,7 +371,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Release the held PUT -> Save proceeds, updates atom, and server draft MUST be null (never resurrected)!
     await evalInAppFrame(`window.__releasePut()`);
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
     expect((await atom.kernel.get(heldPutId))!.doc.text).toBe("edited-before-save\n");
     expect((await req(atom, "GET", `/api/v1/atoms/${heldPutId}/draft`, { session: admin })).body.draft).toBeNull();
 
@@ -359,6 +381,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       window.__releasePut = null;
     })()`);
     await replaceEditorText("edited-before-discard\n");
+    // Editing after Save replaces "Saved" with dirty status immediately.
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "dirty"`))).toBe(true);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`window.__putStarted === true && typeof window.__releasePut === "function"`))).toBe(true);
 
     // Click Discard while PUT is held -> release PUT -> Discard runs AFTER PUT completes, leaving ZERO draft!
@@ -366,7 +390,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     // timer-wait: confirm Discard does not run DELETE /draft while PUT is held
     await Bun.sleep(100);
     await evalInAppFrame(`window.__releasePut()`);
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean"`))).toBe(true);
     expect((await req(atom, "GET", `/api/v1/atoms/${heldPutId}/draft`, { session: admin })).body.draft).toBeNull();
   }, 30_000);
 
@@ -401,7 +425,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(r2.body.revision).toBe(3);
 
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
     expect(await evalInAppFrame<boolean>(`document.querySelector("[data-role='conflict-banner']").hidden === true`)).toBe(true);
     expect((await atom.kernel.get(renameBaseId))!.doc.text).toBe("draft-across-rename\n");
     expect((await atom.kernel.get(renameBaseId))!.name).toBe("rename-base-3.txt");
@@ -431,6 +455,12 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(preservedDraft.revision).toBe(1);
     expect(preservedDraft.base).toBeNull();
 
+    // Ordinary Save is hidden and disabled while an unresolved conflict banner is shown ("Save anyway" is required).
+    expect(
+      await evalInAppFrame<{ hidden: boolean; disabled: boolean }>(
+        `(() => { const s = document.querySelector("[data-role='save']"); return { hidden: s.hidden, disabled: s.disabled }; })()`,
+      ),
+    ).toEqual({ hidden: true, disabled: true });
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
     // timer-wait: confirm Save does not issue a silent overwrite PATCH
     await Bun.sleep(100);
@@ -444,7 +474,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Explicit "Save anyway" DOES overwrite and clears the draft.
     await evalInAppFrame(`document.querySelector("[data-role='save-anyway']").click()`);
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
     expect((await atom.kernel.get(nullBaseId))!.doc.text).toBe("legacy-draft-more\n");
     expect((await req(atom, "GET", `/api/v1/atoms/${nullBaseId}/draft`, { session: admin })).body.draft).toBeNull();
   }, 30_000);
@@ -452,7 +482,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
   test("FL15: > 1 MiB text shows plain-language draft-too-large notice while keeping Save enabled", async () => {
     await openRead(overOneMibId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean"`))).toBe(true);
 
     await replaceEditorText("z".repeat(1024 * 1024 + 500));
     expect(
@@ -501,34 +531,32 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         await page.send("Emulation.setTouchEmulationEnabled", vpMobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
-        expect(await untilLaidOut(page, ".draft-bar-action")).toBe(true);
+        expect(await untilLaidOut(page, ".atoms-bar-actions button, .phone-edit-pill, .top-bar button")).toBe(true);
         expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="preview-content"] p')).toBe(true);
 
-        // Shell check: zero horizontal overflow, draft bar with Continue button, compliant Edit height.
+        // Shell check: zero horizontal overflow, "Continue draft" replaces "Edit" (no DraftBar), compliant height.
         const readShell = await page.evaluate<{
           overflowX: boolean;
-          draftText: string;
-          hasContinue: boolean;
+          hasDraftBar: boolean;
+          hasContinueDraft: boolean;
           editH: number;
           bandNotePresent: boolean;
           titleText: string;
         }>(`(() => {
-          const text = document.querySelector(".draft-bar-text");
-          const cont = document.querySelector(".draft-bar-action");
-          const editBtn = [...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].find(b => b.textContent.trim() === "Edit");
-          const titleEl = document.querySelector(".explorer-title") ?? document.querySelector(".top-bar-title") ?? document.querySelector(".band-title");
+          const editBtn = [...document.querySelectorAll(".atoms-bar-actions button, .phone-read-bar button, .top-bar button")].find(b => b.textContent.trim() === "Continue draft");
+          const titleEl = document.querySelector(".crumbs .crumb-last") ?? document.querySelector(".top-bar-title") ?? document.querySelector(".band-title");
           return {
             overflowX: document.documentElement.scrollWidth > window.innerWidth,
-            draftText: text?.textContent?.trim() ?? "",
-            hasContinue: cont?.textContent?.trim() === "Continue",
+            hasDraftBar: !!document.querySelector(".draft-bar"),
+            hasContinueDraft: !!editBtn,
             editH: editBtn ? editBtn.getBoundingClientRect().height : 0,
             bandNotePresent: !!document.querySelector(".band-note"),
             titleText: titleEl?.textContent?.trim() ?? "",
           };
         })()`);
         expect(readShell.overflowX).toBe(false);
-        expect(readShell.draftText).toBe("You have a draft that is not saved");
-        expect(readShell.hasContinue).toBe(true);
+        expect(readShell.hasDraftBar).toBe(false);
+        expect(readShell.hasContinueDraft).toBe(true);
         const minControlH = vp.isPhone || vp.isTablet ? 44 : 32;
         expect(readShell.editH).toBeGreaterThanOrEqual(minControlH);
         // Verified built-in shows atom name as title and omits outside-app `.band-note`.
@@ -550,7 +578,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         await clickEdit();
         expect(await untilFrameLaidOut(page, evalInAppFrame, "[data-role='save']")).toBe(true);
         const editShell = await page.evaluate<{ overflowX: boolean; doneH: number }>(`(() => {
-          const doneBtn = [...document.querySelectorAll(".explorer-bar button, .top-bar button")].find(b => b.textContent.trim() === "Done");
+          const doneBtn = [...document.querySelectorAll(".atoms-bar-actions button, .top-bar button")].find(b => b.textContent.trim() === "Done");
           return {
             overflowX: document.documentElement.scrollWidth > window.innerWidth,
             doneH: doneBtn ? doneBtn.getBoundingClientRect().height : 0,
@@ -658,8 +686,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Navigate to `textId` -> open About panel and choose "Open with…" -> `@ext/editor`!
     await page.go(`${atom.origin}/atoms/${textId}`);
-    expect(await page.until(`!!document.querySelector('button[aria-label="About"]')`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    expect(await page.until(`!!document.querySelector('button[aria-label="Info"]')`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
     expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.trim().includes("Open with"))`)).toBe(true);
     expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.includes("@ext"))`)).toBe(true);
     // Consent sheet appears for outside app -> wait for the 500 ms Allow guard, then Allow!
@@ -794,7 +822,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     // Part A: typing while PATCH is in flight must NEVER be overwritten by the older saved response.
     await openRead(slowSaveId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean"`))).toBe(true);
 
     await evalInAppFrame(`(() => {
       const origFetch = window.fetch.bind(window);
@@ -839,7 +867,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     ).body.id as Id;
     await openRead(leaveSaveId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean"`))).toBe(true);
 
     await evalInAppFrame(`(() => {
       window.__patchHeld = false;
@@ -925,7 +953,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     try {
       const before = await page.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
-      expect(await page.press("Edit")).toBe(true);
+      expect(await clickWhen(page, `[...document.querySelectorAll(".atoms-bar-actions button, .phone-read-bar button, .top-bar button")].find(b => b.textContent.trim() === "Edit" || b.textContent.trim() === "Continue draft")`)).toBe(true);
       expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(before)}`)).toBe(true);
 
       // Editor MUST refuse to open CodeMirror and MUST show error banner + Try again!
@@ -959,7 +987,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     await openRead(statusUndoId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean"`))).toBe(true);
 
     // 1. First draft PUT succeeds -> "Draft kept, not saved yet".
     await replaceEditorText("v1-draft\n");
@@ -1000,7 +1028,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         return d.status === 200 && d.body.draft === null;
       }, 5000),
     ).toBe(true);
-    expect(await evalInAppFrame<string>(`document.querySelector(".status-text").textContent`)).toBe("Saved");
+    expect(await evalInAppFrame<string>(`document.querySelector(".status-text").dataset.state`)).toBe("clean");
     await clickDone();
     expect(await page.until(`!document.querySelector(".app-draft-note") && !document.querySelector(".app-draft-banner")`)).toBe(true);
 
@@ -1016,7 +1044,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     ).toBe(200);
     await openRead(statusUndoId);
     await clickEdit();
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved" && document.querySelector("[data-role='save']").disabled === true`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.dataset.state === "clean" && document.querySelector("[data-role='save']").hidden === true`))).toBe(true);
     expect(
       await waitUntil(async () => {
         const d = await req(atom, "GET", `/api/v1/atoms/${statusUndoId}/draft`, { session: admin });
@@ -1129,7 +1157,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         }, 6_000),
       ).toBe(true);
       // Let the triggered reload finish mounting the shell before the next navigation so no late Page.loadEventFired leaks across tests.
-      expect(await page.until(`!!document.querySelector(".explorer-bar, .phone-read-bar, .home-title, .atoms-columns, .atoms-phone-list")`)).toBe(true);
+      expect(await page.until(`!!document.querySelector(".explorer-content, .phone-read-bar, .home-title, .atoms-columns, .atoms-phone-list")`)).toBe(true);
     }
   }, 30_000);
 
@@ -1189,7 +1217,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
       // 2. Desktop edit split preview at 1280px: zero broken words/numbers, zero page overflow.
       await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
-      expect(await page.until(`!!document.querySelector(".explorer-bar")`)).toBe(true);
+      expect(await page.until(`!!document.querySelector(".explorer-content")`)).toBe(true);
       await clickEdit();
       expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-preview table")).toBe(true);
       const desktopMetrics = await evalInAppFrame<{

@@ -43,7 +43,11 @@ export interface ActionMenuGroup {
 export interface ActionMenuPhoneHeader {
   icon?: ComponentChildren;
   title: string;
-  subtitle?: string;
+  subtitle?: ComponentChildren;
+}
+
+function hasBlockingOverlay(): boolean {
+  return typeof document !== "undefined" && document.querySelector('dialog[open], [role="dialog"]:not(.atom-menu)') !== null;
 }
 
 export function ActionMenu({
@@ -112,6 +116,7 @@ function DesktopActionMenu({
   onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
 }) {
+  const layerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const focusedOnceRef = useRef(false);
   const hadFocusInsideRef = useRef(false);
@@ -160,8 +165,42 @@ function DesktopActionMenu({
   }, [anchorEl, anchorX, anchorY, align]);
 
   useLayoutEffect(() => {
+    if (hasBlockingOverlay()) {
+      onCloseRef.current(false);
+      return;
+    }
+    const layer = layerRef.current;
+    if (layer !== null && typeof layer.showPopover === "function") {
+      try {
+        if (!layer.matches?.(":popover-open")) layer.showPopover();
+      } catch {
+        // Already open or unsupported in test DOM stub.
+      }
+    }
     placeMenu();
   }, [placeMenu, itemSig]);
+
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined" || !document.body) return;
+    const obs = new MutationObserver(() => {
+      if (hasBlockingOverlay()) onCloseRef.current(false);
+    });
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "role"] });
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const layer = layerRef.current;
+      if (layer !== null && typeof layer.hidePopover === "function") {
+        try {
+          if (layer.matches?.(":popover-open")) layer.hidePopover();
+        } catch {
+          // Already closed or unsupported in test DOM stub.
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     window.addEventListener("resize", placeMenu);
@@ -262,7 +301,7 @@ function DesktopActionMenu({
   const hasChecks = groups.some(g => g.items.some(it => it.checked !== undefined || it.sub?.items.some(s => s.checked !== undefined)));
 
   return (
-    <>
+    <div ref={layerRef} popover="manual" class="atom-menu-layer">
       <div
         class="atom-menu-backdrop"
         onClick={() => {
@@ -349,7 +388,7 @@ function DesktopActionMenu({
           </div>
         ))}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -495,6 +534,7 @@ export function MoreButton({
   expanded,
   disabled,
   hiddenFromTree,
+  liveId,
   class: cls,
   buttonRef,
   onClick,
@@ -505,6 +545,7 @@ export function MoreButton({
   expanded?: boolean;
   disabled?: boolean;
   hiddenFromTree?: boolean;
+  liveId?: string;
   class?: string;
   buttonRef?: Ref<HTMLButtonElement>;
   onClick: (ev: MouseEvent) => void;
@@ -515,6 +556,7 @@ export function MoreButton({
       type="button"
       ref={buttonRef}
       class={cls ? `${base} ${cls}` : base}
+      data-live-id={liveId}
       disabled={disabled}
       aria-label={label}
       aria-haspopup={popup ?? (variant === "phone" ? "dialog" : "menu")}

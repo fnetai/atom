@@ -3,10 +3,11 @@
 // read from one shared state module (`atoms-store.ts`), backed by `?fields=light`, and are
 // lazily split so each route stays well within the SH4 incremental JS budget.
 
-import type { ComponentType } from "preact";
+import type { ComponentChildren, ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
-import { refocusPending } from "../address";
+import { passTitleFocusOn, refocusPending } from "../address";
 import {
+  chosenSettled,
   clearWalkTimers,
   contentState,
   ensureChosenInFolder,
@@ -34,7 +35,68 @@ import { binToast } from "../announce";
 import { actionDialog, atomMenu, prefetchChangingActions, selectionTargets, sheetOpen } from "../changing";
 import { go } from "../address";
 
-function lazyPart(load: () => Promise<ComponentType>): ComponentType {
+type AtomsBarMod = Pick<typeof import("./atoms-chrome"), "AtomsBar" | "activeFolderPath" | "useNewFolder">;
+let cachedBarMod: AtomsBarMod | null = null;
+
+/** What stands while the place itself is still looked for. */
+function AtomsSeeking({ inFocus }: { inFocus: boolean }) {
+  useLayoutEffect(() => passTitleFocusOn, []);
+  return (
+    <>
+      <TopBar heading={!inFocus} title={inFocus ? null : "Atoms"} search={sideBar.value && !inFocus ? undefined : openFind} />
+      <div class="atoms-view-waiting">
+        <Waiting />
+      </div>
+    </>
+  );
+}
+
+function AtomsViewWaiting() {
+  const [mod, setMod] = useState<AtomsBarMod | null>(() => cachedBarMod);
+  useEffect(() => {
+    if (mod !== null) return;
+    let gone = false;
+    void import("./atoms-chrome").then(m => {
+      const next = { AtomsBar: m.AtomsBar, activeFolderPath: m.activeFolderPath, useNewFolder: m.useNewFolder };
+      cachedBarMod = next;
+      if (!gone) setMod(next);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [mod === null]);
+  if (mod === null) {
+    return (
+      <div class="atoms-view-waiting">
+        <Waiting />
+      </div>
+    );
+  }
+  return <AtomsViewWaitingBar mod={mod} />;
+}
+
+function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
+  useLayoutEffect(() => passTitleFocusOn, []);
+  const folderPath = mod.activeFolderPath(way.value);
+  const making = mod.useNewFolder(folderPath);
+  return (
+    <>
+      <mod.AtomsBar
+        path={folderPath}
+        canMake={making.may}
+        newPending={making.pending}
+        onMake={making.open}
+        onMakeFile={making.openFile}
+        fallback
+      />
+      <div class="atoms-view-waiting">
+        <Waiting />
+      </div>
+    </>
+  );
+}
+
+function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType {
   let cached: ComponentType | null = null;
   let pending: Promise<ComponentType> | null = null;
   return function LazyAtomsPart() {
@@ -84,14 +146,22 @@ function lazyPart(load: () => Promise<ComponentType>): ComponentType {
         </Banner>
       );
     }
-    return Comp !== null ? <Comp /> : <Waiting />;
+    return Comp !== null ? (
+      <Comp />
+    ) : renderWaiting ? (
+      <>{renderWaiting()}</>
+    ) : (
+      <div class="atoms-view-waiting">
+        <Waiting />
+      </div>
+    );
   };
 }
 
-const AtomsExplorer = lazyPart(() => import("./atoms-explorer").then(m => m.AtomsExplorer));
-const AtomsColumns = lazyPart(() => import("./atoms-columns").then(m => m.AtomsColumns));
-const AtomsList = lazyPart(() => import("./atoms-list").then(m => m.AtomsList));
-const AtomsTiles = lazyPart(() => import("./atoms-tiles").then(m => m.AtomsTiles));
+const AtomsExplorer = lazyPart(() => import("./atoms-explorer").then(m => m.AtomsExplorer), () => <AtomsViewWaiting />);
+const AtomsColumns = lazyPart(() => import("./atoms-columns").then(m => m.AtomsColumns), () => <AtomsViewWaiting />);
+const AtomsList = lazyPart(() => import("./atoms-list").then(m => m.AtomsList), () => <AtomsViewWaiting />);
+const AtomsTiles = lazyPart(() => import("./atoms-tiles").then(m => m.AtomsTiles), () => <AtomsViewWaiting />);
 const AtomsPhone = lazyPart(() => import("./atoms-phone").then(m => m.AtomsPhone));
 const AtomsOpenSurface = lazyPart(() => import("./atoms-content").then(m => m.AtomsOpenSurface));
 const AtomsBin = lazyPart(() => import("./atoms-bin").then(m => m.AtomsBin));
@@ -142,10 +212,15 @@ export function Atoms() {
     if (focusShown.value && focusHead.value === null) void ensureFocusReady();
   }, [focusShown.value]);
 
-  // Load draft marks once on entering Atoms; prefetch mutation actions on idle; clear walk/reload timers on unmount (DI14).
+  // Load draft marks once on entering Atoms; prefetch mutation actions & bar ref on idle; clear walk/reload timers on unmount (DI14).
   useEffect(() => {
     void ensureDraftMarks();
     prefetchChangingActions();
+    if (cachedBarMod === null && atomsWide.value) {
+      void import("./atoms-chrome").then(m => {
+        cachedBarMod = { AtomsBar: m.AtomsBar, activeFolderPath: m.activeFolderPath, useNewFolder: m.useNewFolder };
+      });
+    }
     return () => {
       clearWalkTimers();
     };
@@ -218,6 +293,8 @@ export function Atoms() {
   useEffect(() => {
     if (cId !== null && activeFolderId !== null) {
       void ensureChosenInFolder(activeFolderId, cId);
+    } else if (cId !== null && activeFolderId === null) {
+      chosenSettled.value = cId;
     }
   }, [cId, activeFolderId]);
 
@@ -238,18 +315,14 @@ export function Atoms() {
   }, [seeking.value]);
 
   if (focusShown.value && focusHead.value === null) {
-    return <Waiting />;
-  }
-
-  if (seeking.value) {
-    const inFocus = focusShown.value;
     return (
-      <>
-        <TopBar heading={!inFocus} title={inFocus ? null : "Atoms"} search={sideBar.value && !inFocus ? undefined : openFind} />
+      <div class="atoms-view-waiting">
         <Waiting />
-      </>
+      </div>
     );
   }
+
+  if (seeking.value) return <AtomsSeeking inFocus={focusShown.value} />;
 
   let body;
   if (atomsBin.value) {
@@ -257,7 +330,14 @@ export function Atoms() {
   } else if (!atomsWide.value) {
     body = <AtomsPhone />;
   } else if (atomsOpen.value && chosenId.value !== null) {
-    body = chosenAtom.value === null ? <Waiting /> : !isFolder(chosenAtom.value) ? <AtomsOpenSurface /> : null;
+    body =
+      chosenAtom.value === null ? (
+        <div class="atoms-view-waiting">
+          <Waiting />
+        </div>
+      ) : !isFolder(chosenAtom.value) ? (
+        <AtomsOpenSurface />
+      ) : null;
   }
 
   if (body === undefined || body === null) {

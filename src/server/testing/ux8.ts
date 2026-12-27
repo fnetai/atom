@@ -45,7 +45,7 @@ export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
   const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
   for (const { el, r } of boxes) {
     // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows dense 30px tree/col rows, 32px toolbar/search, 36px list/sidebar rows.
-    const isDense = fine && !!el.closest(".atoms-bar-actions, .explorer-bar, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar");
+    const isDense = fine && !!el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar");
     const minDim = isDense ? 29.5 : 43.5;
     if (r.width < minDim || r.height < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
     if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));

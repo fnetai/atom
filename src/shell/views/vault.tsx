@@ -2005,7 +2005,7 @@ export function Vault() {
     { key: "atoms", label: "Atoms", onClick: () => go({ place: "atoms", id: null }) },
     { key: "vault", label: "Vault", current: shownName === null, onClick: () => go({ place: "vault", name: null }) },
     ...(shownName !== null
-      ? [{ key: `secret:${shownName}`, label: <bdi dir="auto">{plainShown(shownName)}</bdi>, current: true }]
+      ? [{ key: `secret:${shownName}`, label: <bdi dir="auto">{plainShown(shownName)}</bdi>, text: plainShown(shownName), current: true }]
       : []),
   ];
 

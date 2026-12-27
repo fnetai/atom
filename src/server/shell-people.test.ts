@@ -181,7 +181,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         // An atom chosen: its children in Explorer tree (desktop/tablet) or Phone list (< 700).
         await page.evaluate(`([...document.querySelectorAll('[role="treeitem"], .phone-atom-row')].find(b => (b.textContent || "").trim().startsWith("system")))?.click()`);
         expect(await until(`[...document.querySelectorAll('[role="treeitem"], .phone-atom-row')].some(b => (b.textContent || "").trim().startsWith("users"))`)).toBe(true);
-        if (size.width >= 700) expect(await until(`document.querySelector(".explorer-info-wrap .inspector")`)).toBe(true);
+        if (size.width >= 700) expect(await until(`document.querySelector(".explorer-folder-pane .atoms-list-grid")`)).toBe(true);
         else expect(await titleFocused()).toBe(true);
         await settled();
         // UX1: on phone, the way back at the top left.

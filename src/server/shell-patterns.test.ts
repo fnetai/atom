@@ -372,7 +372,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
       // Back button returns to List view of the folder (never Home) with row focused.
-      expect(await clickWhen(p, `document.querySelector(".open-surface .explorer-back")`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".explorer-back")`)).toBe(true);
       expect(await p.until(`location.pathname === "/atoms/${folder}" && document.querySelector(".atoms-list-row") !== null && document.querySelector(".open-surface") === null`)).toBe(true);
       expect(await p.until(`document.activeElement?.getAttribute("data-live-id") === "${doc}"`)).toBe(true);
 
@@ -595,7 +595,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
             expect(await p.until(`document.querySelector('[data-live-id="${doc}"]') !== null`)).toBe(true);
             expect(await clickWhen(p, `document.querySelector('[data-live-id="${doc}"]')`, { focus: true })).toBe(true);
             if (!(await p.evaluate<boolean>(`document.querySelector(".atoms-info-pane") !== null`))) {
-              expect(await clickWhen(p, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+              expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
             }
             expect(await p.until(`document.querySelector(".atoms-info-pane .banner.info")?.textContent?.includes("no longer available") === true`)).toBe(true);
             expect(await p.evaluate<boolean>(`document.querySelector(".atoms-info-pane .banner.failure") === null`)).toBe(true);
@@ -642,14 +642,15 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           expect(await p.until(`document.querySelector(".banner.info")?.textContent?.includes("no longer available") === true`)).toBe(true);
           // Assert the step-up effect of explicit-mode VIEW_GONE (opening.ts): clears chosen file, deselects tree row,
           // moves title off Target.md, and shows the calm notice at the folder level outside .explorer-info-wrap.
-          expect(await p.until(`(history.state?.chosen ?? null) === null && document.querySelector('[data-tree-id="${doc}"].selected') === null && document.querySelector(".explorer-title")?.textContent?.trim() !== "Target.md"`)).toBe(true);
+          expect(await p.until(`(history.state?.chosen ?? null) === null && document.querySelector('[data-tree-id="${doc}"].selected') === null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "Target.md"`)).toBe(true);
           expect(await p.evaluate<boolean>(`document.querySelector(".explorer-info-wrap .banner.info") === null`)).toBe(true);
           expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
           expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner button")].some(b => b.textContent === "Try again")`)).toBe(false);
           await p.evaluate(`if (window.__origExplicitGone) window.fetch = window.__origExplicitGone;`);
 
-          // 3c) Direct Open surface (/atoms/<doc>) -> press Edit when /open, /apps?for=, and /atoms/<doc> all answer 403/404:
+          // 3c) Direct Open surface (/atoms/<doc>) in List view -> press Edit when /open, /apps?for=, and /atoms/<doc> all answer 403/404:
           // steps address back up to /atoms/<folder> and closes .open-surface.
+          await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } });
           await p.go(`${origin}/`);
           await p.go(`${origin}/atoms/${doc}`);
           expect(await p.until(`document.querySelector(".open-surface") !== null && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
@@ -668,6 +669,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
           expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner button")].some(b => b.textContent === "Try again")`)).toBe(false);
           await p.evaluate(`if (window.__origOpenGone) window.fetch = window.__origOpenGone;`);
+          await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
         }
       }
     } finally {
@@ -732,9 +734,9 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
         rows[0].click();
         rows[1].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
       })()`);
-      expect(await p.until(`document.querySelector('.atoms-selection-count')?.textContent?.trim() === "2 selected"`)).toBe(true);
+      expect(await p.until(`document.querySelector('.atoms-info-pane .inspector-name')?.textContent?.trim() === "2 selected" && document.querySelector('.atoms-selection-bar') === null`)).toBe(true);
       await pressKey(p, "Escape", "Escape", 27);
-      expect(await p.until(`document.querySelector(".atoms-selection-bar") === null`)).toBe(true);
+      expect(await p.until(`document.querySelector(".atoms-selection-bar") === null && document.querySelector('.atoms-info-pane .inspector-name')?.textContent?.trim() !== "2 selected"`)).toBe(true);
       // Only the single active row remains marked selected (multi-selection cleared).
       expect(await p.evaluate<number>(`document.querySelectorAll('.atoms-list-row[aria-selected="true"]').length`)).toBeLessThanOrEqual(1);
 
@@ -803,7 +805,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
             expect(await p.until(`document.querySelector('[data-tree-id="${doc}"]') !== null`)).toBe(true);
             expect(await clickWhen(p, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
             if (!(await p.evaluate<boolean>(`document.querySelector(".atoms-info-pane") !== null`))) {
-              expect(await clickWhen(p, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+              expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
             }
           }
           expect(await p.until(`document.querySelector(".banner.failure")?.textContent?.includes("Couldn’t find the apps that open this.") === true`)).toBe(true);

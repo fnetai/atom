@@ -77,7 +77,7 @@ export function ExplorerViewIcon() {
 export function TreeToggleIcon() {
   return (
     <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 5h16v14H4zM9.5 5v14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M5 5v12h4M5 11h4M11 5h8M11 11h8M11 17h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }

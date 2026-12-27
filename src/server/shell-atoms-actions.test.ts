@@ -352,7 +352,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
             path: location.pathname,
             dialogOpen: Boolean(document.querySelector('dialog[open]')),
             dialogText: document.querySelector('dialog[open]')?.textContent?.slice(0, 120) ?? null,
-            title: document.querySelector('.explorer-title')?.textContent?.trim() ?? null,
+            title: document.querySelector('.crumbs .crumb-last')?.textContent?.trim() ?? null,
             actionButtons: [...document.querySelectorAll('.explorer-action-btn')].map(b => ({ text: b.textContent?.trim(), disabled: b.disabled })),
             frameSrc: frame?.getAttribute('src') ?? null,
             frameCount: document.querySelectorAll('iframe').length,
@@ -432,7 +432,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
           const dbg = await page!.evaluate(`({
             modes: window.__delayedOpenModes,
             buttons: [...document.querySelectorAll('.explorer-action-btn')].map(b => b.textContent?.trim()),
-            title: document.querySelector('.explorer-title')?.textContent?.trim() ?? null,
+            title: document.querySelector('.crumbs .crumb-last')?.textContent?.trim() ?? null,
             active: document.activeElement ? { tag: document.activeElement.tagName, cls: document.activeElement.className } : null,
           })`);
           throw new Error(`Delayed New file did not stay in Edit mode: ${JSON.stringify(dbg)}`);
@@ -819,7 +819,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       // Focus top bar first, then focus row -> inside 500 ms guard, platform Move-to-Bin shortcut does nothing.
       await page!.evaluate(`(() => {
-        document.querySelector('.top-bar button[aria-label="About"]').focus();
+        document.querySelector('.top-bar button[aria-label="Info"]').focus();
         const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
         row.click();
         row.focus();
@@ -960,7 +960,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         r1.click();
         r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
       })()`);
-      expect(await page!.until(`document.querySelector('.atoms-selection-count')?.textContent?.trim() === "2 selected" && [...document.querySelectorAll('.atoms-selection-bar button')].some(b => b.textContent.trim() === "Move to…")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-info-pane') === null && document.querySelector('.atoms-selection-count')?.textContent?.trim() === "2 selected" && [...document.querySelectorAll('.atoms-selection-bar button')].some(b => b.textContent.trim() === "Move to…")`)).toBe(true);
       const afterTop = await page!.evaluate<number>(
         `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt")).getBoundingClientRect().top`,
       );
@@ -971,7 +971,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await clickWhen(page!, `document.querySelector('dialog[open] .move-up')`)).toBe(true);
       expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] .row')].find(r => r.textContent?.includes("Archive"))`)).toBe(true);
       expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Move here" && !b.disabled)`)).toBe(true);
-      expect(await page!.until(`document.querySelector('dialog[open]') === null && document.querySelector('.atoms-selection-bar') === null`)).toBe(true);
+      expect(await page!.until(`document.querySelector('dialog[open]') === null && document.querySelector('.atoms-selection-bar') === null && document.querySelector('.atoms-info-pane .inspector-name')?.textContent?.trim() !== "2 selected"`)).toBe(true);
       expect((await atom!.kernel.get(m1))?.parent_id).toBe(w.dest);
       expect((await atom!.kernel.get(m2))?.parent_id).toBe(w.dest);
     });
@@ -984,13 +984,10 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     // Direct link to item 200 of 200 (`/atoms/<n199>`) in Explorer: loads quickly, shows n199.md, Previous works, zero freeze!
     expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
     await page!.go(`${origin}/atoms/${ids.many199}`);
-    expect(
-      await page!.until(
-        `document.querySelector(".explorer-title")?.textContent?.trim() === "n199.md" && document.querySelector('button[aria-label="Previous"]:not(:disabled)') !== null && document.querySelector('button[aria-label="Next"]:disabled') !== null`,
-      ),
-    ).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="Previous"]').click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n198.md"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n199.md" && document.querySelector(".explorer-content")?.hasAttribute("data-prev")`)).toBe(true);
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n198.md"`)).toBe(true);
 
     // Reload on n180.md across List, Columns, Tiles, Explorer preserves selection, visibility, focus & keyboard nav.
     for (const view of ["list", "columns", "tiles", "explorer"] as const) {
@@ -1020,7 +1017,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       if (view === "explorer") {
         expect(
           await page!.until(
-            `document.querySelector(".explorer-title")?.textContent?.trim() === "n180.md" && document.querySelector("iframe.app-frame") !== null`,
+            `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n180.md" && document.querySelector("iframe.app-frame") !== null`,
           ),
         ).toBe(true);
       }
@@ -1032,17 +1029,16 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
     // Direct link `/atoms/<n180>` in the 200-file folder: Previous and Next step to n179.md and n181.md.
     await page!.go(`${origin}/atoms/${ids.many180}`);
-    expect(
-      await page!.until(
-        `document.querySelector(".explorer-title")?.textContent?.trim() === "n180.md" && document.querySelector('button[aria-label="Previous"]:not(:disabled)') !== null && document.querySelector('button[aria-label="Next"]:not(:disabled)') !== null`,
-      ),
-    ).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="Previous"]').click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n179.md"`)).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="Next"]').click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n180.md"`)).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="Next"]').click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n181.md"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n180.md" && document.querySelector(".explorer-content")?.hasAttribute("data-prev") && document.querySelector(".explorer-content")?.hasAttribute("data-next")`)).toBe(true);
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n179.md"`)).toBe(true);
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n180.md" && document.querySelector(".explorer-content")?.hasAttribute("data-prev") && document.querySelector(".explorer-content")?.hasAttribute("data-next")`)).toBe(true);
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n181.md"`)).toBe(true);
   }, 60_000);
 
   test("MK8: Open with appears with usual marker when 2+ apps open the file type (desktop popover & phone sheet)", async () => {
@@ -1115,25 +1111,24 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       // 1. Desktop direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` (replaceState) -> reload keeps Plan.md!
       await page!.go(`${origin}/atoms/${w.shopping}`);
       const shoppingReady = await page!.until(
-        `document.querySelector(".explorer-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('button[aria-label="Previous"]:not(:disabled)') !== null`,
+        `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Shopping.txt" && document.querySelector(".explorer-content")?.hasAttribute("data-prev")`,
       );
       if (!shoppingReady) {
         const dbg = await page!.evaluate(`({
           path: location.pathname,
-          title: document.querySelector(".explorer-title")?.textContent?.trim() ?? null,
-          prevDisabled: document.querySelector('button[aria-label="Previous"]')?.disabled ?? null,
-          nextDisabled: document.querySelector('button[aria-label="Next"]')?.disabled ?? null,
+          title: document.querySelector(".crumbs .crumb-last")?.textContent?.trim() ?? null,
           treeRows: [...document.querySelectorAll('[role="treeitem"] .tree-name')].map(e => e.textContent?.trim()),
           active: document.activeElement ? { tag: document.activeElement.tagName, cls: document.activeElement.className } : null,
         })`);
-        throw new Error(`Direct link to Shopping.txt did not enable Previous: ${JSON.stringify(dbg)}`);
+        throw new Error(`Direct link to Shopping.txt did not show title: ${JSON.stringify(dbg)}`);
       }
       const histLenBefore = await page!.evaluate<number>(`history.length`);
-      await page!.evaluate(`document.querySelector('button[aria-label="Previous"]').click()`);
-      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
       expect(await page!.evaluate<number>(`history.length`)).toBe(histLenBefore);
       await page!.send("Page.reload", {});
-      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
 
       // 2. Phone direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` -> reload keeps Plan.md!
       await setEnv(390, 844, true);
@@ -1386,6 +1381,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 2`)).toBe(true);
+      await page!.evaluate(`if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Info"]')?.click()`);
       await page!.evaluate(`(() => {
         const rows = [...document.querySelectorAll('.atoms-list-row')];
         rows[0]?.click();
@@ -1399,6 +1395,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       expect(await clickWhen(page!, `document.querySelector('button[aria-label="Hide side bar"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('.shell.wide.rail') !== null`)).toBe(true);
+      await page!.evaluate(`if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Info"]')?.click()`);
       expect(await page!.until(`(() => { const el = document.querySelector('.shell-foot') ?? document.querySelector('.atoms-selection-bar'); const sw = document.querySelector('.side-bar').getBoundingClientRect().width; return el && el.getBoundingClientRect().left < ${wideLeft} - 20 && el.getBoundingClientRect().left >= sw; })()`)).toBe(true);
       await clickWhen(page!, `document.querySelector('button[aria-label="Show side bar"]')`);
     });
@@ -1606,6 +1603,8 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       // 2. Desktop views loop: List, Columns, Tiles, Explorer tree, and Bin all scroll clear above the floating foot.
       const selectTwoIn = async (rowSel: string) => {
+        // Close Info if open so the floating SelectionBar appears (bar shows only when no Info panel is open).
+        await page!.evaluate(`if (document.querySelector('.atoms-info-pane, #atoms-columns-inspector')) document.querySelector('button[aria-label="Info"]')?.click()`);
         await page!.evaluate(`(() => {
           const rows = [...document.querySelectorAll(${JSON.stringify(rowSel)})].filter(r => r.textContent?.includes("Item "));
           rows[0]?.click();

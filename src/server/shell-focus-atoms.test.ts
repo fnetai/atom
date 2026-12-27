@@ -446,6 +446,9 @@ describe("Focus Atoms integration", () => {
     expect(crumbsOf([dir, folder])).toEqual([]);
     const deep = crumbsOf([dir, folder, sub]);
     expect(deep.map(c => c.label)).toEqual(["Renovation", "Kitchen"]);
+    const note = { ...sub, id: "Fil000000001", name: "Plan.md", type: "atom.file.markdown" };
+    expect(crumbsOf([dir, folder, note]).map(c => c.label)).toEqual(["Plan.md"]);
+    expect(crumbsOf([dir, folder, sub, note]).map(c => c.label)).toEqual(["Renovation", "Kitchen", "Plan.md"]);
     expect(typeof deep[0]!.onClick).toBe("function");
     expect(deep[1]!.current).toBe(true);
   });

@@ -10,7 +10,7 @@ import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, followWatch, nextFrames, openChrome, pressFindKey, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, typeInPage, untilLaidOut, watchReady, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
@@ -40,6 +40,18 @@ async function adminAsk(method: string, path: string, body?: unknown): Promise<{
   });
   const text = await res.text();
   return { status: res.status, body: text === "" ? null : JSON.parse(text) };
+}
+
+/** Presses Move to Bin's key as this system has it. */
+async function pressBinKey(): Promise<void> {
+  const mac = await page!.evaluate<boolean>(`/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)`);
+  if (mac) {
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, modifiers: 4 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, modifiers: 4 });
+  } else {
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+  }
 }
 
 async function setViewport(
@@ -188,6 +200,7 @@ beforeAll(async () => {
   });
 
   page = await openChrome(chrome);
+  await followWatch(page);
   await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await setViewport(1280, 800);
   await signIn();
@@ -238,8 +251,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Wait for `+ New` permission check to settle so top bar width is steady across all 4 views, then measure ⓘ position.
     expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
-    expect(await untilLaidOut(page!, '.top-bar button[aria-label="About"]')).toBe(true);
-    const infoLeft = () => page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="About"]').getBoundingClientRect().left)`);
+    expect(await untilLaidOut(page!, '.top-bar button[aria-label="Info"]')).toBe(true);
+    const infoLeft = () => page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="Info"]').getBoundingClientRect().left)`);
     const leftExplorer = await infoLeft();
 
     // Switch to List -> Tiles -> Columns -> verify ⓘ stays at the exact same pixel and Columns toggles panel with ⓘ.
@@ -252,16 +265,16 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // In Columns: ⓘ toggles the right inspector panel off and back on.
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".inspector-pane")`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
     expect(await page!.until(`!document.querySelector(".inspector-pane")`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
     expect(await page!.until(`!!document.querySelector(".inspector-pane")`)).toBe(true);
 
     // Switch to List at wide viewport (1440×900 -> pane >= 1,100px): Information panel auto-opens, and explicit close persists for session.
     await setViewport(1440, 900);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-list-pane") !== null && document.querySelector(".atoms-info-pane") !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
     expect(await page!.until(`!document.querySelector(".atoms-info-pane")`)).toBe(true);
     // Switching Tiles -> List respects explicit close for this session.
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
@@ -296,55 +309,105 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await setViewport(1280, 800);
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
 
-    // 1. Direct file link `/atoms/<md1>` opens straight into Open surface (tree hidden, Back returns to folder).
+    // 1a. Direct file link `/atoms/<md1>` with Explorer chosen opens inside Explorer with its tree (no Open surface, no Previous/Next).
+    await page!.go(`${origin}/atoms/${ids.md1}`);
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.querySelector(".explorer-tree-pane") !== null && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".open-surface")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector('button[aria-label="Previous"]') === null && document.querySelector('button[aria-label="Next"]') === null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.title`)).toContain("alpha.md");
+
+    // 1b. Direct file link `/atoms/<md1>` with List chosen opens straight into Open surface (tree hidden, chevron-only Back returns to folder, Prev/Next present).
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/`);
     await page!.go(`${origin}/atoms/${ids.md1}`);
     expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".explorer-tree-pane")`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".explorer-back")?.textContent?.trim() ?? ""`)).toBe("");
+    expect(await page!.evaluate<string>(`document.querySelector(".explorer-back")?.getAttribute("aria-label") ?? ""`)).toBe("Back to Notes");
+    expect(await page!.evaluate<boolean>(`document.querySelector('button[aria-label="Previous"]') !== null && document.querySelector('button[aria-label="Next"]') !== null`)).toBe(true);
+    // File name stays on screen and readable at 820 and 1440.
+    for (const w of [820, 1440]) {
+      await setViewport(w, 800);
+      expect(await page!.evaluate<boolean>(`(() => {
+        const name = document.querySelector(".crumbs .crumb-last");
+        const bar = document.querySelector(".top-bar");
+        if (!name || !bar) return false;
+        const nr = name.getBoundingClientRect();
+        const br = bar.getBoundingClientRect();
+        return nr.width >= 24 && nr.left >= br.left && nr.right <= br.right + 1;
+      })()`)).toBe(true);
+    }
+    // Direct link time stays uncut at 1440 (bar meta never squeezed by crumbs-host).
+    expect(
+      await page!.evaluate<boolean>(`(() => {
+        const meta = document.querySelector(".atoms-bar-meta");
+        const when = document.querySelector(".atoms-bar-when");
+        if (!meta) return false;
+        if (when && when.scrollWidth > when.clientWidth + 0.5) return false;
+        return meta.scrollWidth <= meta.clientWidth + 0.5;
+      })()`),
+    ).toBe(true);
+    await setViewport(1280, 800);
     await page!.evaluate(`document.querySelector(".explorer-back").click()`);
-    expect(await page!.until(`location.pathname === "/atoms/${ids.notes}" && document.querySelector(".atoms-explorer") !== null && !document.querySelector(".open-surface")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.notes}" && document.querySelector(".atoms-list-grid") !== null && !document.querySelector(".open-surface")`)).toBe(true);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.querySelector(".explorer-tree-pane") !== null`)).toBe(true);
+    // Explorer has no Previous/Next buttons in the bar (the tree steps between files).
+    expect(await page!.evaluate<boolean>(`document.querySelector('button[aria-label="Previous"]') === null && document.querySelector('button[aria-label="Next"]') === null`)).toBe(true);
 
-    // 2. Clicking a folder in Explorer chooses it (shows info panel at right with no duplicate heading) AND toggles open/closed.
+    // 2. Clicking a folder in Explorer chooses it (shows its contents as List rows, facts behind Info) AND toggles open/closed.
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Subfolder")`)).toBe(true);
     const histBefore = await page!.evaluate<number>(`history.length`);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Subfolder").click()`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "nested.md")`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Subfolder" && document.querySelector(".explorer-info-wrap .inspector") !== null`)).toBe(true);
-    // No duplicate heading in folder info panel when explorer-bar already displays the title.
-    expect(await page!.evaluate<boolean>(`!document.querySelector(".explorer-info-wrap .inspector-name")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "nested.md") && document.querySelector(".explorer-content")?.hasAttribute("data-next")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Subfolder" && [...document.querySelectorAll(".explorer-folder-pane .list-name-text")].some(e => e.textContent?.trim() === "nested.md")`)).toBe(true);
+    // Folder facts are behind the Info button, not inline beside its rows.
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".explorer-info-wrap .inspector")`)).toBe(true);
 
     // 3. Selecting `nested.md` inside `Subfolder` updates URL via replaceState (no extra history step), so reload restores it!
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "nested.md").click()`);
-    expect(await page!.until(`location.pathname === "/atoms/${ids.sub}" && document.querySelector(".explorer-title")?.textContent?.trim() === "nested.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.sub}" && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "nested.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     expect(await page!.evaluate<number>(`history.length`)).toBe(histBefore);
     await page!.reload();
-    expect(await page!.until(`location.pathname === "/atoms/${ids.sub}" && document.querySelector(".explorer-title")?.textContent?.trim() === "nested.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.sub}" && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "nested.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
 
-    // 4. Prev/Next across folders updates crumbs and `way` cleanly.
+    // 4. Prev/Next across folders updates the title and the place (how much of the way is folded depends on the room).
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Subfolder")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Subfolder").click()`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "nested.md")`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.explorer-bar button[aria-label="Next"]').click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "nested.md" && (document.querySelector(".crumbs")?.textContent ?? "").includes("Subfolder")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "nested.md") && document.querySelector(".explorer-content")?.hasAttribute("data-next") && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Subfolder"`)).toBe(true);
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "nested.md" && location.pathname === "/atoms/${ids.sub}"`)).toBe(true);
 
     // 5. No-app atom (`mystery.bin`) shows Information panel + "No app opens this type." + closed "More" + "Show source" last.
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "mystery.bin").click()`);
     expect(await page!.until(`document.querySelector(".explorer-info-wrap")?.textContent?.includes("No app opens this type.")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".inspector dt")].some(d => d.textContent === "Revision")`)).toBe(true);
+    // Inspector "…" menu omits "Info" while Info is open.
+    expect(await clickWhen(page!, `document.querySelector('[data-live-id="inspector:actions"]')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.atom-menu') !== null`)).toBe(true);
+    const inspMenuLabels = await page!.evaluate<string[]>(`[...document.querySelectorAll('.atom-menu [role="menuitem"]')].map(el => el.querySelector('.atom-menu-label')?.textContent?.trim() ?? "")`);
+    expect(inspMenuLabels).not.toContain("Info");
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    expect(await page!.until(`document.querySelector('.atom-menu') === null`)).toBe(true);
     await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
     expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(d => d.textContent === "Revision")`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`!!document.querySelector(".inspector .source-part button")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".explorer-info-wrap .inspector-more-part .source-part button")`)).toBe(true);
 
-    // 6. Edit a Markdown file, leave unsaved draft by moving on in tree -> asks nothing, marks "Draft", returning shows `.draft-bar` with "Continue".
+    // 6. Edit a Markdown file, leave unsaved draft by moving on in tree -> asks nothing, marks "Draft", returning replaces Edit with "Continue draft" (no band).
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "draft-note.md").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "draft-note.md" && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
-    // Write a draft via API (same endpoint the editor uses) to test Draft mark + `.draft-bar` deterministically.
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "draft-note.md" && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+    // Write a draft via API (same endpoint the editor uses) to test Draft mark + "Continue draft" deterministically.
     expect((await adminAsk("PUT", `/api/v1/atoms/${ids.editTarget}/draft`, { text: "Unsaved draft body", revision: 1, base: null })).status).toBe(200);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "alpha.md").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md"`)).toBe(true);
     await page!.reload();
     expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "draft-note.md" && r.querySelector(".tree-draft")?.textContent === "Draft")`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".draft-bar .draft-bar-text")?.textContent === "You have a draft that is not saved" && document.querySelector(".draft-bar .draft-bar-action")?.textContent === "Continue"`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Continue draft") && !document.querySelector(".draft-bar")`)).toBe(true);
     // Clean up draft so later tests start fresh.
     await adminAsk("DELETE", `/api/v1/atoms/${ids.editTarget}/draft`);
 
@@ -408,8 +471,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Returning order to Name ascending immediately clears TOO_MANY_SORT_SENTENCE!
     await page!.evaluate(`document.querySelector('.top-bar button[aria-label="More"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent?.includes("Order by Name"))`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll("dialog .row")].find(r => r.textContent?.includes("Order by Name")).click()`);
+    expect(await page!.until(`[...document.querySelectorAll('dialog [aria-label="Order by"] .row-title')].some(t => t.textContent?.startsWith("Name"))`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll('dialog [aria-label="Order by"] .row')].find(r => r.textContent?.trim().startsWith("Name")).click()`);
     expect(await page!.until(`!(document.querySelector(".banner.info")?.textContent ?? "").includes(${JSON.stringify(TOO_MANY_SORT_SENTENCE)})`)).toBe(true);
 
     // Switch to Explorer on 1,005-item folder: verify virtualized tree (< 80 treeitems) & aria-setsize="-1" while paginated.
@@ -431,7 +494,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Subfolder")`)).toBe(true);
     await page!.evaluate(`window.__treeEl = document.querySelector('[role="tree"]')`);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Subfolder").click()`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "nested.md")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "nested.md") && document.querySelector(".explorer-content")?.hasAttribute("data-next")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector('[role="tree"]') === window.__treeEl`)).toBe(true);
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
   }, 60_000);
@@ -512,15 +575,15 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await Bun.sleep(25);
     }
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-victim.md").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-victim.md"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-victim.md"`)).toBe(true);
     expect((await adminAsk("DELETE", `/api/v1/atoms/${victim1}`)).status).toBe(200);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() !== "aaa-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "aaa-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
 
     // 3. Remote delete while actively EDITING keeps edit frame open + shows warning banner (never discards typed text!).
     const editVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-edit-victim.md", type: "atom.file.markdown", text: "keep this text" } })).body.id as Id;
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-victim.md")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-victim.md").click()`);
-    expect(await clickWhen(page!, `document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-edit-victim.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-edit-victim.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     expect((await adminAsk("DELETE", `/api/v1/atoms/${editVictim}`)).status).toBe(200);
     expect(await page!.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
@@ -530,10 +593,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-local-victim.md")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-local-victim.md").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-local-victim.md"`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
-    expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-info-pane .row.action")].find(r => r.textContent?.trim() === "Move to Bin")`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".bin-toast .bin-toast-undo") !== null && document.querySelector(".explorer-title")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-local-victim.md"`)).toBe(true);
+    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('[data-live-id="inspector:actions"]')`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu-item")].find(r => r.textContent?.includes("Move to Bin"))`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".bin-toast .bin-toast-undo") !== null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
     expect(await atom!.kernel.get(localVictim)).toBeNull();
   }, 60_000);
 
@@ -557,7 +621,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     })()`);
 
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "md-000.md").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "md-000.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "md-000.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     await page!.evaluate(`window.__openCount = 0; document.querySelector('[role="treeitem"].selected').focus();`);
 
     const walkTimes = await page!.evaluate<number[]>(`(async () => {
@@ -582,7 +646,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       }
       return times;
     })()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "md-040.md"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "md-040.md"`)).toBe(true);
     expect(await page!.until(`window.__openCount >= 1 && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     // timer-wait: confirm 60 ms rest debounce does not fire extra opens after md-040.md settles
     await Bun.sleep(150);
@@ -604,7 +668,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       const prevSrc = await page!.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
       const t0 = performance.now();
       await key("ArrowDown", "ArrowDown", 40);
-      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === ${JSON.stringify(targetName)} && window.__openCount > ${beforeOpens} && document.querySelector("iframe.app-frame") !== null && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(prevSrc)}`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === ${JSON.stringify(targetName)} && window.__openCount > ${beforeOpens} && document.querySelector("iframe.app-frame") !== null && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(prevSrc)}`)).toBe(true);
       samples.push(performance.now() - t0);
     }
     samples.sort((a, b) => a - b);
@@ -648,12 +712,12 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       row.click();
       row.focus();
     })()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n098.txt"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n098.txt"`)).toBe(true);
     await key("ArrowDown", "ArrowDown", 40);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n099.txt"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n099.txt"`)).toBe(true);
     await key("ArrowDown", "ArrowDown", 40);
     // Must load page 2 and land directly on n100.txt — never jump over n100..n119 onto BetaSibling!
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n100.txt"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "n100.txt"`)).toBe(true);
     await expectFocus(page!, `document.activeElement?.querySelector?.(".tree-name")?.textContent?.trim() === "n100.txt"`);
   }, 60_000);
 
@@ -705,7 +769,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     }
     const watchesBeforeClick = atom!.watch.watchCount;
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-live-read.txt").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-live-read.txt" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-live-read.txt" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     expect(await untilInAppFrame(`(document.body?.innerText ?? "").includes("version one")`)).toBe(true);
     const watchDeadline = Date.now() + 5000;
     while (atom!.watch.watchCount < watchesBeforeClick + 1 && Date.now() < watchDeadline) {
@@ -879,14 +943,16 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await key("Enter", "Enter", 13);
     expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null && document.activeElement?.getAttribute?.("data-view") === "tiles"`)).toBe(true);
 
-    // 6. Folder "Show source" lives inside "More" disclosure (not exposed before expanding More).
+    // 6. Folder "Show source" lives inside Info -> "More" disclosure (not exposed before expanding More).
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Subfolder").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Subfolder" && document.querySelector(".explorer-info-wrap .inspector-more-part button") !== null`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`!document.querySelector(".explorer-info-wrap .source-part")`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".explorer-info-wrap .inspector-more-part button").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-info-wrap .inspector-more-part .source-part button")?.textContent === "Show source"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Subfolder" && document.querySelector(".explorer-folder-pane") !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
+    expect(await page!.until(`document.querySelector(".atoms-info-pane .inspector-more-part button") !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".atoms-info-pane .source-part")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".atoms-info-pane .inspector-more-part button").click()`);
+    expect(await page!.until(`document.querySelector(".atoms-info-pane .inspector-more-part .source-part button")?.textContent === "Show source"`)).toBe(true);
   }, 60_000);
 
   test("unified desktop place-focus rule (a–d): nested Explorer reload, folder-place reload, List/Tiles/Columns Enter & empty folder, and Back out of folder all keep arrow navigation working", async () => {
@@ -906,11 +972,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await page!.go(`${origin}/atoms/${innerId}`);
       expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent?.trim() === "deep1.txt")`)).toBe(true);
       await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "deep1.txt").click()`);
-      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "deep1.txt"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "deep1.txt"`)).toBe(true);
       await page!.reload();
       expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(deep1Id)}`)).toBe(true);
       await key("ArrowDown", "ArrowDown", 40);
-      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(deep2Id)} && document.querySelector(".explorer-title")?.textContent?.trim() === "deep2.txt"`)).toBe(true);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(deep2Id)} && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "deep2.txt"`)).toBe(true);
 
       // (b) Explorer: folder (AA-Nest) is the place with nothing chosen, reload -> focus lands on AA-Nest's own row,
       //     and ArrowDown moves choice into AA-Nest's first child (EmptySub)!
@@ -919,7 +985,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await page!.reload();
       expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(nestId)}`)).toBe(true);
       await key("ArrowDown", "ArrowDown", 40);
-      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(emptySubId)} && document.querySelector(".explorer-title")?.textContent?.trim() === "EmptySub"`)).toBe(true);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(emptySubId)} && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "EmptySub"`)).toBe(true);
 
       // (c) List: Enter on folder AA-Nest enters it and focuses first row (EmptySub); ArrowDown moves choice to Inner!
       //     And (d) List: Back out of AA-Nest returns to My Atoms with focus on AA-Nest (NOT title), and ArrowDown moves choice to AB-Sibling!
@@ -1085,6 +1151,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     }
     expect(scrollAudit.checked).toBeGreaterThanOrEqual(steps - 5);
     expect(scrollAudit.maxDrift).toBeLessThanOrEqual(0.5);
+    await page!.evaluate(`localStorage.removeItem("atom.side-bar")`);
   }, 60_000);
   test("rapid view switching followed by immediate reload keeps the last chosen view via pagehide keepalive", async () => {
     await setViewport(1280, 800);
@@ -1234,6 +1301,1121 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
     expect(await rowNames()).toEqual(["alpha", "drafts", "file 2", "file 10", "Work"]);
   }, 60_000);
+
+  test("UX5, PA3: held /can/atom.create keeps view switch and phone Search still, then closes up when refused", async () => {
+    const parentBox = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "StillBarBox", type: "atom.folder" } })).id;
+    const allowBox = (await atom!.kernel.create({ parent_id: parentBox, doc: { name: "AllowFolder", type: "atom.folder" } })).id;
+    const denyBox = (await atom!.kernel.create({ parent_id: parentBox, doc: { name: "DenyFolder", type: "atom.folder" } })).id;
+    const phoneBox = (await atom!.kernel.create({ parent_id: parentBox, doc: { name: "PhoneAllow", type: "atom.folder" } })).id;
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+    // Desktop 1280×800: hold /can/atom.create for AllowFolder -> view switch stays at the exact same x before and after release.
+    await setViewport(1280, 800, { touch: false });
+    await page!.go(`${origin}/atoms/${parentBox}`);
+    expect(await page!.until(`document.querySelector('[data-list-id="${allowBox}"]') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__origCanFetch = window.fetch.bind(window);
+      window.__heldResolvers = [];
+      window.__denyNext = false;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/can/atom.create")) {
+          const res = await window.__origCanFetch(input, init);
+          await new Promise(resolve => window.__heldResolvers.push(resolve));
+          if (window.__denyNext) {
+            return new Response(JSON.stringify({ "atom.create": false }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return res;
+        }
+        return window.__origCanFetch(input, init);
+      };
+    })()`);
+    try {
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-list-id="${allowBox}"]');
+        row?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      })()`);
+      expect(await page!.until(`window.__heldResolvers.length >= 1 && document.querySelector('.atoms-new-placeholder') !== null`)).toBe(true);
+      const beforeX = await page!.evaluate<{ left: number; right: number }>(`(() => {
+        const r = document.querySelector('.view-switch').getBoundingClientRect();
+        return { left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10 };
+      })()`);
+      await page!.evaluate(`window.__heldResolvers.splice(0).forEach(fn => fn())`);
+      expect(await page!.until(`document.querySelector('button.atoms-new-btn[aria-label="New"]') !== null && document.querySelector('.atoms-new-placeholder') === null`)).toBe(true);
+      const afterX = await page!.evaluate<{ left: number; right: number }>(`(() => {
+        const r = document.querySelector('.view-switch').getBoundingClientRect();
+        return { left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10 };
+      })()`);
+      expect(afterX).toEqual(beforeX);
+
+      // Refusal closes up the reserved slot once answered (navigate via breadcrumb so fetch hook stays live).
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.crumbs .crumb')].find(b => b.textContent.trim() === "StillBarBox")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-list-id="${denyBox}"]') !== null`)).toBe(true);
+      await page!.evaluate(`window.__denyNext = true;`);
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-list-id="${denyBox}"]');
+        row?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      })()`);
+      expect(await page!.until(`window.__heldResolvers.length >= 1 && document.querySelector('.atoms-new-placeholder') !== null`)).toBe(true);
+      await page!.evaluate(`window.__heldResolvers.splice(0).forEach(fn => fn())`);
+      expect(await page!.until(`document.querySelector('.atoms-new-placeholder') === null && document.querySelector('button.atoms-new-btn[aria-label="New"]') === null`)).toBe(true);
+
+      // Phone 390×844: hold /can/atom.create for PhoneAllow -> Search button stays at the exact same x.
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.crumbs .crumb')].find(b => b.textContent.trim() === "StillBarBox")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-list-id="${phoneBox}"]') !== null`)).toBe(true);
+      await setViewport(390, 844, { touch: true });
+      await page!.evaluate(`window.__denyNext = false;`);
+      expect(await clickWhen(page!, `document.querySelector('[data-live-id="${phoneBox}"]')`)).toBe(true);
+      expect(await page!.until(`window.__heldResolvers.length >= 1 && document.querySelector('.atoms-new-placeholder') !== null`)).toBe(true);
+      const phoneBeforeX = await page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="Search"]').getBoundingClientRect().left * 10) / 10`);
+      await page!.evaluate(`window.__heldResolvers.splice(0).forEach(fn => fn())`);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null && document.querySelector('.atoms-new-placeholder') === null`)).toBe(true);
+      const phoneAfterX = await page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="Search"]').getBoundingClientRect().left * 10) / 10`);
+      expect(phoneAfterX).toBe(phoneBeforeX);
+    } finally {
+      await page!.evaluate(`if (window.__origCanFetch) { window.fetch = window.__origCanFetch; delete window.__origCanFetch; } delete window.__heldResolvers; delete window.__denyNext;`);
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("UX5: view switch stays mounted while switching between Atoms views", async () => {
+    await setViewport(1280, 800, { touch: false });
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector('.view-switch') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__switchVanished = false;
+      window.__switchObs = new MutationObserver(() => {
+        if (!document.querySelector('.view-switch')) window.__switchVanished = true;
+      });
+      window.__switchObs.observe(document.body, { childList: true, subtree: true });
+    })()`);
+    try {
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-tiles-pane') !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-columns') !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`window.__switchVanished`)).toBe(false);
+    } finally {
+      await page!.evaluate(`window.__switchObs?.disconnect(); delete window.__switchObs; delete window.__switchVanished;`);
+    }
+  }, 60_000);
+
+  test("Explorer focus with tree folded away: auto-folded reload and entering/leaving Focus keep focus on the title", async () => {
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "alpha.md")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+
+    // Narrow viewport (720x800) auto-folds the tree on reload: focus lands on the title heading, not body.
+    await setViewport(720, 800);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".explorer-tree-pane")`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true`, { label: "auto-folded reload focuses title" });
+
+    // Restore wide viewport for manual fold + Focus enter/leave checks.
+    await setViewport(1280, 800);
+    expect(await page!.until(`document.querySelector(".explorer-tree-pane") !== null`)).toBe(true);
+
+    // Fold the tree away so no row is visible.
+    expect(await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".explorer-tree-pane")`)).toBe(true);
+
+    // Enter Focus and leave Focus with the tree folded: focus stays on the title, never body.
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-bar-actions .button.quiet")].find(b => b.textContent?.trim() === "Focus")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches("h1.focus-title, .focus-title-btn, h1.top-bar-title") === true`, { label: "entering Focus with tree folded focuses title" });
+
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".focus-desk button")].find(b => b.textContent?.trim() === "Leave Focus")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".focus-desk.focus-on") === null`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true`, { label: "leaving Focus with tree folded focuses title" });
+
+    // Restore tree open for later runs.
+    await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`);
+  }, 45_000);
+
+  test("Explorer folder rows open directly without selection, restore menu focus, handle double-click once, and move focus to tree or title", async () => {
+    await setViewport(1280, 800, { touch: false });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length >= 3`)).toBe(true);
+
+    // No aria-selected / selected class on Explorer folder rows.
+    expect(await page!.evaluate<number>(`document.querySelectorAll('.explorer-folder-pane .atoms-list-row[aria-selected="true"], .explorer-folder-pane .atoms-list-row.selected').length`)).toBe(0);
+
+    // "…" menu + Escape returns focus to "…" and does not open the row.
+    const alphaDots = `[...document.querySelectorAll('.explorer-folder-pane .atoms-list-row')].find(r => r.textContent?.includes("alpha.md"))?.querySelector(".row-dots-btn")`;
+    expect(await clickWhen(page!, alphaDots)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+    await key("Escape", "Escape", 27);
+    expect(await page!.until(`document.querySelector(".atom-menu") === null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() ?? ""`)).toBe("Notes");
+    await expectFocus(page!, `document.activeElement === (${alphaDots})`, { label: "Escape from folder row menu restores focus to dots button" });
+
+    // Right-click menu + Escape returns focus to the row and does not open it.
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.explorer-folder-pane .atoms-list-row')].find(r => r.textContent?.includes("beta.md"));
+      row.focus();
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10 }));
+    })()`);
+    expect(await page!.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+    await key("Escape", "Escape", 27);
+    expect(await page!.until(`document.querySelector(".atom-menu") === null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() ?? ""`)).toBe("Notes");
+    await expectFocus(page!, `document.activeElement?.textContent?.includes("beta.md") === true && document.activeElement?.classList.contains("atoms-list-row")`, { label: "Escape from context menu restores focus to row" });
+
+    // Double-click on a subfolder via two real mouse presses at one point (waiting for child rows between press 1 and 2) opens 1 level only.
+    const subPt = await page!.evaluate<{ x: number; y: number }>(`(() => {
+      const row = [...document.querySelectorAll('.explorer-folder-pane .atoms-list-row')].find(r => r.textContent?.includes("Subfolder"));
+      const r = row.getBoundingClientRect();
+      return { x: Math.round(r.left + 40), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    // mouse-at: intentionally pressing the exact same coordinates to verify the second click of a double-click cannot open the child row that replaces Subfolder
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: subPt.x, y: subPt.y, button: "left", buttons: 1, clickCount: 1 });
+    // mouse-at: matching release at same point
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: subPt.x, y: subPt.y, button: "left", buttons: 0, clickCount: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Subfolder" && [...document.querySelectorAll(".explorer-folder-pane .list-name-text")].some(e => e.textContent?.trim() === "nested.md")`)).toBe(true);
+    // mouse-at: second click of double-click at same coordinates while nested.md is now drawn there
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: subPt.x, y: subPt.y, button: "left", buttons: 1, clickCount: 2 });
+    // mouse-at: matching release for second click
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: subPt.x, y: subPt.y, button: "left", buttons: 0, clickCount: 2 });
+    await nextFrames(page!, 2);
+    expect(await page!.evaluate<string>(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() ?? ""`)).toBe("Subfolder");
+    await expectFocus(page!, `document.activeElement?.matches('[role="treeitem"]') === true && document.activeElement?.textContent?.includes("Subfolder") === true`, { label: "double-click leaves focus on tree row" });
+    await key("ArrowDown", "ArrowDown", 40);
+    await expectFocus(page!, `document.activeElement?.matches('[role="treeitem"]') === true && document.activeElement?.textContent?.includes("nested.md") === true`, { label: "ArrowDown works in tree after double-click" });
+
+    // Back returns from the opened folder row step back to Notes (history pushed by folder row open).
+    await page!.evaluate(`history.back()`);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Notes"`)).toBe(true);
+
+    // Go back to Notes; press row by mouse focus + Enter moves focus to tree row and arrow moves to next.
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length >= 3 && [...document.querySelectorAll('[role="treeitem"]')].some(r => r.textContent?.includes("alpha.md"))`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.explorer-folder-pane .atoms-list-row')].find(r => r.textContent?.includes("alpha.md"));
+      row.focus();
+    })()`);
+    await key("Enter", "Enter", 13);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches('[role="treeitem"]') === true && document.activeElement?.textContent?.includes("alpha.md") === true`, { label: "Enter on folder row moves focus to tree row" });
+    await key("ArrowDown", "ArrowDown", 40);
+    await expectFocus(page!, `document.activeElement?.matches('[role="treeitem"]') === true && document.activeElement?.textContent?.includes("beta.md") === true`, { label: "ArrowDown moves from focused tree row to next" });
+
+    // Space on folder row with tree folded away moves focus to .top-bar-title.
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector("[data-tree-toggle]") !== null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".explorer-tree-pane") && document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length >= 3`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.explorer-folder-pane .atoms-list-row')].find(r => r.textContent?.includes("beta.md"));
+      row.focus();
+    })()`);
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " ", unmodifiedText: " " });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "beta.md"`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true`, { label: "Space with tree folded focuses title" });
+
+    // Restore tree open.
+    await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`);
+  }, 60_000);
+
+  test("List view keeps a dedicated 44px touch actions column visible when Kind hides at narrow widths", async () => {
+    await setViewport(720, 800, { touch: true });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelectorAll(".atoms-list-row .row-dots-btn").length >= 3`)).toBe(true);
+    const check = await page!.evaluate<{ kindHidden: boolean; opacity: string; w: number; h: number }>(`(() => {
+      const row = document.querySelector(".atoms-list-row");
+      const kind = row.querySelector(".col-kind");
+      const btn = row.querySelector(".row-dots-btn");
+      const r = btn.getBoundingClientRect();
+      return {
+        kindHidden: getComputedStyle(kind).display === "none",
+        opacity: getComputedStyle(btn).opacity,
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+      };
+    })()`);
+    expect(check.kindHidden).toBe(true);
+    expect(check.opacity).toBe("1");
+    expect(check.w).toBeGreaterThanOrEqual(44);
+    expect(check.h).toBeGreaterThanOrEqual(44);
+    expect(await clickWhen(page!, `document.querySelector(".atoms-list-row .row-dots-btn")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+    await key("Escape", "Escape", 27);
+    await setViewport(1280, 800, { touch: false });
+  }, 45_000);
+
+  test("Bar separator preserves spaces and narrow 820px bar keeps file name >= 8rem without overlapping Edit", async () => {
+    const longName = "alexandra.christopher.montgomery.long@atom.example";
+    const longUser = (await atom!.kernel.create({ parent_id: (await atom!.kernel.byUrn("users"))!.id, doc: { name: longName, type: "atom.user" } })).id;
+    const longFile = (
+      await atom!.kernel.create(
+        { parent_id: ids.notes!, doc: { name: "quarterly-notes.md", type: "atom.file.markdown", text: "Hello" } },
+        longUser,
+      )
+    ).id;
+    try {
+      await setViewport(1440, 900, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      // Short last crumb sits right next to its "›" separator at 1440 (no centred gap from min-width).
+      await page!.go(`${origin}/atoms/${ids.sub}`);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Subfolder" && document.querySelectorAll(".crumbs .crumb-gap").length > 0`)).toBe(true);
+      const shortGap = await page!.evaluate<number>(`(() => {
+        const gaps = document.querySelectorAll(".crumbs .crumb-gap");
+        const sep = gaps[gaps.length - 1];
+        const last = document.querySelector(".crumbs .crumb-last");
+        const range = document.createRange();
+        range.selectNodeContents(last);
+        return Math.round(range.getBoundingClientRect().left - sep.getBoundingClientRect().right);
+      })()`);
+      expect(shortGap).toBeLessThanOrEqual(16);
+
+      await page!.go(`${origin}/atoms/${longFile}`);
+      expect(await page!.until(`document.querySelector(".atoms-bar-sep") !== null && document.querySelector(".atoms-bar-by")?.textContent?.includes("alexandra")`)).toBe(true);
+      expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".atoms-bar-sep")).whiteSpace`)).toBe("pre");
+      const wideGeo = await page!.evaluate<{ overlap: boolean }>(`(() => {
+        const meta = document.querySelector(".atoms-bar-meta");
+        const edit = document.querySelector(".atoms-bar-actions .explorer-action-btn");
+        if (!meta || !edit) return { overlap: false };
+        const mr = meta.getBoundingClientRect();
+        const er = edit.getBoundingClientRect();
+        return { overlap: mr.width > 0 && mr.right > er.left + 0.5 && mr.left < er.right - 0.5 };
+      })()`);
+      expect(wideGeo.overlap).toBe(false);
+
+      await setViewport(820, 1180, { touch: false });
+      for (const path of [`/atoms/${longFile}`, `/atoms/${ids.notes!}`]) {
+        await page!.go(`${origin}${path}`);
+        if (path.endsWith(ids.notes!)) {
+          expect(await clickWhen(page!, `[...document.querySelectorAll(".explorer-folder-pane .atoms-list-row")].find(r => r.textContent?.includes("quarterly-notes.md"))`)).toBe(true);
+        }
+        expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "quarterly-notes.md" && document.querySelector(".crumbs .crumb-last").getBoundingClientRect().width >= 127 && document.querySelector(".atoms-bar-actions .explorer-action-btn") !== null`)).toBe(true);
+        await nextFrames(page!, 2);
+        const geo = await page!.evaluate<{ nameW: number; overlap: boolean }>(`(() => {
+          const name = document.querySelector(".crumbs .crumb-last");
+          const meta = document.querySelector(".atoms-bar-meta");
+          const edit = document.querySelector(".atoms-bar-actions .explorer-action-btn");
+          const nr = name.getBoundingClientRect();
+          const mr = meta ? meta.getBoundingClientRect() : null;
+          const er = edit.getBoundingClientRect();
+          const overlap = Boolean(mr && mr.width > 0 && mr.right > er.left + 0.5 && mr.left < er.right - 0.5);
+          return { nameW: nr.width, overlap };
+        })()`);
+        expect(geo.nameW).toBeGreaterThanOrEqual(127);
+        expect(geo.overlap).toBe(false);
+      }
+
+      // Narrow desktop widths 701, 744, 768, 800: crumbs end before Edit begins (by link and in Explorer).
+      for (const w of [701, 744, 768, 800]) {
+        await setViewport(w, 800, { touch: false });
+        for (const path of [`/atoms/${longFile}`, `/atoms/${ids.notes!}`]) {
+          await page!.go(`${origin}${path}`);
+          if (path.endsWith(ids.notes!)) {
+            expect(await clickWhen(page!, `[...document.querySelectorAll(".explorer-folder-pane .atoms-list-row")].find(r => r.textContent?.includes("quarterly-notes.md"))`)).toBe(true);
+          }
+          expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "quarterly-notes.md" && document.querySelector(".atoms-bar-actions .explorer-action-btn") !== null && document.querySelector(".crumbs-host") !== null`)).toBe(true);
+          expect(await page!.until(`(() => {
+            const host = document.querySelector(".crumbs-host");
+            const meta = document.querySelector(".atoms-bar-meta");
+            const edit = document.querySelector(".atoms-bar-actions .explorer-action-btn");
+            if (!host || !edit) return false;
+            const er = edit.getBoundingClientRect();
+            const hr = host.getBoundingClientRect();
+            const mr = meta ? meta.getBoundingClientRect() : null;
+            return hr.right <= er.left + 0.5 && !(mr && mr.width > 0 && mr.right > er.left + 0.5 && mr.left < er.right - 0.5);
+          })()`)).toBe(true);
+          const barCheck = await page!.evaluate<{ overlap: boolean; moreVisible: boolean; lastW: number }>(`(() => {
+            const host = document.querySelector(".crumbs-host");
+            const meta = document.querySelector(".atoms-bar-meta");
+            const edit = document.querySelector(".atoms-bar-actions .explorer-action-btn");
+            const last = document.querySelector(".crumbs .crumb-last");
+            const er = edit.getBoundingClientRect();
+            const hr = host.getBoundingClientRect();
+            const mr = meta ? meta.getBoundingClientRect() : null;
+            const overlap = hr.right > er.left + 0.5 || Boolean(mr && mr.width > 0 && mr.right > er.left + 0.5 && mr.left < er.right - 0.5);
+            return { overlap, moreVisible: Boolean(document.querySelector(".crumbs .crumb-more")), lastW: last.getBoundingClientRect().width };
+          })()`);
+          expect([w, path.endsWith(longFile) ? "link" : "explorer", barCheck.overlap]).toEqual([w, path.endsWith(longFile) ? "link" : "explorer", false]);
+          expect(barCheck.lastW).toBeGreaterThan(0);
+        }
+      }
+
+      // Explicitly verify omitMoreWhenTight hides "…" at 701px on the tighter Open surface (List view).
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await setViewport(701, 800, { touch: false });
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${longFile}`);
+      expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "quarterly-notes.md"`)).toBe(true);
+      await nextFrames(page!, 2);
+      expect(await page!.evaluate<boolean>(`Boolean(document.querySelector(".crumbs .crumb-more"))`)).toBe(false);
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      // At 1100px with a long author name, the change time is never clipped.
+      await setViewport(1100, 800, { touch: false });
+      await page!.go(`${origin}/atoms/${longFile}`);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "quarterly-notes.md"`)).toBe(true);
+      await nextFrames(page!, 2);
+      const timeClipped = await page!.evaluate<boolean>(`(() => {
+        const when = document.querySelector(".atoms-bar-when");
+        const meta = document.querySelector(".atoms-bar-meta");
+        if (!when || !meta) return false;
+        return when.scrollWidth > when.clientWidth + 0.5 || when.getBoundingClientRect().right > meta.getBoundingClientRect().right + 0.5;
+      })()`);
+      expect(timeClipped).toBe(false);
+    } finally {
+      await atom!.kernel.remove(longFile);
+      await atom!.kernel.remove(longUser);
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("binning rows in Explorer folder pane keeps focus in the pane, never takes the open folder, and Undo restores focus to the row", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "BinSafeDir", type: "atom.folder" } })).id;
+    const f1 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-1.txt", type: "atom.file.text", text: "1" } })).id;
+    const f2 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-2.txt", type: "atom.file.text", text: "2" } })).id;
+    const f3 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-3.txt", type: "atom.file.text", text: "3" } })).id;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("BinSafeDir"))`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 3`)).toBe(true);
+
+      // Bin two files by key > 550 ms apart: the parent folder MUST survive and focus must stay inside .explorer-folder-pane.
+      await page!.evaluate(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${f1}"]').focus()`);
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(600);
+      await pressBinKey();
+      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 2`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.closest(".explorer-folder-pane") !== null`, { label: "first bin keeps focus in folder pane" });
+
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(600);
+      await pressBinKey();
+      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 1`)).toBe(true);
+      expect(await atom!.kernel.get(dir)).not.toBeNull();
+      expect(await atom!.kernel.get(f1)).toBeNull();
+      expect(await atom!.kernel.get(f2)).toBeNull();
+      expect(await atom!.kernel.get(f3)).not.toBeNull();
+
+      // Undo the second bin: restored row returns and takes focus inside .explorer-folder-pane.
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".bin-toast button")].find(b => b.textContent?.trim() === "Undo")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${f2}"]') !== null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.closest(".explorer-folder-pane") !== null && document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(f2)}`, { label: "Undo focuses restored row in folder pane" });
+
+      // Bin via "…" menu on f2 and f3: folder survives, and emptying the folder focuses .explorer-folder-pane (never tree).
+      for (const id of [f2, f3]) {
+        expect(await clickWhen(page!, `document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"] .row-dots-btn')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu .atom-menu-item")].find(i => i.textContent?.includes("Move to Bin"))`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"]') === null`)).toBe(true);
+      }
+      expect(await atom!.kernel.get(dir)).not.toBeNull();
+      await expectFocus(page!, `document.activeElement?.classList.contains("explorer-folder-pane") === true`, { label: "emptying folder pane focuses pane itself" });
+    } finally {
+      await atom!.kernel.remove(dir).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("opening folder row clears tree multi-selection; Back with tree folded focuses title; Alt+Arrow moves tree focus only when in tree", async () => {
+    // 1. Multi-selection in tree beside open folder is cleared when opening a row from folder pane.
+    await setViewport(1280, 800, { touch: false });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length >= 3 && [...document.querySelectorAll('[role="treeitem"]')].some(r => r.textContent?.includes("alpha.md"))`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const a = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("alpha.md"));
+      const b = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("beta.md"));
+      a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      b.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    })()`);
+    expect(await page!.until(`JSON.stringify([...document.querySelectorAll('[role="treeitem"][aria-selected="true"]')].map(e => e.getAttribute("data-tree-id")).sort()) === ${JSON.stringify(JSON.stringify([ids.md1!, ids.md2!].sort()))} && document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length >= 3`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".explorer-folder-pane .atoms-list-row")].find(r => r.textContent?.includes("alpha.md"))`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+    expect(await page!.evaluate<number>(`document.querySelectorAll('[role="treeitem"][aria-selected="true"]').length`)).toBe(1);
+
+    // 2. Alt+ArrowDown moves focus ring to next tree row when focus was in tree, leaves focus elsewhere when outside.
+    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("alpha.md")).focus()`);
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 1 });
+    await expectFocus(page!, `document.activeElement?.matches('[role="treeitem"]') === true && document.activeElement?.textContent?.includes("beta.md") === true`, { label: "Alt+ArrowDown moves tree focus when in tree" });
+    await page!.evaluate(`document.querySelector("[data-tree-toggle]").focus()`);
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, modifiers: 1 });
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.hasAttribute("data-tree-toggle") === true`, { label: "Alt+ArrowUp leaves focus outside tree alone" });
+
+    // 3. Back from Home to Explorer with tree folded manually (1440) and auto-folded (720) focuses title.
+    for (const [w, h, manual] of [[1440, 900, true], [720, 800, false]] as const) {
+      await setViewport(w, h, { touch: false });
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${ids.notes}`);
+      if (manual) {
+        expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("alpha.md"))`)).toBe(true);
+        expect(await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`)).toBe(true);
+      } else {
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".explorer-folder-pane .atoms-list-row")].find(r => r.textContent?.includes("alpha.md"))`)).toBe(true);
+      }
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md" && !document.querySelector(".explorer-tree-pane")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll("nav a, nav button")].find(e => e.getAttribute("aria-label") === "Home" || e.textContent?.trim() === "Home")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "alpha.md" && !document.querySelector(".explorer-tree-pane")`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true`, { label: `Back from Home with folded tree (${w}) focuses title` });
+    }
+    await setViewport(1280, 800, { touch: false });
+  }, 60_000);
+
+  test("long tree reload focuses off-screen target row; Columns Options offers Bin; crumbs menu closes on unfold and focuses title", async () => {
+    // 1. Long tree reload on an off-screen row inside ids.sortable focuses that tree row (never body).
+    await setViewport(1280, 800, { touch: false });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.sortable}`);
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Sortable"`)).toBe(true);
+    await page!.evaluate(`history.replaceState({ ...(history.state || {}), chosen: ${JSON.stringify(ids.newest!)}, open: false }, "", location.pathname)`);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "zzz-newest.md"`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches('[role="treeitem"]') === true && document.activeElement?.textContent?.includes("zzz-newest.md") === true`, { label: "long tree reload focuses off-screen target row" });
+
+    // 2. Columns Options menu outside Focus offers Bin and opens /atoms/bin.
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(i => i.textContent?.trim() === "Bin")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms/bin"`)).toBe(true);
+
+    // 3. Crumbs "…" menu closes when viewport widens and effectiveFold drops to 0, restoring focus to title.
+    const unfoldFolder = await atom!.kernel.create({ parent_id: ids.notes!, doc: { name: "Very long planning folder name for crumbs unfold", type: "atom.folder" } });
+    try {
+      await setViewport(760, 800, { touch: false });
+      await page!.go(`${origin}/atoms/${unfoldFolder.id}`);
+      expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more") !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector(".main .crumbs .crumb-more")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+      await setViewport(1700, 800, { touch: false });
+      expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more") === null && document.querySelector(".atom-menu") === null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.matches(".main .top-bar-title") === true`, { label: "crumbs unfold closes menu and focuses title" });
+    } finally {
+      await atom!.kernel.remove(unfoldFolder.id);
+      await setViewport(1280, 800, { touch: false });
+    }
+
+    // 4. A delayed row menu never opens over an open Find dialog.
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .row-dots-btn").length >= 1`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__heldMenuResolvers = [];
+      window.__origMenuFetch = window.fetch;
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (u.includes("/can/")) {
+          return new Promise(resolve => {
+            window.__heldMenuResolvers.push(() => resolve(window.__origMenuFetch(input, init)));
+          });
+        }
+        return window.__origMenuFetch(input, init);
+      };
+    })()`);
+    try {
+      expect(await clickWhen(page!, `document.querySelector(".explorer-folder-pane .row-dots-btn")`)).toBe(true);
+      expect(await page!.until(`window.__heldMenuResolvers.length > 0`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="Search"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".find-box[role='dialog']") !== null`)).toBe(true);
+      await page!.evaluate(`window.__heldMenuResolvers.splice(0).forEach(fn => fn())`);
+      // timer-wait: confirm late menu response does not open popover over open dialog
+      await Bun.sleep(150);
+      expect(await page!.evaluate<boolean>(`document.querySelector(".atom-menu") === null`)).toBe(true);
+    } finally {
+      await page!.evaluate(`if (window.__origMenuFetch) { window.fetch = window.__origMenuFetch; delete window.__origMenuFetch; } delete window.__heldMenuResolvers;`);
+    }
+
+    // 5. An already-open + New menu closes immediately when Find (⌘K) opens.
+    await key("Escape", "Escape", 27);
+    expect(await page!.until(`document.querySelector(".find-box[role='dialog']") === null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="New"]')`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+    await pressFindKey(page!);
+    expect(await page!.until(`document.querySelector(".find-box[role='dialog']") !== null && document.querySelector(".atom-menu") === null`)).toBe(true);
+    await key("Escape", "Escape", 27);
+  }, 60_000);
+
+  test("tree multi-select bin and remote last-child removal never focus an ancestor folder; 500 chosen lookup settles; held ancestor children keeps pane focus", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "AncSafeDir", type: "atom.folder" } })).id;
+    const c1 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "child-1.txt", type: "atom.file.text", text: "1" } })).id;
+    const c2 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "child-2.txt", type: "atom.file.text", text: "2" } })).id;
+    const c3 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "child-3.txt", type: "atom.file.text", text: "3" } })).id;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms`);
+      expect(await clickWhen(page!, `document.querySelector('[data-tree-id="${dir}"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-tree-id="${c1}"]') !== null && document.querySelector('[data-tree-id="${c3}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const t1 = document.querySelector('[data-tree-id="${c1}"]');
+        const t3 = document.querySelector('[data-tree-id="${c3}"]');
+        t1.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+        t3.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+      })()`);
+      expect(await page!.until(`JSON.stringify([...document.querySelectorAll('[role="treeitem"][aria-selected="true"]')].map(e => e.getAttribute("data-tree-id")).sort()) === ${JSON.stringify(JSON.stringify([c1, c2, c3].sort()))}`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-tree-id="${c1}"]').focus()`);
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      expect(await page!.until(`document.querySelector('[data-tree-id="${c1}"]') === null && document.querySelector('[data-tree-id="${c3}"]') === null`)).toBe(true);
+      // Focus must land on the pane or title (never ancestor folder `dir`); pressing Bin again after guard must NOT delete `dir`.
+      await expectFocus(page!, `document.activeElement?.matches(".explorer-tree-pane, [data-main], .main .top-bar-title") === true`, { label: "tree multi-select bin focuses pane or title" });
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      expect(await atom!.kernel.get(dir)).not.toBeNull();
+
+      // Remote removal of the last child while focused: focus lands on pane or title (never parent folder's tree row).
+      const lastDir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "RemoteLastDir", type: "atom.folder" } })).id;
+      const onlyChild = (await atom!.kernel.create({ parent_id: lastDir, doc: { name: "only.txt", type: "atom.file.text", text: "x" } })).id;
+      try {
+        await page!.go(`${origin}/`);
+        await page!.go(`${origin}/atoms/${lastDir}`);
+        expect(await page!.until(`document.querySelector('[data-tree-id="${onlyChild}"]') !== null`)).toBe(true);
+        await page!.evaluate(`document.querySelector('[data-tree-id="${onlyChild}"]').focus()`);
+        expect(await watchReady(page!)).toBe(true);
+        await atom!.kernel.remove(onlyChild);
+        expect(await page!.until(`document.querySelector('[data-tree-id="${onlyChild}"]') === null`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.matches(".explorer-folder-pane, .explorer-tree-pane, [data-main], .main .top-bar-title") === true`, { label: "remote last-child removal focuses pane or title" });
+        // timer-wait: past the 500 ms guard
+        await Bun.sleep(550);
+        await pressBinKey();
+        expect(await atom!.kernel.get(lastDir)).not.toBeNull();
+      } finally {
+        await atom!.kernel.remove(lastDir).catch(() => {});
+      }
+
+      // Held ancestor children during reload: Tabbing into folder pane keeps focus after release.
+      const heldScript = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__heldChildren = [];
+          const orig = window.fetch;
+          window.fetch = (input, init) => {
+            const u = typeof input === "string" ? input : input.url;
+            if (u.includes("/atoms/${ids.notes}/children") && !window.__releasedChildren) {
+              return new Promise(resolve => window.__heldChildren.push(() => resolve(orig(input, init))));
+            }
+            return orig(input, init);
+          };
+        })()`,
+      });
+      try {
+        await page!.go(`${origin}/atoms/${ids.sub}`);
+        expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length >= 1 && window.__heldChildren.length > 0`)).toBe(true);
+        await page!.evaluate(`document.querySelector(".explorer-folder-pane .atoms-list-row").focus()`);
+        await page!.evaluate(`window.__releasedChildren = true; window.__heldChildren.splice(0).forEach(fn => fn());`);
+        expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"]')].some(r => r.textContent?.includes("alpha.md"))`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.closest(".explorer-folder-pane") !== null`, { label: "focus stays in folder pane after ancestor children release" });
+      } finally {
+        await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: heldScript.identifier }).catch(() => {});
+      }
+
+      // 500 on chosen atom lookup settles awaitingChosen so place-focus still finishes cleanly.
+      const fakeId = "zzzzzzzzzzzz";
+      await page!.go(`${origin}/atoms/${ids.notes}`);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "Notes"`)).toBe(true);
+      const failScript = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const orig = window.fetch;
+          window.fetch = (input, init) => {
+            const u = typeof input === "string" ? input : input.url;
+            if (u.endsWith("/api/v1/atoms/${fakeId}")) {
+              return Promise.resolve(new Response(JSON.stringify({ error: "store.failed" }), { status: 500, headers: { "content-type": "application/json" } }));
+            }
+            return orig(input, init);
+          };
+        })()`,
+      });
+      try {
+        await page!.evaluate(`history.replaceState({ ...(history.state || {}), chosen: ${JSON.stringify(fakeId)}, open: false }, "", location.pathname)`);
+        await page!.reload();
+        await expectFocus(page!, `document.activeElement?.getAttribute("data-tree-id") === ${JSON.stringify(ids.notes)}`, { label: "500 chosen lookup settles place-focus on place row" });
+      } finally {
+        await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: failScript.identifier }).catch(() => {});
+      }
+    } finally {
+      await atom!.kernel.remove(dir).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("own agent named You shows AgentIcon with bare name; invisible names fall back; confusable person names get (person)", async () => {
+    const agYou = await adminAsk("POST", "/api/v1/me/agents", { name: "You", permissions: ["atom.get", "atom.list", "atom.create"], current: ADMIN.password });
+    expect(agYou.status).toBe(201);
+    const agHelper = await adminAsk("POST", "/api/v1/me/agents", { name: "House helper", permissions: ["atom.get", "atom.list", "atom.create"], current: ADMIN.password });
+    expect(agHelper.status).toBe(201);
+    const agInv = await adminAsk("POST", "/api/v1/me/agents", { name: "RealAgent", permissions: ["atom.get", "atom.list", "atom.create"], current: ADMIN.password });
+    expect(agInv.status).toBe(201);
+    const invAgAtom = await atom!.kernel.get(String(agInv.body.id));
+    if (invAgAtom) {
+      await atom!.kernel.update(invAgAtom.id, { doc: { ...invAgAtom.doc, label: "\u200B\u200C " } });
+    }
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const lookUser = await atom!.kernel.create({ parent_id: usersRoot, doc: { name: "Y\u043Eu\u200B", type: "atom.user" } });
+    const invUser = await atom!.kernel.create({ parent_id: usersRoot, doc: { name: "\u200B ", type: "atom.user" } });
+
+    const byYouAgent = await atom!.kernel.transaction(
+      tx => tx.create({ parent_id: rootDir, doc: { name: "by-you-agent.md", type: "atom.file.markdown", text: "hi" } }),
+      { agent: String(agYou.body.id), for: adminId },
+    );
+    const byHelper = await atom!.kernel.transaction(
+      tx => tx.create({ parent_id: rootDir, doc: { name: "by-helper.md", type: "atom.file.markdown", text: "hi" } }),
+      { agent: String(agHelper.body.id), for: adminId },
+    );
+    const byInvAgent = await atom!.kernel.transaction(
+      tx => tx.create({ parent_id: rootDir, doc: { name: "by-inv-agent.md", type: "atom.file.markdown", text: "hi" } }),
+      { agent: String(agInv.body.id), for: adminId },
+    );
+    const byLookUser = await atom!.kernel.create(
+      { parent_id: rootDir, doc: { name: "by-look-user.md", type: "atom.file.markdown", text: "hi" } },
+      lookUser.id,
+    );
+    const byInvUser = await atom!.kernel.create(
+      { parent_id: rootDir, doc: { name: "by-inv-user.md", type: "atom.file.markdown", text: "hi" } },
+      invUser.id,
+    );
+    try {
+      await setViewport(1400, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms`);
+      // Own agent named like a reserved label keeps "(agent)" + sign; non-reserved shows bare name + sign + hidden "agent" + title.
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("by-you-agent.md") && Boolean(r.querySelector('.col-by svg rect[rx="4"]')) && r.querySelector(".col-by .by-agent-name")?.textContent?.trim() === "You (agent)" && r.querySelector(".col-by .by-agent")?.getAttribute("title") === "You, an agent" && !r.querySelector(".col-by .by-agent .visually-hidden"))`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("by-helper.md") && Boolean(r.querySelector('.col-by svg rect[rx="4"]')) && r.querySelector(".col-by .by-agent-name")?.textContent?.trim() === "House helper" && r.querySelector(".col-by .by-agent")?.getAttribute("title") === "House helper, an agent" && r.querySelector(".col-by .by-agent .visually-hidden")?.textContent?.trim() === "agent")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("by-inv-agent.md") && Boolean(r.querySelector('.col-by svg rect[rx="4"]')) && r.querySelector(".col-by .by-agent-name")?.textContent?.trim() === "Agent" && r.querySelector(".col-by .by-agent")?.getAttribute("title") === "Agent" && !r.querySelector(".col-by .by-agent .visually-hidden"))`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("by-look-user.md") && r.querySelector(".col-by")?.textContent?.trim()?.endsWith("(person)") === true)`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("by-inv-user.md") && r.querySelector(".col-by")?.textContent?.trim() === "Someone else")`)).toBe(true);
+
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent?.includes("by-you-agent.md"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "by-you-agent.md" && document.querySelector(".inspector")?.innerText.includes(", by You, an agent")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent?.includes("by-helper.md"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "by-helper.md" && document.querySelector(".inspector")?.innerText.includes(", by House helper, an agent")`)).toBe(true);
+      // Inspector More -> Created by uses changedByOf too.
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".inspector-more-part button")].find(b => b.textContent?.trim() === "More")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".info-more")?.innerText.includes("House helper, an agent") === true`)).toBe(true);
+
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${byYouAgent.id}`);
+      expect(await page!.until(`Boolean(document.querySelector('.atoms-bar-by svg rect[rx="4"]')) && document.querySelector(".atoms-bar-by-text")?.textContent?.trim() === "You (agent)"`)).toBe(true);
+
+      // Bar time is always whole or absent across 1280 and widening 1010 -> 1440; when shown it keeps the agent sign.
+      // Direct file links open in Explorer now, leaving room for both time and agent sign at 1280, 1200, 1360, and 1440.
+      await page!.go(`${origin}/atoms/${byHelper.id}`);
+      for (const vw of [1280, 1010, 1100, 1200, 1280, 1360, 1440]) {
+        await setViewport(vw, 800, { touch: false });
+        expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "by-helper.md"`)).toBe(true);
+        // The bar settles over several frames: the time is whole and keeps the sign, and where there is room it is there.
+        const timeHasRoom = vw >= 1200;
+        const settled = await page!.until(`(() => {
+          const when = document.querySelector(".atoms-bar-when");
+          const meta = document.querySelector(".atoms-bar-meta");
+          if (!when || !meta) return ${!timeHasRoom};
+          const clipped = when.scrollWidth > when.clientWidth + 0.5 || when.getBoundingClientRect().right > meta.getBoundingClientRect().right + 0.5;
+          return !clipped && document.querySelector('.atoms-bar-meta svg rect[rx="4"]') !== null;
+        })()`);
+        expect([vw, settled]).toEqual([vw, true]);
+      }
+
+      // Opened from List the bar has two more buttons; the time and the sign still stand at 1280.
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${byHelper.id}`);
+      expect(await page!.until(`document.querySelector('.explorer-action-btn[data-edit-action="edit"]') !== null && Boolean(document.querySelector(".atoms-bar-when")?.textContent) && document.querySelector('.atoms-bar-meta svg rect[rx="4"]') !== null`)).toBe(true);
+
+      await setViewport(390, 844, { touch: true });
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`[...document.querySelectorAll(".phone-atom-row")].some(r => r.textContent?.includes("by-you-agent.md") && Boolean(r.querySelector('svg rect[rx="4"]')) && r.querySelector(".by-agent-name")?.textContent?.trim() === "You (agent)")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent?.includes("by-you-agent.md"))?.closest(".phone-row-wrap")?.querySelector(".phone-row-dots")`)).toBe(true);
+      expect(await page!.until(`Boolean(document.querySelector('dialog.atom-phone-sheet svg rect[rx="4"]')) && document.querySelector("dialog.atom-phone-sheet .by-agent-name")?.textContent?.trim() === "You (agent)"`)).toBe(true);
+      await key("Escape", "Escape", 27);
+    } finally {
+      await atom!.kernel.remove(byYouAgent.id);
+      await atom!.kernel.remove(byHelper.id);
+      await atom!.kernel.remove(byInvAgent.id);
+      await atom!.kernel.remove(byLookUser.id);
+      await atom!.kernel.remove(byInvUser.id);
+      await atom!.kernel.remove(lookUser.id);
+      await atom!.kernel.remove(invUser.id);
+      await adminAsk("DELETE", `/api/v1/me/agents/${agYou.body.id}`, { current: ADMIN.password });
+      await adminAsk("DELETE", `/api/v1/me/agents/${agHelper.body.id}`, { current: ADMIN.password });
+      await adminAsk("DELETE", `/api/v1/me/agents/${agInv.body.id}`, { current: ADMIN.password });
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("Columns last-row remote removal focuses pane or title; Undo after navigating away restores to original folder without stealing focus", async () => {
+    const colDir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "ColLastDir", type: "atom.folder" } })).id;
+    const only = (await atom!.kernel.create({ parent_id: colDir, doc: { name: "col-only.txt", type: "atom.file.text", text: "1" } })).id;
+    const undoDir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "UndoOrigDir", type: "atom.folder" } })).id;
+    const otherDir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "UndoOtherDir", type: "atom.folder" } })).id;
+    const movable = (await atom!.kernel.create({ parent_id: undoDir, doc: { name: "undo-me.txt", type: "atom.file.text", text: "hi" } })).id;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${colDir}`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${only}"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-live-id="${only}"]').focus()`);
+      expect(await watchReady(page!)).toBe(true);
+      await atom!.kernel.remove(only);
+      expect(await page!.until(`document.querySelector('[data-live-id="${only}"]') === null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.matches(".explorer-folder-pane, .explorer-tree-pane, [data-main], .main .top-bar-title") === true`, { label: "Columns last-row remote removal focuses pane or title" });
+
+      // Undo after navigating to another folder puts the file back where it was.
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${undoDir}`);
+      expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${movable}"]') !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${movable}"] .row-dots-btn')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu .atom-menu-item")].find(i => i.textContent?.includes("Move to Bin"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".bin-toast button") !== null`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("UndoOtherDir"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "UndoOtherDir"`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".bin-toast button")].find(b => b.textContent?.trim() === "Undo")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".bin-toast") === null`)).toBe(true);
+      const restored = await atom!.kernel.get(movable);
+      expect(restored?.parent_id).toBe(undoDir);
+    } finally {
+      await atom!.kernel.remove(colDir).catch(() => {});
+      await atom!.kernel.remove(undoDir).catch(() => {});
+      await atom!.kernel.remove(otherDir).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("MK8, MK11, LV6: the Bin key takes only a selected row, a selection goes with its folder, and a removed row gives the focus to a selected one", async () => {
+    const make = async (parent: Id, name: string, folder = false) =>
+      (await atom!.kernel.create({ parent_id: parent, doc: folder ? { name, type: "atom.folder" } : { name, type: "atom.file.text", text: name } })).id;
+    const dir = await make(rootDir, "KeyBinDir", true);
+    const inner = await make(dir, "a-inner", true);
+    const b = await make(dir, "b.txt");
+    const c = await make(dir, "c.txt");
+    const d = await make(dir, "d.txt");
+    const e = await make(dir, "e.txt");
+    const deep = await make(inner, "deep.txt");
+    const row = (id: string) => `document.querySelector('.atoms-list-row[data-list-id="${id}"]')`;
+    const addToSelection = (id: string) =>
+      page!.evaluate(`(() => {
+        const r = ${row(id)};
+        r.focus();
+        r.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      })()`);
+    const selectedAre = (wanted: string[]) =>
+      page!.until(`JSON.stringify([...document.querySelectorAll('.atoms-list-row[aria-selected="true"]')].map(r => r.dataset.listId).sort()) === ${JSON.stringify(JSON.stringify([...wanted].sort()))}`);
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await page!.until(`${row(e)} !== null`)).toBe(true);
+
+      // One row selected, the focus on another: the key takes neither.
+      await addToSelection(b);
+      expect(await selectedAre([b])).toBe(true);
+      await addToSelection(c);
+      expect(await selectedAre([b, c])).toBe(true);
+      await addToSelection(b);
+      expect(await selectedAre([c])).toBe(true);
+      await expectFocus(page!, `document.activeElement === ${row(b)}`, { label: "the focus is on the row that is not selected" });
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      // timer-wait: confirm the Bin key does not take a row that is not selected
+      await Bun.sleep(120);
+      expect(await atom!.kernel.get(b)).not.toBeNull();
+      expect(await atom!.kernel.get(c)).not.toBeNull();
+
+      // The row with the focus goes away: a selected row takes the focus, not the neighbour.
+      await addToSelection(e);
+      expect(await selectedAre([c, e])).toBe(true);
+      await atom!.kernel.remove(e);
+      expect(await page!.until(`${row(e)} === null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement === ${row(c)}`, { label: "a selected row takes the focus, not the neighbour" });
+      expect(await atom!.kernel.get(d)).not.toBeNull();
+
+      // Into another folder: nothing of the old selection is left to hold the key back.
+      await page!.evaluate(`${row(inner)}.focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      expect(await page!.until(`location.pathname === "/atoms/${inner}" && ${row(deep)} !== null`)).toBe(true);
+      await page!.evaluate(`${row(deep)}.focus()`);
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      expect(await page!.until(`${row(deep)} === null`)).toBe(true);
+      expect(await atom!.kernel.get(deep)).toBeNull();
+    } finally {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+      await atom!.kernel.remove(dir).catch(() => {});
+    }
+  }, 60_000);
+
+  test("UX4: a file far down its folder, opened from Home or Search, has its row in sight and the focus on the title, and the bar keeps still while it opens", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "FarDown", type: "atom.folder" } })).id;
+    let far = "";
+    for (let i = 1; i <= 140; i++) {
+      const made = await atom!.kernel.create({ parent_id: dir, doc: { name: `far-${String(i).padStart(3, "0")}.md`, type: "atom.file.markdown", text: "far" } });
+      if (i === 97) far = made.id;
+    }
+    const rowInSight = `(() => {
+      const row = document.querySelector('[data-tree-id="${far}"]')?.getBoundingClientRect();
+      const pane = document.querySelector(".explorer-tree-pane")?.getBoundingClientRect();
+      return row !== undefined && pane !== undefined && row.top >= pane.top && row.bottom <= Math.min(pane.bottom, innerHeight);
+    })()`;
+    const fromSearch = async (start: string) => {
+      await page!.go(`${origin}${start}`);
+      expect(await page!.until(`document.querySelector(".main h1") !== null`)).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await typeInPage(page!, "far-097.md", { selector: ".find-input" });
+      expect(await page!.until(`document.querySelector('#find-listbox [role="option"][aria-selected="true"]')?.textContent?.includes("far-097.md") === true`)).toBe(true);
+      await key("Enter", "Enter", 13);
+    };
+    const openedCalmly = async (from: string) => {
+      expect([from, await page!.until(`location.pathname === "/atoms/${far}" && document.querySelector('.explorer-action-btn[data-edit-action="edit"]') !== null && ${rowInSight}`)]).toEqual([from, true]);
+      await expectFocus(page!, `document.activeElement?.matches("h1, h1 *") === true && document.activeElement?.closest(".main") !== null`, { label: `the title has the focus, from ${from}` });
+    };
+    // Every `/open` is held until the test lets it go, on every page loaded meanwhile.
+    const held = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const orig = window.fetch;
+        window.__letOpen = null;
+        const gate = new Promise(resolve => { window.__letOpen = resolve; });
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input.url;
+          if (u.endsWith("/open")) await gate;
+          return orig(input, init);
+        };
+      })()`,
+    });
+    try {
+      await setViewport(1280, 700, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await fromSearch("/sites");
+      const whenLeft = `document.querySelector(".atoms-bar-when")?.getBoundingClientRect().left ?? null`;
+      expect(await page!.until(`location.pathname === "/atoms/${far}" && ${rowInSight} && document.querySelector(".edit-place") !== null`)).toBe(true);
+      await nextFrames(page!, 6);
+      const before = await page!.evaluate<number | null>(whenLeft);
+      expect(before).not.toBeNull();
+      await page!.evaluate(`window.__letOpen()`);
+      await openedCalmly("Sites, by Search");
+      await nextFrames(page!, 6);
+      expect(await page!.evaluate<number | null>(whenLeft)).toBe(before);
+      expect(await page!.evaluate<boolean>(`document.querySelector(".edit-place") === null`)).toBe(true);
+    } finally {
+      await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: held.identifier }).catch(() => {});
+    }
+    // The bad order, forced: `refocusPending` (known by its look at the open file's `.mode`) is kept until the waiting
+    // view's title stands, so that title gets the focus and is then replaced by the real one.
+    const forced = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const later = window.setTimeout;
+        let kept = null;
+        const push = history.pushState.bind(history);
+        history.pushState = (...args) => {
+          push(...args);
+          if (location.pathname === "/atoms/${far}") kept = [];
+        };
+        window.setTimeout = (fn, ms, ...rest) => (kept !== null && !ms && /\\.mode\\b/.test(String(fn)) ? (kept.push(fn), 0) : later(fn, ms, ...rest));
+        new MutationObserver(() => {
+          if (kept === null || document.querySelector(".main .atoms-view-waiting") === null || document.querySelector(".main h1.crumb-h1") === null) return;
+          const due = kept;
+          kept = null;
+          for (const fn of due) fn();
+          window.__titleReplaced = document.activeElement;
+        }).observe(document, { childList: true, subtree: true });
+      })()`,
+    });
+    try {
+      await fromSearch("/");
+      await openedCalmly("Home, by Search");
+      expect(await page!.evaluate<boolean>(`window.__titleReplaced?.tagName === "H1" && !window.__titleReplaced.isConnected`)).toBe(true);
+      // A tree scrolled away by hand stays where it was put.
+      await page!.evaluate(`(() => { let el = document.querySelector('[data-tree-id="${far}"]'); while (el && el.scrollHeight <= el.clientHeight + 1) el = el.parentElement; el.scrollTop = 0; })()`);
+      await nextFrames(page!, 6);
+      expect(await page!.evaluate<boolean>(rowInSight)).toBe(false);
+
+      expect((await adminAsk("PUT", `/api/v1/atoms/${far}/draft`, { text: "far draft", revision: 1, base: null })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      expect(await clickWhen(page!, `document.querySelector('[data-carry-id="${far}"]')`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${far}" && ${rowInSight}`)).toBe(true);
+    } finally {
+      await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: forced.identifier }).catch(() => {});
+      await adminAsk("DELETE", `/api/v1/atoms/${far}/draft`).catch(() => {});
+      await atom!.kernel.remove(dir).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("SC1, UX1: direct file links open in Explorer with its tree (Home, Search, 403 parent, Focus exit, draft Edit, folded tree, reload focus) while List/Columns/Tiles/Phone keep Open surface", async () => {
+    const dirA = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "DirectA", type: "atom.folder" } })).id;
+    const dirB = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "DirectB", type: "atom.folder" } })).id;
+    const fileA = (await atom!.kernel.create({ parent_id: dirA, doc: { name: "direct-alpha.md", type: "atom.file.markdown", text: "alpha body" } })).id;
+    const fileB = (await atom!.kernel.create({ parent_id: dirB, doc: { name: "direct-beta.md", type: "atom.file.markdown", text: "beta body" } })).id;
+    let unlistRestoreId: string | null = null;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      // 1a. From Home Carry on draft -> opens inside Explorer in Edit mode (Done + iframe focused), Back returns to Home.
+      expect((await adminAsk("PUT", `/api/v1/atoms/${fileA}/draft`, { text: "alpha draft body", revision: 1, base: null })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      const carried = await page!.until(`document.querySelector('[data-carry-id="${fileA}"]') !== null`);
+      expect(carried ? "" : await page!.evaluate<string>(`location.pathname + " " + document.querySelector(".main")?.innerText`), "Home shows the draft under Carry on").toBe("");
+      expect(await clickWhen(page!, `document.querySelector('[data-carry-id="${fileA}"]')`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${fileA}" && document.querySelector(".atoms-explorer") !== null && document.querySelector(".explorer-tree-pane") !== null && !document.querySelector(".open-surface")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement === document.querySelector("iframe.app-frame")`, { label: "draft opened from Home focuses editor frame" });
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`location.pathname === "/" && document.querySelector(".home") !== null`)).toBe(true);
+      await adminAsk("DELETE", `/api/v1/atoms/${fileA}/draft`);
+
+      // 1b. From Search (⌘K) on /sites -> opens inside Explorer with tree, Back returns to /sites.
+      await page!.go(`${origin}/sites`);
+      expect(await page!.until(`document.querySelector(".sites-view, .main .top-bar-title") !== null`)).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await typeInPage(page!, "direct-beta.md", { selector: ".find-input" });
+      expect(await clickWhen(page!, `[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.textContent?.includes("direct-beta.md"))`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${fileB}" && document.querySelector(".atoms-explorer") !== null && document.querySelector(".explorer-tree-pane") !== null && !document.querySelector(".open-surface")`)).toBe(true);
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`location.pathname === "/sites"`)).toBe(true);
+
+      // 2. Cold load with saved non-Explorer views awaits ensurePrefs() and keeps .open-surface; Phone keeps PhoneRead.
+      for (const view of ["list", "columns", "tiles"] as const) {
+        expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: view, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${fileA}`);
+        expect(await page!.until(`document.querySelector(".open-surface") !== null && !document.querySelector(".explorer-tree-pane")`)).toBe(true);
+        expect(await page!.evaluate<string>(`document.querySelector(".explorer-back")?.getAttribute("aria-label") ?? ""`)).toBe("Back to DirectA");
+        expect(await clickWhen(page!, `document.querySelector(".explorer-back")`)).toBe(true);
+        expect(await page!.until(`location.pathname === "/atoms/${dirA}" && !document.querySelector(".open-surface")`)).toBe(true);
+      }
+      await setViewport(390, 844, { touch: true });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${fileA}`);
+      expect(await page!.until(`document.querySelector(".phone-read") !== null && document.querySelector(".phone-read-bar") !== null && !document.querySelector(".explorer-tree-pane")`)).toBe(true);
+      await setViewport(1280, 800, { touch: false });
+
+      // 3. Reload with tree unfolded focuses the file's tree row.
+      await page!.go(`${origin}/atoms/${fileA}`);
+      expect(await page!.until(`document.querySelector('[data-tree-id="${fileA}"]') !== null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.getAttribute?.("data-tree-id") === "${fileA}"`, { label: "reload focuses file tree row" });
+
+      // 3b. The page's title names what is shown, also right after another view is chosen.
+      expect(await page!.until(`document.title === "direct-alpha.md – avioos"`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atoms-list-row") !== null && document.title === "DirectA – avioos"`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".explorer-tree-pane") !== null`)).toBe(true);
+      await page!.go(`${origin}/atoms/${fileA}`);
+      expect(await page!.until(`document.querySelector('[data-tree-id="${fileA}"]') !== null`)).toBe(true);
+
+      // 4. Folded tree stays folded across SPA direct file link and focuses title instead of body.
+      expect(await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".explorer-tree-pane") === null`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/" && document.querySelector(".home") !== null`)).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await typeInPage(page!, "direct-beta.md", { selector: ".find-input" });
+      expect(await clickWhen(page!, `[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.textContent?.includes("direct-beta.md"))`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${fileB}" && document.querySelector(".atoms-explorer") !== null && document.querySelector(".explorer-tree-pane") === null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "direct-beta.md"`)).toBe(true);
+      await expectFocus(page!, `document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`, { label: "folded tree keeps focus off body" });
+      // Unfold tree again for remaining subtests.
+      expect(await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".explorer-tree-pane") !== null`)).toBe(true);
+
+      // 5. File inside a folder one may not list (/children 403): opens file calmly, tree shows "You can’t see inside", no failure banner, focus off body.
+      const added = (await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const orig = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes("/api/v1/atoms/${dirB}/children")) {
+              return Promise.resolve(new Response(JSON.stringify({ error: "auth.forbidden" }), { status: 403, headers: { "content-type": "application/json" } }));
+            }
+            return orig(input, init);
+          };
+        })()`,
+      })) as { identifier: string };
+      unlistRestoreId = added.identifier;
+      await page!.go(`${origin}/atoms/${fileB}`);
+      expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "direct-beta.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".tree-failed-row")?.textContent?.includes("You can’t see inside") === true`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.matches(".main h1.top-bar-title") === true`, { label: "a file with no row in the tree gives the focus to the title, not to its folder's row" });
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      // timer-wait: confirm the Bin key does not take the folder or the file
+      await Bun.sleep(120);
+      expect(await atom!.kernel.get(dirB)).not.toBeNull();
+      expect(await atom!.kernel.get(fileB)).not.toBeNull();
+      await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: unlistRestoreId });
+      unlistRestoreId = null;
+
+      // 6. Direct file link outside active Focus ends Focus with "You left Focus." and "Go back".
+      await page!.go(`${origin}/atoms/${dirA}`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Focus")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await typeInPage(page!, "direct-beta.md", { selector: ".find-input" });
+      expect(await clickWhen(page!, `[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.textContent?.includes("direct-beta.md"))`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${fileB}" && document.querySelector(".focus-desk.focus-on") === null && document.querySelector(".banner.info")?.textContent?.includes("You left Focus.") === true && [...document.querySelectorAll(".banner.info button")].some(b => b.textContent?.trim() === "Go back")`)).toBe(true);
+    } finally {
+      if (unlistRestoreId !== null) {
+        await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: unlistRestoreId }).catch(() => {});
+      }
+      await adminAsk("DELETE", `/api/v1/atoms/${fileA}/draft`).catch(() => {});
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+      await atom!.kernel.remove(dirA).catch(() => {});
+      await atom!.kernel.remove(dirB).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+});
+
+test("UX10: personLabelOf handles confusable Cyrillic/Greek, combining marks, U+2800, and reserved labels", async () => {
+  const restore = installShellGlobals();
+  try {
+    const MOD = "../shell/changed-by";
+    const { personLabelOf } = (await import(MOD)) as { personLabelOf: (raw: string) => string };
+    // Cyrillic У (U+0423) / у (U+0443) -> y; Cyrillic х (U+0445) -> x; combining acute; U+2800 blank.
+    expect(personLabelOf("Y\u043Eu")).toBe("Y\u043Eu (person)");
+    expect(personLabelOf("\u0443ou")).toBe("\u0443ou (person)");
+    expect(personLabelOf("Yo\u0301u")).toBe("Yo\u0301u (person)");
+    expect(personLabelOf("You\u2800")).toBe("You (person)");
+    expect(personLabelOf("\u2800\u200B ")).toBe("Someone else");
+    // Greek upsilon υ treated as both u and y.
+    expect(personLabelOf("Yo\u03c5")).toBe("Yo\u03c5 (person)");
+    expect(personLabelOf("\u03c5ou")).toBe("\u03c5ou (person)");
+    // Both letters of "You" as upsilon, and a mark at its end.
+    expect(personLabelOf("\u03a5o\u03c5")).toBe("\u03a5o\u03c5 (person)");
+    expect(personLabelOf("You.")).toBe("You. (person)");
+    // Non-reserved ordinary name stays untouched.
+    expect(personLabelOf("Yusuf")).toBe("Yusuf");
+    expect(personLabelOf("Mira Y.")).toBe("Mira Y.");
+    expect(personLabelOf("Mira")).toBe("Mira");
+  } finally {
+    restore();
+  }
 });
 
 test("UX10: sortAtoms keeps name ascending on equal updated_at in both asc and desc directions", async () => {

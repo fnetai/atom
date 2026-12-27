@@ -1866,8 +1866,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       await p.evaluate(`document.querySelector('[data-tree-id="${note}"]')?.click()`);
-      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-bar button')].find(b => b.textContent?.trim() === "Edit")`, { timeoutMs: 5000 })).toBe(true);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.explorer-bar button')].some(b => b.textContent?.trim() === "Done")`), Boolean, 5000, "Done button");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.atoms-bar-actions button')].find(b => b.textContent?.trim() === "Edit")`, { timeoutMs: 5000 })).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.atoms-bar-actions button')].some(b => b.textContent?.trim() === "Done")`), Boolean, 5000, "Done button");
       const before = await p.evaluate<number>(`window.__draftCalls`);
       expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
       await waitFor(() => p.evaluate<number>(`window.__draftCalls`), n => n > before, 5000, "drafts refreshed after leaving edit frame");
@@ -2305,7 +2305,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.evaluate(`document.querySelector('[data-tree-id="${other}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`history.state?.chosen === ${JSON.stringify(other)} && !history.state?.app`), Boolean, 5000, "other.md chosen with no app in step");
       await p.reload();
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-title')) && Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "reloaded other.md cleanly");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.crumbs .crumb-last')) && Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "reloaded other.md cleanly");
       expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] .consent-title') === null`)).toBe(true);
     } finally {
       await p.close();
@@ -2668,7 +2668,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
       // History: /atoms/<folder> { chosen: note.md, open: true }, then app step for u-doc.md (app gone).
       await p.go(`${proxyOrigin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".explorer-title"))`), Boolean, 5000, "folder opened");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".crumbs .crumb-last"))`), Boolean, 5000, "folder opened");
       await p.evaluate(`(() => {
         history.replaceState({ pos: 1, chosen: ${JSON.stringify(note)}, open: true }, "", "/atoms/${folder}");
         history.pushState({ pos: 2, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(uDoc)} }, "", "/atoms/${uDoc}");
@@ -2996,7 +2996,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         5000,
         "banner names the revoked app",
       );
-      expect(await pPhone.evaluate<string>(`document.querySelector('.explorer-unconsented button')?.textContent ?? ""`)).toContain("Keep phone b");
+      expect(await pPhone.until(`(document.querySelector('.explorer-unconsented button')?.textContent ?? "").includes("Keep phone b")`)).toBe(true);
       // On markdown: revoke appFallback so built-in editor opens cleanly and clears any stale red banner.
       await pPhone.go(`${origin}/atoms/${fileA}`);
       await waitFor(() => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for appFallback");
@@ -3566,7 +3566,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "phone edit consent shown");
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Don’t allow" || b.textContent?.trim() === "Don't allow")`)).toBe(true);
-      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame') && Boolean(document.activeElement?.matches('.phone-read .top-bar-title, .explorer-bar .top-bar-title, h1'))`), Boolean, 5000, "phone focus moved to file title after Don't allow");
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame') && Boolean(document.activeElement?.matches('.phone-read .top-bar-title, .crumbs .crumb-last, h1'))`), Boolean, 5000, "phone focus moved to file title after Don't allow");
       await resize(p, { width: 1280, height: 800, mobile: false }, `Boolean(document.querySelector('.shell.wide'))`);
     } finally {
       await p.close();
@@ -3674,7 +3674,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docB}"]')`)).toBe(true);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-title')?.textContent?.includes("DocB.md"))`), Boolean, 4000, "DocB selected");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.crumbs .crumb-last')?.textContent?.includes("DocB.md"))`), Boolean, 4000, "DocB selected");
       await p.evaluate(`(() => {
         const row = document.querySelector('[data-tree-id="${docB}"]');
         const r = row.getBoundingClientRect();

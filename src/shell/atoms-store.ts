@@ -63,6 +63,14 @@ import { TOO_MANY_SORT_SENTENCE, movedElsewhere, said } from "./words";
 
 /** Rest delay before Explorer asks the server for a frame while walking. */
 export const WALK_REST_MS = 60;
+
+/** Hook registered by `atoms-actions.ts` so remote-removal recovery prefers surviving multi-selected rows without circular imports. */
+let selectionRecoveryHook: ((prevOrdered: readonly AtomSeen[], nextOrdered: readonly AtomSeen[]) => string | null) | null = null;
+export function registerSelectionRecoveryHook(
+  fn: (prevOrdered: readonly AtomSeen[], nextOrdered: readonly AtomSeen[]) => string | null,
+): void {
+  selectionRecoveryHook = fn;
+}
 /** Client-side sort cap (10 pages of 100 light items). */
 export const SORT_CAP_ATOMS = 1_000;
 const SORT_MAX_PAGES = 10;
@@ -119,6 +127,8 @@ export const draftIds = signal<Set<string>>(new Set());
 export const contentState = signal<ExplorerContentState>({ kind: "idle" });
 /** Chosen atom ID currently being located across light pages (up to 10 pages on reload / direct link). */
 export const searchingChosen = signal<string | null>(null);
+/** Chosen atom ID whose lookup ended (found, missing, or failed) so place-focus never stalls forever. */
+export const chosenSettled = signal<string | null>(null);
 /** Incremented whenever the user picks a new sort order so views reset scroll to the top. */
 export const orderChangeSeq = signal(0);
 /** Incremented to trigger row focus return after a failed Forward or Don't allow. */
@@ -286,6 +296,7 @@ export function resetAtomsStore(): void {
   pendingFocusChosen.value = false;
   pendingFocusViewBtn.value = null;
   searchingChosen.value = null;
+  chosenSettled.value = null;
   cancelOpenings();
   bumpFolders();
 }
@@ -425,6 +436,7 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
   locateTargetKey = key;
   const myStoreGen = storeGen;
   searchingChosen.value = targetId;
+  if (chosenSettled.value === targetId) chosenSettled.value = null;
 
   // Fetch the chosen atom directly in parallel so Explorer shows it immediately without waiting for page N.
   const alreadyKnown = chosenAtom.value?.id === targetId;
@@ -444,14 +456,17 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
       chosenAtom.value = null;
       replaceStepState({ chosen: null });
       if (searchingChosen.value === targetId) searchingChosen.value = null;
+      chosenSettled.value = targetId;
       return;
     }
-    if (got !== "error") {
-      chosenAtom.value = got;
-      syncDocumentTitle();
-      if (!alreadyKnown && (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer"))) {
-        scheduleExplorerContent(got, true);
-      }
+    if (got === "error") {
+      if (chosenId.value === targetId) chosenSettled.value = targetId;
+      return;
+    }
+    chosenAtom.value = got;
+    syncDocumentTitle();
+    if (!alreadyKnown && (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer"))) {
+      scheduleExplorerContent(got, true);
     }
   });
 
@@ -483,6 +498,7 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
     if (locateChosenSeq === mySeq) {
       if (locateTargetKey === key) locateTargetKey = null;
       if (searchingChosen.value === targetId) searchingChosen.value = null;
+      if (chosenId.value === targetId) chosenSettled.value = targetId;
     }
   }
 }
@@ -782,6 +798,7 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
     pendingFocusChosen.value = true;
   }
   void setAtomsView(next);
+  syncDocumentTitle();
   if (next === "explorer") {
     treeFolded.value = false;
     const target = syncChosenFromCache() ?? way.value.at(-1) ?? null;
@@ -1133,7 +1150,10 @@ export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], 
 }
 
 /** Selects an atom inside the current folder without pushing a history step (updates place path via replace when crossing folders so reload keeps choice). */
-export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentFolder?: AtomSeen; parentPath?: readonly AtomSeen[] }): void {
+export function selectAtom(
+  atom: AtomSeen,
+  opts?: { immediate?: boolean; parentFolder?: AtomSeen; parentPath?: readonly AtomSeen[]; push?: boolean },
+): void {
   reopenFailed = null;
   marked.value = null;
   if (deletedWhileEditing.value !== null && deletedWhileEditing.value !== atom.id) {
@@ -1143,11 +1163,38 @@ export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentF
   if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
 
   const prevChosenId = chosenId.value;
+  if (prevChosenId !== atom.id && chosenSettled.value !== null) chosenSettled.value = null;
   const onOwnFileAddress =
     prevChosenId !== null &&
     prevChosenId !== atom.id &&
     typeof location !== "undefined" &&
     location.pathname === addressOf({ place: "atoms", id: prevChosenId });
+
+  if (opts?.push === true) {
+    const parentEnd = opts.parentPath?.at(-1)?.id ?? way.value.at(-1)?.id ?? null;
+    go(
+      { place: "atoms", id: parentEnd },
+      { chosen: atom.id, open: false },
+      false,
+      null,
+      scrolled(),
+      () => {
+        if (opts.parentPath !== undefined && way.value.at(-1)?.id !== parentEnd) {
+          way.value = [...opts.parentPath];
+        }
+        clearReopenNotice(prevChosenId === atom.id);
+        chosenId.value = atom.id;
+        chosenAtom.value = atom;
+        chooseOpeningAtom(atom.id);
+        syncDocumentTitle();
+        if (isShowingContentView()) {
+          scheduleExplorerContent(atom, opts.immediate === true);
+        }
+      },
+      true,
+    );
+    return;
+  }
 
   // If selecting inside a different folder in the Explorer tree, update `way` AND replace location.pathname
   // (never push) so a browser reload restores the exact folder and chosen atom.
@@ -1662,12 +1709,18 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
       const wasInThisFolder = currentChoice !== null && prevOrdered.some(a => a.id === currentChoice);
       const stillInThisFolder = currentChoice !== null ? nextOrdered.find(a => a.id === currentChoice) : undefined;
 
-      // LV6: if a focused row in this folder just disappeared, plan focus recovery to its surviving neighbour (or parent/title).
+      // LV6: if a focused row in this folder just disappeared, prune removed IDs and prefer a surviving chosen row before neighbour/container/title (never an ancestor folder).
+      const survivingSelectedId = selectionRecoveryHook?.(prevOrdered, nextOrdered) ?? null;
       const activeLiveId = (document.activeElement as HTMLElement | null)?.dataset?.liveId ?? null;
       let recoverFocusId: string | null = null;
+      let recoverFocusContainer = false;
       if (activeLiveId !== null && prevOrdered.some(a => a.id === activeLiveId) && !nextOrdered.some(a => a.id === activeLiveId)) {
-        const nextFocus = neighbourAfterRemoval(prevOrdered, nextOrdered, activeLiveId);
-        recoverFocusId = nextFocus !== null ? nextFocus.id : folderId;
+        if (survivingSelectedId !== null) recoverFocusId = survivingSelectedId;
+        else {
+          const nextFocus = neighbourAfterRemoval(prevOrdered, nextOrdered, activeLiveId);
+          if (nextFocus !== null) recoverFocusId = nextFocus.id;
+          else recoverFocusContainer = true;
+        }
       }
 
       putFolderEntry(folderId, {
@@ -1686,13 +1739,18 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
       listedOf.set(folderId, mergedAtoms);
       bumpFolders();
 
-      if (recoverFocusId !== null) {
+      if (recoverFocusId !== null || recoverFocusContainer) {
         const targetId = recoverFocusId;
         requestAnimationFrame(() => {
           const active = document.activeElement;
           if (active !== null && active !== document.body && active !== document.documentElement) return;
-          const el = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
-          if (el !== null) el.focus({ preventScroll: true });
+          const el = targetId !== null ? document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`) : null;
+          if (el !== null) {
+            el.focus({ preventScroll: true });
+            return;
+          }
+          const container = document.querySelector<HTMLElement>(".explorer-folder-pane, .explorer-tree-pane, [data-main]");
+          if (container !== null) container.focus({ preventScroll: true });
           else focusViewTitle();
         });
       }

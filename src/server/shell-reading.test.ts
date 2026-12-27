@@ -408,7 +408,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         // The band's ⓘ: the inspector, a step at the same address; its way back, the app.
         const length = await page!.evaluate<number>("history.length");
         const band = await page!.evaluate<string>(`document.querySelector(".app-view .band-title").textContent`);
-        expect(await page!.press("About memo")).toBe(true);
+        expect(await page!.press("Info memo")).toBe(true);
         expect(await page!.until(`!document.querySelector(".app-view") && document.querySelector(".inspector-name")?.textContent === "memo"`)).toBe(true);
         expect(await page!.evaluate<number>("history.length")).toBe(length + 1);
         expect(await page!.evaluate<string>("location.pathname")).toBe(`/atoms/${ids.memo}`);
@@ -447,12 +447,12 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await visit("root", `/atoms/${ids.june}`);
       expect(await page!.until(`document.querySelector(".inspector") && document.querySelectorAll(".inspector .fields.info .field-row").length >= 2`)).toBe(true);
       const gbInfo = Object.fromEntries(await info());
-      expect([gbInfo.Kind, gbInfo.Changed]).toEqual(["Document", "10 June 2026 at 23:20"]);
+      expect([gbInfo.Kind, gbInfo.Changed]).toEqual(["Document", "10 June 2026 at 23:20, by avioos"]);
       await language("en-US");
       await page!.reload();
       expect(await page!.until(`document.querySelector(".inspector") && document.querySelectorAll(".inspector .fields.info .field-row").length >= 2`)).toBe(true);
       const usInfo = Object.fromEntries((await info()).map(([name, value]) => [name, value!.replace(/ /g, " ")]));
-      expect([usInfo.Kind, usInfo.Changed]).toEqual(["Document", "June 10, 2026 at 11:20 PM"]);
+      expect([usInfo.Kind, usInfo.Changed]).toEqual(["Document", "June 10, 2026 at 11:20 PM, by avioos"]);
       // Left-aligned values in the 120px grid layout on desktop Inspector.
       await size(1280, 800, false);
       await visit("root", `/atoms/${ids.place}`);
@@ -479,7 +479,15 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await language("en-GB");
       await visit("root", `/atoms/${ids.place}`);
       expect(await clickWhen(page!, `[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
-      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields" && document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields" && document.querySelector(".inspector .inspector-more-part button") !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-part")`)).toBe(true);
+      const infoBefore = Object.fromEntries(await info());
+      expect(infoBefore.Kind).toBe("Document");
+      expect(infoBefore.Changed).toContain(", by avioos");
+      expect(infoBefore.Path).toContain("fields");
+      expect(infoBefore.ID).toBeUndefined();
+      await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
+      expect(await page!.until(`document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .segment, .inspector [role=tablist], .inspector select")`)).toBe(true);
       const toggle = `(() => { const b = document.querySelector(".inspector .source-part .button"); return b && [b.textContent, b.getAttribute("aria-expanded"), !!document.querySelector(".inspector pre.source")]; })()`;
       expect(await page!.until(`${toggle}?.[0] === "Show source"`)).toBe(true);
@@ -495,15 +503,10 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       const contentFields = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".inspector .fields.content .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent]))`);
       expect(contentFields).toMatchObject({ "Updated by": "ada", "Page count": "3", URL: "https://example.test/a", Done: "Yes", Draft: "No", Due: "2 March 2027", "URL path": "/a", "Line2 text": "x", "JSON URI": "y", "HTML API": "z" });
       expect(contentFields.Sent).toMatch(/^2 March 2027 at \d\d:\d\d$/);
-      // Technical details (Created, Created by, ID, Type, Revision) sit under the closed "More" disclosure.
-      const infoBefore = Object.fromEntries(await info());
-      expect(infoBefore).toMatchObject({ Kind: "Document", "Updated by": "avioos" });
-      expect(infoBefore.Path).toContain("fields");
-      expect(infoBefore.ID).toBeUndefined();
-      await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
-      expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Revision")`)).toBe(true);
+      // Technical details (Created, Created by, ID, Type, Revision, Show source) are now visible after opening More above.
       const infoFields = Object.fromEntries(await info());
-      expect(infoFields).toMatchObject({ Kind: "Document", ID: ids.fields, Type: "atom", Revision: "1", "Created by": "avioos", "Updated by": "avioos" });
+      expect(infoFields).toMatchObject({ Kind: "Document", ID: ids.fields, Type: "atom", Revision: "1", "Created by": "avioos" });
+      expect(infoFields.Changed).toContain(", by avioos");
       const infoOrder = (await info()).map(([k]) => k);
       expect(infoOrder.slice(-3)).toEqual(["ID", "Type", "Revision"]);
       const quietTech = await page!.evaluate<boolean>(
@@ -517,6 +520,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       });
       try {
         await page!.go(`${origin}/atoms/${bidiAtom.id}`);
+        expect(await clickWhen(page!, `document.querySelector(".inspector .inspector-more-part button")`)).toBe(true);
         expect(await page!.until(`document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
         expect(await page!.press("Show source")).toBe(true);
         expect(await page!.until(`document.querySelector(".inspector pre.source") !== null`)).toBe(true);
@@ -559,8 +563,11 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.evaluate(`document.querySelector(".sheet .row").click()`);
       await consented();
       expect(await page!.evaluate<string>(`document.querySelector(".app-view .band-title").textContent`)).toBe(chosen);
-      // Another atom: its source closed again.
+      // Another atom: its More and source closed again.
       await page!.go(`${origin}/atoms/${ids.none}`);
+      expect(await page!.until(`document.querySelector(".inspector .inspector-more-part button") !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-part")`)).toBe(true);
+      await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
       expect(await page!.until(`document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Show source", "false", false]);
       // An atom listed and not got (W7): minimal Info (Kind, Path; Type under More), no Content section, no source, no Open in, zero probes for `closed`.
@@ -589,9 +596,9 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Created by")`)).toBe(true);
       const agInfo = Object.fromEntries(await info());
-      expect(agInfo.Owner).toBe("You");
-      expect(agInfo["Created by"]).toBe("You · by an agent");
-      expect(agInfo["Updated by"]).toBe("You · by an agent");
+      expect(agInfo.Owner).toBeUndefined();
+      expect(agInfo["Created by"]).toBe("Agent");
+      expect(agInfo.Changed).toContain(", by Agent");
       expect(agInfo.Permissions).toBe("Can view, edit, delete, and share");
       expect(await page!.evaluate<string>(`document.querySelector(".inspector").innerText`)).not.toContain(ids.ada!);
       // FL1: admin inspecting another user's atom under user.directories resolves Owner and actor names (never raw user IDs or "Managed by avioos").
@@ -603,8 +610,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Created by")`)).toBe(true);
       const adminViewInfo = Object.fromEntries(await info());
       expect(adminViewInfo.Owner).toBe("ada@atom.test");
-      expect(adminViewInfo["Created by"]).toBe("ada@atom.test · by an agent");
-      expect(adminViewInfo["Updated by"]).toBe("ada@atom.test · by an agent");
+      expect(adminViewInfo["Created by"]).toBe("ada@atom.test's agent");
+      expect(adminViewInfo.Changed).toContain(", by ada@atom.test's agent");
       expect(adminViewInfo.Permissions).toBe("Can view only");
       expect(await page!.evaluate<string>(`document.querySelector(".inspector").innerText`)).not.toContain(ids.ada!);
       await atom!.kernel.remove(agentWritten.id);
@@ -703,6 +710,46 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     } finally {
       await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: swipe.identifier });
       await page!.send("Emulation.setEmulatedMedia", { features: [] });
+      await size(1280, 800, false);
+    }
+  }, 60_000);
+
+  test("unreadable other user shows Someone else in Info, List, bar, and Phone, and their agent shows Someone else's agent", async () => {
+    const adaDir = await directoryOf(ids.ada!);
+    const byOther = await atom!.kernel.create(
+      { parent_id: adaDir, doc: { name: "other-edit.md", type: "atom.file.markdown", text: "from other" } },
+      ids.mixed!,
+    );
+    const byOtherAgent = await atom!.kernel.transaction(
+      tx => tx.create({ parent_id: adaDir, doc: { name: "other-agent.md", type: "atom.file.markdown", text: "from agent" } }),
+      { agent: "ext-agent-1", for: ids.mixed! },
+    );
+    try {
+      await keepPrefs(atom!.kernel, ids.ada!, { atoms_view: "list" });
+      await size(1400, 800, false);
+      await visit("ada", "/atoms");
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("other-edit.md") && r.querySelector(".col-by")?.textContent?.trim() === "Someone else")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent?.includes("other-agent.md") && Boolean(r.querySelector('.col-by svg rect[rx="4"]')) && r.querySelector(".col-by .by-agent-name")?.textContent?.trim() === "Someone else's agent")`)).toBe(true);
+
+      // Info panel shows "Someone else" and "Someone else's agent".
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent?.includes("other-edit.md"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "other-edit.md" && document.querySelector(".inspector")?.innerText.includes(", by Someone else")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent?.includes("other-agent.md"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "other-agent.md" && document.querySelector(".inspector")?.innerText.includes(", by Someone else's agent")`)).toBe(true);
+
+      // Explorer / direct link bar shows "Someone else".
+      await keepPrefs(atom!.kernel, ids.ada!, { atoms_view: "explorer" });
+      await visit("ada", `/atoms/${byOther.id}`);
+      expect(await page!.until(`document.querySelector(".atoms-bar-by")?.textContent?.includes("Someone else") === true`)).toBe(true);
+
+      // Phone list shows "Someone else".
+      await size(390, 844, true);
+      await visit("ada", "/atoms");
+      expect(await page!.until(`[...document.querySelectorAll(".phone-atom-row")].some(r => r.textContent?.includes("other-edit.md") && r.textContent?.includes("Someone else"))`)).toBe(true);
+    } finally {
+      await atom!.kernel.remove(byOther.id);
+      await atom!.kernel.remove(byOtherAgent.id);
+      await keepPrefs(atom!.kernel, ids.ada!, { atoms_view: "columns" });
       await size(1280, 800, false);
     }
   }, 60_000);

@@ -1,12 +1,12 @@
 // The inspector (UX10, UX13, UX14, UX17, MK8, FL1): sticky header + Open / Read in Explorer /
-// Open with…, MK8 actions (Rename, Move to…), Content section (user doc/config fields, hiding raw
-// file doc.text), Info section (Kind, Path, Changed/Updated by including folders when known, Owner,
-// plain-word Permissions), closed "More" disclosure (Created/Created by, ID, Type, Revision, plus
-// Show source on folders), destructive Delete at the foot, and quiet Show source last on non-file
-// documents (omitted on atom.file*). Listed-not-got atoms (W7) show minimal Info alone.
+// Open with… + one "…" menu button for the row's actions, Content section (user doc/config fields,
+// hiding raw file doc.text), Info section (Kind, Path, single-line Changed/by, Owner when not you,
+// plain-word Permissions), closed "More" disclosure (Created/Created by, ID, Type, Revision, and
+// Show source for every kind). Listed-not-got atoms (W7) show minimal Info alone.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeWireJson } from "../../shared/shown";
+import { inspectTextFormat } from "../../../apps/editor/io";
 import { plainList, shownValue } from "../../../apps/editor/properties";
 import { api } from "../api";
 import { formatBytes } from "../bytes";
@@ -15,10 +15,12 @@ import { VIEW_GONE } from "../common-words";
 import { DIRECTORY, iconKindOf, isFolder, kindLabelOf, protectedAppOf, protectedUrnOf, readable } from "../kinds";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
-import { nameOf, userNameOf } from "../names";
+import { changedByOf, personLabelOf } from "../changed-by";
+import { nameOf } from "../names";
 import { openIn, resolveAppsForAtom } from "../opening";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
+import { MoreButton } from "../ui/action-menu";
 import { Banner, Button, Chevron, List, Section } from "../ui/components";
 import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
@@ -28,7 +30,6 @@ import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
-import { useActions } from "./changes";
 import type { InspectorPropertiesProps } from "./inspector-properties";
 import inspectorPropertiesCss from "./inspector-properties.css" with { type: "file" };
 import vaultCss from "./vault.css" with { type: "file" };
@@ -66,20 +67,28 @@ function permissionsSummary(held: Record<string, boolean>): string | null {
   return `Can ${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
 }
 
-/** FL1, AG12: resolves plain-word actor and optional "by an agent" provenance indicator. */
-function actorParts(userId: string | null | undefined, via: string | true | undefined): { who: string; agent: boolean } | null {
-  if (userId === undefined) return null;
-  return { who: userNameOf(userId), agent: via !== undefined };
+/** FL1: formats a `ChangedBy` provenance entry for Inspector's `Changed` and `Created by` lines. */
+function formatChangedBy(by: ReturnType<typeof changedByOf>): string {
+  if (by.isYou) return "You";
+  if (by.pending) return "…";
+  if (by.infoAnAgent) return `${plainShown(by.infoName)}, an agent`;
+  if (by.infoOwnersAgent) return `${plainShown(by.infoName)}'s agent`;
+  return plainShown(by.infoName);
 }
 
-/** FL1: owner / directory context where known (for atoms inside one's own or another user's directory). */
-function ownerOf(path: readonly AtomSeen[]): string | null {
+/** FL1: owner / directory context where known, comparing strictly by directory ID (never by display label). */
+function ownerOf(path: readonly AtomSeen[]): { isYou: boolean; name: string } | null {
   const first = path[0];
   if (first === undefined) return null;
-  if (me.value?.directory !== null && me.value?.directory !== undefined && first.id === me.value.directory) return "You";
+  const ownDir = me.value?.directory ?? null;
+  if (ownDir !== null && first.id === ownDir) return { isYou: true, name: "You" };
   if (first.urn === "userdirs") {
     const dir = path[1];
-    if (dir?.type === DIRECTORY) return dir.id === me.value?.directory ? "You" : nameOf(dir, true);
+    if (dir?.type === DIRECTORY) {
+      if (ownDir !== null && dir.id === ownDir) return { isYou: true, name: "You" };
+      const raw = nameOf(dir, true);
+      return { isYou: false, name: raw === "Removed user" || raw === "Someone else" || raw === "…" ? raw : personLabelOf(raw) };
+    }
   }
   return null;
 }
@@ -234,7 +243,6 @@ export function Inspector({
   }, [choosing, apps.length]);
   // MK1, MK2, MK8: what may be done to it, from its way (never calling `/can/` on non-changeable atoms).
   const canChange = changeable(path);
-  const actions = useActions(shown, path, canChange);
   const heldPerms = useHeld(canChange ? shown.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
   const otherUserDir = path[0]?.urn === "userdirs" && path[1]?.type === DIRECTORY && path[1].id !== me.value?.directory;
   const permWords = !got
@@ -272,6 +280,7 @@ export function Inspector({
     ...(inside ? ["inspector:inside"] : []),
     ...(!hideOpen && (first || canOpenProtected) ? ["inspector:open"] : []),
     ...(others.length > 0 ? ["inspector:others"] : []),
+    ...(canChange ? ["inspector:actions"] : []),
   ];
   useListFocus(article, controlIds, focusViewTitle);
   const isFileAtom = shown.type === "atom.file" || shown.type.startsWith("atom.file.");
@@ -281,6 +290,16 @@ export function Inspector({
   const fileEncoding = isFileAtom && typeof rawDoc.encoding === "string" && rawDoc.encoding !== "" ? rawDoc.encoding : null;
   const fileContentType = isFileAtom && typeof rawDoc.content_type === "string" && rawDoc.content_type !== "" ? rawDoc.content_type : null;
   const fileSha256 = isFileAtom && typeof rawDoc.sha256 === "string" && rawDoc.sha256 !== "" ? rawDoc.sha256 : null;
+  const fileTextFmt = isFileAtom && typeof rawDoc.text === "string" ? inspectTextFormat(rawDoc.text) : null;
+  const fileLineEndings =
+    fileTextFmt === null || fileTextFmt.lineEndings === "none"
+      ? null
+      : fileTextFmt.lineEndings === "crlf"
+        ? "Windows (CRLF)"
+        : fileTextFmt.lineEndings === "mixed"
+          ? "Mixed (LF and CRLF)"
+          : "Unix (LF)";
+  const fileBom = fileTextFmt?.hasBom ? "UTF-8 BOM" : null;
   const fileParseError = isFileAtom && typeof rawDoc.parse_error === "string" && rawDoc.parse_error !== "" ? rawDoc.parse_error : null;
   const mdFrontmatterError =
     isMarkdownFile && typeof rawDoc.frontmatter_error === "string" && rawDoc.frontmatter_error.trim() !== ""
@@ -306,8 +325,36 @@ export function Inspector({
   const shared = (app: App) => apps.filter(other => other.name === app.name).length > 1;
   const folder = isFolder(shown);
   const owner = got ? ownerOf(path) : null;
-  const updatedBy = got && shown.updated_at ? actorParts(shown.updated_by, shown.updated_via) : null;
-  const createdBy = got && shown.created_at ? actorParts(shown.created_by, shown.created_via) : null;
+  const rawUpdatedBy = got && shown.updated_at ? changedByOf(shown.updated_by, shown.updated_via) : null;
+  const changedLine =
+    got && shown.updated_at
+      ? rawUpdatedBy === null || rawUpdatedBy.isYou || (!rawUpdatedBy.pending && rawUpdatedBy.infoName === "")
+        ? saidWhenFully(shown.updated_at)
+        : rawUpdatedBy.pending
+          ? `${saidWhenFully(shown.updated_at)}, …`
+          : `${saidWhenFully(shown.updated_at)}, by ${formatChangedBy(rawUpdatedBy)}`
+      : "";
+  const rawCreatedBy = got && shown.created_at ? changedByOf(shown.created_by, shown.created_via) : null;
+  const createdByLine =
+    rawCreatedBy === null || (!rawCreatedBy.pending && !rawCreatedBy.isYou && rawCreatedBy.infoName === "")
+      ? null
+      : formatChangedBy(rawCreatedBy);
+  const headDrawn = !hideTitle && (!stacked || cut);
+  const actionsMenuBtn = canChange ? (
+    <MoreButton
+      variant="row"
+      class="inspector-actions-btn"
+      liveId="inspector:actions"
+      label={`More actions for ${plainShown(displayName)}`}
+      onClick={ev => {
+        const el = ev.currentTarget as HTMLElement;
+        void import("../atoms-actions").then(m =>
+          m.openAtomMenu({ targets: [{ atom: shown, path }], anchor: { el }, returnFocus: el, hideInfo: true }),
+        );
+      }}
+    />
+  ) : null;
+  const inlineActionsMenuBtn = headDrawn ? null : actionsMenuBtn;
   const head = (
     <header class="inspector-head">
       {preview ? (
@@ -315,9 +362,12 @@ export function Inspector({
           <AtomKindIcon kind={iconKindOf(shown, preview.parent)} large />
         </div>
       ) : null}
-      <h2 class="inspector-name">
-        <bdi dir="auto">{plainShown(displayName)}</bdi>
-      </h2>
+      <div class="inspector-name-row">
+        <h2 class="inspector-name">
+          <bdi dir="auto">{plainShown(displayName)}</bdi>
+        </h2>
+        {actionsMenuBtn}
+      </div>
     </header>
   );
   const insideRow = inside ? (
@@ -349,6 +399,7 @@ export function Inspector({
       <Button liveId="inspector:open" onClick={() => openProtectedApp(protectedApp, !columns.value)}>
         {protectedOpenLabel(protectedApp)}
       </Button>
+      {inlineActionsMenuBtn}
     </div>
   ) : preview && !folder && got ? (
     <div class="inspector-open inspector-preview-actions">
@@ -370,6 +421,7 @@ export function Inspector({
           Open with…
         </Button>
       ) : null}
+      {inlineActionsMenuBtn}
     </div>
   ) : !hideOpen && first ? (
     <div class="inspector-open">
@@ -379,13 +431,17 @@ export function Inspector({
           Open with…
         </Button>
       ) : null}
+      {inlineActionsMenuBtn}
     </div>
   ) : hideOpen && others.length > 0 ? (
     <div class="inspector-open">
       <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
         Open with…
       </Button>
+      {inlineActionsMenuBtn}
     </div>
+  ) : inlineActionsMenuBtn ? (
+    <div class="inspector-open">{inlineActionsMenuBtn}</div>
   ) : null;
   const protectedNote =
     protectedUrn !== null && !canOpenProtected ? (
@@ -433,7 +489,6 @@ export function Inspector({
         </Banner>
       ) : null}
       {protectedNote}
-      {actions.group}
       {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={shown} /> : null}
       {showMdProperties ? (
         <LazyInspectorProperties
@@ -489,20 +544,8 @@ export function Inspector({
                 </>
               ),
             },
-            got && shown.updated_at ? { key: "changed", label: "Changed", value: <>{saidWhenFully(shown.updated_at)}</> } : null,
-            updatedBy !== null
-              ? {
-                  key: "updatedBy",
-                  label: "Updated by",
-                  value: (
-                    <>
-                      <bdi dir="auto">{plainShown(updatedBy.who)}</bdi>
-                      {updatedBy.agent ? " · by an agent" : null}
-                    </>
-                  ),
-                }
-              : null,
-            owner !== null ? { key: "owner", label: "Owner", value: <bdi dir="auto">{plainShown(owner)}</bdi> } : null,
+            changedLine !== "" ? { key: "changed", label: "Changed", value: <bdi dir="auto">{changedLine}</bdi> } : null,
+            owner !== null && !owner.isYou ? { key: "owner", label: "Owner", value: <bdi dir="auto">{plainShown(owner.name)}</bdi> } : null,
             permWords !== null ? { key: "permissions", label: "Permissions", value: <>{permWords}</> } : null,
           ]}
         />
@@ -518,16 +561,11 @@ export function Inspector({
             class="info-more"
             entries={[
               got && shown.created_at ? { key: "created", label: "Created", value: <>{saidWhenFully(shown.created_at)}</> } : null,
-              createdBy !== null
+              createdByLine !== null
                 ? {
                     key: "createdBy",
                     label: "Created by",
-                    value: (
-                      <>
-                        <bdi dir="auto">{plainShown(createdBy.who)}</bdi>
-                        {createdBy.agent ? " · by an agent" : null}
-                      </>
-                    ),
+                    value: <bdi dir="auto">{createdByLine}</bdi>,
                   }
                 : null,
               got ? { key: "id", label: "ID", quiet: true, value: <>{shown.id}</> } : null,
@@ -535,6 +573,8 @@ export function Inspector({
               { key: "type", label: "Type", quiet: true, value: <bdi dir="auto">{plainShown(shown.type)}</bdi> },
               got && shown.revision !== undefined ? { key: "revision", label: "Revision", quiet: true, value: <>{String(shown.revision)}</> } : null,
               fileEncoding !== null ? { key: "encoding", label: "Encoding", quiet: true, value: <bdi dir="auto">{plainShown(fileEncoding)}</bdi> } : null,
+              fileLineEndings !== null ? { key: "lineEndings", label: "Line endings", quiet: true, value: <>{fileLineEndings}</> } : null,
+              fileBom !== null ? { key: "bom", label: "Byte order mark", quiet: true, value: <>{fileBom}</> } : null,
               fileContentType !== null
                 ? { key: "contentType", label: "Content type", quiet: true, value: <bdi dir="auto">{plainShown(fileContentType)}</bdi> }
                 : null,
@@ -542,8 +582,8 @@ export function Inspector({
             ]}
           />
         ) : null}
-        {/* Technical folder source lives under "More" alongside ID, Type, and Revision. */}
-        {more && folder && got && shown.doc !== undefined ? (
+        {/* Technical source lives under "More" for every kind alongside ID, Type, and Revision. */}
+        {more && got && shown.doc !== undefined ? (
           <div class="source-part">
             <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
               {source ? "Hide source" : "Show source"}
@@ -556,21 +596,6 @@ export function Inspector({
           </div>
         ) : null}
       </div>
-      {actions.danger}
-      {/* UX17: Show source last without a Content heading on non-file documents; omitted for files and moved under More for folders. */}
-      {!folder && got && shown.doc !== undefined && !isFileAtom ? (
-        <div class="source-part">
-          <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
-            {source ? "Hide source" : "Show source"}
-          </Button>
-          {source ? (
-            <pre class="source" dir="ltr">
-              {sourceText}
-            </pre>
-          ) : null}
-        </div>
-      ) : null}
-      {actions.sheets}
       {choosing ? (
         <Sheet title="Open with" cancel="Cancel" onClose={() => choose(false)}>
           <List label="Open with" inset>

@@ -525,6 +525,13 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // LV6 Inspector Show source & text selection preserved when `doc` did not change.
     await p.evaluate(`document.querySelector('[data-live-id="${docA}"]')?.click()`);
+    expect(await p.until(`document.querySelector('.inspector-name')?.textContent === "alpha"`)).toBe(true);
+    expect(
+      await clickWhen(
+        p,
+        `[...document.querySelectorAll('.inspector .inspector-more-part button')].find(b => b.textContent?.trim() === "More")`,
+      ),
+    ).toBe(true);
     expect(
       await clickWhen(
         p,
@@ -1513,6 +1520,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // 2. Return from a standalone app over Atoms (`place` stays "atoms", expanded ProbeB refreshes quietly on Back).
       await page.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("return-top"))?.click()`);
+      if (!(await page.evaluate<boolean>(`Boolean(document.querySelector(".atoms-info-pane"))`))) {
+        expect(await clickWhen(page, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
+      }
       await waitFor(
         () => page.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Note pad") || b.textContent?.includes("Open with")))`),
         Boolean,

@@ -10,6 +10,7 @@ import { focusedAtomOn, focusInside, focusOn, setFocus, type FocusPair } from ".
 import { waitingTitle } from "./held-title";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
+import { atomsView, ensurePrefs, prefsLoaded } from "./prefs";
 import { atomsWide } from "./ui/layout";
 import { plainShown } from "../shared/shown";
 import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, currentVisit, gatewayId, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, place, seeking, settingsEntry, site, vaultSecret, way, youAgent, youAgentTitle, youEntry, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
@@ -41,6 +42,9 @@ function titleSay(say: string): string {
 export function titleOf(): string {
   const atomName = (a: AtomSeen) => plainShown(nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name));
   const last = way.value.at(-1);
+  const showingChosenFile =
+    chosenAtom.value !== null &&
+    (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer" && !isFolder(chosenAtom.value)));
   const name =
     place.value === "home"
       ? "Home"
@@ -76,14 +80,14 @@ export function titleOf(): string {
                   ? (site.value?.name !== undefined ? plainShown(site.value.name) : "Sites")
                   : atomsBin.value
                     ? "Bin"
-                    : atomsOpen.value && chosenAtom.value !== null
-                      ? atomName(chosenAtom.value)
+                    : showingChosenFile
+                      ? atomName(chosenAtom.value!)
                       : last === undefined
                         ? "Atoms"
                         : atomName(last);
   const fa = place.value === "atoms" && !atomsBin.value ? focusedAtomOn(way.value) : null;
   const fn = fa ? atomName(fa) : null;
-  const full = fn && fa && ((atomsOpen.value && chosenAtom.value) || (last && last.id !== fa.id)) ? `${name} – ${fn}` : (fn ?? name);
+  const full = fn && fa && (showingChosenFile || (last && last.id !== fa.id)) ? `${name} – ${fn}` : (fn ?? name);
   return `${full} – avioos`;
 }
 
@@ -396,13 +400,19 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     !isFolder(target) &&
     !isProtectedFolder(target, targetParent) &&
     step.app !== undefined;
+  if (directFileLink && atomsWide.value && !prefsLoaded.value) {
+    await ensurePrefs();
+    if (!alive()) return;
+  }
   batch(() => {
     if (directFileLink) {
-      // SC1: a direct link to a file opens it for reading with its parent folder as the place, so Back leads to the folder.
+      // SC1: a direct link to a file opens it with its parent folder as the place.
+      // With Explorer chosen on desktop/tablet, it opens inside Explorer with its tree;
+      // List, Columns, Tiles, and Phone use the Open surface.
       way.value = found.length > 1 ? found.slice(0, -1) : found;
       chosenId.value = target.id;
       chosenAtom.value = target;
-      atomsOpen.value = true;
+      atomsOpen.value = !(atomsWide.value && atomsView.value === "explorer");
     } else if (desktopFileAbout) {
       // Part 6a: opening a file's Info on desktop/tablet selects it in its parent folder with Info panel open.
       way.value = found.length > 1 ? found.slice(0, -1) : found;

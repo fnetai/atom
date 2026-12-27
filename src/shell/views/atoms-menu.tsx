@@ -16,17 +16,20 @@ import {
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
-import { foldersVersion, getFolderEntry, openContentMode, selectAtom } from "../atoms-store";
+import { foldersVersion, getFolderEntry, openContentMode, selectAtom, changeOrder } from "../atoms-store";
 import { announce, asShown, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
-import { nameOf, rowByOf } from "../names";
-import { atomsOpen, sheetOpener, way, type AtomSeen } from "../state";
+import { changedByOf } from "../changed-by";
+import { nameOf } from "../names";
+import { atomsOrder, setShowSystemAtoms, showSystemAtoms, type AtomsOrder } from "../prefs";
+import { asking, atomsOpen, finding, sheetOpener, stopAllOpen, way, type AtomSeen } from "../state";
 import { ActionMenu, type ActionMenuGroup } from "../ui/action-menu";
+import { AgentIcon } from "../ui/agent-icon";
 import { Chevron, List, Waiting } from "../ui/components";
 import { Row } from "../ui/row";
-import { AtomKindIcon } from "../ui/icons";
+import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { finePointer } from "../ui/atoms-layout";
 import { atomsWide } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
@@ -250,6 +253,7 @@ function toMenuGroups(
   groups: readonly ResolvedActionGroup[],
   onAbout?: (target: AtomActionTarget) => void,
   opener?: HTMLElement | null,
+  inFolderPane?: boolean,
 ): ActionMenuGroup[] {
   return groups.map(group => ({
     id: group.id,
@@ -261,7 +265,11 @@ function toMenuGroups(
       dataAction: item.id,
       onSelect: () => {
         if (item.id === "rename" || item.id === "move" || item.id === "bin") sheetOpener.current = opener ?? null;
-        void runAtomAction(item.id, targets, { onAbout });
+        void runAtomAction(item.id, targets, {
+          onAbout,
+          fromInspector: opener?.dataset.liveId === "inspector:actions",
+          inFolderPane,
+        });
       },
       ...(item.openWith !== undefined && item.openWith.length >= 2
         ? {
@@ -301,7 +309,7 @@ function DesktopAtomMenu({
     <ActionMenu
       label={targets.length === 1 ? `Actions for ${plainShown(nameOf(targets[0]!.atom))}` : `Actions for ${targets.length} items`}
       anchor={anchor}
-      groups={toMenuGroups(targets, groups, onAbout, atomMenu.value?.returnFocus ?? null)}
+      groups={toMenuGroups(targets, groups, onAbout, atomMenu.value?.returnFocus ?? null, atomMenu.value?.inFolderPane)}
       onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
@@ -324,8 +332,28 @@ function PhoneAtomMenu({
   const single = targets.length === 1;
   const title = single ? plainShown(nameOf(first.atom)) : `${targets.length} items selected`;
   const when = single && first.atom.updated_at ? saidWhen(first.atom.updated_at) : "";
-  const by = single ? plainShown(rowByOf(first.atom.updated_by, first.atom.updated_via)) : "";
-  const sub = when && by ? `${when}, ${by}` : when;
+  const rawBy = single ? changedByOf(first.atom.updated_by, first.atom.updated_via) : null;
+  const by = rawBy !== null && !rawBy.isYou ? plainShown(rawBy.short) : "";
+  const sub =
+    when && by ? (
+      rawBy?.isAgent ? (
+        <>
+          {when}
+          {", "}
+          <span class="by-agent" title={rawBy.byTitle}>
+            <AgentIcon small />
+            {rawBy.hiddenAgent ? <span class="visually-hidden">agent </span> : null}
+            <span class="by-agent-name">
+              <bdi dir="auto">{by}</bdi>
+            </span>
+          </span>
+        </>
+      ) : (
+        `${when}, ${by}`
+      )
+    ) : (
+      when
+    );
 
   return (
     <ActionMenu
@@ -336,7 +364,7 @@ function PhoneAtomMenu({
         title,
         subtitle: sub || undefined,
       }}
-      groups={toMenuGroups(targets, groups, onAbout, atomMenu.value?.returnFocus ?? null)}
+      groups={toMenuGroups(targets, groups, onAbout, atomMenu.value?.returnFocus ?? null, atomMenu.value?.inFolderPane)}
       onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
@@ -383,22 +411,43 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
   const menuKey = menu === null ? "" : menu.targets.map(t => t.atom.id).join(",");
   const fv = foldersVersion.value;
   const lv = levels.value;
+  const blockedByOverlay = asking.value !== null || finding.value || stopAllOpen.value;
+
+  useEffect(() => {
+    if (menu !== null && blockedByOverlay) {
+      closeAtomMenu(false);
+    }
+  }, [menu !== null, blockedByOverlay]);
+
   useEffect(() => {
     if (menu === null) {
       setGroups(null);
       return;
     }
+    if (blockedByOverlay || document.querySelector("dialog[open]") !== null) {
+      closeAtomMenu(false);
+      return;
+    }
     let gone = false;
-    void resolveActionsForTargets(menu.targets, { showShortcuts }).then(resolved => {
+    void resolveActionsForTargets(menu.targets, { showShortcuts, hideInfo: menu.hideInfo }).then(resolved => {
       if (!gone) {
-        if (resolved.length === 0) closeAtomMenu(true);
-        else setGroups(resolved);
+        if (
+          resolved.length === 0 ||
+          document.querySelector("dialog[open]") !== null ||
+          asking.value !== null ||
+          finding.value ||
+          stopAllOpen.value
+        ) {
+          closeAtomMenu(resolved.length === 0);
+        } else {
+          setGroups(resolved);
+        }
       }
     });
     return () => {
       gone = true;
     };
-  }, [menuKey, menu !== null, showShortcuts]);
+  }, [menuKey, menu !== null, menu?.hideInfo, showShortcuts]);
 
   // Close menus when a parent folder disappears (403/404) or a target is missing from a fully loaded list.
   useEffect(() => {
@@ -447,7 +496,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           atom={dlg.target.atom}
           path={dlg.target.path}
           onClose={closeOwn(dlg)}
-          afterRename={id => (atomsWide.value ? focusRow(id) : focusPhoneRowDots(id))}
+          afterRename={dlg.fromInspector ? undefined : id => (atomsWide.value ? focusRow(id) : focusPhoneRowDots(id))}
         />
       ) : null}
       {dlg?.kind === "move" ? (
@@ -461,6 +510,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           atom={dlg.target.atom}
           path={dlg.target.path}
           reason={dlg.reason}
+          inFolderPane={dlg.inFolderPane}
           onClose={closeOwn(dlg)}
         />
       ) : null}
@@ -483,5 +533,124 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
         />
       ) : null}
     </>
+  );
+}
+
+export interface AtomsOptionsSheetProps {
+  onClose: () => void;
+  onAbout?: () => void;
+  showAbout?: boolean;
+  onSelect?: () => void;
+  onFocus?: () => void;
+  onLeaveFocus?: () => void;
+  onBin?: () => void;
+}
+
+/** Desktop & Tablet options sheet: ordering (Name / Changed / Kind) + Show/Hide system atoms. */
+export function AtomsOptionsSheet({
+  onClose,
+  onAbout,
+  showAbout,
+  onSelect,
+  onFocus,
+  onLeaveFocus,
+  onBin,
+}: AtomsOptionsSheetProps) {
+  const order = atomsOrder.value;
+  const shown = showSystemAtoms.value;
+  const orderLabel = (by: AtomsOrder["by"], base: string) => {
+    if (order.by !== by) return base;
+    return `${base} (${order.dir === "asc" ? "A–Z" : "Z–A"})`;
+  };
+  const changedLabel =
+    order.by === "changed" ? `Last changed (${order.dir === "desc" ? "newest first" : "oldest first"})` : "Last changed";
+  return (
+    <Sheet title="Options" titleHidden cancel="Cancel" onClose={onClose}>
+      <div class="sheet-group">
+        <h3 class="section-heading">Order by</h3>
+        <List label="Order by" inset>
+          <Row
+            title={orderLabel("name", "Name")}
+            checked={order.by === "name"}
+            onClick={() => {
+              onClose();
+              changeOrder("name");
+            }}
+          />
+          <Row
+            title={changedLabel}
+            checked={order.by === "changed"}
+            onClick={() => {
+              onClose();
+              changeOrder("changed");
+            }}
+          />
+          <Row
+            title={orderLabel("kind", "Kind")}
+            checked={order.by === "kind"}
+            onClick={() => {
+              onClose();
+              changeOrder("kind");
+            }}
+          />
+        </List>
+      </div>
+      {onBin ? (
+        <List label="Bin" inset>
+          <Row
+            title="Bin"
+            icon={<BinIcon />}
+            onClick={() => {
+              onClose();
+              onBin();
+            }}
+          />
+        </List>
+      ) : null}
+      <List label="Atoms options" inset>
+        {onFocus ? (
+          <Row
+            title="Focus"
+            onClick={() => {
+              onClose();
+              onFocus();
+            }}
+          />
+        ) : onLeaveFocus ? (
+          <Row
+            title="Leave Focus"
+            onClick={() => {
+              onClose();
+              onLeaveFocus();
+            }}
+          />
+        ) : null}
+        {onSelect ? (
+          <Row
+            title="Select"
+            onClick={() => {
+              onClose();
+              onSelect();
+            }}
+          />
+        ) : null}
+        {showAbout && onAbout ? (
+          <Row
+            title="Info"
+            onClick={() => {
+              onAbout();
+              onClose();
+            }}
+          />
+        ) : null}
+        <Row
+          title={shown ? "Hide system atoms" : "Show system atoms"}
+          onClick={() => {
+            onClose();
+            void setShowSystemAtoms(!shown);
+          }}
+        />
+      </List>
+    </Sheet>
   );
 }

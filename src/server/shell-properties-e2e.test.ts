@@ -217,7 +217,7 @@ async function setInput(p: Page, selector: string, value: string): Promise<void>
 async function ensureInfoOpen(p: Page): Promise<void> {
   const open = await p.evaluate<boolean>(`document.querySelector(".inspector .fields.info") !== null`);
   if (!open) {
-    expect(await clickWhen(p, `document.querySelector('.atoms-tool-btn[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.atoms-tool-btn[aria-label="Info"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".inspector .fields.info") !== null`)).toBe(true);
   }
 }
@@ -863,7 +863,7 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     try {
       await resize(p, { width: 390, height: 844, mobile: true }, `document.querySelector(".shell.narrow") !== null && !matchMedia("(hover: hover) and (pointer: fine)").matches`);
       await p.go(`${origin}/atoms/${ids.props256}`);
-      expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label^="About "]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label^="Info "]')`)).toBe(true);
       expect(await p.until(`document.querySelector(".prop-list-more button") !== null`)).toBe(true);
       const phoneBtnH = await p.evaluate<number>(`Math.round(document.querySelector(".prop-list-more button").getBoundingClientRect().height)`);
       expect(phoneBtnH).toBeGreaterThanOrEqual(44);

@@ -496,12 +496,12 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await page.evaluate<boolean>(`!document.querySelector(".consent-title")`)).toBe(true);
     if (enterEdit) {
       const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
-      expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.until(`[...document.querySelectorAll(".atoms-bar-actions button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await page.press("Edit")).toBe(true);
       expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
       expect(await waitFor(`!!document.querySelector('.cm-editor') && !!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
     } else {
-      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".atoms-bar-actions button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await waitFor(`!!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
     }
   }
@@ -717,9 +717,9 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
 
     // Frontmatter delimiters must NOT leak into Preview (`<hr>` count = 0).
     expect(await evalInAppFrame<number>(`document.querySelectorAll('[data-role="preview-content"] hr').length`)).toBe(0);
-    // CRLF and BOM pills must reflect original file format.
-    expect(await evalInAppFrame<string>(`document.querySelector('[data-role="line-ending"]').textContent`)).toBe("CRLF");
-    expect(await evalInAppFrame<string>(`document.querySelector('[data-role="bom"]').textContent`)).toBe("BOM");
+    // Uniform CRLF and BOM pills stay hidden in the editor bar (shown in Info -> More; only mixed line endings show in the bar).
+    expect(await evalInAppFrame<boolean>(`document.querySelector('[data-role="line-ending"]').hidden`)).toBe(true);
+    expect(await evalInAppFrame<boolean>(`document.querySelector('[data-role="bom"]').hidden`)).toBe(true);
 
     await page.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
     expect(await untilFrameLaidOut(page, evalInAppFrame, "#md-pane-preview", { minWidth: 201 })).toBe(true);
