@@ -1,5 +1,5 @@
-// UX14, AS13: a time said in full, with its clock: what the inspector and an ask's view say,
-// apart from when.ts so that Home, which says neither, does not load them (SH4).
+// UX14, AS12, AS13, OW9: times said in full with their clock and future deadlines (`saidUntil`,
+// `saidUntilFully`), apart from when.ts so that Home's initial bundle does not load them (SH4).
 
 import { capital, locale, saidWhen } from "./when";
 import { asWords } from "./wording";

@@ -8,6 +8,7 @@ import { again, go } from "../address";
 import { onSignOutClean } from "../announce";
 import {
   changeOrder,
+  contentState,
   focusChosenSeq,
   infoChoice,
   infoOpen,
@@ -572,6 +573,7 @@ export function AtomsInfoPanel({ hideOpen }: { hideOpen?: boolean } = {}) {
           atom={target}
           path={targetPath}
           hideOpen={inExplorer}
+          hideAppsFailure={inExplorer && contentState.value.kind === "failed" && contentState.value.atom.id === target.id}
           preview={
             !inExplorer && !isFolder(target)
               ? {

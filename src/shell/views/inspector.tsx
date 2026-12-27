@@ -5,12 +5,13 @@
 // Show source on folders), destructive Delete at the foot, and quiet Show source last on non-file
 // documents (omitted on atom.file*). Listed-not-got atoms (W7) show minimal Info alone.
 
-import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeWireJson } from "../../shared/shown";
 import { api } from "../api";
 import { changeable, plainShown, useHeld } from "../changing";
+import { VIEW_GONE } from "../common-words";
 import { DIRECTORY, iconKindOf, isFolder, kindLabelOf, protectedAppOf, protectedUrnOf, readable } from "../kinds";
+import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { nameOf, userNameOf } from "../names";
 import { openIn, resolveAppsForAtom } from "../opening";
@@ -18,7 +19,6 @@ import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../pr
 import { me, way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Section } from "../ui/components";
 import { Row } from "../ui/row";
-import { ensureCss } from "../ui/css";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
 import { columns } from "../ui/layout";
@@ -35,28 +35,10 @@ export interface Inside {
 }
 
 /** VT11: lazily loaded Flow runs & secrets panel for registry version atoms (`registry/@scope/entry/<version>`). */
-let cachedVersionRuns: ComponentType<{ scope: string; entry: string; version: AtomSeen }> | null = null;
-function LazyVersionRuns(props: { scope: string; entry: string; version: AtomSeen }) {
-  const [Comp, setComp] = useState<ComponentType<{ scope: string; entry: string; version: AtomSeen }> | null>(() => cachedVersionRuns);
-  useEffect(() => {
-    if (cachedVersionRuns !== null) {
-      if (Comp === null) setComp(() => cachedVersionRuns);
-      return;
-    }
-    let gone = false;
-    void Promise.all([import("./version-runs"), ensureCss(vaultCss)]).then(
-      ([m]) => {
-        cachedVersionRuns = m.VersionRuns;
-        if (!gone) setComp(() => cachedVersionRuns);
-      },
-      () => {},
-    );
-    return () => {
-      gone = true;
-    };
-  }, []);
-  return Comp !== null ? <Comp {...props} /> : null;
-}
+const LazyVersionRuns = lazyPart<{ scope: string; entry: string; version: AtomSeen }>({
+  load: () => import("./version-runs").then(m => m.VersionRuns),
+  styles: [vaultCss],
+});
 
 /** Extracts `(scope, entry)` when `atom` is a registry version atom under `System → registry`. */
 function registryVersionOf(atom: AtomSeen, path: readonly AtomSeen[]): { scope: string; entry: string } | null {
@@ -144,6 +126,7 @@ export function Inspector({
   const [fullAtom, setFullAtom] = useState<AtomSeen | null>(null);
   const [apps, setApps] = useState<App[]>([]);
   const [appsFailure, setAppsFailure] = useState("");
+  const [appsGone, setAppsGone] = useState(false);
   const [appsAttempt, setAppsAttempt] = useState(0);
   const [choosing, choose] = useState(false);
   const [failure, setFailure] = useState("");
@@ -193,17 +176,25 @@ export function Inspector({
     if (!got || protectedUrn !== null) {
       setApps([]);
       setAppsFailure("");
+      setAppsGone(false);
       return;
     }
     let gone = false;
     setAppsFailure("");
+    setAppsGone(false);
     void resolveAppsForAtom(shown).then(found => {
       if (gone) return;
       if (Array.isArray(found)) {
         setApps(found);
         setAppsFailure("");
+        setAppsGone(false);
+      } else if (found === "gone") {
+        setApps([]);
+        setAppsFailure("");
+        setAppsGone(true);
       } else {
         setApps([]);
+        setAppsGone(false);
         setAppsFailure(found.failed);
       }
     });
@@ -215,6 +206,7 @@ export function Inspector({
         const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(shown.id)}`, { passive: true });
         if (gone || !found.ok || !found.data) return;
         setAppsFailure("");
+        setAppsGone(false);
         setApps(prev => (JSON.stringify(prev) === JSON.stringify(found.data!.apps) ? prev : found.data!.apps));
       });
     });
@@ -421,8 +413,10 @@ export function Inspector({
         </p>
       ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
-      {!hideAppsFailure && appsFailure ? (
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAppsAttempt(n => n + 1) }}>
+      {!hideAppsFailure && appsGone ? (
+        <Banner tone="info">{VIEW_GONE}</Banner>
+      ) : !hideAppsFailure && appsFailure ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => { focusViewTitle(); setAppsAttempt(n => n + 1); } }}>
           {appsFailure}
         </Banner>
       ) : null}

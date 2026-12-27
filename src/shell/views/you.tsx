@@ -274,7 +274,7 @@ function RemoveWaySheet({
   const [error, setError] = useState("");
 
   const label =
-    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey "${asShown(way.name || "Passkey")}"` : asShown(way.name || "this provider");
+    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey “${asShown(way.name || "Passkey")}”` : asShown(way.name || "this provider");
 
   const confirm = async () => {
     setIssue(undefined);
@@ -400,6 +400,7 @@ function AddPasskeySheet({ onClose, onAdded }: { onClose: () => void; onAdded: (
   return (
     <Sheet
       title="Add a passkey"
+      focus="field"
       onClose={onClose}
       cancel="Cancel"
       primary={{ label: "Create a passkey", busy, onClick: () => void add() }}

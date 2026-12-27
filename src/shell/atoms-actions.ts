@@ -561,7 +561,6 @@ export async function executeMoveToBin(
       const firstParentId = targets[0]?.path.at(-2)?.id ?? targets[0]?.atom.parent_id ?? null;
       const beforeIds = firstParentId !== null ? (listedOf.get(firstParentId) ?? []).map(a => a.id) : [];
       const removedIds = new Set<string>();
-      let phoneFallbackId: string | null = null;
 
       for (const target of targets) {
         if (!active.still()) return;
@@ -571,10 +570,6 @@ export async function executeMoveToBin(
         if ("bin" in res) {
           binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
           removedIds.add(target.atom.id);
-          if (phoneFallbackId === null && parentId !== null && parentId === firstParentId && beforeIds.length > 0) {
-            const remaining = (listedOf.get(parentId) ?? []).filter(a => !removedIds.has(a.id)).map(a => a.id);
-            phoneFallbackId = nextSurvivingId(target.atom.id, beforeIds, remaining);
-          }
           tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
           if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
             steppedUpTarget = target;
@@ -606,6 +601,17 @@ export async function executeMoveToBin(
         );
       } else if (binned.length > 0) {
         // MK9, PA7: keep keyboard focus on the surviving neighbour (phone "…" button, desktop row), or pane/title when empty.
+        const phoneFallbackId = (() => {
+          if (atomsWide.value || firstParentId === null || beforeIds.length === 0) return null;
+          const firstRemoved = targets.find(
+            t => removedIds.has(t.atom.id) && (t.path.at(-2)?.id ?? t.atom.parent_id ?? null) === firstParentId,
+          );
+          if (firstRemoved === undefined) return null;
+          const remaining = (listedOf.get(firstParentId) ?? []).filter(a => !removedIds.has(a.id)).map(a => a.id);
+          return nextSurvivingId(firstRemoved.atom.id, beforeIds, remaining);
+        })();
+        const phoneTitleFallback = () =>
+          document.querySelector(".phone-folder-title") !== null ? ".phone-folder-title" : "[data-main], .main .top-bar-title";
         if (!atomsWide.value && phoneFallbackId !== null) {
           const targetId = phoneFallbackId;
           setTimeout(() => {
@@ -613,8 +619,10 @@ export async function executeMoveToBin(
             const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
             if (dots) dots.focus({ preventScroll: false });
             else if (row) row.focus({ preventScroll: false });
-            else focusRow(null);
+            else focusRow(null, phoneTitleFallback());
           });
+        } else if (!atomsWide.value) {
+          focusRow(null, phoneTitleFallback());
         } else {
           focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
         }

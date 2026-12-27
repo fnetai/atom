@@ -221,8 +221,22 @@ export function NewItemMenu({
         {
           id: "new",
           items: [
-            { id: "new-file", label: "New file", onSelect: onNewFile },
-            { id: "new-folder", label: "New folder", onSelect: onNewFolder },
+            {
+              id: "new-file",
+              label: "New file",
+              onSelect: () => {
+                sheetOpener.current = anchorEl ?? document.querySelector<HTMLElement>('.top-bar button[aria-label="New"]');
+                onNewFile();
+              },
+            },
+            {
+              id: "new-folder",
+              label: "New folder",
+              onSelect: () => {
+                sheetOpener.current = anchorEl ?? document.querySelector<HTMLElement>('.top-bar button[aria-label="New"]');
+                onNewFolder();
+              },
+            },
           ],
         },
       ]}
@@ -245,7 +259,7 @@ function toMenuGroups(
       danger: item.danger,
       dataAction: item.id,
       onSelect: () => {
-        if (item.id === "rename" || item.id === "move") sheetOpener.current = opener ?? null;
+        if (item.id === "rename" || item.id === "move" || item.id === "bin") sheetOpener.current = opener ?? null;
         void runAtomAction(item.id, targets, { onAbout });
       },
       ...(item.openWith !== undefined && item.openWith.length >= 2

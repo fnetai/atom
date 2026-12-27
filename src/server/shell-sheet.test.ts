@@ -168,6 +168,17 @@ class FakeNode {
   close() {
     this.open = false;
   }
+  contains(other: FakeNode | null): boolean {
+    let cur: FakeNode | null = other;
+    while (cur !== null) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  closest(_selector: string): FakeNode | null {
+    return null;
+  }
 
   private matches(selector: string): boolean {
     const parts = selector.split(",").map(s => s.trim());
@@ -231,13 +242,24 @@ function installDom(): { doc: FakeDocument; root: FakeNode; trigger: FakeNode } 
   const root = doc.createElement("div");
   doc.body.appendChild(root);
   restoreGlobals?.();
-  restoreGlobals = installShellGlobals({
+  const prevHtml = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  Object.defineProperty(globalThis, "HTMLElement", { value: FakeNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "CSS", { value: { escape: (s: string) => s }, configurable: true, writable: true });
+  const undoShell = installShellGlobals({
     document: doc,
     window: {
       innerHeight: 800,
       visualViewport: null,
     },
   });
+  restoreGlobals = () => {
+    undoShell();
+    if (prevHtml) Object.defineProperty(globalThis, "HTMLElement", prevHtml);
+    else delete (globalThis as Record<string, unknown>).HTMLElement;
+    if (prevCss) Object.defineProperty(globalThis, "CSS", prevCss);
+    else delete (globalThis as Record<string, unknown>).CSS;
+  };
   return { doc, root, trigger };
 }
 
@@ -462,14 +484,12 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       forget: () => void;
       sheetOpener: { current: unknown };
     };
-    const prevHtml = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
     const prevQuerySelector = (doc as unknown as { querySelector?: unknown }).querySelector;
     const prevClosest = (trigger as unknown as { closest?: unknown }).closest;
     const row = new FakeNode(doc, 1, "button");
     row.isConnected = true;
     const titleEl = new FakeNode(doc, 1, "h1");
     titleEl.isConnected = true;
-    Object.defineProperty(globalThis, "HTMLElement", { value: FakeNode, configurable: true, writable: true });
     let hasRow = true;
     (doc as unknown as { querySelector: (sel: string) => FakeNode | null }).querySelector = (sel: string) => {
       if (sel === "dialog[open]") return null;
@@ -505,8 +525,9 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       trigger.isConnected = false;
       hasRow = false;
       render(null, root);
-      // timer-wait: allow focusViewTitle's deferred timeout fallback to focus titleEl
-      await Bun.sleep(20);
+      for (const end = Date.now() + 2000; Date.now() < end && doc.activeElement !== titleEl; ) {
+        await new Promise(r => setTimeout(r, 2));
+      }
       expect(doc.activeElement).toBe(titleEl);
 
       // 4) Sign-out (`forget()`) clears any unconsumed remembered opener.
@@ -520,8 +541,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       else delete (doc as unknown as { querySelector?: unknown }).querySelector;
       if (prevClosest !== undefined) (trigger as unknown as { closest: unknown }).closest = prevClosest;
       else delete (trigger as unknown as { closest?: unknown }).closest;
-      if (prevHtml) Object.defineProperty(globalThis, "HTMLElement", prevHtml);
-      else delete (globalThis as Record<string, unknown>).HTMLElement;
     }
   });
 });

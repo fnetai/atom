@@ -608,6 +608,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     const chunkSeen = { waiting: 0, away: 0, sheets: 0, newFile: 0 };
     let holdNewFileFail = false;
     let releaseNewFileFail: (() => void) | null = null;
+    let failedNewFilePath = "";
     const proxy = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -633,6 +634,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         if (kind === "newFile" && holdNewFileFail) {
           chunkSeen.newFile++;
           holdNewFileFail = false;
+          failedNewFilePath = u.pathname;
           await new Promise<void>(r => { releaseNewFileFail = r; });
           return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
         }
@@ -694,14 +696,20 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       }
       expect(releaseNewFileFail).not.toBeNull();
       expect(await p2.press("Connect an agent")).toBe(true);
-      expect(await p2.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
-      // Release the held New note failure now that Connect an agent is open -> agent sheet stays open and New note retries cleanly.
+      expect(await p2.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "New agent"`)).toBe(true);
+      // Release the held New note failure now that New agent is open -> wait for the failed response to be handled, then confirm New agent stays open and New note retries cleanly.
       const release = releaseNewFileFail as (() => void) | null;
       releaseNewFileFail = null;
       expect(release).not.toBeNull();
       release!();
+      expect(failedNewFilePath.length).toBeGreaterThan(0);
+      expect(
+        await p2.until(
+          `performance.getEntriesByType("resource").some(e => e.name.includes(${JSON.stringify(failedNewFilePath)}) && e.responseEnd > 0)`,
+        ),
+      ).toBe(true);
       await p2.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-      expect(await p2.evaluate<boolean>(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+      expect(await p2.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`)).toBe("New agent");
       await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
       expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
       expect(await p2.press("New note")).toBe(true);

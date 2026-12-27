@@ -6,29 +6,14 @@ import { focusViewTitle } from "../live";
 import { sheetOpener } from "../state";
 import { Button } from "./components";
 
-function inNode(parent: HTMLElement | null, child: Element): boolean {
-  if (parent === null) return false;
-  if (typeof parent.contains === "function") return parent.contains(child);
-  let cur: Node | null = child;
-  while (cur !== null) {
-    if (cur === parent) return true;
-    cur = cur.parentNode;
-  }
-  return false;
-}
-
 export function captureSheetOpener(): { el: HTMLElement | null; rowId: string | null } {
   const remembered = sheetOpener.current;
   sheetOpener.current = null;
-  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const active = document.activeElement;
   const isEl = (x: Element | null): x is HTMLElement =>
-    x !== null &&
-    x !== document.body &&
-    x !== document.documentElement &&
-    (typeof HTMLElement === "undefined" || x instanceof HTMLElement);
+    x !== null && x !== document.body && x !== document.documentElement && x instanceof HTMLElement;
   const el = isEl(active) ? active : isEl(remembered) ? remembered : null;
-  const rowId =
-    typeof el?.closest === "function" ? (el.closest("[data-live-id]")?.getAttribute?.("data-live-id") ?? null) : null;
+  const rowId = el?.closest("[data-live-id]")?.getAttribute("data-live-id") ?? null;
   return { el, rowId };
 }
 
@@ -38,30 +23,39 @@ export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: strin
     afterActive !== null &&
     afterActive !== document.body &&
     afterActive !== document.documentElement &&
-    !inNode(dialog, afterActive)
+    !(dialog !== null && dialog.contains(afterActive))
   ) {
     return;
   }
-  if (typeof document.querySelector === "function" && document.querySelector("dialog[open]") !== null) return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  const fallback = (): void => {
+    if (saved.rowId !== null) {
+      const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(saved.rowId)}"]`);
+      if (row !== null && row.isConnected && row.closest("[inert]") === null) {
+        row.focus();
+        if (document.activeElement === row) return;
+      }
+    }
+    focusViewTitle();
+  };
   const focusTarget = (el: HTMLElement | null): boolean => {
     if (el === null || !el.isConnected) return false;
-    if (typeof el.closest === "function" && el.closest("[inert]") !== null) {
+    if (el.closest("[inert]") !== null) {
       queueMicrotask(() => {
-        if (!el.isConnected) return;
-        if (typeof document.querySelector === "function" && document.querySelector("dialog[open]") !== null) return;
-        el.focus();
+        if (document.querySelector("dialog[open]") !== null) return;
+        if (el.isConnected && el.closest("[inert]") === null) {
+          el.focus();
+          if (document.activeElement === el) return;
+        }
+        fallback();
       });
       return true;
     }
     el.focus();
-    return true;
+    return document.activeElement === el;
   };
   if (focusTarget(saved.el)) return;
-  if (saved.rowId !== null && typeof document.querySelector === "function") {
-    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(saved.rowId) : saved.rowId;
-    if (focusTarget(document.querySelector<HTMLElement>(`[data-live-id="${escaped}"]`))) return;
-  }
-  focusViewTitle();
+  fallback();
 }
 
 /** What a sheet's action is: its word, whether it may be pressed, whether it deletes, whether its answer is on its way (MK11). */

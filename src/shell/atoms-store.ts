@@ -1341,21 +1341,8 @@ function clearReopenNotice(onlyFailure = false): void {
 function focusAtomsFallback(): void {
   if (atomsWide.value && !atomsOpen.value && !atomsBin.value && opened.value?.embedded !== false) {
     requestFocusChosenRow();
-    if (typeof document !== "undefined") {
-      setTimeout(() => {
-        const cur = document.activeElement;
-        if (cur !== null && cur !== document.body && cur !== document.documentElement) return;
-        const cid = chosenId.value;
-        const row = cid !== null ? document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(cid)}"]`) : null;
-        if (row !== null) row.focus({ preventScroll: true });
-        else focusViewTitle();
-      });
-    }
-  } else if (typeof document !== "undefined") {
-    setTimeout(() => {
-      const cur = document.activeElement;
-      if (!cur || cur === document.body || cur === document.documentElement) focusViewTitle();
-    });
+  } else {
+    focusViewTitle();
   }
 }
 
@@ -1376,7 +1363,8 @@ registerOpeningStoreHooks({
       const targetId = parent?.id ?? (mineOnly.value ? (levels.value?.mine?.id ?? null) : null);
       notice.value = { text: message, tone: "info" };
       void import("./address-routes").then(m => {
-        m.stepUpFromGone({ place: "atoms", id: targetId }, [], message, nextWay);
+        const gone = failedAtomId !== undefined ? [addressOf({ place: "atoms", id: failedAtomId })] : [];
+        m.stepUpFromGone({ place: "atoms", id: targetId }, gone, message, nextWay);
       });
       return;
     }

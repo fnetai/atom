@@ -3018,12 +3018,13 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect((await adminAsk("DELETE", `/api/v1/atoms/${fileGone}`)).status).toBe(200);
       expect(await clickWhen(pGone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
       await waitFor(
-        () => pGone.evaluate<boolean>(`(document.querySelector('.banner.failure')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
+        () => pGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
         Boolean,
         5000,
         "gone file shows VIEW_GONE instead of naming app",
       );
-      expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.failure')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
+      expect(await pGone.evaluate<boolean>(`document.querySelector('.banner.failure') === null`)).toBe(true);
+      expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.info')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
     } finally {
       await pGone.close();
     }

@@ -599,10 +599,10 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
     emitSettled(ctx, active, "failed", event.failedMessage);
     return;
   }
-  if (event.goneMessage !== undefined && active.kind === "reopen") {
+  if (event.goneMessage !== undefined) {
     clearCurrent(ctx, false);
     clearWaitingPane(ctx);
-    if (state.drawn !== null) {
+    if (active.kind === "reopen" ? state.drawn !== null : state.drawn !== null && state.drawn.embedded) {
       closeDrawn(ctx, "closed");
     }
     emitSettled(ctx, active, "failed", event.goneMessage);

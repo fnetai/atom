@@ -212,6 +212,9 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
     if (ev.type === "apps-answered" && ev.seq === prevCurrent.seq && prevCurrent.phase === "apps" && ev.appId === null) {
       if (ev.failedMessage !== undefined) {
         expect(state.pane).toEqual({ kind: "failed", atomId: prevCurrent.atomId, message: ev.failedMessage });
+      } else if (ev.goneMessage !== undefined) {
+        expect(state.pane.kind).not.toBe("failed");
+        expect(state.pane.kind).not.toBe("no-app");
       } else {
         expect(state.pane).toEqual({ kind: "no-app", atomId: prevCurrent.atomId });
       }
@@ -1549,6 +1552,31 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.state.current).toBe(null);
       expect(sim.state.pane).toEqual({ kind: "failed", atomId: A, message: "Could not load apps." });
       expect(effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "Could not load apps.")).toBe(true);
+    }
+
+    // K3, C1: walk and explicit-mode apps lookup returning `goneMessage` clear current/waiting, close any embedded frame,
+    // emit settled("failed", goneMessage), and never leave a red `failed` pane.
+    for (const kind of ["walk", "explicit-mode"] as const) {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const prevSeq = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq: prevSeq, appId: APP1 });
+      step(sim, { type: "open-answered", seq: prevSeq, outcome: { kind: "opened", frame: "/f/a-prev", appId: APP1 } });
+      if (kind === "walk") {
+        step(sim, { type: "choose-atom", atomId: B });
+        step(sim, { type: "request-walk", atomId: B, immediate: true });
+      } else {
+        step(sim, { type: "choose-atom", atomId: B });
+        step(sim, { type: "request-explicit-mode", atomId: B, appId: null, mode: "read" });
+      }
+      const seq = sim.state.current!.seq;
+      const effs = step(sim, { type: "apps-answered", seq, appId: null, goneMessage: "What you were viewing is no longer available." });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.pane.kind).not.toBe("failed");
+      expect(effs.some(e => e.type === "end-frame" && e.frame === "/f/a-prev" && e.reason === "closed")).toBe(true);
+      expect(
+        effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "What you were viewing is no longer available."),
+      ).toBe(true);
     }
   });
 });
