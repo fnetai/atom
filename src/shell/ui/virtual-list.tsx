@@ -2,7 +2,7 @@
 // Renders only the visible slice (plus overscan) and always retains the focused row so
 // keyboard navigation never drops focus, while emitting exact ARIA tree/grid/listbox roles.
 
-import type { ComponentChildren, RefObject } from "preact";
+import type { ComponentChildren, RefObject, VNode } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 const OVERSCAN = 8;
@@ -358,16 +358,31 @@ export function VirtualList<T>({
 
   // Build visible indices, always keeping `focusedIndex` mounted so keyboard focus never vanishes.
   const indices: number[] = [];
-  const hasFocusBefore = focusedIndex !== undefined && focusedIndex >= 0 && focusedIndex < visibleStart && focusedIndex < count;
-  const hasFocusAfter = focusedIndex !== undefined && focusedIndex > visibleEnd && focusedIndex < count;
-  if (hasFocusBefore) indices.push(focusedIndex!);
+  if (focusedIndex !== undefined && focusedIndex >= 0 && focusedIndex < visibleStart && focusedIndex < count) indices.push(focusedIndex);
   for (let i = visibleStart; i <= visibleEnd; i++) indices.push(i);
-  if (hasFocusAfter) indices.push(focusedIndex!);
+  if (focusedIndex !== undefined && focusedIndex > visibleEnd && focusedIndex < count) indices.push(focusedIndex);
 
-  const topPad = visibleStart * safeHeight - (hasFocusBefore ? safeHeight : 0);
-  const bottomPad = Math.max(0, (count - 1 - visibleEnd) * safeHeight - (hasFocusAfter ? safeHeight : 0));
   const rootFont =
     typeof document !== "undefined" ? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 : 16;
+  // Every row stands where it belongs, also the chosen one outside the window, so that a scroll to it goes to its true
+  // place. One flat list with keys: a row that enters or leaves the window stays the same element and keeps the focus.
+  const drawn: VNode[] = [];
+  let next = 0;
+  const room = (until: number) => {
+    if (until <= next) return;
+    const height = `${((until - next) * safeHeight) / rootFont}rem`;
+    drawn.push(<div key={`vlist-room:${drawn.length === 0 ? "top" : until === count ? "end" : "between"}`} class="vlist-spacer" style={{ height }} aria-hidden="true" />);
+  };
+  for (const idx of indices) {
+    room(idx);
+    drawn.push(
+      <div key={keyOf(items[idx]!, idx)} class="vlist-item" role="presentation">
+        {renderRow(items[idx]!, idx)}
+      </div>,
+    );
+    next = idx + 1;
+  }
+  room(count);
   const baseClass = windowScroll || scrollContainerRef !== undefined ? "vlist-inline" : "vlist";
 
   return (
@@ -383,13 +398,7 @@ export function VirtualList<T>({
       {header}
       {count > 0 ? (
         <div class="vlist-body" role="presentation">
-          {topPad > 0 ? <div class="vlist-spacer" style={{ height: `${topPad / rootFont}rem` }} aria-hidden="true" /> : null}
-          {indices.map(idx => (
-            <div key={keyOf(items[idx]!, idx)} class="vlist-item" role="presentation">
-              {renderRow(items[idx]!, idx)}
-            </div>
-          ))}
-          {bottomPad > 0 ? <div class="vlist-spacer" style={{ height: `${bottomPad / rootFont}rem` }} aria-hidden="true" /> : null}
+          {drawn}
         </div>
       ) : null}
       {footer}

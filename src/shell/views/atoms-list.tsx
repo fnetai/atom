@@ -49,6 +49,7 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
+import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
@@ -103,13 +104,7 @@ export function AtomsList() {
       else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
     }
     selectAtom(atom, { parentPath: path });
-    requestAnimationFrame(() => {
-      const row = scrollRef.current?.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(atom.id)}"]`);
-      if (row !== null && row !== undefined) {
-        row.focus({ preventScroll: true });
-        row.scrollIntoView({ block: "nearest" });
-      }
-    });
+    focusRow(scrollRef.current, "data-list-id", atom.id);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {

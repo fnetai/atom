@@ -863,6 +863,82 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 45_000);
 
+  test("UX4, MK11: a key pressed right after an arrow acts on the row that arrow chose, also before the next frame and where its row was not drawn", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+      const views = [
+        // Tiles draws all its tiles; the others draw only what is near the window, and the chosen row.
+        { view: "tiles", attr: "data-tile-id", next: "ArrowRight", far: true },
+        { view: "list", attr: "data-list-id", next: "ArrowDown", far: true },
+        { view: "columns", attr: "data-col-id", next: "ArrowDown", far: true },
+        // End leads out of this folder in Explorer's tree, so there the row after the two is taken.
+        { view: "explorer", attr: "data-tree-id", next: "ArrowDown", far: false },
+        // The same with the focused row scrolled away by hand: the rows beside it are not drawn.
+        { view: "list", attr: "data-list-id", next: "ArrowDown", far: true, away: true },
+        { view: "columns", attr: "data-col-id", next: "ArrowDown", far: true, away: true },
+        { view: "explorer", attr: "data-tree-id", next: "ArrowDown", far: false, away: true },
+      ] as { view: string; attr: string; next: string; far: boolean; away?: boolean }[];
+      for (const { view, attr, next, far, away = false } of views) {
+        const folder = (await atom!.kernel.create({ parent_id: w.work, doc: { name: `keys-${view}${away ? "-away" : ""}`, type: "atom.folder" } }, rootId)).id;
+        const ids: Id[] = [];
+        for (let i = 0; i < 80; i++) {
+          ids.push((await atom!.kernel.create({ parent_id: folder, doc: { name: `k${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "k" } }, rootId)).id);
+        }
+        expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: view, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${folder}`);
+        expect(await clickWhen(page!, `document.querySelector('[${attr}="${ids[0]}"]')`)).toBe(true);
+        await page!.evaluate(`document.querySelector('[${attr}="${ids[0]}"]').focus()`);
+        await expectFocus(page!, `document.activeElement?.getAttribute("${attr}") === "${ids[0]}"`);
+        // The Bin's shortcut does nothing for 500 ms after the focus comes in.
+        await Bun.sleep(560); // timer-wait: past the 500 ms guard
+        const scrollsOf = `const scrollsOf = el => {
+          while (!(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+          return el;
+        };`;
+        const isDrawn = (id: Id) => `document.querySelector('[${attr}="${id}"]') !== null`;
+        if (away) {
+          await page!.evaluate(`(() => { ${scrollsOf} const pane = scrollsOf(document.activeElement); pane.scrollTop = pane.scrollHeight; })()`);
+          expect(await page!.until(`!(${isDrawn(ids[1]!)}) && ${isDrawn(ids.at(-1)!)}`), `${view}: the next row is not drawn`).toBe(true);
+        } else if (view === "list" || view === "columns") {
+          expect(await page!.evaluate<boolean>(isDrawn(ids.at(-1)!)), `${view}: the last row is not drawn`).toBe(false);
+        }
+
+        // The keys come from the page itself, one after the other within one task: each has its effect
+        // and its drawing by Preact, and no frame can come between them, however slow the machine is.
+        const gone = far ? ids.at(-1)! : ids[3]!;
+        const { second, ends } = await page!.evaluate<{ second: string | null; ends: number[] }>(`(async () => {
+          ${scrollsOf}
+          const press = async (key, held = {}) => {
+            (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true, ...held }));
+            for (let i = 0; i < 20; i++) await null;
+          };
+          await press("${next}");
+          await press("${next}");
+          const second = document.activeElement?.getAttribute("${attr}") ?? null;
+          const pane = scrollsOf(document.activeElement);
+          await press("${far ? "End" : next}");
+          const ends = [];
+          if (${far}) {
+            // The list rests at its end and its top (tiles: but for their padding), also where the chosen row was not drawn before.
+            ends.push(Math.round(pane.scrollHeight - pane.clientHeight - pane.scrollTop));
+            await press("Home");
+            ends.push(Math.round(pane.scrollTop));
+            await press("End");
+          }
+          await press(${isMac ? `"Backspace", { metaKey: true }` : `"Delete"`});
+          return { second, ends };
+        })()`);
+        expect(second, `${view}: two arrows are two rows`).toBe(ids[2]!);
+        expect(ends.filter(gap => gap > (view === "tiles" ? 16 : 1)), `${view}: how far End and Home stop from the end and the top`).toEqual([]);
+        expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`), `${view}: moved to the Bin`).toBe(true);
+        const kept = await Promise.all(ids.map(id => atom!.kernel.get(id)));
+        expect(ids.filter((_, i) => kept[i] === null), `${view}: the chosen row went, and no other`).toEqual([gone]);
+      }
+    });
+  }, 90_000);
+
   test("Floating desktop multi-select bar causes 0 px row shift and moves items sequentially to Archive", async () => {
     await withWorkFolder({ withDest: true }, async w => {
       await setEnv(1280, 800, false);

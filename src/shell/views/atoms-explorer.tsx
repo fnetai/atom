@@ -54,6 +54,7 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
+import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
@@ -375,19 +376,7 @@ export function AtomsExplorer() {
       else if (bottom > scrollEl.scrollTop + scrollEl.clientHeight) scrollEl.scrollTop = bottom - scrollEl.clientHeight;
     }
     selectAtom(node.atom, { immediate, parentPath: node.path.slice(0, -1) });
-    const immediateEl = treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`);
-    if (immediateEl !== null && immediateEl !== undefined) {
-      immediateEl.focus({ preventScroll: true });
-      immediateEl.scrollIntoView({ block: "nearest" });
-    } else {
-      requestAnimationFrame(() => {
-        const el = treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`);
-        if (el !== null && el !== undefined) {
-          el.focus({ preventScroll: true });
-          el.scrollIntoView({ block: "nearest" });
-        }
-      });
-    }
+    focusRow(treeScrollRef.current, "data-tree-id", node.atom.id);
   };
 
   const onTreeKeyDown = (event: KeyboardEvent) => {

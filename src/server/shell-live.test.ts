@@ -2323,7 +2323,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       for (let i = 0; i < 24; i++) {
         await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, autoRepeat: i > 0 });
         await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-        // The focus follows in the next frame: without it every key would land on the same row, and nothing would be walked.
+        // Each key is given the row the last one chose: that is a walk, not 24 keys at once.
         expect(await p.until(`document.activeElement?.getAttribute("data-col-id") === ${JSON.stringify(folders[i + 1])}`)).toBe(true);
       }
       const finalFolder = await p.evaluate<string>(`location.pathname.split("/").at(-1) ?? ""`);

@@ -32,6 +32,7 @@ import { openIn, resolveAppsForAtom } from "./opening";
 import { atomsOpen, chosenAtom, chosenId, me, notice, pendingOpenMode, way, type App, type AtomSeen } from "./state";
 import { atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
+import { arrowTakesFocus } from "./ui/row-focus";
 import { asWords } from "./wording";
 
 export type AtomActionId = "open" | "rename" | "duplicate" | "move" | "copy-link" | "about" | "bin";
@@ -86,11 +87,12 @@ export function noteAtomsRowPointerDown(ev: PointerEvent): void {
   }
 }
 
-/** Records when keyboard focus enters an Atoms list/tree/columns/tiles container from outside (skipping row clicks). */
+/** Records when keyboard focus enters an Atoms list/tree/columns/tiles container from outside (skipping row clicks, and an arrow whose last row was taken out of the page). */
 export function noteAtomsContainerFocus(ev: FocusEvent): void {
   const container = ev.currentTarget as HTMLElement | null;
   const from = ev.relatedTarget as Node | null;
   if (container !== null && from !== null && container.contains(from)) return;
+  if (from === null && arrowTakesFocus()) return;
   if (Date.now() - lastRowPointerDownAt < ROW_POINTER_WINDOW_MS) return;
   lastContainerFocusAt = Date.now();
 }
