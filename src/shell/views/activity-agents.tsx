@@ -380,7 +380,6 @@ function AgentActivityDetailBody({
 
       {stopOpen ? (
         <Sheet
-          shown
           title={
             <>
               Stop “<bdi dir="auto">{plainShown(agent.name)}</bdi>”?

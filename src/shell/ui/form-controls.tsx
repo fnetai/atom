@@ -232,7 +232,7 @@ export function PickerField({
         ) : null}
       </span>
       {open ? (
-        <Sheet title={<bdi dir="auto">{sheetTitle}</bdi>} label={sheetTitle} shown tall cancel="Cancel" onClose={() => setOpen(false)}>
+        <Sheet title={<bdi dir="auto">{sheetTitle}</bdi>} label={sheetTitle} tall cancel="Cancel" onClose={() => setOpen(false)}>
           <List label={sheetTitle} inset>
             {optional ? (
               <li class="row-item">

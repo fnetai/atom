@@ -241,7 +241,6 @@ function NewSecretSheet({
   return (
     <Sheet
       title="New secret"
-      shown
       cancel="Cancel"
       focus="field"
       primary={{ label: retry ? "Try again" : "Save secret", onClick: () => void submit(), busy }}
@@ -398,7 +397,6 @@ function NewVersionSheet({
   return (
     <Sheet
       title="New version"
-      shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel="Cancel"
       focus="field"
@@ -518,7 +516,6 @@ function DeleteSecretSheet({
         </>
       }
       label={`Delete “${asShown(secret.name)}”?`}
-      shown
       cancel="Cancel"
       primary={{ label: retry ? "Try again" : "Delete", danger: true, onClick: () => void submit(), busy }}
       onClose={closeClean}
@@ -616,7 +613,6 @@ function DeleteVersionSheet({
   return (
     <Sheet
       title={`Remove version ${version}?`}
-      shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel="Cancel"
       primary={{ label: retry ? "Try again" : "Remove", danger: true, onClick: () => void submit(), busy }}
@@ -1001,7 +997,6 @@ function RevealSecretSheet({
   return (
     <Sheet
       title={title}
-      shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel={cancel}
       focus="cancel"
@@ -1448,7 +1443,7 @@ function BindSecretSheet({
   ];
 
   return (
-    <Sheet title={title} shown under={under} cancel={cancel} primary={primary} onClose={closeClean}>
+    <Sheet title={title} under={under} cancel={cancel} primary={primary} onClose={closeClean}>
       <div class="vault-sheet-fields">
         {loadState.status === "loading" ? (
           <Waiting label="Loading versions" />
@@ -1665,7 +1660,6 @@ function UnbindSecretSheet({
         </>
       }
       label={`Unbind “${asShown(binding.name)}”?`}
-      shown
       under={
         <>
           <bdi dir="auto">{plainShown(binding.entry)}</bdi> <bdi dir="auto">{plainShown(binding.version)}</bdi> ·{" "}

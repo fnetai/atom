@@ -132,7 +132,6 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
   return (
     <Sheet
       title={`Move ${targets.length} items`}
-      shown
       tall
       head={
         <div class="move-place">

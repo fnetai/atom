@@ -529,7 +529,7 @@ export function Inspector({
       ) : null}
       {actions.sheets}
       {choosing ? (
-        <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>
+        <Sheet title="Open with" cancel="Cancel" onClose={() => choose(false)}>
           <List label="Open with" inset>
             {others.map(app => (
               <Row

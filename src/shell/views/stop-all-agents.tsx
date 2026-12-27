@@ -73,7 +73,6 @@ export function StopAllAgentsSheet() {
 
   return (
     <Sheet
-      shown
       title={title}
       label={title}
       cancel={count !== null && activeCount === 0 ? "Close" : "Cancel"}

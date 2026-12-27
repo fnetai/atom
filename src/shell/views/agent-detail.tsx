@@ -445,7 +445,6 @@ export function AgentDetailView({ id }: { id: string }) {
 
       {stopOpen && agent ? (
         <Sheet
-          shown
           title={
             <>
               Stop “<bdi dir="auto">{plainShown(agent.name)}</bdi>”?
@@ -463,7 +462,6 @@ export function AgentDetailView({ id }: { id: string }) {
 
       {removeOpen && agent ? (
         <Sheet
-          shown
           title={
             <>
               Remove “<bdi dir="auto">{plainShown(agent.name)}</bdi>”?

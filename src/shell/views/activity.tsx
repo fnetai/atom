@@ -922,7 +922,7 @@ export default function ActivityView() {
               : renderRunsContent()}
       </div>
       {filterOpen ? (
-        <Sheet title="Show runs" shown cancel="Cancel" onClose={() => setFilterOpen(false)}>
+        <Sheet title="Show runs" cancel="Cancel" onClose={() => setFilterOpen(false)}>
           <List label="Show runs" inset>
             <Row title="All runs" checked={filter === "all"} onClick={() => applyFilter("all")} />
             <Row title="Active" checked={filter === "active"} onClick={() => applyFilter("active")} />

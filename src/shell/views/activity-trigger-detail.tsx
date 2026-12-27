@@ -372,7 +372,6 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
         <Sheet
           title={`Remove “${asShown(name)}”?`}
           label={`Remove ${plainShown(name)}?`}
-          shown
           focus="cancel"
           cancel={removeForbidden ? "OK" : "Keep trigger"}
           primary={

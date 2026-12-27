@@ -60,7 +60,6 @@ export function RemoveKeySheet({
 
   return (
     <Sheet
-      shown
       title={titleNode}
       label={titleLabel}
       cancel="Cancel"

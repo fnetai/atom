@@ -616,6 +616,17 @@ describe("UI parts gallery (try/parts.ts)", () => {
           expect(await p.until(waitExpr), `${mode}/${scheme} ${addr} failed to render expected state`).toBe(true);
           await nextFrames(p, 1);
 
+          if (MUST_OPEN_DIALOG.has(addr) && addr.startsWith("#sheet/")) {
+            const dangerTitleOk = await p.evaluate<boolean>(`(() => {
+              const dlg = document.querySelector('dialog[open]');
+              if (!dlg || !dlg.querySelector('button.danger')) return true;
+              const t = dlg.querySelector('.sheet-title');
+              const r = t?.getBoundingClientRect();
+              return Boolean(t && t.textContent?.trim() && r && r.width > 0 && r.height > 0);
+            })()`);
+            expect(dangerTitleOk, `${mode}/${scheme} ${addr} danger sheet must show visible title`).toBe(true);
+          }
+
           if (MUST_SHOW_HINT.has(addr)) {
             const hintOk = await p.evaluate<boolean>(`(() => {
               const r = document.querySelector('.hint')?.getBoundingClientRect();

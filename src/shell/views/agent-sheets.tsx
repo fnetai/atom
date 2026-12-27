@@ -164,7 +164,6 @@ export function AgentKeyRevealSheet({
 
   return (
     <Sheet
-      shown
       title={AGENT_WORDS.keyRevealTitle}
       under={<bdi dir="auto">{plainShown(agentName)}</bdi>}
       focus="cancel"
@@ -403,7 +402,6 @@ export function CreateAgentSheet({
 
   return (
     <Sheet
-      shown
       tall
       title="New agent"
       focus="field"
@@ -623,7 +621,6 @@ export function EditAgentSheet({
 
   return (
     <Sheet
-      shown
       tall
       title={
         <>
@@ -762,7 +759,6 @@ export function ExtendAgentSheet({
 
   return (
     <Sheet
-      shown
       title={
         <>
           Extend “<bdi dir="auto">{plainShown(agent.name)}</bdi>”
@@ -856,7 +852,6 @@ export function StartAgentSheet({
 
   return (
     <Sheet
-      shown
       title={
         <>
           Start “<bdi dir="auto">{plainShown(agent.name)}</bdi>” again
@@ -955,7 +950,6 @@ export function NewAgentKeySheet({
 
   return (
     <Sheet
-      shown
       title="New key"
       under={<bdi dir="auto">{plainShown(agent.name)}</bdi>}
       focus="field"

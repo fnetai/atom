@@ -126,7 +126,7 @@ export function UpdateSheet({
 }) {
   if (managed === "homebrew") {
     return (
-      <Sheet title={`avioos ${available.version} is out`} shown focus="cancel" cancel="Close" onClose={onClose}>
+      <Sheet title={`avioos ${available.version} is out`} focus="cancel" cancel="Close" onClose={onClose}>
         {available.changes.trim() !== "" ? <p class="update-changes">{available.changes}</p> : null}
         {notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
         <Banner tone="info">{said("update.homebrew")}</Banner>
@@ -203,7 +203,6 @@ function ApplyUpdateSheet({
   return (
     <Sheet
       title={`Update to avioos ${available.version}`}
-      shown
       focus="cancel"
       cancel={done !== null ? "Close" : "Cancel"}
       primary={done !== null ? undefined : { label: busy ? "Updating…" : `Update to ${available.version}`, onClick: () => void submit(), busy }}

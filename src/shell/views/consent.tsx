@@ -186,7 +186,7 @@ export function Consent({
   );
 
   return (
-    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close} actions={actions}>
+    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} titleHidden focus="cancel" onClose={close} actions={actions}>
       <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
       <div ref={statusRef} class="consent-status" role="status" aria-live="polite">
         {changedText ? (

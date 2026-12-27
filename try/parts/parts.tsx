@@ -384,7 +384,6 @@ function SheetSpecimen({
       </Button>
       {open ? (
         <Sheet
-          shown
           title={danger ? "Move item to Bin?" : hasField ? "Rename folder" : busy ? "Saving changes" : "Rename folder"}
           under="My Atoms"
           cancel="Cancel"

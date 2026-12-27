@@ -29,7 +29,7 @@ export function Sheet({
   title,
   onClose,
   children,
-  shown,
+  titleHidden,
   under,
   cancel,
   primary,
@@ -43,7 +43,8 @@ export function Sheet({
   title: ComponentChildren;
   onClose: () => void;
   children?: ComponentChildren;
-  shown?: boolean;
+  /** Hides the visible heading on non-danger sheets that draw their own heading or list label. */
+  titleHidden?: boolean;
   /** A line under the title: where it acts (MK3). */
   under?: ComponentChildren;
   cancel?: string;
@@ -127,7 +128,7 @@ export function Sheet({
   };
   const content = (
     <>
-      {shown ? <h2 class="sheet-title">{title}</h2> : null}
+      {!titleHidden || danger ? <h2 class="sheet-title">{title}</h2> : null}
       {under ? <p class="sheet-under">{under}</p> : null}
       {head ? <div class="sheet-head">{head}</div> : null}
       <div class="sheet-body">{children}</div>

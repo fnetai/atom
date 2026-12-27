@@ -258,7 +258,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
           Sheet,
           {
             title: "Remove key “CI”?",
-            shown: true,
             cancel: "Cancel",
             focus: "field",
             primary: { label: "Remove", danger: true, onClick: () => acted++ },
@@ -309,7 +308,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Stop all?",
-          shown: true,
           cancel: "Cancel",
           primary: { label: "Stop All", danger: true, disabled: true, onClick: () => acted++ },
           onClose: () => closed++,
@@ -323,7 +321,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Stop all?",
-          shown: true,
           cancel: "Cancel",
           primary: { label: "Stop All", danger: true, busy: true, onClick: () => acted++ },
           onClose: () => closed++,
@@ -353,7 +350,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Dangerous",
-          shown: true,
           primary: { label: "Delete", danger: true, onClick: () => acted++ },
           onClose: () => {},
         }),
@@ -368,7 +364,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Loading…",
-          shown: true,
           cancel: "Cancel",
           onClose: () => {},
         }),
@@ -382,7 +377,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Stop all?",
-          shown: true,
           cancel: "Cancel",
           primary: { label: "Stop All", danger: true, onClick: () => acted++ },
           onClose: () => {},
@@ -408,7 +402,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
           Sheet,
           {
             title: "New folder",
-            shown: true,
             cancel: "Cancel",
             focus: "field",
             primary: { label: "Create", onClick: () => acted++ },
@@ -435,5 +428,30 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(null, root);
     }
     expect(doc.activeElement).toBe(trigger);
+  });
+
+  test("Sheet shows its title by default, honors titleHidden on non-danger sheets, and always shows titles on danger sheets", () => {
+    const { root } = installDom();
+    try {
+      render(h(Sheet, { title: "Add a passkey", cancel: "Cancel", onClose: () => {} }), root);
+      expect(root.querySelector(".sheet-title")?.textContent).toBe("Add a passkey");
+
+      render(h(Sheet, { title: "Options", titleHidden: true, cancel: "Cancel", onClose: () => {} }), root);
+      expect(root.querySelector(".sheet-title")).toBeNull();
+
+      render(
+        h(Sheet, {
+          title: "Remove passkey?",
+          titleHidden: true,
+          cancel: "Cancel",
+          primary: { label: "Remove", danger: true, onClick: () => {} },
+          onClose: () => {},
+        }),
+        root,
+      );
+      expect(root.querySelector(".sheet-title")?.textContent).toBe("Remove passkey?");
+    } finally {
+      render(null, root);
+    }
   });
 });

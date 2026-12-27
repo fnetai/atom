@@ -315,7 +315,7 @@ export function AtomsOptionsSheet({
   const changedLabel =
     order.by === "changed" ? `Order by Last changed (${order.dir === "desc" ? "newest first" : "oldest first"})` : "Order by Last changed";
   return (
-    <Sheet title="Options" cancel="Cancel" onClose={onClose}>
+    <Sheet title="Options" titleHidden cancel="Cancel" onClose={onClose}>
       <List label="Order by" inset>
         <Row
           title={orderLabel("name", "Order by Name")}

@@ -856,7 +856,6 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
 
       {stopOpen ? (
         <Sheet
-          shown
           title={
             <>
               Stop “<bdi dir="auto">{plainShown(item.agent.name)}</bdi>”?

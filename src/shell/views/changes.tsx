@@ -85,7 +85,7 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
     done(made.atom);
   };
   return (
-    <Sheet title="New folder" shown under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: retry ? "Try again" : "Create", onClick: () => void create(), busy, disabled: name === null }} onClose={onClose}>
+    <Sheet title="New folder" under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: retry ? "Try again" : "Create", onClick: () => void create(), busy, disabled: name === null }} onClose={onClose}>
       <Field label="Name" value={name ?? ""} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
         setName((event.target as HTMLInputElement).value);
         setWrong(undefined);
@@ -141,7 +141,7 @@ export function RenameSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
-    <Sheet title={`Rename “${asShown(shown)}”`} shown cancel="Cancel" focus="field" primary={{ label: failure?.retry ? "Try again" : "Rename", onClick: () => void send(), busy, disabled: same && wrong === undefined }} onClose={onClose}>
+    <Sheet title={`Rename “${asShown(shown)}”`} cancel="Cancel" focus="field" primary={{ label: failure?.retry ? "Try again" : "Rename", onClick: () => void send(), busy, disabled: same && wrong === undefined }} onClose={onClose}>
       <Field label="Name" value={name} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
         setName((event.target as HTMLInputElement).value);
         setWrong(undefined);
@@ -204,7 +204,6 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   return (
     <Sheet
       title={`Move “${asShown(nameOf(atom))}”`}
-      shown
       tall
       head={
         <>
@@ -305,7 +304,7 @@ export function DeleteSheet({ atom, path, reason, onClose }: { atom: AtomSeen; p
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
-    <Sheet title={`Delete “${name}”?`} shown cancel={failure?.final ? "OK" : "Cancel"} primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
+    <Sheet title={`Delete “${name}”?`} cancel={failure?.final ? "OK" : "Cancel"} primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
       {failure?.final ? null : (
         <>
           {reason ? <p class="sheet-words">{reason}</p> : null}
@@ -329,7 +328,7 @@ function GoneSheet({ text, path, onClose }: { text: string; path: readonly AtomS
     stepUpFromGone({ place: "atoms", id: parent?.id ?? null }, addressOf({ place: "atoms", id: path.at(-1)!.id }), text, path.slice(0, -1) as AtomSeen[]);
   };
   return (
-    <Sheet title={text} shown primary={{ label: "OK", onClick: leave }} onClose={leave}>
+    <Sheet title={text} primary={{ label: "OK", onClick: leave }} onClose={leave}>
       {null}
     </Sheet>
   );
@@ -352,7 +351,7 @@ export function MoreSheet({
   onClose: () => void;
 }) {
   return (
-    <Sheet title={`More for “${asShown(nameOf(folder))}”`} cancel="Cancel" onClose={onClose}>
+    <Sheet title={`More for “${asShown(nameOf(folder))}”`} titleHidden cancel="Cancel" onClose={onClose}>
       <List label={`More for ${asShown(nameOf(folder))}`} inset>
         {makeable ? <Row title="New folder" action="accent" onClick={onNewFolder} /> : null}
         <Row title={`About “${asShown(nameOf(folder))}”`} action="accent" onClick={onAbout} />

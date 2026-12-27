@@ -32,7 +32,6 @@ and records what is **not yet** true.
 
 ## Not yet
 
-- **PT1 (Delete) / Sheet titles:** `views/you.tsx` (`Remove …?` and `Add a passkey`) do not pass `shown` to `Sheet`, so those two sheets hide their visible heading.
 - **PT2 (Undo):** Only Atoms Bin moves use `UndoToast`; other views do not yet offer timed undo.
 - **PT4 (Failing):** `resolveAppsForAtom` (`src/shell/opening.ts`) returns `[]` on `500` or offline failures, causing views to show `"No app opens this type."` instead of a retryable failure.
 - **PT6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.

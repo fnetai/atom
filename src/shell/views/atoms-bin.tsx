@@ -488,7 +488,6 @@ export function AtomsBin() {
                 ? "Empty your Bin?"
                 : "Empty shared Bin?"
           }
-          shown
           cancel="Cancel"
           primary={{
             label: confirm.kind === "delete" ? "Delete for good" : "Empty Bin",
