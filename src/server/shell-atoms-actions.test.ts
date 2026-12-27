@@ -893,13 +893,13 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         await expectFocus(page!, `document.activeElement?.getAttribute("${attr}") === "${ids[0]}"`);
         // The Bin's shortcut does nothing for 500 ms after the focus comes in.
         await Bun.sleep(560); // timer-wait: past the 500 ms guard
+        const scrollsOf = `const scrollsOf = el => {
+          while (!(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+          return el;
+        };`;
         const isDrawn = (id: Id) => `document.querySelector('[${attr}="${id}"]') !== null`;
         if (away) {
-          await page!.evaluate(`(() => {
-            let pane = document.activeElement;
-            while (!(pane.scrollHeight > pane.clientHeight && /auto|scroll/.test(getComputedStyle(pane).overflowY))) pane = pane.parentElement;
-            pane.scrollTop = pane.scrollHeight;
-          })()`);
+          await page!.evaluate(`(() => { ${scrollsOf} const pane = scrollsOf(document.activeElement); pane.scrollTop = pane.scrollHeight; })()`);
           expect(await page!.until(`!(${isDrawn(ids[1]!)}) && ${isDrawn(ids.at(-1)!)}`), `${view}: the next row is not drawn`).toBe(true);
         } else if (view === "list" || view === "columns") {
           expect(await page!.evaluate<boolean>(isDrawn(ids.at(-1)!)), `${view}: the last row is not drawn`).toBe(false);
@@ -908,7 +908,8 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         // The keys come from the page itself, one after the other within one task: each has its effect
         // and its drawing by Preact, and no frame can come between them, however slow the machine is.
         const gone = far ? ids.at(-1)! : ids[3]!;
-        const second = await page!.evaluate<string | null>(`(async () => {
+        const { second, ends } = await page!.evaluate<{ second: string | null; ends: number[] }>(`(async () => {
+          ${scrollsOf}
           const press = async (key, held = {}) => {
             (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true, ...held }));
             for (let i = 0; i < 20; i++) await null;
@@ -916,11 +917,21 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
           await press("${next}");
           await press("${next}");
           const second = document.activeElement?.getAttribute("${attr}") ?? null;
+          const pane = scrollsOf(document.activeElement);
           await press("${far ? "End" : next}");
+          const ends = [];
+          if (${far}) {
+            // The list rests at its end and its top (tiles: but for their padding), also where the chosen row was not drawn before.
+            ends.push(Math.round(pane.scrollHeight - pane.clientHeight - pane.scrollTop));
+            await press("Home");
+            ends.push(Math.round(pane.scrollTop));
+            await press("End");
+          }
           await press(${isMac ? `"Backspace", { metaKey: true }` : `"Delete"`});
-          return second;
+          return { second, ends };
         })()`);
         expect(second, `${view}: two arrows are two rows`).toBe(ids[2]!);
+        expect(ends.filter(gap => gap > (view === "tiles" ? 16 : 1)), `${view}: how far End and Home stop from the end and the top`).toEqual([]);
         expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`), `${view}: moved to the Bin`).toBe(true);
         const kept = await Promise.all(ids.map(id => atom!.kernel.get(id)));
         expect(ids.filter((_, i) => kept[i] === null), `${view}: the chosen row went, and no other`).toEqual([gone]);
