@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import {
   actionDialog,
-  clearSelection,
+  endSelection,
   executeDuplicate,
   executeMoveToBin,
   executeUndoBin,
@@ -128,7 +128,7 @@ export function AtomsFoot() {
           count={targets.length}
           actions={actions}
           phone={!wide}
-          onCancel={wide ? clearSelection : undefined}
+          onCancel={wide ? endSelection : undefined}
         />
       ) : null}
     </Foot>

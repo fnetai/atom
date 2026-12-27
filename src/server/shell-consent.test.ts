@@ -3556,6 +3556,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
       // D6 on phone (390x844): 500 keep + Don't allow closes drawn frame and moves focus to the file's title.
       await resize(p, { width: 390, height: 844, mobile: true }, `Boolean(document.querySelector('.shell.narrow'))`);
+      // SC1: the file chosen in Explorer stays the one that is read; its way back leads to the list.
+      expect(await p.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".top-bar .back")`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('.atoms-phone-list [data-live-id="${docA}"]') || document.querySelector('[data-live-id="${docA}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone unconsented shown");
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);

@@ -4,12 +4,12 @@
 // toggle, Explorer's 60 ms debounced opener, and live-watch synchronization that never disturbs
 // the user's choice or scroll (moving choice to its neighbour if the chosen atom disappears).
 
-import { batch, computed, effect, signal } from "@preact/signals";
+import { batch, computed, effect, signal, untracked } from "@preact/signals";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { addressOf, clearPendingFocus, closeStep, currentVisit, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { asShown, onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
-import { changedList, listedOf, marked, onChange } from "./changing";
+import { changedList, listedOf, marked, onChange, selectionTargets } from "./changing";
 import { levels, mineOnly } from "./first-level";
 import { focusedAtomOn, focusShown } from "./focus";
 import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
@@ -115,9 +115,9 @@ export const foldersVersion = signal(0);
 export const expandedIds = signal<Set<string>>(new Set());
 /** Whether the Explorer tree pane is manually folded away (independent of narrow auto-fold). */
 export const treeFolded = signal(false);
-/** Whether the trailing Information panel (`About`) was explicitly toggled by the user (`null` = auto: open by default in List when pane >= 68.75 rem / 1,100 px). */
+/** Whether the trailing Information panel (`Info`) was explicitly toggled by the user (`null` = auto: open by default in List when pane >= 68.75 rem / 1,100 px). */
 export const infoChoice = signal<boolean | null>(null);
-/** Whether the trailing Information panel (`About`) is explicitly open (non-List views or user override). */
+/** Whether the trailing Information panel (`Info`) is explicitly open (non-List views or user override). */
 export const infoOpen = signal(false);
 /** Whether the trailing preview/info panel is open in Columns view (open by default, toggled by ⓘ). */
 export const columnsInfoOpen = signal(true);
@@ -134,7 +134,8 @@ export const orderChangeSeq = signal(0);
 /** Incremented to trigger row focus return after a failed Forward or Don't allow. */
 export const focusChosenSeq = signal(0);
 
-function requestFocusChosenRow(): void {
+/** Moves the focus to the chosen row of a wide view, also where the view stands already. */
+export function requestFocusChosenRow(): void {
   if (!atomsWide.value || atomsOpen.value || atomsBin.value) return;
   clearPendingFocus();
   pendingFocusChosen.value = true;
@@ -150,7 +151,7 @@ export function requestFocusChosen(): void {
   pendingFocusChosen.value = true;
 }
 
-/** Explicitly opens the trailing Information panel (used by the "About" menu item). */
+/** Explicitly opens the trailing Information panel (used by the "Info" menu item). */
 export function openInfoPanel(): void {
   if (atomsView.value === "columns" && !atomsOpen.value) {
     columnsInfoOpen.value = true;
@@ -864,13 +865,43 @@ effect(() => {
   chooseOpeningAtom(chosenId.value);
 });
 
+/**
+ * SC1: a window that crosses a phone's width, either way, keeps the file that is read or edited.
+ * Narrower, what Explorer shows beside its tree is what the phone reads (unless several rows are
+ * selected: those are in the list); wide again, it stands in Explorer beside its tree, unless it
+ * was opened as a step of its own, whose way back stays.
+ */
+function keepFileAcrossWidth(wide: boolean): void {
+  const atom = chosenAtom.value;
+  if (place.value !== "atoms" || seeking.value || atomsBin.value || atomsView.value !== "explorer") return;
+  if (atom === null || atom.id !== chosenId.value || isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) return;
+  if (!wide) {
+    if (selectionTargets.value === null) atomsOpen.value = true;
+  } else if ((history.state as { open?: boolean } | null)?.open !== true) {
+    atomsOpen.value = false;
+  }
+}
+
+/** `atomsWide`, told in one change with the file kept across it, so that the open file is never out of view between. */
+const wideForContent = signal(atomsWide.peek());
+effect(() => {
+  const wide = atomsWide.value;
+  if (wide === wideForContent.peek()) return;
+  untracked(() =>
+    batch(() => {
+      keepFileAcrossWidth(wide);
+      wideForContent.value = wide;
+    }),
+  );
+});
+
 function isShowingContentView(): boolean {
   return (
     me.value !== null &&
     place.value === "atoms" &&
     !atomsBin.value &&
     !(opened.value !== null && opened.value.embedded !== true) &&
-    (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer"))
+    (atomsOpen.value || (wideForContent.value && atomsView.value === "explorer"))
   );
 }
 

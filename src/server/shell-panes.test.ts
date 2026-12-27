@@ -441,6 +441,37 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector('.atoms-explorer:not(.narrow-split)') !== null`)).toBe(true);
     await checkSame("wide-split");
 
+    // SC1: narrower than 700 px it is what a phone reads, and wide again it is beside its tree: the same frame, with its text.
+    const across = async (how: string, same: (label: string) => Promise<void>) => {
+      for (const [label, width, ready] of [
+        ["phone", 600, `document.querySelector(".phone-read") !== null && document.querySelector(".atoms-explorer") === null`],
+        ["wide again", 1280, `document.querySelector(".explorer-tree-pane") !== null && document.querySelector(".open-surface") === null`],
+      ] as const) {
+        await setDesktop(page!, width, 800);
+        expect([how, label, await page!.until(ready)]).toEqual([how, label, true]);
+        await nextFrames(page!, 2);
+        expect([how, label, await page!.evaluate<boolean>(`document.querySelector("iframe.app-frame") === window.__origFrame`)]).toEqual([how, label, true]);
+        await same(`${how}, ${label}`);
+      }
+    };
+    await across("edited, by link", async label => {
+      const kept = await evalInAppFrame<{ mark: number; text: string }>(page!, `({ mark: window.__sameEditor, text: document.querySelector(".cm-content")?.textContent ?? "" })`);
+      expect([label, kept.mark, kept.text.includes("UNSAVED_KEEP")]).toEqual([label, 1, true]);
+    });
+    // Read, chosen in the tree; the phone's way back then leads to its folder.
+    const treeFile = (await atom!.kernel.create({ parent_id: listFolderId, doc: { name: "a-across.md", type: "atom.file.markdown", text: "across\n" } })).id;
+    await page!.go(`${origin}/atoms/${listFolderId}`);
+    expect(await clickWhen(page!, `document.querySelector('[data-tree-id="${treeFile}"]')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+    await page!.evaluate(`window.__origFrame = document.querySelector("iframe.app-frame")`);
+    await across("read, chosen in the tree", async () => {});
+    await setDesktop(page!, 600, 800);
+    expect(await page!.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".top-bar .back")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".phone-read") === null && location.pathname === "/atoms/${listFolderId}"`)).toBe(true);
+    await atom!.kernel.remove(treeFile);
+    await setDesktop(page!, 1280, 800);
+
     // List view: scrollTop and focused row survive About open -> closed.
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
     await page!.go(`${origin}/atoms/${listFolderId}`);

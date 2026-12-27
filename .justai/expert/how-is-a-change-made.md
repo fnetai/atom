@@ -34,6 +34,7 @@ queries:
   - "clickWhen"
   - "pressMouse"
   - "holdTimers"
+  - "watchReady"
   - "resize(page, viewport, ready)"
   - "testSettings"
   - "timer-wait"
@@ -174,6 +175,8 @@ The helpers are in `src/server/testing/`.
 - **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
 - **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.
 - **Look before a timer of the page runs out** (a rest, a guard, a waiting sign) with `holdTimers(page, ms)` (`chrome.ts`): the page's timers of exactly that length wait for the test, so a pause of the machine cannot bring the look too late.
+- **Change something on the server behind the page's back** only after `watchReady(page)` (`chrome.ts`), with `followWatch(page)` called once before the first `go`: a change made before the page's watch is ready is not told to it. It tells of the first *ready* of a loaded page, not of a folder reached later without a load.
+- **Leave a place before the test removes it**, also in its `finally`: go Home first. A page that stands in a removed folder steps up by itself, and that step can stop the load the next test has begun.
 
 `scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the mouse press and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
 

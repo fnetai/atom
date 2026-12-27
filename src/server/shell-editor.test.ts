@@ -529,6 +529,9 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         });
         await resize(page, { width: vp.width, height: vp.height, mobile: vpMobile }, shellReady(vp.height));
         await page.send("Emulation.setTouchEmulationEnabled", vpMobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+        // A tablet both ways: beside Explorer's tree (a narrow frame) and opened over the list (a wide one).
+        const view = vp.isTablet && scheme === "light" ? "list" : "explorer";
+        expect((await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: view } })).status).toBe(200);
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
         expect(await untilLaidOut(page, ".atoms-bar-actions button, .phone-edit-pill, .top-bar button")).toBe(true);
@@ -597,6 +600,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           cmFont: number;
           lfHidden: boolean;
           tabMinH: number;
+          frameW: number;
         }>(`(() => {
           const minCtrl = matchMedia("(hover: hover) and (pointer: fine)").matches ? 32 : 44;
           const visibleTabs = [...document.querySelectorAll(".mode-tab")].filter(el => getComputedStyle(el).display !== "none");
@@ -609,13 +613,17 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
             minCtrl,
             cmFont: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
             lfHidden: document.querySelector("[data-role='line-ending']").hidden === true,
+            frameW: window.innerWidth,
             tabMinH: visibleTabs.length ? Math.min(...visibleTabs.map(el => el.getBoundingClientRect().height)) : minCtrl,
           };
         })()`);
         expect(editFrame.overflowX).toBe(false);
         expect(editFrame.lfHidden).toBe(true);
         expect(editFrame.cmFont).toBeGreaterThanOrEqual(vp.minFont);
-        if (vp.isPhone) {
+        // The editor's bar goes by the width of its frame (700 px), not by the device: beside Explorer's tree a tablet has a phone's bar.
+        const narrowBar = editFrame.frameW < 700;
+        expect([vp.label, view, narrowBar]).toEqual([vp.label, view, vp.isPhone || (vp.isTablet && view === "explorer")]);
+        if (narrowBar) {
           // Single-row phone toolbar at both 360px and 390px with >= 44px touch targets and Discard tucked inside `...` menu!
           expect(editFrame.toolbarH).toBeLessThanOrEqual(66);
           expect(editFrame.discardH).toBe(0);

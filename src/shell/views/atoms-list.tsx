@@ -59,7 +59,7 @@ import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
 import { said } from "../words";
-import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder, useSelectionOfFolder } from "./atoms-chrome";
+import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 
 function ListHeader({
@@ -357,7 +357,6 @@ export function AtomsList() {
   const drafts = draftIds.value;
   const activeId = chosenId.value;
   void foldersVersion.value;
-  useSelectionOfFolder(folder?.id ?? null);
 
   useEffect(() => {
     if (folder !== null && pApp === null && !isProtectedFolder(folder, above)) {

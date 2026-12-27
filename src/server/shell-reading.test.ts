@@ -621,7 +621,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     }
   }, 60_000);
 
-  test("UX18 going down and up on a phone each starts one slide, from the trailing and the leading edge, in --push; a place, an app and About start none; none with less motion, without the API, or after a swipe; a press during a slide acts", async () => {
+  test("UX18 going down and up on a phone each starts one slide, from the trailing and the leading edge, in --push; a place, an app and Info start none; none with less motion, without the API, or after a swipe; a press during a slide acts", async () => {
     await size(390, 844, true);
     const moves = () => page!.evaluate<string[]>("window.__moves");
     const list = (name: string) => `[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "${name}")`;

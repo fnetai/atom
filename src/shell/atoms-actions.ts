@@ -6,7 +6,7 @@
 import { signal } from "@preact/signals";
 import { addressOf, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
-import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, selectAtom, sortAtoms } from "./atoms-store";
+import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, requestFocusChosenRow, selectAtom, sortAtoms } from "./atoms-store";
 import {
   actionDialog,
   atomMenu,
@@ -136,6 +136,20 @@ export function clearSelection(): void {
   selectionTargets.value = null;
 }
 
+/**
+ * MK11: ends a selection by hand (Escape, Clear, its last row pressed again). The chosen row is
+ * then the one drawn as selected again, so the focus goes there too: never on a row beside it.
+ */
+export function endSelection(): void {
+  clearSelection();
+  const id = chosenId.value;
+  if (id === null || !atomsWide.value) return;
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active.closest<HTMLElement>("[data-live-id]")?.dataset.liveId === id) return;
+  active.blur();
+  requestFocusChosenRow();
+}
+
 /** Toggles `atom.id` in multi-select (`seedChosen=true` for Cmd/Ctrl+Click, `false` for phone select-mode ticks). */
 export function toggleMultiSelect(
   atom: AtomSeen,
@@ -161,6 +175,7 @@ export function toggleMultiSelect(
     selectionAnchorId.value = atom.id;
   }
   selectedIds.value = next;
+  if (next.size === 0 && atomsWide.value) endSelection();
 }
 
 /** Selects contiguous range between anchor (or chosenId) and `atom.id` inside `ordered` (Shift+Click). */
@@ -862,6 +877,17 @@ export async function runAtomAction(
 }
 
 /**
+ * MK11: with nothing selected, whether the focused row is drawn as the one a key takes: it is
+ * the chosen row, or its focus is drawn and no other row of its list is drawn as chosen.
+ */
+function isDrawnAsTaken(row: HTMLElement): boolean {
+  if (row.getAttribute("aria-selected") === "true") return true;
+  if (!row.matches(":focus-visible")) return false;
+  const list = row.closest('.column, [role="tree"], [role="grid"], [role="listbox"]');
+  return list === null || list.querySelector('[data-live-id][aria-selected="true"]') === null;
+}
+
+/**
  * Keyboard handler for `F2` (Rename) and Move to Bin (`⌘⌫` on Apple platforms, `Delete` elsewhere,
  * guarded 500 ms after focus return; plain `Backspace` does nothing; key repeat is ignored).
  * Returns true if the shortcut was consumed.
@@ -896,11 +922,11 @@ export function handleAtomsActionKey(
 
   if (isBinKey) {
     if (isBackspaceGuarded()) return false;
-    // With rows selected, one or more, the Bin key acts only when the focused row is one of them.
+    const row = el?.closest<HTMLElement>("[data-live-id]") ?? null;
     if (selectedIds.value.size > 0) {
-      const focusedId = el?.closest<HTMLElement>("[data-live-id]")?.dataset.liveId ?? null;
-      if (focusedId === null || !selectedIds.value.has(focusedId)) return false;
-    }
+      // With rows selected, one or more, the Bin key acts only when the focused row is one of them.
+      if (row === null || !selectedIds.value.has(row.dataset.liveId ?? "")) return false;
+    } else if (row !== null && !isDrawnAsTaken(row)) return false;
     const eligible = targets.filter(t => changeable(t.path) && !isProtectedFolder(t.atom, t.path.at(-2)));
     if (eligible.length !== targets.length) return false;
     ev.preventDefault();
@@ -914,7 +940,7 @@ export function handleAtomsActionKey(
 
   if (noMods && ev.key === "Escape" && selectedIds.value.size > 0) {
     ev.preventDefault();
-    clearSelection();
+    endSelection();
     return true;
   }
 

@@ -43,6 +43,12 @@ async function adminAsk(method: string, path: string, body?: unknown): Promise<{
 }
 
 /** Presses Move to Bin's key as this system has it. */
+/** Goes Home, then removes: a page that stands in what is removed steps up by itself, and that step can stop the next test's load. */
+async function leaveAndRemove(...removed: string[]): Promise<void> {
+  await page!.go(`${origin}/`);
+  for (const id of removed) await atom!.kernel.remove(id as Id).catch(() => {});
+}
+
 async function pressBinKey(): Promise<void> {
   const mac = await page!.evaluate<boolean>(`/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)`);
   if (mac) {
@@ -1647,6 +1653,14 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         }
       }
 
+      // UX10: in the wide bar, where another person's name has no room, the time goes with it: alone it would say "You".
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await setViewport(1280, 800, { touch: false });
+      await page!.go(`${origin}/atoms/${longFile}`);
+      expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector('.explorer-action-btn[data-edit-action="edit"]') !== null`)).toBe(true);
+      await nextFrames(page!, 3);
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".atoms-bar-when, .atoms-bar-by")].filter(e => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden").map(e => e.textContent)`)).toEqual([]);
+
       // Explicitly verify omitMoreWhenTight hides "…" at 701px on the tighter Open surface (List view).
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await setViewport(701, 800, { touch: false });
@@ -1670,8 +1684,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       })()`);
       expect(timeClipped).toBe(false);
     } finally {
-      await atom!.kernel.remove(longFile);
-      await atom!.kernel.remove(longUser);
+      await leaveAndRemove(longFile, longUser);
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
@@ -1720,7 +1733,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await atom!.kernel.get(dir)).not.toBeNull();
       await expectFocus(page!, `document.activeElement?.classList.contains("explorer-folder-pane") === true`, { label: "emptying folder pane focuses pane itself" });
     } finally {
-      await atom!.kernel.remove(dir).catch(() => {});
+      await leaveAndRemove(dir);
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
@@ -1807,7 +1820,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more") === null && document.querySelector(".atom-menu") === null`)).toBe(true);
       await expectFocus(page!, `document.activeElement?.matches(".main .top-bar-title") === true`, { label: "crumbs unfold closes menu and focuses title" });
     } finally {
-      await atom!.kernel.remove(unfoldFolder.id);
+      await leaveAndRemove(unfoldFolder.id);
       await setViewport(1280, 800, { touch: false });
     }
 
@@ -1899,7 +1912,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         await pressBinKey();
         expect(await atom!.kernel.get(lastDir)).not.toBeNull();
       } finally {
-        await atom!.kernel.remove(lastDir).catch(() => {});
+        await leaveAndRemove(lastDir);
       }
 
       // Held ancestor children during reload: Tabbing into folder pane keeps focus after release.
@@ -1951,7 +1964,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: failScript.identifier }).catch(() => {});
       }
     } finally {
-      await atom!.kernel.remove(dir).catch(() => {});
+      await leaveAndRemove(dir);
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
@@ -2046,13 +2059,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await page!.until(`Boolean(document.querySelector('dialog.atom-phone-sheet svg rect[rx="4"]')) && document.querySelector("dialog.atom-phone-sheet .by-agent-name")?.textContent?.trim() === "You (agent)"`)).toBe(true);
       await key("Escape", "Escape", 27);
     } finally {
-      await atom!.kernel.remove(byYouAgent.id);
-      await atom!.kernel.remove(byHelper.id);
-      await atom!.kernel.remove(byInvAgent.id);
-      await atom!.kernel.remove(byLookUser.id);
-      await atom!.kernel.remove(byInvUser.id);
-      await atom!.kernel.remove(lookUser.id);
-      await atom!.kernel.remove(invUser.id);
+      await leaveAndRemove(byYouAgent.id, byHelper.id, byInvAgent.id, byLookUser.id, byInvUser.id, lookUser.id, invUser.id);
       await adminAsk("DELETE", `/api/v1/me/agents/${agYou.body.id}`, { current: ADMIN.password });
       await adminAsk("DELETE", `/api/v1/me/agents/${agHelper.body.id}`, { current: ADMIN.password });
       await adminAsk("DELETE", `/api/v1/me/agents/${agInv.body.id}`, { current: ADMIN.password });
@@ -2092,14 +2099,12 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       const restored = await atom!.kernel.get(movable);
       expect(restored?.parent_id).toBe(undoDir);
     } finally {
-      await atom!.kernel.remove(colDir).catch(() => {});
-      await atom!.kernel.remove(undoDir).catch(() => {});
-      await atom!.kernel.remove(otherDir).catch(() => {});
+      await leaveAndRemove(colDir, undoDir, otherDir);
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
 
-  test("MK8, MK11, LV6: the Bin key takes only a selected row, a selection goes with its folder, and a removed row gives the focus to a selected one", async () => {
+  test("MK11, LV6: the Bin key takes only a row drawn as taken, a selection goes with its folder, and a removed row gives the focus to a selected one", async () => {
     const make = async (parent: Id, name: string, folder = false) =>
       (await atom!.kernel.create({ parent_id: parent, doc: folder ? { name, type: "atom.folder" } : { name, type: "atom.file.text", text: name } })).id;
     const dir = await make(rootDir, "KeyBinDir", true);
@@ -2109,6 +2114,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     const d = await make(dir, "d.txt");
     const e = await make(dir, "e.txt");
     const deep = await make(inner, "deep.txt");
+    const other = await make(rootDir, "KeyBinOther", true);
+    const lone = await make(other, "lone.txt");
     const row = (id: string) => `document.querySelector('.atoms-list-row[data-list-id="${id}"]')`;
     const addToSelection = (id: string) =>
       page!.evaluate(`(() => {
@@ -2149,7 +2156,59 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await expectFocus(page!, `document.activeElement === ${row(c)}`, { label: "a selected row takes the focus, not the neighbour" });
       expect(await atom!.kernel.get(d)).not.toBeNull();
 
+      // A selection ended by Escape, and by its last row pressed again, gives the focus back to the chosen row.
+      await page!.evaluate(`${row(b)}.click()`);
+      expect(await selectedAre([b])).toBe(true);
+      await addToSelection(d);
+      expect(await selectedAre([b, d])).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await selectedAre([b])).toBe(true);
+      await expectFocus(page!, `document.activeElement === ${row(b)}`, { label: "Escape gives the focus back to the chosen row" });
+      await addToSelection(d);
+      expect(await selectedAre([b, d])).toBe(true);
+      await addToSelection(b);
+      expect(await selectedAre([d])).toBe(true);
+      await addToSelection(d);
+      expect(await selectedAre([b])).toBe(true);
+      await expectFocus(page!, `document.activeElement === ${row(b)}`, { label: "the last row pressed again gives the focus back to the chosen row" });
+
+      // With the focus moved to a row beside the chosen one, the key takes neither; on the chosen row it takes that.
+      await page!.evaluate(`${row(d)}.focus()`);
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      // timer-wait: confirm the Bin key does not take a row beside the chosen one
+      await Bun.sleep(120);
+      expect(await atom!.kernel.get(d)).not.toBeNull();
+      expect(await atom!.kernel.get(b)).not.toBeNull();
+      await page!.evaluate(`${row(b)}.focus()`);
+      await pressBinKey();
+      expect(await page!.until(`${row(b)} === null`)).toBe(true);
+      expect(await atom!.kernel.get(b)).toBeNull();
+      expect(await atom!.kernel.get(d)).not.toBeNull();
+
+      // To another folder by Search, which takes the list away while the place is looked for: the selection is gone.
+      await addToSelection(c);
+      await addToSelection(d);
+      expect(await selectedAre([c, d])).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await typeInPage(page!, "KeyBinOther", { selector: ".find-input" });
+      expect(await clickWhen(page!, `[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.textContent?.includes("KeyBinOther"))`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${other}" && ${row(lone)} !== null`)).toBe(true);
+      await page!.evaluate(`${row(lone)}.focus()`);
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      expect(await page!.until(`${row(lone)} === null`)).toBe(true);
+      expect(await atom!.kernel.get(lone)).toBeNull();
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await page!.until(`${row(c)} !== null`)).toBe(true);
+
       // Into another folder: nothing of the old selection is left to hold the key back.
+      await addToSelection(c);
+      expect(await selectedAre([c])).toBe(true);
       await page!.evaluate(`${row(inner)}.focus()`);
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -2162,7 +2221,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await atom!.kernel.get(deep)).toBeNull();
     } finally {
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
-      await atom!.kernel.remove(dir).catch(() => {});
+      await leaveAndRemove(dir, other);
     }
   }, 60_000);
 
@@ -2258,7 +2317,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     } finally {
       await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: forced.identifier }).catch(() => {});
       await adminAsk("DELETE", `/api/v1/atoms/${far}/draft`).catch(() => {});
-      await atom!.kernel.remove(dir).catch(() => {});
+      await leaveAndRemove(dir);
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
@@ -2326,6 +2385,22 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await page!.go(`${origin}/atoms/${fileA}`);
       expect(await page!.until(`document.querySelector('[data-tree-id="${fileA}"]') !== null`)).toBe(true);
 
+      // 3c. MK7: a file open by its own address goes to the Bin: its neighbour in the tree is chosen, drawn so, and has the focus.
+      const binned = (await atom!.kernel.create({ parent_id: dirB, doc: { name: "direct-gone.txt", type: "atom.file.text", text: "gone" } })).id;
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${binned}`);
+      expect(await page!.until(`document.querySelector('[data-tree-id="${binned}"]') !== null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.getAttribute?.("data-tree-id") === "${binned}"`, { label: "a file by link has its row focused" });
+      // timer-wait: past the 500 ms guard
+      await Bun.sleep(550);
+      await pressBinKey();
+      expect(await page!.until(`document.querySelector('[data-tree-id="${binned}"]') === null`)).toBe(true);
+      expect(await atom!.kernel.get(binned)).toBeNull();
+      await expectFocus(page!, `document.activeElement?.getAttribute?.("data-tree-id") === "${fileB}" && document.activeElement?.getAttribute?.("aria-selected") === "true"`, { label: "the neighbour is chosen and has the focus" });
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "direct-beta.md"`)).toBe(true);
+      await page!.go(`${origin}/atoms/${fileA}`);
+      expect(await page!.until(`document.querySelector('[data-tree-id="${fileA}"]') !== null`)).toBe(true);
+
       // 4. Folded tree stays folded across SPA direct file link and focuses title instead of body.
       expect(await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".explorer-tree-pane") === null`)).toBe(true);
@@ -2385,8 +2460,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       }
       await adminAsk("DELETE", `/api/v1/atoms/${fileA}/draft`).catch(() => {});
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
-      await atom!.kernel.remove(dirA).catch(() => {});
-      await atom!.kernel.remove(dirB).catch(() => {});
+      await leaveAndRemove(dirA, dirB);
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);

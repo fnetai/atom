@@ -210,6 +210,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     textAppVersion = textApp.version;
 
     // Create custom types so each custom test app is the sole default for its atom type.
+    // The way back out of an open file, pressed below, stands where a file opens over the list.
+    expect((await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "list" } })).status).toBe(200);
     const types = (await atom.kernel.byUrn("types"))!;
     for (const typeName of ["p3.hostile", "p3.victim", "p3.nav", "p3.cleanup", "p3.retire"]) {
       expect(

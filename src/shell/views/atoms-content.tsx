@@ -10,6 +10,7 @@ import {
   contentState,
   currentFolderAtoms,
   deletedWhileEditing,
+  draftIds,
   ensureFolderLoaded,
   foldersVersion,
   leaveOpenSurface,
@@ -167,7 +168,7 @@ export function useContentBar(atom: AtomSeen | null): ContentBarController {
     : showDone
       ? { mode: "done", disabled: busy, onClick: () => void finishEdit() }
       : awaited
-        ? { mode: "held", onClick: () => {} }
+        ? { mode: "held", label: draftIds.value.has(atom.id) ? "Continue draft" : "Edit", onClick: () => {} }
         : null;
 
   return { open, left, isBuiltin, busy, setBusy, failure, setFailure, meta, editAction, startEdit, finishEdit, openAgain };

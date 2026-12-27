@@ -1,8 +1,9 @@
 // UX1, UX9, UX11, UX22, MK3, FL2: shared desktop/tablet Atoms top bar (leading-edge crumbs,
-// four-view switcher, About toggle, options sheet, + New folder), banners, trailing About
+// four-view switcher, Info toggle, options sheet, + New folder), banners, trailing Info
 // panel, empty folder state, and FL4 protected-folder list helper.
 
 import type { ComponentChildren } from "preact";
+import { effect, untracked } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { again, go } from "../address";
 import { onSignOutClean } from "../announce";
@@ -22,6 +23,7 @@ import {
 import {
   actionDialog,
   clearSelection,
+  endSelection,
   executeDuplicate,
   executeMoveToBin,
   isMacPlatform,
@@ -301,15 +303,20 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   }, [wantFocus, focusSeq, askClosed, wide, isSeeking, isSearchingChosen, awaitingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
 
-/** MK8: where one folder fills the view (List, Tiles), what was selected in it is let go when another folder is shown. */
-export function useSelectionOfFolder(folderId: string | null): void {
-  const shown = useRef(folderId);
-  useEffect(() => {
-    if (shown.current === folderId) return;
-    shown.current = folderId;
-    clearSelection();
-  }, [folderId]);
-}
+/**
+ * MK11: where one folder fills the view (List, Tiles), what was selected in it is let go when
+ * another folder is shown, however one comes to it: also by a way that takes the view away
+ * while the place is looked for (Search, the side bar), so the view itself cannot remember it.
+ */
+let folderShown = activeFolderPath(way.peek()).at(-1)?.id ?? null;
+effect(() => {
+  const id = activeFolderPath(way.value).at(-1)?.id ?? null;
+  if (id === folderShown) return;
+  folderShown = id;
+  untracked(() => {
+    if (atomsWide.value && (atomsView.value === "list" || atomsView.value === "tiles")) clearSelection();
+  });
+});
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */
 const canMakeCache = new Map<string, boolean>();
@@ -387,8 +394,8 @@ export const AtomsOptionsSheet = lazyPart<AtomsOptionsSheetProps>({
 
 /**
  * UX1, UX22: Desktop & Tablet Atoms top bar.
- * Leading-edge breadcrumbs on the left; 4-view segmented switcher, About toggle, Options, and + New on the right.
- * On Tablet (`!columns.value`), inactive view segments collapse to icons while the active view keeps its label.
+ * Leading-edge breadcrumbs on the left; 4-view segmented switcher, Info toggle, Options, and + New on the right.
+ * On Tablet (`!columns.value`), the view segments are icons.
  */
 /** Computes whether the trailing Information panel is shown for List/Tiles/Explorer/Open. */
 export function isInfoPanelOpen(): boolean {
@@ -625,7 +632,7 @@ export function AtomsBar({
           <div class="atoms-bar-actions">
             {editAction?.mode === "held" ? (
               <span class="edit-place" aria-hidden="true">
-                Edit
+                {editAction.label ?? "Edit"}
               </span>
             ) : editAction ? (
               <button
@@ -773,7 +780,7 @@ export function MultiSelectInfoPanel() {
             }}
           />
         ))}
-        <Row title="Clear" action="accent" onClick={clearSelection} />
+        <Row title="Clear" action="accent" onClick={endSelection} />
         {dangerActions.map(a => (
           <Row
             key={a.id}

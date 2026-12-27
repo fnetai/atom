@@ -62,9 +62,9 @@ export interface ChangedBy {
 
 const IGNORABLE_RE = /\p{Default_Ignorable_Code_Point}|\u2800/gu;
 const COMBINING_RE = /\p{Mn}/gu;
-const CONF_FROM = "аеорсухіјѕνοαερτυχ";
-const CONF_TO = "aeopcyxijsvoaeptux";
-const CONF_RE = /[аеорсухіјѕνοαερτυχ]/g;
+const CONF_FROM = "аеорсухіјѕνοαερτυχι";
+const CONF_TO = "aeopcyxijsvoaeptuxi";
+const CONF_RE = /[аеорсухіјѕνοαερτυχι]/g;
 const RESERVED_PERSON_LABELS = new Set(["you", "someone else", "removed user", "avioos", "agent", "…", "..."]);
 
 const mkBy = (

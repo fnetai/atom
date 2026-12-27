@@ -1,5 +1,5 @@
 // UX1, UX3, UX10, UX13, SH8, SH17: Phone Atoms experience — always List (never writing
-// `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and About via ⓘ.
+// `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and Info via ⓘ.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
@@ -360,7 +360,7 @@ export function AtomsPhone() {
       : null;
   useSelectionTargets(selectedTargets);
 
-  // About / Inspector view on Phone when requested via ⓘ or More -> About.
+  // Info on Phone when requested via ⓘ or More -> Info.
   if (inspectingTarget !== null) {
     const target = inspectingTarget;
     const targetPath = path.some(a => a.id === target.id) ? path.slice(0, path.findIndex(a => a.id === target.id) + 1) : [...path, target];

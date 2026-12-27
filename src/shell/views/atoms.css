@@ -197,7 +197,7 @@
   pointer-events: none;
 }
 
-/* ---- Split body with optional trailing About pane ---- */
+/* ---- Split body with optional trailing Info pane ---- */
 .atoms-body-split {
   flex: 1;
   min-height: 0;
