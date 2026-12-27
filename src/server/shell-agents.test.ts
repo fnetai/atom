@@ -421,12 +421,13 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`[...document.querySelectorAll(".agent-change-item button")].find(b => b.textContent.trim() === "Put back").click()`);
     expect(await p.until(`document.querySelector(".activity-detail .banner.info")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.putBackChanged)}) ?? false`)).toBe(true);
 
+    // The list names the agent before its detail has come: what the detail holds is waited for, not its title.
     // 4. Admin viewing Alice's agent: sees owner attribution, ZERO reason/put-back, can Stop, and live removal steps up cleanly!
     await browserSignIn(p, ADMIN);
     await p.go(`${origin}/activity/agents/${helperId}`);
     expect(
       await p.until(
-        `(document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4`,
+        `(document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4 && (document.querySelector(".activity-detail")?.textContent?.includes("Not allowed") ?? false)`,
       ),
     ).toBe(true);
     const adminView = await p.evaluate<{ text: string; hasPutBack: boolean; tabs: string[] }>(`({
@@ -453,7 +454,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
 
     // Admin stops Alice's agent via confirmation sheet.
-    await p.evaluate(`[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop")).click()`);
+    expect(await clickWhen(p, `[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop"))`)).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
