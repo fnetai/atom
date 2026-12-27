@@ -48,11 +48,16 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
   const [wrong, setWrong] = useState<string | undefined>();
   const [retry, setRetry] = useState(false);
   const [busy, setBusy] = useState(false);
-  // The field is there, focused, as the sheet opens; filled once the folder's first page says which names are taken, and selected.
+  // The field is there, focused, as the sheet opens; filled once the folder's first page says which names are taken, and selected, unless a name was typed before.
   useEffect(() => {
-    if (page === null || name !== null) return;
-    setName(newFolderName(page.atoms.map(each => each.name)));
-    setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.select());
+    if (page === null) return;
+    const free = newFolderName(page.atoms.map(each => each.name));
+    // A name typed since the page was drawn is newer than the `name` seen here: it stays, and is not selected.
+    setName(typed => typed ?? free);
+    setTimeout(() => {
+      const field = document.querySelector<HTMLInputElement>("dialog[open] input");
+      if (field?.value === free) field.select();
+    });
   }, [page]);
   const create = async () => {
     if (busy) return;
