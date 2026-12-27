@@ -274,10 +274,14 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       const target = resolveRel(shellFile, m[1]!);
       if (target) entries.push({ source: "shell.tsx", target, styles: m[2]!.split(",").map(s => s.trim()).filter(Boolean) });
     }
-    // Parse `lazyPart({ load: () => import("./foo")..., styles: [a, b, ...] })` in home-sheets.tsx and home.tsx.
+    // Parse `Promise.all([import("./foo"), ensureCss(a, b, ...)])` and `lazyPart({ load: () => import("./foo")..., styles: [a, b, ...] })` in home-sheets.tsx and home.tsx.
     for (const fileName of ["home-sheets.tsx", "home.tsx"]) {
       const filePath = join(viewsDir, fileName);
       const src = readFileSync(filePath, "utf8");
+      for (const m of src.matchAll(/import\(["'](\.[^"']+)["']\)\s*,\s*ensureCss\(([^)]*)\)/g)) {
+        const target = resolveRel(filePath, m[1]!);
+        if (target) entries.push({ source: fileName, target, styles: m[2]!.split(",").map(s => s.trim()).filter(Boolean) });
+      }
       for (const m of src.matchAll(/const\s+\w+\s*=\s*lazyPart[\s\S]*?import\(["'](\.[^"']+)["']\)[\s\S]*?styles:\s*\[([^\]]*)\]/g)) {
         const target = resolveRel(filePath, m[1]!);
         if (target) entries.push({ source: fileName, target, styles: m[2]!.split(",").map(s => s.trim()).filter(Boolean) });

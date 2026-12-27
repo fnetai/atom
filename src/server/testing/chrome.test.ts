@@ -44,6 +44,18 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     expect(() => assertAllowedSend(true, "Emulation.setEmulatedMedia")).not.toThrow();
   });
 
+  test("openChrome({ finePointer: true }).send refuses Emulation.setTouchEmulationEnabled", async () => {
+    const chrome = chromeOf();
+    requireChromeInCi(chrome, "chrome.test.ts: CI has no Chrome to verify finePointer guard");
+    if (chrome === null) return;
+    const page = await openChrome(chrome, { finePointer: true });
+    try {
+      await expect(page.send("Emulation.setTouchEmulationEnabled", { enabled: false })).rejects.toThrow("open a separate page");
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   test("the port Chrome says is taken, also where its file never comes; one that ends says why; what opens Chrome gives it the time", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-fake-chrome-"));
     try {

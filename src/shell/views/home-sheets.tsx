@@ -1,16 +1,13 @@
 // Part 6b (SH4, SH22): lazily loaded modal sheets opened from Home ("New note" and "Connect an agent").
 // Keeps sheet imports and CSS URLs out of Home's entry chunk until a person actually clicks a button.
 
-import { useState } from "preact/hooks";
-import type { ComponentProps } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { DIRECTORY } from "../kinds";
-import { lazyPart } from "../lazy-part";
 import { MY_ATOMS } from "../names";
 import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { pendingOpenMode, type AtomSeen } from "../state";
-import type { AgentKeyRevealSheet, CreateAgentSheet } from "./agent-sheets";
-import type { NewFileSheet } from "./new-file-sheet";
+import { ensureCss } from "../ui/css";
 import fieldCss from "../ui/field.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
 import sheetCss from "../ui/sheet.css" with { type: "file" };
@@ -18,40 +15,54 @@ import agentsCss from "./agents.css" with { type: "file" };
 import newFileSheetCss from "./new-file-sheet.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
 
-let sheetFail: ((msg: string | null) => void) | null = null;
-const handleSheetFail = () => {
-  void classifyChunkFailure().then(k => {
-    sheetFail?.(k !== "signed_out" && k !== "updated" ? chunkFailureMessage(k) : null);
-  });
-};
+type NewFileComp = typeof import("./new-file-sheet").NewFileSheet;
+type AgentSheetsMod = typeof import("./agent-sheets");
 
-const LazyNewFileSheet = lazyPart<ComponentProps<typeof NewFileSheet>>({
-  load: () => import("./new-file-sheet").then(m => m.NewFileSheet),
-  styles: [sheetCss, fieldCss, newFileSheetCss],
-  mode: "quiet",
-  onFail: handleSheetFail,
-});
+let cachedNewFile: NewFileComp | null = null;
+let cachedAgentSheets: AgentSheetsMod | null = null;
 
-type AgentMod = { CreateAgentSheet: typeof CreateAgentSheet; AgentKeyRevealSheet: typeof AgentKeyRevealSheet };
-type LazyAgentProps =
-  | { view: "create"; onClose: () => void; onCreated: ComponentProps<typeof CreateAgentSheet>["onCreated"] }
-  | { view: "reveal"; agentName: string; keyValue: string; onClose: () => void };
+function useSheetChunk<T>(
+  needed: boolean,
+  initial: T | null,
+  load: () => Promise<T>,
+  onClose: () => void,
+  onError: (msg: string) => void,
+): T | null {
+  const [loaded, setLoaded] = useState<T | null>(() => (needed ? initial : null));
+  const closeRef = useRef(onClose);
+  const errorRef = useRef(onError);
+  closeRef.current = onClose;
+  errorRef.current = onError;
 
-const LazyAgentSheet = lazyPart<LazyAgentProps>({
-  load: () =>
-    import("./agent-sheets").then(
-      (m: AgentMod) =>
-        function LoadedAgentSheet(props: LazyAgentProps) {
-          if (props.view === "reveal") {
-            return <m.AgentKeyRevealSheet agentName={props.agentName} keyValue={props.keyValue} onClose={props.onClose} />;
+  useEffect(() => {
+    if (!needed) return;
+    if (initial !== null) {
+      setLoaded(() => initial);
+      return;
+    }
+    let gone = false;
+    void load().then(
+      mod => {
+        if (!gone) setLoaded(() => mod);
+      },
+      () => {
+        if (gone) return;
+        void classifyChunkFailure().then(kind => {
+          if (gone) return;
+          closeRef.current();
+          if (kind !== "signed_out" && kind !== "updated") {
+            errorRef.current(chunkFailureMessage(kind));
           }
-          return <m.CreateAgentSheet onClose={props.onClose} onCreated={props.onCreated} />;
-        },
-    ),
-  styles: [sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss],
-  mode: "quiet",
-  onFail: handleSheetFail,
-});
+        });
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [needed, initial]);
+
+  return needed ? (initial ?? loaded) : null;
+}
 
 export function HomeSheets({
   kind,
@@ -67,16 +78,27 @@ export function HomeSheets({
   onAgentCreated: () => void;
 }) {
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
-  sheetFail = msg => {
-    onClose();
-    if (msg !== null) onError(msg);
-  };
+
+  const NewFile = useSheetChunk(
+    kind === "note" && directory !== null,
+    cachedNewFile,
+    () => Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, fieldCss, newFileSheetCss)]).then(([m]) => (cachedNewFile = m.NewFileSheet)),
+    onClose,
+    onError,
+  );
+  const agentSheets = useSheetChunk(
+    kind === "agent",
+    cachedAgentSheets,
+    () => Promise.all([import("./agent-sheets"), ensureCss(sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss)]).then(([m]) => (cachedAgentSheets = m)),
+    onClose,
+    onError,
+  );
 
   if (kind === "note") {
-    if (directory === null) return null;
+    if (directory === null || NewFile === null) return null;
     const folder: AtomSeen = { id: directory, name: MY_ATOMS, type: DIRECTORY };
     return (
-      <LazyNewFileSheet
+      <NewFile
         folder={folder}
         title="New note"
         onClose={onClose}
@@ -88,10 +110,10 @@ export function HomeSheets({
     );
   }
 
+  if (agentSheets === null) return null;
   if (revealedKey !== null) {
     return (
-      <LazyAgentSheet
-        view="reveal"
+      <agentSheets.AgentKeyRevealSheet
         agentName={revealedKey.name}
         keyValue={revealedKey.token}
         onClose={() => {
@@ -102,8 +124,7 @@ export function HomeSheets({
     );
   }
   return (
-    <LazyAgentSheet
-      view="create"
+    <agentSheets.CreateAgentSheet
       onClose={onClose}
       onCreated={created => {
         onAgentCreated();

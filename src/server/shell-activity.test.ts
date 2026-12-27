@@ -1028,6 +1028,222 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(viewerCheck.text).not.toContain("12.5 EUR");
     expect(viewerCheck.text).not.toContain("paid");
   }, 45_000);
+
+  test("UX5, SH22: late activity-run-detail chunk keeps TopBar and Back while waiting, blocked, updated, and back-cancelled (390 and 1280)", async () => {
+    if (!chrome) return;
+    const k = atom!.kernel;
+    const runsRoot = (await k.byUrn("runs"))!;
+    const entryAtom = (await k.child((await k.child((await k.byUrn("registry"))!.id, "@acme"))!.id, "act-shell"))!;
+    const now = Date.now();
+    const srcFolder =
+      (await k.child(runsRoot.id, waitingTriggerId)) ??
+      (await k.create({ parent_id: runsRoot.id, doc: { name: waitingTriggerId, type: "run.source" } }));
+    const targetRunId = chance();
+    await k.create({
+      parent_id: srcFolder.id,
+      urn: `run/${targetRunId}`,
+      doc: runDocOf({
+        id: targetRunId,
+        source: waitingTriggerId,
+        how: "trigger",
+        by: adminId,
+        entry: entryAtom.id,
+        version: "1.0.0",
+        digest: "sha256-" + "0".repeat(64),
+        file: "package/dist/host/esm/index.js",
+        flow: "quick_ok",
+        scope: "@acme",
+        params: { note: "late-chunk" },
+        trigger: { id: waitingTriggerId, name: "Late detail watcher", due: new Date(now - 5_000).toISOString() },
+        began: now - 5_000,
+        over: now - 1_000,
+        ends: now + 60_000,
+        leg: 1,
+        again: 0,
+        state: "returned",
+        value: { ok: true },
+      }),
+    });
+
+    let chunkMode: "pass" | "hold" | "fail" = "pass";
+    let spoofUpdatedHtml = false;
+    let detailChunkPath: string | null = null;
+    let heldSeen = false;
+    const holdState: { release: (() => void) | null } = { release: null };
+    const releaseHold = () => {
+      const fn = holdState.release;
+      holdState.release = null;
+      fn?.();
+    };
+    const noCacheHeaders = (h: Headers) => {
+      const next = new Headers(h);
+      next.set("cache-control", "no-store");
+      next.delete("etag");
+      next.delete("content-encoding");
+      next.delete("content-length");
+      return next;
+    };
+
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 30,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom!.port}`);
+        if (headers.has("origin")) headers.set("origin", origin);
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (u.pathname === "/" && spoofUpdatedHtml && req.headers.get("sec-fetch-mode") !== "navigate") {
+          const html = (await res.text()).replace(/src="\/[^"]+\.js"/, 'src="/chunk-updated0.js"');
+          return new Response(html, { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        if (u.pathname.endsWith(".js") && detailChunkPath === null) {
+          const body = await res.text();
+          if (body.includes("activity-run-input")) detailChunkPath = u.pathname;
+          if (detailChunkPath === u.pathname && chunkMode !== "pass") {
+            if (chunkMode === "hold") {
+              heldSeen = true;
+              await new Promise<void>(r => { holdState.release = r; });
+              return new Response(body, { status: 200, headers: noCacheHeaders(res.headers) });
+            }
+            return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+          }
+          return new Response(body, { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        if (detailChunkPath !== null && u.pathname === detailChunkPath) {
+          if (chunkMode === "hold") {
+            heldSeen = true;
+            await new Promise<void>(r => { holdState.release = r; });
+            return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
+          }
+          if (chunkMode === "fail") {
+            return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+          }
+          return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        if (u.pathname.endsWith(".js")) {
+          return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        return res;
+      },
+    });
+
+    const proxyOrigin = `http://localhost:${proxy.port}`;
+    const p2 = await openChrome(chrome);
+    const settleFrames = () => p2.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const signInProxy = async () => {
+      await p2.go(`${proxyOrigin}/`);
+      expect(await p2.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
+      if (await p2.evaluate<boolean>(`!!document.querySelector(".home-title")`)) return;
+      await showPasswordSignIn(p2);
+      await p2.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], ${JSON.stringify(ADMIN.name)});
+        set(inputs[1], ${JSON.stringify(ADMIN.password)});
+        document.querySelector(".sign-in form").requestSubmit();
+      })()`);
+      expect(await p2.until(`document.querySelector(".home-title")`)).toBe(true);
+    };
+
+    try {
+      await p2.send("Network.enable");
+      await p2.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await signInProxy();
+
+      // 1) Plain direct loads never steal focus off document.body (1280 and 390).
+      for (const [w, h, mobile] of [
+        [1280, 800, false],
+        [390, 844, true],
+      ] as const) {
+        await chromeResize(p2, { width: w, height: h, mobile }, shellReady(h));
+        await p2.go(`${proxyOrigin}/activity/runs/${targetRunId}`);
+        expect(await p2.until(`!!document.querySelector("#activity-run-result")`)).toBe(true);
+        await settleFrames();
+        expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), `plain load @ ${w} stays on body`).toBe(true);
+      }
+
+      // 2) Phone (390x844), held chunk from Runs list -> TopBar + Back stand while Waiting; releasing draws detail and focuses title.
+      await chromeResize(p2, { width: 390, height: 844, mobile: true }, shellReady(844));
+      chunkMode = "hold";
+      await p2.go(`${proxyOrigin}/activity`);
+      expect(await clickWhen(p2, `document.querySelector('[data-live-id="${targetRunId}"]')`)).toBe(true);
+      expect(await p2.until(`document.querySelector('.top-bar .back')?.getAttribute("aria-label") === "Back to Activity" && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
+      expect(heldSeen).toBe(true);
+      releaseHold();
+      expect(await p2.until(`!!document.querySelector(".activity-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "phone held nav focuses title").toBe(true);
+
+      // 3) Phone (390x844), Back while held cancels cleanly and does not draw detail when chunk resolves.
+      heldSeen = false;
+      chunkMode = "hold";
+      await p2.go(`${proxyOrigin}/activity`);
+      expect(await clickWhen(p2, `document.querySelector('[data-live-id="${targetRunId}"]')`)).toBe(true);
+      expect(await p2.until(`document.querySelector('.top-bar .back')?.getAttribute("aria-label") === "Back to Activity" && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
+      expect(await clickWhen(p2, `document.querySelector('.top-bar .back')`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/activity" && document.querySelector(".activity-list-pane, .activity-view .row") !== null`)).toBe(true);
+      releaseHold();
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`location.pathname === "/activity" && !document.querySelector("#activity-run-result")`), "Back while held keeps Runs list").toBe(true);
+
+      // 4) Phone (390x844), blocked chunk on direct load -> Back stands, Try again shown, focus stays on body; Try again loads and focuses title.
+      chunkMode = "fail";
+      await p2.go(`${proxyOrigin}/activity/runs/${targetRunId}`);
+      expect(await p2.until(`document.querySelector('.top-bar .back')?.getAttribute("aria-label") === "Back to Activity" && [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "phone blocked plain load stays on body").toBe(true);
+      chunkMode = "pass";
+      expect(await clickWhen(p2, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
+      expect(await p2.until(`!!document.querySelector(".activity-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "phone Try again focuses title").toBe(true);
+
+      // 5) Phone (390x844), blocked chunk as after update -> single Reload banner with Back standing and focus on body.
+      chunkMode = "fail";
+      spoofUpdatedHtml = true;
+      await p2.reload();
+      expect(await p2.until(`document.querySelector('.top-bar .back')?.getAttribute("aria-label") === "Back to Activity" && [...document.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Reload").length === 1`)).toBe(true);
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "phone updated chunk stays on body").toBe(true);
+      spoofUpdatedHtml = false;
+
+      // 6) Desktop (1280x800), held chunk from Runs list -> list row keeps focus while waiting and after detail loads.
+      await chromeResize(p2, { width: 1280, height: 800, mobile: false }, shellReady(800));
+      chunkMode = "hold";
+      await p2.go(`${proxyOrigin}/activity`);
+      expect(await clickWhen(p2, `document.querySelector('[data-live-id="${targetRunId}"]')`, { focus: true })).toBe(true);
+      expect(await p2.until(`document.querySelector('.activity-detail-pane .waiting') !== null`)).toBe(true);
+      expect(await p2.evaluate<boolean>(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(targetRunId)}`), "desktop held keeps row focus").toBe(true);
+      releaseHold();
+      expect(await p2.until(`!!document.querySelector(".activity-detail-pane #activity-run-result")`)).toBe(true);
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(targetRunId)}`), "desktop resolved keeps row focus").toBe(true);
+
+      // 7) Desktop (1280x800), blocked chunk on direct load -> Try again inside detail pane, recovers cleanly.
+      chunkMode = "fail";
+      await p2.go(`${proxyOrigin}/activity/runs/${targetRunId}`);
+      expect(await p2.until(`document.querySelector('.activity-detail-pane .banner.failure') !== null && [...document.querySelectorAll('.activity-detail-pane button')].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      await settleFrames();
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "desktop blocked plain load stays on body").toBe(true);
+      chunkMode = "pass";
+      expect(await clickWhen(p2, `[...document.querySelectorAll('.activity-detail-pane button')].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
+      expect(await p2.until(`!!document.querySelector(".activity-detail-pane #activity-run-result")`)).toBe(true);
+    } finally {
+      holdState.release?.();
+      await p2.close();
+      proxy.stop(true);
+    }
+  }, 60_000);
 });
 
 describe("Activity plain-English vocabulary (AC10, AC11, UX6)", () => {

@@ -593,28 +593,195 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await p.evaluate(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))`);
     expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v3.md"`)).toBe(true);
 
-    // 7) Blocked lazy scripts: Waiting and Away render their section headings ("All activity" intact) + "Try again", and recover once unblocked!
+    // 7) Blocked lazy scripts: proxy intercepts the real hashed JS chunks (matched by content, never filename glob).
     const moveF = await mk(adaDir, "Move-F.md");
     expect((await apiReq("POST", `/api/v1/atoms/${moveF}/move`, { bearer: agKey, body: { parent_id: archiveDir } })).status).toBe(202);
-    await p.send("Network.enable");
-    await p.send("Network.setBlockedURLs", { urls: ["*home-waiting*", "*home-away*"] });
+    const noCache = (h: Headers) => {
+      const next = new Headers(h);
+      next.set("cache-control", "no-store");
+      next.delete("etag");
+      next.delete("content-encoding");
+      next.delete("content-length");
+      return next;
+    };
+    const blockedChunks = new Set<string>();
+    const chunkSeen = { waiting: 0, away: 0, sheets: 0 };
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 30,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom.port}`);
+        if (headers.has("origin")) headers.set("origin", origin);
+        const res = await fetch(`http://127.0.0.1:${atom.port}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (!u.pathname.endsWith(".js")) return res;
+        const body = await res.text();
+        let kind: "waiting" | "away" | "sheets" | null = null;
+        if (body.includes("home-held-settled")) kind = "waiting";
+        else if (body.includes("home-away-row")) kind = "away";
+        else if (body.includes("New note") && body.length < 10_000) kind = "sheets";
+        if (kind !== null && blockedChunks.has(kind)) {
+          chunkSeen[kind]++;
+          return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+        }
+        return new Response(body, { status: res.status, headers: noCache(res.headers) });
+      },
+    });
+    const proxyOrigin = `http://localhost:${proxy.port}`;
+    const p2 = await openChrome(chrome!);
     try {
-      await p.go(`${origin}/`);
+      await p2.send("Network.enable");
+      await p2.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p2.go(`${proxyOrigin}/`);
+      await resize(p2, 1280, 800, false, "light");
+      expect(await p2.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (!(await p2.evaluate<boolean>(`document.querySelector(".home-title") !== null`))) {
+        await showPasswordSignIn(p2);
+        await setInput(p2, '.sign-in input[name="name"]', ADA.name);
+        await setInput(p2, '.sign-in input[name="password"]', ADA.password);
+        await p2.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+        expect(await p2.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      }
+
+      // Block the real home-waiting and home-away JS chunks by content.
+      blockedChunks.add("waiting");
+      blockedChunks.add("away");
+      await p2.go(`${proxyOrigin}/`);
       expect(
-        await p.until(
+        await p2.until(
           `document.querySelector('[data-home-part="waiting"] .section-heading')?.textContent === "Waiting for you" && document.querySelector('[data-home-part="waiting"] .banner.failure') !== null && document.querySelector('[data-home-part="away"] .section-heading')?.textContent === "While you were away" && document.querySelector('[data-home-part="away"] .banner.failure') !== null && document.querySelector('[data-home-part="away"] .section-action')?.textContent === "All activity"`,
         ),
       ).toBe(true);
+      expect(chunkSeen.waiting).toBeGreaterThanOrEqual(1);
+      expect(chunkSeen.away).toBeGreaterThanOrEqual(1);
+      blockedChunks.clear();
+      await p2.evaluate(`document.querySelector('[data-home-part="waiting"] .banner-action').click()`);
+      await p2.evaluate(`document.querySelector('[data-home-part="away"] .banner-action').click()`);
+      expect(
+        await p2.until(
+          `document.querySelector('[data-home-part="waiting"] .banner.failure') === null && document.querySelectorAll('[data-home-part="waiting"] li').length >= 1 && document.querySelector('[data-home-part="away"] .banner.failure') === null && document.querySelectorAll('[data-home-part="away"] li').length >= 1`,
+        ),
+      ).toBe(true);
+
+      // Blocked home-sheets JS chunk: New note and Connect an agent recover when unblocked (never stay dead).
+      blockedChunks.add("sheets");
+      expect(await p2.press("New note")).toBe(true);
+      expect(await p2.until(`Boolean(document.querySelector(".banner.failure"))`)).toBe(true);
+      expect(chunkSeen.sheets).toBeGreaterThanOrEqual(1);
+      blockedChunks.clear();
+      expect(await p2.press("New note")).toBe(true);
+      expect(await p2.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
+      await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
+      expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await p2.press("Connect an agent")).toBe(true);
+      expect(await p2.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+      await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
+      expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
     } finally {
-      await p.send("Network.setBlockedURLs", { urls: [] });
+      await p2.close();
+      proxy.stop(true);
     }
-    await p.evaluate(`document.querySelector('[data-home-part="waiting"] .banner-action').click()`);
-    await p.evaluate(`document.querySelector('[data-home-part="away"] .banner-action').click()`);
-    expect(
-      await p.until(
-        `document.querySelector('[data-home-part="waiting"] .banner.failure') === null && document.querySelectorAll('[data-home-part="waiting"] li').length >= 1 && document.querySelector('[data-home-part="away"] .banner.failure') === null && document.querySelectorAll('[data-home-part="away"] li').length >= 1`,
-      ),
-    ).toBe(true);
+
+    // Live first-ask scroll anchor on desktop (short height so Home scrolls) and phone (direct WS page `p`): Carry on row does not jump.
+    const clearWaiting = async () => {
+      const list = await apiReq("GET", "/api/v1/me/asks", { cookie: adaCookie });
+      for (const ask of (list.data.asks as Array<{ id: string }>) ?? []) {
+        await apiReq("POST", `/api/v1/held-calls/${ask.id}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
+      }
+    };
+    await clearWaiting();
+    for (const [w, h, mobile] of [
+      [1280, 520, false],
+      [390, 844, true],
+    ] as const) {
+      await resize(p, w, h, mobile, "light");
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelectorAll('[data-carry-id]').length >= 3 && document.querySelector('[data-home-part="waiting"] li') === null`)).toBe(true);
+      const anchor = await p.evaluate<{ id: string; top: number; scrolled: number }>(`(() => {
+        const pane = document.querySelector(".main > .pane");
+        const usePane = pane && pane.scrollHeight > pane.clientHeight + 2;
+        if (usePane) pane.scrollTop = Math.max(1, Math.floor((pane.scrollHeight - pane.clientHeight) / 2));
+        else window.scrollTo(0, Math.max(1, Math.floor((document.documentElement.scrollHeight - window.innerHeight) / 2)));
+        const rows = [...document.querySelectorAll("[data-carry-id]")];
+        const picked = rows.find(r => {
+          const rect = r.getBoundingClientRect();
+          return rect.top >= 60 && rect.bottom <= window.innerHeight - 20;
+        }) ?? rows.at(-1);
+        return {
+          id: picked.getAttribute("data-carry-id"),
+          top: Math.round(picked.getBoundingClientRect().top),
+          scrolled: Math.round(usePane ? pane.scrollTop : window.scrollY),
+        };
+      })()`);
+      expect(anchor.scrolled, `scrolled at ${w}x${h}`).toBeGreaterThan(0);
+      const probeNote = await mk(adaDir, `Anchor-${w}.md`);
+      const liveMove = await apiReq("POST", `/api/v1/atoms/${probeNote}/move`, { bearer: agKey, body: { parent_id: archiveDir } });
+      expect(liveMove.status).toBe(202);
+      const liveId = String((liveMove.data.held_call as { id: string }).id);
+      expect(await p.until(`document.querySelector('[data-held-row="${liveId}"]') !== null`)).toBe(true);
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const afterTop = await p.evaluate<number>(`Math.round(document.querySelector('[data-carry-id="${anchor.id}"]').getBoundingClientRect().top)`);
+      expect(Math.abs(afterTop - anchor.top), `Carry on jump at ${w}x${h}: ${anchor.top} -> ${afterTop}`).toBeLessThanOrEqual(1);
+
+      // Single waiting ask answered with passive refresh NOT held: "Allowed." stays visible and focus never falls to body.
+      if (w === 1280) {
+        await p.evaluate(`document.querySelector('[data-held-row="${liveId}"] .button.primary').focus()`);
+        await p.evaluate(`(() => {
+          window.__allowedAt = null;
+          window.__allowedGoneAt = null;
+          const obs = new MutationObserver(() => {
+            const el = document.querySelector('[data-held-row="${liveId}"][data-held-settled="1"]');
+            if (el && el.textContent.includes("Allowed.")) {
+              if (window.__allowedAt === null) window.__allowedAt = performance.now();
+            } else if (window.__allowedAt !== null && window.__allowedGoneAt === null) {
+              window.__allowedGoneAt = performance.now();
+            }
+          });
+          obs.observe(document.body, { childList: true, subtree: true });
+          window.__stopAllowedObs = () => obs.disconnect();
+        })()`);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await p.until(`document.querySelector('[data-held-row="${liveId}"][data-held-settled="1"]')?.textContent?.includes("Allowed.")`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(await p.evaluate<string>(`document.activeElement?.tagName ?? ""`), "focus stays inside settled row while Allowed. is shown").not.toBe("BODY");
+        expect(await p.until(`document.querySelector('[data-held-row="${liveId}"]') === null`)).toBe(true);
+        expect(await p.until(`document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
+        const settleObs = await p.evaluate<{ dur: number; activeTag: string }>(`(() => {
+          window.__stopAllowedObs?.();
+          return {
+            dur: window.__allowedAt !== null && window.__allowedGoneAt !== null ? Math.round(window.__allowedGoneAt - window.__allowedAt) : 0,
+            activeTag: document.activeElement?.tagName ?? "",
+          };
+        })()`);
+        expect(settleObs.dur, "Allowed. stays visible > 200 ms").toBeGreaterThanOrEqual(200);
+        expect(settleObs.activeTag).not.toBe("BODY");
+
+        // Single sticky ask (answered elsewhere) with refresh NOT held: message stays visible until dismissed.
+        const stickyNote = await mk(adaDir, "Sticky-Only.md");
+        const stickyMove = await apiReq("POST", `/api/v1/atoms/${stickyNote}/move`, { bearer: agKey, body: { parent_id: archiveDir } });
+        expect(stickyMove.status).toBe(202);
+        const stickyId = String((stickyMove.data.held_call as { id: string }).id);
+        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"] .button.primary') !== null`)).toBe(true);
+        expect((await apiReq("POST", `/api/v1/held-calls/${stickyId}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
+        await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] .button.primary').click()`);
+        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
+        // timer-wait: confirm passive live refresh does not unmount the sticky settled notice
+        await Bun.sleep(250);
+        expect(await p.evaluate<boolean>(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.") === true`)).toBe(true);
+        await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] button').click()`);
+        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"]') === null`)).toBe(true);
+      } else {
+        await clearWaiting();
+      }
+    }
   }, 60_000);
 
   test("UX12, FL15: New note from freshly loaded Home and Carry on draft open directly in Edit with focused text accepting typing", async () => {
