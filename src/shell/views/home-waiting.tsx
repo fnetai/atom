@@ -7,21 +7,12 @@ import { agentShown } from "../../shared/agent-shown";
 import { go } from "../address";
 import { announce } from "../announce";
 import { isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
-import { askRowTime } from "../when-fully";
 import { NETWORK_FAILED, SESSION_ENDED } from "../common-words";
 import { submitHeldCallAnswer } from "../held-answer";
-import {
-  ANSWER_SETTLE_MS,
-  HELD_DONT_ALLOW,
-  heldAtomLabel,
-  heldCallSentence,
-  heldCallSentenceParts,
-  heldCallSubline,
-} from "../held-copy";
+import { ANSWER_SETTLE_MS, HELD_DONT_ALLOW, heldCallSentence } from "../held-copy";
 import { focusViewTitle } from "../live";
 import { remoteSignOut } from "../session";
-import { Banner, Button, Chevron, List, Section } from "../ui/components";
-import { AgentIcon } from "../ui/agent-icon";
+import { Banner, Button, List, Section } from "../ui/components";
 import { columns } from "../ui/layout";
 import { AskRow } from "./ask-row";
 
@@ -37,19 +28,6 @@ interface SettledRow {
   tone: "info" | "failure";
   minHeightRem: number;
   sticky: boolean;
-}
-
-const iso = (s: string) => <bdi dir="auto">{agentShown(s)}</bdi>;
-
-function heldSub(a: HeldCallItem, d?: string | null) {
-  const t = a.touch;
-  if (a.action === "move" && t.to) return <>To “{iso(heldAtomLabel(t.to, d))}”</>;
-  if (a.action === "create" && t.copy) {
-    return t.parent ? <>To “{iso(heldAtomLabel(t.parent, d))}”</> : <>To a place you can’t see</>;
-  }
-  if (a.action === "create" && t.parent) return <>In “{iso(heldAtomLabel(t.parent, d))}”</>;
-  const s = heldCallSubline(a, d);
-  return s ? iso(s) : null;
 }
 
 export function HomeWaitingSection({
@@ -323,56 +301,39 @@ export function HomeWaitingSection({
               </li>
             );
           }
-          const p = heldCallSentenceParts(ask, directory);
-          const shownWho = agentShown(p.who);
           const sentence = agentShown(heldCallSentence(ask, directory));
-          const sub = heldSub(ask, directory);
-          const time = askRowTime({ asked_at: ask.held_at, until: ask.until });
           const rowBusy = inlineBusy !== null && inlineBusy.id === ask.id;
           return (
-            <li class="home-held-item" key={id} data-held-row={ask.id}>
-              <button
-                class="row ask-row"
-                type="button"
-                data-live-id={id}
-                onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
-              >
-                <AgentIcon kind />
-                <span class="row-text">
-                  <span class="ask-row-say">
-                    <span class="held-row-who" title={shownWho}><bdi dir="auto">{shownWho}</bdi></span>{" "}
-                    <span class="held-row-act">
-                      {p.verb} {p.target !== undefined ? <>“{iso(p.target)}”</> : p.fallback}
-                      {p.suffix ? ` ${p.suffix}` : ""}
-                    </span>
-                  </span>
-                  <span class="row-detail ask-row-meta">
-                    {sub ? <span class="ask-row-sub">{sub}</span> : null}
-                    {time ? <span class="ask-row-time">{time}</span> : null}
-                  </span>
-                </span>
-                <Chevron />
-              </button>
-              <div class="home-held-actions">
-                <Button
-                  kind="plain"
-                  label={`Review: ${sentence}`}
-                  disabled={rowBusy}
-                  onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
-                >
-                  Review
-                </Button>
-                <Button
-                  kind="plain"
-                  label={`${HELD_DONT_ALLOW}: ${sentence}`}
-                  busy={rowBusy && inlineBusy?.choice === "refuse"}
-                  disabled={rowBusy && inlineBusy?.choice !== "refuse"}
-                  onClick={() => void handleInlineRefuse(ask, idx)}
-                >
-                  {HELD_DONT_ALLOW}
-                </Button>
-              </div>
-            </li>
+            <AskRow
+              key={id}
+              ask={ask}
+              chevron={false}
+              itemClass="home-held-item"
+              dataHeldRow={ask.id}
+              directory={directory}
+              onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+              actions={
+                <div class="home-held-actions">
+                  <Button
+                    kind="plain"
+                    label={`Review: ${sentence}`}
+                    disabled={rowBusy}
+                    onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+                  >
+                    Review
+                  </Button>
+                  <Button
+                    kind="plain"
+                    label={`${HELD_DONT_ALLOW}: ${sentence}`}
+                    busy={rowBusy && inlineBusy?.choice === "refuse"}
+                    disabled={rowBusy && inlineBusy?.choice !== "refuse"}
+                    onClick={() => void handleInlineRefuse(ask, idx)}
+                  >
+                    {HELD_DONT_ALLOW}
+                  </Button>
+                </div>
+              }
+            />
           );
         })}
       </List>

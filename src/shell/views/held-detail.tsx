@@ -5,7 +5,7 @@
 // Touch ID or Face ID), and quiet "Stop <Agent>…" confirmation sheet (focus on Cancel).
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canGoBackTo, replacePath, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
 import { activeAsk, activeAskGone, answerError, asksList, isHeldCall, waitingId, type HeldCallItem, type HeldTouchAtom, type HeldTouchDiff, type HeldTouchPair } from "../asks";
@@ -130,21 +130,44 @@ function DiffArrow({ stacked }: { stacked?: boolean }) {
   );
 }
 
-function DiffPairValue({ before, after, raw }: { before?: string; after?: string; raw?: boolean }) {
+function formatTypedDiffValue(val: string, kind: string | undefined, raw: boolean): string {
   const fmt = raw ? multilineShown : markInvisibles;
+  if (kind !== undefined) return fmt(val);
+  if (val === "") return '""';
+  if (LOOKS_LITERAL_RE.test(val) || val.startsWith("{") || val.startsWith("[")) return JSON.stringify(fmt(val));
+  return fmt(val);
+}
+
+function DiffPairValue({
+  before,
+  after,
+  beforeType,
+  afterType,
+  typed,
+  raw,
+}: {
+  before?: string;
+  after?: string;
+  beforeType?: string;
+  afterType?: string;
+  typed?: boolean;
+  raw?: boolean;
+}) {
+  const fmt = raw ? multilineShown : markInvisibles;
+  const renderVal = (val: string, kind: string | undefined) => (typed ? formatTypedDiffValue(val, kind, Boolean(raw)) : fmt(val));
   return (
     <>
       {before !== undefined ? (
         <span class={raw ? "held-diff-before held-raw-val" : "held-diff-before"}>
           <span class="visually-hidden">Removed: </span>
-          <bdi dir="auto">{fmt(before)}</bdi>
+          <bdi dir="auto">{renderVal(before, beforeType)}</bdi>
         </span>
       ) : null}
       {before !== undefined && after !== undefined ? <DiffArrow stacked={raw && Boolean(before.includes("\n") || after.includes("\n") || before.length > 60 || after.length > 60)} /> : null}
       {after !== undefined ? (
         <span class={raw ? "held-diff-after held-raw-val" : "held-diff-after"}>
           <span class="visually-hidden">Added: </span>
-          <bdi dir="auto">{fmt(after)}</bdi>
+          <bdi dir="auto">{renderVal(after, afterType)}</bdi>
         </span>
       ) : null}
     </>
@@ -292,17 +315,10 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
   }
 
   if (item.action === "move") {
-    const desc = t.descendants ?? 0;
-    const showInside = Boolean(t.atom && !t.descendants_uncounted && (desc > 0 || t.descendants_more));
     return (
       <div class="held-touch">
         <div class="held-touch-head">
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
-          {t.path && t.path.length > 0 ? (
-            <p class="held-path">
-              <PathLine steps={t.path} truncated={t.path_more} myDir={myDir} />
-            </p>
-          ) : null}
         </div>
         <KeyValue
           look="compact"
@@ -317,9 +333,6 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
               label: WAITING_WORDS.toPlace,
               value: t.to_path && t.to_path.length > 0 ? <PathLine steps={t.to_path} truncated={t.to_path_more} myDir={myDir} /> : <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
             },
-            showInside
-              ? { key: "inside", label: WAITING_WORDS.insideLabel, value: <span>{WAITING_WORDS.copyInsideCount(desc, t.descendants_more)}</span> }
-              : null,
           ]}
         />
         {t.descendants_hidden ? <p class="held-more-note">{WAITING_WORDS.moveHiddenInsideNote}</p> : null}
@@ -383,7 +396,12 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
     let scalarCount = 0;
 
     for (const p of pairs) {
-      const isServerNull = isFile && (p.key === "fields" || p.key === "frontmatter_error") && p.value === "null";
+      const isJsonOrYaml = t.type === "atom.file.json" || t.type === "atom.file.yaml";
+      const isServerNull =
+        isFile &&
+        (p.key === "fields" || p.key === "frontmatter_error" || (isJsonOrYaml && p.key === "parse_error")) &&
+        p.value === "null" &&
+        (rawDoc === null || !Object.hasOwn(rawDoc, p.key) || rawDoc[p.key] === null);
       if (isServerNull) continue;
       if (p.key === "text") {
         if (!isBinary) {
@@ -517,7 +535,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         t.fields_more,
     );
     const frontNotes: string[] = [];
-    if (diffs.length === 0 && !t.fields_more) {
+    if (diffs.length === 0 && !t.fields_more && !t.args_unreadable) {
       frontNotes.push(WAITING_WORDS.nothingWouldChange);
     } else {
       if (isBinary) frontNotes.push(hasFrontContent ? WAITING_WORDS.notShownMoreBinary : WAITING_WORDS.notShownOnlyBinary);
@@ -580,7 +598,15 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
                 key: d.key,
                 labelContent: <bdi dir="auto">{agentShown(asWords(d.key))}</bdi>,
                 valueClass: "held-diff",
-                value: <DiffPairValue before={d.before} after={d.after} />,
+                value: (
+                  <DiffPairValue
+                    before={d.before}
+                    after={d.after}
+                    beforeType={d.before_type}
+                    afterType={d.after_type}
+                    typed
+                  />
+                ),
               }))}
             />
           </div>
@@ -708,7 +734,16 @@ function HeldMore({
             labelContent: <bdi dir="auto">{agentShown(asWords(d.key))}</bdi>,
             quiet: true,
             valueClass: stack ? "held-diff stacked" : "held-diff",
-            value: <DiffPairValue before={d.before} after={d.after} raw />,
+            value: (
+              <DiffPairValue
+                before={d.before}
+                after={d.after}
+                beforeType={d.before_type}
+                afterType={d.after_type}
+                typed
+                raw
+              />
+            ),
           };
         })
       : item.action === "create"
@@ -858,7 +893,7 @@ export function HeldDetailHead({ item }: { item: HeldCallItem }) {
     <>
       <p class="ask-from held-from">
         <AgentIcon />
-        <bdi dir="auto">{plainShown(item.agent.name)}</bdi>
+        <bdi dir="auto">{agentShown(item.agent.name)}</bdi>
       </p>
       <p class="ask-timing">
         Asked {askedWhen} · Ends {saidUntilFully(item.until)}
@@ -910,6 +945,8 @@ export function HeldDetail({
   const [proofError, setProofError] = useState<string | null>(null);
 
   const confirmRef = useRef<HTMLFormElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [unpinned, setUnpinned] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const prefetchedRef = useRef<{ options: RequestOptionsJson; fetchedAt: number } | null>(null);
@@ -1017,6 +1054,29 @@ export function HeldDetail({
   useEffect(() => {
     if (showPassword) setTimeout(() => confirmRef.current?.querySelector<HTMLInputElement>('input[type="password"]')?.focus());
   }, [showPassword]);
+
+  useLayoutEffect(() => {
+    const check = () => {
+      const footerEl = footerRef.current;
+      if (!footerEl) return;
+      const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const pane = footerEl.closest<HTMLElement>(".ld-detail-pane");
+      const topBarH = document.querySelector<HTMLElement>(".waiting-view .top-bar")?.offsetHeight ?? 0;
+      const tabBarH = document.querySelector<HTMLElement>(".tab-bar")?.offsetHeight ?? 0;
+      const availHeight = pane ? pane.clientHeight : Math.max(0, window.innerHeight - topBarH - tabBarH);
+      setUnpinned(availHeight < rootFontSize * 28 || footerEl.offsetHeight > availHeight * 0.35);
+    };
+    check();
+    window.addEventListener("resize", check);
+    const pane = footerRef.current?.closest<HTMLElement>(".ld-detail-pane");
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(check) : null;
+    if (ro && pane) ro.observe(pane);
+    if (ro && footerRef.current) ro.observe(footerRef.current);
+    return () => {
+      window.removeEventListener("resize", check);
+      ro?.disconnect();
+    };
+  }, [gone, showPassword, fullState, wide]);
 
   const leaveAfterAction = (nextFocusId: string | null, outcomeText: string) => {
     if (split) {
@@ -1318,6 +1378,17 @@ export function HeldDetail({
         <>
           <TouchSummary item={activeShown} />
 
+          {cappedReason !== null ? (
+            <section class="held-reason" aria-label={agentShown(WAITING_WORDS.agentSays(item.agent.name))}>
+              <p class="held-reason-label">
+                <bdi dir="auto">{agentShown(item.agent.name)}</bdi> says
+              </p>
+              <p class="held-reason-text" dir="auto">
+                {agentShown(cappedReason)}
+              </p>
+            </section>
+          ) : null}
+
           <HeldMore
             item={activeShown}
             moreOpen={moreOpen}
@@ -1326,28 +1397,31 @@ export function HeldDetail({
             setRawOpen={setRawOpen}
           />
         </>
-      ) : fullState === "failed" ? (
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => setFetchAttempt(n => n + 1) }}>
-          {WAITING_WORDS.fullLoadFailed}
-        </Banner>
       ) : (
-        <Spinner />
+        <>
+          {fullState === "failed" ? (
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => setFetchAttempt(n => n + 1) }}>
+              {WAITING_WORDS.fullLoadFailed}
+            </Banner>
+          ) : (
+            <Spinner />
+          )}
+          {cappedReason !== null ? (
+            <section class="held-reason" aria-label={agentShown(WAITING_WORDS.agentSays(item.agent.name))}>
+              <p class="held-reason-label">
+                <bdi dir="auto">{agentShown(item.agent.name)}</bdi> says
+              </p>
+              <p class="held-reason-text" dir="auto">
+                {agentShown(cappedReason)}
+              </p>
+            </section>
+          ) : null}
+        </>
       )}
       {activeShown !== null && fullState === "failed" ? (
         <Banner tone="failure" action={{ label: "Try again", onClick: () => setFetchAttempt(n => n + 1) }}>
           {WAITING_WORDS.fullLoadFailed}
         </Banner>
-      ) : null}
-
-      {cappedReason !== null ? (
-        <section class="held-reason" aria-label={agentShown(WAITING_WORDS.agentSays(item.agent.name))}>
-          <p class="held-reason-label">
-            <bdi dir="auto">{agentShown(item.agent.name)}</bdi> says
-          </p>
-          <p class="held-reason-text" dir="auto">
-            {agentShown(cappedReason)}
-          </p>
-        </section>
       ) : null}
 
       {topError ? <Banner tone="failure">{topError}</Banner> : null}
@@ -1401,7 +1475,7 @@ export function HeldDetail({
       ) : null}
 
       {gone ? null : !(showPassword && !gone) ? (
-        <div class={`held-footer${wide ? "" : " over-tabs"}`}>
+        <div ref={footerRef} class={`held-footer${wide ? "" : " over-tabs"}${unpinned ? " unpinned" : ""}`}>
           <div class="ask-actions few">
             <Button
               kind={item.needs_proof ? "danger" : "primary"}

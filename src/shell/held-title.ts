@@ -19,6 +19,8 @@ export interface HeldTouchDiff {
   changed: "added" | "changed" | "removed";
   before?: string;
   after?: string;
+  before_type?: string;
+  after_type?: string;
 }
 
 export interface HeldRequest {

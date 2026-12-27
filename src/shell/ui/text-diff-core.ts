@@ -23,7 +23,7 @@ export const FRONT_PREVIEW_CHARS = 800;
 export const FRONT_PREVIEW_LINES = 12;
 
 const SPACE_OR_INVISIBLE_RE =
-  /[\s\u00ad\u034f\u061c\u115f\u1160\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+  /[\s\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029]/gu;
 const JOINER_RE = /[\u200c\u200d]/g;
 
 function joinerCount(s: string): string {
@@ -237,7 +237,7 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
   const changedLines = hunks.reduce((acc, h) => acc + h.ops.filter(o => o.kind !== "eq").length, 0);
   const longLine = hunks.some(h => h.ops.some(o => o.line.length > FRONT_PREVIEW_CHARS));
   return {
-    tooLong: rawTooLong || boundedFallback || changedLines > FRONT_TEXT_MAX_LINES || longLine,
+    tooLong: hunks.length === 0 ? rawTooLong : boundedFallback || changedLines > FRONT_TEXT_MAX_LINES || longLine,
     notices,
     onlyTrailingEol: false,
     hunks,

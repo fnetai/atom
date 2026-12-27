@@ -14,12 +14,6 @@
   overflow-wrap: anywhere;
 }
 
-@media (min-width: 43.75em) {
-  .text-diff {
-    font-size: var(--text-small);
-  }
-}
-
 .text-diff-hunk {
   display: flex;
   flex-direction: column;
@@ -33,6 +27,7 @@
 
 .text-diff-ctx {
   color: var(--soft);
+  padding-inline-start: calc(var(--space-4) + var(--space-1));
 }
 
 .text-diff-sign {

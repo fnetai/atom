@@ -80,9 +80,32 @@ export function Button({
 }
 
 /** A control that shows an icon, with the name a reader of the screen says. */
-export function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: ComponentChildren }) {
+export function IconButton({
+  label,
+  buttonRef,
+  expanded,
+  haspopup,
+  onClick,
+  children,
+}: {
+  label: string;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  expanded?: boolean;
+  haspopup?: "menu" | "dialog" | "listbox" | "true";
+  onClick: () => void;
+  children: ComponentChildren;
+}) {
   return (
-    <button class="icon-button" type="button" aria-label={label} title={label} onClick={onClick}>
+    <button
+      ref={buttonRef}
+      class="icon-button"
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-expanded={expanded}
+      aria-haspopup={haspopup}
+      onClick={onClick}
+    >
       {children}
     </button>
   );

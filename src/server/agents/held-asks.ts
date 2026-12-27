@@ -42,6 +42,14 @@ function truncateCodePoints(text: string, max: number): string {
   return text;
 }
 
+function valueKind(value: unknown): "null" | "number" | "boolean" | "object" | undefined {
+  if (typeof value === "string") return undefined;
+  if (value === null) return "null";
+  if (typeof value === "number") return "number";
+  if (typeof value === "boolean") return "boolean";
+  return "object";
+}
+
 function previewValue(value: unknown, full = false): string {
   if (value === null) return "null";
   if (typeof value === "string") return full ? value : truncateCodePoints(value, PREVIEW_VALUE_CHARS);
@@ -336,15 +344,32 @@ export async function formatHeldAskItem(
             key: full ? key : truncateCodePoints(key, 64),
             changed: !hasBefore ? "added" : !hasAfter ? "removed" : "changed",
           };
-          if (hasBefore) entryObj.before = previewValue(beforeDoc[key], full);
-          if (hasAfter) entryObj.after = previewValue(nextDoc[key], full);
+          if (hasBefore) {
+            entryObj.before = previewValue(beforeDoc[key], full);
+            const bk = valueKind(beforeDoc[key]);
+            if (bk !== undefined) entryObj.before_type = bk;
+          }
+          if (hasAfter) {
+            entryObj.after = previewValue(nextDoc[key], full);
+            const ak = valueKind(nextDoc[key]);
+            if (ak !== undefined) entryObj.after_type = ak;
+          }
           if (!pushField(entryObj)) break;
         }
       } else {
         // W3: targetAtom is unreadable -> NEVER expose any `before` value or target name!
         const keys = Object.keys(nextDoc);
         for (const key of keys) {
-          if (!pushField({ key: full ? key : truncateCodePoints(key, 64), changed: "changed", after: previewValue(nextDoc[key], full) })) break;
+          const ak = valueKind(nextDoc[key]);
+          if (
+            !pushField({
+              key: full ? key : truncateCodePoints(key, 64),
+              changed: "changed",
+              after: previewValue(nextDoc[key], full),
+              ...(ak !== undefined ? { after_type: ak } : {}),
+            })
+          )
+            break;
         }
       }
     }

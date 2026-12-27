@@ -8,7 +8,7 @@ const visibleCodePoint = (char: string): string =>
   `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`;
 
 const AGENT_INVISIBLE_ALWAYS =
-  /[\u00ad\u034f\u115f\u1160\u200b\u2028\u2029\u2060-\u2064\u3164\uffa0]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+  /[\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029]/gu;
 const EMOJI_PICT = /\p{Extended_Pictographic}/u;
 const EMOJI_MOD = /\p{Emoji_Modifier}/u;
 const JOINER_SCRIPT =
@@ -103,7 +103,7 @@ export function agentShown(text: string, opts?: AgentShownOptions): string {
  */
 export function escapeAgentWireJson(json: string): string {
   return json.replace(
-    /[\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu,
+    /[\u007f-\u009f\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029]/gu,
     char => {
       const cp = char.codePointAt(0)!;
       if (cp <= 0xffff) {

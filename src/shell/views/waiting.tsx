@@ -29,7 +29,7 @@ import {
 import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, removeAskLocal, setAskDraft } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { agentShown } from "../../shared/agent-shown";
-import { ANSWER_SETTLE_MS, heldAtomLabel, heldCallSentenceParts, heldCallSubline, waitingTitle } from "../held-copy";
+import { ANSWER_SETTLE_MS, heldCallSentenceParts, waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
@@ -39,6 +39,7 @@ import { me, notice, openFind, seeking } from "../state";
 import {
   Banner,
   Button,
+  IconButton,
   List,
   LiveBanner,
   Section,
@@ -62,6 +63,7 @@ import { askRowTime, saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
+import { heldSub } from "./ask-row";
 function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | null }) {
   const p = heldCallSentenceParts(item, myDir);
   return (
@@ -77,17 +79,6 @@ function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | nu
       {p.suffix ? ` ${p.suffix}` : ""}
     </>
   );
-}
-
-function heldSub(a: HeldCallItem, d?: string | null) {
-  const t = a.touch;
-  if (a.action === "move" && t.to) return <>To “<bdi dir="auto">{agentShown(heldAtomLabel(t.to, d))}</bdi>”</>;
-  if (a.action === "create" && t.copy) {
-    return t.parent ? <>To “<bdi dir="auto">{agentShown(heldAtomLabel(t.parent, d))}</bdi>”</> : <>To a place you can’t see</>;
-  }
-  if (a.action === "create" && t.parent) return <>In “<bdi dir="auto">{agentShown(heldAtomLabel(t.parent, d))}</bdi>”</>;
-  const s = heldCallSubline(a, d);
-  return s ? <bdi dir="auto">{agentShown(s)}</bdi> : null;
 }
 
 const LazyHeldDetail = lazyPart<{
@@ -950,22 +941,22 @@ export default function WaitingView() {
       liveId: `group:${entry.agent.id}`,
       rowClass: "ask-row",
       icon: <AgentIcon kind />,
-      title: `${plainShown(entry.agent.name)} · ${WAITING_WORDS.waitingCount(entry.items.length)}`,
+      title: `${agentShown(entry.agent.name)} · ${WAITING_WORDS.waitingCount(entry.items.length)}`,
       titleContent: (
         <>
-          <bdi dir="auto">{plainShown(entry.agent.name)}</bdi> · {WAITING_WORDS.waitingCount(entry.items.length)}
+          <bdi dir="auto">{agentShown(entry.agent.name)}</bdi> · {WAITING_WORDS.waitingCount(entry.items.length)}
         </>
       ),
       stateLine: isExpanded ? WAITING_WORDS.hideRequests : WAITING_WORDS.showRequests,
       expanded: isExpanded,
       onToggle: () => toggleGroup(entry.agent.id),
-      groupLabel: plainShown(entry.agent.name),
+      groupLabel: agentShown(entry.agent.name),
       trailingAction: (
         <Button
           kind="plain"
           busy={isRefusing}
           disabled={refusingAgent !== null && !isRefusing}
-          label={`Don’t allow all requests from ${plainShown(entry.agent.name)}`}
+          label={`Don’t allow all requests from ${agentShown(entry.agent.name)}`}
           onClick={() => void handleRefuseAll(entry.agent, entry.items.length)}
         >
           {WAITING_WORDS.dontAllowAll}
@@ -1075,15 +1066,15 @@ export default function WaitingView() {
   const stopMenuTarget = open !== null && isHeldCall(open) ? open : null;
   const stopBarActions =
     stopMenuTarget !== null ? (
-      <Button
-        kind="quiet"
+      <IconButton
         buttonRef={moreBtnRef}
         expanded={stopMenuOpen}
+        haspopup="menu"
         label={`More actions for ${agentShown(stopMenuTarget.agent.name)}`}
         onClick={() => setStopMenuOpen(v => !v)}
       >
         <DotsIcon />
-      </Button>
+      </IconButton>
     ) : undefined;
 
   return (
