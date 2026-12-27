@@ -39,6 +39,11 @@ export function mergeWay(prev: readonly AtomSeen[], next: AtomSeen[]): AtomSeen[
   return changed ? merged : (prev as AtomSeen[]);
 }
 
+/** Schedules a passive way re-check once avioos is reachable again (for example after an unreachable ancestor lookup). */
+export function rememberPendingWayRetry(targetId: string): void {
+  pendingWayAfterEdit.value = targetId;
+}
+
 /** Ends Focus with `FOCUS_GONE` when the surviving way drops the focused folder, else steps up with `VIEW_GONE` (LV7). */
 export function stepUpFromGoneWithFocus(
   target: { place: "atoms"; id: string | null },

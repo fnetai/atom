@@ -81,7 +81,7 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
   go(
     { place: "atoms", id: target.atom.id },
     { chosen, open, focus: [target.atom.id, check.who] },
-    true,
+    chosen === null,
     "focus",
     scrolled(),
     () => {
@@ -124,7 +124,7 @@ export function leaveFocus(): void {
     pendingFocusChosen.value = true;
     focusChosenSeq.value++;
   }
-  go(here(), { chosen, open: atomsOpen.value, focus: null }, true, "focus");
+  go(here(), { chosen, open: atomsOpen.value, focus: null }, chosen === null, "focus");
 }
 
 /** Resolves the folder targeted by ⌥F when Focus is off (chosen folder, else standing folder). */
@@ -254,7 +254,7 @@ export function AtomsFocusHead() {
                 announce("Left Focus");
                 pendingFocusChosen.value = true;
                 focusChosenSeq.value++;
-                go({ place: "atoms", id: parent.id }, { chosen: focused.id, open: false, focus: null }, true, "focus");
+                go({ place: "atoms", id: parent.id }, { chosen: focused.id, open: false, focus: null }, false, "focus");
               },
             }
           : undefined

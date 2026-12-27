@@ -1810,4 +1810,110 @@ describe("Focus state and navigation traps", () => {
     expect(focus.focusOn.value).toBeNull();
     expect(announce.announced.value).toBeNull();
   });
+
+  test("closeGoneAtom ignores stale deletion result after user navigated to another focused folder", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    const otherFolder = { id: "Folder000002", name: "Garden", type: "atom.folder", parent_id: "DirUser00001", path: ["DirUser00001", "Folder000002"] };
+    atomsDb.set("Folder000002", otherFolder);
+    focus.setFocus(["Folder000001", "User00000001"]);
+    resetHistory("/atoms/DocFile00001", { pos: 1, app: "app-1", focus: ["Folder000001", "User00000001"] });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+      docAtom,
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: false };
+    state.notice.value = null;
+
+    // Delete file and folder, and hold the Folder000001 lookup inside nearestSurviving
+    // (keeping DirUser00001 ungated so navigating to Folder000002 finishes immediately).
+    atomsDb.delete("DocFile00001");
+    atomsDb.delete("Folder000001");
+    let releaseFolder!: () => void;
+    let enteredNearest!: () => void;
+    const nearestStarted = new Promise<void>(r => { enteredNearest = r; });
+    atomGates.set("Folder000001", () => {
+      enteredNearest();
+      return new Promise<void>(r => { releaseFolder = r; });
+    });
+    try {
+      liveSyncApps.refreshOpened("User00000001", true, true);
+      await nearestStarted;
+
+      // Navigate to a different surviving folder and focus it while nearestSurviving is still waiting.
+      address.go({ place: "atoms", id: "Folder000002" }, { focus: ["Folder000002", "User00000001"] });
+      await flush();
+      expect(focus.focusOn.value).toEqual({ id: "Folder000002", who: "User00000001" });
+      state.notice.value = null;
+
+      releaseFolder();
+      await new Promise(r => setTimeout(r, 30));
+      await flush();
+
+      expect(focus.focusOn.value).toEqual({ id: "Folder000002", who: "User00000001" });
+      expect(state.notice.value).toBeNull();
+      expect(state.way.value.at(-1)?.id).toBe("Folder000002");
+    } finally {
+      atomGates.delete("Folder000001");
+      releaseFolder?.();
+    }
+  });
+
+  test("closeGoneAtom keeps Focus and retries on reconnect when ancestor read is unreachable", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    focus.setFocus(["Folder000001", "User00000001"]);
+    resetHistory("/atoms/DocFile00001", { pos: 1, app: "app-1", focus: ["Folder000001", "User00000001"] });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+      docAtom,
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: false };
+    state.notice.value = null;
+
+    liveSync.startLiveSync();
+    try {
+      atomsDb.delete("DocFile00001");
+      atomStatusOverrides.set("Folder000001", 503);
+      liveSyncApps.refreshOpened("User00000001", true, true);
+      const deadline = Date.now() + 1000;
+      while (state.opened.value !== null && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      await flush();
+
+      expect(focus.focusOn.value).toEqual({ id: "Folder000001", who: "User00000001" });
+      expect((state.notice.value as { text: string } | null)?.text).toBe(VIEW_GONE);
+      expect(state.way.value.at(-1)?.id).toBe("Folder000001");
+
+      // Once avioos is reachable again and reports Folder000001 deleted, reconnect re-checks and ends Focus.
+      atomStatusOverrides.delete("Folder000001");
+      atomsDb.delete("Folder000001");
+      liveSync.handleReconnect(true);
+      const { FOCUS_GONE } = await import("../shell/words");
+      const deadline2 = Date.now() + 1000;
+      while (focus.focusOn.value !== null && Date.now() < deadline2) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      expect(focus.focusOn.value).toBeNull();
+      expect((state.notice.value as { text: string } | null)?.text).toBe(FOCUS_GONE);
+    } finally {
+      atomStatusOverrides.delete("Folder000001");
+      liveSync.stopLiveSync();
+    }
+  });
 });

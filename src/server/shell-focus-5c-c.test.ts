@@ -228,6 +228,7 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
     );
 
     // Unchanged leave with nothing chosen -> focus lands strictly on the title (not a row).
+    await p.evaluate(`history.replaceState({}, "", location.pathname)`);
     await p.go(`${origin}/atoms/${renovationId}`);
     expect(await p.until(`document.querySelector(".side-bar") !== null && document.querySelector(".atoms-bar-actions .button.quiet") !== null`)).toBe(true);
     await p.evaluate(`(() => { window.__focusSaid = []; const obs = new MutationObserver(() => { const s = document.querySelector('.visually-hidden[role="status"]')?.textContent?.trim(); if (s && window.__focusSaid.at(-1) !== s) window.__focusSaid.push(s); }); obs.observe(document.body, { childList: true, subtree: true, characterData: true }); window.__stopFocusSaid = () => obs.disconnect(); })()`);
@@ -244,12 +245,12 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
         { label: "view title focused after unchanged leave with nothing chosen" },
       );
 
-      // Browser Forward/Back toggling Focus announces once each.
+      // Browser Forward/Back toggling Focus announces once each (name wrapped in Unicode isolates via asShown).
       await p.evaluate(`window.__focusSaid = []`);
       await p.evaluate(`history.forward()`);
       expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
-      expect(await p.until(`window.__focusSaid.includes("Focus on Renovation")`)).toBe(true);
-      expect((await p.evaluate<string[]>(`window.__focusSaid`)).filter(s => s === "Focus on Renovation").length).toBe(1);
+      expect(await p.until(`window.__focusSaid.includes("Focus on \\u2068Renovation\\u2069")`)).toBe(true);
+      expect((await p.evaluate<string[]>(`window.__focusSaid`)).filter(s => s === "Focus on \u2068Renovation\u2069").length).toBe(1);
 
       await p.evaluate(`window.__focusSaid = []`);
       await p.evaluate(`history.back()`);
@@ -437,10 +438,10 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
     expect(rows.length).toBe(2);
     expect(await clickWhen(p, `document.querySelector('[data-list-id="${rows[0]}"]')`)).toBe(true);
     await p.evaluate(`document.querySelector('[data-list-id="${rows[1]}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true, ctrlKey: true }))`);
-    expect(await p.until(`document.querySelector(".selection-bar") !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-selection-bar") !== null`)).toBe(true);
     const selPos = await p.evaluate<{ barLeft: number; expectedLeft: number }>(`(() => {
       const sheet = document.querySelector(".focus-sheet").getBoundingClientRect();
-      const bar = document.querySelector(".selection-bar").getBoundingClientRect();
+      const bar = document.querySelector(".atoms-selection-bar").getBoundingClientRect();
       return { barLeft: Math.round(bar.left), expectedLeft: Math.round(sheet.left + 16) };
     })()`);
     expect(Math.abs(selPos.barLeft - selPos.expectedLeft)).toBeLessThanOrEqual(2);
@@ -454,12 +455,13 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
     const probeId = String(created.data.id);
     expect(await p.until(`document.querySelector('[data-list-id="${probeId}"]') !== null`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('[data-list-id="${probeId}"]')`)).toBe(true);
-    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
-    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
-    expect(await p.until(`document.querySelector(".undo-toast") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-list-id="${probeId}"]').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))`);
+    expect(await p.until(`[...document.querySelectorAll('.atom-menu [role="menuitem"]')].some(e => e.textContent.includes("Move to Bin"))`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.includes("Move to Bin"))`)).toBe(true);
+    expect(await p.until(`document.querySelector(".bin-toast") !== null`)).toBe(true);
     const toastPos = await p.evaluate<{ toastLeft: number; expectedLeft: number }>(`(() => {
       const sheet = document.querySelector(".focus-sheet").getBoundingClientRect();
-      const toast = document.querySelector(".undo-toast").getBoundingClientRect();
+      const toast = document.querySelector(".bin-toast").getBoundingClientRect();
       return { toastLeft: Math.round(toast.left), expectedLeft: Math.round(sheet.left + 16) };
     })()`);
     expect(Math.abs(toastPos.toastLeft - toastPos.expectedLeft)).toBeLessThanOrEqual(2);

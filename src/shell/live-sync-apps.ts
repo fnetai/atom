@@ -3,13 +3,14 @@
 // with neither open, does not load it (SH4).
 
 import { addressOf, syncDocumentTitle } from "./address";
-import { leaveRevokedApp, reconcileFocusForWay, wayTo } from "./address-routes";
+import { leaveRevokedApp, reconcileFocusForWay, stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
+import { focusOn } from "./focus";
 import { sameAtom, scheduleRefresh } from "./live";
-import { mergeWay, nearestSurviving, refreshWay, stepUpFromGoneWithFocus } from "./live-sync";
+import { mergeWay, nearestSurviving, refreshWay, rememberPendingWayRetry, stepUpFromGoneWithFocus } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, refuseOpeningIfLoaded, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, currentVisit, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, refuseOpeningIfLoaded, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -38,6 +39,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     pendingOpenedApps = false;
     const cur = opened.value;
     if (me.value?.id !== who || cur === null) return;
+    const visit = currentVisit();
     const atomId = cur.atom.id;
     const appId = cur.app.id;
     const gonePath = addressOf({ place: "atoms", id: atomId });
@@ -48,7 +50,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     ]);
     // Re-check state after awaits.
     const still = opened.value;
-    if (me.value?.id !== who || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
+    if (me.value?.id !== who || currentVisit() !== visit || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
 
     const closeGoneAtom = async () => {
       // Embedded frame inside Explorer / Open / PhoneRead:
@@ -72,10 +74,18 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
       opened.value = null;
       notifyDrawnClosedIfLoaded();
       const res = await nearestSurviving(prevAncestors, who);
-      if (me.value?.id !== who) return;
+      if (me.value?.id !== who || currentVisit() !== visit) return;
       if (res === "unreachable") {
-        const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-        stepUpFromGoneWithFocus({ place: "atoms", id: null }, [gonePath], fallbackWay);
+        const activeFocus = focusOn.value;
+        const focusIdx = activeFocus !== null ? prevAncestors.findIndex(a => a.id === activeFocus.id) : -1;
+        if (focusIdx >= 0 && activeFocus !== null) {
+          // Ancestors could not be reached: keep Focus on the focused folder and retry when reachable.
+          stepUpFromGone({ place: "atoms", id: activeFocus.id }, [gonePath], VIEW_GONE, prevAncestors.slice(0, focusIdx + 1));
+          rememberPendingWayRetry(activeFocus.id);
+        } else {
+          const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
+          stepUpFromGone({ place: "atoms", id: null }, [gonePath], VIEW_GONE, fallbackWay);
+        }
         return;
       }
       const gonePaths = [gonePath, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
@@ -83,7 +93,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
         stepUpFromGoneWithFocus({ place: "atoms", id: res.found.at(-1)!.id }, gonePaths, res.found);
       } else {
         await firstLevel(true);
-        if (me.value?.id !== who) return;
+        if (me.value?.id !== who || currentVisit() !== visit) return;
         const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
         stepUpFromGoneWithFocus({ place: "atoms", id: null }, gonePaths, fallbackWay);
       }
