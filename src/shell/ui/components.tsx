@@ -241,9 +241,12 @@ export function Hint({ rail }: { rail: boolean }) {
     const hint = ref.current;
     if (hint === null || at === null) return;
     const box = at.control.getBoundingClientRect();
+    // Beside the rail as a rail (it stays whole under the pointer), else beside the control.
     const bar = at.control.closest(".side-bar.rail")?.getBoundingClientRect();
+    // What a press would do now: the control's own name where it changes with a press (the side bar's button).
     hint.firstChild!.textContent = at.control.dataset.hint ?? at.text;
     const rx = Math.max(box.right, bar?.right ?? box.right);
+    // Before the control where the window ends too soon after it (Leave Focus, at the right edge).
     const flip = hint.offsetWidth > 0 && rx + hint.offsetWidth + 16 > innerWidth;
     hint.dataset.hintSide = flip ? "start" : "";
     hint.style.left = `${flip ? Math.max(8, box.left) : rx}px`;
