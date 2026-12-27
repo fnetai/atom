@@ -43,12 +43,12 @@ function truncateCodePoints(text: string, max: number): string {
 }
 
 function previewValue(value: unknown, full = false): string {
-  const max = full ? HELD_ARGS_BYTES_MAX : PREVIEW_VALUE_CHARS;
   if (value === null) return "null";
-  if (typeof value === "string") return truncateCodePoints(value, max);
+  if (typeof value === "string") return full ? value : truncateCodePoints(value, PREVIEW_VALUE_CHARS);
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   try {
-    return truncateCodePoints(JSON.stringify(value), max);
+    const encoded = JSON.stringify(value);
+    return full ? encoded : truncateCodePoints(encoded, PREVIEW_VALUE_CHARS);
   } catch {
     return "";
   }
@@ -64,7 +64,7 @@ function previewPairs(obj: unknown, omitKeys?: ReadonlySet<string>, full = false
   const items: Array<{ key: string; value: string }> = [];
   for (const key of keys) {
     if (!full && items.length >= PREVIEW_KEYS_MAX) return { items, more: true };
-    items.push({ key: truncateCodePoints(key, 64), value: previewValue((obj as Record<string, unknown>)[key], full) });
+    items.push({ key: full ? key : truncateCodePoints(key, 64), value: previewValue((obj as Record<string, unknown>)[key], full) });
   }
   return { items, more: false };
 }
@@ -220,13 +220,16 @@ export async function formatHeldAskItem(
 ): Promise<JsonObject> {
   const full = opts?.full === true;
   let args: JsonObject = {};
+  let argsUnreadable = false;
   try {
     args = decodeHeldArgs(doc);
   } catch {
     args = {};
+    argsUnreadable = true;
   }
   const snap = doc.snapshot;
   const touch: JsonObject = {};
+  if (argsUnreadable) touch.args_unreadable = true;
   let parentAtom: Atom | null = null;
   let sourceAtom: Atom | null = null;
   let targetAtom: Atom | null = null;
@@ -280,7 +283,7 @@ export async function formatHeldAskItem(
     }
     if (isCopy) {
       touch.copy = true;
-      if (typeof args.name === "string" && args.name.length > 0) touch.name = truncateCodePoints(args.name, 255);
+      if (typeof args.name === "string" && args.name.length > 0) touch.name = full ? args.name : truncateCodePoints(args.name, 255);
       sourceAtom = await readableAtom(kernel, asker, snap.source_id ?? args.copy_from);
       if (sourceAtom !== null) {
         touch.source = atomRef(sourceAtom);
@@ -294,14 +297,14 @@ export async function formatHeldAskItem(
     }
     const argDoc = typeof args.doc === "object" && args.doc !== null && !Array.isArray(args.doc) ? (args.doc as JsonObject) : null;
     if (argDoc !== null) {
-      if (typeof argDoc.name === "string") touch.name = truncateCodePoints(argDoc.name, 255);
-      if (typeof argDoc.type === "string") touch.type = truncateCodePoints(argDoc.type, 255);
+      if (typeof argDoc.name === "string") touch.name = full ? argDoc.name : truncateCodePoints(argDoc.name, 255);
+      if (typeof argDoc.type === "string") touch.type = full ? argDoc.type : truncateCodePoints(argDoc.type, 255);
       const { items, more } = previewPairs(argDoc, new Set(["name", "type"]), full);
       if (items.length > 0) touch.fields = items;
       if (more) touch.fields_more = true;
     }
     if (args.config !== undefined && args.config !== null) touch.has_config = true;
-    if (typeof args.urn === "string" && args.urn.length > 0) touch.urn = truncateCodePoints(args.urn, 255);
+    if (typeof args.urn === "string" && args.urn.length > 0) touch.urn = full ? args.urn : truncateCodePoints(args.urn, 255);
   } else if (doc.action === "update") {
     targetAtom = await readableAtom(kernel, asker, snap.atom_id);
     if (targetAtom !== null) {
@@ -332,7 +335,7 @@ export async function formatHeldAskItem(
           const hasAfter = Object.hasOwn(nextDoc, key);
           if (hasBefore && hasAfter && sameJson(beforeDoc[key], nextDoc[key])) continue;
           const entryObj: JsonObject = {
-            key: truncateCodePoints(key, 64),
+            key: full ? key : truncateCodePoints(key, 64),
             changed: !hasBefore ? "added" : !hasAfter ? "removed" : "changed",
           };
           if (hasBefore) entryObj.before = previewValue(beforeDoc[key], full);
@@ -343,7 +346,7 @@ export async function formatHeldAskItem(
         // W3: targetAtom is unreadable -> NEVER expose any `before` value or target name!
         const keys = Object.keys(nextDoc).sort();
         for (const key of keys) {
-          if (!pushField({ key: truncateCodePoints(key, 64), changed: "changed", after: previewValue(nextDoc[key], full) })) break;
+          if (!pushField({ key: full ? key : truncateCodePoints(key, 64), changed: "changed", after: previewValue(nextDoc[key], full) })) break;
         }
       }
     }
@@ -430,9 +433,9 @@ export async function formatHeldAskItem(
     if (typeof snap.version === "string") touch.version = snap.version;
     entry = await readableEntryName(kernel, asker, snap.entry_id);
     if (entry !== null) touch.entry = entry;
-    if (typeof args.method === "string") touch.request_method = truncateCodePoints(args.method, 32);
-    if (typeof args.host === "string") touch.request_host = truncateCodePoints(args.host, 255);
-    if (typeof args.pathname === "string") touch.request_pathname = truncateCodePoints(args.pathname, 512);
+    if (typeof args.method === "string") touch.request_method = full ? args.method : truncateCodePoints(args.method, 32);
+    if (typeof args.host === "string") touch.request_host = full ? args.host : truncateCodePoints(args.host, 255);
+    if (typeof args.pathname === "string") touch.request_pathname = full ? args.pathname : truncateCodePoints(args.pathname, 512);
     const q = previewPairs(args.query, undefined, full);
     if (q.items.length > 0) touch.query = q.items;
     if (q.more) touch.query_more = true;
@@ -449,7 +452,7 @@ export async function formatHeldAskItem(
     if (typeof snap.version === "string") touch.version = snap.version;
     entry = await readableEntryName(kernel, asker, snap.entry_id);
     if (entry !== null) touch.entry = entry;
-    if (typeof args.name === "string") touch.name = truncateCodePoints(args.name, 64);
+    if (typeof args.name === "string") touch.name = full ? args.name : truncateCodePoints(args.name, 64);
     // SECURITY: NEVER expose `args.key_digest`!
     if (args.data !== undefined) {
       if (typeof args.data === "object" && args.data !== null && !Array.isArray(args.data)) {

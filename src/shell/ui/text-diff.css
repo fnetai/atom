@@ -1,0 +1,65 @@
+/* UX2, UX4, UX7: shared line-by-line text diff view (tokens only, rem only) */
+
+.text-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  font-size: var(--text-body);
+  line-height: var(--line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 43.75em) {
+  .text-diff {
+    font-size: var(--text-small);
+  }
+}
+
+.text-diff-hunk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.text-diff-note {
+  margin: 0;
+  color: var(--soft);
+}
+
+.text-diff-ctx {
+  color: var(--soft);
+}
+
+.text-diff-sign {
+  display: inline-block;
+  flex: none;
+  width: var(--space-4);
+  color: var(--soft);
+  text-decoration: none;
+  user-select: none;
+}
+
+.text-diff-before {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--space-1);
+  color: var(--soft);
+  text-decoration: none;
+}
+
+.text-diff-before > bdi {
+  text-decoration: line-through;
+}
+
+.text-diff-after {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--space-1);
+  color: var(--ink);
+  font-weight: 500;
+}

@@ -12,14 +12,6 @@
   border-top: var(--hairline) solid var(--line);
 }
 
-/* Truthful 30-day Bin consequence line aligned to the exact leading edge of `.row-text`. */
-.home-held-consequence {
-  margin-block: 0 var(--space-2);
-  margin-inline: calc(var(--space-4) + var(--icon) + var(--space-3)) var(--space-4);
-  font-size: var(--text-small);
-  color: var(--soft);
-}
-
 .home-held-actions {
   display: flex;
   flex-wrap: wrap;

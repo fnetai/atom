@@ -736,22 +736,127 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     }
   }, 30_000);
 
-  test("escapeWireJson escapes zero-width, word-joiner, and soft-hyphen characters", async () => {
-    const { escapeWireJson } = await import("../shared/shown");
-    const out = escapeWireJson(JSON.stringify({ s: "a\u00adb\u200bc\u200cd\u200de\u2060f" }));
-    expect(out).toBe('{"s":"a\\u00ADb\\u200Bc\\u200Cd\\u200De\\u2060f"}');
+  test("escapeAgentWireJson escapes full invisible-character list with valid RFC 8259 escapes", async () => {
+    const { escapeAgentWireJson } = await import("../shared/agent-shown");
+    const out = escapeAgentWireJson(
+      JSON.stringify({ s: "a\u00adb\u034fc\u115fd\u1160e\u200bf\u200cg\u200dh\u2028i\u2029j\u2060k\u2061l\u2064m\u3164n\ufe00o\ufe0fp\uffa0q\u{E0100}r" }),
+    );
+    expect(out).toBe(
+      '{"s":"a\\u00ADb\\u034Fc\\u115Fd\\u1160e\\u200Bf\\u200Cg\\u200Dh\\u2028i\\u2029j\\u2060k\\u2061l\\u2064m\\u3164n\\uFE00o\\uFE0Fp\\uFFA0q\\uDB40\\uDD00r"}',
+    );
   });
 
-  test("heldCallCanAllowOnHome allows only delete, move, and new empty folder", async () => {
-    const { heldCallCanAllowOnHome } = await import("../shell/held-copy");
-    const base = { kind: "held_call" as const, id: "hc", agent: { id: "a", name: "Ag" }, held_at: "", until: "", needs_proof: false };
-    expect(heldCallCanAllowOnHome({ ...base, action: "delete", needs_proof: true, touch: { descendants: 2 } })).toBe(true);
-    expect(heldCallCanAllowOnHome({ ...base, action: "move", touch: {} })).toBe(true);
-    expect(heldCallCanAllowOnHome({ ...base, action: "create", touch: { type: "atom.folder", name: "Empty" } })).toBe(true);
-    expect(heldCallCanAllowOnHome({ ...base, action: "create", touch: { type: "atom.folder", copy: true } })).toBe(false);
-    expect(heldCallCanAllowOnHome({ ...base, action: "create", touch: { type: "atom.file.markdown", fields: [{ key: "text", value: "hi" }] } })).toBe(false);
-    expect(heldCallCanAllowOnHome({ ...base, action: "update", touch: {} })).toBe(false);
-    expect(heldCallCanAllowOnHome({ ...base, action: "run", touch: {} })).toBe(false);
-    expect(heldCallCanAllowOnHome({ ...base, action: "message", touch: {} })).toBe(false);
+  test("agentShown marks invisibles while keeping benign emoji ZWJ and script joiners unless forced", async () => {
+    const { agentShown } = await import("../shared/agent-shown");
+    expect(agentShown("a\u2061b\u2064c\u034fd\u115fe\u1160f\u3164g\uffa0h\u2028i\u2029j")).toBe(
+      "a\u2039U+2061\u203ab\u2039U+2064\u203ac\u2039U+034F\u203ad\u2039U+115F\u203ae\u2039U+1160\u203af\u2039U+3164\u203ag\u2039U+FFA0\u203ah\u2039U+2028\u203ai\u2039U+2029\u203aj",
+    );
+    // Standalone variation selectors & IVS are marked; emoji variation selector after emoji stays intact.
+    expect(agentShown("a\ufe0fb\ufe00c\u{E0100}d")).toBe("a\u2039U+FE0F\u203ab\u2039U+FE00\u203ac\u2039U+E0100\u203ad");
+    expect(agentShown("\u2764\ufe0f")).toBe("\u2764\ufe0f");
+    // Emoji ZWJ stays intact by default, marked when forceJoiners is true.
+    const family = "\u{1F469}\u200D\u{1F4BB}";
+    expect(agentShown(family)).toBe(family);
+    expect(agentShown(family, { forceJoiners: true })).toContain("\u2039U+200D\u203a");
+    // Arabic / Persian ZWNJ stays intact between script letters by default, marked when forceJoiners is true.
+    const persian = "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645";
+    expect(agentShown(persian)).toBe(persian);
+    expect(agentShown(persian, { forceJoiners: true })).toContain("\u2039U+200C\u203a");
+    // Latin ZWJ/ZWNJ is always marked.
+    expect(agentShown("ab\u200dcd\u200cef")).toBe("ab\u2039U+200D\u203acd\u2039U+200C\u203aef");
+  });
+
+  test("TextDiff LCS creates separate hunks, skips empty context lines, detects trailing EOL only, and bounds large diffs", async () => {
+    const { analyzeTextDiff, buildDiffHunks, computeLineDiff } = await import("../shell/ui/text-diff-core");
+    const twoEdits = analyzeTextDiff(
+      "one\n\ntwo\nthree\nfour\nfive\nsix\nseven",
+      "ONE\n\ntwo\nthree\nfour\nfive\nSIX\nseven",
+    );
+    expect(twoEdits.onlyTrailingEol).toBe(false);
+    expect(twoEdits.hunks.length).toBe(2);
+    // Empty line after "one" is skipped as context.
+    expect(twoEdits.hunks[0]!.ops.every(o => !(o.kind === "eq" && o.line === ""))).toBe(true);
+    expect(twoEdits.hunks[1]!.leadEllipsis).toBe(true);
+
+    const trailingOnly = analyzeTextDiff("alpha\nbeta", "alpha\nbeta\n");
+    expect(trailingOnly.onlyTrailingEol).toBe(true);
+    expect(trailingOnly.hunks).toEqual([]);
+    expect(trailingOnly.notices).toEqual(["Only the line end at the end of the file changes."]);
+
+    const mixedEol = analyzeTextDiff("alpha\r\nbeta\n", "alpha\nbeta changed\n");
+    expect(mixedEol.onlyTrailingEol).toBe(false);
+    expect(mixedEol.notices).toEqual(["Line ends also change here."]);
+
+    // Bounded fallback kicks in past DP cell cap without hanging.
+    const bigA = Array.from({ length: 600 }, (_, i) => `old-${i}`);
+    const bigB = Array.from({ length: 600 }, (_, i) => `new-${i}`);
+    const bigDiff = computeLineDiff(bigA, bigB);
+    expect(bigDiff.boundedFallback).toBe(true);
+    expect(buildDiffHunks(bigDiff.ops).length).toBe(1);
+  });
+
+  test("YAML default content_type accepts application/yaml and rejects text/yaml", async () => {
+    const { isDefaultCreateFileField } = await import("../shell/held-copy");
+    expect(isDefaultCreateFileField("atom.file.yaml", "content_type", "application/yaml")).toBe(true);
+    expect(isDefaultCreateFileField("atom.file.yaml", "content_type", "text/yaml")).toBe(false);
+  });
+
+  test("full held-call item does not cut keys > 64 chars or run pathname > 512 chars and carries empty message data", async () => {
+    const { formatHeldAskItem } = await import("./agents/held-asks");
+    const { recordAsker } = await import("./asker");
+    const env = await makeEnv();
+    try {
+      const asker = recordAsker({ user: env.owner.userId, how: "session", session: "s-full" });
+      const longKey = `k_${"x".repeat(80)}`;
+      const longPath = `/${"seg/".repeat(160)}end`;
+      const argsObj = {
+        method: "POST",
+        host: "example.localhost",
+        pathname: longPath,
+        query: { [longKey]: "val" },
+        params: { "dry-run": "false", empty: "" },
+      };
+      const fakeDoc = {
+        state: "waiting" as const,
+        owner: env.owner.userId,
+        agent: "ag-full" as Id,
+        door: "api" as const,
+        action: "run" as const,
+        scope: { token: "tok-full" as Id, permissions: ["atom.get"], atoms: null },
+        args_b64: Buffer.from(JSON.stringify(argsObj)).toString("base64"),
+        snapshot: { entry_id: "", flow: "main", version: "1.0.0" },
+        held_at: new Date().toISOString(),
+        until: new Date(Date.now() + 3600_000).toISOString(),
+      };
+      const fakeAtom = { id: "hc-full-test" as Id, name: "hc-full-test", type: "atom.held_call", doc: fakeDoc } as unknown as import("../../contract/model").Atom;
+      const fullItem = (await formatHeldAskItem(env.atom.kernel, asker, fakeAtom, fakeDoc, "Code Agent", { pagesLeft: 5, perItemPages: 5 }, undefined, { full: true })) as {
+        touch: { request_pathname: string; query: Array<{ key: string; value: string }>; params: Array<{ key: string; value: string }> };
+      };
+      expect(fullItem.touch.request_pathname).toBe(longPath);
+      expect(fullItem.touch.query[0]!.key).toBe(longKey);
+      expect(fullItem.touch.params.map(p => p.key)).toEqual(["dry-run", "empty"]);
+
+      const msgDoc = {
+        state: "waiting" as const,
+        owner: env.owner.userId,
+        agent: "ag-full" as Id,
+        door: "run" as const,
+        action: "message" as const,
+        scope: { token: "tok-full" as Id, permissions: ["atom.get"], atoms: null },
+        args_b64: Buffer.from(JSON.stringify({ run_id: "run-123", name: "go", data: "" })).toString("base64"),
+        snapshot: { run_id: "run-123", entry_id: "", flow: "Deploy", version: "1.0.0" },
+        held_at: new Date().toISOString(),
+        until: new Date(Date.now() + 3600_000).toISOString(),
+      };
+      const msgAtom = { id: "hc-msg-test" as Id, name: "hc-msg-test", type: "atom.held_call", doc: msgDoc } as unknown as import("../../contract/model").Atom;
+      const msgItem = (await formatHeldAskItem(env.atom.kernel, asker, msgAtom, msgDoc, "Code Agent", { pagesLeft: 5, perItemPages: 5 }, undefined, { full: true })) as {
+        touch: { run_id: string; entry?: string; data_text?: string };
+      };
+      expect(msgItem.touch.run_id).toBe("run-123");
+      expect(msgItem.touch.entry).toBeUndefined();
+      expect(msgItem.touch.data_text).toBe("");
+    } finally {
+      await env.atom.stop();
+    }
   });
 });

@@ -60,6 +60,9 @@
   flex-direction: column;
   gap: var(--space-4);
 }
+.held-detail {
+  flex: 1 0 auto;
+}
 .ask-detail .banner,
 .waiting-stack-list .banner {
   margin: 0;
@@ -137,10 +140,8 @@
   font-weight: 600;
 }
 .held-path {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  font-size: var(--text-caption);
+  display: block;
+  font-size: var(--text-body);
   font-weight: 400;
   color: var(--soft);
   overflow-wrap: anywhere;
@@ -157,7 +158,7 @@
 .held-diff-sign {
   display: inline-block;
   flex: none;
-  width: 1rem;
+  width: var(--space-4);
   color: var(--soft);
   text-decoration: none;
   user-select: none;
@@ -171,10 +172,19 @@
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-small);
   background: var(--pane);
-  font-size: var(--text-small);
+  font-size: var(--text-body);
   line-height: var(--line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+@media (min-width: 43.75em) {
+  .held-path {
+    font-size: var(--text-caption);
+  }
+  .held-text-diff,
+  .held-text-block {
+    font-size: var(--text-small);
+  }
 }
 .held-text-ctx {
   color: var(--soft);
@@ -256,7 +266,16 @@
 .held-reason-label { font-size: var(--text-caption); font-weight: 600; }
 .held-touch p,
 .held-touch li,
-.held-muted { font-size: var(--text-small); }
+.held-muted,
+.held-touch .kv-compact dt,
+.held-touch .kv-compact dd { font-size: var(--text-body); }
+@media (min-width: 43.75em) {
+  .held-touch p,
+  .held-touch li,
+  .held-muted,
+  .held-touch .kv-compact dt,
+  .held-touch .kv-compact dd { font-size: var(--text-small); }
+}
 .ask-from,
 .ask-timing,
 .held-atom-ref .icon,

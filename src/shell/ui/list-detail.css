@@ -183,15 +183,10 @@
   white-space: nowrap;
 }
 .ld-entry-state > .ask-row-meta {
-  display: block;
+  display: flex;
+  flex-direction: column;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ld-entry-state > .ask-row-meta > .ask-row-sub + .ask-row-time::before {
-  content: " · ";
-  color: var(--soft);
+  gap: 0;
 }
 .ld-entry-state > .ask-row-meta > .ask-row-sub {
   overflow: hidden;
@@ -210,6 +205,7 @@
 /* Detail pane: strictly left-aligned (no centred column), max 720 px, identical left edge on every entry. */
 .ld-detail-inner {
   width: 100%;
+  min-height: 100%;
   max-width: var(--ld-detail-max);
   padding: var(--space-5) var(--space-5) var(--space-6);
   display: flex;

@@ -1147,11 +1147,18 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(homeCheck.hasRect).toBe(true);
     expect(homeCheck.rowText).toContain("Code Agent wants to delete");
     expect(homeCheck.rowText).toContain("Invoices");
-    expect(homeCheck.rowText).toContain("and 6 atoms inside it");
+    expect(homeCheck.rowText).toContain("And 6 atoms inside it");
     expect(homeCheck.homeText).not.toContain("SENTINEL_REASON");
     expect(homeCheck.homeText).not.toContain("SENTINEL_DEL_REASON");
     expect(homeCheck.homeText).not.toContain("هذا سبب");
     expect(homeCheck.docTitle).not.toContain("SENTINEL_REASON");
+    // Home never offers direct Yes — even for deletes and moves!
+    const homeButtons = await page!.evaluate<{ del: string[]; move: string[] }>(`({
+      del: [...document.querySelectorAll('[data-held-row="${hcDel}"] .home-held-actions button')].map(b => b.textContent.trim()),
+      move: [...document.querySelectorAll('[data-held-row="${hcMove}"] .home-held-actions button')].map(b => b.textContent.trim()),
+    })`);
+    expect(homeButtons.del).toEqual([WAITING_WORDS.reviewAction, WAITING_WORDS.dontAllow]);
+    expect(homeButtons.move).toEqual([WAITING_WORDS.reviewAction, WAITING_WORDS.dontAllow]);
 
     // 2) Opened delete detail: verify consequence, items, primary label, and isolated reason!
     await page!.go(`${origin}/waiting/${hcDel}`);
@@ -1229,7 +1236,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // 3) Delete A27 confirmation: password fallback works cleanly on password-only account and deletes the folder!
     const watchBeforeStep3 = atom!.watch.watchCount;
     await page!.go(`${origin}/waiting/${hcDel}`);
-    expect(await page!.until(`document.querySelector(".held-footer .button.danger")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".held-footer .button.danger:not(:disabled)")`)).toBe(true);
     await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeStep3, 5000, "live watch ready on waiting");
     expect(await page!.press("Delete 7 Atoms")).toBe(true);
     expect(await page!.until(`document.querySelector('.held-confirm input[type="password"]')`)).toBe(true);
@@ -1335,10 +1342,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(groupCheck.toggleHeight).toBeGreaterThanOrEqual(44);
     expect(groupCheck.refuseHeight).toBeGreaterThanOrEqual(44);
 
-    // Expand group -> opens first item -> test Stop sheet (focus on Cancel, Enter does NOT stop agent!).
+    // Expand group -> opens first item -> test Stop sheet from TopBar ActionMenu (focus on Cancel, Enter does NOT stop agent!).
     await page!.evaluate(`document.querySelector('[data-live-id="group:${agBurstId}"]')?.click()`);
     expect(await clickWhen(page!, `document.querySelector('[data-live-id="${burstIds[0]}"]')`)).toBe(true);
-    expect(await clickWhen(page!, `document.querySelector(".held-foot-stop button")`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label^="More actions for Burst Agent"]')`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes("Stop Burst Agent"))`)).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector("dialog[open]")?.getAttribute("aria-label") ?? ""`)).toContain("Burst Agent");
     await expectFocus(page!, `document.activeElement?.classList.contains("sheet-cancel") ?? false`);
@@ -1349,7 +1357,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect((await aliceApi("GET", `/api/v1/me/agents/${agBurstId}`)).body.stopped).toBeNull();
 
     // Concurrent agent removal in another tab before clicking Stop -> calm info banner, ZERO failure banner!
-    await page!.evaluate(`document.querySelector(".held-foot-stop button")?.click()`);
+    expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label^="More actions for Burst Agent"]')`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes("Stop Burst Agent"))`)).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     // Remove agent from "another tab" while the Stop sheet is open!
     expect((await aliceApi("DELETE", `/api/v1/me/agents/${agBurstId}`)).status).toBe(200);
@@ -1587,7 +1596,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       );
       const ag = await calmApi("POST", "/api/v1/me/agents", {
         name: "Writing Agent",
-        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
         holds: [{ action: "update" }, { action: "create" }],
         current: CALM.password,
       });
@@ -1596,7 +1605,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
       const ag2 = await calmApi("POST", "/api/v1/me/agents", {
         name: "File Agent",
-        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
         holds: [{ action: "update" }, { action: "create" }],
         current: CALM.password,
       });
@@ -1662,9 +1671,9 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(homeOrder.labels).toEqual([WAITING_WORDS.reviewAction, WAITING_WORDS.dontAllow]);
       expect(homeOrder.leftFirst).toBeLessThan(homeOrder.leftSecond);
 
-      // 2) Held update in Waiting: row subline says "changes the text", front hides Sha256/Size and shows multiline diff without ␊.
+      // 2) Held update in Waiting: row subline says "Changes the text", front hides Sha256/Size and shows multiline diff without ␊.
       await page!.go(`${origin}/waiting/${hcUpd}`);
-      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff") !== null && document.querySelector('[data-live-id="${hcUpd}"]') !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-detail .text-diff") !== null && document.querySelector('[data-live-id="${hcUpd}"]') !== null`)).toBe(true);
       const updCheck = await page!.evaluate<{
         rowText: string;
         pathText: string;
@@ -1680,17 +1689,19 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           rowText: document.querySelector('[data-live-id="${hcUpd}"]')?.textContent ?? "",
           pathText: document.querySelector(".held-detail .held-path")?.textContent?.trim() ?? "",
           frontText: document.querySelector(".held-detail .held-touch")?.textContent ?? "",
-          beforeLines: document.querySelector(".held-detail .held-text-before")?.textContent ?? "",
-          afterLines: document.querySelector(".held-detail .held-text-after")?.textContent ?? "",
+          beforeLines: document.querySelector(".held-detail .text-diff-before")?.textContent ?? "",
+          afterLines: document.querySelector(".held-detail .text-diff-after")?.textContent ?? "",
           btnLabels: btns.map(b => b.textContent.trim()),
           leftFirst: Math.round(btns[0].getBoundingClientRect().left),
           leftSecond: Math.round(btns[1].getBoundingClientRect().left),
         };
       })()`);
-      expect(updCheck.rowText).toContain("changes the text");
+      expect(updCheck.rowText).toContain("Changes the text");
       expect(updCheck.pathText).toContain("My Atoms");
       expect(updCheck.pathText).toContain("Notes");
+      expect(updCheck.beforeLines).toContain("Removed:");
       expect(updCheck.beforeLines).toContain("Ship calendar sync in Q2.");
+      expect(updCheck.afterLines).toContain("Added:");
       expect(updCheck.afterLines).toContain("Ship calendar sync and offline search in Q2.");
       expect(updCheck.frontText).not.toContain("Sha256");
       expect(updCheck.frontText).not.toContain("Size");
@@ -1739,7 +1750,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // 6) Binary create notice pointing to Details.
       await page!.go(`${origin}/waiting/${hcBin}`);
       expect(await page!.until(`document.querySelector(".held-detail .held-more-note") !== null`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-more-note").textContent.trim()`)).toBe(WAITING_WORDS.notShownCreateBinary);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-more-note").textContent.trim()`)).toContain(WAITING_WORDS.notShownCreateBinary);
 
       // 7) Zero horizontal overflow across phone/tablet/desktop light & dark on held update.
       await page!.go(`${origin}/waiting/${hcUpd}`);
@@ -1849,7 +1860,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.go(`${origin}/waiting/${hcCt}`);
       expect(await page!.until(`document.querySelector('[data-live-id="${hcCt}"]') !== null && document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
       const ctRowText = await page!.evaluate<string>(`document.querySelector('[data-live-id="${hcCt}"]').textContent ?? ""`);
-      expect(ctRowText).not.toContain("changes the text");
+      expect(ctRowText).not.toContain("Changes the text");
       expect(ctRowText).toContain("2 fields changed");
     } finally {
       await atom!.kernel.remove(uSec.body.id);
@@ -2044,7 +2055,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
       const ag = await extraAsk("POST", "/api/v1/me/agents", {
         name: "Detail Agent",
-        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
         holds: [{ action: "update" }, { action: "create" }, { action: "move" }],
         current: extraPass,
       });
@@ -2059,7 +2070,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       const hcKind = String(
         (await agentApi(agKey, "PATCH", `/api/v1/atoms/${kindFile}`, { doc: { name: "kinded", type: "atom.file.markdown", text: "hi" } })).body.held_call.id,
       );
-      const hcMove = String((await agentApi(agKey, "PATCH", `/api/v1/atoms/${moveFile}`, { parent_id: destDir })).body.held_call.id);
+      const hcMove = String((await agentApi(agKey, "POST", `/api/v1/atoms/${moveFile}/move`, { parent_id: destDir })).body.held_call.id);
       const hcEmptyFolder = String(
         (await agentApi(agKey, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "EmptyNew", type: "atom.folder" } })).body.held_call.id,
       );
@@ -2086,12 +2097,12 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
       // Should 5 & 9: invisible-only diff sentence + visible marker + escaped raw request + separate path separators.
       await page!.go(`${origin}/waiting/${hcWs}`);
-      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-detail .text-diff") !== null`)).toBe(true);
       const wsInfo = await page!.evaluate<{ note: string; diff: string; seps: number; dirAutoCount: number }>(`(() => ({
-        note: document.querySelector(".held-detail .held-text-diff .held-more-note")?.textContent?.trim() ?? "",
-        diff: document.querySelector(".held-detail .held-text-diff")?.textContent ?? "",
+        note: document.querySelector(".held-detail .text-diff .text-diff-note")?.textContent?.trim() ?? "",
+        diff: document.querySelector(".held-detail .text-diff")?.textContent ?? "",
         seps: document.querySelectorAll(".held-detail .held-path .held-path-sep").length,
-        dirAutoCount: document.querySelectorAll('.held-detail .held-text-diff [dir="auto"]').length,
+        dirAutoCount: document.querySelectorAll('.held-detail .text-diff [dir="auto"]').length,
       }))()`);
       expect(wsInfo.note).toBe(WAITING_WORDS.onlyInvisibleChange);
       expect(wsInfo.diff).toContain("\u2039U+200B\u203a");
@@ -2104,16 +2115,17 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
       // Should 6 & 12b: long text starts at first changed line with "…" and Details stacks multiline before/after.
       await page!.go(`${origin}/waiting/${hcLines}`);
-      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff")?.textContent?.includes("CHANGED LINE") === true`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-text-diff .held-text-ctx")?.textContent?.trim() ?? ""`)).toBe("…");
+      expect(await page!.until(`document.querySelector(".held-detail .text-diff")?.textContent?.includes("CHANGED LINE") === true`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .text-diff .text-diff-ctx")?.textContent?.trim() ?? ""`)).toBe("…");
       expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".held-more-body .held-diff.stacked") !== null`)).toBe(true);
 
-      // Should 7: kind change displays "Kind" with before -> after labels.
+      // Should 7: kind change displays "Kind" with before -> after labels and spoken "to".
       await page!.go(`${origin}/waiting/${hcKind}`);
       expect(await page!.until(`document.querySelector(".held-detail .held-touch")?.textContent?.includes("Text") === true && document.querySelector(".held-detail .held-touch")?.textContent?.includes("Markdown") === true`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`)).toContain(" to ");
 
-      // Home decision: Move & empty folder Create keep direct button; Update shows "Review" and opens Waiting without answering.
+      // Home decision: EVERY held call (move, empty folder, update) shows plain Review + Don't Allow, never direct yes.
       await page!.go(`${origin}/`);
       expect(await page!.until(`document.querySelector('[data-held-row="${hcMove}"]') !== null || document.querySelector('[data-held-row="${hcEmptyFolder}"]') !== null || document.querySelector('[data-held-row="${hcWs}"]') !== null`)).toBe(true);
       await page!.evaluate(`(() => {
@@ -2127,8 +2139,13 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         };
       })()`);
       try {
-        // Confirm row subline has no dangling "·" separator.
+        // Confirm row time is on its own line (zero "·" separator in meta) and every held row offers Review + Don't Allow.
         expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".home-held-item .ask-row-meta")].some(el => el.textContent?.includes("·"))`)).toBe(true);
+        const homeAllBtns = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".home-held-item .home-held-actions")].map(box => [...box.querySelectorAll("button")].map(b => b.textContent.trim()))`);
+        expect(homeAllBtns.length).toBeGreaterThanOrEqual(1);
+        for (const pair of homeAllBtns) {
+          expect(pair).toEqual([WAITING_WORDS.reviewAction, WAITING_WORDS.dontAllow]);
+        }
         const wsBtn = await page!.evaluate<string | null>(`document.querySelector('[data-held-row="${hcWs}"] .home-held-actions button')?.textContent?.trim() ?? null`);
         if (wsBtn !== null) {
           expect(wsBtn).toBe(WAITING_WORDS.reviewAction);
@@ -2143,7 +2160,165 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       void hcMove;
       void hcEmptyFolder;
     } finally {
+      await page!.go(`${origin}/`);
       await atom!.kernel.remove(uExtra.body.id);
+    }
+  }, 60_000);
+
+  test("AG14: long agent name clamps safely, multi-notes, decoy bytes/content_type, null fields, no-op update, fixed footer rects, and two-hunk LCS diff", async () => {
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const uPass = "held-cures-pass-long";
+    const uRes = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: "cures@atom.test", type: "atom.user" } });
+    expect(uRes.status).toBe(201);
+    const dirId = String(uRes.body.directory ?? (await atom!.kernel.byUrn(`dir/${uRes.body.id}`))?.id);
+    expect((await adminAsk("PUT", `/api/v1/users/${uRes.body.id}/password`, { password: uPass, current: ADMIN.password })).status).toBe(200);
+    const sRes = await fetch(`${origin}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "cures@atom.test", password: uPass }),
+    });
+    const cookie = (sRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const guard = String(((await (await fetch(`${origin}/api/v1/me`, { headers: { cookie } })).json()) as { guard: string }).guard);
+    const userApi = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { cookie, "x-atom-guard": guard, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    const longAgentName = "Extremely Long Autonomous Helper Agent Name For Row Clamp Test";
+    const ag = await userApi("POST", "/api/v1/me/agents", {
+      name: longAgentName,
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      holds: [{ action: "create" }, { action: "update" }, { action: "move" }, { action: "delete" }],
+      current: uPass,
+    });
+    expect(ag.status).toBe(201);
+    const agKey = String((await userApi("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "k", current: uPass })).body.token);
+    const agentApi = async (tok: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${tok}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    try {
+      const twoEditFile = String(
+        (await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "hunks.md", type: "atom.file.markdown", text: "one\n\ntwo\nthree\nfour\nfive\nsix\nseven" } })).body.id,
+      );
+      const hcHunks = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${twoEditFile}`, { doc: { name: "hunks.md", type: "atom.file.markdown", text: "ONE\n\ntwo\nthree\nfour\nfive\nSIX\nseven" } })).body.held_call.id,
+      );
+      const hcDecoy = String(
+        (await agentApi(agKey, "POST", "/api/v1/atoms", {
+          parent_id: dirId,
+          doc: { name: "decoy.txt", type: "atom.file.text", content_type: "image/png", text: "Plain readable text", bytes: "fake", note: null },
+        })).body.held_call.id,
+      );
+      const hcBoth = String(
+        (await agentApi(agKey, "POST", "/api/v1/atoms", {
+          parent_id: dirId,
+          doc: { name: "both.txt", type: "atom.file.text", text: "L".repeat(2200), extra_a: 1, extra_b: 2 },
+        })).body.held_call.id,
+      );
+      const noopFile = String(
+        (await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "same.txt", type: "atom.file.text", text: "unchanged" } })).body.id,
+      );
+      const hcNoop = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${noopFile}`, { doc: { name: "same.txt", type: "atom.file.text", text: "unchanged" } })).body.held_call.id,
+      );
+
+      await resize(page!, 1280, 800, false, "light");
+      await page!.go(`${origin}/`);
+      await page!.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
+        await page!.go(`${origin}/you/account`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out")`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+      }
+      await showPasswordSignIn(page!);
+      await page!.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], "cures@atom.test");
+        set(inputs[1], ${JSON.stringify(uPass)});
+        document.querySelector(".sign-in form").requestSubmit();
+      })()`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+      // 1) Long agent name clamps to one line with full title while act/target remain visible.
+      await page!.go(`${origin}/waiting/${hcHunks}`);
+      expect(await page!.until(`document.querySelector(".held-row-who") !== null && document.querySelectorAll(".text-diff-hunk").length === 2`)).toBe(true);
+      const whoCheck = await page!.evaluate<{ title: string; actText: string; hunks: number }>(`({
+        title: document.querySelector(".held-row-who")?.getAttribute("title") ?? "",
+        actText: document.querySelector(".held-row-act")?.textContent?.trim() ?? "",
+        hunks: document.querySelectorAll(".text-diff-hunk").length,
+      })`);
+      expect(whoCheck.title).toBe(longAgentName);
+      expect(whoCheck.actText).toContain("wants to update");
+      expect(whoCheck.actText).toContain("hunks.md");
+      expect(whoCheck.hunks).toBe(2);
+
+      // 2) Decoy bytes + content_type: "image/png" do NOT hide plain text, and agent-set null field is shown!
+      await page!.go(`${origin}/waiting/${hcDecoy}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-text-block") !== null`)).toBe(true);
+      const decoyText = await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`);
+      expect(decoyText).toContain("Plain readable text");
+      expect(decoyText).toContain("Content type");
+      expect(decoyText).toContain("image/png");
+      expect(decoyText).toContain("Note");
+      expect(decoyText).toContain("null");
+      expect(decoyText).toContain(WAITING_WORDS.notShownCreateOtherFields);
+      expect(decoyText).not.toContain(WAITING_WORDS.notShownCreateBinary);
+
+      // 3) Both "too long" and "other fields" notices stand together when both are true!
+      await page!.go(`${origin}/waiting/${hcBoth}`);
+      expect(await page!.until(`document.querySelectorAll(".held-detail .held-more-note").length >= 2`)).toBe(true);
+      const bothNotes = await page!.evaluate<string[]>(`[...document.querySelectorAll(".held-detail .held-more-note")].map(el => el.textContent.trim())`);
+      expect(bothNotes).toContain(WAITING_WORDS.notShownCreateTooLong);
+      expect(bothNotes).toContain(WAITING_WORDS.notShownCreateOtherFields);
+
+      // 4) No-op update is never silent.
+      await page!.go(`${origin}/waiting/${hcNoop}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-more-note")?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nothingWouldChange)}`)).toBe(true);
+
+      // 5) Footer button bounding rects stay identical before & after held /me/asks/:id load at 1280 and 390!
+      for (const [w, h, mobile] of [[1280, 800, false], [390, 844, true]] as const) {
+        await resize(page!, w, h, mobile, "light");
+        await page!.go(`${origin}/waiting`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcHunks}"]') !== null`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.__origRectFetch = orig;
+          window.__releaseRect = null;
+          window.fetch = (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes("/api/v1/me/asks/${hcHunks}")) {
+              return orig(input, init).then(res => new Promise(resolve => { window.__releaseRect = () => resolve(res); }));
+            }
+            return orig(input, init);
+          };
+        })()`);
+        try {
+          expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcHunks}"]')`)).toBe(true);
+          expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__releaseRect !== null`)).toBe(true);
+          const beforeRects = await page!.evaluate<Array<{ top: number; height: number }>>(`[...document.querySelectorAll(".held-footer .ask-actions button")].map(b => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), height: Math.round(r.height) }; })`);
+          await page!.evaluate(`window.__releaseRect()`);
+          expect(await page!.until(`!document.querySelector(".held-footer .ask-actions button").disabled`)).toBe(true);
+          const afterRects = await page!.evaluate<Array<{ top: number; height: number }>>(`[...document.querySelectorAll(".held-footer .ask-actions button")].map(b => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), height: Math.round(r.height) }; })`);
+          expect([w, afterRects]).toEqual([w, beforeRects]);
+        } finally {
+          await page!.evaluate(`if (window.__origRectFetch) window.fetch = window.__origRectFetch;`);
+        }
+      }
+    } finally {
+      await page!.go(`${origin}/`);
+      await atom!.kernel.remove(uRes.body.id);
     }
   }, 60_000);
 });

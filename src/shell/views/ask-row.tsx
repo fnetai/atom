@@ -3,6 +3,7 @@
 
 import { isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
 import { askAttribution, askRowTime } from "../when-fully";
+import { agentShown } from "../../shared/agent-shown";
 import { plainShown } from "../announce";
 import { heldAtomLabel, heldCallSentenceParts, heldCallSubline } from "../held-copy";
 import { nameOf } from "../names";
@@ -11,16 +12,17 @@ import { Chevron, WaitingIcon } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
 
 const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
+const agentIso = (s: string) => <bdi dir="auto">{agentShown(s)}</bdi>;
 
 function heldSub(a: HeldCallItem, d?: string | null) {
   const t = a.touch;
-  if (a.action === "move" && t.to) return <>to “{iso(heldAtomLabel(t.to, d))}”</>;
+  if (a.action === "move" && t.to) return <>To “{agentIso(heldAtomLabel(t.to, d))}”</>;
   if (a.action === "create" && t.copy) {
-    return t.parent ? <>to “{iso(heldAtomLabel(t.parent, d))}”</> : <>to a place you can’t see</>;
+    return t.parent ? <>To “{agentIso(heldAtomLabel(t.parent, d))}”</> : <>To a place you can’t see</>;
   }
-  if (a.action === "create" && t.parent) return <>in “{iso(heldAtomLabel(t.parent, d))}”</>;
+  if (a.action === "create" && t.parent) return <>In “{agentIso(heldAtomLabel(t.parent, d))}”</>;
   const s = heldCallSubline(a, d);
-  return s ? iso(s) : null;
+  return s ? agentIso(s) : null;
 }
 
 export function AskRow({ ask, state, onClick }: { ask: WaitingItem; state?: "on" | "focus"; onClick: () => void }) {
@@ -29,6 +31,7 @@ export function AskRow({ ask, state, onClick }: { ask: WaitingItem; state?: "on"
   const p = held ? heldCallSentenceParts(ask, d) : null;
   const sub = held ? heldSub(ask, d) : iso(ask.about ? nameOf(ask.about) : askAttribution(ask.from));
   const time = askRowTime(held ? { asked_at: ask.held_at, until: ask.until } : ask);
+  const shownWho = p ? agentShown(p.who) : "";
   return (
     <li class="row-item">
       <button class={`row ask-row${state ? ` ${state}` : ""}`} type="button" data-live-id={waitingId(ask)} aria-current={state === "focus" ? "true" : undefined} onClick={onClick}>
@@ -37,8 +40,11 @@ export function AskRow({ ask, state, onClick }: { ask: WaitingItem; state?: "on"
           <span class="ask-row-say">
             {p ? (
               <>
-                {iso(p.who)} {p.verb} {p.target !== undefined ? <>“{iso(p.target)}”</> : p.fallback}
-                {p.suffix ? ` ${p.suffix}` : ""}
+                <span class="held-row-who" title={shownWho}><bdi dir="auto">{shownWho}</bdi></span>{" "}
+                <span class="held-row-act">
+                  {p.verb} {p.target !== undefined ? <>“{agentIso(p.target)}”</> : p.fallback}
+                  {p.suffix ? ` ${p.suffix}` : ""}
+                </span>
               </>
             ) : (
               iso((ask as Exclude<WaitingItem, HeldCallItem>).say)

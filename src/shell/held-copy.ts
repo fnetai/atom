@@ -25,7 +25,7 @@ const DEFAULT_CONTENT_TYPES: Record<string, readonly string[]> = {
   "atom.file.text": ["text/plain"],
   "atom.file.markdown": ["text/markdown"],
   "atom.file.json": ["application/json"],
-  "atom.file.yaml": ["application/yaml", "text/yaml"],
+  "atom.file.yaml": ["application/yaml"],
 };
 
 /** True when a caller-chosen file field on create matches the type's normal default. */
@@ -39,16 +39,6 @@ export function isDefaultCreateFileField(type: string | undefined, key: string, 
   return false;
 }
 
-/** True only when Home's row words already say everything the request changes. */
-export function heldCallCanAllowOnHome(item: HeldCallItem): boolean {
-  if (item.action === "delete" || item.action === "move") return true;
-  if (item.action === "create") {
-    const t = item.touch;
-    return !t.copy && t.type === "atom.folder" && !(t.fields?.length) && !t.fields_more && !t.has_config && !t.urn;
-  }
-  return false;
-}
-
 const U_PLACE = "a place you can’t see";
 
 /** AG14: secondary row phrase ("what follows") for a waiting agent request; never includes `reason`. */
@@ -57,13 +47,13 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
   const a = i.action;
   if (a === "delete") {
     const n = t.descendants ?? 0;
-    if (t.descendants_more) return `and more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`;
-    return n === 1 ? "and 1 atom inside it" : n > 1 ? `and ${n.toLocaleString("en")} atoms inside it` : "";
+    if (t.descendants_more) return `And more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`;
+    return n === 1 ? "And 1 atom inside it" : n > 1 ? `And ${n.toLocaleString("en")} atoms inside it` : "";
   }
-  if (a === "move") return t.to ? `to “${heldAtomLabel(t.to, d)}”` : `to ${U_PLACE}`;
+  if (a === "move") return t.to ? `To “${heldAtomLabel(t.to, d)}”` : `To ${U_PLACE}`;
   if (a === "create") {
-    if (t.copy) return t.parent ? `to “${heldAtomLabel(t.parent, d)}”` : `to ${U_PLACE}`;
-    return t.parent ? `in “${heldAtomLabel(t.parent, d)}”` : `in ${U_PLACE}`;
+    if (t.copy) return t.parent ? `To “${heldAtomLabel(t.parent, d)}”` : `To ${U_PLACE}`;
+    return t.parent ? `In “${heldAtomLabel(t.parent, d)}”` : `In ${U_PLACE}`;
   }
   if (a === "update") {
     const fields = t.fields ?? [];
@@ -71,7 +61,7 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
     const isFile = t.atom?.type?.startsWith("atom.file") ?? false;
     const visible = isFile ? fields.filter(f => !FILE_META_KEYS.has(f.key)) : fields;
     if (isFile && !t.fields_more && visible.length === 1 && visible[0]!.key === "text") {
-      return "changes the text";
+      return "Changes the text";
     }
     const n = visible.length > 0 ? visible.length : fields.length;
     return n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;

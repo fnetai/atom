@@ -28,6 +28,7 @@ import {
 } from "../asks";
 import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, removeAskLocal, setAskDraft } from "../asks-more";
 import { announce, plainShown } from "../announce";
+import { agentShown } from "../../shared/agent-shown";
 import { heldAtomLabel, heldCallSentenceParts, heldCallSubline, waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
 import { lazyPart } from "../lazy-part";
@@ -45,6 +46,10 @@ import {
   Waiting as Spinner,
   WaitingIcon,
 } from "../ui/components";
+import actionMenuCss from "../ui/action-menu.css" with { type: "file" };
+import { DotsIcon } from "../ui/icons";
+import sheetCss from "../ui/sheet.css" with { type: "file" };
+import textDiffCss from "../ui/text-diff.css" with { type: "file" };
 import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
 import { EmptyView } from "../ui/empty-view";
@@ -76,18 +81,25 @@ function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | nu
 
 function heldSub(a: HeldCallItem, d?: string | null) {
   const t = a.touch;
-  if (a.action === "move" && t.to) return <>to “<bdi dir="auto">{plainShown(heldAtomLabel(t.to, d))}</bdi>”</>;
+  if (a.action === "move" && t.to) return <>To “<bdi dir="auto">{agentShown(heldAtomLabel(t.to, d))}</bdi>”</>;
   if (a.action === "create" && t.copy) {
-    return t.parent ? <>to “<bdi dir="auto">{plainShown(heldAtomLabel(t.parent, d))}</bdi>”</> : <>to a place you can’t see</>;
+    return t.parent ? <>To “<bdi dir="auto">{agentShown(heldAtomLabel(t.parent, d))}</bdi>”</> : <>To a place you can’t see</>;
   }
-  if (a.action === "create" && t.parent) return <>in “<bdi dir="auto">{plainShown(heldAtomLabel(t.parent, d))}</bdi>”</>;
+  if (a.action === "create" && t.parent) return <>In “<bdi dir="auto">{agentShown(heldAtomLabel(t.parent, d))}</bdi>”</>;
   const s = heldCallSubline(a, d);
-  return s ? <bdi dir="auto">{plainShown(s)}</bdi> : null;
+  return s ? <bdi dir="auto">{agentShown(s)}</bdi> : null;
 }
 
 const LazyHeldDetail = lazyPart<{ item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }>({
   load: () => import("./held-detail").then(m => m.HeldDetail),
+  styles: [textDiffCss],
   waiting: <Spinner />,
+});
+
+const LazyWaitingStopMenu = lazyPart<import("./waiting-stop").WaitingStopMenuProps>({
+  load: () => import("./waiting-stop").then(m => m.WaitingStopMenu),
+  styles: [actionMenuCss, sheetCss],
+  mode: "quiet",
 });
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -623,10 +635,13 @@ interface WaitingNotifStatus {
 /** AS11 to AS14, AG14, AG15: Waiting view (`/waiting` and `/waiting/<id>`). */
 export default function WaitingView() {
   const listRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [refusingAgent, setRefusingAgent] = useState<string | null>(null);
+  const [stopTarget, setStopTarget] = useState<{ agent: { id: string; name: string }; itemId: string } | null>(null);
+  const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const [notif, setNotif] = useState<WaitingNotifStatus | null>(null);
   const [notifDismissed, setNotifDismissed] = useState(() => notifPromptDismissed);
   const [notifBusy, setNotifBusy] = useState(false);
@@ -844,16 +859,35 @@ export default function WaitingView() {
   const toEntry = (item: WaitingItem): ListDetailEntry<string> => {
     const id = waitingId(item);
     const held = isHeldCall(item);
-    const titleStr = plainShown(waitingTitle(item, myDir));
+    const titleStr = held ? agentShown(waitingTitle(item, myDir)) : plainShown(waitingTitle(item, myDir));
     const sub = held ? heldSub(item, myDir) : <bdi dir="auto">{plainShown(item.about ? nameOf(item.about) : askAttribution(item.from))}</bdi>;
     const time = askRowTime(held ? { asked_at: item.held_at, until: item.until } : item);
+    const p = held ? heldCallSentenceParts(item, myDir) : null;
+    const shownWho = p ? agentShown(p.who) : "";
     return {
       id,
       liveId: id,
       rowClass: "ask-row",
       icon: held ? <AgentIcon kind /> : <WaitingIcon kind />,
       title: titleStr,
-      titleContent: held ? <HeldSentence item={item} myDir={myDir} /> : <bdi dir="auto">{plainShown(item.say)}</bdi>,
+      titleContent: p ? (
+        <span class="ask-row-say">
+          <span class="held-row-who" title={shownWho}><bdi dir="auto">{shownWho}</bdi></span>{" "}
+          <span class="held-row-act">
+            {p.verb}{" "}
+            {p.target !== undefined ? (
+              <>
+                “<bdi dir="auto">{agentShown(p.target)}</bdi>”
+              </>
+            ) : (
+              p.fallback
+            )}
+            {p.suffix ? ` ${p.suffix}` : ""}
+          </span>
+        </span>
+      ) : (
+        <bdi dir="auto">{plainShown((item as Exclude<WaitingItem, HeldCallItem>).say)}</bdi>
+      ),
       stateLine: (
         <span class="ask-row-meta">
           {sub ? <span class="ask-row-sub">{sub}</span> : null}
@@ -923,7 +957,7 @@ export default function WaitingView() {
         <>
           <p class="ask-from held-from">
             <AgentIcon />
-            <bdi dir="auto">{plainShown(item.agent.name)}</bdi>
+            <bdi dir="auto">{agentShown(item.agent.name)}</bdi>
           </p>
           <p class="ask-timing">
             Asked {askedWhen} · Ends {saidUntilFully(item.until)}
@@ -999,11 +1033,28 @@ export default function WaitingView() {
       </>
     ) : undefined;
 
+  const firstSelectableItem = entries.find(e => e.kind === "item")?.item ?? null;
+  const effectiveOpen = open ?? (wide ? firstSelectableItem : null);
+  const stopMenuTarget = effectiveOpen !== null && isHeldCall(effectiveOpen) ? effectiveOpen : null;
+  const stopBarActions =
+    stopMenuTarget !== null ? (
+      <Button
+        kind="quiet"
+        buttonRef={moreBtnRef}
+        expanded={stopMenuOpen}
+        label={`More actions for ${agentShown(stopMenuTarget.agent.name)}`}
+        onClick={() => setStopMenuOpen(v => !v)}
+      >
+        <DotsIcon />
+      </Button>
+    ) : undefined;
+
   return (
     <div class="waiting-view">
       <ListDetail
         placeId="waiting"
         placeTitle="Waiting"
+        topBarActions={wide ? stopBarActions : undefined}
         entries={ldEntries}
         activeEntry={activeEntry}
         selectedId={selectedId}
@@ -1016,6 +1067,7 @@ export default function WaitingView() {
             heading={false}
             quiet
             back={{ label: backFromHome ? "Home" : "Waiting", onClick: handleBackToList }}
+            actions={stopBarActions}
             search={!wide ? openFind : undefined}
           />
         )}
@@ -1035,6 +1087,28 @@ export default function WaitingView() {
         nameLines={2}
         deferFocus={seeking.value}
       />
+      {(stopMenuOpen && stopMenuTarget !== null) || stopTarget !== null ? (
+        <LazyWaitingStopMenu
+          agent={stopTarget !== null ? stopTarget.agent : stopMenuTarget!.agent}
+          itemId={stopTarget !== null ? stopTarget.itemId : stopMenuTarget!.id}
+          menuOpen={stopMenuOpen && stopMenuTarget !== null}
+          sheetOpen={stopTarget !== null}
+          anchorEl={moreBtnRef.current}
+          wide={wide}
+          listRef={listRef}
+          backFromHome={backFromHome}
+          onMenuClose={restore => {
+            setStopMenuOpen(false);
+            if (restore && moreBtnRef.current?.isConnected) moreBtnRef.current.focus({ preventScroll: true });
+          }}
+          onOpenSheet={() => {
+            const t = stopMenuTarget!;
+            setStopMenuOpen(false);
+            setStopTarget({ agent: t.agent, itemId: t.id });
+          }}
+          onCloseSheet={() => setStopTarget(null)}
+        />
+      ) : null}
     </div>
   );
 }

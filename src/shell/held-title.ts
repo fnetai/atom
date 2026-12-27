@@ -48,6 +48,7 @@ export interface HeldTouch {
   urn?: string;
   fields?: HeldTouchPair[] | HeldTouchDiff[];
   fields_more?: boolean;
+  args_unreadable?: boolean;
   items?: HeldTouchAtom[];
   descendants?: number;
   descendants_more?: boolean;
