@@ -330,6 +330,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       window.clearTimeout = id => { if (!waiting.delete(id)) drop.call(window, id); };
       window.__rested = () => { const runs = [...waiting.values()]; waiting.clear(); for (const run of runs) run(); return runs.length; };
       window.__resting = () => waiting.size;
+      window.__begun = () => -next - 1;
       window.__clockBack = () => { window.setTimeout = later; window.clearTimeout = drop; };
     })()`);
 
@@ -350,10 +351,11 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // Typing on ends the rest of the words before: of three words one after the other, only the last is asked for.
     for (const words of ["q", "qu", "quart"]) {
+      const begun = await page!.evaluate<number>(`window.__begun()`);
       await typeInFind(words);
-      await nextFrames(page!, 2);
+      // Its own rest has begun, and is the only one.
+      expect(await page!.until(`window.__begun() > ${begun} && window.__resting() === 1`)).toBe(true);
     }
-    expect(await page!.until(`window.__resting() === 1`)).toBe(true);
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
     expect(await page!.evaluate<number>(`window.__rested()`)).toBe(1);
     await page!.evaluate(`window.__clockBack()`);
