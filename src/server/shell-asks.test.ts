@@ -1873,7 +1873,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(await page!.until(`document.querySelector('[data-live-id="${hcCt}"]') !== null && document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
       const ctRowText = await page!.evaluate<string>(`document.querySelector('[data-live-id="${hcCt}"]').textContent ?? ""`);
       expect(ctRowText).not.toContain("Changes the text");
-      expect(ctRowText).toContain("Changes the");
+      expect(ctRowText).toContain("Changes content type and text");
       expect(ctRowText).toContain(" and ");
     } finally {
       await atom!.kernel.remove(uSec.body.id);
@@ -2473,6 +2473,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(afterDouble.map(a => a.id)).toEqual([hc2]);
 
       // Clicking a list row inside the post-answer pause does nothing; opening via "Next request" works immediately.
+      await clickWhen(page!, `document.querySelector('[data-live-id="${hc2}"]')`);
+      expect(await page!.evaluate<string>(`location.pathname`)).toBe("/waiting");
       expect(await clickWhen(page!, `[...document.querySelectorAll(".waiting-detail-pane button")].find(b => b.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nextRequest)})`)).toBe(true);
       expect(await page!.until(`location.pathname === "/waiting/${hc2}" && document.querySelector(".ld-detail-title")?.textContent?.includes("two.txt")`)).toBe(true);
       const hcEarly = String((await agentApi(keyB, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "urgent.txt", type: "atom.file.text", text: "u" }, until: earlier })).body.held_call.id);
@@ -2485,29 +2487,34 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(await page!.evaluate<string>(`document.querySelector(".ld-detail-title")?.textContent ?? ""`)).toContain("two.txt");
 
       // Phone 390x740: open from Home, press Don't Allow, return to Home with notice and title focus,
-      // and a real press 300 ms later on Home's next Don't Allow leaves the next request waiting.
+      // measure Home's next Don't Allow AFTER Home is back, and press it 300 ms after the first press.
       await resize(page!, 390, 740, true, "light");
       await page!.go(`${origin}/`);
       expect(await page!.until(`document.querySelector('[data-held-row="${hcEarly}"]') !== null && document.querySelector('[data-held-row="${hc2}"]') !== null`)).toBe(true);
-      const nextHomeRefusePt = await page!.evaluate<{ x: number; y: number }>(`(() => {
-        const r = document.querySelectorAll('[data-held-row="${hc2}"] .home-held-actions button')[1].getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-      })()`);
       expect(await clickWhen(page!, `document.querySelector('[data-held-row="${hcEarly}"] button.row')`)).toBe(true);
       expect(await page!.until(`location.pathname === "/waiting/${hcEarly}" && (() => { const btns = document.querySelectorAll(".held-footer .ask-actions button"); return btns.length === 2 && !btns[1].disabled && btns[1].getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
       const detailRefusePt = await page!.evaluate<{ x: number; y: number }>(`(() => {
         const r = document.querySelectorAll(".held-footer .ask-actions button")[1].getBoundingClientRect();
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
+      const firstPressAt = Date.now();
       await realTapAt(detailRefusePt.x, detailRefusePt.y);
       expect(await page!.until(`location.pathname === "/" && document.querySelector(".home .banner.info")?.textContent?.includes("You didn’t allow") === true`)).toBe(true);
       expect(await page!.until(`document.activeElement?.classList?.contains("home-title") === true`)).toBe(true);
-      await new Promise(r => setTimeout(r, 300));
+      expect(await page!.until(`document.querySelectorAll('[data-held-row="${hc2}"] .home-held-actions button').length === 2`)).toBe(true);
+      const nextHomeRefusePt = await page!.evaluate<{ x: number; y: number }>(`(() => {
+        const r = document.querySelectorAll('[data-held-row="${hc2}"] .home-held-actions button')[1].getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      const waitPhone = Math.max(0, 300 - (Date.now() - firstPressAt));
+      if (waitPhone > 0) await new Promise(r => setTimeout(r, waitPhone));
       await realTapAt(nextHomeRefusePt.x, nextHomeRefusePt.y);
       const afterPhoneHome = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>;
       expect(afterPhoneHome.map(a => a.id)).toEqual([hc2]);
 
-      // Flow ask (AskDetail): buttons start aria-disabled (not dimmed) during pause, and answering shows outcome EmptyView with Next request.
+      // Flow ask (AskDetail): buttons start aria-disabled (not dimmed), lowercase "Asked today",
+      // outcome shows answered label + question under it, repeat Enter does not press Next request,
+      // and real Enter focuses the next detail's title.
       await browserSignOut(page!);
       await browserSignIn(page!, ALICE);
       const ask1 = await triggerAsk("simple", { say: "Flow settle one" });
@@ -2515,13 +2522,26 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await resize(page!, 1280, 800, false, "light");
       await page!.go(`${origin}/waiting/${ask1}`);
       expect(await page!.until(`document.querySelector(".ask-actions button") !== null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".ask-timing")?.textContent ?? ""`)).toContain("Asked today");
       expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".ask-actions button")].every(b => !b.disabled && b.getAttribute("aria-disabled") === "true")`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".ask-actions button")].every(b => b.getAttribute("aria-disabled") !== "true")`)).toBe(true);
-      expect(await page!.press("Approve")).toBe(true);
-      expect(await page!.until(`document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.includes("You answered") === true && !document.querySelector('[data-live-id="${ask1}"]')`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll(".ask-actions button")].find(b => b.textContent?.trim() === "Approve").focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      expect(await page!.until(`document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() === "You answered “Approve”." && !document.querySelector('[data-live-id="${ask1}"]')`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent ?? ""`)).toContain("Flow settle one");
       expect(await page!.evaluate<boolean>(`document.querySelector('[data-live-id="${ask2}"]') !== null && document.querySelectorAll(".ask-actions button").length === 0`)).toBe(true);
-      expect(await clickWhen(page!, `[...document.querySelectorAll(".waiting-detail-pane button")].find(b => b.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nextRequest)})`)).toBe(true);
+      expect(await page!.until(`document.activeElement?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nextRequest)}`)).toBe(true);
+      // Held repeated Enter must NOT open the next request.
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13, autoRepeat: true });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await new Promise(r => setTimeout(r, 80));
+      expect(await page!.evaluate<string>(`location.pathname`)).toBe("/waiting");
+      // Real non-repeat Enter opens the next request and focuses its detail title.
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       expect(await page!.until(`location.pathname === "/waiting/${ask2}"`)).toBe(true);
+      await expectFocus(page!, `Boolean(document.activeElement?.closest(".waiting-detail-pane")?.querySelector(".ld-detail-title") === document.activeElement)`, { label: "Next request focuses detail title" });
       await clearOpenAsks();
     } finally {
       await page!.go(`${origin}/`);
@@ -3238,16 +3258,50 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(pw, ${JSON.stringify(uPass)});
           pw.dispatchEvent(new Event("input", { bubbles: true }));
         })()`);
-        // Force a fresh card-mount guard by testing a fast submit while confirm form is live works cleanly once settled.
+        // Live refresh re-arms the 650 ms pause inside the password confirm form: pressing Confirm during the pause sends 0 requests.
+        expect((await userApi("PATCH", `/api/v1/me/agents/${pwAg.id}`, { name: "Pw Guard Renamed" })).status).toBe(200);
+        expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") === "true"); })()`)).toBe(true);
+        const confirmPt = await page!.evaluate<{ x: number; y: number }>(`(() => {
+          const r = document.querySelector('.held-confirm button[type="submit"]').getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        })()`);
+        await realTapAt(confirmPt.x, confirmPt.y);
+        await new Promise(r => setTimeout(r, 80));
+        expect(await page!.evaluate<number>(`window.__pwAnswerPosts`)).toBe(0);
         expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
         expect(await page!.press(WAITING_WORDS.confirmSubmit)).toBe(true);
         expect(await page!.until(`window.__pwAnswerPosts === 1 && document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.includes("You allowed the delete") === true`)).toBe(true);
-        // Back clears the outcome EmptyView cleanly.
+        // Back clears the outcome EmptyView (must not still say "You allowed ...").
         await page!.evaluate(`history.back()`);
-        expect(await page!.until(`document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() !== ""`)).toBe(true);
+        expect(await page!.until(`!(document.querySelector(".waiting-detail-pane .empty-title")?.textContent ?? "").includes("You allowed")`)).toBe(true);
       } finally {
         await page!.evaluate(`if (window.__origPwFetch) window.fetch = window.__origPwFetch;`);
       }
+
+      // Pause after rows shift on /waiting: new arrival disables "Don’t Allow All" with aria-disabled="true" and ignores press.
+      await page!.go(`${origin}/waiting`);
+      expect(await page!.until(`document.querySelector(".ld-group-action button") !== null && document.querySelector(".ld-group-action button").getAttribute("aria-disabled") !== "true"`)).toBe(true);
+      const shiftHc = String((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "shift-new.txt", type: "atom.file.text", text: "n" } })).body.held_call.id);
+      expect(await page!.until(`document.querySelector(".ld-group-action button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
+      const shiftCountBefore = ((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length;
+      await page!.evaluate(`document.querySelector(".ld-group-action button").click()`);
+      await new Promise(r => setTimeout(r, 80));
+      expect(((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length).toBe(shiftCountBefore);
+      expect(shiftHc.length).toBeGreaterThan(0);
+
+      // Home other rows (Carry on) ignore a press during the post-answer pause, then navigate once settled.
+      const carryNoteId = String((await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "home-guard-carry.md", type: "atom.file.markdown", text: "hi" } })).body.id);
+      await atom!.kernel.recordOpened([{ userId: uRes.body.id, atomId: carryNoteId, at: Date.now() + 60_000 }]);
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector('[data-carry-id="${carryNoteId}"]') !== null && document.querySelector('[data-held-row] .home-held-actions button') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelectorAll('[data-held-row] .home-held-actions button')[1].click()`);
+      await new Promise(r => setTimeout(r, 80));
+      await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
+      expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
+      expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") !== "true"`)).toBe(true);
+      await new Promise(r => setTimeout(r, 700));
+      await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
+      expect(await page!.until(`location.pathname === "/atoms/${carryNoteId}"`)).toBe(true);
     } finally {
       await page!.go(`${origin}/`);
       await atom!.kernel.remove(uRes.body.id);

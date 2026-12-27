@@ -217,7 +217,7 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
             break;
           }
           if (bEol === "" && aEol !== "") {
-            const ref = neighborEol(aInfo, ai, ai + 1);
+            const ref = neighborEol(bInfo, bi, bi + 1) || neighborEol(aInfo, ai, ai + 1);
             if (ref !== "" && aEol !== ref) {
               interiorEolChanged = true;
               break;
@@ -248,7 +248,7 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
           break;
         }
         if (bEol === "" && aEol !== "") {
-          const ref = neighborEol(aInfo, adds[k]!, ai);
+          const ref = neighborEol(bInfo, dels[k]!, bi) || neighborEol(aInfo, adds[k]!, ai);
           if (ref !== "" && aEol !== ref) {
             interiorEolChanged = true;
             break;

@@ -284,19 +284,21 @@ function AskDetail({
     if (!split) void show({ place: "waiting", id: null }, {}, true);
   };
 
-  const leaveAfterSubmit = (nextKey: string | null) => {
+  const leaveAfterSubmit = (nextKey: string | null, ans: AskAnswer) => {
+    const label = plainShown(answerLabel(ans, ask.answers.length, ask.form !== undefined));
+    const title = `You answered “${label}”.`;
     const say = ask.say.trim();
-    const title = say ? `You answered “${plainShown(say)}”.` : ASK_ANSWER_SENT;
+    const detail = say ? plainShown(say) : undefined;
     if (split) {
       activeAsk.value = null;
       activeAskGone.value = false;
-      onOutcome?.({ title, nextKey });
+      onOutcome?.({ title, detail, nextKey });
       replacePath("/waiting", true);
       syncDocumentTitle();
       return;
     }
     const from = (history.state as { from?: string } | null)?.from;
-    _nav.setPendingLiveNotice(title);
+    _nav.setPendingLiveNotice(detail ? `${title} ${detail}` : title);
     if ((from === "/" && canGoBackTo("/")) || (from === "/waiting" && canGoBackTo("/waiting"))) history.back();
     else closeWaitingGone();
   };
@@ -349,7 +351,7 @@ function AskDetail({
       if (mountedRef.current) setSubmitting(null);
       removeAskLocal(runId, leg, true);
       announce(ASK_ANSWER_SENT);
-      if (stillOpen) leaveAfterSubmit(nextKey);
+      if (stillOpen) leaveAfterSubmit(nextKey, ans);
       return;
     }
 
@@ -702,6 +704,17 @@ export default function WaitingView() {
     return () => clearTimeout(t);
   }, [wide, outcome]);
 
+  // Ignore a held Enter/Space so releasing the key that answered never opens the next request.
+  useLayoutEffect(() => {
+    const btn = nextBtnRef.current;
+    if (!btn || outcome === null) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.repeat && (ev.key === "Enter" || ev.key === " ")) ev.preventDefault();
+    };
+    btn.addEventListener("keydown", onKey);
+    return () => btn.removeEventListener("keydown", onKey);
+  }, [outcome, list !== null && list.length > 0]);
+
   useEffect(() => {
     if (asksList.value === null && asksError.value === null) void loadAsks();
   }, []);
@@ -840,6 +853,9 @@ export default function WaitingView() {
     activeAsk.value = target;
     activeAskGone.value = false;
     go({ place: "waiting", id: waitingId(target) }, {}, !wide, wide ? null : "down");
+    if (wide) {
+      setTimeout(() => document.querySelector<HTMLElement>(".waiting-detail-pane .ld-detail-title")?.focus({ preventScroll: true }));
+    }
   };
 
   const handleLoadMore = async () => {
@@ -994,12 +1010,11 @@ export default function WaitingView() {
   const selectedKey = open !== null ? waitingKey(open) : null;
   const activeEntry = open !== null && !(list?.some(a => waitingKey(a) === selectedKey)) ? toEntry(open) : null;
 
+  const lowerWhen = (raw: string) => (raw.startsWith("Today ") || raw.startsWith("Yesterday ") ? `${raw[0]!.toLowerCase()}${raw.slice(1)}` : raw);
   const renderWaitingHead = (entry: ListDetailEntry<string>) => {
     const item = itemByKey.get(entry.id);
     if (!item) return null;
     if (isHeldCall(item)) {
-      const askedRaw = saidWhenFully(item.held_at);
-      const askedWhen = askedRaw.startsWith("Today ") || askedRaw.startsWith("Yesterday ") ? `${askedRaw[0]!.toLowerCase()}${askedRaw.slice(1)}` : askedRaw;
       return (
         <>
           <p class="ask-from held-from">
@@ -1007,7 +1022,7 @@ export default function WaitingView() {
             <bdi dir="auto">{agentShown(item.agent.name)}</bdi>
           </p>
           <p class="ask-timing">
-            Asked {askedWhen} · Ends {saidUntilFully(item.until)}
+            Asked {lowerWhen(saidWhenFully(item.held_at))} · Ends {saidUntilFully(item.until)}
           </p>
         </>
       );
@@ -1019,7 +1034,7 @@ export default function WaitingView() {
           <bdi dir="auto">{plainShown(askAttribution(item.from))}</bdi>
         </p>
         <p class="ask-timing">
-          Asked {saidWhenFully(item.asked_at)}
+          Asked {lowerWhen(saidWhenFully(item.asked_at))}
           {untilText ? ` · Ends ${untilText}` : ""}
         </p>
       </>
@@ -1108,6 +1123,12 @@ export default function WaitingView() {
             : undefined
         }
       >
+        {outcome.detail ? (
+          <>
+            <bdi dir="auto">{outcome.detail}</bdi>
+            <br />
+          </>
+        ) : null}
         {remainingCount > 0 ? WAITING_WORDS.moreWaiting(remainingCount, next !== null) : WAITING_WORDS.nothingElseWaiting}
       </EmptyView>
     ) : null;

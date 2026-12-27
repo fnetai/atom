@@ -5,6 +5,7 @@
 import type { ComponentType } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
+import { isAnswerGuarded } from "../answer-guard-core";
 import { plainShown } from "../announce";
 import { api } from "../api";
 import { asksList, homeWaitingHint, waitingId, waitingKey as itemKey, type WaitingItem } from "../asks";
@@ -56,6 +57,8 @@ export function todayTitle(now = new Date()): string {
 function localSinceMs(now = new Date()): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
 }
+
+const FOLDER_TYPES = new Set(["atom.folder", "atom.user.directory", "gateway", "registry", "triggers", "vault", "agents", "held", "runs"]);
 
 const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
 
@@ -228,6 +231,7 @@ export function Home() {
     let gone = false;
     void fetchHome(false);
 
+    const clearRec = () => setRecState(prev => (prev.items.length > 0 ? { items: [], platform: null, local: true, Comp: prev.Comp } : prev));
     if (me.value?.recoveries === true) {
       void api<{ recoveries: RecoveryMark[]; platform?: string; local?: boolean }>("/api/v1/me/recoveries").then(res => {
         if (gone || me.value === null || me.value.id !== who) return;
@@ -239,13 +243,9 @@ export function Home() {
             if (gone || me.value === null || me.value.id !== who) return;
             setRecState({ items, platform, local, Comp: m.RecoveryBanners });
           });
-        } else {
-          setRecState(prev => (prev.items.length > 0 ? { items: [], platform: null, local: true, Comp: prev.Comp } : prev));
-        }
+        } else clearRec();
       });
-    } else {
-      setRecState(prev => (prev.items.length > 0 ? { items: [], platform: null, local: true, Comp: prev.Comp } : prev));
-    }
+    } else clearRec();
 
     const unsubNotice = onLiveNotice(ev => {
       if (ev.kind === "reset") {
@@ -347,6 +347,11 @@ export function Home() {
   const ready = everReadyRef.current || partsReady;
 
   const openActivity = (tab: "runs" | "agents") => go({ place: "activity", tab, id: null }, {}, true, !wide ? "down" : null);
+  const failBanner = (kind: ChunkFailureKind, onClick: () => void) => (
+    <Banner tone="failure" action={{ label: "Try again", onClick }}>
+      {chunkFailureMessage(kind)}
+    </Banner>
+  );
 
   // LV6: recover focus independently within each Home section.
   useListFocus(waitingRef, waitingPart.asks.map(waitingId));
@@ -444,11 +449,7 @@ export function Home() {
                 onConnectAgent={() => openSheet("agent")}
                 onAllActivity={() => openActivity("runs")}
               />
-            ) : firstDayFailed === "updated" ? null : (
-              <Banner tone="failure" action={{ label: "Try again", onClick: retryFirstDay }}>
-                {chunkFailureMessage(firstDayFailed!)}
-              </Banner>
-            )
+            ) : firstDayFailed === "updated" ? null : failBanner(firstDayFailed!, retryFirstDay)
           ) : (
             <div class="home-columns">
               <div class="home-main">
@@ -468,9 +469,7 @@ export function Home() {
                       title="Waiting for you"
                       action={waitingPart.more ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
                     >
-                      <Banner tone="failure" action={{ label: "Try again", onClick: retryWaiting }}>
-                        {chunkFailureMessage(waitingFailed)}
-                      </Banner>
+                      {failBanner(waitingFailed, retryWaiting)}
                     </Section>
                   ) : null}
                 </div>
@@ -484,17 +483,7 @@ export function Home() {
                     >
                       <List labelledby="carry-on-heading" inset>
                         {carryOnPart.items.map(item => {
-                          const folder =
-                            item.type === "atom.folder" ||
-                            item.type === "atom.user.directory" ||
-                            item.type.endsWith(".folder") ||
-                            item.type === "gateway" ||
-                            item.type === "registry" ||
-                            item.type === "triggers" ||
-                            item.type === "vault" ||
-                            item.type === "agents" ||
-                            item.type === "held" ||
-                            item.type === "runs";
+                          const folder = FOLDER_TYPES.has(item.type) || item.type.endsWith(".folder");
                           const when = saidWhen(item.at);
                           return (
                             <li class="row-item" key={item.id}>
@@ -504,6 +493,7 @@ export function Home() {
                                 data-live-id={`carry:${item.id}`}
                                 data-carry-id={item.id}
                                 onClick={() => {
+                                  if (isAnswerGuarded()) return;
                                   if (item.kind === "draft") {
                                     pendingOpenMode.value = { id: item.id, mode: "edit", caret: "end", origin: document.activeElement };
                                   }
@@ -567,9 +557,7 @@ export function Home() {
                       title="While you were away"
                       action={{ label: "All activity", onClick: () => openActivity("agents") }}
                     >
-                      <Banner tone="failure" action={{ label: "Try again", onClick: retryAway }}>
-                        {chunkFailureMessage(awayFailed)}
-                      </Banner>
+                      {failBanner(awayFailed, retryAway)}
                     </Section>
                   </aside>
                 ) : null

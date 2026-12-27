@@ -61,12 +61,12 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
     const visible = isFile ? fields.filter(f => !FILE_META_KEYS.has(f.key)) : fields;
     if (!t.fields_more && visible.length === 1) {
       const k = visible[0]!.key;
-      return isFile && k === "text" ? "Changes the text" : `Changes the ${asWords(k).toLowerCase()}`;
+      return isFile && k === "text" ? "Changes the text" : `Changes ${asWords(k).toLowerCase()}`;
     }
     if (!t.fields_more && visible.length === 2) {
       const first = isFile && visible[0]!.key === "text" ? "text" : asWords(visible[0]!.key).toLowerCase();
       const second = isFile && visible[1]!.key === "text" ? "text" : asWords(visible[1]!.key).toLowerCase();
-      return `Changes the ${first} and ${second}`;
+      return `Changes ${first} and ${second}`;
     }
     const n = visible.length > 0 ? visible.length : fields.length;
     return n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;

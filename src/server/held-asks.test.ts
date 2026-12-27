@@ -830,7 +830,7 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
         ],
       },
     } as any);
-    expect(twoFieldSub).toBe("Changes the title and due date");
+    expect(twoFieldSub).toBe("Changes title and due date");
   });
 
   test("full held-call item does not cut keys > 64 chars or run pathname > 512 chars and carries empty message data", async () => {
@@ -1067,6 +1067,7 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     expect(analyzeTextDiff("a\nb\n", "a\nb\r\nc\n").notices).toContain(eolMsg);
     expect(analyzeTextDiff("a\nb", "a\nb\nc").notices).not.toContain(eolMsg);
     expect(analyzeTextDiff("a\nb", "a\nb\r\nc").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("b\nc", "c\r\na\r\na").notices).toContain(eolMsg);
 
     const longPad = Array.from({ length: 120 }, (_, i) => `line ${i} padding text`).join("\n");
     const shortEdit = analyzeTextDiff(`${longPad}\ntarget old\n`, `${longPad}\ntarget new\n`);

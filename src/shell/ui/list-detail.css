@@ -374,6 +374,10 @@
   flex-direction: column;
   gap: var(--space-4);
 }
+.ld-phone-list-pane > .banner,
+.ld-phone-detail-pane .ld-detail-inner > .banner {
+  margin: 0;
+}
 
 .ld-phone-group {
   list-style: none;

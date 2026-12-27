@@ -900,6 +900,7 @@ function HeldMore({
 
 export interface OutcomeNotice {
   title: string;
+  detail?: string;
   nextKey: string | null;
 }
 

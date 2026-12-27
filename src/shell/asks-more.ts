@@ -306,7 +306,7 @@ export async function refreshAsksPassive(who: string): Promise<void> {
       return;
     }
     // If the list holds a newer leg of the same run, the open leg has ended immediately without a lookup.
-    if (!isHeldCall(open) && filtered.some(a => !isHeldCall(a) && a.run.id === open.run.id && a.leg !== open.leg)) {
+    if (!isHeldCall(open) && filtered.some(a => !isHeldCall(a) && a.run.id === open.run.id && a.leg > open.leg)) {
       clearAskDraftsForRun(open.run.id);
       activeAskGone.value = true;
       return;

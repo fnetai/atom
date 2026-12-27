@@ -62,6 +62,7 @@
 }
 .held-detail {
   flex: 1 0 auto;
+  gap: var(--space-3);
 }
 .ask-detail .banner,
 .waiting-stack-list .banner {

@@ -7,37 +7,37 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { onSignOutClean } from "./announce";
+import { answeredUntil, isAnswerGuarded, setAnswerGuardUntil } from "./answer-guard-core";
+
+export { isAnswerGuarded };
 
 /** Delay before a newly drawn request, shifted list, or post-answer surface accepts a press. */
 export const ANSWER_SETTLE_MS = 650;
 
-let answeredUntil = 0;
 const guardTick = signal(0);
 
 onSignOutClean(() => {
-  answeredUntil = 0;
+  setAnswerGuardUntil(0);
   guardTick.value++;
 });
 
 /** Records that an answer was just submitted or settled so all views share the pause. */
 export function noteAnswerGiven(): void {
-  answeredUntil = Date.now() + ANSWER_SETTLE_MS;
+  setAnswerGuardUntil(performance.now() + ANSWER_SETTLE_MS);
   guardTick.value++;
 }
 
 /** Clears the shared pause (used when a submission fails before answering, e.g. 422 or proof prompt). */
 export function resetAnswerGuard(): void {
   if (answeredUntil === 0) return;
-  answeredUntil = 0;
+  setAnswerGuardUntil(0);
   guardTick.value++;
 }
 
-/** Synchronous check: true while inside the shared post-answer pause. */
-export const isAnswerGuarded = (): boolean => answeredUntil > Date.now();
-
 function useGuardTimer(until: number, dep: number): boolean {
   const [, bump] = useState(0);
-  const rem = Number.isFinite(until) && until > Date.now() ? until - Date.now() : 0;
+  const now = performance.now();
+  const rem = Number.isFinite(until) && until > now ? until - now : 0;
   useLayoutEffect(() => {
     if (rem <= 0) return;
     const t = setTimeout(() => bump(n => n + 1), rem);
@@ -50,12 +50,14 @@ function useGuardTimer(until: number, dep: number): boolean {
 export function useGlobalAnswerGuard(): boolean {
   const tick = guardTick.value;
   const [, bump] = useState(0);
-  const rem = answeredUntil > Date.now() ? answeredUntil - Date.now() : 0;
+  const until = answeredUntil;
+  const now = performance.now();
+  const rem = until > now ? until - now : 0;
   useEffect(() => {
     if (rem <= 0) return;
     const t = setTimeout(() => bump(n => n + 1), rem);
     return () => clearTimeout(t);
-  }, [tick, rem > 0 ? answeredUntil : 0]);
+  }, [tick, rem > 0 ? until : 0]);
   return rem > 0;
 }
 
@@ -70,12 +72,12 @@ export function useListShiftGuard(orderSig: string, initialized: boolean): { shi
     if (prevSig.current === null) prevSig.current = orderSig;
     else if (prevSig.current !== orderSig) {
       prevSig.current = orderSig;
-      until.current = Date.now() + ANSWER_SETTLE_MS;
+      until.current = performance.now() + ANSWER_SETTLE_MS;
     }
   }
   return {
     shifted: useGuardTimer(until.current, until.current),
-    isShifted: () => Date.now() < until.current,
+    isShifted: () => performance.now() < until.current,
   };
 }
 
@@ -92,7 +94,7 @@ export function useCardGuard(
   const wasReady = useRef(false);
   const mountUntil = useRef(0);
   const readyUntil = useRef(0);
-  const now = Date.now();
+  const now = performance.now();
   if (keyRef.current !== cardKey) {
     keyRef.current = cardKey;
     wasReady.current = ready;
@@ -107,7 +109,7 @@ export function useCardGuard(
   return {
     cardGuarded: ready ? readyGuarded : true,
     mountGuarded,
-    isCardGuarded: () => (wasReady.current ? Date.now() < readyUntil.current : true),
-    isMountGuarded: () => Date.now() < mountUntil.current,
+    isCardGuarded: () => (wasReady.current ? performance.now() < readyUntil.current : true),
+    isMountGuarded: () => performance.now() < mountUntil.current,
   };
 }
