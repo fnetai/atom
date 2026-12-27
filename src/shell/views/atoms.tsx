@@ -22,7 +22,7 @@ import { setShownHidden } from "../frame-host";
 import { shouldHideDrawnFrame } from "../opening-owner";
 import { FOCUS_KEY, focusHead, focusOn, focusShown } from "../focus";
 import { ensureFocusReady, runFocusAction } from "../focus-load";
-import { canFocusFolder, isFolder } from "../kinds";
+import { isFolder, resolveShortcutFocusTarget } from "../kinds";
 import { closeOpened, noteSeekingLoading } from "../opening";
 import { atomsView } from "../prefs";
 import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, finding, inspecting, openFind, opened, seeking, way } from "../state";
@@ -174,15 +174,7 @@ export function Atoms() {
       if (el !== null && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
       if (!focusShown.value) {
         if (selectionTargets.value !== null) return;
-        const cId = chosenId.value;
-        const candidate = cId !== null ? (chosenAtom.value?.id === cId ? chosenAtom.value : null) : way.value.at(-1) ?? null;
-        const parent =
-          candidate === null
-            ? undefined
-            : way.value.at(-1)?.id === candidate.id
-              ? way.value.at(-2)
-              : way.value.at(-1);
-        if (!canFocusFolder(candidate, parent)) return;
+        if (resolveShortcutFocusTarget(way.value, chosenId.value, chosenAtom.value) === null) return;
       }
       ev.preventDefault();
       void runFocusAction((m, guard) => m.toggleFocusFromShortcut(guard));

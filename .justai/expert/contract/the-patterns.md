@@ -85,5 +85,5 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 - **PA7 (Focus):**
   - Focus mode is live for Atoms folders (Explorer, Columns, List, Tiles, Phone, standalone `AppView`, and `⌘K` `first_in`); non-Atoms views (`DetailPane`, `ListDetail`, `ListSplit`) do not use Focus (see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`).
   - Open folders in Explorer are not restored across a reload, and leaving Focus after a reload pushes a non-Focus step forward rather than stepping Back.
-  - The menu of folders beside this one does not say when there are more; `Show all` shows them.
+  - The menu of folders beside this one does not say when there are more; `Show in <parent>` shows them.
   - The Focus keyboard shortcut (`⌥F`) is wired only on Apple platforms (`Alt+F` opens the browser's menu on other systems), and is silent in a text field, with a sheet or menu open. Inside an app's frame `⌥F` does nothing, as ⌘K; use the button.

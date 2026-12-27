@@ -187,7 +187,44 @@
   view-transition-name: focus-sheet;
 }
 
+:root[data-move="focus"] .frame-host:has(> iframe[data-frame-state="shown"]) {
+  view-transition-name: focus-frame;
+}
+
+:root[data-move="focus"]::view-transition-group(focus-frame) {
+  z-index: 2;
+}
+
+.shell.wide.focus .shell-foot {
+  bottom: calc(var(--focus-pad-bottom) + var(--space-3));
+}
+
 @media (max-width: 43.74em) {
+  .focus-desk.focus-on::before {
+    content: "";
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: block;
+    height: var(--focus-pad-top);
+    margin: calc(-1 * var(--focus-pad-top)) calc(-1 * var(--focus-pad-right)) 0 calc(-1 * var(--focus-pad-left));
+    background: var(--desk);
+    pointer-events: none;
+    flex-shrink: 0;
+  }
+
+  .shell-update-banner + .focus-desk.focus-on::before {
+    display: none;
+  }
+
+  .focus-desk.focus-on .top-bar {
+    top: var(--focus-pad-top);
+  }
+
+  .focus-desk.focus-on .actions-waiting-holder {
+    top: calc(var(--focus-pad-top) + var(--space-2) + var(--touch) + var(--space-2));
+  }
+
   .focus-head {
     padding: var(--space-1) 0;
   }

@@ -471,6 +471,7 @@ export function AtomsPhone() {
               ? () => void runFocusAction((m, guard) => m.enterFocus({ atom: folder, path }, guard))
               : undefined
           }
+          onLeaveFocus={inFocus ? () => void runFocusAction(m => m.leaveFocus()) : undefined}
           onSelect={atoms.length > 0 && pApp === null ? () => (phoneSelectMode.value = true) : undefined}
           onBin={
             inFocus ||

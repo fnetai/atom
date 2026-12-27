@@ -36,7 +36,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
     if (typeof document !== "undefined") {
       const cur = document.activeElement;
       if (cur === null || cur === document.body || cur === document.documentElement) {
-        const heading = document.querySelector<HTMLElement>(".app-view .top-bar-title, .main .focus-title-btn, .main .focus-title");
+        const heading = document.querySelector<HTMLElement>(".app-view .top-bar-title, .main .focus-title-btn, .main .focus-title:not(:has(.focus-title-btn))");
         heading?.focus();
         if (heading !== null && hasPendingEditFocus() && document.activeElement === heading) {
           adoptPendingEditOrigin(heading);

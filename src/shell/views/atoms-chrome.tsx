@@ -322,6 +322,7 @@ export function AtomsOptionsSheet({
   showAbout,
   onSelect,
   onFocus,
+  onLeaveFocus,
   onBin,
 }: {
   onClose: () => void;
@@ -329,6 +330,7 @@ export function AtomsOptionsSheet({
   showAbout?: boolean;
   onSelect?: () => void;
   onFocus?: () => void;
+  onLeaveFocus?: () => void;
   onBin?: () => void;
 }) {
   const order = atomsOrder.value;
@@ -386,6 +388,14 @@ export function AtomsOptionsSheet({
             onClick={() => {
               onClose();
               onFocus();
+            }}
+          />
+        ) : onLeaveFocus ? (
+          <Row
+            title="Leave Focus"
+            onClick={() => {
+              onClose();
+              onLeaveFocus();
             }}
           />
         ) : null}

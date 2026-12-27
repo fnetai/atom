@@ -191,6 +191,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     expect(entered.treeLabels.some(t => t.includes("Plan.md"))).toBe(true);
     expect(entered.treeLabels.some(t => t.includes("Garden"))).toBe(false);
     expect(entered.treeLabels.some(t => t.includes("My Atoms"))).toBe(false);
+    // M1: entering Focus via the bar button with nothing chosen focuses .focus-title-btn (never body).
+    await expectFocus(p, `document.activeElement?.classList.contains("focus-title-btn") === true`, { label: "focus-title-btn focused after entering Focus via button" });
 
     // Switch to List inside Focus, wait for each arrow key focus move, and verify ArrowLeft stays in Renovation.
     expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
@@ -238,15 +240,25 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     expect(await p.until(`document.querySelector('[data-action="focus"]') !== null`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('[data-action="focus"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)}`)).toBe(true);
+    // M1: entering Focus via row menu focuses .focus-title-btn (never body).
+    await expectFocus(p, `document.activeElement?.classList.contains("focus-title-btn") === true`, { label: "focus-title-btn focused after row menu Focus" });
     expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
     expect(await p.until(`document.querySelector(".side-bar") !== null && (location.pathname === "/atoms" || location.pathname === ${JSON.stringify(`/atoms/${adaDir}`)})`)).toBe(true);
 
-    // On macOS, ⌥F toggles Focus on standing folder and ignores documents.
+    // On macOS, ⌥F toggles Focus on standing folder (even when a file is chosen!) and focuses .focus-title-btn.
     if (process.platform === "darwin") {
       await p.go(`${origin}/atoms/${renovationId}`);
       expect(await p.until(`document.querySelector(".atoms-list-row") !== null`)).toBe(true);
       await pressKey(p, "f", "KeyF", 70, 1);
       expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.classList.contains("focus-title-btn") === true`, { label: "focus-title-btn focused after ⌥F" });
+      await pressKey(p, "f", "KeyF", 70, 1);
+      expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
+      // M2: with a file chosen inside Renovation, ⌥F focuses Renovation (the standing folder).
+      const planRow = await clickWhen(p, `[...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("Plan.md"))`);
+      expect(planRow).toBe(true);
+      await pressKey(p, "f", "KeyF", 70, 1);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".focus-title")?.textContent.trim() === "Renovation"`)).toBe(true);
       await pressKey(p, "f", "KeyF", 70, 1);
       expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null`)).toBe(true);
 
@@ -292,11 +304,12 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       labels: [...document.querySelectorAll('.atom-menu [role="menuitem"], .atom-menu [role="menuitemcheckbox"]')].map(e => e.textContent.trim()),
     }))()`);
     expect(items.checked).toEqual(["Renovation"]);
-    expect(items.labels).toEqual(["Garden", "Renovation", "Show all"]);
+    expect(items.labels).toEqual(["Garden", "Renovation", "Show in My Atoms"]);
 
-    // Choose Garden -> one step, Back returns to Renovation.
+    // Choose Garden -> one step, focuses .focus-title-btn, Back returns to Renovation.
     expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitemcheckbox"]')].find(e => e.textContent.trim() === "Garden")`)).toBe(true);
     expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${gardenId}`)} && document.querySelector(".focus-title")?.textContent.trim() === "Garden"`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("focus-title-btn") === true`, { label: "focus-title-btn focused after neighbour switch" });
     await p.evaluate(`history.back()`);
     expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)} && document.querySelector(".focus-title")?.textContent.trim() === "Renovation"`)).toBe(true);
 
@@ -318,7 +331,7 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
         expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`)).toBe(true);
         expect(await p.until(`document.querySelector(".atom-menu")?.textContent.includes("Couldn’t load the folders beside this one.") === true`)).toBe(true);
         const failLabels = await p.evaluate<string[]>(`[...document.querySelectorAll('.atom-menu [role="menuitem"]')].map(e => e.textContent.trim())`);
-        expect(failLabels).toEqual(["Couldn’t load the folders beside this one.", "Try again", "Show all"]);
+        expect(failLabels).toEqual(["Couldn’t load the folders beside this one.", "Try again", "Show in My Atoms"]);
         await expectFocus(
           p,
           `document.activeElement?.closest(".atom-menu") !== null && document.activeElement?.textContent.trim() === "Try again"`,
@@ -361,8 +374,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       await p.evaluate(`window.__stopSaidObs?.(); delete window.__stopSaidObs; delete window.__saidLog;`);
     }
 
-    // Show all -> leaves Focus to parent (canonical /atoms for My Atoms) with Renovation chosen.
-    expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.trim() === "Show all")`)).toBe(true);
+    // Show in My Atoms -> leaves Focus to parent (canonical /atoms for My Atoms) with Renovation chosen.
+    expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.trim() === "Show in My Atoms")`)).toBe(true);
     expect(await p.until(`document.querySelector(".side-bar") !== null && (location.pathname === "/atoms" || location.pathname === ${JSON.stringify(`/atoms/${adaDir}`)})`)).toBe(true);
     expect(await p.until(`history.state?.chosen === ${JSON.stringify(renovationId)}`)).toBe(true);
     expect(await p.until(`document.querySelector('[aria-selected="true"][data-tree-id="${renovationId}"], [aria-selected="true"][data-list-id="${renovationId}"], [aria-selected="true"][data-col-id="${renovationId}"], [aria-current="true"][data-live-id="${renovationId}"], [data-live-id="${renovationId}"][aria-selected="true"]') !== null`)).toBe(true);

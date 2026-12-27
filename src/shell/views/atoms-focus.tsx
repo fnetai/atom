@@ -18,7 +18,7 @@ import {
 } from "../atoms-store";
 import { focusHead, focusedAtomOn, focusShown } from "../focus";
 import { isFocusActionCurrent, type FocusActionGuard } from "../focus-load";
-import { canFocusFolder, isProtectedFolder, readable } from "../kinds";
+import { canFocusFolder, isProtectedFolder, readable, resolveShortcutFocusTarget } from "../kinds";
 import { nameOf } from "../names";
 import { scrolled } from "../panes";
 import { atomsOrder } from "../prefs";
@@ -130,18 +130,7 @@ export function leaveFocus(): void {
 /** Resolves the folder targeted by ⌥F when Focus is off (chosen folder, else standing folder). */
 export function shortcutFocusTarget(): AtomActionTarget | null {
   if (atomsBin.value || selectedIds.value.size >= 2) return null;
-  const path = way.value;
-  const cId = chosenId.value;
-  if (cId !== null) {
-    const chosen = chosenAtom.value;
-    if (chosen === null || chosen.id !== cId) return null;
-    const atEnd = path.at(-1)?.id === chosen.id;
-    const parent = atEnd ? path.at(-2) : path.at(-1);
-    const targetPath = atEnd ? path : [...path, chosen];
-    return canFocusFolder(chosen, parent) ? { atom: chosen, path: targetPath } : null;
-  }
-  const standing = path.at(-1);
-  return canFocusFolder(standing, path.at(-2)) ? { atom: standing!, path } : null;
+  return resolveShortcutFocusTarget(way.value, chosenId.value, chosenAtom.value);
 }
 
 /** Toggles Focus from the Apple-only ⌥F keyboard shortcut. */
@@ -248,7 +237,7 @@ export function AtomsFocusHead() {
       showAll={
         parentListable
           ? {
-              label: "Show all",
+              label: `Show in ${plainShown(nameOf(parent))}`,
               onSelect: () => {
                 focusEntry = null;
                 announce("Left Focus");

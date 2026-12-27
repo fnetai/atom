@@ -283,9 +283,10 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(rootInfo.hasBack).toBe(false);
     expect(rootInfo.hasPhoneTitle).toBe(false);
 
-    // Deeper folder Kitchen -> back says Renovation, heading is h2, still single h1.
-    await p.go(`${origin}/atoms/${kitchenId}`);
+    // Deeper folder Kitchen -> click row from Renovation so navigation focuses .phone-folder-title (M1), back says Renovation, heading is h2, still single h1.
+    expect(await clickWhen(p, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent.includes("Kitchen"))`)).toBe(true);
     expect(await p.until(`document.querySelector("h2.phone-folder-title") !== null`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("phone-folder-title") === true && document.activeElement?.textContent.trim() === "Kitchen"`, { label: "Kitchen phone-folder-title focused inside Focus" });
     const deepInfo = await p.evaluate<{ h1Count: number; backLabel: string; h2Text: string }>(`({
       h1Count: document.querySelectorAll("h1").length,
       backLabel: document.querySelector(".top-bar .back-label")?.textContent.trim() ?? "",
@@ -295,7 +296,35 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(deepInfo.backLabel).toBe("Renovation");
     expect(deepInfo.h2Text).toBe("Kitchen");
 
-    // Open Budget Plan.md on Phone -> single h1 (desk head).
+    // S4: Phone "…" More offers "Leave Focus" while in Focus.
+    expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Leave Focus")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Leave Focus")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") === null && document.querySelector(".tab-bar") !== null`)).toBe(true);
+
+    // Re-enter Focus via "…" More -> navigate back to Kitchen -> open Budget Plan.md on Phone -> single h1 (desk head).
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${kitchenId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelectorAll(".phone-atom-row").length >= 1`)).toBe(true);
+
+    // M3: Phone notch safe-area (47 px top inset): scrolled sticky top-bar stays below notch & hit-testable, waiting holder clears bar.
+    await p.evaluate(`document.documentElement.style.setProperty("--focus-pad-top", "47px")`);
+    await nextFrames(p, 2);
+    const notchGeom = await p.evaluate<{ barTop: number; barBottom: number; holderTop: number; hitInsideBar: boolean }>(`(() => {
+      const bar = document.querySelector(".focus-desk.focus-on .top-bar");
+      const btn = bar.querySelector("button");
+      const br = bar.getBoundingClientRect();
+      const btnR = btn.getBoundingClientRect();
+      const hit = document.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+      const holder = document.querySelector(".actions-waiting-holder");
+      const hr = holder ? holder.getBoundingClientRect() : { top: br.bottom };
+      return { barTop: Math.round(br.top), barBottom: Math.round(br.bottom), holderTop: Math.round(hr.top), hitInsideBar: bar.contains(hit) };
+    })()`);
+    expect(notchGeom.barTop).toBeGreaterThanOrEqual(46);
+    expect(notchGeom.hitInsideBar).toBe(true);
+    expect(notchGeom.holderTop).toBeGreaterThanOrEqual(notchGeom.barBottom - 1);
+    await p.evaluate(`document.documentElement.style.removeProperty("--focus-pad-top")`);
+
     expect(await clickWhen(p, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
     expect(await p.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
     expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
@@ -439,12 +468,15 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(await clickWhen(p, `document.querySelector('[data-list-id="${rows[0]}"]')`)).toBe(true);
     await p.evaluate(`document.querySelector('[data-list-id="${rows[1]}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true, ctrlKey: true }))`);
     expect(await p.until(`document.querySelector(".atoms-selection-bar") !== null`)).toBe(true);
-    const selPos = await p.evaluate<{ barLeft: number; expectedLeft: number }>(`(() => {
+    const selPos = await p.evaluate<{ barLeft: number; expectedLeft: number; footBottom: number; sheetBottom: number }>(`(() => {
       const sheet = document.querySelector(".focus-sheet").getBoundingClientRect();
       const bar = document.querySelector(".atoms-selection-bar").getBoundingClientRect();
-      return { barLeft: Math.round(bar.left), expectedLeft: Math.round(sheet.left + 16) };
+      const foot = document.querySelector(".shell-foot").getBoundingClientRect();
+      return { barLeft: Math.round(bar.left), expectedLeft: Math.round(sheet.left + 16), footBottom: Math.round(foot.bottom), sheetBottom: Math.round(sheet.bottom) };
     })()`);
     expect(Math.abs(selPos.barLeft - selPos.expectedLeft)).toBeLessThanOrEqual(2);
+    // S6: on wide screens inside Focus, .shell-foot rests inside .focus-sheet's lower edge.
+    expect(selPos.footBottom).toBeLessThanOrEqual(selPos.sheetBottom);
 
     // Move one temporary note to Bin and verify UndoToast left edge aligns with .focus-sheet left + 16px.
     const created = await apiReq("POST", `/api/v1/atoms`, {

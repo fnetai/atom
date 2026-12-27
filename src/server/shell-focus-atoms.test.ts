@@ -1,4 +1,4 @@
-// Non-browser unit tests for 5c (b) Focus integration in Atoms:
+// Non-browser unit tests for Focus integration in Atoms:
 // canFocusFolder, crumbsOf, Focus/Leave Focus actions, FocusHead loading/retry,
 // watchedFolderIds/shownFolderIds scoping, and Shell waiting state before focusHead loads.
 // Uses dynamic imports so root `bun check` never pulls DOM libs into server checking.
@@ -427,7 +427,7 @@ afterAll(async () => {
   else delete (globalThis as Record<string, unknown>).CSS;
 });
 
-describe("5c (b) Focus Atoms integration", () => {
+describe("Focus Atoms integration", () => {
   test("canFocusFolder allows readable normal folders and rejects protected folders, documents, and W7 stubs", () => {
     expect(kinds.canFocusFolder(folder, dir)).toBe(true);
     expect(kinds.canFocusFolder(dir, undefined)).toBe(true);
