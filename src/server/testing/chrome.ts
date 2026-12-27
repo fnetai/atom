@@ -59,6 +59,12 @@ const PATIENCE = 15_000;
 /** How long starting Chrome, its first commands, and its first page loads may take (under the 60 s test limit). */
 export const START_PATIENCE = 45_000;
 
+/**
+ * How long the first Chrome of a machine may take. A runner that is made anew for every job starts
+ * each job with a browser that was never opened on it: the preflight pays that once, before the tests.
+ */
+export const FIRST_START_PATIENCE = 180_000;
+
 /** Remaining startup patience in ms since Chrome was spawned, never less than PATIENCE. */
 export function patienceAt(sinceStart: number): number {
   return Math.max(PATIENCE, START_PATIENCE - sinceStart);
@@ -128,13 +134,14 @@ export function assertAllowedSend(finePointer: boolean, method: string): void {
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
-export async function openChrome(chrome: string, opts: { finePointer?: boolean } = {}): Promise<Page> {
+export async function openChrome(chrome: string, opts: { finePointer?: boolean; startPatience?: number } = {}): Promise<Page> {
   const caller =
     new Error().stack
       ?.split("\n")
       .slice(2)
       .find(l => !l.includes("/testing/chrome.ts"))
       ?.trim() ?? "unknown";
+  const startPatience = opts.startPatience ?? START_PATIENCE;
   const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
@@ -152,9 +159,13 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
   const process_ = spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
   // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
   let said = "";
+  let firstSaid: number | undefined;
   const hearing = (async () => {
     const decoder = new TextDecoder();
-    for await (const piece of process_.stderr) said += decoder.decode(piece, { stream: true });
+    for await (const piece of process_.stderr) {
+      firstSaid ??= performance.now() - began;
+      said += decoder.decode(piece, { stream: true });
+    }
   })();
   let ended = false;
   // Best-effort cleanup for normal process exits or uncaught errors where `afterAll` did not run;
@@ -201,12 +212,14 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
     };
     // A runner that starts many at once can take its time.
     let port = "";
-    while ((port = portOf()) === "" && process_.exitCode === null && performance.now() - began < START_PATIENCE) await Bun.sleep(50);
+    while ((port = portOf()) === "" && process_.exitCode === null && performance.now() - began < startPatience) await Bun.sleep(50);
     if (port === "") {
-      const why = process_.exitCode === null ? `no port in ${START_PATIENCE / 1000} s` : `it ended with ${process_.exitCode}`;
+      const why = process_.exitCode === null ? `no port in ${startPatience / 1000} s` : `it ended with ${process_.exitCode}`;
       process_.kill();
       await hearing;
-      throw new Error(`Chrome did not start (${why}): ${said.trim().slice(-2000)}`);
+      // When it first spoke tells a Chrome that was slow to start from one that started and then hung.
+      const spoke = firstSaid === undefined ? "it said nothing" : `it first spoke after ${(firstSaid / 1000).toFixed(1)} s`;
+      throw new Error(`Chrome did not start (${why}; ${spoke}): ${said.trim().slice(-2000)}`);
     }
     const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages", patienceAt(performance.now() - began))).json()) as { type: string; webSocketDebuggerUrl: string }[];
     const target = targets.find(target => target.type === "page");

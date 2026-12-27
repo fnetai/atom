@@ -303,6 +303,40 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     expect(await page!.until(`Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 224) <= 2`)).toBe(true);
   }, 45_000);
 
+  test("UX23: a fit whose end comes before its movement is over still ends at its full width, with the divider in view", async () => {
+    await setDesktop(page!, 1280, 800, "no-preference");
+    await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+    await page!.go(`${origin}/atoms/${folderB}`);
+    expect(await page!.until(`document.querySelector('.column.last .col-row-name') !== null && document.querySelector('.split-handle.last') !== null`)).toBe(true);
+    // A slow machine starts the movement late, so the fit's own end timer comes while the column still
+    // grows. Here the timer comes early instead, and what stood at that moment is written down.
+    await page!.evaluate(`(() => {
+      const original = window.setTimeout.bind(window);
+      window.setTimeout = (handler, timeout, ...args) => timeout !== 260 ? original(handler, timeout, ...args) : original(() => {
+        const col = document.querySelector('.column.last');
+        window.__cut = { moving: col.classList.contains('split-animating'), before: col.getBoundingClientRect().width };
+        handler();
+        window.__cut.after = col.getBoundingClientRect().width;
+      }, 90);
+    })()`);
+    const hp = await handlePoint(page!, '.split-handle.last');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
+    expect(await page!.until(`window.__cut?.after !== undefined`)).toBe(true);
+    const cut = await page!.evaluate<{ moving: boolean; before: number; after: number }>(`window.__cut`);
+    expect(cut.moving).toBe(true);
+    expect(await page!.until(`document.querySelector('.column.last').getAnimations().length === 0 && !document.querySelector('.columns.held, .columns.settling')`)).toBe(true);
+    const ended = await page!.evaluate<{ w: number; hRight: number; stripRight: number }>(`({
+      w: document.querySelector('.column.last').getBoundingClientRect().width,
+      hRight: document.querySelector('.split-handle.last').getBoundingClientRect().right,
+      stripRight: document.querySelector('.columns').getBoundingClientRect().right,
+    })`);
+    // Without room between the two widths the test would have measured nothing.
+    expect(ended.w).toBeGreaterThan(cut.before + 2);
+    expect(ended.hRight).toBeLessThanOrEqual(ended.stripRight + 2);
+    expect(Math.abs(ended.w - cut.after)).toBeLessThanOrEqual(1);
+  }, 45_000);
+
   test("UX23: About closed uses full width; held divider stays under pointer on deep path at 1000/1280 without re-snap; Escape/blur restore scroll and About; settling ends cleanly; divider stays in view after End", async () => {
     const k = atom!.kernel;
     const chain: Id[] = [];
