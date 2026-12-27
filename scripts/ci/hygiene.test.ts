@@ -493,6 +493,32 @@ describe("P3 determinism and hygiene guards", () => {
     expect(offenders).toEqual([]);
   });
 
+  test("the Find shortcut guard catches a modifier fixed to one system, on one line or over several", () => {
+    const sample = [
+      `await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "k", code: "KeyK", modifiers: 4 });`,
+      `await p.send("Input.dispatchKeyEvent", {`,
+      `  type: "keyDown",`,
+      `  modifiers: 2,`,
+      `  key: "k",`,
+      `});`,
+      `await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "k", code: "KeyK" });`,
+      `await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", modifiers: 4 });`,
+      `await pressFindKey(p);`,
+    ].join("\n");
+    expect(findRawFindKeys("sample.test.ts", sample)).toEqual([
+      "sample.test.ts:1: the Find shortcut is ⌘K on a Mac and Ctrl+K elsewhere — use pressFindKey()",
+      "sample.test.ts:2: the Find shortcut is ⌘K on a Mac and Ctrl+K elsewhere — use pressFindKey()",
+    ]);
+  });
+
+  test("test files press the Find shortcut only through pressFindKey() in src/server/testing/chrome.ts", () => {
+    const testFiles = walkFiles(join(REPO_ROOT, "src/server"), rel => /\.test\.tsx?$/.test(rel));
+    expect(testFiles.length).toBeGreaterThan(0);
+    const offenders: string[] = [];
+    for (const rel of testFiles) offenders.push(...findRawFindKeys(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    expect(offenders).toEqual([]);
+  });
+
   test("test files avoid OS-locale-dependent toLocale* or Intl.*Format(undefined) assertions", () => {
     const testFiles = [
       ...walkFiles(join(REPO_ROOT, "src"), rel => rel.endsWith(".test.ts")),
@@ -1040,6 +1066,16 @@ function findRawInsertTextCalls(rel: string, rawText: string): string[] {
     }
   }
   return out;
+}
+
+function findRawFindKeys(rel: string, rawText: string): string[] {
+  const issues: string[] = [];
+  for (const call of rawText.matchAll(/["'`]Input\.dispatchKeyEvent["'`]\s*,\s*\{[^}]*\}/g)) {
+    if (!/\bkey:\s*["'`]k["'`]/i.test(call[0]) || !/\bmodifiers:\s*[24]\b/.test(call[0])) continue;
+    const line = rawText.slice(0, call.index).split("\n").length;
+    issues.push(`${rel}:${line}: the Find shortcut is ⌘K on a Mac and Ctrl+K elsewhere — use pressFindKey()`);
+  }
+  return issues;
 }
 
 function findAlwaysTrueWaits(rel: string, rawText: string): string[] {

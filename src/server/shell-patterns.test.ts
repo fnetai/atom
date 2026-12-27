@@ -6,7 +6,7 @@ import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, pressFindKey, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
@@ -548,7 +548,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
       expect(await p.until(`document.activeElement?.getAttribute("data-live-id") === "inspector:others"`)).toBe(true);
 
-      // C3 (Shell opener capture in shell.tsx): focus "Sites" -> ⌘K -> "Stop all agents" -> Cancel -> focus returns to "Sites".
+      // C3 (Shell opener capture in shell.tsx): focus "Sites" -> the Find shortcut -> "Stop all agents" -> Cancel -> focus returns to "Sites".
       const agMade = await adminAsk("POST", "/api/v1/me/agents", {
         name: "FocusStopAgent",
         permissions: ["atom.get"],
@@ -559,8 +559,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       try {
         await p.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Sites")?.focus()`);
         await expectFocus(p, `document.activeElement?.textContent?.trim() === "Sites"`);
-        await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
-        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
+        await pressFindKey(p);
         expect(await p.until(`document.querySelector('[role="listbox"]') !== null`)).toBe(true);
         await setInput(p, 'dialog[open] input[type="search"], .find-input', "Stop all");
         expect(await clickWhen(p, `[...document.querySelectorAll('[role="option"]')].find(b => /Stop all agents/i.test(b.textContent ?? ""))`)).toBe(true);

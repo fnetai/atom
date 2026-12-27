@@ -324,6 +324,14 @@ export async function nextFrames(page: Page, count = 2): Promise<void> {
   );
 }
 
+/** Presses the shell's Find shortcut as this browser's system has it: ⌘K on a Mac, Ctrl+K elsewhere (`isMac` in `src/shell/views/shell.tsx`). */
+export async function pressFindKey(page: Page): Promise<void> {
+  const mac = await page.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+  const key = { key: "k", code: "KeyK", modifiers: mac ? 4 : 2, windowsVirtualKeyCode: 75 };
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
 /**
  * Sets the emulated viewport metrics and waits until `window.innerWidth` matches `width`,
  * `ready` evaluates truthy in the page (identifying the new layout, e.g. after a lazy view chunk

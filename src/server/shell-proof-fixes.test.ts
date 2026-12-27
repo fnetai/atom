@@ -23,7 +23,7 @@ import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, pressFindKey, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
@@ -1716,14 +1716,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     try {
       expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
       expect(await page.until(`typeof window.__releaseDraftAtom === "function"`)).toBe(true);
-      // Open ⌘K search before GET /api/v1/atoms/<id> finishes (before requestFocusEditFrame is called!), and type into it.
-      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
-      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
-      const searchOpen = await page.until(`document.activeElement?.matches('.find-input, dialog[open] input[type="search"], dialog[open] input')`);
-      if (!searchOpen) {
-        expect(await clickWhen(page, `[...document.querySelectorAll('button[aria-label="Search"]')][0]`)).toBe(true);
-        expect(await page.until(`document.activeElement?.matches('.find-input, dialog[open] input[type="search"], dialog[open] input')`)).toBe(true);
-      }
+      // Open search by its shortcut before GET /api/v1/atoms/<id> finishes (before requestFocusEditFrame is called!), and type into it.
+      await pressFindKey(page);
+      expect(await page.until(`document.activeElement?.matches('.find-input, dialog[open] input[type="search"], dialog[open] input')`)).toBe(true);
       await typeInPage(page, "keepme");
       await page.evaluate(`window.__releaseDraftAtom()`);
       expect(await page.until(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)).toBe(true);
