@@ -217,6 +217,34 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     expect(await clickWhen(missing, `document.querySelector(".never")`, { timeoutMs: 80 })).toBe(false);
   });
 
+  test("a question to a frame that goes away is refused at once, not left waiting", async () => {
+    const chrome = chromeOf();
+    if (chrome === null) return;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req, self): Response =>
+        new Response(new URL(req.url).pathname === "/frame" ? "frame" : `<iframe src="http://localhost:${self.port}/frame"></iframe>`, {
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    const page = await openChrome(chrome);
+    try {
+      await page.go(`http://127.0.0.1:${server.port}/`);
+      const { targetInfos } = (await page.send("Target.getTargets")) as { targetInfos: { targetId: string; type: string }[] };
+      const frame = targetInfos.find(info => info.type === "iframe");
+      expect(frame).toBeDefined();
+      const { sessionId } = (await page.send("Target.attachToTarget", { targetId: frame!.targetId, flatten: true })) as { sessionId: string };
+      const asked = page
+        .send("Runtime.evaluate", { expression: "new Promise(() => {})", awaitPromise: true }, sessionId)
+        .then(() => "answered", (error: Error) => error.message);
+      await page.evaluate(`document.querySelector("iframe").remove()`);
+      expect(await asked).toBe("the frame asked went away");
+    } finally {
+      await page.close();
+      await server.stop(true);
+    }
+  }, 60_000);
+
   test("terminateChromeProcess escalates to SIGKILL when Chrome ignores SIGTERM, removes profile, and logs caller", async () => {
     const profile = mkdtempSync(join(tmpdir(), "atom-chrome-sigkill-"));
     const readyFile = join(profile, "ready");

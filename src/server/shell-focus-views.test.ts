@@ -176,7 +176,8 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(colInfo.firstColLabels.some(t => t.includes("Kitchen"))).toBe(true);
     expect(colInfo.firstColLabels.some(t => t.includes("Garden"))).toBe(false);
 
-    // ArrowLeft from column 0 stays in Renovation and keeps Focus on.
+    // ArrowLeft from column 0 stays in Renovation and keeps Focus on. The pressed switch takes the focus first.
+    await expectFocus(p, `document.activeElement?.matches('.view-switch-btn[data-view="columns"]') === true`, { label: "the pressed switch, Columns" });
     await p.evaluate(`document.querySelector(".column [data-col-id]")?.focus()`);
     await expectFocus(p, `document.activeElement?.hasAttribute("data-col-id") === true`, { label: "first column row focused" });
     await pressKey(p, "ArrowLeft", "ArrowLeft", 37);
@@ -187,6 +188,7 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     // Tiles ArrowLeft on container stays in Renovation.
     expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-tiles-pane") !== null && document.querySelectorAll("[data-tile-id]").length >= 2`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.matches('.view-switch-btn[data-view="tiles"]') === true`, { label: "the pressed switch, Tiles" });
     await p.evaluate(`document.querySelector(".atoms-tiles-pane")?.focus()`);
     await expectFocus(p, `document.activeElement?.classList.contains("atoms-tiles-pane") === true`, { label: "tiles pane focused" });
     await pressKey(p, "ArrowLeft", "ArrowLeft", 37);
