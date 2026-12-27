@@ -137,15 +137,18 @@ async function frameEval<T>(p: Page, expr: string): Promise<T> {
 async function waitFrame(p: Page, readyExpr: string, label = "current frame"): Promise<void> {
   expect(await p.until(`document.querySelector(".frame-host iframe[data-frame-state='shown']") !== null`)).toBe(true);
   const deadline = Date.now() + 8_000;
+  let last = "it answered no";
   while (Date.now() < deadline) {
     try {
       if (await frameEval<boolean>(p, `Boolean(${readyExpr})`)) return;
-    } catch {
+      last = "it answered no";
+    } catch (error) {
       // Frame still attaching or reloading.
+      last = error instanceof Error ? error.message : String(error);
     }
     await nextFrames(p, 2);
   }
-  throw new Error(`Frame did not satisfy ${readyExpr} for ${label}`);
+  throw new Error(`Frame did not satisfy ${readyExpr} for ${label} (${last})`);
 }
 
 async function openAndWaitFrame(p: Page, id: Id | undefined, readyExpr: string): Promise<void> {
@@ -398,7 +401,7 @@ afterAll(async () => {
   await atom?.stop();
 });
 
-describe("FL19 / UX17: Markdown properties in reader and Info", () => {
+describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and Info", () => {
   test("renders 0, empty-note, only-props, 4, 6, 14 properties, multiline lines, and fault caps in reader and Info", async () => {
     const p = page!;
     await setScheme(p, "light");
@@ -454,7 +457,7 @@ describe("FL19 / UX17: Markdown properties in reader and Info", () => {
     const multiText = await frameEval<string>(p, `document.querySelector(".md-prop-text")?.textContent ?? ""`);
     expect(multiText).toContain("first line\nsecond line\nthird line");
     expect(multiText).not.toContain("␊");
-    expect(await frameEval<boolean>(p, `!document.querySelector('[data-role="property-more"]').hidden`)).toBe(true);
+    await waitFrame(p, `document.querySelector('[data-role="property-more"]')?.hidden === false`, "Show more of the long value");
 
     // Fault with >6 lines: capped at 6 in reader AND Info, UX6 guidance + quiet reason shown, warning tone, body still renders.
     await openAndWaitFrame(p, ids.protoLines, `document.querySelector(".md-props-fault") !== null`);
@@ -632,7 +635,7 @@ describe("FL19 / UX17: Markdown properties in reader and Info", () => {
     // Clamped value "Show more" focuses the expanded value element itself in both reader and Info.
     await openAndWaitFrame(p, ids.longVal, `document.querySelector('[data-role="property-more"]') !== null && !document.querySelector('[data-role="property-more"]').hidden`);
     await saveShot(p, "long-cut-light.png");
-    expect(await frameEval<boolean>(p, `!document.querySelector('[data-role="property-more"]').hidden`)).toBe(true);
+    await waitFrame(p, `document.querySelector('[data-role="property-more"]')?.hidden === false`, "Show more of the long value");
     await p.evaluate(`document.querySelector(".frame-host iframe[data-frame-state='shown']")?.focus()`);
     const readerValFocus = await frameEval<boolean>(p, `(() => {
       document.querySelector('[data-role="property-more"]').click();
@@ -1018,8 +1021,12 @@ describe("FL19 / UX17: Markdown properties in reader and Info", () => {
     await p.go(`${origin}/atoms/${folderId}`);
     expect(await clickWhen(p, `[...document.querySelectorAll(".atoms-bar-actions .button.quiet")].find(b => b.textContent.trim() === "Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && !document.documentElement.hasAttribute("data-move")`)).toBe(true);
+    // The note read before still stands in its frame: ask only the frame that takes its place.
+    const before = await p.evaluate<string | null>(`document.querySelector(".frame-host iframe[data-frame-state='shown']")?.src ?? null`);
     expect(await clickWhen(p, `document.querySelector('[data-tree-id="${ids.four}"]')`)).toBe(true);
-    expect(await p.until(`document.querySelector('[data-tree-id="${ids.four}"]')?.getAttribute("aria-selected") === "true"`)).toBe(true);
+    expect(
+      await p.until(`(() => { const now = document.querySelector(".frame-host iframe[data-frame-state='shown']")?.src; return now !== undefined && now !== ${JSON.stringify(before)}; })()`),
+    ).toBe(true);
     await waitFrame(p, `document.querySelectorAll(".md-prop-row").length === 4`, "Focus note properties");
     const readerLabels = await frameEval<string[]>(p, `[...document.querySelectorAll(".md-prop-row dt")].map(el => el.textContent.trim())`);
     expect(readerLabels).toEqual(["version", "zip", "done", "due"]);
