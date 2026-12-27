@@ -18,7 +18,6 @@ import { focusViewTitle, scheduleRefresh } from "../live";
 import { activity, activityTitle, me, notice, openFind } from "../state";
 import { AlertIcon, Banner, List, LiveBanner, Section, TopBar } from "../ui/components";
 import { Row } from "../ui/row";
-import { DetailPane } from "../ui/detail-pane";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";

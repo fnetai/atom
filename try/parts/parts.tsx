@@ -37,7 +37,6 @@ import {
 } from "../../src/shell/ui/components";
 import { CheckIcon, Row } from "../../src/shell/ui/row";
 import { Crumbs } from "../../src/shell/ui/crumbs";
-import { DetailPane } from "../../src/shell/ui/detail-pane";
 import { Command, Door } from "../../src/shell/ui/door";
 import { DraftBar } from "../../src/shell/ui/draft-bar";
 import { Empty, EmptyView } from "../../src/shell/ui/empty-view";
@@ -98,7 +97,7 @@ const PART_GROUPS = [
     parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
   },
   { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
-  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "TextDiff", "Split", "ListSplit", "SplitHandle", "Focus", "FocusHead"] },
+  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "ListDetail", "TextDiff", "Split", "ListSplit", "SplitHandle", "Focus", "FocusHead"] },
 ] as const;
 
 type PartName = (typeof PART_GROUPS)[number]["parts"][number];
@@ -144,7 +143,6 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   SideBar: "yes",
   Crumbs: "yes",
   Pane: "yes",
-  DetailPane: "not yet",
   ListDetail: "not yet",
   TextDiff: "not yet",
   Split: "yes",
@@ -1289,8 +1287,6 @@ const SPECIMENS: readonly Specimen[] = [
 
   { id: "pane/default", part: "Pane", state: "default", render: () => <Pane id="parts-pane" label="Sample pane"><Empty>Pane contents.</Empty></Pane> },
 
-  { id: "detail-pane/split", part: "DetailPane", state: "split", render: () => <DetailPane split id="parts-dp-split" label="Split detail"><Empty>Inline detail inside split.</Empty></DetailPane> },
-  { id: "detail-pane/single", part: "DetailPane", state: "single", render: () => <DetailPane split={false} id="parts-dp-single" label="Single detail"><Empty>Standalone pane detail.</Empty></DetailPane> },
 
   { id: "list-detail/default", part: "ListDetail", state: "default", render: () => <ListDetailSpecimen initialSelected="account" /> },
   { id: "list-detail/list", part: "ListDetail", state: "list", render: () => <ListDetailSpecimen initialSelected={null} /> },

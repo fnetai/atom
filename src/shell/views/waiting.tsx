@@ -1,6 +1,6 @@
 // AS11 to AS14 (the-asks.md): Waiting place (`/waiting`, `/waiting/<id>`).
-// Waiting's pane narrower than 62.5 rem (a phone, a tablet; UX1): a stack sliding into `/waiting/<id>` and back (UX18).
-// Its pane 62.5 rem or wider (`columns`, UX1, UX20): a master-detail split (`--inspector-width` list + `--readable` detail), each a pane.
+// Uses the shared `ListDetail` split on `sideBar.value`: on a phone a stack sliding into `/waiting/<id>` and back (UX18);
+// where the shell shows its side bar (UX1, UX20, UX23), the list beside the chosen request, each in its own pane.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";

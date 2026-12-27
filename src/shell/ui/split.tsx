@@ -559,7 +559,7 @@ export function Split({
 export interface ListSplitProps {
   /** Default list width CSS expression (e.g. `var(--inspector-width)` or `var(--ld-list-own)`). */
   own?: string;
-  /** Minimum list width CSS expression (defaults to `var(--list-min)`; Sites passes `var(--column-width)`). */
+  /** Minimum list width CSS expression (defaults to `var(--list-min)`). */
   min?: string;
   /** ID of the list pane controlled by the divider. */
   controlsId: string;

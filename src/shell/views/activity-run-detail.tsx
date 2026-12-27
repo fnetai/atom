@@ -30,7 +30,6 @@ import { announce, asShown, plainShown } from "../announce";
 import { scheduleRefresh } from "../live";
 import { activity, me, notice, openFind } from "../state";
 import { Chevron, List, LiveBanner, Banner, TopBar, WaitingIcon } from "../ui/components";
-import { DetailPane } from "../ui/detail-pane";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
 import { Row } from "../ui/row";
