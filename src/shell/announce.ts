@@ -30,7 +30,7 @@ export const movedBanner = signal<{ text: string; at: string; show: () => void }
 export interface BinToastState {
   text: string;
   spoken?: string;
-  entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>;
+  entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null; inFolderPane?: boolean }>;
   seq: number;
 }
 export const binToast = signal<BinToastState | null>(null);

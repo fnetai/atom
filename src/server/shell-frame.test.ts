@@ -724,7 +724,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`(() => { const c = document.querySelector(".columns"); return c.scrollWidth === c.clientWidth; })()`)).toBe(true);
   }, 60_000);
 
-  test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way cut at its beginning; a phone reading bar's title in the middle", async () => {
+  test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way folding its first folders; a phone reading bar's title in the middle", async () => {
     await forgetChoice();
     await size(1280, 800);
     const rowsEdge = (selector: string) => page!.evaluate<number>(`(() => { const row = document.querySelector(${JSON.stringify(selector)}); return row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft); })()`);
@@ -741,11 +741,66 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(2);
     expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs [aria-current='location']").textContent.trim()`)).toBe("frame.localhost");
     await page!.go(`${origin}/atoms/${ids.deep}`);
-    expect(await page!.until(`document.querySelector(".main .crumbs.cut")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more")`)).toBe(true);
     const bar = (await box(".main .top-bar .crumbs"))!;
     const end = (await box(".main .crumbs [aria-current='location']"))!;
     expect(end.right).toBeLessThanOrEqual(bar.right + 0.5);
-    expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs .crumb").inert`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs .crumb-more").getAttribute("aria-label")`)).toBe("Earlier steps");
+    // Sites shares the same Crumbs folding and never cuts off the left edge.
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".main .crumbs.cut")`)).toBe(true);
+
+    // A two-step path at 1440 is shown whole ("My Atoms" included), no premature folding.
+    await size(1440, 800);
+    await page!.go(`${origin}/atoms/${ids.many}`);
+    expect(await page!.until(`document.querySelector(".main .crumbs .crumb") !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs .crumb-more") === null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs").textContent`)).toContain("My Atoms");
+
+    // A folded path unfolds when the viewport widens from 760 to 1700.
+    const unfoldFolder = await atom!.kernel.create({ parent_id: ids.many!, doc: { name: "Quarterly planning folder for unfold check", type: "atom.folder" } });
+    await size(760, 800);
+    await page!.go(`${origin}/atoms/${unfoldFolder.id}`);
+    expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more") !== null`)).toBe(true);
+    await size(1700, 800);
+    expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more") === null`)).toBe(true);
+    await atom!.kernel.remove(unfoldFolder.id);
+
+    // "…" menu opens in top layer aligned to its button, non-bold, hit-testable, closes on outside press.
+    await size(900, 800);
+    await page!.go(`${origin}/atoms/${ids.deep}`);
+    // Measured in the view's own bar, not in the one that waits for it.
+    expect(await page!.until(`document.querySelector(".atoms-view-waiting") === null && document.querySelector(".main .crumbs .crumb-more") !== null`)).toBe(true);
+    const moreBtnBox = (await box(".main .crumbs .crumb-more"))!;
+    expect(await clickWhen(page!, `document.querySelector(".main .crumbs .crumb-more")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atom-menu") !== null && document.querySelector(".atom-menu-item") !== null`)).toBe(true);
+    const menuCheck = await page!.evaluate<{ left: number; top: number; weight: number; hitSelf: boolean }>(`(() => {
+      const menu = document.querySelector(".atom-menu");
+      const first = menu.querySelector(".atom-menu-item");
+      const mr = menu.getBoundingClientRect();
+      const fr = first.getBoundingClientRect();
+      const hit = document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2);
+      return {
+        left: mr.left,
+        top: mr.top,
+        weight: parseInt(getComputedStyle(first).fontWeight, 10) || 400,
+        hitSelf: hit !== null && first.contains(hit),
+      };
+    })()`);
+    expect(Math.abs(menuCheck.left - moreBtnBox.left)).toBeLessThanOrEqual(16);
+    expect(Math.abs(menuCheck.top - moreBtnBox.bottom)).toBeLessThanOrEqual(16);
+    expect(menuCheck.weight).toBeLessThan(600);
+    expect(menuCheck.hitSelf).toBe(true);
+    await page!.evaluate(`document.querySelector(".atom-menu-backdrop").click()`);
+    expect(await page!.until(`document.querySelector(".atom-menu") === null`)).toBe(true);
+
+    // Single h1 is the current name alone (no Back, "…", or hidden measuring copy).
+    const h1Check = await page!.evaluate<{ count: number; hasMeasure: boolean; hasMore: boolean }>(`({
+      count: document.querySelectorAll("h1").length,
+      hasMeasure: document.querySelector("h1 .crumbs-measure") !== null,
+      hasMore: document.querySelector("h1 .crumb-more") !== null,
+    })`);
+    expect(h1Check).toEqual({ count: 1, hasMeasure: false, hasMore: false });
+
     await size(390, 844, { touch: true });
     await page!.go(`${origin}/atoms/${ids.deepDoc}`);
     expect(await page!.until(`document.querySelector(".phone-read .top-bar-title")`)).toBe(true);
@@ -825,13 +880,13 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await key("ArrowDown", "ArrowDown", 40);
     expect(await page!.until(`document.querySelector('${many()}').scrollTop > 0`)).toBe(true);
 
-    // Inspector action rows (`inspector:rename`) are NOT hijacked by Columns' arrow handler.
-    expect(await page!.until(`document.querySelector('[data-live-id="inspector:rename"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[data-live-id="inspector:rename"]').focus()`);
+    // Inspector actions button (`inspector:actions`) is NOT hijacked by Columns' arrow handler.
+    expect(await page!.until(`document.querySelector('[data-live-id="inspector:actions"]') !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-live-id="inspector:actions"]').focus()`);
     await key("ArrowDown", "ArrowDown", 40);
     await nextFrames(page!, 2);
-    // focus-stayed: ArrowDown does not hijack focus from inspector:rename
-    expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe("inspector:rename");
+    // focus-stayed: ArrowDown does not hijack focus from inspector:actions
+    expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe("inspector:actions");
   }, 45_000);
 
   test("UX20: once a key has scrolled the pane in a visit, a late-arriving ancestor column keeps focus on the title or body; plain arrival still focuses the row", async () => {

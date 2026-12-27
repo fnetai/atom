@@ -269,7 +269,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await openExplorerOnNote(page!, origin);
 
     // Zero-movement click leaves focus on the divider and writes nothing; 2 px jitter also writes nothing.
-    await page!.evaluate(`document.querySelector('button[aria-label="About"]')?.focus()`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Info"]')?.focus()`);
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 0, { mode: "up" });
     await expectFocus(page!, `document.activeElement?.matches('.split-handle[data-split-name="tree"]') === true`);
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 2, { mode: "up", steps: 1 });
@@ -281,7 +281,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.evaluate<string | null>(`localStorage.getItem("atom.panes")`)).toBeNull();
 
     // Open About panel so all 3 panes sit side by side.
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
 
     // Drag tree 2000 px right: content must still hold >= 420 px (26.25 rem) and tree must never close.
@@ -324,7 +324,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await page!.evaluate(`localStorage.removeItem("atom.panes")`);
     await setDesktop(page!, 820, 800);
     await openExplorerOnNote(page!, origin);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     await nextFrames(page!, 3);
     const stuck = await page!.evaluate<{ treeDis: string | null; treeCur: string; infoDis: string | null; infoCur: string }>(`(() => {
@@ -344,8 +344,8 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
 
     // Pressing a disabled divider with the mouse never steals focus from the open editor.
     expect(await page!.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
-    expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
-    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-bar-actions .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.atoms-bar-actions .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
     let cm820 = false;
     for (let i = 0; i < 40 && !cm820; i++) {
       // timer-wait: allow newly adopted edit frame to finish swapping in before attaching
@@ -381,8 +381,8 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
     await openExplorerOnNote(page!, origin);
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
-    expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
-    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-bar-actions .explorer-action-btn')].find(b => b.textContent?.trim() === "Continue draft")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.atoms-bar-actions .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
     let cmReady = false;
     for (let i = 0; i < 40 && !cmReady; i++) {
       cmReady = await evalInAppFrame<boolean>(page!, `Boolean(document.querySelector(".cm-content"))`).catch(() => false);
@@ -416,10 +416,10 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       expect(inner.text, label).toContain("UNSAVED_KEEP");
     };
 
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     await checkSame("about-open");
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
     await checkSame("about-closed");
 
@@ -441,6 +441,55 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector('.atoms-explorer:not(.narrow-split)') !== null`)).toBe(true);
     await checkSame("wide-split");
 
+    // SC1: narrower than 700 px it is what a phone reads, and wide again it is beside its tree: the same frame, with its text.
+    const across = async (how: string, same: (label: string) => Promise<void>) => {
+      for (const [label, width, ready] of [
+        ["phone", 600, `document.querySelector(".phone-read") !== null && document.querySelector(".atoms-explorer") === null`],
+        ["wide again", 1280, `document.querySelector(".explorer-tree-pane") !== null && document.querySelector(".open-surface") === null`],
+      ] as const) {
+        await setDesktop(page!, width, 800);
+        expect([how, label, await page!.until(ready)]).toEqual([how, label, true]);
+        await nextFrames(page!, 2);
+        expect([how, label, await page!.evaluate<boolean>(`document.querySelector("iframe.app-frame") === window.__origFrame`)]).toEqual([how, label, true]);
+        await same(`${how}, ${label}`);
+      }
+    };
+    await across("edited, by link", async label => {
+      const kept = await evalInAppFrame<{ mark: number; text: string }>(page!, `({ mark: window.__sameEditor, text: document.querySelector(".cm-content")?.textContent ?? "" })`);
+      expect([label, kept.mark, kept.text.includes("UNSAVED_KEEP")]).toEqual([label, 1, true]);
+    });
+    // Edited, with several rows selected in the tree: the text stays, and the selection is let go.
+    const several = `document.querySelectorAll('.explorer-tree-pane [aria-selected="true"]').length`;
+    await page!.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.explorer-tree-pane [data-tree-id]')].filter(r => r.getAttribute("aria-selected") !== "true").slice(0, 2);
+      for (const r of rows) r.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    })()`);
+    expect(await page!.until(`${several} >= 2`)).toBe(true);
+    await across("edited, rows selected", async label => {
+      const kept = await evalInAppFrame<{ mark: number; text: string }>(page!, `({ mark: window.__sameEditor, text: document.querySelector(".cm-content")?.textContent ?? "" })`);
+      expect([label, kept.mark, kept.text.includes("UNSAVED_KEEP")]).toEqual([label, 1, true]);
+    });
+    expect(await page!.evaluate<number>(several)).toBe(1);
+    // Read, chosen in the tree; the phone's way back then leads to its folder.
+    const treeFile = (await atom!.kernel.create({ parent_id: listFolderId, doc: { name: "a-across.md", type: "atom.file.markdown", text: "across\n" } })).id;
+    await page!.go(`${origin}/atoms/${listFolderId}`);
+    expect(await clickWhen(page!, `document.querySelector('[data-tree-id="${treeFile}"]')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+    await page!.evaluate(`window.__origFrame = document.querySelector("iframe.app-frame")`);
+    await across("read, chosen in the tree", async () => {});
+    await setDesktop(page!, 600, 800);
+    expect(await page!.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".top-bar .back")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".phone-read") === null && location.pathname === "/atoms/${listFolderId}"`)).toBe(true);
+    // Opened from the phone's list it is a step of its own: wide, it stays in the Open surface, and Back leads to its folder.
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.textContent?.includes("a-across.md"))`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
+    await setDesktop(page!, 1280, 800);
+    expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector(".explorer-tree-pane") === null`)).toBe(true);
+    await page!.evaluate(`history.back()`);
+    expect(await page!.until(`document.querySelector(".open-surface") === null && document.querySelector(".explorer-tree-pane") !== null && location.pathname === "/atoms/${listFolderId}"`)).toBe(true);
+    await atom!.kernel.remove(treeFile);
+
     // List view: scrollTop and focused row survive About open -> closed.
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
     await page!.go(`${origin}/atoms/${listFolderId}`);
@@ -455,7 +504,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       return { scrollTop: s.scrollTop, focusedId: target.dataset.listId ?? null };
     })()`);
     expect(listBefore.focusedId).not.toBeNull();
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     await nextFrames(page!, 2);
     const listOpen = await page!.evaluate<{ same: boolean; scrollTop: number; focusedId: string | null }>(`({
@@ -470,7 +519,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     // Tiles view: scrollTop survives About closed -> open (same DOM node, zero remount).
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
     expect(await page!.until(`document.querySelectorAll('[data-tile-id]').length >= 10`)).toBe(true);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
     const tilesBefore = await page!.evaluate<number>(`(() => {
       const s = document.querySelector('.atoms-tiles-pane');
@@ -479,7 +528,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       return s.scrollTop;
     })()`);
     expect(tilesBefore).toBeGreaterThan(50);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     await nextFrames(page!, 2);
     const tilesAfter = await page!.evaluate<{ same: boolean; scrollTop: number }>(`({
@@ -496,7 +545,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
     await openExplorerOnNote(page!, origin);
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     await assertFrameAligned(page!, "1280-initial-about-30");
 
@@ -588,7 +637,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await setDesktop(page!, 1000, 800);
     await openExplorerOnNote(page!, origin);
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     await assertFrameAligned(page!, "1000-initial");
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="tree"]').focus()`);
@@ -601,7 +650,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await setDesktop(page!, 1280, 800);
     await page!.go(`${origin}/atoms/${noteId}`);
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null`)).toBe(true);
     expect(await page!.until(`(() => {
       const b = document.querySelector('.app-frame-box')?.getBoundingClientRect();
@@ -623,8 +672,8 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
     const baseW = await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`);
     expect(baseW).toBeGreaterThan(220);
-    expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
-    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-bar-actions .explorer-action-btn')].find(b => b.textContent?.trim() === "Continue draft")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.atoms-bar-actions .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
     let cmReady = false;
     for (let i = 0; i < 40 && !cmReady; i++) {
       // timer-wait: wait for CodeMirror to mount inside sandboxed editor iframe
@@ -679,13 +728,13 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.evaluate<boolean>(`document.body.classList.contains("split-dragging")`)).toBe(false);
 
     // Closing About while dragging About divider cleans up body.split-dragging cleanly.
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null`)).toBe(true);
     const ip = await handlePoint(page!, '.split-handle[data-split-name="info"]');
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: ip.x, y: ip.y, button: "left", buttons: 1, clickCount: 1 });
     await mouseMoveSteps(page!, ip.x, ip.x - 40, ip.y, 3);
     expect(await page!.evaluate<boolean>(`document.body.classList.contains("split-dragging")`)).toBe(true);
-    await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: ip.x - 40, y: ip.y, button: "left", buttons: 0, clickCount: 1 });
     await nextFrames(page!, 2);
@@ -721,17 +770,17 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(ariaBefore.text).toMatch(/^\d+ pixels$/);
 
     // Opening About tightens tree aria-valuemax; closing widens it again.
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null`)).toBe(true);
     await nextFrames(page!, 2);
     const maxWithAbout = await page!.evaluate<number>(`Number(document.querySelector('.split-handle[data-split-name="tree"]').getAttribute("aria-valuemax"))`);
     expect(maxWithAbout).toBeLessThan(ariaBefore.max - 150);
-    expect(await page!.evaluate<string | null>(`document.querySelector('.split-handle[data-split-name="info"]').getAttribute("aria-label")`)).toBe("Width of About");
+    expect(await page!.evaluate<string | null>(`document.querySelector('.split-handle[data-split-name="info"]').getAttribute("aria-label")`)).toBe("Width of Info");
     const infoStart = await page!.evaluate<number>(`Math.round(document.querySelector('.atoms-info-pane').getBoundingClientRect().width)`);
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="info"]').focus()`);
     await dispatchKey(page!, "ArrowLeft", "ArrowLeft", 37);
     expect(await page!.until(`Math.round(document.querySelector('.atoms-info-pane').getBoundingClientRect().width) > ${infoStart + 8}`)).toBe(true);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
     await nextFrames(page!, 2);
     expect(await page!.evaluate<number>(`Number(document.querySelector('.split-handle[data-split-name="tree"]').getAttribute("aria-valuemax"))`)).toBeGreaterThan(maxWithAbout + 150);
@@ -793,7 +842,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ tree: 11, info: 15 }))`);
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
     await openExplorerOnNote(page!, origin);
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
     expect(await page!.until(`document.querySelector('.tree-row[data-tree-id]') !== null`)).toBe(true);
     await page!.evaluate(`(() => { const r = document.querySelector('.tree-row[data-tree-id="${rootDir}"][aria-expanded="false"]'); if (r) r.click(); })()`);
@@ -843,8 +892,8 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(kv.bad).toBe(0);
 
     // Draft row shows a dot (8x8 px, text "Draft" preserved) when tree is narrow (11 rem), and clears "…" when wide.
-    expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
-    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-bar-actions .explorer-action-btn')].find(b => b.textContent?.trim() === "Continue draft")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.atoms-bar-actions .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
     let cmReady = false;
     for (let i = 0; i < 40 && !cmReady; i++) {
       // timer-wait: wait for CodeMirror to mount inside sandboxed editor iframe
@@ -864,7 +913,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(dotGeo).toEqual({ w: 8, h: 8, text: "Draft" });
 
     // Close About so maxPx has room for the whole draft row name, then double-click once from 11 rem (while Draft is a dot).
-    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
     await nextFrames(page!, 2);
     const tp = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
@@ -1107,7 +1156,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
     await openExplorerOnNote(page!, origin);
-    await page!.evaluate(`if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
     await page!.evaluate(`(() => { for (const r of document.querySelectorAll('.tree-row[aria-expanded="true"]')) { if (r.textContent?.includes("ScrollList")) r.querySelector('.tree-toggle')?.click(); } })()`);
     await page!.evaluate(`(() => { const n = [...document.querySelectorAll('.tree-row')].find(r => r.textContent?.includes("Very Long Quarterly Planning Note.md")); if (!n) { for (const r of document.querySelectorAll('.tree-row[aria-expanded="false"]')) r.click(); } })()`);
@@ -1177,7 +1226,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     // 3. About reset interrupted by a third click restores default 300 px.
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ info: 22 }));`);
     await openExplorerOnNote(page!, origin);
-    await page!.evaluate(`if (!document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="About"]').click()`);
+    await page!.evaluate(`if (!document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Info"]').click()`);
     expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null && Math.abs(Math.round(document.querySelector('.atoms-info-pane').getBoundingClientRect().width) - 352) <= 2`)).toBe(true);
     const restoreAboutAnim = await widenPaneAnimations(page!, 6);
     try {

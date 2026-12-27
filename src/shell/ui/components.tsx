@@ -93,7 +93,7 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
  * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
  * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
  */
-export function TopBar({ title, back, actions, search, quiet, heading = true, lead }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean }) {
+export function TopBar({ title, back, actions, search, quiet, heading = true, lead, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; ownHeading?: boolean }) {
   const barRef = useRef<HTMLElement>(null);
   const [chevronOnly, setChevronOnly] = useState(false);
 
@@ -134,6 +134,8 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
       </div>
       {title === "" || title === null || title === undefined ? (
         <span class="top-bar-title-none" />
+      ) : lead && ownHeading ? (
+        <div class="top-bar-lead">{title}</div>
       ) : heading ? (
         <h1 class="top-bar-title" tabindex={-1}>
           {title}

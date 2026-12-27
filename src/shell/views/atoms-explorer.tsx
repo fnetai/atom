@@ -3,6 +3,7 @@
 // walking, Draft marks from `/api/v1/me/drafts`, and automatic tree folding when content would
 // narrow below 26.25 rem (420 CSS px).
 
+import { batch } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { again } from "../address";
 import {
@@ -11,11 +12,13 @@ import {
   ensureFolderLoaded,
   enterFolder,
   expandedIds,
+  focusChosenSeq,
   foldersVersion,
   getFolderEntry,
   loadMoreFolder,
   openAtom,
   orderChangeSeq,
+  pendingFocusChosen,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -32,7 +35,7 @@ import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kind
 import { nameOf } from "../names";
 import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
-import { chosenAtom, chosenId, embeddedExplorerActive, notice, way, type AtomSeen } from "../state";
+import { chosenAtom, chosenId, embeddedExplorerActive, findViewTitle, lateFocusOrigin, notice, way, type AtomSeen } from "../state";
 import { Banner, Button, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import {
@@ -60,7 +63,9 @@ import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
-import { AtomsContent } from "./atoms-content";
+import { AtomsContent, useContentBar } from "./atoms-content";
+import { AtomsFolderRows } from "./atoms-list";
+import { TreeToggleIcon } from "../ui/icons";
 import { useSelectionTargets } from "./atoms-selection-bar";
 
 function DelayedTreeLoading({ level }: { level: number }) {
@@ -335,11 +340,15 @@ export function AtomsExplorer() {
   const atomEntries = useMemo(() => nodes.filter((n): n is TreeAtomNode => n.kind === "atom"), [nodes]);
   const { prev, next } = siblingNavOf(atomEntries.map(n => n.atom));
   const stepToTreeAtom = (target: AtomSeen) => {
+    const wasInTree = treePaneRef.current?.contains(document.activeElement) === true;
     const hit = atomEntries.find(n => n.atom.id === target.id);
     if (hit !== undefined) {
       selectAtom(hit.atom, { immediate: true, parentPath: hit.path.slice(0, -1) });
     } else {
       selectAtom(target, { immediate: true });
+    }
+    if (wasInTree) {
+      focusRow(treeScrollRef.current, "data-tree-id", target.id);
     }
   };
 
@@ -583,7 +592,15 @@ export function AtomsExplorer() {
     resolveTarget: () => {
       const findAtomIdx = (id: string | null) => (id === null ? -1 : nodes.findIndex(n => n.kind === "atom" && n.atom.id === id));
       let targetIdx = findAtomIdx(activeId);
-      if (targetIdx < 0) targetIdx = findAtomIdx(placeEndId);
+      if (targetIdx < 0) {
+        // What is shown has no row in the tree (its folder is longer than what is loaded, or may not be listed): no other
+        // row takes the focus, or a key such as the Bin's would act on an atom one is not looking at.
+        targetIdx = findAtomIdx(displayAtom?.id ?? null);
+        if (targetIdx < 0 && displayAtom !== null && displayAtom.id !== rootFolder?.id) {
+          const title = findViewTitle();
+          return title === null ? null : { el: title };
+        }
+      }
       if (targetIdx < 0) targetIdx = nodes.findIndex(n => n.kind === "atom");
       if (targetIdx < 0) return null;
       const node = nodes[targetIdx];
@@ -601,6 +618,26 @@ export function AtomsExplorer() {
       };
     },
   });
+
+  // UX4: what is shown has its row in sight, also where the title and not the row has the focus (from Home or Search).
+  // Once for each choice and each time the tree is shown again, so a tree scrolled by hand stays where it was put.
+  const broughtRef = useRef<string | null>(null);
+  const shownId = displayAtom?.id ?? null;
+  useEffect(() => {
+    if (treeHidden || shownId === null) {
+      broughtRef.current = null;
+      return;
+    }
+    const scroller = treeScrollRef.current;
+    if (broughtRef.current === shownId || pathLoading || scroller === null) return;
+    const idx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === shownId);
+    if (idx < 0) return;
+    broughtRef.current = shownId;
+    const top = idx * rowHeight;
+    if (top + rowHeight <= scroller.scrollTop || top >= scroller.scrollTop + scroller.clientHeight) {
+      scroller.scrollTop = Math.max(0, top - Math.floor((scroller.clientHeight - rowHeight) / 2));
+    }
+  }, [shownId, treeHidden, pathLoading, nodes.length, foldersVersion.value]);
 
   // Dismiss narrow overlay tree on Escape and restore focus to the tree toggle button.
   useEffect(() => {
@@ -759,7 +796,8 @@ export function AtomsExplorer() {
                         if (consumeLongPress()) return;
                         if (ev.metaKey || ev.ctrlKey) {
                           ev.preventDefault();
-                          toggleMultiSelect(node.atom, activeId);
+                          const ancestors = new Set(node.path.slice(0, -1).map(a => a.id));
+                          toggleMultiSelect(node.atom, chosenId.value, true, ancestors);
                           return;
                         }
                         if (ev.shiftKey) {
@@ -835,6 +873,33 @@ export function AtomsExplorer() {
     </aside>
   ) : null;
 
+  const bar = useContentBar(displayAtom);
+
+  const folderContent =
+    displayAtom !== null &&
+    isFolder(displayAtom) &&
+    !(isProtectedFolder(displayAtom, displayPath.at(-2)) && protectedAppOf(displayAtom, displayPath.at(-2)) === null) ? (
+      <AtomsFolderRows
+        folder={displayAtom}
+        folderPath={displayPath}
+        make={making.may ? making.open : undefined}
+        onOpen={atom => {
+          lateFocusOrigin.current = document.activeElement as HTMLElement | null;
+          batch(() => {
+            clearSelection();
+            if (!expanded.has(displayAtom.id)) toggleFolderExpanded(displayAtom.id, true);
+            if (isFolder(atom)) {
+              setPressedFolderId(atom.id);
+              toggleFolderExpanded(atom.id, true);
+            }
+            selectAtom(atom, { immediate: true, parentPath: displayPath, push: true });
+            pendingFocusChosen.value = true;
+            focusChosenSeq.value++;
+          });
+        }}
+      />
+    ) : undefined;
+
   const contentEl = (
     <AtomsContent
       atom={displayAtom}
@@ -843,9 +908,23 @@ export function AtomsExplorer() {
       next={next}
       onStep={stepToTreeAtom}
       openSurface={false}
-      treeHidden={treeHidden}
-      onToggleTree={handleToggleTree}
+      bar={bar}
+      folderContent={folderContent}
     />
+  );
+
+  const treeToggleBtn = (
+    <button
+      type="button"
+      class="atoms-tool-btn"
+      data-tree-toggle=""
+      aria-label={treeHidden ? "Show tree" : "Hide tree"}
+      title={treeHidden ? "Show tree" : "Hide tree"}
+      aria-expanded={!treeHidden ? "true" : "false"}
+      onClick={handleToggleTree}
+    >
+      <TreeToggleIcon />
+    </button>
   );
 
   const infoOpenNow = isInfoPanelOpen();
@@ -856,10 +935,10 @@ export function AtomsExplorer() {
       own="var(--info-width)"
       min="var(--info-min)"
       restMin="var(--content-min)"
-      label="Width of About"
+      label="Width of Info"
       controlsId="atoms-info-pane"
       print
-      pane={infoOpenNow ? <AtomsInfoPanel hideOpen /> : null}
+      pane={infoOpenNow ? <AtomsInfoPanel hideOpen={displayAtom !== null && !isFolder(displayAtom)} /> : null}
     >
       {contentEl}
       <ActionsWaitingOverlay inline />
@@ -868,7 +947,20 @@ export function AtomsExplorer() {
 
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
+      <AtomsBar
+        path={folderPath}
+        crumbsPath={displayPath}
+        omitMoreWhenTight={displayAtom !== null && !isFolder(displayAtom)}
+        leadControls={treeToggleBtn}
+        meta={bar.meta}
+        editAction={bar.editAction}
+        canMake={making.may}
+        newPending={making.pending}
+        onMake={making.open}
+        onMakeFile={making.openFile}
+        protectedAction={protectedAction}
+        binVisible={!treeHidden && focused === null}
+      />
       <AtomsBanners waiting={false} />
       {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}

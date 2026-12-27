@@ -1,13 +1,14 @@
 // UX1, UX9, UX11, UX22, MK3, FL2: shared desktop/tablet Atoms top bar (leading-edge crumbs,
-// four-view switcher, About toggle, options sheet, + New folder), banners, trailing About
+// four-view switcher, Info toggle, options sheet, + New folder), banners, trailing Info
 // panel, empty folder state, and FL4 protected-folder list helper.
 
 import type { ComponentChildren } from "preact";
+import { effect, untracked } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { again, go } from "../address";
 import { onSignOutClean } from "../announce";
 import {
-  changeOrder,
+  chosenSettled,
   contentState,
   focusChosenSeq,
   infoChoice,
@@ -19,16 +20,28 @@ import {
   selectAtom,
   switchAtomsView,
 } from "../atoms-store";
-import { actionDialog, isMacPlatform, openBinPlace } from "../atoms-actions";
-import { changingActionsWaiting, makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
+import {
+  actionDialog,
+  clearSelection,
+  endSelection,
+  executeDuplicate,
+  executeMoveToBin,
+  isMacPlatform,
+  openBinPlace,
+  resolveActionsForTargets,
+  selectedIds,
+  type ResolvedActionGroup,
+} from "../atoms-actions";
+import { changingActionsWaiting, makeableIn, marked, plainShown, selectionTargets, sheetOpen, focusRow, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { focusOn, focusShown } from "../focus";
 import { runFocusAction } from "../focus-load";
 import { canFocusFolder, isFolder } from "../kinds";
+import { lazyPart } from "../lazy-part";
 import { canApplyLateFocus } from "../late-focus";
 import { MY_ATOMS, nameOf } from "../names";
 import { keyScrolledThisVisit } from "../panes";
-import { atomsOrder, atomsView, setShowSystemAtoms, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "../prefs";
+import { atomsView, type AtomsViewMode } from "../prefs";
 import {
   openProtectedApp,
   openProtectedItem,
@@ -37,13 +50,13 @@ import {
   protectedOpenLabel,
   type ProtectedListed,
 } from "../protected";
-import { asking, atomsOpen, chosenAtom, chosenId, finding, me, notice, openFind, seeking, way, type AtomSeen } from "../state";
+import { asking, atomsOpen, chosenAtom, chosenId, findViewTitle, finding, me, notice, openFind, seeking, way, type AtomSeen } from "../state";
+import { AgentIcon } from "../ui/agent-icon";
 import { Banner, Button, IconButton, InfoIcon, List, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
 import { Row } from "../ui/row";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
 import {
-  BinIcon,
   ColumnsViewIcon,
   DotsIcon,
   ExplorerViewIcon,
@@ -54,7 +67,6 @@ import {
 } from "../ui/icons";
 import { finePointer, listPanelDefault } from "../ui/atoms-layout";
 import { atomsWide, columns } from "../ui/layout";
-import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { said } from "../words";
 import { MovedBanner, NewFolderSheet } from "./changes";
@@ -66,28 +78,46 @@ export function crumbsOf(path: readonly AtomSeen[]): Crumb[] {
   if (focusedId !== null) {
     const focusIdx = path.findIndex(a => a.id === focusedId);
     if (focusIdx >= 0) {
-      const sub = path.slice(focusIdx);
-      if (sub.length <= 1) return [];
-      return sub.map((atom, i) => ({
-        key: atom.id,
-        label: plainShown(nameOf(atom)),
-        current: i === sub.length - 1,
-        onClick: () => {
-          atomsOpen.value = false;
-          go({ place: "atoms", id: atom.id }, { chosen: null, open: false });
-        },
-      }));
+      const inside = path.slice(focusIdx + 1);
+      if (inside.length === 0) return [];
+      // The folder in focus is the first step, the way back up to it; a file right in it needs none, its name says it all.
+      const sub = inside.length === 1 && !isFolder(inside[0]!) ? inside : path.slice(focusIdx);
+      return sub.map((atom, i) => {
+        const text = plainShown(nameOf(atom));
+        const isLast = i === sub.length - 1;
+        const folder = isFolder(atom);
+        return {
+          key: atom.id,
+          label: text,
+          text,
+          current: isLast,
+          onClick: isLast && !folder
+            ? undefined
+            : () => {
+                atomsOpen.value = false;
+                go({ place: "atoms", id: atom.id }, { chosen: null, open: false });
+              },
+        };
+      });
     }
   }
-  const steps: Crumb[] = path.map((atom, i) => ({
-    key: atom.id,
-    label: plainShown(nameOf(atom)),
-    current: i === path.length - 1,
-    onClick: () => {
-      atomsOpen.value = false;
-      go({ place: "atoms", id: atom.id }, { chosen: null, open: false });
-    },
-  }));
+  const steps: Crumb[] = path.map((atom, i) => {
+    const text = plainShown(nameOf(atom));
+    const isLast = i === path.length - 1;
+    const folder = isFolder(atom);
+    return {
+      key: atom.id,
+      label: text,
+      text,
+      current: isLast,
+      onClick: isLast && !folder
+        ? undefined
+        : () => {
+            atomsOpen.value = false;
+            go({ place: "atoms", id: atom.id }, { chosen: null, open: false });
+          },
+    };
+  });
   const isMinePath =
     path.length > 0 && me.value?.directory !== null && me.value?.directory !== undefined && path[0]!.id === me.value.directory;
   return mineOnly.value && isMinePath
@@ -177,7 +207,8 @@ export interface PlaceFocusSpec {
    * - `{ scrollTop, query }` if virtualized so we scroll first and then query,
    * - `null` when the folder is empty (focuses `container` itself).
    */
-  resolveTarget: () => { el: HTMLElement } | { scrollTop: number; query: () => HTMLElement | null } | null;
+  /** The row to focus: `chosen`'s own, null where it has none; the first row where nothing in the list is chosen. */
+  resolveTarget: (chosen: string | null) => { el: HTMLElement } | { scrollTop: number; query: () => HTMLElement | null } | null;
   /** Reactive dependencies triggering re-evaluation while waiting for load or choice. */
   deps: readonly unknown[];
 }
@@ -186,7 +217,8 @@ export interface PlaceFocusSpec {
  * UX4, UX1: single unified desktop/tablet place-focus rule across Explorer, List, Tiles, and Columns.
  * When Atoms draws a place (reload, enter folder, Back, or mouse/Space view switch), focus goes to:
  * - the chosen row,
- * - with no choice (or missing after load): the place's own row in Explorer, or the first row in other views,
+ * - with no choice (or one that is gone after load): the place's own row in Explorer, or the first row in other views,
+ * - in Explorer, where what is shown has no row in the tree: the title, never another row,
  * - in an empty folder: the list/tree/column container itself.
  * Waits while the folder holding the target is still loading, and never steals focus if the person
  * moved focus elsewhere in the meantime.
@@ -198,23 +230,47 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   const wide = atomsWide.value;
   const isSeeking = seeking.value;
   const isSearchingChosen = searchingChosen.value !== null;
+  const awaitingChosen = chosenId.value !== null && chosenAtom.value?.id !== chosenId.value && chosenSettled.value !== chosenId.value;
   const hasLevels = levels.value !== null;
   const awaitingWay = way.value.length === 0 && typeof location !== "undefined" && location.pathname.startsWith("/atoms/");
   const specRef = useRef(spec);
   specRef.current = spec;
+  const mountedRef = useRef(true);
+  const activeWishRef = useRef(focusSeq);
+  activeWishRef.current = focusSeq;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!wantFocus || !wide || !pendingFocusChosen.value) return;
     const { hidden, loading, containerRef, scrollContainerRef, resolveTarget } = specRef.current;
-    if (hidden) return;
+    if (hidden) {
+      if (!canMovePlaceFocus(null)) {
+        pendingFocusChosen.value = false;
+        return;
+      }
+      if (isSeeking || isSearchingChosen || awaitingChosen || !hasLevels || awaitingWay || loading) return;
+      const title = findViewTitle();
+      if (title === null) return;
+      pendingFocusChosen.value = false;
+      title.focus({ preventScroll: true });
+      return;
+    }
     const container = containerRef.current;
     if (!canMovePlaceFocus(container)) {
       pendingFocusChosen.value = false;
       return;
     }
-    if (isSeeking || isSearchingChosen || !hasLevels || awaitingWay || loading) return;
+    if (isSeeking || isSearchingChosen || awaitingChosen || !hasLevels || awaitingWay || loading) return;
     if (container === null) return;
 
-    const target = resolveTarget();
+    // UX4: what is chosen here but has no row (one far down, not read yet) gives the focus to the view, never to the first row.
+    const id = chosenId.value;
+    const wished = id === null || way.value.some(a => a.id === id) ? null : id;
+    const target = resolveTarget(wished);
     pendingFocusChosen.value = false;
 
     if (target === null) {
@@ -230,8 +286,9 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
     }
     const scroller = scrollContainerRef?.current ?? container;
     scroller.scrollTop = target.scrollTop;
+    const seq = focusSeq;
     const focusAfterScroll = () => {
-      if (!canMovePlaceFocus(container)) return;
+      if (!mountedRef.current || activeWishRef.current !== seq || !canMovePlaceFocus(container)) return;
       const el = target.query();
       if (el !== null) el.focus({ preventScroll: true });
       else container.focus({ preventScroll: true });
@@ -241,14 +298,37 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
       immediate.focus({ preventScroll: true });
     } else {
       requestAnimationFrame(() => {
-        if (!canMovePlaceFocus(container)) return;
+        if (!mountedRef.current || activeWishRef.current !== seq || !canMovePlaceFocus(container)) return;
         const el = target.query();
         if (el !== null) el.focus({ preventScroll: true });
         else requestAnimationFrame(focusAfterScroll);
       });
     }
-  }, [wantFocus, focusSeq, askClosed, wide, isSeeking, isSearchingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
+  }, [wantFocus, focusSeq, askClosed, wide, isSeeking, isSearchingChosen, awaitingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
+
+/**
+ * MK11: where one folder fills the view (List, Tiles), what was selected in it is let go when
+ * another folder is shown, however one comes to it: also by a way that takes the view away
+ * while the place is looked for (Search, the side bar), so the view itself cannot remember it.
+ */
+let folderShown = activeFolderPath(way.peek()).at(-1)?.id ?? null;
+effect(() => {
+  const id = activeFolderPath(way.value).at(-1)?.id ?? null;
+  if (id === folderShown) return;
+  folderShown = id;
+  untracked(() => {
+    if (atomsWide.value && (atomsView.value === "list" || atomsView.value === "tiles")) clearSelection();
+  });
+});
+
+/** MK11: a phone selects rows in a way of its own, so what is selected is let go when the window crosses a phone's width. */
+let wideShown = atomsWide.peek();
+effect(() => {
+  if (atomsWide.value === wideShown) return;
+  wideShown = atomsWide.value;
+  untracked(clearSelection);
+});
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */
 const canMakeCache = new Map<string, boolean>();
@@ -267,6 +347,7 @@ export function useNewFolder(path: readonly AtomSeen[]) {
   const setOpen = (yes: boolean) => (sheetOpen.value = yes && folder !== undefined ? { sheet: "new", of: folder.id } : null);
   const resolved = held["atom.create"] ?? (folder !== undefined ? canMakeCache.get(folder.id) : undefined);
   const may = makeable && resolved === true;
+  const pending = makeable && resolved === undefined;
   const openFile = () => {
     if (folder !== undefined) actionDialog.value = { kind: "new-file", folder, parentPath: path };
   };
@@ -284,7 +365,7 @@ export function useNewFolder(path: readonly AtomSeen[]) {
         }}
       />
     ) : null;
-  return { may, open: () => setOpen(true), openFile, sheet };
+  return { may, pending, open: () => setOpen(true), openFile, sheet };
 }
 
 /** UX15: empty folder state (whole view or compact inline line). */
@@ -315,124 +396,18 @@ const VIEW_MODES: ReadonlyArray<{ id: AtomsViewMode; label: string; icon: () => 
   { id: "explorer", label: "Explorer", icon: () => <ExplorerViewIcon /> },
 ];
 
-/** Desktop & Tablet options sheet: ordering (Name / Changed / Kind) + Show/Hide system atoms. */
-export function AtomsOptionsSheet({
-  onClose,
-  onAbout,
-  showAbout,
-  onSelect,
-  onFocus,
-  onLeaveFocus,
-  onBin,
-}: {
-  onClose: () => void;
-  onAbout?: () => void;
-  showAbout?: boolean;
-  onSelect?: () => void;
-  onFocus?: () => void;
-  onLeaveFocus?: () => void;
-  onBin?: () => void;
-}) {
-  const order = atomsOrder.value;
-  const shown = showSystemAtoms.value;
-  const orderLabel = (by: AtomsOrder["by"], base: string) => {
-    if (order.by !== by) return base;
-    return `${base} (${order.dir === "asc" ? "A–Z" : "Z–A"})`;
-  };
-  const changedLabel =
-    order.by === "changed" ? `Order by Last changed (${order.dir === "desc" ? "newest first" : "oldest first"})` : "Order by Last changed";
-  return (
-    <Sheet title="Options" titleHidden cancel="Cancel" onClose={onClose}>
-      <List label="Order by" inset>
-        <Row
-          title={orderLabel("name", "Order by Name")}
-          checked={order.by === "name"}
-          onClick={() => {
-            onClose();
-            changeOrder("name");
-          }}
-        />
-        <Row
-          title={changedLabel}
-          checked={order.by === "changed"}
-          onClick={() => {
-            onClose();
-            changeOrder("changed");
-          }}
-        />
-        <Row
-          title={orderLabel("kind", "Order by Kind")}
-          checked={order.by === "kind"}
-          onClick={() => {
-            onClose();
-            changeOrder("kind");
-          }}
-        />
-      </List>
-      {onBin ? (
-        <List label="Bin" inset>
-          <Row
-            title="Bin"
-            icon={<BinIcon />}
-            onClick={() => {
-              onClose();
-              onBin();
-            }}
-          />
-        </List>
-      ) : null}
-      <List label="Atoms options" inset>
-        {onFocus ? (
-          <Row
-            title="Focus"
-            onClick={() => {
-              onClose();
-              onFocus();
-            }}
-          />
-        ) : onLeaveFocus ? (
-          <Row
-            title="Leave Focus"
-            onClick={() => {
-              onClose();
-              onLeaveFocus();
-            }}
-          />
-        ) : null}
-        {onSelect ? (
-          <Row
-            title="Select"
-            onClick={() => {
-              onClose();
-              onSelect();
-            }}
-          />
-        ) : null}
-        {showAbout && onAbout ? (
-          <Row
-            title="About"
-            onClick={() => {
-              onAbout();
-              onClose();
-            }}
-          />
-        ) : null}
-        <Row
-          title={shown ? "Hide system atoms" : "Show system atoms"}
-          onClick={() => {
-            onClose();
-            void setShowSystemAtoms(!shown);
-          }}
-        />
-      </List>
-    </Sheet>
-  );
-}
+import type { AtomsOptionsSheetProps } from "./atoms-menu";
+
+/** Lazy wrapper keeping `AtomsOptionsSheet` inside `atoms-menu` so the Atoms entry chunk stays within SH4, with retry on chunk failure. */
+export const AtomsOptionsSheet = lazyPart<AtomsOptionsSheetProps>({
+  load: () => import("./atoms-menu").then(m => m.AtomsOptionsSheet),
+  waiting: null,
+});
 
 /**
  * UX1, UX22: Desktop & Tablet Atoms top bar.
- * Leading-edge breadcrumbs on the left; 4-view segmented switcher, About toggle, Options, and + New on the right.
- * On Tablet (`!columns.value`), inactive view segments collapse to icons while the active view keeps its label.
+ * Leading-edge breadcrumbs on the left; 4-view segmented switcher, Info toggle, Options, and + New on the right.
+ * On Tablet (`!columns.value`), the view segments are icons.
  */
 /** Computes whether the trailing Information panel is shown for List/Tiles/Explorer/Open. */
 export function isInfoPanelOpen(): boolean {
@@ -453,41 +428,65 @@ export function toggleInfoPanel(): void {
   }
 }
 
-function LazyNewItemMenu(props: {
+const LazyNewItemMenu = lazyPart<{
   anchorEl: HTMLElement | null;
   onNewFile: () => void;
   onNewFolder: () => void;
   onClose: () => void;
-}) {
-  const [Comp, setComp] = useState<typeof import("./atoms-menu").NewItemMenu | null>(null);
-  useEffect(() => {
-    let gone = false;
-    void import("./atoms-menu").then(m => {
-      if (!gone) setComp(() => m.NewItemMenu);
-    });
-    return () => {
-      gone = true;
-    };
-  }, []);
-  return Comp !== null ? <Comp {...props} /> : null;
+}>({
+  load: () => import("./atoms-menu").then(m => m.NewItemMenu),
+  waiting: null,
+});
+
+export interface AtomsBarEditAction {
+  /** `"held"` keeps the button's place, unseen, while it is not known yet whether the file may be edited. */
+  mode: "edit" | "done" | "held";
+  label?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}
+
+export interface AtomsBarMeta {
+  when: string;
+  by: string;
+  byAgent?: boolean;
+  byHiddenAgent?: boolean;
+  byTitle?: string;
+  label: string;
 }
 
 export function AtomsBar({
   path,
+  crumbsPath,
+  omitMoreWhenTight = false,
+  leadControls,
+  meta,
+  editAction,
   canMake,
+  newPending = false,
   onMake,
   onMakeFile,
   protectedAction,
   infoActive: infoActiveProp,
   onToggleInfo,
+  binVisible = false,
+  fallback = false,
 }: {
   path: readonly AtomSeen[];
+  crumbsPath?: readonly AtomSeen[];
+  omitMoreWhenTight?: boolean;
+  leadControls?: ComponentChildren;
+  meta?: AtomsBarMeta | null;
+  editAction?: AtomsBarEditAction | null;
   canMake: boolean;
+  newPending?: boolean;
   onMake: () => void;
   onMakeFile?: () => void;
   protectedAction?: { label: string; onClick: () => void };
   infoActive?: boolean;
   onToggleInfo?: () => void;
+  binVisible?: boolean;
+  fallback?: boolean;
 }) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [newMenuEl, setNewMenuEl] = useState<HTMLElement | null>(null);
@@ -496,7 +495,7 @@ export function AtomsBar({
   const infoActive = infoActiveProp ?? isInfoPanelOpen();
   const toggleInfo = onToggleInfo ?? toggleInfoPanel;
   const inFocus = focusShown.value;
-  const crumbs = crumbsOf(path);
+  const crumbs = crumbsOf(crumbsPath ?? path);
   const folderSet = activeFolderPath(path);
   const folder = folderSet.at(-1);
   const offerFocus = !inFocus && !protectedAction && folder !== undefined && canFocusFolder(folder, folderSet.at(-2));
@@ -508,26 +507,160 @@ export function AtomsBar({
 
   // Keep keyboard focus on the activated view button when the newly mounted view's AtomsBar renders (radio-group feel).
   useEffect(() => {
+    if (fallback) return;
     const targetView = pendingFocusViewBtn.value;
     if (targetView === null || targetView !== atomsView.value) return;
     pendingFocusViewBtn.value = null;
     const btn = document.querySelector<HTMLElement>(`.view-switch-btn[data-view="${CSS.escape(targetView)}"]`);
     btn?.focus({ preventScroll: true });
-  }, []);
+  }, [fallback]);
+
+  const showWhenRaw = Boolean(fullLabels && meta?.when);
+  const showByRaw = Boolean(meta?.by);
+  const leadRef = useRef<HTMLSpanElement>(null);
+  const metaRef = useRef<HTMLSpanElement>(null);
+  const whenRef = useRef<HTMLSpanElement>(null);
+  const byRef = useRef<HTMLSpanElement>(null);
+  const byTextRef = useRef<HTMLSpanElement>(null);
+  const hideByBelowRef = useRef<number | null>(null);
+  const hideWhenBelowRef = useRef<number | null>(null);
+  const [byTooNarrow, setByTooNarrow] = useState(false);
+  const [whenTooNarrow, setWhenTooNarrow] = useState(false);
+
+  useEffect(() => {
+    if (!showByRaw && !showWhenRaw) {
+      hideByBelowRef.current = null;
+      hideWhenBelowRef.current = null;
+      setByTooNarrow(false);
+      setWhenTooNarrow(false);
+      return;
+    }
+    const lead = leadRef.current;
+    if (lead === null || typeof ResizeObserver === "undefined") return;
+    const check = () => {
+      const leadW = lead.clientWidth;
+      const metaEl = metaRef.current;
+      const whenEl = whenRef.current;
+      const byEl = byRef.current;
+      const byTextEl = byTextRef.current;
+      const whenClipped =
+        whenEl !== null &&
+        metaEl !== null &&
+        (whenEl.scrollWidth > whenEl.clientWidth + 0.5 ||
+          metaEl.scrollWidth > metaEl.clientWidth + 0.5 ||
+          whenEl.getBoundingClientRect().right > metaEl.getBoundingClientRect().right + 0.5);
+      const byClipped =
+        byEl !== null &&
+        byTextEl !== null &&
+        byTextEl.scrollWidth > byTextEl.clientWidth + 0.5 &&
+        byEl.getBoundingClientRect().width < 48;
+
+      if (byEl !== null && (byClipped || whenClipped)) {
+        hideByBelowRef.current = leadW + 8;
+        setByTooNarrow(true);
+        return;
+      }
+      if (byEl === null && whenEl !== null && whenClipped) {
+        hideWhenBelowRef.current = leadW + 8;
+        setWhenTooNarrow(true);
+        return;
+      }
+      if (whenEl === null && hideWhenBelowRef.current !== null && leadW > hideWhenBelowRef.current) {
+        hideWhenBelowRef.current = null;
+        setWhenTooNarrow(false);
+        return;
+      }
+      if (byEl === null && hideByBelowRef.current !== null && leadW > hideByBelowRef.current) {
+        hideByBelowRef.current = null;
+        setByTooNarrow(false);
+      }
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(lead);
+    return () => ro.disconnect();
+  }, [showByRaw, showWhenRaw, meta?.by, meta?.when, meta?.byAgent, byTooNarrow, whenTooNarrow]);
+
+  const showBy = showByRaw && !byTooNarrow;
+  // The time alone means one's own change: where another person's name has no room, the time goes with it.
+  const showWhen = showWhenRaw && !whenTooNarrow && (showBy || !showByRaw || meta?.byAgent === true);
+  const showAgentSignOnly = Boolean(meta?.byAgent && !showBy && showWhen);
+  const hasMeta = meta !== null && meta !== undefined && (showWhen || showBy);
+  const leadNode =
+    leadControls || crumbs.length > 0 || hasMeta || !inFocus ? (
+      <span class="atoms-bar-lead" ref={leadRef}>
+        {leadControls}
+        {crumbs.length > 0 ? (
+          <Crumbs items={crumbs} heading={!inFocus} omitMoreWhenTight={omitMoreWhenTight} />
+        ) : !inFocus ? (
+          <h1 class="top-bar-title visually-hidden" tabindex={-1}>
+            Atoms
+          </h1>
+        ) : null}
+        {hasMeta && meta ? (
+          <span ref={metaRef} class={fullLabels ? "atoms-bar-meta" : "atoms-bar-meta narrow"} title={meta.label} aria-label={meta.label}>
+            {showWhen ? (
+              <span class="atoms-bar-when" ref={whenRef}>
+                {meta.when}
+              </span>
+            ) : null}
+            {showWhen && showBy ? <span class="atoms-bar-sep" aria-hidden="true">, </span> : null}
+            {showBy ? (
+              <span class="atoms-bar-by" ref={byRef}>
+                {meta.byAgent ? (
+                  <span class="by-agent" title={meta.byTitle}>
+                    <AgentIcon small />
+                    {meta.byHiddenAgent ? <span class="visually-hidden">agent </span> : null}
+                    <span class="atoms-bar-by-text" ref={byTextRef}>
+                      <bdi dir="auto">{meta.by}</bdi>
+                    </span>
+                  </span>
+                ) : (
+                  <span class="atoms-bar-by-text" ref={byTextRef}>
+                    <bdi dir="auto">{meta.by}</bdi>
+                  </span>
+                )}
+              </span>
+            ) : showAgentSignOnly ? (
+              <span class="atoms-bar-by atoms-bar-by-icon" title={meta.byTitle}>
+                <AgentIcon small />
+                <span class="visually-hidden">agent</span>
+              </span>
+            ) : null}
+          </span>
+        ) : null}
+      </span>
+    ) : null;
 
   return (
     <>
       <TopBar
         lead
-        heading={!inFocus}
-        title={crumbs.length > 0 ? <Crumbs items={crumbs} /> : null}
+        ownHeading
+        heading={false}
+        title={leadNode}
         search={inFocus ? openFind : undefined}
         actions={
           <div class="atoms-bar-actions">
+            {editAction?.mode === "held" ? (
+              <span class="edit-place" aria-hidden="true">
+                {editAction.label ?? "Edit"}
+              </span>
+            ) : editAction ? (
+              <button
+                type="button"
+                class="explorer-action-btn"
+                data-edit-action={editAction.mode}
+                disabled={editAction.disabled}
+                onClick={editAction.onClick}
+              >
+                {editAction.label ?? (editAction.mode === "edit" ? "Edit" : "Done")}
+              </button>
+            ) : null}
             <div class="view-switch" role="group" aria-label="View">
               {VIEW_MODES.map(mode => {
                 const active = currentView === mode.id;
-                const showLabel = fullLabels || active;
+                const showLabel = fullLabels;
                 return (
                   <button
                     key={mode.id}
@@ -558,8 +691,8 @@ export function AtomsBar({
             <button
               type="button"
               class={infoActive ? "atoms-tool-btn active" : "atoms-tool-btn"}
-              aria-label="About"
-              title="About"
+              aria-label="Info"
+              title="Info"
               aria-pressed={infoActive ? "true" : "false"}
               onClick={toggleInfo}
             >
@@ -570,6 +703,8 @@ export function AtomsBar({
               class="atoms-tool-btn"
               aria-label="More"
               title="More"
+              aria-haspopup="dialog"
+              aria-expanded={optionsOpen ? "true" : "false"}
               onClick={() => setOptionsOpen(true)}
             >
               <DotsIcon />
@@ -591,11 +726,19 @@ export function AtomsBar({
                 <PlusIcon />
                 {fullLabels ? <span>New</span> : null}
               </button>
+            ) : newPending ? (
+              <span
+                class={fullLabels ? "atoms-new-btn atoms-new-placeholder" : "atoms-tool-btn atoms-new-icon atoms-new-placeholder"}
+                aria-hidden="true"
+              >
+                <PlusIcon />
+                {fullLabels ? <span>New</span> : null}
+              </span>
             ) : null}
           </div>
         }
       />
-      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} onBin={inFocus ? undefined : openBinPlace} /> : null}
+      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} onBin={inFocus || binVisible ? undefined : openBinPlace} /> : null}
       {newMenuEl !== null ? (
         <LazyNewItemMenu
           anchorEl={newMenuEl}
@@ -608,9 +751,75 @@ export function AtomsBar({
   );
 }
 
-/** Trailing Information panel (`About`) for List, Tiles, Explorer, and Open views — same Open / Read in Explorer controls as Columns. */
+/** Multi-select summary inside the open Info panel: shows count and actions that fit all chosen items. */
+export function MultiSelectInfoPanel() {
+  const published = selectionTargets.value;
+  const targets = published ?? [];
+  const [groups, setGroups] = useState<ResolvedActionGroup[]>([]);
+
+  useEffect(() => {
+    if (targets.length < 2) {
+      setGroups([]);
+      return;
+    }
+    let gone = false;
+    void resolveActionsForTargets(targets, { showShortcuts: false }).then(g => {
+      if (!gone) setGroups(g);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [published]);
+
+  const actions = groups
+    .flatMap(g => g.items)
+    .filter(a => a.id === "duplicate" || a.id === "move" || a.id === "bin");
+  const safeActions = actions.filter(a => !a.danger);
+  const dangerActions = actions.filter(a => a.danger);
+
+  return (
+    <article class="inspector" aria-label={`${targets.length} selected`}>
+      <header class="inspector-head">
+        <h2 class="inspector-name">{`${targets.length} selected`}</h2>
+      </header>
+      <List label="Actions" inset>
+        {safeActions.map(a => (
+          <Row
+            key={a.id}
+            title={a.label}
+            action="accent"
+            onClick={() => {
+              if (a.id === "duplicate") void executeDuplicate(targets);
+              else if (a.id === "move") actionDialog.value = { kind: "batch-move", targets };
+            }}
+          />
+        ))}
+        <Row title="Clear" action="accent" onClick={endSelection} />
+        {dangerActions.map(a => (
+          <Row
+            key={a.id}
+            title={a.label}
+            action="danger"
+            onClick={() => {
+              if (a.id === "bin") void executeMoveToBin(targets);
+            }}
+          />
+        ))}
+      </List>
+    </article>
+  );
+}
+
+/** Trailing Information panel (`Info`) for List, Tiles, Explorer, and Open views — same Open / Read in Explorer controls as Columns. */
 export function AtomsInfoPanel({ hideOpen }: { hideOpen?: boolean } = {}) {
   if (!isInfoPanelOpen()) return null;
+  if (selectedIds.value.size >= 2 && (selectionTargets.value?.length ?? 0) >= 2) {
+    return (
+      <Pane id="inspector" domId="atoms-info-pane" as="aside" label="Info" print class="atoms-info-pane">
+        <MultiSelectInfoPanel />
+      </Pane>
+    );
+  }
   const target = chosenAtom.value ?? way.value.at(-1) ?? null;
   const targetPath =
     target === null
@@ -620,9 +829,12 @@ export function AtomsInfoPanel({ hideOpen }: { hideOpen?: boolean } = {}) {
         : way.value.some(a => a.id === target.id)
           ? way.value.slice(0, way.value.findIndex(a => a.id === target.id) + 1)
           : [...way.value, target];
-  const inExplorer = hideOpen === true || atomsView.value === "explorer" || atomsOpen.value;
+  const inExplorer =
+    hideOpen === true ||
+    atomsOpen.value ||
+    (atomsView.value === "explorer" && target !== null && !isFolder(target));
   return (
-    <Pane id="inspector" domId="atoms-info-pane" as="aside" label="About" print class="atoms-info-pane">
+    <Pane id="inspector" domId="atoms-info-pane" as="aside" label="Info" print class="atoms-info-pane">
       {target === null ? (
         <Empty>Choose an atom to see it here.</Empty>
       ) : (
@@ -730,7 +942,6 @@ export function ProtectedChildren({
       ) : null}
       {listed.next !== null ? (
         <div class="atoms-more">
-          {listed.items.length > 0 ? <p class="atoms-more-note">{listed.items.length} shown</p> : null}
           {listed.moreError ? <Banner tone="failure">{listed.moreError}</Banner> : null}
           <Button kind="plain" busy={listed.loadingMore} onClick={onMore}>
             Load more

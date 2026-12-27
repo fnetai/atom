@@ -113,7 +113,10 @@ export function HomeAwaySection({
                 >
                   <AgentIcon kind />
                   <span class="row-text">
-                    <span class="home-away-say">{awaySentence(group)}</span>
+                    <span class="home-away-say">
+                      {!/\bagent\b/i.test(group.agent.name) ? <span class="visually-hidden">agent </span> : null}
+                      {awaySentence(group)}
+                    </span>
                     {samples !== null ? <span class="home-away-samples">{samples}</span> : null}
                     {when ? <span class="home-away-time">{when}</span> : null}
                   </span>

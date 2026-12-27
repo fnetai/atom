@@ -61,6 +61,9 @@
 .sheet-body > .banner {
   margin: 0;
 }
+.sheet-group > .section-heading {
+  padding-top: 0;
+}
 /* MK12: where one is (under the title) and the line about the action (above the actions) stay while the body scrolls */
 .sheet-head:empty,
 .sheet-note:empty {

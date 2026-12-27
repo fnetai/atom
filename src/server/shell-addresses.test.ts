@@ -241,9 +241,9 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     // The column of the atom chosen is in view, however deep its way: the first level, and a column for each folder on it, notes too, empty (UX11).
     expect(await page!.until(`(() => { const box = document.querySelector(".columns").getBoundingClientRect(); const all = document.querySelectorAll(".column"); const last = all[all.length - 1].getBoundingClientRect(); return all.length === ${(await shownWay(ids.notes!)).length + 1} && last.right <= box.right + 1 && last.left >= box.left - 1; })()`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("notes – avioos");
-    // A way longer than the bar keeps its end in view: the last crumb is there, the first cut.
+    // A way longer than the bar folds leading steps into "…" and keeps the last crumb in view (UX22).
     await page!.go(`${origin}/atoms/${ids.long}`);
-    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); if (!bar) return false; const all = bar.querySelectorAll(".crumb"); if (all.length < 7) return false; const box = bar.getBoundingClientRect(); const last = all[all.length - 1].getBoundingClientRect(); return last.right <= box.right + 1 && last.left >= box.left && all[0].getBoundingClientRect().right < box.left && all[0].inert && !all[all.length - 1].inert; })()`)).toBe(true);
+    expect(await page!.until(`(() => { const bar = document.querySelector(".crumbs"); const more = bar?.querySelector(".crumb-more"); const last = bar?.querySelector(".crumb-last"); if (!bar || !more || !last) return false; const box = bar.getBoundingClientRect(); const lr = last.getBoundingClientRect(); return lr.right <= box.right + 1 && lr.left >= box.left; })()`)).toBe(true);
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // A row chosen in a column keeps the focus (UX4).
@@ -359,8 +359,8 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       // ⓘ / More -> About: the inspector, a step at the same address; back shows what is below it again.
       // MK3: a folder's About is in its More options sheet (UX11).
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
-      expect(await page!.press("About")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.press("Info")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
       const below = `!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("notes"))`;
@@ -444,8 +444,8 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-phone-list .phone-atom-row")`)).toBe(true);
       // And back from the inspector asked over it (More -> About).
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
-      expect(await page!.press("About")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.press("Info")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && !document.querySelector(".inspector")`)).toBe(true);

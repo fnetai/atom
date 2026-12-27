@@ -315,7 +315,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // Click Done in the shell bar, then go Home via sidebar.
     expect(
       await waitUntil(async () =>
-        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+        page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
       ),
     ).toBe(true);
     expect(await page.press("Done")).toBe(true);
@@ -589,22 +589,22 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // Done -> wait for Read mode -> click Edit from reading -> UX12: caret starts at top (scrollTop === 0, first line in view).
     expect(
       await waitUntil(async () =>
-        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+        page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
       ),
     ).toBe(true);
     const prevEditSrc = await shownFrameSrc(page);
-    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
+    await page.evaluate(`[...document.querySelectorAll(".atoms-bar-actions button")].find(b => b.textContent.trim() === "Done").click()`);
     expect(await waitForNewShownFrame(page, prevEditSrc)).toBe(true);
     expect(
       await waitUntil(async () =>
-        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+        page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button")].some(b => (b.textContent.trim() === "Edit" || b.textContent.trim() === "Continue draft") && !b.disabled)`),
       ),
     ).toBe(true);
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`)),
     ).toBe(true);
     const prevReadSrc = await shownFrameSrc(page);
-    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
+    await page.evaluate(`[...document.querySelectorAll(".atoms-bar-actions button")].find(b => b.textContent.trim() === "Edit" || b.textContent.trim() === "Continue draft").click()`);
     expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
     expect(
       await waitUntil(async () =>
@@ -648,7 +648,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(
       await waitUntil(async () => {
         explorerInit = await page.evaluate<{ title: string; hasFrame: boolean }>(`(() => ({
-          title: document.querySelector(".explorer-content .explorer-title")?.textContent?.trim() ?? "",
+          title: document.querySelector(".crumbs .crumb-last")?.textContent?.trim() ?? "",
           hasFrame: document.querySelector('iframe[data-frame-state="shown"]') !== null,
         }))()`);
         return explorerInit.title.length > 0;
@@ -682,14 +682,13 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
             count: rows.length,
           };
         })()`);
-        return desktopRowStyles.count >= 5 && desktopRowStyles.heights.every(h => h > 0);
+        return desktopRowStyles.count >= 4 && desktopRowStyles.heights.every(h => h > 0);
       }),
     ).toBe(true);
     const optsText = await page.evaluate<string>(`document.querySelector("dialog[open]")?.textContent ?? ""`);
-    expect(optsText).toContain("Order by Last changed");
-    expect(optsText).toContain("Bin");
-    const hasSeparateBinList = await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`);
-    expect(hasSeparateBinList).toBe(true);
+    expect(optsText).toContain("Last changed");
+    // In Explorer with the tree open, Bin already stands on the page so Options omits it.
+    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') === null`)).toBe(true);
     expect(desktopRowStyles.hasActionClass).toBe(false);
     expect(desktopRowStyles.colors.length).toBe(1);
     expect(desktopRowStyles.heights.length).toBe(1);
@@ -728,11 +727,11 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // FL16 also holds in Edit mode's live Markdown split preview.
     expect(
       await waitUntil(async () =>
-        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+        page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
       ),
     ).toBe(true);
     const prevTasksReadSrc = await shownFrameSrc(page);
-    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
+    await page.evaluate(`[...document.querySelectorAll(".atoms-bar-actions button")].find(b => b.textContent.trim() === "Edit").click()`);
     expect(await waitForNewShownFrame(page, prevTasksReadSrc)).toBe(true);
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null && document.querySelector(".md-preview .md-check") !== null`)),
@@ -747,18 +746,18 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(previewListStyle).toBe("none");
     expect(
       await waitUntil(async () =>
-        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+        page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
       ),
     ).toBe(true);
     const prevTasksEditSrc = await shownFrameSrc(page);
-    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
+    await page.evaluate(`[...document.querySelectorAll(".atoms-bar-actions button")].find(b => b.textContent.trim() === "Done").click()`);
     expect(await waitForNewShownFrame(page, prevTasksEditSrc)).toBe(true);
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") === null && document.querySelector(".md-preview .md-check") !== null`)),
     ).toBe(true);
 
     // UX14: open Info panel (ⓘ) -> verify "Info" heading text, .field-row dt, "More" text, and action row text share ONE exact left edge.
-    expect(await clickWhen(page, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".inspector .field-row dt") !== null`)).toBe(true);
     await untilLaidOut(page, ".inspector");
     let edges = { infoLeft: -1, fieldLeft: -1, moreLeft: -1, actionLeft: -1 };
@@ -948,7 +947,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       ).toBe(true);
       expect(
         await waitUntil(async () =>
-          page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+          page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bar-actions button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
         ),
       ).toBe(true);
       const prevReadSrc = await shownFrameSrc(page);
@@ -1770,7 +1769,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       await page.go(`${origin}/atoms/${tasksMdId}`);
       expect(await page.until(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)).toBe(true);
       // Open About -> Open with Editor -> enters standalone AppView in read mode.
-      expect(await clickWhen(page, `document.querySelector('button[aria-label^="About "]')`)).toBe(true);
+      expect(await clickWhen(page, `document.querySelector('button[aria-label^="Info "]')`)).toBe(true);
       expect(await clickWhen(page, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim()?.startsWith("Open in "))`)).toBe(true);
       expect(await page.until(`document.querySelector('.app-view h1.top-bar-title') !== null`)).toBe(true);
       // Blur and check E5: focusing .app-view h1.top-bar-title (not inner .band-title).

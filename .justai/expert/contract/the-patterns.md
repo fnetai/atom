@@ -9,9 +9,11 @@ tags:
 
 summary: |
   The shared shell interaction patterns (PA1 to PA7): Delete, Undo, Waiting, Failing, Empty,
-  Several chosen, and Focus. Each rule names its answer, the shared UI part that provides it,
-  the test that holds it, and points to existing contract rules rather than repeating them.
-  Behavior not yet implemented on this branch is listed honestly under "Not yet".
+  Several chosen, and Focus, plus the three "Less on the screen" rules (each fact said once; what is
+  usual is not marked; nothing goes that is the only place something is said). Each rule names its
+  answer, the shared UI part that provides it, the test that holds it, and points to existing
+  contract rules rather than repeating them. Behavior not yet implemented on this branch is listed
+  honestly under "Not yet".
 
 queries:
   - "Where does the focus go when I close a sheet?"
@@ -25,6 +27,7 @@ queries:
   - "Which loader do I use for a lazy part?"
   - "How do I ask before a permanent delete?"
   - "How do I choose several items?"
+  - "less on the screen"
   - "Does this part support Focus?"
   - "PA1"
   - "PA7"
@@ -49,8 +52,16 @@ and records what is **not yet** true.
 | PA3 | **Waiting** | Show that the view is waiting after 100 ms (250 ms when another file's frame is already drawn) under the top bar; passive live refreshes (`X-Atom-Passive: 1`) never cover a drawn view (`UX5`, `LV6`). | `Waiting` (`src/shell/ui/components.tsx`) | `src/server/shell-people.test.ts`, `src/server/shell-live.test.ts`, `src/server/shell-asks.test.ts`, `src/server/shell-consent.test.ts`, `src/server/shell-opening-owner.test.ts` |
 | PA4 | **Failing** | `403`/`404` stay calm (info tone, no `"Try again"`, stepping up to the folder when gone); other failures show one `failure` banner with plain words and `"Try again"` (or the sheet's own inline error), never a blank view or raw error code (`UX5`, `UX6`, `MK10`, `SH22`, `LV7`, `LV8`). A fault is said once on a screen, by the pane it stopped, and names what could not be done (or that avioos cannot be reached). | `Banner tone="failure"` (`src/shell/ui/components.tsx`), `Field` error line (`src/shell/ui/field.tsx`) | `src/server/shell-plain-faults.test.ts`, `src/server/shell-design.test.ts`, `src/server/shell-opening-owner.test.ts`, `src/server/shell-patterns.test.ts` |
 | PA5 | **Empty** | An empty whole view shows a centered sign, title, and quiet explanation (plus its action when allowed); an empty pane or inline list uses the compact message; protected folders never say empty (`UX11`, `UX15`, `FL4`). | `EmptyView` and `Empty` (`src/shell/ui/empty-view.tsx`) | `src/server/shell-places.test.ts`, `src/server/shell-sites.test.ts`, `src/server/shell-asks.test.ts`, `src/server/shell-activity.test.ts`, `src/server/shell-vault.test.ts` |
-| PA6 | **Several chosen** | Show only actions permitted for every selected item in one bar inside the shared foot, clearing selection on `Escape` and keeping row positions fixed (`MK2`, `MK8`, `MK11`). | `SelectionBar` (`src/shell/ui/selection-bar.tsx`), `Foot` (`src/shell/ui/undo-toast.tsx`) | `src/server/shell-atoms-actions.test.ts`, `src/server/shell-patterns.test.ts`, `src/server/shell-parts-page.test.ts` |
+| PA6 | **Several chosen** | Show only actions permitted for every selected item: with Info open, show the count and stacked actions inside Info (*Move to Bin* last); when Info is closed, show the floating bar inside the shared foot, clearing selection on `Escape` and keeping row positions fixed (`MK2`, `MK8`, `MK11`). | `SelectionBar` (`src/shell/ui/selection-bar.tsx`), `Foot` (`src/shell/ui/undo-toast.tsx`), `MultiSelectInfoPanel` (`src/shell/views/atoms-chrome.tsx`) | `src/server/shell-atoms-actions.test.ts`, `src/server/shell-patterns.test.ts`, `src/server/shell-parts-page.test.ts`, `src/server/shell-focus-views.test.ts` |
 | PA7 | **Focus** | Keyboard focus moves predictably and returns to where the person was (`UX4`, `UX20`, `UX21`, `UX23`). Every interaction answers three questions: (1) **What is in focus?** (2) **What steps back?** (3) **Where does one return to?** The calm Focus mode itself (one folder alone) has one status list: `SUPPORTS_FOCUS` in `try/parts/parts.tsx` (never copied here). | `Sheet` (`src/shell/ui/sheet.tsx`), `ActionMenu` (`src/shell/ui/action-menu.tsx`), `ListDetail` (`src/shell/ui/list-detail.tsx`), `FocusHead` (`src/shell/ui/focus.tsx`), `canApplyLateFocus` (`src/shell/late-focus.ts`), `focusViewTitle` (`src/shell/live.ts`) | `src/server/shell-sheet.test.ts`, `src/server/shell-list-detail.test.ts`, `src/server/shell-parts-page.test.ts`, `src/server/shell-atoms-views.test.ts`, `src/server/shell-patterns.test.ts`, `src/server/shell-changes.test.ts`, `src/server/shell-focus-state.test.ts`, `src/server/shell-focus-part.test.ts`, `src/server/shell-focus-layout.test.ts`, `src/server/shell-focus-shell.test.ts`, `src/server/shell-focus-atoms.test.ts`, `src/server/shell-focus-geometry.test.ts`, `src/server/shell-focus-wrapper.test.ts`, `src/server/shell-focus-entry.test.ts`, `src/server/shell-focus-views.test.ts` |
+
+## Less on the screen
+
+Guidance for anyone building a screen (no rule ids; parts are checked in `shell-atoms-views.test.ts`, `shell-frame.test.ts`, `shell-focus-views.test.ts`, `shell-editor.test.ts`, and `shell-places.test.ts`):
+
+1. **Each fact is said once in a view.**
+2. **What is usual is not marked.**
+3. **Nothing goes that is the only place where something is said.** A reader of the screen still hears every name.
 
 ## Sheet titles
 
@@ -62,7 +73,7 @@ Every sheet shows its title; it may be hidden only where the sheet draws its own
 | --- | --- |
 | Menu | Its button or row |
 | Sheet | Its opener, else the row, else the title; the title never takes it from a control that got it as the sheet closed |
-| Rename | The renamed row (from the Information panel, its Rename button, also where a click gave it no focus, as in Safari; on a phone, the row’s `"…"`) |
+| Rename | The renamed row (from the Information panel, its `"…"` button, also where a click gave it no focus, as in Safari; on a phone, the row’s `"…"`) |
 | Bin | The surviving neighbour (on a phone, its `"…"`); with none left, the pane on a wide screen, else the title |
 | Move | `"Show"` in the notice |
 | Undo | The row that came back |
@@ -77,10 +88,8 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 
 ## Not yet
 
-- **The focus with the tree folded away:** in Explorer with its tree folded, entering or leaving Focus with a file chosen gives the focus to nothing: a row is wished for, and no list shows one. The title should take it, also after Back and a reload (`useAtomsPlaceFocus` in `src/shell/views/atoms-chrome.tsx`).
 - **Lazy loaders:** `openSheet` in `src/shell/views/home.tsx` still loads Home's sheets directly by hand rather than through a shared loader.
 - **PA2 (Undo):** Only Atoms Bin moves use `UndoToast`; other views do not yet offer timed undo.
-- **PA3 (Waiting):** **+ New** in the bar of Atoms appears when its permission answer comes, and moves the view switch beside it.
 - **PA4 (Failing):** When the apps lookup fails, a row’s menu leaves out Open with and does not say why.
 - **PA6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.
 - **PA7 (Focus):**

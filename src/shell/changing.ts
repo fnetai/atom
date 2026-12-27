@@ -149,13 +149,15 @@ export interface AtomMenuState {
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
   returnFocus?: HTMLElement | null;
   columnEl?: HTMLElement | null;
+  hideInfo?: boolean;
+  inFolderPane?: boolean;
 }
 
 export type ActionDialogState =
-  | { kind: "rename"; target: AtomActionTarget }
+  | { kind: "rename"; target: AtomActionTarget; fromInspector?: boolean }
   | { kind: "move"; target: AtomActionTarget }
   | { kind: "batch-move"; targets: readonly AtomActionTarget[] }
-  | { kind: "delete"; target: AtomActionTarget; reason?: string }
+  | { kind: "delete"; target: AtomActionTarget; reason?: string; inFolderPane?: boolean }
   | { kind: "new-folder"; folder: AtomSeen; parentPath: readonly AtomSeen[] }
   | { kind: "new-file"; folder: AtomSeen; parentPath: readonly AtomSeen[] };
 

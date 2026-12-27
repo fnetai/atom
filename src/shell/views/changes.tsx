@@ -145,7 +145,7 @@ export function RenameSheet({ atom, path, onClose, afterRename }: { atom: AtomSe
     announce(`Renamed to “${asShown(nameOf(renamed.atom))}”.`);
     onClose();
     if (afterRename !== undefined) afterRename(renamed.atom.id);
-    else focusRow("inspector:rename");
+    else focusRow("inspector:actions");
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
@@ -262,7 +262,19 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
 }
 
 /** MK7: `atom`, whose way is `path`, deleted permanently with all below it (fallback when Bin refuses). */
-export function DeleteSheet({ atom, path, reason, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; reason?: string; onClose: () => void }) {
+export function DeleteSheet({
+  atom,
+  path,
+  reason,
+  inFolderPane,
+  onClose,
+}: {
+  atom: AtomSeen;
+  path: readonly AtomSeen[];
+  reason?: string;
+  inFolderPane?: boolean;
+  onClose: () => void;
+}) {
   const below = useFirstPage(atom.id);
   // The list it is in, for the row that takes its place (MK9), where that list was not drawn (a link).
   const beside = useFirstPage(path.at(-2)?.id ?? null);
@@ -308,7 +320,21 @@ export function DeleteSheet({ atom, path, reason, onClose }: { atom: AtomSeen; p
       // The list it was in, without it: the steps at its address replaced, so that Back does not lead to it.
       stepUpFromGone(parentTarget, addressOf({ place: "atoms", id: atom.id }), `“${name}” was deleted.`, path.slice(0, -1) as AtomSeen[]);
     }
-    focusRow(next);
+    if (inFolderPane && stayingInParent) {
+      requestAnimationFrame(() => {
+        const pane = document.querySelector<HTMLElement>(".explorer-folder-pane");
+        if (pane === null) {
+          focusRow(next, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+          return;
+        }
+        const row = next !== null ? pane.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(next)}"]`) : null;
+        (row ?? pane).focus({ preventScroll: true });
+      });
+    } else if (next !== null) {
+      focusRow(next);
+    } else {
+      focusRow(null, ".explorer-folder-pane, .explorer-tree-pane, [data-main], .main .top-bar-title");
+    }
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
@@ -342,47 +368,6 @@ function GoneSheet({ text, path, onClose }: { text: string; path: readonly AtomS
   );
 }
 
-/** MK3, FL2: a folder's More, in a stack: New folder, About it (its inspector, UX11), and (on My Atoms) Show/Hide system atoms. */
-export function MoreSheet({
-  folder,
-  makeable,
-  systemToggle,
-  onNewFolder,
-  onAbout,
-  onClose,
-}: {
-  folder: AtomSeen;
-  makeable: boolean;
-  systemToggle?: { shown: boolean; onToggle: () => void };
-  onNewFolder: () => void;
-  onAbout: () => void;
-  onClose: () => void;
-}) {
-  return (
-    <Sheet title={`More for “${asShown(nameOf(folder))}”`} titleHidden cancel="Cancel" onClose={onClose}>
-      <List label={`More for ${asShown(nameOf(folder))}`} inset>
-        {makeable ? <Row title="New folder" action="accent" onClick={onNewFolder} /> : null}
-        <Row title={`About “${asShown(nameOf(folder))}”`} action="accent" onClick={onAbout} />
-        {systemToggle !== undefined ? (
-          <Row
-            title={systemToggle.shown ? "Hide system atoms" : "Show system atoms"}
-            action="accent"
-            onClick={systemToggle.onToggle}
-          />
-        ) : null}
-      </List>
-    </Sheet>
-  );
-}
-
-
-/** Closes `sheetOpen` only when it still holds `own` (never clearing a newer inspector sheet). */
-export function closeOwnInspectorSheet(own: typeof sheetOpen.value): () => void {
-  return () => {
-    if (sheetOpen.value === own) sheetOpen.value = null;
-  };
-}
-
 /** Captures the press synchronously before lazily importing `atoms-actions` for inspector Move to Bin. */
 export function triggerInspectorMoveToBin(
   atom: AtomSeen,
@@ -393,49 +378,6 @@ export function triggerInspectorMoveToBin(
   return loader().then(m => {
     if (press.still()) void m.executeMoveToBin([{ atom, path }], press);
   });
-}
-
-/**
- * MK8: the inspector's actions where MK1 and MK2 let them: Rename and Move to… as rows after its
- * Open buttons, Delete apart after its source; and the sheets they open.
- */
-export function useActions(atom: AtomSeen, path: readonly AtomSeen[], changeable: boolean) {
-  const held = useHeld(changeable ? atom.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
-  const now = sheetOpen.value;
-  const open = now !== null && now.of === atom.id && (now.sheet === "rename" || now.sheet === "move" || now.sheet === "delete") ? now.sheet : null;
-  const setOpen = (sheet: "rename" | "move" | "delete" | null) => (sheetOpen.value = sheet === null ? null : { sheet, of: atom.id });
-  const mayRename = changeable && held["atom.edit"] === true;
-  const mayMove = changeable && held["atom.delete"] === true && held["atom.share"] === true;
-  const close = closeOwnInspectorSheet(now);
-  return {
-    group:
-      mayRename || mayMove ? (
-        <List label="Actions" inset>
-          {mayRename ? <Row liveId="inspector:rename" title="Rename" action="accent" onClick={() => setOpen("rename")} /> : null}
-          {mayMove ? <Row liveId="inspector:move" title="Move to…" action="accent" onClick={() => setOpen("move")} /> : null}
-        </List>
-      ) : null,
-    danger: mayMove ? (
-      <List label="Delete" inset>
-        <Row
-          liveId="inspector:delete"
-          title="Move to Bin"
-          action="danger"
-          onClick={() => {
-            void triggerInspectorMoveToBin(atom, path);
-          }}
-        />
-      </List>
-    ) : null,
-    sheets:
-      open === "rename" ? (
-        <RenameSheet atom={atom} path={path} onClose={close} />
-      ) : open === "move" ? (
-        <MoveSheet atom={atom} path={path} onClose={close} />
-      ) : open === "delete" ? (
-        <DeleteSheet atom={atom} path={path} onClose={close} />
-      ) : null,
-  };
 }
 
 /** MK6: the Banner of a move, where its address is still the one it was said at. */

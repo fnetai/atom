@@ -519,12 +519,32 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".atoms-list-row").length >= 2`)).toBe(true);
 
-    // Multi-select two rows and verify SelectionBar left edge aligns with .focus-sheet left + 16px.
+    // Multi-select two rows: with Info open, count shows in the panel and no bar floats.
     const rows = await p.evaluate<string[]>(`[...document.querySelectorAll(".atoms-list-row")].slice(0, 2).map(r => r.getAttribute("data-list-id"))`);
     expect(rows.length).toBe(2);
     expect(await clickWhen(p, `document.querySelector('[data-list-id="${rows[0]}"]')`)).toBe(true);
     await p.evaluate(`document.querySelector('[data-list-id="${rows[1]}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true, ctrlKey: true }))`);
-    expect(await p.until(`document.querySelector(".atoms-selection-bar") !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-info-pane .inspector-name")?.textContent?.trim() === "2 selected" && document.querySelector(".atoms-selection-bar") === null && [...document.querySelectorAll(".atoms-info-pane .list button.row")].some(b => b.textContent?.trim() === "Move to Bin")`)).toBe(true);
+    // Multi-select actions stack as full-width single-line rows with Move to Bin last.
+    const multiRows = await p.evaluate<{ labels: string[]; singleLine: boolean }>(`(() => {
+      const btns = [...document.querySelectorAll(".atoms-info-pane .list button.row")];
+      const labels = btns.map(b => b.textContent?.trim() ?? "");
+      const singleLine = btns.every(b => {
+        const title = b.querySelector(".row-title");
+        if (!title || !title.firstChild) return false;
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        return range.getClientRects().length === 1 && b.getBoundingClientRect().height <= 48;
+      });
+      return { labels, singleLine };
+    })()`);
+    expect(multiRows.singleLine).toBe(true);
+    expect(multiRows.labels.length).toBeGreaterThanOrEqual(2);
+    expect(multiRows.labels.at(-1)).toBe("Move to Bin");
+
+    // Close Info: the floating SelectionBar appears and aligns with .focus-sheet left + 16px.
+    expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="Info"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-info-pane") === null && document.querySelector(".atoms-selection-bar") !== null`)).toBe(true);
     const selPos = await p.evaluate<{ barLeft: number; expectedLeft: number; footBottom: number; sheetBottom: number }>(`(() => {
       const sheet = document.querySelector(".focus-sheet").getBoundingClientRect();
       const bar = document.querySelector(".atoms-selection-bar").getBoundingClientRect();
@@ -566,6 +586,16 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(await p.until(`document.querySelectorAll('[role="treeitem"]').length >= 1`)).toBe(true);
     expect(await clickWhen(p, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
     expect(await p.until(`document.querySelector('.frame-host > iframe[data-frame-state="shown"]') !== null`)).toBe(true);
+    // Focus bar time stays uncut at 1440 (crumbs-host never squeezes atoms-bar-meta).
+    expect(
+      await p.evaluate<boolean>(`(() => {
+        const meta = document.querySelector(".atoms-bar-meta");
+        const when = document.querySelector(".atoms-bar-when");
+        if (!meta) return false;
+        if (when && when.scrollWidth > when.clientWidth + 0.5) return false;
+        return meta.scrollWidth <= meta.clientWidth + 0.5;
+      })()`),
+    ).toBe(true);
     expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
     expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Edit")`)).toBe(true);
     expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Done") && document.querySelector('.frame-host > iframe[data-frame-state="shown"]') !== null`)).toBe(true);

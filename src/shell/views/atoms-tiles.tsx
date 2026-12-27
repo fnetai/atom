@@ -180,9 +180,10 @@ export function AtomsTiles() {
     loading: isWaiting,
     containerRef: scrollRef,
     deps: [folder?.id, activeId, atoms.length, foldersVersion.value],
-    resolveTarget: () => {
+    resolveTarget: wished => {
       if (atoms.length === 0) return null;
       const chosenIdx = activeId !== null ? atoms.findIndex(a => a.id === activeId) : -1;
+      if (chosenIdx < 0 && wished !== null) return null;
       const target = atoms[chosenIdx >= 0 ? chosenIdx : 0];
       if (target === undefined) return null;
       const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(target.id)}"]`);
@@ -333,7 +334,7 @@ export function AtomsTiles() {
 
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
+      <AtomsBar path={folderPath} canMake={making.may} newPending={making.pending} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners waiting={false} />
       {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
@@ -343,7 +344,7 @@ export function AtomsTiles() {
         own="var(--info-width)"
         min="var(--info-min)"
         restMin="var(--list-min)"
-        label="Width of About"
+        label="Width of Info"
         controlsId="atoms-info-pane"
         class="atoms-body-split"
         print

@@ -1,5 +1,5 @@
 // UX1, UX3, UX10, UX13, SH8, SH17: Phone Atoms experience — always List (never writing
-// `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and About via ⓘ.
+// `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and Info via ⓘ.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
@@ -31,12 +31,14 @@ import { focusedAtomOn, focusShown } from "../focus";
 import { runFocusAction } from "../focus-load";
 import { canFocusFolder, iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { focusViewTitle } from "../live";
-import { MY_ATOMS, nameOf, rowByOf } from "../names";
+import { changedByOf } from "../changed-by";
+import { MY_ATOMS, nameOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
 import { putBackPane } from "../panes-back";
 import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";
 import { atomsOpen, chosenAtom, chosenId, frameLeft, inspecting, me, notice, openFind, opened, way, type AtomSeen } from "../state";
+import { AgentIcon } from "../ui/agent-icon";
 import { Banner, Button, Chevron, IconButton, InfoIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { DraftBar } from "../ui/draft-bar";
@@ -201,7 +203,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
             </Button>
           ) : (
             <IconButton
-              label={`About ${nameOf(atom)}`}
+              label={`Info ${nameOf(atom)}`}
               onClick={() => go({ place: "atoms", id: way.value.at(-1)?.id ?? atom.id }, { about: true, chosen: atom.id, open: false, over: nameOf(atom) })}
             >
               <InfoIcon />
@@ -209,11 +211,8 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           )
         }
       />
-      {showDraftBanner ? (
-        <DraftBar
-          message="You have a draft that is not saved"
-          action={open?.can_edit === true ? { label: "Continue", disabled: busy, onClick: () => void startEdit() } : undefined}
-        />
+      {showDraftBanner && open?.can_edit !== true ? (
+        <DraftBar message="You have a draft that is not saved" />
       ) : null}
       {showChangedNotice ? (
         <DraftBar
@@ -280,11 +279,10 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
             onClick={() => stepTo(prev)}
           >
             <Chevron left />
-            <span class="phone-nav-label">{prev !== null ? plainShown(nameOf(prev)) : ""}</span>
           </button>
           {showEdit ? (
             <button type="button" class="phone-edit-pill" disabled={busy} onClick={() => void startEdit()}>
-              Edit
+              {showDraftBanner ? "Continue draft" : "Edit"}
             </button>
           ) : (
             <span class="phone-edit-spacer" aria-hidden="true" />
@@ -296,7 +294,6 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
             aria-label={next !== null ? `Next, ${nameOf(next)}` : "Next"}
             onClick={() => stepTo(next)}
           >
-            <span class="phone-nav-label">{next !== null ? plainShown(nameOf(next)) : ""}</span>
             <Chevron />
           </button>
         </nav>
@@ -363,7 +360,7 @@ export function AtomsPhone() {
       : null;
   useSelectionTargets(selectedTargets);
 
-  // About / Inspector view on Phone when requested via ⓘ or More -> About.
+  // Info on Phone when requested via ⓘ or More -> Info.
   if (inspectingTarget !== null) {
     const target = inspectingTarget;
     const targetPath = path.some(a => a.id === target.id) ? path.slice(0, path.findIndex(a => a.id === target.id) + 1) : [...path, target];
@@ -443,6 +440,10 @@ export function AtomsPhone() {
                 <IconButton label="New" onClick={() => setNewMenuOpen(true)}>
                   <PlusIcon />
                 </IconButton>
+              ) : making.pending ? (
+                <span class="icon-button atoms-new-placeholder" aria-hidden="true">
+                  <PlusIcon />
+                </span>
               ) : null}
               <IconButton label="More" onClick={() => setOptionsOpen(true)}>
                 <DotsIcon />
@@ -562,7 +563,7 @@ export function AtomsPhone() {
           <VirtualList
             items={atoms}
             keyOf={a => a.id}
-            rowHeight={66}
+            rowHeight={76}
             role="list"
             ariaLabel={title}
             className="phone-vlist"
@@ -582,8 +583,28 @@ export function AtomsPhone() {
             renderRow={(atom: AtomSeen) => {
               const dir = isFolder(atom);
               const when = atom.updated_at ? saidWhen(atom.updated_at) : "";
-              const by = plainShown(rowByOf(atom.updated_by, atom.updated_via));
-              const detail = when && by ? `${when}, ${by}` : when;
+              const rawBy = changedByOf(atom.updated_by, atom.updated_via);
+              const by = rawBy.isYou ? "" : plainShown(rawBy.short);
+              const detail =
+                when && by ? (
+                  rawBy.isAgent ? (
+                    <>
+                      {when}
+                      {", "}
+                      <span class="by-agent" title={rawBy.byTitle}>
+                        <AgentIcon small />
+                        {rawBy.hiddenAgent ? <span class="visually-hidden">agent </span> : null}
+                        <span class="by-agent-name">
+                          <bdi dir="auto">{by}</bdi>
+                        </span>
+                      </span>
+                    </>
+                  ) : (
+                    `${when}, ${by}`
+                  )
+                ) : (
+                  when
+                );
               const isDraft = drafts.has(atom.id);
               const checked = isMultiSelected(atom.id);
               const openPhoneSheet = (returnFocus: HTMLElement | null) => {
@@ -638,7 +659,6 @@ export function AtomsPhone() {
                       </span>
                       {detail ? <span class="phone-atom-detail">{detail}</span> : null}
                     </span>
-                    {dir && !selectMode ? <Chevron /> : null}
                   </button>
                   {!selectMode ? (
                     <MoreButton

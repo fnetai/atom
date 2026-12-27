@@ -234,8 +234,8 @@ export async function mountEditor(opts: {
   const lineEndingPill = doc.createElement("span");
   lineEndingPill.className = "pill";
   lineEndingPill.dataset.role = "line-ending";
-  lineEndingPill.textContent = "CRLF";
-  lineEndingPill.title = "Windows line endings (CRLF)";
+  lineEndingPill.textContent = "Mixed line endings";
+  lineEndingPill.title = "Mixed line endings (LF and CRLF)";
   lineEndingPill.hidden = true;
 
   const bomPill = doc.createElement("span");
@@ -622,6 +622,7 @@ export async function mountEditor(opts: {
   let hasUnresolvedConflict = false;
   let canEdit = opts.canEdit;
   let saving = false;
+  let savedInSession = false;
   let editedDuringSave = false;
   let discarding = false;
   let hasServerDraft = false;
@@ -1357,20 +1358,22 @@ export async function mountEditor(opts: {
     saveAnywayBtn.disabled = busy;
 
     const dirty = isDirty();
-    saveBtn.hidden = !canEdit;
-    saveBtn.disabled = !canEdit || busy || (!dirty && !hasUnresolvedConflict);
+    const showSave = canEdit && dirty && !hasUnresolvedConflict;
+    const showDiscard = canEdit && (dirty || hasServerDraft);
+    saveBtn.hidden = !showSave;
+    saveBtn.disabled = !showSave || busy;
     saveBtn.setAttribute("aria-busy", saving ? "true" : "false");
 
-    discardBtn.hidden = !canEdit;
-    discardBtn.disabled = !canEdit || busy || (!dirty && !hasServerDraft);
+    discardBtn.hidden = !showDiscard;
+    discardBtn.disabled = !showDiscard || busy;
 
     moreWrap.hidden = !canEdit;
     moreBtn.disabled = !canEdit || busy;
     if (!canEdit) closeMoreMenu(false);
 
     const isCrlf = currentFormat.lineEnding === "\r\n";
-    lineEndingPill.hidden = !isCrlf;
-    bomPill.hidden = !currentFormat.hasBom;
+    lineEndingPill.hidden = loadedText.format.lineEndings !== "mixed";
+    bomPill.hidden = true;
 
     menuLineEndingBtn.disabled = !canEdit || busy;
     menuLineEndingBtn.textContent = isCrlf ? "Line endings: Windows (CRLF)" : "Line endings: Unix (LF)";
@@ -1395,14 +1398,18 @@ export async function mountEditor(opts: {
       statusText.dataset.state = "clean";
       label = "Read only";
     } else if (dirty) {
+      savedInSession = false;
       statusText.dataset.state = "dirty";
       label = isCurrentTextDrafted() ? "Draft kept, not saved yet" : "Unsaved changes";
-    } else {
+    } else if (savedInSession) {
       statusText.dataset.state = "saved";
       label = "Saved";
+    } else {
+      statusText.dataset.state = "clean";
+      label = "";
     }
     statusText.textContent = label;
-    menuStatus.textContent = label;
+    menuStatus.textContent = label || "Saved";
   }
 
   // ---- CodeMirror 6 instance ----
@@ -1477,6 +1484,7 @@ export async function mountEditor(opts: {
     clearWaitTimer();
     clearDraftTimer();
     clearDraftRetryTimer();
+    savedInSession = false;
     draftRetryAttempt = 0;
     lastFlushedKey = null;
     loadedAtom = atom;
@@ -1580,6 +1588,7 @@ export async function mountEditor(opts: {
     const savedFormat: TextFormat = { ...currentFormat };
     const savedWire = currentWireText();
     const prevLoadedOriginalRaw = loadedText.originalRaw;
+    const restoreFocusToEditor = document.activeElement === saveBtn || document.activeElement === saveAnywayBtn;
     editedDuringSave = false;
 
     saving = true;
@@ -1697,7 +1706,17 @@ export async function mountEditor(opts: {
         hideConflictConfirm();
         setError(null);
         setDraftNotice(null);
+        savedInSession = !changedDuringSave;
         syncToolbar();
+        if (
+          restoreFocusToEditor &&
+          (document.activeElement === document.body ||
+            document.activeElement === null ||
+            document.activeElement === saveBtn ||
+            document.activeElement === saveAnywayBtn)
+        ) {
+          view.focus();
+        }
         if (changedDuringSave) {
           scheduleDraft();
         }
@@ -1709,6 +1728,7 @@ export async function mountEditor(opts: {
         hideConflictConfirm();
         conflictBanner.hidden = false;
         syncToolbar();
+        reloadBtn.focus();
         resumeDraftingAfterRefusedSave();
         return;
       }

@@ -210,6 +210,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     textAppVersion = textApp.version;
 
     // Create custom types so each custom test app is the sole default for its atom type.
+    // The way back out of an open file, pressed below, stands where a file opens over the list.
+    expect((await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "list" } })).status).toBe(200);
     const types = (await atom.kernel.byUrn("types"))!;
     for (const typeName of ["p3.hostile", "p3.victim", "p3.nav", "p3.cleanup", "p3.retire"]) {
       expect(
@@ -652,12 +654,12 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     // 2. Navigate to doc2, then immediately to doc3.
     await goToAtom(doc2);
     await goToAtom(doc3);
-    expect(await page.until(`(document.querySelector(".explorer-title")?.textContent ?? "").includes("doc3.txt") && !!document.querySelector("iframe.app-frame")`)).toBe(true);
+    expect(await page.until(`(document.querySelector(".crumbs .crumb-last")?.textContent ?? "").includes("doc3.txt") && !!document.querySelector("iframe.app-frame")`)).toBe(true);
 
     // 3. Now release the held 1st /open response -> doc3 MUST remain shown AND leave MUST be called for doc1's frame!
     await page.evaluate(`window.__releaseFirst()`);
     expect(await page.until(`window.__leaves.includes(window.__heldFirstFrame)`)).toBe(true);
-    expect(await page.evaluate<boolean>(`(document.querySelector(".explorer-title")?.textContent ?? "").includes("doc3.txt") === true`)).toBe(true);
+    expect(await page.evaluate<boolean>(`(document.querySelector(".crumbs .crumb-last")?.textContent ?? "").includes("doc3.txt") === true`)).toBe(true);
 
     // Restore original fetch.
     await page.evaluate(`window.fetch = window.__origFetch`);

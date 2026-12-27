@@ -250,7 +250,6 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
       // Pre-import captured press through product's own Inspector Move to Bin helper: signing out before loader resolves sends 0 requests.
       const changesModPath = "../shell/views/changes";
       const changesMod = (await import(changesModPath)) as {
-        closeOwnInspectorSheet: (own: unknown) => () => void;
         triggerInspectorMoveToBin: (
           atom: ReturnType<typeof mk>["atom"],
           path: readonly { id: string; name: string; type: string; parent_id?: string }[],
@@ -323,15 +322,6 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
       closeFirst();
       expect(changingMod.actionDialog.value).toBe(secondDlg);
       changingMod.actionDialog.value = null;
-
-      const firstSheet = { sheet: "rename" as const, of: "x1" };
-      const secondSheet = { sheet: "move" as const, of: "x2" };
-      changingMod.sheetOpen.value = firstSheet;
-      const closeFirstSheet = changesMod.closeOwnInspectorSheet(firstSheet);
-      changingMod.sheetOpen.value = secondSheet;
-      closeFirstSheet();
-      expect(changingMod.sheetOpen.value).toBe(secondSheet);
-      changingMod.sheetOpen.value = null;
 
       // S2: leaveFrame retries once on 500 only while the guard is unchanged (never in another session).
       const frameHostPath = "../shell/frame-host";

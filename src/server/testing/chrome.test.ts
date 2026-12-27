@@ -80,7 +80,7 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       const argsFile = join(folder, "argv.txt");
       await expect(openChrome(fake("argv", `printf '%s\\n' "$@" > "${argsFile}"; echo "bye" >&2; exit 3`))).rejects.toThrow("bye");
       const argv = readFileSync(argsFile, "utf8").split("\n");
-      if (process.platform === "darwin") expect(argv).toContain("--use-mock-keychain");
+      if (process.platform === "darwin") expect(argv).toEqual(expect.arrayContaining(["--use-mock-keychain", "--disable-features=MacAppCodeSignClone"]));
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

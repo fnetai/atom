@@ -34,6 +34,7 @@ queries:
   - "clickWhen"
   - "pressMouse"
   - "holdTimers"
+  - "watchReady"
   - "resize(page, viewport, ready)"
   - "testSettings"
   - "timer-wait"
@@ -170,10 +171,12 @@ A test file that loads the shell's modules on a stand-in page puts the page up a
 The helpers are in `src/server/testing/`.
 - **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
 - **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
-- **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (**+ New** appears when its permission answer comes); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
+- **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (the place of **+ New** closes when making is refused); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
 - **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
 - **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.
 - **Look before a timer of the page runs out** (a rest, a guard, a waiting sign) with `holdTimers(page, ms)` (`chrome.ts`): the page's timers of exactly that length wait for the test, so a pause of the machine cannot bring the look too late.
+- **Change something on the server behind the page's back** only after `watchReady(page)` (`chrome.ts`), with `followWatch(page)` called once before the first `go`: a change made before the page's watch is ready is not told to it. It tells of the first *ready* of a loaded page, not of a folder reached later without a load: for such a folder, wait for its rows. A suite that loads many pages in a few seconds meets the limit of new connections (LV10); the page then tries again, and `watchReady` waits for that.
+- **Leave a place before the test removes it**, also in its `finally`: go Home first. A page that stands in a removed folder steps up by itself, and that step can stop the load the next test has begun.
 
 `scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the mouse press and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
 

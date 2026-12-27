@@ -1,12 +1,21 @@
-/* UX22: the way along, each step a way to its place; a long way keeps its end and cuts its beginning */
+/* UX22: the way along; leading steps fold into one `…` menu button when space is tight */
+.crumbs-host {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
 .crumbs {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   align-items: center;
   overflow: hidden;
   white-space: nowrap;
-  width: max-content;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 .crumb {
   flex: none;
@@ -20,20 +29,72 @@
   color: var(--soft);
   cursor: pointer;
 }
+.crumb-more {
+  min-width: var(--touch);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+}
+.crumb-more:focus-visible,
+.crumbs .crumb:focus-visible,
+.crumbs .top-bar-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+  border-radius: var(--radius-small);
+}
 .crumb.here {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   cursor: default;
+}
+.crumb.crumb-last {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crumb.here.crumb-last {
+  display: block;
+  line-height: var(--touch);
+}
+.crumb-h1 {
+  margin: 0;
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  width: auto;
+  text-align: start;
+}
+.crumb.top-bar-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  width: auto;
+  text-align: start;
+}
+.crumb-h1 > .crumb.crumb-last {
+  max-width: 100%;
 }
 .crumb[aria-current="location"] {
   color: var(--ink);
 }
-/* A way cut at its start fades there, so the cut reads as more before. */
-.crumbs.cut {
-  mask-image: linear-gradient(to right, transparent, black 3rem);
-}
 .crumb-gap {
   flex: none;
   color: var(--soft);
+}
+.crumbs-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
 }

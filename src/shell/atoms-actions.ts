@@ -6,7 +6,7 @@
 import { signal } from "@preact/signals";
 import { addressOf, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
-import { ensureFolderLoaded, openAtom, openContentMode, selectAtom } from "./atoms-store";
+import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, selectAtom, sortAtoms } from "./atoms-store";
 import {
   actionDialog,
   atomMenu,
@@ -31,8 +31,8 @@ import { canFocusFolder, isFolder, isProtectedFolder, readable } from "./kinds";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { atomsBin, atomsOpen, chosenAtom, chosenId, me, notice, pendingOpenMode, way, type App, type AtomSeen } from "./state";
-import { atomsView } from "./prefs";
+import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, stopAllOpen, way, type App, type AtomSeen } from "./state";
+import { atomsOrder, atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
 import { arrowTakesFocus } from "./ui/row-focus";
 import { asWords } from "./wording";
@@ -57,6 +57,25 @@ export interface ResolvedActionGroup {
 
 /** IDs currently selected in multi-select mode (empty when single-choice mode is active). */
 export const selectedIds = signal<Set<string>>(new Set());
+
+registerSelectionRecoveryHook((prevOrdered, nextOrdered) => {
+  const sel = selectedIds.value;
+  if (sel.size === 0) return null;
+  const prevIds = new Set(prevOrdered.map(a => a.id));
+  const nextIds = new Set(nextOrdered.map(a => a.id));
+  let changed = false;
+  const kept = new Set<string>();
+  for (const id of sel) {
+    if (prevIds.has(id) && !nextIds.has(id)) changed = true;
+    else kept.add(id);
+  }
+  if (changed) selectedIds.value = kept;
+  if (kept.size === 0) return null;
+  for (const a of nextOrdered) {
+    if (kept.has(a.id)) return a.id;
+  }
+  return null;
+});
 /** Anchor atom ID for Shift+Click range selection. */
 export const selectionAnchorId = signal<string | null>(null);
 /** Phone explicit selection mode (entered via folder "…" -> "Select"). */
@@ -117,11 +136,44 @@ export function clearSelection(): void {
   selectionTargets.value = null;
 }
 
+/** Whether the middle of `el` is what one sees there: not scrolled away, and not under a list's header or a toast. */
+function inSight(el: HTMLElement): boolean {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return el.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+}
+
+/**
+ * MK11: ends a selection by hand (Escape, Clear, its last row pressed again). The chosen row is
+ * then the one drawn as selected again, so the focus goes there too where it is in sight. Else it
+ * stays on the row the person is at: ending a selection never scrolls. From a button that goes
+ * away with the selection it goes to the title.
+ */
+export function endSelection(): void {
+  clearSelection();
+  const id = chosenId.value;
+  if (!atomsWide.value) return;
+  const at = document.activeElement?.closest<HTMLElement>(".main :is([data-live-id], [data-list-id])") ?? null;
+  const chosen = id === null ? null : document.querySelector<HTMLElement>(`.main [data-live-id="${CSS.escape(id)}"]`);
+  if (chosen !== null && inSight(chosen)) chosen.focus({ preventScroll: true });
+  else if (at === null) findViewTitle()?.focus({ preventScroll: true });
+}
+
 /** Toggles `atom.id` in multi-select (`seedChosen=true` for Cmd/Ctrl+Click, `false` for phone select-mode ticks). */
-export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null, seedChosen = true): void {
+export function toggleMultiSelect(
+  atom: AtomSeen,
+  currentChosenId?: string | null,
+  seedChosen = true,
+  excludeSeedIds?: ReadonlySet<string>,
+): void {
   const next = new Set(selectedIds.value);
   const current = chosenId.value ?? currentChosenId;
-  if (seedChosen && next.size === 0 && current && current !== atom.id) {
+  if (
+    seedChosen &&
+    next.size === 0 &&
+    current &&
+    current !== atom.id &&
+    !excludeSeedIds?.has(current)
+  ) {
     next.add(current);
   }
   if (next.has(atom.id)) {
@@ -131,6 +183,7 @@ export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | nul
     selectionAnchorId.value = atom.id;
   }
   selectedIds.value = next;
+  if (next.size === 0 && atomsWide.value) endSelection();
 }
 
 /** Selects contiguous range between anchor (or chosenId) and `atom.id` inside `ordered` (Shift+Click). */
@@ -163,6 +216,7 @@ export function isMultiSelected(id: string): boolean {
 // ---- Menu lifecycle ----
 
 export function openAtomMenu(state: AtomMenuState): void {
+  if (document.querySelector("dialog[open]") !== null || asking.value !== null || finding.value || stopAllOpen.value) return;
   const anchorEl = typeof state.anchor === "object" && "el" in state.anchor ? state.anchor.el : null;
   const columnEl = state.columnEl ?? state.returnFocus?.closest?.<HTMLElement>(".column") ?? anchorEl?.closest?.<HTMLElement>(".column") ?? null;
   atomMenu.value = { ...state, columnEl };
@@ -251,7 +305,7 @@ function shortenToastName(name: string, max = 32): string {
   return `${chars.slice(0, max - 13).join("")}…${chars.slice(-12).join("")}`;
 }
 
-function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>): void {
+function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null; inFolderPane?: boolean }>): void {
   if (entries.length === 0) return;
   const text =
     entries.length === 1
@@ -313,7 +367,7 @@ async function resolveCaps(target: AtomActionTarget, wantApps: boolean): Promise
  */
 export async function resolveActionsForTargets(
   targets: readonly AtomActionTarget[],
-  opts?: { showShortcuts?: boolean },
+  opts?: { showShortcuts?: boolean; hideInfo?: boolean },
 ): Promise<ResolvedActionGroup[]> {
   if (targets.length === 0) return [];
   const shortcuts = opts?.showShortcuts === true;
@@ -353,10 +407,8 @@ export async function resolveActionsForTargets(
     if (caps.canMove) changeItems.push({ id: "move", label: "Move to…" });
     if (changeItems.length > 0) groups.push({ id: "change", items: changeItems });
 
-    const infoItems: ResolvedAction[] = [
-      { id: "copy-link", label: "Copy link" },
-      { id: "about", label: "About" },
-    ];
+    const infoItems: ResolvedAction[] = [{ id: "copy-link", label: "Copy link" }];
+    if (!opts?.hideInfo) infoItems.push({ id: "about", label: "Info" });
     groups.push({ id: "info", items: infoItems });
 
     if (caps.canBin) {
@@ -564,20 +616,49 @@ export async function executeBatchMove(
  *   to the permanent Delete confirmation sheet.
  * - Succeeded items emit `tell({ kind: "deleted" })` and display the Undo toast.
  */
+function focusFolderPaneTarget(targetId: string | null): void {
+  let tries = 0;
+  const look = () => {
+    const pane = document.querySelector<HTMLElement>(".explorer-folder-pane");
+    if (pane === null) return;
+    if (targetId !== null) {
+      const row = pane.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(targetId)}"]`);
+      if (row !== null) {
+        row.focus({ preventScroll: true });
+        return;
+      }
+      if (++tries < 20) {
+        requestAnimationFrame(look);
+        return;
+      }
+    }
+    pane.focus({ preventScroll: true });
+  };
+  requestAnimationFrame(look);
+}
+
 export async function executeMoveToBin(
   targets: readonly AtomActionTarget[],
   press: ActionPress = captureActionPress(),
+  opts?: { inFolderPane?: boolean },
 ): Promise<void> {
   if (targets.length === 0 || !press.still()) return;
   const key = `bin:${targets.map(t => t.atom.id).join(",")}`;
   await withChangingActions(
     key,
     async ({ moveToBin }, active) => {
-      const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
+      const binned: Array<{ binId: string; name: string; parentId: string | null; inFolderPane?: boolean }> = [];
       const failures: string[] = [];
       let steppedUpTarget: AtomActionTarget | null = null;
       const firstParentId = targets[0]?.path.at(-2)?.id ?? targets[0]?.atom.parent_id ?? null;
-      const beforeIds = firstParentId !== null ? (listedOf.get(firstParentId) ?? []).map(a => a.id) : [];
+      const firstEntry = firstParentId !== null ? getFolderEntry(firstParentId) : undefined;
+      const firstParentAtom = targets[0]?.path.at(-2);
+      const beforeIds =
+        firstEntry !== undefined
+          ? sortAtoms(firstEntry.atoms, atomsOrder.value, firstEntry.tooManyForSort, firstParentAtom).map(a => a.id)
+          : firstParentId !== null
+            ? (listedOf.get(firstParentId) ?? []).map(a => a.id)
+            : [];
       const removedIds = new Set<string>();
 
       for (const target of targets) {
@@ -586,7 +667,12 @@ export async function executeMoveToBin(
         const res = await moveToBin(target.atom);
         if (!active.still()) return;
         if ("bin" in res) {
-          binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
+          binned.push({
+            binId: res.bin,
+            name: nameOf(target.atom),
+            parentId,
+            ...(opts?.inFolderPane ? { inFolderPane: true } : {}),
+          });
           removedIds.add(target.atom.id);
           tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
           if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
@@ -595,7 +681,12 @@ export async function executeMoveToBin(
         } else if ("fallbackPermanent" in res) {
           if (targets.length === 1) {
             clearSelection();
-            actionDialog.value = { kind: "delete", target, reason: res.text };
+            actionDialog.value = {
+              kind: "delete",
+              target,
+              reason: res.text,
+              ...(opts?.inFolderPane ? { inFolderPane: true } : {}),
+            };
             return;
           }
           failures.push(`${plainShown(nameOf(target.atom))}: ${res.text}`);
@@ -617,21 +708,23 @@ export async function executeMoveToBin(
           `${asShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
           steppedUpTarget.path.slice(0, -1) as AtomSeen[],
         );
+        pendingFocusChosen.value = false;
+        focusRow(null, ".explorer-folder-pane, .explorer-tree-pane, [data-main], .main .top-bar-title");
       } else if (binned.length > 0) {
         // MK9, PA7: keep keyboard focus on the surviving neighbour (phone "…" button, desktop row), or pane/title when empty.
-        const phoneFallbackId = (() => {
-          if (atomsWide.value || firstParentId === null || beforeIds.length === 0) return null;
+        const survivingId = (() => {
+          if (firstParentId === null || beforeIds.length === 0) return null;
           const firstRemoved = targets.find(
             t => removedIds.has(t.atom.id) && (t.path.at(-2)?.id ?? t.atom.parent_id ?? null) === firstParentId,
           );
           if (firstRemoved === undefined) return null;
-          const remaining = (listedOf.get(firstParentId) ?? []).filter(a => !removedIds.has(a.id)).map(a => a.id);
+          const remaining = beforeIds.filter(id => !removedIds.has(id));
           return nextSurvivingId(firstRemoved.atom.id, beforeIds, remaining);
         })();
         const phoneTitleFallback = () =>
           document.querySelector(".phone-folder-title") !== null ? ".phone-folder-title" : "[data-main], .main .top-bar-title";
-        if (!atomsWide.value && phoneFallbackId !== null) {
-          const targetId = phoneFallbackId;
+        if (!atomsWide.value && survivingId !== null) {
+          const targetId = survivingId;
           setTimeout(() => {
             const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
             const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
@@ -641,8 +734,20 @@ export async function executeMoveToBin(
           });
         } else if (!atomsWide.value) {
           focusRow(null, phoneTitleFallback());
+        } else if (opts?.inFolderPane) {
+          focusFolderPaneTarget(survivingId);
         } else {
-          focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+          const removedAncestors = new Set<string>();
+          for (const target of targets) {
+            if (!removedIds.has(target.atom.id)) continue;
+            for (const anc of target.path.slice(0, -1)) removedAncestors.add(anc.id);
+          }
+          const safeTarget =
+            survivingId ??
+            (chosenId.value !== null && !removedAncestors.has(chosenId.value) && !removedIds.has(chosenId.value)
+              ? chosenId.value
+              : null);
+          focusRow(safeTarget, ".explorer-tree-pane, [data-main], .main .top-bar-title");
         }
       }
       if (binned.length > 0) {
@@ -703,10 +808,22 @@ export async function executeUndoBin(press: ActionPress = captureActionPress()):
             : `Restored ${restoredCount} items.`;
         announce(msg);
         if (lastAtom !== null) {
-          chosenId.value = lastAtom.id;
-          chosenAtom.value = lastAtom;
-          // MK9: return keyboard focus directly to the restored row once the list draws it.
-          focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+          const restoredParentId = lastAtom.parent_id ?? toast.entries[toast.entries.length - 1]?.parentId ?? null;
+          const openFolderId =
+            chosenAtom.value !== null && isFolder(chosenAtom.value) ? chosenAtom.value.id : (way.value.at(-1)?.id ?? null);
+          const wasFolderPane =
+            toast.entries.some(e => e.inFolderPane === true) &&
+            restoredParentId !== null &&
+            openFolderId === restoredParentId &&
+            document.querySelector(".explorer-folder-pane") !== null;
+          if (wasFolderPane) {
+            focusFolderPaneTarget(lastAtom.id);
+          } else {
+            chosenId.value = lastAtom.id;
+            chosenAtom.value = lastAtom;
+            // MK9: return keyboard focus directly to the restored row once the list draws it.
+            focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+          }
         }
       } else if (failures.length > 0) {
         notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
@@ -722,7 +839,7 @@ export async function executeUndoBin(press: ActionPress = captureActionPress()):
 export async function runAtomAction(
   id: AtomActionId,
   targets: readonly AtomActionTarget[],
-  opts?: { onAbout?: (target: AtomActionTarget) => void },
+  opts?: { onAbout?: (target: AtomActionTarget) => void; fromInspector?: boolean; inFolderPane?: boolean },
   press: ActionPress = captureActionPress(),
 ): Promise<void> {
   if (targets.length === 0 || !press.still()) return;
@@ -739,7 +856,7 @@ export async function runAtomAction(
       void runFocusAction(m => m.leaveFocus());
       return;
     case "rename":
-      actionDialog.value = { kind: "rename", target: first };
+      actionDialog.value = { kind: "rename", target: first, fromInspector: opts?.fromInspector };
       return;
     case "duplicate":
       await executeDuplicate(targets, press);
@@ -762,9 +879,38 @@ export async function runAtomAction(
       }
       return;
     case "bin":
-      await executeMoveToBin(targets, press);
+      await executeMoveToBin(targets, press, { inFolderPane: opts?.inFolderPane });
       return;
   }
+}
+
+/**
+ * The element whose focus was drawn before the key that is being pressed. A key without `⌘` or
+ * `Ctrl`, as `Delete` is, makes the browser draw the focus before the page hears of the key, so
+ * `:focus-visible` asked then is true for a row nobody saw marked. It is asked when the focus
+ * moves and when a key is let go; the next of these replaces it.
+ */
+let drawnFocus: Element | null = null;
+
+function noteDrawnFocus(): void {
+  const at = document.activeElement;
+  drawnFocus = at?.matches(":focus-visible") ? at : null;
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("focusin", noteDrawnFocus, true);
+  document.addEventListener("keyup", noteDrawnFocus, true);
+}
+
+/**
+ * MK11: with nothing selected, whether the focused row is drawn as the one a key takes: it is
+ * the chosen row, or its focus is drawn in sight and no other row of its list is drawn as chosen.
+ */
+function isDrawnAsTaken(row: HTMLElement): boolean {
+  if (row.getAttribute("aria-selected") === "true") return true;
+  if (row !== drawnFocus || !inSight(row)) return false;
+  const list = row.closest('.column, [role="tree"], [role="grid"], [role="listbox"]');
+  return list === null || list.querySelector('[role="row"][aria-selected="true"], [data-live-id][aria-selected="true"]') === null;
 }
 
 /**
@@ -775,6 +921,7 @@ export async function runAtomAction(
 export function handleAtomsActionKey(
   ev: KeyboardEvent,
   targets: readonly AtomActionTarget[],
+  opts?: { inFolderPane?: boolean },
 ): boolean {
   if (ev.defaultPrevented || ev.repeat) return false;
   if (targets.length === 0) return false;
@@ -801,20 +948,26 @@ export function handleAtomsActionKey(
 
   if (isBinKey) {
     if (isBackspaceGuarded()) return false;
+    // A row of a folder shown in Explorer carries `data-list-id` alone: it is never drawn as chosen or selected.
+    const row = el?.closest<HTMLElement>("[data-live-id], [data-list-id]") ?? null;
+    if (selectedIds.value.size > 0) {
+      // With rows selected, one or more, the Bin key acts only when the focused row is one of them.
+      if (row === null || !selectedIds.value.has(row.dataset.liveId ?? "")) return false;
+    } else if (row !== null && !isDrawnAsTaken(row)) return false;
     const eligible = targets.filter(t => changeable(t.path) && !isProtectedFolder(t.atom, t.path.at(-2)));
     if (eligible.length !== targets.length) return false;
     ev.preventDefault();
     void Promise.all(
       targets.map(async t => (await can(t.atom.id, "atom.delete")) && (await can(t.atom.id, "atom.share"))),
     ).then(okList => {
-      if (okList.every(Boolean) && press.still()) void executeMoveToBin(targets, press);
+      if (okList.every(Boolean) && press.still()) void executeMoveToBin(targets, press, { inFolderPane: opts?.inFolderPane });
     });
     return true;
   }
 
   if (noMods && ev.key === "Escape" && selectedIds.value.size > 0) {
     ev.preventDefault();
-    clearSelection();
+    endSelection();
     return true;
   }
 

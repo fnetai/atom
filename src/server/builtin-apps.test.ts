@@ -1765,15 +1765,21 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await signInBrowser("admin@atom.test", ADMIN_PASS);
     await openAtomInShellApp(crlfBomFileId, true);
 
-    // Wait until loaded ("Saved") and verify CRLF + BOM pills shown.
-    expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
-    const pills = await evalInAppFrame<{ le: string; bom: string; val: string }>(`({
-      le: document.querySelector("[data-role='line-ending']")?.textContent ?? "",
-      bom: document.querySelector("[data-role='bom']")?.textContent ?? "",
+    // Wait until loaded (quiet clean state: Save/Discard/"Saved" hidden) and verify uniform CRLF & BOM pills stay hidden in the editor bar.
+    expect(await untilInAppFrame(`document.querySelector(".status-text")?.dataset.state === "clean"`)).toBe(true);
+    const pills = await evalInAppFrame<{ leHidden: boolean; bomHidden: boolean; saveHidden: boolean; discardHidden: boolean; status: string; val: string }>(`({
+      leHidden: document.querySelector("[data-role='line-ending']")?.hidden === true,
+      bomHidden: document.querySelector("[data-role='bom']")?.hidden === true,
+      saveHidden: document.querySelector("[data-role='save']")?.hidden === true,
+      discardHidden: document.querySelector("[data-role='discard']")?.hidden === true,
+      status: document.querySelector(".status-text")?.textContent ?? "",
       val: document.querySelector(".cm-content")?.innerText ?? "",
     })`);
-    expect(pills.le).toBe("CRLF");
-    expect(pills.bom).toBe("BOM");
+    expect(pills.leHidden).toBe(true);
+    expect(pills.bomHidden).toBe(true);
+    expect(pills.saveHidden).toBe(true);
+    expect(pills.discardHidden).toBe(true);
+    expect(pills.status).toBe("");
     expect(pills.val).toContain("line one");
     expect(pills.val).toContain("line two");
 
@@ -1781,7 +1787,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await replaceEditorText("line one\nline two\nline three\n");
     expect(await untilInAppFrame(`document.querySelector("[data-role='save']")?.disabled === false`)).toBe(true);
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
-    expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved" && document.querySelector("[data-role='save']")?.disabled === true`)).toBe(true);
+    expect(await untilInAppFrame(`document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".status-text")?.textContent === "Saved" && document.querySelector("[data-role='save']")?.hidden === true`)).toBe(true);
 
     const saved = (await atom.kernel.get(crlfBomFileId))!;
     expect(saved.doc.text).toBe("\uFEFFline one\r\nline two\r\nline three\r\n");
@@ -1806,7 +1812,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await evalInAppFrame(`document.querySelector("[data-role='cancel-discard']").click()`);
     expect(await untilInAppFrame(`document.querySelector("[data-role='save-anyway']")?.hidden === false`)).toBe(true);
     await evalInAppFrame(`document.querySelector("[data-role='save-anyway']").click()`);
-    expect(await untilInAppFrame(`document.querySelector("[data-role='conflict-banner']")?.hidden === true && document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
+    expect(await untilInAppFrame(`document.querySelector("[data-role='conflict-banner']")?.hidden === true && document.querySelector(".status-text")?.dataset.state === "saved" && document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
 
     const overwritten = (await atom.kernel.get(crlfBomFileId))!;
     expect(overwritten.doc.text).toBe("\uFEFFmy local edit\r\n");
@@ -1816,7 +1822,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
   test("FL15, UX2, UX3, UX19: @avioos/editor renders JSON/YAML syntax highlighting, collapsible tree, schema errors, phone switcher, and dark mode", async () => {
     await signInBrowser("admin@atom.test", ADMIN_PASS);
     await openAtomInShellApp(schemaJsonId, true);
-    expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
+    expect(await untilInAppFrame(`document.querySelector(".status-text")?.dataset.state === "clean"`)).toBe(true);
 
     // Desktop (>= 43.75em): split view shows CM6 editor AND collapsible tree simultaneously (`15px` font, compliant control size).
     const desktopMetrics = await measureAppFrame<{
@@ -1873,26 +1879,26 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
         ],
       });
       await openAtomInShellApp(yamlFileId, true);
-      expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
+      expect(await untilInAppFrame(`document.querySelector(".status-text")?.dataset.state === "clean"`)).toBe(true);
 
       const phoneMetrics = await measureAppFrame<{
         fontSize: number;
         treeFontSize: number;
-        saveHeight: number;
+        saveHidden: boolean;
         tabHeight: number;
         treeHiddenInitially: boolean;
         bg: string;
-      }>("[data-role='save']", `({
+      }>("[data-role='tab-tree']", `({
         fontSize: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
         treeFontSize: parseFloat(getComputedStyle(document.querySelector("[data-role='pane-tree']")).fontSize),
-        saveHeight: document.querySelector("[data-role='save']").getBoundingClientRect().height,
+        saveHidden: document.querySelector("[data-role='save']").hidden,
         tabHeight: document.querySelector("[data-role='tab-tree']").getBoundingClientRect().height,
         treeHiddenInitially: getComputedStyle(document.querySelector("[data-role='pane-tree']")).display === "none",
         bg: getComputedStyle(document.body).backgroundColor,
       })`);
       expect(phoneMetrics.fontSize).toBeGreaterThanOrEqual(17);
       expect(phoneMetrics.treeFontSize).toBeGreaterThanOrEqual(17);
-      expect(phoneMetrics.saveHeight).toBeGreaterThanOrEqual(44);
+      expect(phoneMetrics.saveHidden).toBe(true);
       expect(phoneMetrics.tabHeight).toBeGreaterThanOrEqual(44);
       expect(phoneMetrics.treeHiddenInitially).toBe(true);
       expect(phoneMetrics.bg).not.toBe("rgb(255, 255, 255)");

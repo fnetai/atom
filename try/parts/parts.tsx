@@ -1282,7 +1282,7 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
 
-  { id: "crumbs/short", part: "Crumbs", state: "short", render: () => <Crumbs items={[{ key: "a", label: "Atoms", onClick: noop }, { key: "b", label: "Projects", onClick: noop }, { key: "c", label: "Garden", current: true }]} /> },
+  { id: "crumbs/short", part: "Crumbs", state: "short", render: () => <div class="parts-crumbs-box"><Crumbs items={[{ key: "a", label: "Atoms", onClick: noop }, { key: "b", label: "Projects", onClick: noop }, { key: "c", label: "Garden", current: true }]} /></div> },
   { id: "crumbs/long", part: "Crumbs", state: "long", render: () => <div class="parts-narrow-box"><Crumbs items={[{ key: "1", label: "Atoms", onClick: noop }, { key: "2", label: "Department", onClick: noop }, { key: "3", label: "Planning", onClick: noop }, { key: "4", label: "Annual notes", current: true }]} /></div> },
 
   { id: "pane/default", part: "Pane", state: "default", render: () => <Pane id="parts-pane" label="Sample pane"><Empty>Pane contents.</Empty></Pane> },

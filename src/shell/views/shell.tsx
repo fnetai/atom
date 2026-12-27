@@ -87,9 +87,9 @@ const Atoms = lazyView(
   () => import("./atoms").then(m => m.readyAtoms()),
   [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss],
 );
-const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, splitCss, sitesCss]);
+const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, actionMenuCss, emptyViewCss, splitCss, sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, splitCss, activityCss, inspectorCss, agentsCss]);
-const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, splitCss, vaultCss, proofFieldsCss]);
+const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, actionMenuCss, fieldCss, emptyViewCss, formControlsCss, splitCss, vaultCss, proofFieldsCss]);
 const You = lazyView(() => import("./you").then(m => m.You), [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, youCss, proofFieldsCss, agentsCss]);
 const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, settingsCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
