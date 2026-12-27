@@ -84,3 +84,5 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 - **PA6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.
 - **PA7 (Focus):**
   - Focus mode is live for Atoms folders (Explorer, Columns, List, Tiles, Phone, standalone `AppView`, and `⌘K` `first_in`); non-Atoms views (`DetailPane`, `ListDetail`, `ListSplit`) do not use Focus (see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`).
+  - Open folders in Explorer are not restored across a reload in Focus, and leaving Focus after a reload pushes a non-Focus step forward rather than stepping Back.
+  - The Focus keyboard shortcut (`⌥F`) is wired only on Apple platforms (`Alt+F` opens the browser's menu on other systems).
