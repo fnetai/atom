@@ -51,7 +51,7 @@ async function main(): Promise<void> {
 
   // Allow reusing an explicitly provided PostgreSQL URL if the caller already has one running.
   if (process.env.AVIOOS_TEST_POSTGRES && process.env.AVIOOS_TEST_POSTGRES.trim() !== "") {
-    const child = Bun.spawn(["bun", "test", ...testTargets], {
+    const child = Bun.spawn(["bun", "run", "test", ...testTargets], {
       stdout: "inherit",
       stderr: "inherit",
       env: { ...process.env, AVIOOS_TEST_CLUSTER: "1" },
@@ -160,7 +160,7 @@ async function main(): Promise<void> {
         if (logs.stderr.trim()) console.error(logs.stderr.trim());
         exitCode = 1;
       } else {
-        const testProc = Bun.spawn(["bun", "test", ...testTargets], {
+        const testProc = Bun.spawn(["bun", "run", "test", ...testTargets], {
           stdout: "inherit",
           stderr: "inherit",
           env: {

@@ -139,6 +139,7 @@ the store or the runtime under them, and adds nothing on a change to a sentence 
 - `scripts/release/dev-due.test.ts`: RT7 (nothing to release when the commit is the newest dev tag's).
 - `scripts/release/train.test.ts`: RT8, RT9, RT10, DI14 (on main, the dates by `published_at`, the newest beta, `Fixes:`, `Patch:` descending from the last stable, `release-blocker`, real annotated tag extraction, `changes/*.md` validation and `--fold` into `CHANGELOG.md` with `FIXES_LINE_RE` and DI14 binary size note round-trip).
 - `scripts/ci/workflows.test.ts`: RT1, RT3, RT4, RT7, RT10's empty message, `CHANGELOG.md` without `## Unreleased`, `changes/` fragment validity, `plan`'s changelog gate, and notes, RT6 (each runner of the suite goes through `bun run test`), RT12.
+- `src/server/testing/shell-globals.test.ts`: RT6 (a second file that puts up the shell's page without modules of its own says how to run the files).
 - `src/kernel/kernel.test.ts` and `src/server/testing/chrome.test.ts`: which stores and which browser tests each tier asks, and that the browser files neither open Chrome nor throw in the fast tier (RT1, RT2).
 - RT1's ruleset: `ci` required and the merge queue (RT1, RT3, RT5) on since 2026-12-17.
 - RT5, RT11: no test; kept by the roles.

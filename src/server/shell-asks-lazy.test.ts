@@ -2,11 +2,11 @@
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { said } from "../shell/words";
-import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 // Load shell modules dynamically so root `bun check` never pulls DOM libs into server checking.
 const defaults = defaultShellGlobals();
-const restoreGlobals = installShellGlobals({
+const restoreGlobals = installShellPage({
   window: {
     ...(defaults.window as Record<string, unknown>),
     location: { pathname: "/waiting/ask-1", search: "", origin: "http://localhost:4280" },
