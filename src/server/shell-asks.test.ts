@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -2444,6 +2444,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       return { status: res.status, body: await res.json().catch(() => null) };
     };
     const realTapAt = async (x: number, y: number) => {
+      // mouse-at: double-press tests aim at the same point twice to verify the next item that moves there is not answered
       await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
       await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
     };
@@ -2465,6 +2466,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
       await realTapAt(ptDesktop.x, ptDesktop.y);
+      // timer-wait: confirm a second press 250 ms later inside the 650 ms guard does not answer the next request
       await new Promise(r => setTimeout(r, 250));
       await realTapAt(ptDesktop.x, ptDesktop.y);
       expect(await page!.until(`document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.includes("You allowed") === true && !document.querySelector('[data-live-id="${hc1}"]')`)).toBe(true);
@@ -2493,22 +2495,19 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(await page!.until(`document.querySelector('[data-held-row="${hcEarly}"]') !== null && document.querySelector('[data-held-row="${hc2}"]') !== null`)).toBe(true);
       expect(await clickWhen(page!, `document.querySelector('[data-held-row="${hcEarly}"] button.row')`)).toBe(true);
       expect(await page!.until(`location.pathname === "/waiting/${hcEarly}" && (() => { const btns = document.querySelectorAll(".held-footer .ask-actions button"); return btns.length === 2 && !btns[1].disabled && btns[1].getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
-      const detailRefusePt = await page!.evaluate<{ x: number; y: number }>(`(() => {
-        const r = document.querySelectorAll(".held-footer .ask-actions button")[1].getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-      })()`);
       const firstPressAt = Date.now();
-      await realTapAt(detailRefusePt.x, detailRefusePt.y);
+      await pressMouse(page!, `document.querySelectorAll(".held-footer .ask-actions button")[1]`);
       expect(await page!.until(`location.pathname === "/" && document.querySelector(".home .banner.info")?.textContent?.includes("You didn’t allow") === true`)).toBe(true);
       expect(await page!.until(`document.activeElement?.classList?.contains("home-title") === true`)).toBe(true);
       expect(await page!.until(`document.querySelectorAll('[data-held-row="${hc2}"] .home-held-actions button').length === 2`)).toBe(true);
-      const nextHomeRefusePt = await page!.evaluate<{ x: number; y: number }>(`(() => {
-        const r = document.querySelectorAll('[data-held-row="${hc2}"] .home-held-actions button')[1].getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-      })()`);
       const waitPhone = Math.max(0, 300 - (Date.now() - firstPressAt));
+      // timer-wait: confirm a press 300 ms after the first press inside the 650 ms guard does not answer Home's next request
       if (waitPhone > 0) await new Promise(r => setTimeout(r, waitPhone));
-      await realTapAt(nextHomeRefusePt.x, nextHomeRefusePt.y);
+      await pressMouse(page!, `document.querySelectorAll('[data-held-row="${hc2}"] .home-held-actions button')[1]`);
+      // Wait for a page-side request issued after the press so any unguarded refusal has reached the server.
+      expect(await page!.evaluate<number>(`fetch("/api/v1/me/asks").then(r => r.status)`)).toBe(200);
+      // timer-wait: confirm a press 300 ms after the first press inside the 650 ms guard does not send a refusal
+      await new Promise(r => setTimeout(r, 80));
       const afterPhoneHome = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>;
       expect(afterPhoneHome.map(a => a.id)).toEqual([hc2]);
 
@@ -2535,6 +2534,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // Held repeated Enter must NOT open the next request.
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13, autoRepeat: true });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      // timer-wait: confirm repeated Enter does not open the next request
       await new Promise(r => setTimeout(r, 80));
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/waiting");
       // Real non-repeat Enter opens the next request and focuses its detail title.
@@ -2996,6 +2996,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       return { status: res.status, body: await res.json().catch(() => null) };
     };
     const realTapAt = async (x: number, y: number) => {
+      // mouse-at: double-press tests aim at the same point twice to verify the next item that moves there is not answered
       await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
       await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
     };
@@ -3017,6 +3018,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
       await realTapAt(groupBtnPt.x, groupBtnPt.y);
+      // timer-wait: confirm a second press 250 ms later inside the 650 ms guard does not refuse the next group
       await new Promise(r => setTimeout(r, 250));
       await realTapAt(groupBtnPt.x, groupBtnPt.y);
       expect(await page!.until(`document.querySelectorAll(".ld-group-item").length === 1`)).toBe(true);
@@ -3037,7 +3039,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           if (url.endsWith("/api/v1/held-calls/${slowCreate}/answer")) window.__slowCreateAnswered++;
           if (url.endsWith("/api/v1/me/asks/${slowCreate}")) {
             const res = await orig(input, init);
-            await new Promise(r => setTimeout(r, 1500));
+            await new Promise(r => { window.__releaseSlowHeld = r; });
             return res;
           }
           return orig(input, init);
@@ -3051,6 +3053,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         await clickWhen(page!, `document.querySelector('[data-live-id="${slowCreate}"]')`);
         expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null`)).toBe(true);
         expect(await page!.evaluate<boolean>(`document.querySelector(".held-footer .ask-actions button").disabled`)).toBe(true);
+        expect(await page!.until(`typeof window.__releaseSlowHeld === "function"`)).toBe(true);
+        await page!.evaluate(`window.__releaseSlowHeld()`);
         // The moment full card renders, Create is NOT disabled, has aria-disabled="true", and ignores an immediate real press.
         expect(await page!.until(`document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
         const arrivedState = await page!.evaluate<{ disabled: boolean; ariaDisabled: string | null }>(`(() => {
@@ -3058,11 +3062,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           return { disabled: b.disabled, ariaDisabled: b.getAttribute("aria-disabled") };
         })()`);
         expect(arrivedState).toEqual({ disabled: false, ariaDisabled: "true" });
-        const createPt = await page!.evaluate<{ x: number; y: number }>(`(() => {
-          const r = document.querySelector(".held-footer .ask-actions button").getBoundingClientRect();
-          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-        })()`);
-        await realTapAt(createPt.x, createPt.y);
+        await pressMouse(page!, `document.querySelector(".held-footer .ask-actions button")`);
+        // timer-wait: confirm immediate press inside the 650 ms guard does not send an answer
         await new Promise(r => setTimeout(r, 100));
         expect(await page!.evaluate<number>(`window.__slowCreateAnswered`)).toBe(0);
         // Once any opacity transition finishes while still inside the guard, opacity is 1 (not dimmed).
@@ -3114,10 +3115,28 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.evaluate(`(() => {
         const orig = window.fetch.bind(window);
         window.__origLegSwap = orig;
-        window.__swapToLeg2 = false;
+        window.__swapMode = "none";
+        window.__olderLookupDone = false;
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          if (window.__swapToLeg2 && url.includes("/api/v1/me/asks")) {
+          if (window.__swapMode === "older" && url.includes("/api/v1/me/asks")) {
+            if (url.endsWith("/api/v1/me/asks/${runLeg1}")) {
+              const res = await orig(input, init);
+              window.__olderLookupDone = true;
+              return res;
+            }
+            const leg0 = {
+              kind: "ask",
+              run: { id: ${JSON.stringify(runLeg1)} },
+              leg: 0,
+              say: "Injected older leg",
+              asked_at: new Date().toISOString(),
+              from: { flow: "simple", entry: "@test/asks" },
+              answers: [{ name: "approve", label: "Approve" }],
+            };
+            return new Response(JSON.stringify({ asks: [leg0], next: null }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (window.__swapMode === "newer" && url.includes("/api/v1/me/asks")) {
             const leg2 = {
               kind: "ask",
               run: { id: ${JSON.stringify(runLeg1)} },
@@ -3136,7 +3155,20 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         };
       })()`);
       try {
-        await page!.evaluate(`window.__swapToLeg2 = true`);
+        // Older leg (leg 0 < open leg 1) must NOT immediately end the open question; passive lookup confirms it still waits.
+        await page!.evaluate(`window.__swapMode = "older"`);
+        await triggerAsk("simple", { say: "Trigger older leg check" });
+        expect(await page!.until(`document.querySelector('[data-live-id="${runLeg1}"]')?.textContent?.includes("Injected older leg") === true && window.__olderLookupDone === true`)).toBe(true);
+        const olderCheck = await page!.evaluate<{ detailTitle: string; actionButtons: number; bannerCount: number }>(`({
+          detailTitle: document.querySelector(".ld-detail-title")?.textContent?.trim() ?? "",
+          actionButtons: document.querySelectorAll(".ask-actions button").length,
+          bannerCount: document.querySelectorAll(".banner.info").length,
+        })`);
+        expect(olderCheck.detailTitle).toBe("Original leg one");
+        expect(olderCheck.actionButtons).toBeGreaterThan(0);
+        expect(olderCheck.bannerCount).toBe(0);
+
+        await page!.evaluate(`window.__swapMode = "newer"`);
         expect((await apiAs(bobCookie, bobGuard, "POST", `/api/v1/runs/${runLeg1}/answer`, { name: "approve" })).status).toBe(202);
         expect(await page!.until(`document.querySelector(".banner.info") !== null && document.querySelector('[data-live-id="${runLeg1}"]')?.textContent?.includes("Injected leg two") === true`)).toBe(true);
         const legCheck = await page!.evaluate<{ detailTitle: string; actionButtons: number; bannerText: string }>(`({
@@ -3261,11 +3293,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         // Live refresh re-arms the 650 ms pause inside the password confirm form: pressing Confirm during the pause sends 0 requests.
         expect((await userApi("PATCH", `/api/v1/me/agents/${pwAg.id}`, { name: "Pw Guard Renamed" })).status).toBe(200);
         expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") === "true"); })()`)).toBe(true);
-        const confirmPt = await page!.evaluate<{ x: number; y: number }>(`(() => {
-          const r = document.querySelector('.held-confirm button[type="submit"]').getBoundingClientRect();
-          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-        })()`);
-        await realTapAt(confirmPt.x, confirmPt.y);
+        await pressMouse(page!, `document.querySelector('.held-confirm button[type="submit"]')`);
+        // timer-wait: confirm press during the live-refresh guard does not send an answer
         await new Promise(r => setTimeout(r, 80));
         expect(await page!.evaluate<number>(`window.__pwAnswerPosts`)).toBe(0);
         expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
@@ -3282,26 +3311,48 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.go(`${origin}/waiting`);
       expect(await page!.until(`document.querySelector(".ld-group-action button") !== null && document.querySelector(".ld-group-action button").getAttribute("aria-disabled") !== "true"`)).toBe(true);
       const shiftHc = String((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "shift-new.txt", type: "atom.file.text", text: "n" } })).body.held_call.id);
-      expect(await page!.until(`document.querySelector(".ld-group-action button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
       const shiftCountBefore = ((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length;
-      await page!.evaluate(`document.querySelector(".ld-group-action button").click()`);
+      expect(await clickWhen(page!, `(() => { const b = document.querySelector(".ld-group-action button"); return b && b.getAttribute("aria-disabled") === "true" ? b : null; })()`)).toBe(true);
+      // timer-wait: confirm press during the list-shift guard does not refuse any request
       await new Promise(r => setTimeout(r, 80));
       expect(((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length).toBe(shiftCountBefore);
       expect(shiftHc.length).toBeGreaterThan(0);
 
-      // Home other rows (Carry on) ignore a press during the post-answer pause, then navigate once settled.
+      // Home other rows (Carry on and While you were away) ignore a press during the post-answer pause, then navigate once settled.
       const carryNoteId = String((await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "home-guard-carry.md", type: "atom.file.markdown", text: "hi" } })).body.id);
       await atom!.kernel.recordOpened([{ userId: uRes.body.id, atomId: carryNoteId, at: Date.now() + 60_000 }]);
+      const awayAgRes = await userApi("POST", "/api/v1/me/agents", {
+        name: "Away Guard Agent",
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        holds: [{ action: "delete" }],
+        current: uPass,
+      });
+      expect(awayAgRes.status).toBe(201);
+      const awayKey = String((await userApi("POST", `/api/v1/me/agents/${awayAgRes.body.id}/keys`, { name: "k", current: uPass })).body.token);
+      const awayCreated = await agentApi(awayKey, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "away-guard-note.md", type: "atom.file.markdown", text: "a" } });
+      expect(awayCreated.status).toBe(201);
+      const awayNoteId = String(awayCreated.body.id);
       await page!.go(`${origin}/`);
-      expect(await page!.until(`document.querySelector('[data-carry-id="${carryNoteId}"]') !== null && document.querySelector('[data-held-row] .home-held-actions button') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelectorAll('[data-held-row] .home-held-actions button')[1].click()`);
-      await new Promise(r => setTimeout(r, 80));
+      expect(await clickWhen(page!, `(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-carry-id="${carryNoteId}"]') !== null && document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ? btns[1] : null; })()`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
-      expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") !== "true"`)).toBe(true);
-      await new Promise(r => setTimeout(r, 700));
+      await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
+      expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
+      expect(await page!.until(`(() => { const b = document.querySelector(".home-held-actions button"); return b !== null && b.getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
       expect(await page!.until(`location.pathname === "/atoms/${carryNoteId}"`)).toBe(true);
+
+      // While you were away also navigates once settled after its own post-answer pause.
+      expect((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "away-rearm.txt", type: "atom.file.text", text: "r" } })).status).toBe(202);
+      await page!.go(`${origin}/`);
+      expect(await clickWhen(page!, `(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ? btns[1] : null; })()`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
+      expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
+      expect(await page!.until(`(() => { const b = document.querySelector(".home-held-actions button"); return b !== null && b.getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
+      expect(await page!.until(`location.pathname === "/atoms/${awayNoteId}"`)).toBe(true);
     } finally {
       await page!.go(`${origin}/`);
       await atom!.kernel.remove(uRes.body.id);

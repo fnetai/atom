@@ -563,8 +563,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       body: { answer: "refuse" },
     });
     expect(concurrentAns.status).toBe(200);
-    expect(await p.until(`(() => { const b = document.querySelector('[data-held-row="${moveHcs[3]}"] .home-held-actions .button:nth-of-type(2)'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[3]}"] .home-held-actions .button:nth-of-type(2)').click()`);
+    expect(await clickWhen(p, `(() => { const b = document.querySelector('[data-held-row="${moveHcs[3]}"] .home-held-actions .button:nth-of-type(2)'); return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null; })()`)).toBe(true);
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[3]}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
     await p.evaluate(`window.__unholdHome()`);
     await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[3]}"] button').click()`);
@@ -854,8 +853,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         let origCarryDoc: Record<string, unknown> | null = null;
         try {
           expect((await apiReq("POST", `/api/v1/held-calls/${stickyId}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
-          expect(await p.until(`(() => { const b = document.querySelector('[data-held-row="${stickyId}"] .home-held-actions .button:nth-of-type(2)'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
-          await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] .home-held-actions .button:nth-of-type(2)')?.click()`);
+          expect(await clickWhen(p, `(() => { const b = document.querySelector('[data-held-row="${stickyId}"] .home-held-actions .button:nth-of-type(2)'); return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null; })()`)).toBe(true);
           expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
           expect(await p.until(`window.__stickyRefreshHits >= 1 && typeof window.__stickyRelease === "function"`)).toBe(true);
           const gotCarry = await apiReq("GET", `/api/v1/atoms/${anchor.id}`, { cookie: adaCookie });
