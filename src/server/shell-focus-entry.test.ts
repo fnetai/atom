@@ -655,6 +655,50 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
         await waitTransitionDone();
         expect(await p.evaluate<string>(`document.querySelector("h1.focus-title")?.textContent?.trim() ?? ""`)).toBe("Renovation");
       }
+
+      // 5. List in Renovation -> open Plan.md -> enter Focus via Focus button -> Leave Focus -> history.back() -> Plan.md row focused.
+      await p.evaluate(`sessionStorage.removeItem("atom.focus"); history.replaceState({}, "", "/");`);
+      await p.go(`${origin}/atoms/${renovationId}`);
+      expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null && document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-list-id="${planFileId}"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-list-id="${planFileId}"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-list-id="${planFileId}"]')?.getAttribute("aria-selected") === "true" && history.state?.chosen === ${JSON.stringify(planFileId)}`)).toBe(true);
+      await p.evaluate(`document.querySelector('[data-list-id="${planFileId}"]')?.focus()`);
+      await expectFocus(p, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(planFileId)}`, { label: "Plan.md row focused before Enter" });
+      await pressKey(p, "Enter", "Enter", 13);
+      expect(await p.until(`document.querySelector(".frame-host iframe[data-frame-state='shown']") !== null && document.querySelector(".atoms-bar-actions .button.quiet") !== null`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".atoms-bar-actions .button.quiet")].find(b => b.textContent.trim() === "Focus")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+      await waitTransitionDone();
+
+      // Verify computed view-transition-name during data-move="focus".
+      const vtNames = await p.evaluate<{ frame: string; topBar: string }>(`(() => {
+        document.documentElement.dataset.move = "focus";
+        try {
+          const host = document.querySelector(".frame-host");
+          const bar = document.querySelector(".focus-sheet .top-bar");
+          return {
+            frame: host ? getComputedStyle(host).viewTransitionName : "",
+            topBar: bar ? getComputedStyle(bar).viewTransitionName : "",
+          };
+        } finally {
+          delete document.documentElement.dataset.move;
+        }
+      })()`);
+      expect(vtNames).toEqual({ frame: "focus-frame", topBar: "none" });
+
+      expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null && document.querySelector(".side-bar") !== null`)).toBe(true);
+      await waitTransitionDone();
+      await p.evaluate(`history.back()`);
+      expect(await p.until(`document.querySelector('[data-list-id="${planFileId}"]') !== null && !history.state?.open`)).toBe(true);
+      await waitTransitionDone();
+      await expectFocus(
+        p,
+        `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(planFileId)}`,
+        { label: "Plan.md row focused after Back from leaving Focus" },
+      );
     } finally {
       await p.send("Emulation.setEmulatedMedia", {
         features: [{ name: "prefers-reduced-motion", value: "reduce" }],

@@ -4,7 +4,7 @@
 // Uses dynamic imports so root `bun check` never pulls DOM libs into server checking.
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellGlobals, installShellPage } from "./testing/shell-globals";
 
 let cssHook: (() => Promise<void>) | null = null;
 mock.module("../shell/ui/css", () => ({
@@ -722,23 +722,41 @@ describe("Focus Atoms integration", () => {
     const docRec = fakeDoc as Record<string, unknown>;
     const prevStart = docRec.startViewTransition;
     const prevHidden = Object.getOwnPropertyDescriptor(fakeDoc, "hidden");
+    const restoreCss = installShellGlobals({
+      window: (globalThis as Record<string, unknown>).window,
+      document: (globalThis as Record<string, unknown>).document,
+      localStorage: (globalThis as Record<string, unknown>).localStorage,
+      getComputedStyle: () => ({ getPropertyValue: (prop: string) => (prop === "--push" ? "300ms" : "") }),
+    });
     let vtCalls = 0;
-    let ran = false;
-    docRec.startViewTransition = () => {
+    let visibleRan = false;
+    let hiddenRan = false;
+    docRec.startViewTransition = (cb: () => unknown) => {
       vtCalls++;
+      void cb();
       return { finished: Promise.resolve(), skipTransition: () => {} };
     };
-    Object.defineProperty(fakeDoc, "hidden", { value: true, configurable: true });
     try {
+      // First prove a visible tab with motion enabled does call startViewTransition.
+      Object.defineProperty(fakeDoc, "hidden", { value: false, configurable: true });
       motion.move("focus", () => {
-        ran = true;
+        visibleRan = true;
       });
-      expect(ran).toBe(true);
-      expect(vtCalls).toBe(0);
+      expect(visibleRan).toBe(true);
+      expect(vtCalls).toBe(1);
+
+      // Now hide the tab: change still runs, startViewTransition is skipped.
+      Object.defineProperty(fakeDoc, "hidden", { value: true, configurable: true });
+      motion.move("focus", () => {
+        hiddenRan = true;
+      });
+      expect(hiddenRan).toBe(true);
+      expect(vtCalls).toBe(1);
     } finally {
       docRec.startViewTransition = prevStart;
       if (prevHidden) Object.defineProperty(fakeDoc, "hidden", prevHidden);
       else delete docRec.hidden;
+      restoreCss();
     }
   });
 });

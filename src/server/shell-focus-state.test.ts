@@ -2044,21 +2044,20 @@ describe("Focus state and navigation traps", () => {
     const { bumpVisit } = (await import(STATE_MOD)) as { bumpVisit: () => void };
     const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
     const docAtom = { id: "DocGone00001", name: "Gone", type: "atom.file.markdown", parent_id: "FolderGone01", revision: 1, path: ["DirUser00001", "FolderGone01", "DocGone00001"] };
+    resetHistory("/atoms/DocGone00001", { pos: 0 });
     state.place.value = "atoms";
     state.way.value = [
       { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
       { id: "FolderGone01", name: "Old", type: "atom.folder", parent_id: "DirUser00001" },
     ];
     state.opened.value = { app, atom: docAtom, back: "Old", embedded: false, mode: "read", frameRevision: 1 };
-    resetHistory("/atoms/DocGone00001", { pos: 0 });
-    await address.showAddress();
-    await flush();
 
     // Remove the document and all ancestors so nearestSurviving returns found: null and enters firstLevel(true).
     atomsDb.delete("DocGone00001");
     atomsDb.delete("FolderGone01");
     atomsDb.delete("DirUser00001");
 
+    let rootsCalls = 0;
     let rootsStarted!: () => void;
     let releaseRoots!: (res: Response) => void;
     const rootsGate = new Promise<void>(r => { rootsStarted = r; });
@@ -2066,6 +2065,7 @@ describe("Focus state and navigation traps", () => {
     globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.includes("/api/v1/roots")) {
+        rootsCalls++;
         rootsStarted();
         return await new Promise<Response>(r => { releaseRoots = r; });
       }
@@ -2075,6 +2075,7 @@ describe("Focus state and navigation traps", () => {
     try {
       liveSyncApps.refreshOpened("User00000001", true, false);
       await rootsGate;
+      expect(rootsCalls).toBe(1);
       // Advance visit while firstLevel(true) is in flight.
       bumpVisit();
       const beforePath = locationMock.pathname;

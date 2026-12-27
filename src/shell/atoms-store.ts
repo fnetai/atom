@@ -123,18 +123,10 @@ export const searchingChosen = signal<string | null>(null);
 export const orderChangeSeq = signal(0);
 /** Incremented to trigger row focus return after a failed Forward or Don't allow. */
 export const focusChosenSeq = signal(0);
-/** Expected destination for a pending place-focus wish so transitions never consume it on the old list. */
-export interface PendingFocusTarget {
-  expectedPath: string;
-  wayId: string | null;
-  focusId: string | null;
-}
-export const pendingFocusTarget = signal<PendingFocusTarget | null>(null);
 
 function requestFocusChosenRow(): void {
   if (!atomsWide.value || atomsOpen.value || atomsBin.value) return;
   clearPendingFocus();
-  pendingFocusTarget.value = null;
   pendingFocusChosen.value = true;
   focusChosenSeq.value++;
 }
@@ -145,7 +137,6 @@ export { changedWhileReading, deletedWhileEditing, pendingFocusChosen, pendingFo
 
 /** Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered. */
 export function requestFocusChosen(): void {
-  pendingFocusTarget.value = null;
   pendingFocusChosen.value = true;
 }
 
@@ -293,7 +284,6 @@ export function resetAtomsStore(): void {
   deletedWhileEditing.value = null;
   changedWhileReading.value = null;
   pendingFocusChosen.value = false;
-  pendingFocusTarget.value = null;
   pendingFocusViewBtn.value = null;
   searchingChosen.value = null;
   cancelOpenings();
@@ -786,11 +776,9 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
   }
   if (opts?.focusViewBtn === true) {
     pendingFocusChosen.value = false;
-    pendingFocusTarget.value = null;
     pendingFocusViewBtn.value = next;
   } else {
     pendingFocusViewBtn.value = null;
-    pendingFocusTarget.value = null;
     pendingFocusChosen.value = true;
   }
   void setAtomsView(next);
@@ -1135,7 +1123,6 @@ export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], 
       atomsOpen.value = false;
       way.value = nextWay;
       if (atomsWide.value && atomsView.value !== "columns") {
-        pendingFocusTarget.value = null;
         pendingFocusChosen.value = true;
       }
     });
@@ -1220,7 +1207,6 @@ export function leaveOpenSurface(): void {
   if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
   clearReadReloadTimer();
   changedWhileReading.value = null;
-  pendingFocusTarget.value = null;
   pendingFocusChosen.value = true;
   const st = (history.state ?? {}) as { open?: boolean; from?: string };
   if (st.open === true) {

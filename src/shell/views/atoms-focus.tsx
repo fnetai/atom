@@ -3,7 +3,7 @@
 
 import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
-import { _nav, addressOf, currentPos, canBackLeaveFocus, go, here } from "../address";
+import { _nav, currentPos, canBackLeaveFocus, go, here } from "../address";
 import { announce, asShown, onSignOutClean, plainShown } from "../announce";
 import { api } from "../api";
 import { clearSelection, isMacPlatform, selectedIds, type AtomActionTarget } from "../atoms-actions";
@@ -14,7 +14,6 @@ import {
   focusChosenSeq,
   getFolderEntry,
   pendingFocusChosen,
-  pendingFocusTarget,
   sortAtoms,
 } from "../atoms-store";
 import { focusHead, focusedAtomOn, focusShown, setFocus } from "../focus";
@@ -78,7 +77,6 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
   const open = alreadyHere ? atomsOpen.value : false;
   const nextWay = buildTargetWay(target);
   const targetView = { place: "atoms" as const, id: target.atom.id };
-  const targetPath = addressOf(targetView);
 
   go(
     targetView,
@@ -97,8 +95,6 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
         }
         setFocus([target.atom.id, who]);
         pendingFocusChosen.value = chosen !== null;
-        pendingFocusTarget.value =
-          chosen !== null ? { expectedPath: targetPath, wayId: target.atom.id, focusId: target.atom.id } : null;
         if (chosen !== null) focusChosenSeq.value++;
       });
       void ensureFolderLoaded(target.atom.id);
@@ -127,14 +123,10 @@ export function leaveFocus(): void {
     return;
   }
   const chosen = chosenId.value;
-  const targetView = here();
-  const targetPath = addressOf(targetView);
-  go(targetView, { chosen, open: atomsOpen.value, focus: null }, chosen === null, "focus", scrolled(), () => {
+  go(here(), { chosen, open: atomsOpen.value, focus: null }, chosen === null, "focus", scrolled(), () => {
     batch(() => {
       setFocus(null);
       pendingFocusChosen.value = chosen !== null;
-      pendingFocusTarget.value =
-        chosen !== null ? { expectedPath: targetPath, wayId: way.value.at(-1)?.id ?? null, focusId: null } : null;
       if (chosen !== null) focusChosenSeq.value++;
     });
   });
@@ -255,7 +247,6 @@ export function AtomsFocusHead() {
                 focusEntry = null;
                 announce("Left Focus");
                 const targetView = { place: "atoms" as const, id: parent.id };
-                const targetPath = addressOf(targetView);
                 go(targetView, { chosen: focused.id, open: false, focus: null }, false, "focus", scrolled(), () => {
                   batch(() => {
                     way.value = parentPath;
@@ -264,7 +255,6 @@ export function AtomsFocusHead() {
                     atomsOpen.value = false;
                     setFocus(null);
                     pendingFocusChosen.value = true;
-                    pendingFocusTarget.value = { expectedPath: targetPath, wayId: parent.id, focusId: null };
                     focusChosenSeq.value++;
                   });
                 });
@@ -289,7 +279,6 @@ export function AtomsFocusHead() {
             batch(() => {
               setFocus([id, who]);
               pendingFocusChosen.value = false;
-              pendingFocusTarget.value = null;
               if (nextWay !== null) {
                 expandWayFolders(nextWay);
                 way.value = nextWay;
