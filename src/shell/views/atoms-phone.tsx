@@ -425,8 +425,10 @@ export function AtomsPhone() {
   return (
     <>
       <TopBar
-        title=""
-        heading={false}
+        title={atFocusRoot ? "" : plainShown(title)}
+        heading={!atFocusRoot && !inFocus}
+        lead={!atFocusRoot && !inFocus && back === undefined}
+        place={!atFocusRoot && !inFocus && back === undefined}
         back={back}
         search={openFind}
         actions={
@@ -488,15 +490,6 @@ export function AtomsPhone() {
         />
       ) : null}
       <Pane id={`phone:list:${folder?.id ?? "root"}`} label={title} main print class="atoms-phone-list" paneRef={scrollRef}>
-        {atFocusRoot ? null : inFocus ? (
-          <h2 class="phone-folder-title" tabindex={-1}>
-            <bdi dir="auto">{plainShown(title)}</bdi>
-          </h2>
-        ) : (
-          <h1 class="phone-folder-title" tabindex={-1}>
-            <bdi dir="auto">{plainShown(title)}</bdi>
-          </h1>
-        )}
         {pApp !== null ? (
           <ProtectedChildren
             listed={protectedState.listed}

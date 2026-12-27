@@ -58,7 +58,7 @@ const settled = () => until(`!document.querySelector(".waiting") && !document.do
 
 /** Waits until `shown(false)` -> `setTimeout(refocusPending)` has finished focusing the view's title so it cannot steal focus mid-Tab (UX4, #208). */
 const titleFocused = () =>
-  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title, .main .ld-detail-title, .main h1.top-bar-title")`);
+  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .ld-detail-title, .main h1.top-bar-title")`);
 
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
   await settled();

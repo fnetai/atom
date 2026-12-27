@@ -724,7 +724,7 @@ export async function executeMoveToBin(
           return nextSurvivingId(firstRemoved.atom.id, beforeIds, remaining);
         })();
         const phoneTitleFallback = () =>
-          document.querySelector(".phone-folder-title") !== null ? ".phone-folder-title" : "[data-main], .main .top-bar-title";
+          document.querySelector(".main .top-bar-title") !== null ? ".main .top-bar-title" : "[data-main]";
         if (!atomsWide.value && survivingId !== null) {
           const targetId = survivingId;
           setTimeout(() => {

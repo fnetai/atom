@@ -284,27 +284,29 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     await p.go(`${origin}/atoms/${renovationId}`);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelectorAll(".phone-row-wrap").length >= 2`)).toBe(true);
 
-    const rootInfo = await p.evaluate<{ h1Count: number; hasBack: boolean; hasPhoneTitle: boolean }>(`({
+    const rootInfo = await p.evaluate<{ h1Count: number; hasBack: boolean; hasBarTitle: boolean }>(`({
       h1Count: document.querySelectorAll("h1").length,
       hasBack: document.querySelector(".top-bar .back") !== null,
-      hasPhoneTitle: document.querySelector(".phone-folder-title") !== null,
+      hasBarTitle: document.querySelector(".main .top-bar .top-bar-title") !== null,
     })`);
     expect(rootInfo.h1Count).toBe(1);
     expect(rootInfo.hasBack).toBe(false);
-    expect(rootInfo.hasPhoneTitle).toBe(false);
+    expect(rootInfo.hasBarTitle).toBe(false);
 
-    // Deeper folder Kitchen -> click row from Renovation so navigation focuses .phone-folder-title (M1), back says Renovation, heading is h2, still single h1.
+    // Deeper folder Kitchen -> click row from Renovation so navigation focuses the top bar title, back says Renovation, title is a span (not h1), still single h1.
     expect(await clickWhen(p, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent.includes("Kitchen"))`)).toBe(true);
-    expect(await p.until(`document.querySelector("h2.phone-folder-title") !== null`)).toBe(true);
-    await expectFocus(p, `document.activeElement?.classList.contains("phone-folder-title") === true && document.activeElement?.textContent.trim() === "Kitchen"`, { label: "Kitchen phone-folder-title focused inside Focus" });
-    const deepInfo = await p.evaluate<{ h1Count: number; backLabel: string; h2Text: string }>(`({
+    expect(await p.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent.trim() === "Kitchen"`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("top-bar-title") === true && document.activeElement?.textContent.trim() === "Kitchen"`, { label: "Kitchen top bar title focused inside Focus" });
+    const deepInfo = await p.evaluate<{ h1Count: number; backLabel: string; titleText: string; titleTag: string }>(`({
       h1Count: document.querySelectorAll("h1").length,
       backLabel: document.querySelector(".top-bar .back-label")?.textContent.trim() ?? "",
-      h2Text: document.querySelector("h2.phone-folder-title")?.textContent.trim() ?? "",
+      titleText: document.querySelector(".main .top-bar .top-bar-title")?.textContent.trim() ?? "",
+      titleTag: document.querySelector(".main .top-bar .top-bar-title")?.tagName ?? "",
     })`);
     expect(deepInfo.h1Count).toBe(1);
     expect(deepInfo.backLabel).toBe("Renovation");
-    expect(deepInfo.h2Text).toBe("Kitchen");
+    expect(deepInfo.titleText).toBe("Kitchen");
+    expect(deepInfo.titleTag).toBe("SPAN");
 
     // S4: Phone "…" More offers "Leave Focus" while in Focus.
     expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);

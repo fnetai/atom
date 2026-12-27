@@ -136,6 +136,7 @@
 .top-bar-end {
   justify-self: end;
   display: flex;
+  align-items: center;
   gap: var(--space-1);
 }
 .top-bar-title {
@@ -175,6 +176,10 @@
   min-width: 0;
   display: flex;
   align-items: center;
+}
+.top-bar.place .top-bar-title {
+  font-size: var(--text-title);
+  font-weight: 700;
 }
 
 .back {

@@ -252,23 +252,25 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
-  test("UX20 Home is one pane, its large title with it, with no top bar; the side bar still; the keys scroll it with the focus on nothing", async () => {
+  test("UX20 Home is one pane under its top bar; the side bar still; the keys scroll it with the focus on nothing", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/`);
-    expect(await page!.until(`document.querySelector('${pane("home")} .home-title')`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar")`)).toBe(false);
-    // With no top bar beside it, the side bar's head draws no line.
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
+    expect(await page!.until(`document.querySelector(".main .top-bar .home-title") && document.querySelector('${pane("home")}')`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`Math.round(document.querySelector(".main .top-bar").getBoundingClientRect().height) === Math.round(document.querySelector(".side-head").getBoundingClientRect().height)`)).toBe(true);
+    // With a top bar beside it, the side bar's head draws its hairline border.
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).not.toBe("rgba(0, 0, 0, 0)");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).overflowY`)).toBe("auto");
     // The view's only pane keeps its gutter on the trailing edge too: Home begins where the other places do.
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable");
     await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
     const side = await box(".side-bar");
+    const bar = await box(".main .top-bar");
     await page!.evaluate(`document.activeElement.blur()`);
     expect(await page!.evaluate<boolean>("document.activeElement === document.body")).toBe(true);
     await key("PageDown", "PageDown", 34);
     expect(await page!.until(`document.querySelector('${pane("home")}').scrollTop > 300`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".home-title").getBoundingClientRect().top < 0`)).toBe(true);
+    expect(await box(".main .top-bar")).toEqual(bar);
     expect(await box(".side-bar")).toEqual(side);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);

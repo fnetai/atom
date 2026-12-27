@@ -500,12 +500,12 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await phone();
     try {
       await visit("ada", `/atoms/${ids.long}`);
-      expect(await page!.until(`document.querySelector(".phone-folder-title") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
-      expect(await untilLaidOut(page!, ".phone-folder-title")).toBe(true);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".main .top-bar .top-bar-title")).toBe(true);
       const clear = await page!.evaluate<boolean>(`(() => {
-        const title = document.querySelector(".phone-folder-title").getBoundingClientRect();
-        const bar = document.querySelector(".main .top-bar").getBoundingClientRect();
-        return title.top >= bar.bottom - 1;
+        const title = document.querySelector(".main .top-bar .top-bar-title").getBoundingClientRect();
+        const end = document.querySelector(".main .top-bar .top-bar-end").getBoundingClientRect();
+        return title.right <= end.left + 1;
       })()`);
       expect(clear).toBe(true);
     } finally {

@@ -123,7 +123,7 @@ export function IconButton({
  * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
  * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
  */
-export function TopBar({ title, back, actions, search, quiet, heading = true, lead, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; ownHeading?: boolean }) {
+export function TopBar({ title, back, actions, search, quiet, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
   const barRef = useRef<HTMLElement>(null);
   const [chevronOnly, setChevronOnly] = useState(false);
 
@@ -152,7 +152,7 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
   }, [back?.label, typeof title === "string" ? title : "", lead]);
 
   return (
-    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${chevronOnly ? " back-short" : ""}`}>
+    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
       <div class="top-bar-start">
         {back ? (
           <button class="back" type="button" onClick={back.onClick} aria-label={back.label === "Back" ? "Back" : `Back to ${back.label}`}>
@@ -167,11 +167,11 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
       ) : lead && ownHeading ? (
         <div class="top-bar-lead">{title}</div>
       ) : heading ? (
-        <h1 class="top-bar-title" tabindex={-1}>
+        <h1 class={`top-bar-title${titleClass ? ` ${titleClass}` : ""}`} tabindex={-1}>
           {title}
         </h1>
       ) : (
-        <span class="top-bar-title">{title}</span>
+        <span class={`top-bar-title${titleClass ? ` ${titleClass}` : ""}`} tabindex={-1}>{title}</span>
       )}
       <div class="top-bar-end">
         {actions}

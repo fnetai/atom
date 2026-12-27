@@ -349,10 +349,10 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // 3) Phone (390x844): UX12 date & Search on one row, 44 px buttons, exact text edge alignment, Phone tabs + Phone Activity back button.
     await resize(p, 390, 844, true, "light");
-    expect(await untilLaidOut(p, '.home-title-row button[aria-label="Search"]', { frames: 2 })).toBe(true);
+    expect(await untilLaidOut(p, '.main .top-bar button[aria-label="Search"]', { frames: 2 })).toBe(true);
     const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean; btnH: number; sayX: number; btnX: number }>(`(() => {
       const title = document.querySelector(".home-title").getBoundingClientRect();
-      const search = document.querySelector('.home-title-row button[aria-label="Search"]').getBoundingClientRect();
+      const search = document.querySelector('.main .top-bar button[aria-label="Search"]').getBoundingClientRect();
       const times = [...document.querySelectorAll(".ask-row-time")];
       const row = document.querySelector('[data-held-row="${delHc}"]');
       return {
