@@ -2,7 +2,7 @@
 // fetches neighbour folders lazily on press, handles ⌥F, and announces transitions once.
 
 import { batch } from "@preact/signals";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { currentPos, canBackLeaveFocus, go, here } from "../address";
 import { announce, asShown, onSignOutClean, plainShown } from "../announce";
 import { api } from "../api";
@@ -35,12 +35,10 @@ interface FocusEntryMark {
 }
 
 let focusEntry: FocusEntryMark | null = null;
-const neighbourAtoms = new Map<string, AtomSeen>();
 
-// Ended by sign-out (`onSignOutClean`); `neighbourAtoms` is also cleared on menu close or `AtomsFocusHead` unmount.
+// Ended by sign-out (`onSignOutClean`); neighbour atoms live in `AtomsFocusHead`'s ref only.
 onSignOutClean(() => {
   focusEntry = null;
-  neighbourAtoms.clear();
 });
 
 /** Loads Focus stylesheet and registers `AtomsFocusHead` for the shell desk wrapper. */
@@ -158,7 +156,12 @@ export function toggleFocusFromShortcut(guard?: FocusActionGuard): void | Promis
 }
 
 /** Loads the parent folder's children (matching List's order and cache), folders only, with `focused` ticked. */
-export async function fetchFocusNeighbours(parent: AtomSeen, focused: AtomSeen): Promise<readonly FocusNeighbour[]> {
+export async function fetchFocusNeighbours(
+  parent: AtomSeen,
+  focused: AtomSeen,
+  outMap?: Map<string, AtomSeen>,
+  shouldKeep?: () => boolean,
+): Promise<readonly FocusNeighbour[]> {
   const order = atomsOrder.value;
   let source: readonly AtomSeen[];
   let tooManyForSort = false;
@@ -180,8 +183,10 @@ export async function fetchFocusNeighbours(parent: AtomSeen, focused: AtomSeen):
   const list = source.filter(a => canFocusFolder(a, parent));
   if (!list.some(a => a.id === focused.id)) list.push(focused);
   const sorted = sortAtoms(list, order, tooManyForSort, parent);
-  neighbourAtoms.clear();
-  for (const a of sorted) neighbourAtoms.set(a.id, a);
+  if (outMap !== undefined && (shouldKeep === undefined || shouldKeep())) {
+    outMap.clear();
+    for (const a of sorted) outMap.set(a.id, a);
+  }
   return sorted.map(a => ({
     id: a.id,
     name: plainShown(nameOf(a)),
@@ -191,7 +196,17 @@ export async function fetchFocusNeighbours(parent: AtomSeen, focused: AtomSeen):
 
 /** Calm desk header rendered above `.focus-sheet` whenever Focus is active on Atoms. */
 export function AtomsFocusHead() {
-  useEffect(() => () => neighbourAtoms.clear(), []);
+  const neighbourAtomsRef = useRef<Map<string, AtomSeen>>(new Map());
+  const activeLoadKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeLoadKeyRef.current = null;
+      neighbourAtomsRef.current.clear();
+    };
+  }, []);
   const path = way.value;
   const focused = focusedAtomOn(path);
   if (focused === null) return null;
@@ -202,16 +217,33 @@ export function AtomsFocusHead() {
   const parentListable = parent !== null && readable(parent) && !isProtectedFolder(parent, grandParent);
   const parentPath = focusIdx > 0 ? path.slice(0, focusIdx) : [];
   const displayName = plainShown(nameOf(focused));
+  const menuKey = `${focused.id}:${parent?.id ?? ""}`;
 
   return (
     <FocusHead
       name={displayName}
-      menuKey={`${focused.id}:${parent?.id ?? ""}`}
-      neighbours={parentListable ? () => fetchFocusNeighbours(parent, focused) : undefined}
+      menuKey={menuKey}
+      neighbours={
+        parentListable
+          ? () => {
+              const who = me.value?.id ?? null;
+              activeLoadKeyRef.current = menuKey;
+              return fetchFocusNeighbours(
+                parent,
+                focused,
+                neighbourAtomsRef.current,
+                () => mountedRef.current && me.value?.id === who && activeLoadKeyRef.current === menuKey,
+              );
+            }
+          : undefined
+      }
       failedLabel="Couldn’t load the folders beside this one."
       loadedLabel={n => (n === 1 ? "1 folder" : `${n} folders`)}
       retryLabel="Try again"
-      onMenuClose={() => neighbourAtoms.clear()}
+      onMenuClose={() => {
+        activeLoadKeyRef.current = null;
+        neighbourAtomsRef.current.clear();
+      }}
       showAll={
         parentListable
           ? {
@@ -229,7 +261,7 @@ export function AtomsFocusHead() {
       onChoose={id => {
         const who = me.value?.id;
         if (!who) return;
-        const chosen = neighbourAtoms.get(id);
+        const chosen = neighbourAtomsRef.current.get(id);
         const nextWay = chosen !== undefined ? [...parentPath, chosen] : null;
         focusEntry = null;
         pendingFocusChosen.value = false;

@@ -553,3 +553,12 @@ export function leaveEmptyDocumentList(atom: AtomSeen): void {
   delete clean.inside;
   writeStep("replace", atomAddress, clean);
 }
+
+/** Ends Focus calmly when a focused folder is gone or unreadable (for example, `first_in` returned 404). */
+export function endFocusGone(): void {
+  if (focusOn.value === null) return;
+  setFocus(null);
+  writeStep("replace", location.pathname, { ..._nav.stepOf(history.state), focus: null });
+  notice.value = { text: FOCUS_GONE, tone: "info" };
+  syncDocumentTitle();
+}

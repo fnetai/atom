@@ -383,10 +383,11 @@ describe("Shell Focus wrapper keeps exact element tree", () => {
     expect(sheetMutations).toEqual([]);
   });
 
-  test("standaloneApp stays outside Focus desk/frame-host inset until 5c wraps it in the sheet", async () => {
+  test("standaloneApp on Atoms is wrapped inside Focus desk/sheet; outside Atoms it stays unfocused", async () => {
     render(h(Shell, null), mount);
     await flush();
     const shellEl = mount.querySelector(el => hasClass(el, "shell"))!;
+    const deskEl = mount.querySelector(el => hasClass(el, "focus-desk"))!;
     focus.setFocus(["f1", "u1"]);
     await flush();
     expect(shellEl.className).toBe("shell wide focus");
@@ -400,9 +401,16 @@ describe("Shell Focus wrapper keeps exact element tree", () => {
       token: "tok",
     };
     await flush();
+    expect(shellEl.className).toBe("shell wide focus");
+    expect(deskEl.className).toBe("focus-desk focus-on");
+    expect(mount.querySelector(el => hasClass(el, "side-bar"))).toBeNull();
+
+    state.place.value = "home";
+    await flush();
     expect(shellEl.className).toBe("shell wide");
     expect(mount.querySelector(el => hasClass(el, "side-bar"))).not.toBeNull();
 
+    state.place.value = "atoms";
     state.opened.value = null;
     await flush();
     expect(shellEl.className).toBe("shell wide focus");

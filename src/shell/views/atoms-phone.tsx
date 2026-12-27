@@ -27,6 +27,7 @@ import { plainShown } from "../changing";
 import { VIEW_GONE } from "../common-words";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
+import { focusedAtomOn, focusShown } from "../focus";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
@@ -189,6 +190,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
   return (
     <div class="phone-read">
       <TopBar
+        heading={!focusShown.value}
         title={plainShown(nameOf(atom))}
         back={{ label: parentName, onClick: leaveOpenSurface }}
         actions={
@@ -311,6 +313,9 @@ export function AtomsPhone() {
   const folder = path.at(-1) ?? null;
   const above = path.at(-2);
   const top = mineOnly.value;
+  const inFocus = focusShown.value;
+  const focused = inFocus ? focusedAtomOn(path) : null;
+  const atFocusRoot = focused !== null && folder?.id === focused.id;
   const pApp = folder !== null ? protectedAppOf(folder, above) : null;
   const protectedState = useProtectedChildren(pApp !== null ? folder!.id : null, pApp, scrollRef);
 
@@ -364,7 +369,7 @@ export function AtomsPhone() {
     const step = history.state as { over?: string } | null;
     return (
       <>
-        <TopBar title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
+        <TopBar heading={!inFocus} title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
         <AtomsBanners />
         <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
           <Inspector key={target.id} atom={target} path={targetPath} stacked />
@@ -389,6 +394,7 @@ export function AtomsPhone() {
     return (
       <>
         <TopBar
+          heading={!inFocus}
           title={plainShown(nameOf(folder))}
           back={
             above !== undefined
@@ -407,7 +413,7 @@ export function AtomsPhone() {
 
   const isMinePath = path.length > 0 && me.value?.directory !== null && me.value?.directory !== undefined && path[0]!.id === me.value.directory;
   const back =
-    folder === null || (top && isMinePath && path.length === 1)
+    folder === null || atFocusRoot || (top && isMinePath && path.length === 1)
       ? undefined
       : {
           label: above === undefined ? (top ? MY_ATOMS : "Atoms") : nameOf(above),
@@ -461,20 +467,27 @@ export function AtomsPhone() {
           onAbout={folder !== null ? () => go({ place: "atoms", id: folder.id }, { about: true, chosen: null, open: false, over: nameOf(folder) }) : undefined}
           onSelect={atoms.length > 0 && pApp === null ? () => (phoneSelectMode.value = true) : undefined}
           onBin={
-            pApp === null &&
-            !isWaiting &&
-            failed === null &&
-            ((folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) ||
-              (atoms.length > 0 && (folder === null || (top && path.length <= 1))))
+            inFocus ||
+            (pApp === null &&
+              !isWaiting &&
+              failed === null &&
+              ((folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) ||
+                (atoms.length > 0 && (folder === null || (top && path.length <= 1)))))
               ? undefined
               : openBinPlace
           }
         />
       ) : null}
       <Pane id={`phone:list:${folder?.id ?? "root"}`} label={title} main print class="atoms-phone-list" paneRef={scrollRef}>
-        <h1 class="phone-folder-title" tabindex={-1}>
-          <bdi dir="auto">{plainShown(title)}</bdi>
-        </h1>
+        {atFocusRoot ? null : inFocus ? (
+          <h2 class="phone-folder-title" tabindex={-1}>
+            <bdi dir="auto">{plainShown(title)}</bdi>
+          </h2>
+        ) : (
+          <h1 class="phone-folder-title" tabindex={-1}>
+            <bdi dir="auto">{plainShown(title)}</bdi>
+          </h1>
+        )}
         {pApp !== null ? (
           <ProtectedChildren
             listed={protectedState.listed}

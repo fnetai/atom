@@ -869,7 +869,7 @@ export function visibleExpandedInFocus(focusId: string, expanded: ReadonlySet<st
     const id = out[i]!;
     if (i > 0 && !expanded.has(id)) continue;
     const entry = folderMap.get(id);
-    if (entry === undefined) continue;
+    if (entry === undefined || !Array.isArray(entry.atoms)) continue;
     for (const atom of entry.atoms) {
       if (isFolder(atom) && expanded.has(atom.id) && !seen.has(atom.id)) {
         seen.add(atom.id);
@@ -1008,7 +1008,7 @@ function flushStaleFolders(): void {
 
   for (const id of shownList) {
     const entry = folderMap.get(id);
-    if (entry === undefined) continue;
+    if (entry === undefined || !Array.isArray(entry.atoms)) continue;
     if (entry.failed !== null && !isGoneStatus(entry.failedStatus)) continue;
     const markedAt = leftWatchAt.get(id);
     const becameShown = !prevShownFolders.has(id);

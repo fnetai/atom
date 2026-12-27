@@ -3,10 +3,13 @@
 // watchedFolderIds/shownFolderIds scoping, and Shell waiting state before focusHead loads.
 // Uses dynamic imports so root `bun check` never pulls DOM libs into server checking.
 
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
-mock.module("../shell/ui/css", () => ({ ensureCss: () => Promise.resolve() }));
+let cssHook: (() => Promise<void>) | null = null;
+mock.module("../shell/ui/css", () => ({
+  ensureCss: () => (cssHook !== null ? cssHook() : Promise.resolve()),
+}));
 
 class FakeNode {
   nodeType: number;
@@ -293,6 +296,7 @@ const PREACT_MOD = "preact";
 const FOCUS_UI_MOD = "../shell/ui/focus";
 const FOCUS_STATE_MOD = "../shell/focus";
 const FOCUS_LOAD_MOD = "../shell/focus-load";
+const ATOMS_FOCUS_MOD = "../shell/views/atoms-focus";
 const ANNOUNCE_MOD = "../shell/announce";
 const KINDS_MOD = "../shell/kinds";
 const STATE_MOD = "../shell/state";
@@ -317,6 +321,14 @@ const focusLoad = (await import(FOCUS_LOAD_MOD)) as {
     opts?: { fallbackToUnfocused?: boolean },
   ) => Promise<boolean>;
 };
+const atomsFocus = (await import(ATOMS_FOCUS_MOD)) as {
+  fetchFocusNeighbours: (
+    parent: Record<string, unknown>,
+    focused: Record<string, unknown>,
+    outMap?: Map<string, Record<string, unknown>>,
+    shouldKeep?: () => boolean,
+  ) => Promise<Array<{ id: string; name: string; current?: boolean }>>;
+};
 const focus = (await import(FOCUS_STATE_MOD)) as {
   focusOn: { value: { id: string; who: string } | null };
   focusHead: { value: unknown };
@@ -331,6 +343,7 @@ const state = (await import(STATE_MOD)) as {
   me: { value: { id: string; name: string; directory: string | null } | null };
   told: { value: boolean };
   notice: { value: { text: string; tone: string } | null };
+  bumpVisit: () => number;
   place: { value: string };
   atomsBin: { value: boolean };
   atomsOpen: { value: boolean };
@@ -391,7 +404,15 @@ beforeEach(() => {
   store.expandedIds.value = new Set([dir.id, folder.id]);
 });
 
-afterAll(() => {
+afterEach(() => {
+  if (mount) render(null, mount);
+});
+
+afterAll(async () => {
+  if (mount) {
+    render(null, mount);
+    await flush();
+  }
   for (const id of rafTimers) clearTimeout(id);
   rafTimers.clear();
   globalThis.fetch = origFetch;
@@ -544,21 +565,72 @@ describe("5c (b) Focus Atoms integration", () => {
   });
 
   test("Shell keeps .focus-on off and hides SideBar/TabBar while Focus chunk is held", async () => {
-    render(h(Shell, null), mount);
-    await flush();
-    focus.setFocus([folder.id, "Usr000000001"]);
-    await flush();
+    let releaseCss!: () => void;
+    cssHook = () => new Promise<void>(resolve => { releaseCss = resolve; });
+    try {
+      render(h(Shell, null), mount);
+      await flush();
+      focus.setFocus([folder.id, "Usr000000001"]);
+      await flush();
 
-    const shellEl = mount.querySelector(".shell")!;
-    const deskEl = mount.querySelector(".focus-desk")!;
-    expect(shellEl.className).toBe("shell wide focus-wait");
-    expect(deskEl.className).toBe("focus-desk");
-    expect(mount.querySelector(".side-bar")).toBeNull();
+      const shellEl = mount.querySelector(".shell")!;
+      const deskEl = mount.querySelector(".focus-desk")!;
+      expect(shellEl.className).toBe("shell wide focus-wait");
+      expect(deskEl.className).toBe("focus-desk");
+      expect(mount.querySelector(".side-bar")).toBeNull();
 
-    focus.focusHead.value = () => null;
-    await flush();
-    expect(shellEl.className).toBe("shell wide focus");
-    expect(deskEl.className).toBe("focus-desk focus-on");
-    expect(mount.querySelector(".side-bar")).toBeNull();
+      focus.focusHead.value = () => null;
+      await flush();
+      expect(shellEl.className).toBe("shell wide focus");
+      expect(deskEl.className).toBe("focus-desk focus-on");
+      expect(mount.querySelector(".side-bar")).toBeNull();
+    } finally {
+      cssHook = null;
+      releaseCss?.();
+      await flush();
+    }
+  });
+
+  test("fetchFocusNeighbours skips filling outMap once menu closes or sign-out happens while in flight", async () => {
+    let release!: (res: Response) => void;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (() => new Promise<Response>(r => { release = r; })) as unknown as typeof fetch;
+    try {
+      const outMap = new Map<string, Record<string, unknown>>();
+      let keep = true;
+      const pending = atomsFocus.fetchFocusNeighbours(dir, folder, outMap, () => keep);
+      // Simulate closing the menu or signing out before the response returns.
+      keep = false;
+      state.me.value = null;
+      release(
+        new Response(JSON.stringify({ atoms: [folder, { ...folder, id: "Fol000000002", name: "Garden" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      await pending;
+      expect(outMap.size).toBe(0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  test("runFocusAction with fallbackToUnfocused ignores failed load after visit moved on", async () => {
+    let rejectCss!: (err: Error) => void;
+    cssHook = () => new Promise<void>((_res, rej) => { rejectCss = rej; });
+    try {
+      state.notice.value = null;
+      focus.setFocus([folder.id, "Usr000000001"]);
+      const run = focusLoad.runFocusAction(() => {}, { fallbackToUnfocused: true });
+      await flush();
+      state.bumpVisit();
+      rejectCss(new Error("stale css"));
+      const ok = await run;
+      expect(ok).toBe(false);
+      expect(focus.focusOn.value).toEqual({ id: folder.id, who: "Usr000000001" });
+      expect(state.notice.value).toBeNull();
+    } finally {
+      cssHook = null;
+    }
   });
 });

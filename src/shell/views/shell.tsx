@@ -243,10 +243,10 @@ export function Shell() {
   const railed = rail.value;
   const standaloneApp = opened.value !== null && opened.value.embedded !== true;
   // Keep .focus-on off until both FocusHead and focus.css are loaded (no unstyled desk or sidebar flash).
-  const focusWanted = focusShown.value && !standaloneApp;
+  const focusWanted = focusShown.value;
   const FocusHeadComp = focusHead.value;
   const inFocus = focusWanted && FocusHeadComp !== null;
-  const loadingFocus = !standaloneApp && place.value === "atoms" && !atomsBin.value && (focusLoading.value || (focusWanted && FocusHeadComp === null));
+  const loadingFocus = place.value === "atoms" && !atomsBin.value && (focusLoading.value || (focusWanted && FocusHeadComp === null));
   const view =
     standaloneApp ? (
       <AppView opened={opened.value!} />

@@ -23,6 +23,7 @@ import {
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { levels, mineOnly } from "../first-level";
+import { focusedAtomOn, focusShown } from "../focus";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf, type ProtectedApp } from "../kinds";
 import { markKeyRepeatNavigation } from "../live";
 import { nameOf } from "../names";
@@ -731,11 +732,16 @@ function FolderColumn({
 export function AtomsColumns() {
   const path = way.value;
   const top = mineOnly.value;
+  const focused = focusShown.value ? focusedAtomOn(path) : null;
+  const focusIdx = focused !== null ? path.findIndex(a => a.id === focused.id) : -1;
+  const inFocus = focusIdx >= 0;
+  const startIdx = inFocus ? focusIdx : 0;
+  const hideTop = top || inFocus;
   const atomsColumnsRef = useRef<HTMLDivElement>(null);
   const columnsRef = useRef<HTMLDivElement>(null);
   const topColRef = useRef<HTMLDivElement>(null);
   const [focusedColIdx, setFocusedColIdx] = useState<number | null>(null);
-  const topColStyle = useColumnPaneStyle(topColRef, top ? undefined : "column-0");
+  const topColStyle = useColumnPaneStyle(topColRef, hideTop ? undefined : "column-0");
   const chosen = chosenAtom.value ?? path.at(-1) ?? null;
 
   // Keep the trailing column scrolled into view as the path grows deeper.
@@ -764,7 +770,7 @@ export function AtomsColumns() {
       : undefined;
 
   // Check if any visible column hit the 1,000-item sort cap when non-name-asc ordered.
-  const anyTooMany = path.some(a => showTooManySortNotice(getFolderEntry(a.id)));
+  const anyTooMany = path.slice(startIdx).some(a => showTooManySortNotice(getFolderEntry(a.id)));
 
   const chosenPath =
     chosen === null
@@ -774,7 +780,8 @@ export function AtomsColumns() {
         : [...path, chosen];
   const chosenParent = chosenPath.at(-2);
 
-  const pathLoading = path.some((a, i) => {
+  const pathLoading = path.slice(startIdx).some((a, offsetIdx) => {
+    const i = startIdx + offsetIdx;
     if (!isFolder(a) || isProtectedFolder(a, i > 0 ? path[i - 1] : undefined)) return false;
     const e = getFolderEntry(a.id);
     return e === undefined || e.loading || e.loadingSort;
@@ -933,14 +940,14 @@ export function AtomsColumns() {
   useSelectionTargets(selSet.size >= 2 ? selectedTargets : null);
 
   const visibleCols: Array<{ kind: "protected"; atom: AtomSeen; app: ProtectedApp; pathIdx: number } | { kind: "folder"; atom: AtomSeen; pathIdx: number }> = [];
-  for (let i = 0; i < path.length; i++) {
+  for (let i = startIdx; i < path.length; i++) {
     const atom = path[i]!;
     const prev = i > 0 ? path[i - 1] : undefined;
     const pApp = protectedAppOf(atom, prev);
     if (pApp !== null) visibleCols.push({ kind: "protected", atom, app: pApp, pathIdx: i });
     else if (!isProtectedFolder(atom, prev) && isFolder(atom)) visibleCols.push({ kind: "folder", atom, pathIdx: i });
   }
-  const offset = top ? 0 : 1;
+  const offset = hideTop ? 0 : 1;
   const totalCols = offset + visibleCols.length;
   let activeDividerIdx = 0;
   if (focusedColIdx !== null && focusedColIdx >= 0 && focusedColIdx < totalCols) {
@@ -955,7 +962,7 @@ export function AtomsColumns() {
   const colRestMin = panelOpen ? "var(--inspector-width)" : undefined;
   const columnsStrip = (
     <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">
-      {top ? null : (
+      {hideTop ? null : (
         <>
           <Pane
             id="column:top"

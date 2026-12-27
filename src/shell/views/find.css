@@ -91,6 +91,12 @@
 .find-results .section + .section {
   border-top: var(--hairline) solid var(--line);
 }
+.find-results .section-heading {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .find-results .list {
   background: transparent;
 }

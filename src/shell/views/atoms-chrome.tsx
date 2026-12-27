@@ -574,7 +574,7 @@ export function AtomsBar({
           </div>
         }
       />
-      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} onBin={openBinPlace} /> : null}
+      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} onBin={inFocus ? undefined : openBinPlace} /> : null}
       {newMenuEl !== null ? (
         <LazyNewItemMenu
           anchorEl={newMenuEl}

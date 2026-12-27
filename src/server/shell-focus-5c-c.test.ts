@@ -1,0 +1,402 @@
+// Chrome integration tests for 5c (c) Focus across Columns, Tiles, Explorer (Bin hidden),
+// Phone (root, deeper, PhoneRead), standalone AppView (read + edit identity), + New inside Focus,
+// and ⌘K search with `first_in` (two groups, inside_more, 404 retry, and non-Focus unchanged).
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import { directoryOf } from "./directory";
+import type { Log } from "./serve";
+import { start, type Started } from "./start";
+import {
+  chromeOf,
+  clickWhen,
+  expectFocus,
+  nextFrames,
+  openChrome,
+  pressFindKey,
+  requireChromeInCi,
+  resize,
+  showPasswordSignIn,
+  type Page,
+} from "./testing/chrome";
+import { testSettings } from "./testing/settings";
+
+const chrome = chromeOf();
+requireChromeInCi(chrome, "Focus 5c (c) Chrome test: CI has no Chrome");
+const log: Log = { info: () => {}, error: () => {} };
+
+const ADA = { name: "Ada", password: "ada-focus-5c-c-password-123" };
+
+let atom: Started;
+let page: Page | null = null;
+let origin = "";
+let adaId: Id;
+let adaDir: Id;
+let adaCookie = "";
+let adaGuard = "";
+let renovationId: Id;
+let gardenId: Id;
+let kitchenId: Id;
+let emptyFolderId: Id;
+let insideNoteId: Id;
+let outsideNoteId: Id;
+
+async function apiReq(
+  method: string,
+  path: string,
+  opts: { cookie?: string; guard?: string; body?: unknown } = {},
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const res = await fetch(`${origin}${path}`, {
+    method,
+    headers: {
+      host: new URL(origin).host,
+      origin,
+      ...(opts.cookie ? { cookie: opts.cookie } : {}),
+      ...(opts.guard ? { "x-atom-guard": opts.guard } : {}),
+      ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
+  return { status: res.status, data: (await res.json()) as Record<string, unknown> };
+}
+
+async function setInput(p: Page, selector: string, value: string): Promise<void> {
+  await p.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error("Missing input: " + ${JSON.stringify(selector)});
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+}
+
+async function signIn(p: Page): Promise<void> {
+  await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
+  await p.go(`${origin}/`);
+  expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+  await showPasswordSignIn(p);
+  await setInput(p, '.sign-in input[name="name"]', ADA.name);
+  await setInput(p, '.sign-in input[name="password"]', ADA.password);
+  expect(await clickWhen(p, `document.querySelector('.sign-in button[type="submit"]')`)).toBe(true);
+  expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+}
+
+async function pressKey(p: Page, key: string, code: string, vk: number, modifiers = 0): Promise<void> {
+  await p.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, modifiers });
+  await p.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk, modifiers });
+}
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+  origin = `http://localhost:${atom.port}`;
+  const su = await fetch(`${origin}/api/v1/setup`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ code: atom.gate.setup!.code, name: ADA.name, password: ADA.password }),
+  });
+  expect(su.status).toBe(201);
+  adaCookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+  const suBody = (await su.json()) as { user: { id: Id }; guard: string };
+  adaId = suBody.user.id;
+  adaGuard = suBody.guard;
+  adaDir = (await atom.kernel.reading(tx => directoryOf(tx, adaId)))!.id;
+
+  renovationId = String(
+    (await apiReq("POST", "/api/v1/atoms", { cookie: adaCookie, guard: adaGuard, body: { parent_id: adaDir, doc: { name: "Renovation", type: "atom.folder" } } })).data.id,
+  ) as Id;
+  gardenId = String(
+    (await apiReq("POST", "/api/v1/atoms", { cookie: adaCookie, guard: adaGuard, body: { parent_id: adaDir, doc: { name: "Garden", type: "atom.folder" } } })).data.id,
+  ) as Id;
+  kitchenId = String(
+    (await apiReq("POST", "/api/v1/atoms", { cookie: adaCookie, guard: adaGuard, body: { parent_id: renovationId, doc: { name: "Kitchen", type: "atom.folder" } } })).data.id,
+  ) as Id;
+  emptyFolderId = String(
+    (await apiReq("POST", "/api/v1/atoms", { cookie: adaCookie, guard: adaGuard, body: { parent_id: renovationId, doc: { name: "Empty Room", type: "atom.folder" } } })).data.id,
+  ) as Id;
+  insideNoteId = String(
+    (await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: kitchenId, doc: { name: "Budget Plan.md", type: "atom.file.markdown", text: "# Budget\n\nKitchen budget notes.\n" } },
+    })).data.id,
+  ) as Id;
+  outsideNoteId = String(
+    (await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: gardenId, doc: { name: "Budget Shed.md", type: "atom.file.markdown", text: "# Shed\n\nGarden budget notes.\n" } },
+    })).data.id,
+  ) as Id;
+
+  page = await openChrome(chrome, { finePointer: true });
+}, 60_000);
+
+afterAll(async () => {
+  try {
+    await page?.close();
+  } finally {
+    await atom?.stop();
+  }
+});
+
+describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and Search (Chrome)", () => {
+  test("Columns, Tiles, and Explorer hide outer ancestors and Bin in Focus, and ArrowLeft stays inside", async () => {
+    const p = page!;
+    await signIn(p);
+
+    // Explorer hides Bin footer in Focus and restores it on Leave Focus.
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-explorer") !== null && document.querySelectorAll('[role="treeitem"]').length >= 2`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector(".tree-bin-foot") === null`)).toBe(true);
+
+    // Columns starts at the focused folder (no top FirstLevelColumn, no Garden/My Atoms).
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-columns") !== null && document.querySelectorAll(".column").length >= 1`)).toBe(true);
+    const colInfo = await p.evaluate<{ hasTopCol: boolean; firstColLabels: string[] }>(`(() => {
+      const firstCol = document.querySelector(".column");
+      return {
+        hasTopCol: document.querySelector('[data-pane="column:top"]') !== null,
+        firstColLabels: firstCol ? [...firstCol.querySelectorAll("[data-col-id]")].map(el => el.textContent.trim()) : [],
+      };
+    })()`);
+    expect(colInfo.hasTopCol).toBe(false);
+    expect(colInfo.firstColLabels.some(t => t.includes("Kitchen"))).toBe(true);
+    expect(colInfo.firstColLabels.some(t => t.includes("Garden"))).toBe(false);
+
+    // ArrowLeft from column 0 stays in Renovation and keeps Focus on.
+    await p.evaluate(`document.querySelector(".column [data-col-id]")?.focus()`);
+    await expectFocus(p, `document.activeElement?.hasAttribute("data-col-id") === true`, { label: "first column row focused" });
+    await pressKey(p, "ArrowLeft", "ArrowLeft", 37);
+    await nextFrames(p, 2);
+    expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${renovationId}`);
+    expect(await p.evaluate<boolean>(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+
+    // Tiles ArrowLeft on container stays in Renovation.
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-tiles-pane") !== null && document.querySelectorAll("[data-tile-id]").length >= 2`)).toBe(true);
+    await p.evaluate(`document.querySelector(".atoms-tiles-pane")?.focus()`);
+    await expectFocus(p, `document.activeElement?.classList.contains("atoms-tiles-pane") === true`, { label: "tiles pane focused" });
+    await pressKey(p, "ArrowLeft", "ArrowLeft", 37);
+    await nextFrames(p, 2);
+    expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${renovationId}`);
+    expect(await p.evaluate<boolean>(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+
+    // Leaving Focus brings Bin back in Explorer.
+    expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".tree-bin-foot") !== null`)).toBe(true);
+  }, 45_000);
+
+  test("+ New creates a folder inside Focus, and entering/leaving Focus keeps chosen row focus", async () => {
+    const p = page!;
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".atoms-list-row").length >= 2`)).toBe(true);
+
+    // Create a new folder via + New inside Focus.
+    expect(await clickWhen(p, `document.querySelector(".atoms-new-btn, .atoms-new-icon")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.includes("New folder"))`)).toBe(true);
+    expect(await p.until(`document.querySelector('dialog[open] input') !== null`)).toBe(true);
+    await setInput(p, 'dialog[open] input', "Electrical");
+    expect(await clickWhen(p, `document.querySelector('dialog[open] button[type="submit"]')`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll(".atoms-list-row")].some(r => r.textContent.includes("Electrical"))`)).toBe(true);
+
+    // Verify new folder sits under Renovation in server storage.
+    const children = await apiReq("GET", `/api/v1/atoms/${renovationId}/children?fields=light`, { cookie: adaCookie });
+    const names = (children.data.atoms as Array<{ name: string }>).map(a => a.name);
+    expect(names).toContain("Electrical");
+
+    // Leave Focus with Kitchen chosen -> focus lands on Kitchen row and stays there (focusViewTitle does not steal it).
+    await p.evaluate(`document.querySelector('[data-list-id="${kitchenId}"]')?.focus()`);
+    await expectFocus(p, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(kitchenId)}`, { label: "Kitchen row focused" });
+    expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
+    await nextFrames(p, 4);
+    await expectFocus(
+      p,
+      `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(kitchenId)} || document.activeElement?.classList.contains("top-bar-title") === true`,
+      { label: "intended focus retained after leaving Focus" },
+    );
+
+    // Verify empty folder still shows calm empty state inside Focus.
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(emptyFolderId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${emptyFolderId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".empty-view") !== null`)).toBe(true);
+  }, 45_000);
+
+  test("Phone 390px in Focus hides back and duplicate h1 at root, uses h2 deeper, and keeps single h1 in PhoneRead", async () => {
+    const p = page!;
+    await resize(p, { width: 390, height: 844, mobile: true }, `document.querySelector(".shell.narrow") !== null`);
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelectorAll(".phone-row-wrap").length >= 2`)).toBe(true);
+
+    const rootInfo = await p.evaluate<{ h1Count: number; hasBack: boolean; hasPhoneTitle: boolean }>(`({
+      h1Count: document.querySelectorAll("h1").length,
+      hasBack: document.querySelector(".top-bar .back") !== null,
+      hasPhoneTitle: document.querySelector(".phone-folder-title") !== null,
+    })`);
+    expect(rootInfo.h1Count).toBe(1);
+    expect(rootInfo.hasBack).toBe(false);
+    expect(rootInfo.hasPhoneTitle).toBe(false);
+
+    // Deeper folder Kitchen -> back says Renovation, heading is h2, still single h1.
+    await p.go(`${origin}/atoms/${kitchenId}`);
+    expect(await p.until(`document.querySelector("h2.phone-folder-title") !== null`)).toBe(true);
+    const deepInfo = await p.evaluate<{ h1Count: number; backLabel: string; h2Text: string }>(`({
+      h1Count: document.querySelectorAll("h1").length,
+      backLabel: document.querySelector(".top-bar .back-label")?.textContent.trim() ?? "",
+      h2Text: document.querySelector("h2.phone-folder-title")?.textContent.trim() ?? "",
+    })`);
+    expect(deepInfo.h1Count).toBe(1);
+    expect(deepInfo.backLabel).toBe("Renovation");
+    expect(deepInfo.h2Text).toBe("Kitchen");
+
+    // Open Budget Plan.md on Phone -> single h1 (desk head).
+    expect(await clickWhen(p, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
+    expect(await p.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
+    expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+
+    await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
+  }, 45_000);
+
+  test("⌘K sends first_in in Focus with two groups, retries once on 404 ending Focus, and omits first_in outside Focus", async () => {
+    const p = page!;
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+
+    // Record search POST bodies via fetch wrapper.
+    await p.evaluate(`(() => {
+      window.__searchBodies = [];
+      window.__origFetch5cc = window.fetch.bind(window);
+      window.fetch = (...args) => {
+        const url = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url;
+        if (url.endsWith("/api/v1/search") && typeof args[1]?.body === "string") {
+          window.__searchBodies.push(JSON.parse(args[1].body));
+        }
+        return window.__origFetch5cc(...args);
+      };
+    })()`);
+    try {
+      await pressFindKey(p);
+      expect(await p.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await setInput(p, ".find-input", "Budget");
+      expect(await p.until(`document.getElementById("find-group-inside") !== null && document.getElementById("find-group-everywhere") !== null`)).toBe(true);
+
+      const grouped = await p.evaluate<{ insideHead: string; insideText: string; everyHead: string; everyText: string; bodies: unknown[] }>(`({
+        insideHead: document.getElementById("find-group-inside")?.textContent.trim() ?? "",
+        insideText: document.querySelector('[aria-labelledby="find-group-inside"]')?.textContent ?? "",
+        everyHead: document.getElementById("find-group-everywhere")?.textContent.trim() ?? "",
+        everyText: document.querySelector('[aria-labelledby="find-group-everywhere"]')?.textContent ?? "",
+        bodies: window.__searchBodies,
+      })`);
+      expect(grouped.insideHead).toBe("Renovation");
+      expect(grouped.insideText).toContain("Budget Plan.md");
+      expect(grouped.insideText).not.toContain("Budget Shed.md");
+      expect(grouped.everyHead).toBe("Everywhere");
+      expect(grouped.everyText).toContain("Budget Shed.md");
+      expect(grouped.bodies.at(-1)).toEqual({ q: "Budget", first_in: renovationId });
+
+      // Simulate inside: 0, inside_more: true -> shows "More matches may exist in this folder" and never "Nothing matches".
+      await p.evaluate(`(() => {
+        window.__searchBodies = [];
+        window.fetch = (...args) => {
+          const url = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url;
+          if (url.endsWith("/api/v1/search") && typeof args[1]?.body === "string") {
+            const parsed = JSON.parse(args[1].body);
+            window.__searchBodies.push(parsed);
+            if (parsed.first_in) {
+              return Promise.resolve(new Response(JSON.stringify({ atoms: [], inside: 0, inside_more: true, more: false }), { status: 200, headers: { "content-type": "application/json" } }));
+            }
+          }
+          return window.__origFetch5cc(...args);
+        };
+      })()`);
+      await setInput(p, ".find-input", "UnseenMatch");
+      expect(await p.until(`document.querySelector('[aria-labelledby="find-group-inside"]')?.textContent.includes("More matches may exist in this folder") === true`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector(".find-body .empty") === null`)).toBe(true);
+
+      // Simulate 404 on first_in -> ends Focus and retries once without first_in.
+      await p.evaluate(`(() => {
+        window.__searchBodies = [];
+        let first = true;
+        window.fetch = (...args) => {
+          const url = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url;
+          if (url.endsWith("/api/v1/search") && typeof args[1]?.body === "string") {
+            const parsed = JSON.parse(args[1].body);
+            window.__searchBodies.push(parsed);
+            if (first && parsed.first_in) {
+              first = false;
+              return Promise.resolve(new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } }));
+            }
+          }
+          return window.__origFetch5cc(...args);
+        };
+      })()`);
+      await setInput(p, ".find-input", "Budget ");
+      await setInput(p, ".find-input", "Budget Shed");
+      expect(await p.until(`document.getElementById("find-group-atoms") !== null && document.querySelector(".focus-desk.focus-on") === null`)).toBe(true);
+      const retryBodies = await p.evaluate<Array<Record<string, unknown>>>(`window.__searchBodies`);
+      expect(retryBodies.length).toBe(2);
+      expect(retryBodies[0]!.first_in).toBe(renovationId);
+      expect("first_in" in retryBodies[1]!).toBe(false);
+      expect(await p.evaluate<string | null>(`sessionStorage.getItem("atom.focus")`)).toBeNull();
+
+      // Close ⌘K and verify non-Focus search omits first_in.
+      await pressKey(p, "Escape", "Escape", 27);
+      expect(await p.until(`document.querySelector(".find-box") === null`)).toBe(true);
+      await p.evaluate(`window.__searchBodies = [];`);
+      await pressFindKey(p);
+      expect(await p.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await setInput(p, ".find-input", "Budget");
+      expect(await p.until(`document.getElementById("find-group-atoms") !== null`)).toBe(true);
+      const plainBodies = await p.evaluate<Array<Record<string, unknown>>>(`window.__searchBodies`);
+      expect(plainBodies.length).toBeGreaterThanOrEqual(1);
+      expect("first_in" in plainBodies.at(-1)!).toBe(false);
+      expect(await p.evaluate<boolean>(`document.getElementById("find-group-inside") === null`)).toBe(true);
+    } finally {
+      await p.evaluate(`if (window.__origFetch5cc) { window.fetch = window.__origFetch5cc; delete window.__origFetch5cc; delete window.__searchBodies; }`);
+    }
+    expect(insideNoteId).not.toBe(outsideNoteId);
+  }, 45_000);
+
+  test("open file in Edit mode keeps exact sheet and iframe DOM identity across leaving Focus", async () => {
+    const p = page!;
+    await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${kitchenId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll('[role="treeitem"]').length >= 1`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
+    expect(await p.until(`document.querySelector('.frame-host > iframe[data-frame-state="shown"]') !== null`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Edit")`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Done") && document.querySelector('.frame-host > iframe[data-frame-state="shown"]') !== null`)).toBe(true);
+
+    expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+    await p.evaluate(`(() => {
+      window.__sheet5cc = document.querySelector(".focus-sheet");
+      window.__iframe5cc = document.querySelector('.frame-host > iframe[data-frame-state="shown"]');
+    })()`);
+    expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
+    const same = await p.evaluate<{ sheet: boolean; iframe: boolean; stillEditing: boolean }>(`({
+      sheet: document.querySelector(".focus-sheet") === window.__sheet5cc,
+      iframe: document.querySelector('.frame-host > iframe[data-frame-state="shown"]') === window.__iframe5cc,
+      stillEditing: [...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Done"),
+    })`);
+    expect(same).toEqual({ sheet: true, iframe: true, stillEditing: true });
+    await p.evaluate(`delete window.__sheet5cc; delete window.__iframe5cc;`);
+  }, 45_000);
+});

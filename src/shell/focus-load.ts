@@ -55,7 +55,7 @@ export async function runFocusAction(
   try {
     mod = await loadFocusChunk();
   } catch {
-    if (opts?.fallbackToUnfocused === true || isFocusActionCurrent(guard)) {
+    if (isFocusActionCurrent(guard)) {
       await handleFocusChunkFailure(opts?.fallbackToUnfocused === true);
     }
     return false;

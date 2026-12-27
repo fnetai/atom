@@ -822,14 +822,16 @@ export function AtomsExplorer() {
                 }}
               />
             )}
-            <div class="tree-bin-foot">
-              <hr class="bin-nav-sep" />
-              <button type="button" class="tree-row tree-bin-row" data-bin-nav="" onClick={openBinPlace}>
-                <span class="tree-twisty-spacer" aria-hidden="true" />
-                <BinIcon />
-                <span class="tree-name">Bin</span>
-              </button>
-            </div>
+            {focused === null ? (
+              <div class="tree-bin-foot">
+                <hr class="bin-nav-sep" />
+                <button type="button" class="tree-row tree-bin-row" data-bin-nav="" onClick={openBinPlace}>
+                  <span class="tree-twisty-spacer" aria-hidden="true" />
+                  <BinIcon />
+                  <span class="tree-name">Bin</span>
+                </button>
+              </div>
+            ) : null}
     </aside>
   ) : null;
 
