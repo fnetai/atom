@@ -1530,6 +1530,33 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "beta.md"`)).toBe(true);
     await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true`, { label: "Space with tree folded focuses title" });
 
+    // UX4: a row opened before the view just come back to has given its own focus: that late wish must not take the new
+    // one's place, or the title of the view left takes the focus and goes, and the focus with it. What follows a paint
+    // (Preact's effects: a frame, or 35 ms) is held to force that order.
+    const heldWish = await page!.evaluate<{ drawn: boolean; held: number; opened: boolean }>(`(async () => {
+      const frame = window.requestAnimationFrame, start = window.setTimeout, held = [];
+      const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => start.call(window, r, 10)); return Boolean(f()); };
+      const last = () => document.querySelector(".crumbs .crumb-last")?.textContent?.trim();
+      const row = () => [...document.querySelectorAll(".explorer-folder-pane .atoms-list-row")].find(r => r.textContent?.includes("beta.md"));
+      window.requestAnimationFrame = run => (held.push(() => run(performance.now())), 0);
+      window.setTimeout = (run, after, ...rest) => (after === 35 ? (held.push(() => run(...rest)), 0) : start.call(window, run, after, ...rest));
+      try {
+        history.back();
+        const drawn = await until(() => last() === "Notes" && row());
+        const waiting = held.length;
+        row()?.focus();
+        row()?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+        return { drawn, held: waiting, opened: await until(() => last() === "beta.md") };
+      } finally {
+        window.requestAnimationFrame = frame;
+        window.setTimeout = start;
+        for (const run of held) run();
+      }
+    })()`);
+    expect(heldWish.drawn && heldWish.opened).toBe(true);
+    expect(heldWish.held).toBeGreaterThan(0);
+    await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true && document.activeElement.textContent?.trim() === "beta.md"`, { label: "Space before a late focus wish focuses title" });
+
     // Restore tree open.
     await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`);
   }, 60_000);

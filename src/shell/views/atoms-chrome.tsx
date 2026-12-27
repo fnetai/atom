@@ -246,6 +246,8 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   }, []);
   useEffect(() => {
     if (!wantFocus || !wide || !pendingFocusChosen.value) return;
+    // A wish made since this was drawn is for what is drawn next: here it would give the focus to a title about to go.
+    if (focusSeq !== focusChosenSeq.peek()) return;
     const { hidden, loading, containerRef, scrollContainerRef, resolveTarget } = specRef.current;
     if (hidden) {
       if (!canMovePlaceFocus(null)) {

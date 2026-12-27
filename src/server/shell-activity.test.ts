@@ -500,7 +500,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // Select askRunId in split view: keeps keyboard focus on list row (UX4), shows "Open in Waiting" and "Cancel run".
     await page.evaluate(`(() => { const b = document.querySelector('[data-live-id="${askRunId}"]'); b.focus(); b.click(); })()`);
-    expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".ld-detail-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail")?.textContent.includes("Cancel run")`)).toBe(true);
     await nextFrames(page, 2);
     // focus-stayed: desktop row keeps focus after opening detail
     expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe(askRunId);
@@ -713,7 +713,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await resize(page, 1280, 800, false, "light");
     await browserSignIn(page, ADMIN);
     await page.go(`${origin}/activity/triggers/${starId}`);
-    expect(await page.until(`!!document.querySelector('[data-live-id="${starId}"]') && document.querySelector(".ld-detail-title")?.textContent.includes("Latest runner")`)).toBe(true);
+    expect(await page.until(`!!document.querySelector('[data-live-id="${starId}"]') && document.querySelector(".ld-detail-title")?.textContent.includes("Latest runner") && document.querySelector(".activity-detail")?.textContent.includes("Recent runs")`)).toBe(true);
 
     // 1. Live `run_state` ("Finished", not stale "Waiting") in BOTH list row & detail, "Latest" (not "*"), and Recent runs (1 clickable + 1 static).
     const detailCheck = await page.evaluate<{
@@ -754,7 +754,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // 2. Non-admin viewer sees NEITHER Pause/Resume NOR Remove trigger.
     await browserSignIn(page, VIEWER);
     await page.go(`${origin}/activity/triggers/${starId}`);
-    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent.includes("Latest runner")`)).toBe(true);
+    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent.includes("Latest runner") && document.querySelector(".activity-detail")?.textContent.includes("Recent runs")`)).toBe(true);
     const viewerText = await page.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
     expect(viewerText).not.toContain("Pause trigger");
     expect(viewerText).not.toContain("Resume trigger");
@@ -796,6 +796,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
   test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale & offline deep links, and sign-out filter reset", async () => {
     if (!page) return;
     await resize(page, 1280, 800, false, "light");
+    await browserSignIn(page, ADMIN);
 
     // 1. Live arrival on /activity without reload (via watch: { activity: true }).
     await page.go(`${origin}/activity`);
@@ -1017,7 +1018,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // Non-admin trigger viewer sees ZERO Input and ZERO Result sections on the exact same run!
     await browserSignIn(page, VIEWER);
     await page.go(`${origin}/activity/runs/${richRunId}`);
-    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent.includes("Approval watcher")`)).toBe(true);
+    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent.includes("Approval watcher") && document.querySelector(".activity-detail dt") !== null`)).toBe(true);
     const viewerCheck = await page.evaluate<{ hasInput: boolean; hasResult: boolean; text: string }>(`(() => ({
       hasInput: !!document.querySelector("#activity-run-input"),
       hasResult: !!document.querySelector("#activity-run-result"),
