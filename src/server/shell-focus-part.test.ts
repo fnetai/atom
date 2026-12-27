@@ -5,7 +5,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 // Minimal in-memory DOM node tree sufficient for Preact `render()` and event dispatch.
 class FakeNode {
@@ -270,7 +270,7 @@ function setViewportWide(wide: boolean): void {
 }
 
 const defaults = defaultShellGlobals();
-const restoreGlobals = installShellGlobals({
+const restoreGlobals = installShellPage({
   window: {
     ...(defaults.window as Record<string, unknown>),
     innerWidth: 1280,

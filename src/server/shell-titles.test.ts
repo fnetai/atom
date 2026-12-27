@@ -2,7 +2,7 @@
 // so You/Settings entry titles extracted from Home's entry chunk never flash a generic title.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 interface HistoryEntry {
   state: unknown;
@@ -93,7 +93,7 @@ for (const key of ["history", "location", "sessionStorage", "fetch"] as const) {
 
 const sessionStorageMock = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} };
 const defaults = defaultShellGlobals();
-const restoreGlobals = installShellGlobals({
+const restoreGlobals = installShellPage({
   window: {
     ...(defaults.window as Record<string, unknown>),
     location: locationMock,

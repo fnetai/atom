@@ -188,7 +188,7 @@ AVIOOS_STORE=./atom.db bun run start   # Atom on http://localhost:4280
 bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
 bun try/parts.ts   # every part of the shell in its states, on http://127.0.0.1:4282
 bun run test:fast         # fast pull-request tier (run before pushing)
-bun test                  # full suite: all store formats + Chrome
+bun run test              # full suite: all store formats + Chrome
 bun run typecheck
 bun bench/targets.ts      # the kernel against its speed targets, with a million atoms
 ```

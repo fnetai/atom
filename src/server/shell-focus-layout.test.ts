@@ -2,7 +2,7 @@
 // Uses dynamic shell imports so root `bun check` never pulls DOM libs into server checking.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 // Load narrow on purpose: verifies FOCUS_ROOM never depends on initial window width.
 let widthPx = 390;
@@ -27,7 +27,7 @@ savedExtra.set("requestAnimationFrame", Object.getOwnPropertyDescriptor(globalTh
 savedExtra.set("sessionStorage", Object.getOwnPropertyDescriptor(globalThis, "sessionStorage"));
 
 const defaults = defaultShellGlobals();
-const restoreGlobals = installShellGlobals({
+const restoreGlobals = installShellPage({
   window: {
     ...(defaults.window as Record<string, unknown>),
     matchMedia: (query: string) => ({

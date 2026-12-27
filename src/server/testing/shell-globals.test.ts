@@ -2,7 +2,7 @@
 // override support, and idempotent descriptor restoration that deletes absent keys.
 
 import { describe, expect, test } from "bun:test";
-import { installShellGlobals } from "./shell-globals";
+import { installShellGlobals, installShellPage } from "./shell-globals";
 
 const KEYS = ["window", "document", "localStorage", "getComputedStyle"] as const;
 
@@ -55,6 +55,22 @@ describe("src/server/testing/shell-globals.ts", () => {
       restore();
     }
     expect("document" in globalThis).toBe(false);
+    expect("window" in globalThis).toBe(false);
+  });
+
+  test("RT6: a second page in the same run without its own modules says how to run the files", () => {
+    const mark = Symbol.for("avioos.test.shell-page");
+    const target = globalThis as Record<symbol, unknown>;
+    const was = target[mark];
+    delete target[mark];
+    const restore = installShellPage();
+    try {
+      expect(() => installShellPage()).toThrow("bun run test");
+    } finally {
+      restore();
+      if (was === undefined) delete target[mark];
+      else target[mark] = was;
+    }
     expect("window" in globalThis).toBe(false);
   });
 });

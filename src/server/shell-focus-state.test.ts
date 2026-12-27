@@ -3,7 +3,7 @@
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { VIEW_GONE } from "../shell/common-words";
-import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 interface HistoryEntry {
   state: unknown;
@@ -169,7 +169,7 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
 };
 
 const defaults = defaultShellGlobals();
-const restoreGlobals = installShellGlobals({
+const restoreGlobals = installShellPage({
   window: {
     ...(defaults.window as Record<string, unknown>),
     location: locationMock,

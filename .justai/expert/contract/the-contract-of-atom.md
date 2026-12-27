@@ -110,9 +110,9 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 ## Running them
 
 ```sh
-bun test                      # the rules, against everything that is there
+bun run test                  # the rules, against everything that is there
 bun run oracle:up             # the old Atom's database, in a container (see `how-do-i-ask-the-old-atom-what-it-did.md`)
-ATOM_ORACLE_URL=... bun test  # also against the old Atom
+ATOM_ORACLE_URL=... bun run test  # also against the old Atom
 ```
 
 ## Where the old Atom differs

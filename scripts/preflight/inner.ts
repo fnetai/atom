@@ -250,7 +250,7 @@ async function main(): Promise<void> {
     async ({ files, idx }) => {
       const shardTmp = mkdtempSync(join(tmpBase, "av-s-"));
       try {
-        const res = await runCmd(["bun", "test", ...files], {
+        const res = await runCmd(["bun", "run", "test", ...files], {
           env: { TMPDIR: shardTmp, CI: "1", ATOM_TEST_TIER: "full", ATOM_TEST_FORMATS: "" },
         });
         const combined = combineOutput(res.stdout, res.stderr);

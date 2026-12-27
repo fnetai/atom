@@ -238,7 +238,7 @@ render(<Harness />, document.getElementById("root")!);
   });
   origin = `http://127.0.0.1:${server.port}`;
   finePage = await openChrome(chrome, { finePointer: true });
-});
+}, 60_000);
 
 afterAll(async () => {
   await finePage?.close();

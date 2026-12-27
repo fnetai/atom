@@ -4,7 +4,7 @@
 // Uses dynamic imports so root `bun check` never pulls DOM libs into server checking.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 class FakeNode {
   nodeType: number;
@@ -117,7 +117,7 @@ for (const key of ["HTMLElement", "requestAnimationFrame", "cancelAnimationFrame
 }
 
 const defaults = defaultShellGlobals();
-const restoreGlobals = installShellGlobals({
+const restoreGlobals = installShellPage({
   window: {
     ...(defaults.window as Record<string, unknown>),
     matchMedia: (query: string) => ({

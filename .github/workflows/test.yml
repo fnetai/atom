@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
           START_S="$(date +%s)"
           bun run typecheck
-          bun test
+          bun run test
           ELAPSED_S="$(( $(date +%s) - START_S ))"
           echo "elapsed_seconds=${ELAPSED_S}" >> "$GITHUB_OUTPUT"
           echo "Fast leg completed in ${ELAPSED_S}s"
