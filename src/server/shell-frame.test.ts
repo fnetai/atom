@@ -506,18 +506,28 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect((await box(".hint"))!.left).toBeGreaterThanOrEqual((await box(".side-bar"))!.right);
     await page!.evaluate("document.activeElement.blur()");
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
+    // The pointer's rest of 500 ms is held by the test: what waits for it, waits until __rested() is called.
+    await page!.evaluate(`(() => {
+      const later = window.setTimeout, waiting = [];
+      window.setTimeout = (run, ms, ...rest) => ms === 500 ? -waiting.push(run) : later.call(window, run, ms, ...rest);
+      window.__resting = () => waiting.length;
+      window.__rested = () => { for (const run of waiting.splice(0)) run(); };
+      window.__clockBack = () => { window.setTimeout = later; };
+    })()`);
     const sites = await centre(place("Sites"));
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: sites.x, y: sites.y });
     // Not at once: after the pointer has rested.
+    expect(await page!.until(`window.__resting() === 1`)).toBe(true);
     expect(await hint()).toBe(null);
+    await page!.evaluate(`window.__rested()`);
     expect(await page!.until(`document.querySelector(".hint")?.textContent === "Sites"`)).toBe(true);
     expect((await box(".side-bar"))!.width).toBe(railWidth);
-    // From one control to the next, at once (well within the rest).
+    // From one control to the next, at once: with no rest to wait for.
     const home = await centre(place("Home"));
-    const movedAt = Date.now();
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: home.x, y: home.y });
     expect(await page!.until(`document.querySelector(".hint")?.textContent === "Home"`)).toBe(true);
-    expect(Date.now() - movedAt).toBeLessThan(400);
+    expect(await page!.evaluate<number>(`window.__resting()`)).toBe(0);
+    await page!.evaluate(`window.__clockBack()`);
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
     // The key in its own quieter words; Escape hides the hint.

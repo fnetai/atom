@@ -293,7 +293,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       const real = window.fetch.bind(window);
       window.fetch = (url, init) => {
         if (typeof url === "string" && url === "/api/v1/search") {
-          const entry = { body: JSON.parse(init.body), aborted: false, at: performance.now() };
+          const entry = { body: JSON.parse(init.body), aborted: false };
           window.__searches.push(entry);
           init.signal?.addEventListener("abort", () => { entry.aborted = true; });
           if (window.__holdNextSearch) {
@@ -317,7 +317,23 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       };
     })()`);
 
-    // Open Find and test instant substring matching for Places ("tom") and Apps ("iew") before 120 ms (0 search requests).
+    // The 120 ms rest is held by the test, not by the clock: __rested() lets the rests that still wait end, and says how many.
+    await page!.evaluate(`(() => {
+      const later = window.setTimeout, drop = window.clearTimeout;
+      const waiting = new Map();
+      let next = -1;
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms !== 120) return later.call(window, run, ms, ...rest);
+        waiting.set(next, run);
+        return next--;
+      };
+      window.clearTimeout = id => { if (!waiting.delete(id)) drop.call(window, id); };
+      window.__rested = () => { const runs = [...waiting.values()]; waiting.clear(); for (const run of runs) run(); return runs.length; };
+      window.__resting = () => waiting.size;
+      window.__clockBack = () => { window.setTimeout = later; window.clearTimeout = drop; };
+    })()`);
+
+    // Places ("tom") and apps ("iew") match at once, by a part of their name, before any search is asked for.
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await typeInFind("tom");
@@ -332,43 +348,17 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`)).toEqual(["Viewer"]);
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
 
-    // Rapid typing within 120 ms fires exactly one request for the final text, at least ~120 ms after the last keystroke.
-    const { startedAt, typedAt, ok } = await page!.evaluate<{ startedAt: number; typedAt: number; ok: boolean }>(`(async () => {
-      const input = document.querySelector(".find-input");
-      if (!input) throw new Error("no .find-input");
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      const send = text => {
-        set.call(input, text);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      };
-      const wait = () => new Promise(r => setTimeout(r, 40));
-      for (let attempt = 0; attempt < 5; attempt++) {
-        window.__searches = [];
-        if (attempt > 0) {
-          send("");
-          await wait();
-        }
-        const t0 = performance.now();
-        send("q");
-        await wait();
-        const t1 = performance.now();
-        send("qu");
-        await wait();
-        const t2 = performance.now();
-        send("quart");
-        if (t1 - t0 <= 100 && t2 - t1 <= 100) {
-          return { startedAt: t0, typedAt: t2, ok: true };
-        }
-      }
-      return { startedAt: 0, typedAt: 0, ok: false };
-    })()`);
-    expect(ok).toBe(true);
+    // Typing on ends the rest of the words before: of three words one after the other, only the last is asked for.
+    for (const words of ["q", "qu", "quart"]) {
+      await typeInFind(words);
+      await nextFrames(page!, 2);
+    }
+    expect(await page!.until(`window.__resting() === 1`)).toBe(true);
+    expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
+    expect(await page!.evaluate<number>(`window.__rested()`)).toBe(1);
+    await page!.evaluate(`window.__clockBack()`);
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);
-    const searches = await page!.evaluate<Array<{ body: { q: string }; aborted: boolean; at: number }>>(`window.__searches`);
-    expect(searches.length).toBe(1);
-    expect(searches[0]!.body.q).toBe("quart");
-    expect(searches[0]!.at - typedAt).toBeGreaterThanOrEqual(100);
-    expect(searches[0]!.at - startedAt).toBeLessThan(1000);
+    expect(await page!.evaluate<string[]>(`window.__searches.map(each => each.body.q)`)).toEqual(["quart"]);
 
     // Document atom result shows kind icon (`svg.icon.kind`), kind word (`Document`), and way starting at `My Atoms` — never raw type or user id.
     const reportRow = await page!.evaluate<{ detail: string; hasKindIcon: boolean }>(`(() => {
