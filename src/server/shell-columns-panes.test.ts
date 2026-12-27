@@ -309,15 +309,20 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     await page!.go(`${origin}/atoms/${folderB}`);
     expect(await page!.until(`document.querySelector('.column.last .col-row-name') !== null && document.querySelector('.split-handle.last') !== null`)).toBe(true);
     // A slow machine starts the movement late, so the fit's own end timer comes while the column still
-    // grows. Here the timer comes early instead, and what stood at that moment is written down.
+    // grows. Here the movement takes 2 s instead, and what stands when that timer comes is written down.
     await page!.evaluate(`(() => {
+      document.documentElement.style.setProperty("--quick", "2s");
       const original = window.setTimeout.bind(window);
       window.setTimeout = (handler, timeout, ...args) => timeout !== 260 ? original(handler, timeout, ...args) : original(() => {
         const col = document.querySelector('.column.last');
-        window.__cut = { moving: col.classList.contains('split-animating'), before: col.getBoundingClientRect().width };
+        window.__cut = {
+          moving: col.getAnimations().some(a => a.playState === "running" && (a.transitionProperty === "flex-basis" || a.transitionProperty === "width")),
+          before: col.getBoundingClientRect().width,
+        };
         handler();
         window.__cut.after = col.getBoundingClientRect().width;
-      }, 90);
+        document.documentElement.style.removeProperty("--quick");
+      }, timeout);
     })()`);
     const hp = await handlePoint(page!, '.split-handle.last');
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
