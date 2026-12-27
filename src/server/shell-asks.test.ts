@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdClock, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -2495,6 +2495,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(await page!.until(`document.querySelector('[data-held-row="${hcEarly}"]') !== null && document.querySelector('[data-held-row="${hc2}"]') !== null`)).toBe(true);
       expect(await clickWhen(page!, `document.querySelector('[data-held-row="${hcEarly}"] button.row')`)).toBe(true);
       expect(await page!.until(`location.pathname === "/waiting/${hcEarly}" && (() => { const btns = document.querySelectorAll(".held-footer .ask-actions button"); return btns.length === 2 && !btns[1].disabled && btns[1].getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
+      // The page's clock stands still: however long Home takes to come back, the press is inside the pause.
+      const letPhoneClockGo = await holdClock(page!);
       const firstPressAt = Date.now();
       await pressMouse(page!, `document.querySelectorAll(".held-footer .ask-actions button")[1]`);
       expect(await page!.until(`location.pathname === "/" && document.querySelector(".home .banner.info")?.textContent?.includes("You didn’t allow") === true`)).toBe(true);
@@ -2510,6 +2512,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await new Promise(r => setTimeout(r, 80));
       const afterPhoneHome = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>;
       expect(afterPhoneHome.map(a => a.id)).toEqual([hc2]);
+      await letPhoneClockGo();
 
       // Flow ask (AskDetail): buttons start aria-disabled (not dimmed), lowercase "Asked today",
       // outcome shows answered label + question under it, repeat Enter does not press Next request,
@@ -3017,6 +3020,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         const r = document.querySelectorAll(".ld-group-action button")[0].getBoundingClientRect();
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
+      const letGroupClockGo = await holdClock(page!);
       await realTapAt(groupBtnPt.x, groupBtnPt.y);
       // timer-wait: confirm a second press 250 ms later inside the 650 ms guard does not refuse the next group
       await new Promise(r => setTimeout(r, 250));
@@ -3025,6 +3029,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       const leftAfterGroup = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ agent: { id: string }; id: string }>;
       expect(leftAfterGroup.length).toBe(4);
       expect(new Set(leftAfterGroup.map(a => a.agent.id)).size).toBe(1);
+      await letGroupClockGo();
 
       // 2) A slow request, whole only after the card's first pause is over: Create is dimmed while loading, NOT dimmed with aria-disabled="true" the moment it draws, and ignores immediate real press.
       const slowCreate = String((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "slow-note.json", type: "atom.file.json", text: "{\n  \"hello\": \"world\"\n}" } })).body.held_call.id);
@@ -3059,6 +3064,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           const b = [...document.querySelectorAll(".held-footer .ask-actions button")].find(x => x.textContent?.trim() === "Don’t Allow");
           return b !== undefined && !b.disabled && b.getAttribute("aria-disabled") !== "true";
         })()`)).toBe(true);
+        const letSlowClockGo = await holdClock(page!);
         await page!.evaluate(`window.__releaseSlowHeld()`);
         // The moment full card renders, Create is NOT disabled, has aria-disabled="true", and ignores an immediate real press.
         expect(await page!.until(`document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
@@ -3073,6 +3079,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         expect(await page!.evaluate<number>(`window.__slowCreateAnswered`)).toBe(0);
         // Once any opacity transition finishes while still inside the guard, opacity is 1 (not dimmed).
         expect(await page!.until(`(() => { const b = document.querySelector(".held-footer .ask-actions button"); return b.getAttribute("aria-disabled") === "true" && getComputedStyle(b).opacity === "1"; })()`)).toBe(true);
+        await letSlowClockGo();
         // JSON file text inside Details keeps real newlines instead of JSON.stringify escaping.
         expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
         expect(await page!.until(`document.querySelector(".held-more-body") !== null`)).toBe(true);
@@ -3296,12 +3303,14 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           pw.dispatchEvent(new Event("input", { bubbles: true }));
         })()`);
         // Live refresh re-arms the 650 ms pause inside the password confirm form: pressing Confirm during the pause sends 0 requests.
+        const letConfirmClockGo = await holdClock(page!);
         expect((await userApi("PATCH", `/api/v1/me/agents/${pwAg.id}`, { name: "Pw Guard Renamed" })).status).toBe(200);
         expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") === "true"); })()`)).toBe(true);
         await pressMouse(page!, `document.querySelector('.held-confirm button[type="submit"]')`);
         // timer-wait: confirm press during the live-refresh guard does not send an answer
         await new Promise(r => setTimeout(r, 80));
         expect(await page!.evaluate<number>(`window.__pwAnswerPosts`)).toBe(0);
+        await letConfirmClockGo();
         expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
         expect(await page!.press(WAITING_WORDS.confirmSubmit)).toBe(true);
         expect(await page!.until(`window.__pwAnswerPosts === 1 && document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.includes("You allowed the delete") === true`)).toBe(true);
@@ -3315,12 +3324,14 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // Pause after rows shift on /waiting: new arrival disables "Don’t Allow All" with aria-disabled="true" and ignores press.
       await page!.go(`${origin}/waiting`);
       expect(await page!.until(`document.querySelector(".ld-group-action button") !== null && document.querySelector(".ld-group-action button").getAttribute("aria-disabled") !== "true"`)).toBe(true);
+      const letListClockGo = await holdClock(page!);
       const shiftHc = String((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "shift-new.txt", type: "atom.file.text", text: "n" } })).body.held_call.id);
       const shiftCountBefore = ((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length;
       expect(await clickWhen(page!, `(() => { const b = document.querySelector(".ld-group-action button"); return b && b.getAttribute("aria-disabled") === "true" ? b : null; })()`)).toBe(true);
       // timer-wait: confirm press during the list-shift guard does not refuse any request
       await new Promise(r => setTimeout(r, 80));
       expect(((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length).toBe(shiftCountBefore);
+      await letListClockGo();
       expect(shiftHc.length).toBeGreaterThan(0);
 
       // Home other rows (Carry on and While you were away) ignore a press during the post-answer pause, then navigate once settled.
@@ -3338,12 +3349,15 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(awayCreated.status).toBe(201);
       const awayNoteId = String(awayCreated.body.id);
       await page!.go(`${origin}/`);
-      expect(await clickWhen(page!, `(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-carry-id="${carryNoteId}"]') !== null && document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ? btns[1] : null; })()`)).toBe(true);
+      expect(await page!.until(`(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-carry-id="${carryNoteId}"]') !== null && document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ; })()`)).toBe(true);
+      const letFirstHomeClockGo = await holdClock(page!);
+      expect(await clickWhen(page!, `document.querySelectorAll("[data-held-row] .home-held-actions button")[1]`)).toBe(true);
       expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
       await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
+      await letFirstHomeClockGo();
       expect(await page!.until(`(() => { const b = document.querySelector(".home-held-actions button"); return b !== null && b.getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
       expect(await page!.until(`location.pathname === "/atoms/${carryNoteId}"`)).toBe(true);
@@ -3351,10 +3365,13 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // While you were away also navigates once settled after its own post-answer pause.
       expect((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "away-rearm.txt", type: "atom.file.text", text: "r" } })).status).toBe(202);
       await page!.go(`${origin}/`);
-      expect(await clickWhen(page!, `(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ? btns[1] : null; })()`)).toBe(true);
+      expect(await page!.until(`(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ; })()`)).toBe(true);
+      const letSecondHomeClockGo = await holdClock(page!);
+      expect(await clickWhen(page!, `document.querySelectorAll("[data-held-row] .home-held-actions button")[1]`)).toBe(true);
       expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
+      await letSecondHomeClockGo();
       expect(await page!.until(`(() => { const b = document.querySelector(".home-held-actions button"); return b !== null && b.getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
       expect(await page!.until(`location.pathname === "/atoms/${awayNoteId}"`)).toBe(true);

@@ -488,6 +488,22 @@ export async function holdTimers(page: Page, ms: number): Promise<HeldTimers> {
 }
 
 /**
+ * Stops the page's clock (`performance.now`) until the function it gives is called. A pause the page measures with it
+ * (the answer guard's 650 ms) then lasts as long as the test looks at it, however slow the machine is.
+ */
+export async function holdClock(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(`(() => {
+    if (window.__letClockGo) throw new Error("holdClock: this page's clock is held already");
+    const now = performance.now, at = performance.now();
+    performance.now = () => at;
+    window.__letClockGo = () => { performance.now = now; delete window.__letClockGo; };
+  })()`);
+  return async () => {
+    await page.evaluate(`window.__letClockGo?.()`);
+  };
+}
+
+/**
  * Presses the element `findExpression` gives with a real mouse press. What a page still loads can move the element
  * between measuring it and the press, or between press and release: what lands elsewhere is kept from the page, and
  * the press is made again until its click arrives.
