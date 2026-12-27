@@ -17,6 +17,6 @@ What matters, in order:
 5. **Failures have names.** Nothing leaves the kernel as a raw error of the store, and nothing fails by answering null.
 6. **Fast enough.** The targets are in `.justai/expert/how-is-atom-built.md`. Run `bun bench/targets.ts 10` when the change touches a path it measures, and compare with the document.
 
-Run `bun test` and `bun run typecheck`, on Linux too when Docker is there (`oven/bun` with the version in `.bun-version`). Keep your scripts outside the repository. Change no file in it, commit nothing, push nothing.
+Run `bun run test` and `bun run typecheck`, on Linux too when Docker is there (`oven/bun` with the version in `.bun-version`). Keep your scripts outside the repository. Change no file in it, commit nothing, push nothing.
 
 Report only what you verified: each finding with the file and line, the input that shows it, and what happens. Say plainly when you found nothing. No remarks on style, no rewrites of working code.
