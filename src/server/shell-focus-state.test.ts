@@ -106,6 +106,7 @@ let wayToGate: (() => Promise<void>) | null = null;
 const atomGates = new Map<string, () => Promise<void>>();
 let leaveCalls: string[] = [];
 let childrenFetchIds: string[] = [];
+let atomFetchIds: string[] = [];
 const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
   const u = new URL(raw, "http://localhost:4280");
@@ -115,6 +116,16 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   if (path === "/api/v1/apps/leave") {
     leaveCalls.push(raw);
     return jsonResp(200, { ok: true });
+  }
+  if (path === "/api/v1/apps/app-order/open") {
+    return jsonResp(200, {
+      frame: "/api/v1/apps/frame/test-order-1",
+      token: "tok",
+      mode: "edit",
+      can_edit: true,
+      builtin: true,
+      draft: null,
+    });
   }
   if (path === "/api/v1/roots") {
     return jsonResp(200, rootsResponse);
@@ -141,6 +152,7 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
       childrenFetchIds.push(id);
       return jsonResp(200, { atoms: [], next: null });
     }
+    atomFetchIds.push(id);
     const perGate = atomGates.get(id);
     if (perGate) await perGate();
     if (wayToGate !== null && id !== "DirUser00001") await wayToGate();
@@ -259,6 +271,8 @@ const liveSync = (await import(LIVE_SYNC_MOD)) as {
   startLiveSync: () => void;
   stopLiveSync: () => void;
   refreshWay: (who: string) => void;
+  handleNotice: (ev: { kind: string; atoms?: string[]; roots?: boolean; apps?: boolean; asks?: boolean }) => void;
+  handleReconnect: (reconnect: boolean) => void;
 };
 
 const live = (await import(LIVE_MOD)) as {
@@ -1229,18 +1243,15 @@ describe("Focus state and navigation traps", () => {
       await flush();
       expect(state.deletedWhileEditing.value as string | null).toBe("DocFile00001");
 
-      // Retire the edit frame as Done/close does.
-      state.opened.value = null;
+      // Retire the edit frame as Done/close does (endDrawnFrame runs before opened = null).
       frameHost.retireShown();
+      state.opened.value = null;
       await flush();
       expect(iframeEl.getAttribute("data-frame-state")).toBe("retiring");
       expect(iframeEl.isConnected).toBe(true);
-
-      // Even if stepUpFromGone runs directly while retiring, the retiring edit frame must stay connected.
-      routes.stepUpFromGone({ place: "atoms", id: "DirUser00001" }, "/atoms/Folder000001", VIEW_GONE, [atomsDb.get("DirUser00001")!]);
-      await flush();
-      expect(iframeEl.isConnected).toBe(true);
-      expect(iframeEl.getAttribute("data-frame-state")).toBe("retiring");
+      // While the edit frame retires, way refresh waits: folder stays drawn with no notice yet.
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001", "Folder000001"]);
+      expect(state.notice.value).toBeNull();
 
       // Wait for RETIRE_MS (1s) to finish naturally; then deferred check runs and steps up.
       const deadline = Date.now() + 1_600;
@@ -1250,13 +1261,18 @@ describe("Focus state and navigation traps", () => {
       await flush();
       expect(iframeEl.isConnected).toBe(false);
       expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001"]);
+      expect(state.notice.value?.text).toBe(VIEW_GONE);
 
-      // Sign-out teardown destroys a retiring edit frame immediately.
+      // Direct stepUpFromGone while a retiring edit frame stands still preserves it; sign-out destroys it.
       const openEdit2 = { ...openEdit, frame: "/api/v1/apps/frame/test-retiring-2" };
       frameHost.mountOpened(openEdit2, boxEl);
       const iframe2 = hostEl.children[0]!;
       frameHost.retireShown();
       expect(iframe2.isConnected).toBe(true);
+      routes.stepUpFromGone({ place: "atoms", id: "DirUser00001" }, "/atoms/Folder000001", VIEW_GONE, [atomsDb.get("DirUser00001")!]);
+      await flush();
+      expect(iframe2.isConnected).toBe(true);
+      expect(iframe2.getAttribute("data-frame-state")).toBe("retiring");
       frameHost.teardownFramesSync();
       expect(iframe2.isConnected).toBe(false);
     } finally {
@@ -1269,7 +1285,104 @@ describe("Focus state and navigation traps", () => {
     }
   });
 
-  test("post-edit check survives a 503 and re-checks when service returns", async () => {
+  test("opening.ts retires edit frame before clearing opened.value inside one batch", async () => {
+    const doc = (globalThis as Record<string, unknown>).document as Record<string, unknown>;
+    const savedQuery = doc.querySelector;
+    const savedCreate = doc.createElement;
+    const savedResizeObs = (globalThis as Record<string, unknown>).ResizeObserver;
+    const makeEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        className: "",
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        children: [] as any[],
+        parentNode: null as any,
+        inert: false,
+        tabIndex: 0,
+        src: "",
+        title: "",
+        referrerPolicy: "",
+        contentWindow: null,
+        isConnected: true,
+        setAttribute(k: string, v: string) { attrs.set(k, String(v)); },
+        getAttribute(k: string) {
+          if (k.startsWith("data-")) {
+            const dk = k.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+            if (dk in this.dataset) return this.dataset[dk]!;
+          }
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) { attrs.delete(k); },
+        addEventListener() {},
+        removeEventListener() {},
+        blur() {},
+        focus() {},
+        getBoundingClientRect() { return { top: 0, left: 0, width: 800, height: 600 }; },
+        appendChild(child: any) { child.parentNode = this; child.isConnected = true; this.children.push(child); return child; },
+        remove() { this.isConnected = false; if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter((c: any) => c !== this); this.parentNode = null; } },
+      };
+      return el;
+    };
+    const hostEl = makeEl("div");
+    const boxEl = makeEl("div");
+    doc.querySelector = (sel: string) => (sel === ".main > .frame-host" ? hostEl : null);
+    doc.createElement = (tag: string) => makeEl(tag);
+    (globalThis as Record<string, unknown>).ResizeObserver = class { observe() {} disconnect() {} };
+
+    const FRAME_HOST_MOD = "../shell/frame-host";
+    const SIGNALS_MOD = "@preact/signals";
+    const frameHost = (await import(FRAME_HOST_MOD)) as {
+      mountOpened: (open: Record<string, unknown>, box: unknown) => void;
+      retireShown: () => void;
+      teardownFramesSync: () => void;
+    };
+    const { effect } = (await import(SIGNALS_MOD)) as { effect: (fn: () => void) => () => void };
+    const { OPENING_MOD } = { OPENING_MOD: "../shell/opening" };
+    const opening = (await import(OPENING_MOD)) as {
+      openIn: (app: Record<string, unknown>, atom: Record<string, unknown>, consent?: string, mode?: string) => Promise<unknown>;
+      closeOpened: () => void;
+    };
+
+    liveSync.startLiveSync();
+    try {
+      resetHistory("/atoms/Folder000001", { pos: 0 });
+      await address.showAddress();
+      await flush();
+
+      live.stopLive();
+      const app = { id: "app-order", name: "Text", scope: "@avioos/text", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+      const atom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", revision: 1, updated_at: "2026-01-01T00:00:00Z" };
+      await opening.openIn(app, atom, undefined, "edit");
+      await flush();
+      expect(state.opened.value).not.toBeNull();
+      frameHost.mountOpened(state.opened.value!, boxEl);
+      const iframeEl = hostEl.children[0]!;
+      expect(iframeEl.getAttribute("data-frame-state")).toBe("shown");
+
+      // Record iframe state at the exact synchronous moment an `opened` observer sees `null`.
+      let stateWhenOpenedCleared: string | null = null;
+      const stop = effect(() => {
+        if (state.opened.value === null) {
+          stateWhenOpenedCleared = iframeEl.getAttribute("data-frame-state");
+        }
+      });
+      opening.closeOpened();
+      stop();
+      expect(state.opened.value).toBeNull();
+      expect(stateWhenOpenedCleared as string | null).toBe("retiring");
+    } finally {
+      frameHost.teardownFramesSync();
+      liveSync.stopLiveSync();
+      doc.querySelector = savedQuery;
+      doc.createElement = savedCreate;
+      if (savedResizeObs !== undefined) (globalThis as Record<string, unknown>).ResizeObserver = savedResizeObs;
+      else delete (globalThis as Record<string, unknown>).ResizeObserver;
+    }
+  });
+
+  test("post-edit check survives a 503 and re-checks on reconnect", async () => {
     liveSync.startLiveSync();
     try {
       resetHistory("/atoms/Folder000001", { pos: 0 });
@@ -1283,22 +1396,129 @@ describe("Focus state and navigation traps", () => {
       await flush();
       expect(state.deletedWhileEditing.value as string | null).toBe("DocFile00001");
 
-      // End edit while f1 returns 503 (unreachable): stays in f1, flag stays up.
+      // End edit while Folder000001 returns 503 (unreachable): stays in folder, flag stays up.
       atomStatusOverrides.set("Folder000001", 503);
       state.opened.value = null;
       await flush();
       expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001", "Folder000001"]);
 
-      // Service returns (now 404); closing another opening triggers the effect — fails if the flag was cleared on 503.
+      // Service returns (404); reconnect re-checks the pending way.
       atomStatusOverrides.delete("Folder000001");
-      state.opened.value = { embedded: true, mode: "read", atom: { id: "DocFile00001", name: "Plan", type: "atom.file.markdown" } };
-      await flush();
-      state.opened.value = null;
+      liveSync.handleReconnect(true);
+      const deadline = Date.now() + 500;
+      while (Date.now() < deadline && state.way.value.some(a => a.id === "Folder000001")) {
+        await new Promise(r => setTimeout(r, 15));
+      }
       await flush();
       expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001"]);
       expect(state.notice.value?.text).toBe(VIEW_GONE);
     } finally {
       atomStatusOverrides.clear();
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("post-edit check survives a 503 and re-checks on an unrelated live notice", async () => {
+    liveSync.startLiveSync();
+    try {
+      resetHistory("/atoms/Folder000001", { pos: 0 });
+      await address.showAddress();
+      await flush();
+
+      live.stopLive();
+      state.opened.value = { embedded: true, mode: "edit", atom: { id: "DocFile00001", name: "Plan", type: "atom.file.markdown" } };
+      atomsDb.delete("Folder000001");
+      liveSync.refreshWay("User00000001");
+      await flush();
+      expect(state.deletedWhileEditing.value as string | null).toBe("DocFile00001");
+
+      atomStatusOverrides.set("Folder000001", 503);
+      state.opened.value = null;
+      await flush();
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001", "Folder000001"]);
+
+      atomStatusOverrides.delete("Folder000001");
+      liveSync.handleNotice({ kind: "changed", atoms: ["Unrelated001"] });
+      const deadline = Date.now() + 500;
+      while (Date.now() < deadline && state.way.value.some(a => a.id === "Folder000001")) {
+        await new Promise(r => setTimeout(r, 15));
+      }
+      await flush();
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001"]);
+      expect(state.notice.value?.text).toBe(VIEW_GONE);
+    } finally {
+      atomStatusOverrides.clear();
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("stopLiveSync resets wayRunning so a hung check from User 1 never blocks User 2", async () => {
+    atomGates.clear();
+    liveSync.startLiveSync();
+    try {
+      resetHistory("/atoms/Folder000001", { pos: 0 });
+      await address.showAddress();
+      await flush();
+
+      let releaseOld!: () => void;
+      atomGates.set("Folder000001", () => new Promise<void>(r => { releaseOld = r; }));
+      live.stopLive();
+      liveSync.refreshWay("User00000001");
+      await flush();
+
+      // Switch session while User 1's wayTo is still hung.
+      liveSync.stopLiveSync();
+      live.stopLive();
+      state.me.value = { id: "User00000002", name: "Bob", directory: "DirUser00002" };
+      atomGates.delete("Folder000001");
+      atomsDb.set("Folder000001", { ...atomsDb.get("Folder000001")!, name: "ForBob" });
+      liveSync.startLiveSync();
+      liveSync.refreshWay("User00000002");
+      await flush();
+      expect(state.way.value.at(-1)?.name).toBe("ForBob");
+
+      // Releasing User 1's old promise must not disturb User 2.
+      releaseOld();
+      await flush();
+      expect(state.way.value.at(-1)?.name).toBe("ForBob");
+    } finally {
+      atomGates.clear();
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("restoring a deleted folder and moving into a subfolder clears pendingWayAfterEdit", async () => {
+    liveSync.startLiveSync();
+    try {
+      resetHistory("/atoms/Folder000001", { pos: 0 });
+      await address.showAddress();
+      await flush();
+
+      live.stopLive();
+      state.opened.value = { embedded: true, mode: "edit", atom: { id: "DocFile00001", name: "Plan", type: "atom.file.markdown" } };
+      const savedFolder = atomsDb.get("Folder000001")!;
+      atomsDb.delete("Folder000001");
+      liveSync.refreshWay("User00000001");
+      await flush();
+      expect(state.deletedWhileEditing.value as string | null).toBe("DocFile00001");
+
+      // Restore Folder000001 and step into SubFold00001 while ending the edit.
+      atomsDb.set("Folder000001", savedFolder);
+      address.go({ place: "atoms", id: "SubFold00001" });
+      await flush();
+      state.opened.value = null;
+      await flush();
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001", "Folder000001", "SubFold00001"]);
+
+      // Wait past the 250 ms coalescer window to confirm no trailing refresh fires.
+      atomFetchIds = [];
+      liveSync.handleNotice({ kind: "changed", atoms: ["Unrelated001"] });
+      for (const end = Date.now() + 300; Date.now() < end; ) {
+        await new Promise(r => setTimeout(r, 20));
+      }
+      await flush();
+      expect(atomFetchIds).toEqual([]);
+    } finally {
       liveSync.stopLiveSync();
     }
   });

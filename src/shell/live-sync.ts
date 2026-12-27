@@ -21,6 +21,7 @@ const pendingWayAfterEdit = signal<string | null>(null);
 const pendingWayWhileSeeking = signal(false);
 let wayRunning = false;
 let wayQueuedWho: string | null = null;
+let wayRunGen = 0;
 
 /** Preserves object identity for unchanged atoms so Inspector text selection is never disturbed (LV6). */
 export function mergeWay(prev: readonly AtomSeen[], next: AtomSeen[]): AtomSeen[] {
@@ -93,14 +94,17 @@ async function runWayRefresh(who: string): Promise<void> {
     wayQueuedWho = who;
     return;
   }
+  const gen = wayRunGen;
   wayRunning = true;
   try {
     await runWayRefreshOnce(who);
   } finally {
-    wayRunning = false;
-    const queued = wayQueuedWho;
-    wayQueuedWho = null;
-    if (queued !== null && me.value?.id === queued) void runWayRefresh(queued);
+    if (gen === wayRunGen) {
+      wayRunning = false;
+      const queued = wayQueuedWho;
+      wayQueuedWho = null;
+      if (queued !== null && me.value?.id === queued) void runWayRefresh(queued);
+    }
   }
 }
 
@@ -118,6 +122,8 @@ async function runWayRefreshOnce(who: string): Promise<void> {
   const visit = currentVisit();
   const stale = () => {
     if (off()) return true;
+    // Paired with `needSeek` in `src/shell/address.ts`: known-way steps leave `seeking` false so
+    // `atoms-store` keeps unwatched listings, and this visit check re-queues overtaken refreshes.
     if (seeking.value || currentVisit() !== visit) {
       pendingWayWhileSeeking.value = true;
       return true;
@@ -137,7 +143,10 @@ async function runWayRefreshOnce(who: string): Promise<void> {
   if (stale()) return;
   if (found === "unreachable") return;
   if (found !== null) {
-    if (pendingWayAfterEdit.value === targetId) pendingWayAfterEdit.value = null;
+    const pending = pendingWayAfterEdit.value;
+    if (pending !== null && (pending === targetId || found.some(a => a.id === pending))) {
+      pendingWayAfterEdit.value = null;
+    }
     const merged = mergeWay(way.value, found);
     if (merged !== way.value) way.value = merged;
     reconcileFocusForWay(found);
@@ -236,7 +245,7 @@ function scheduleAsksRefresh(who: string): void {
   scheduleRefresh("asks", () => refreshAsksPassiveLazy(who));
 }
 
-function handleNotice(ev: LiveNotice): void {
+export function handleNotice(ev: LiveNotice): void {
   const who = me.value?.id;
   if (!who) return;
   const reset = ev.kind === "reset";
@@ -272,16 +281,18 @@ function handleNotice(ev: LiveNotice): void {
   }
 }
 
+export function handleReconnect(reconnect: boolean): void {
+  if (!reconnect) return;
+  const who = me.value?.id;
+  if (who && (place.value !== "home" || asksList.value !== null)) scheduleAsksRefresh(who);
+  retryPendingWay(who);
+}
+
 /** Registers the global live-notice handler once (idempotent). */
 export function startLiveSync(): void {
   if (unsubscribe !== null) return;
   unsubscribe = onLiveNotice(handleNotice);
-  unsubReconnect = onLiveReconnect(reconnect => {
-    if (!reconnect) return;
-    const who = me.value?.id;
-    if (who && (place.value !== "home" || asksList.value !== null)) scheduleAsksRefresh(who);
-    retryPendingWay(who);
-  });
+  unsubReconnect = onLiveReconnect(handleReconnect);
   disposeEditEffect = effect(() => {
     void pendingWayAfterEdit.value;
     void pendingWayWhileSeeking.value;
@@ -298,6 +309,8 @@ export function startLiveSync(): void {
 export function stopLiveSync(): void {
   pendingWayAfterEdit.value = null;
   pendingWayWhileSeeking.value = false;
+  wayRunGen++;
+  wayRunning = false;
   wayQueuedWho = null;
   if (disposeEditEffect !== null) {
     disposeEditEffect();

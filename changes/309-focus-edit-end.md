@@ -1,1 +1,1 @@
-- Closing an editor whose folder was deleted or can no longer be seen now updates the view immediately instead of waiting for another live update.
+- Once an editor closes and its frame has had its last second to save, a view whose folder was deleted or can no longer be seen now checks the way again (and retries on the next notice, reconnect, or step if avioos cannot be reached).

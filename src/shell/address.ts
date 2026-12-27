@@ -444,6 +444,8 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   if (movedBanner.value !== null && movedBanner.value.at !== addressOf(view)) movedBanner.value = null;
   const carriedNotice = pendingLiveNotice;
   pendingLiveNotice = null;
+  // Paired with the visit check in `stale()` (`src/shell/live-sync.ts`): known-way steps leave
+  // `seeking` false so `atoms-store` keeps unwatched listings; `stale()` re-queues overtaken runs.
   const needSeek =
     view.place === "atoms" &&
     view.bin !== true &&

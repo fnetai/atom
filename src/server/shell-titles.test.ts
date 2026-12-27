@@ -263,4 +263,33 @@ describe("document.title never flashes wrong or generic values", () => {
     }
     expect(titleLog).toEqual(expectedBack);
   });
+
+  test("falls back to plain 'avioos' when the routes title chunk fails to load", () => {
+    const script = `
+      import { mock } from "bun:test";
+      import { join } from "node:path";
+      import { defaultShellGlobals, installShellGlobals } from "./src/server/testing/shell-globals.ts";
+      mock.module(join(process.cwd(), "src/shell/address-routes.ts"), () => { throw new Error("chunk failed"); });
+      let currentTitle = "Home – avioos";
+      const defaults = defaultShellGlobals();
+      const loc = { pathname: "/settings", search: "", hash: "", origin: "http://localhost:4280" };
+      const hist = { scrollRestoration: "auto", length: 1, state: { pos: 0 }, pushState() {}, replaceState() {}, back() {}, go() {} };
+      installShellGlobals({
+        window: { ...defaults.window, location: loc, history: hist, addEventListener() {}, removeEventListener() {} },
+        document: { ...defaults.document, get title() { return currentTitle; }, set title(v) { currentTitle = v; }, activeElement: null },
+      });
+      Object.defineProperty(globalThis, "history", { value: hist, configurable: true, writable: true });
+      Object.defineProperty(globalThis, "location", { value: loc, configurable: true, writable: true });
+      const state = await import("./src/shell/state.ts");
+      const address = await import("./src/shell/address.ts");
+      state.me.value = { id: "User00000001", name: "Ada", directory: "DirUser00001" };
+      state.place.value = "settings";
+      address.syncDocumentTitle();
+      for (let i = 0; i < 40; i++) await Promise.resolve();
+      console.log(JSON.stringify(currentTitle));
+    `;
+    const res = Bun.spawnSync([process.execPath, "-e", script], { cwd: process.cwd() });
+    expect(res.exitCode, res.stderr.toString()).toBe(0);
+    expect(res.stdout.toString().trim()).toBe('"avioos"');
+  });
 });
