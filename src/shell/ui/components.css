@@ -836,3 +836,9 @@
   letter-spacing: normal;
   text-transform: none;
 }
+/* UX16: over a group of options it can hold a folder's name, so it keeps to one line */
+[role="group"] > .section-heading {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
