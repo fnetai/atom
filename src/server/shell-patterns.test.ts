@@ -640,9 +640,34 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           })()`);
           expect(await clickWhen(p, `[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
           expect(await p.until(`document.querySelector(".banner.info")?.textContent?.includes("no longer available") === true`)).toBe(true);
+          // Assert the step-up effect of explicit-mode VIEW_GONE (opening.ts): clears chosen file, deselects tree row,
+          // moves title off Target.md, and shows the calm notice at the folder level outside .explorer-info-wrap.
+          expect(await p.until(`(history.state?.chosen ?? null) === null && document.querySelector('[data-tree-id="${doc}"].selected') === null && document.querySelector(".explorer-title")?.textContent?.trim() !== "Target.md"`)).toBe(true);
+          expect(await p.evaluate<boolean>(`document.querySelector(".explorer-info-wrap .banner.info") === null`)).toBe(true);
           expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
           expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner button")].some(b => b.textContent === "Try again")`)).toBe(false);
           await p.evaluate(`if (window.__origExplicitGone) window.fetch = window.__origExplicitGone;`);
+
+          // 3c) Direct Open surface (/atoms/<doc>) -> press Edit when /open, /apps?for=, and /atoms/<doc> all answer 403/404:
+          // steps address back up to /atoms/<folder> and closes .open-surface.
+          await p.go(`${origin}/`);
+          await p.go(`${origin}/atoms/${doc}`);
+          expect(await p.until(`document.querySelector(".open-surface") !== null && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+          await p.evaluate(`(() => {
+            window.__origOpenGone = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              if (u.endsWith("/open") || u.includes("/api/v1/apps?for=${doc}") || u.endsWith("/api/v1/atoms/${doc}")) {
+                return new Response(JSON.stringify({ error: "atom.not_found" }), { status: ${status}, headers: { "content-type": "application/json" } });
+              }
+              return window.__origOpenGone(input, init);
+            };
+          })()`);
+          expect(await clickWhen(p, `[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+          expect(await p.until(`location.pathname === "/atoms/${folder}" && document.querySelector(".open-surface") === null && document.querySelector(".banner.info")?.textContent?.includes("no longer available") === true`)).toBe(true);
+          expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
+          expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner button")].some(b => b.textContent === "Try again")`)).toBe(false);
+          await p.evaluate(`if (window.__origOpenGone) window.fetch = window.__origOpenGone;`);
         }
       }
     } finally {
