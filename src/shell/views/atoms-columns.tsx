@@ -313,7 +313,7 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
         <Section id="atoms-system" title="System" options>
           <div
             role="listbox"
-            aria-labelledby="atoms-system-h"
+            aria-labelledby="atoms-system"
             onKeyDown={ev => ColumnKeyNav(ev, roots, ref.current, 0, [], rowHeight)}
           >
             {system.map((atom, idx) => renderRoot(atom, personal.length + idx))}
