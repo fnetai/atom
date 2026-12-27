@@ -389,7 +389,7 @@ describe("shared late focus rule (PA7, UX4)", () => {
       finding: { value: boolean };
       forget: () => void;
       lateFocusOrigin: { current: unknown };
-      pendingFocusChosen: { value: boolean };
+      pendingFocusChosen: { value: object | false };
       pendingFocusListDetail: { value: boolean };
     };
     try {
@@ -441,10 +441,10 @@ describe("shared late focus rule (PA7, UX4)", () => {
 
       // Sign-out clears pending late-focus flags and origin.
       lateFocusOrigin.current = sidebarBtn;
-      pendingFocusChosen.value = true;
+      pendingFocusChosen.value = {};
       pendingFocusListDetail.value = true;
       forget();
-      expect(pendingFocusChosen.value).toBe(false);
+      expect<object | boolean>(pendingFocusChosen.value).toBe(false);
       expect(pendingFocusListDetail.value).toBe(false);
       active = sidebarBtn;
       expect(canApplyLateFocus()).toBe(false);

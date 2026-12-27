@@ -12,13 +12,12 @@ import {
   ensureFolderLoaded,
   enterFolder,
   expandedIds,
-  focusChosenSeq,
   foldersVersion,
   getFolderEntry,
   loadMoreFolder,
   openAtom,
   orderChangeSeq,
-  pendingFocusChosen,
+  requestFocusChosen,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -893,8 +892,7 @@ export function AtomsExplorer() {
               toggleFolderExpanded(atom.id, true);
             }
             selectAtom(atom, { immediate: true, parentPath: displayPath, push: true });
-            pendingFocusChosen.value = true;
-            focusChosenSeq.value++;
+            requestFocusChosen();
           });
         }}
       />

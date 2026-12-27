@@ -11,7 +11,6 @@ import {
   childrenUrlOf,
   ensureFolderLoaded,
   expandWayFolders,
-  focusChosenSeq,
   getFolderEntry,
   pendingFocusChosen,
   sortAtoms,
@@ -96,8 +95,7 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
           atomsOpen.value = false;
         }
         setFocus([target.atom.id, who]);
-        pendingFocusChosen.value = toRow;
-        if (toRow) focusChosenSeq.value++;
+        pendingFocusChosen.value = toRow && {};
       });
       void ensureFolderLoaded(target.atom.id);
     },
@@ -130,8 +128,7 @@ export function leaveFocus(): void {
   go(here(), { chosen, open, focus: null }, !toRow, "focus", scrolled(), () => {
     batch(() => {
       setFocus(null);
-      pendingFocusChosen.value = toRow;
-      if (toRow) focusChosenSeq.value++;
+      pendingFocusChosen.value = toRow && {};
     });
   });
 }
@@ -258,8 +255,7 @@ export function AtomsFocusHead() {
                     chosenAtom.value = focused;
                     atomsOpen.value = false;
                     setFocus(null);
-                    pendingFocusChosen.value = true;
-                    focusChosenSeq.value++;
+                    pendingFocusChosen.value = {};
                   });
                 });
               },

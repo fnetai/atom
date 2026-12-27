@@ -10,7 +10,6 @@ import { onSignOutClean } from "../announce";
 import {
   chosenSettled,
   contentState,
-  focusChosenSeq,
   infoChoice,
   infoOpen,
   openAtom,
@@ -224,8 +223,7 @@ export interface PlaceFocusSpec {
  * moved focus elsewhere in the meantime.
  */
 export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
-  const wantFocus = pendingFocusChosen.value;
-  const focusSeq = focusChosenSeq.value;
+  const wish = pendingFocusChosen.value;
   const askClosed = asking.value === null;
   const wide = atomsWide.value;
   const isSeeking = seeking.value;
@@ -236,8 +234,8 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   const specRef = useRef(spec);
   specRef.current = spec;
   const mountedRef = useRef(true);
-  const activeWishRef = useRef(focusSeq);
-  activeWishRef.current = focusSeq;
+  const activeWishRef = useRef(wish);
+  if (wish) activeWishRef.current = wish;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -245,9 +243,8 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
     };
   }, []);
   useEffect(() => {
-    if (!wantFocus || !wide || !pendingFocusChosen.value) return;
     // A wish made since this was drawn is for what is drawn next: here it would give the focus to a title about to go.
-    if (focusSeq !== focusChosenSeq.peek()) return;
+    if (!wish || !wide || wish !== pendingFocusChosen.peek()) return;
     const { hidden, loading, containerRef, scrollContainerRef, resolveTarget } = specRef.current;
     if (hidden) {
       if (!canMovePlaceFocus(null)) {
@@ -288,9 +285,8 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
     }
     const scroller = scrollContainerRef?.current ?? container;
     scroller.scrollTop = target.scrollTop;
-    const seq = focusSeq;
     const focusAfterScroll = () => {
-      if (!mountedRef.current || activeWishRef.current !== seq || !canMovePlaceFocus(container)) return;
+      if (!mountedRef.current || activeWishRef.current !== wish || !canMovePlaceFocus(container)) return;
       const el = target.query();
       if (el !== null) el.focus({ preventScroll: true });
       else container.focus({ preventScroll: true });
@@ -300,13 +296,13 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
       immediate.focus({ preventScroll: true });
     } else {
       requestAnimationFrame(() => {
-        if (!mountedRef.current || activeWishRef.current !== seq || !canMovePlaceFocus(container)) return;
+        if (!mountedRef.current || activeWishRef.current !== wish || !canMovePlaceFocus(container)) return;
         const el = target.query();
         if (el !== null) el.focus({ preventScroll: true });
         else requestAnimationFrame(focusAfterScroll);
       });
     }
-  }, [wantFocus, focusSeq, askClosed, wide, isSeeking, isSearchingChosen, awaitingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
+  }, [wish, askClosed, wide, isSeeking, isSearchingChosen, awaitingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
 
 /**

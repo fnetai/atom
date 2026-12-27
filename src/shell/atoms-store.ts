@@ -131,15 +131,11 @@ export const searchingChosen = signal<string | null>(null);
 export const chosenSettled = signal<string | null>(null);
 /** Incremented whenever the user picks a new sort order so views reset scroll to the top. */
 export const orderChangeSeq = signal(0);
-/** Incremented to trigger row focus return after a failed Forward or Don't allow. */
-export const focusChosenSeq = signal(0);
-
 /** Moves the focus to the chosen row of a wide view, also where the view stands already. */
 export function requestFocusChosenRow(): void {
   if (!atomsWide.value || atomsOpen.value || atomsBin.value) return;
   clearPendingFocus();
-  pendingFocusChosen.value = true;
-  focusChosenSeq.value++;
+  requestFocusChosen();
 }
 /** Folder IDs currently running a stale-listing refresh (so a slow deleted choice shows Waiting instead of a red flash). */
 export const staleRefreshingIds = signal<ReadonlySet<string>>(new Set());
@@ -148,7 +144,7 @@ export { changedWhileReading, deletedWhileEditing, pendingFocusChosen, pendingFo
 
 /** Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered. */
 export function requestFocusChosen(): void {
-  pendingFocusChosen.value = true;
+  pendingFocusChosen.value = {};
 }
 
 /** Explicitly opens the trailing Information panel (used by the "Info" menu item). */
@@ -796,7 +792,7 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
     pendingFocusViewBtn.value = next;
   } else {
     pendingFocusViewBtn.value = null;
-    pendingFocusChosen.value = true;
+    requestFocusChosen();
   }
   void setAtomsView(next);
   syncDocumentTitle();
@@ -1170,7 +1166,7 @@ export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], 
       atomsOpen.value = false;
       way.value = nextWay;
       if (atomsWide.value && atomsView.value !== "columns") {
-        pendingFocusChosen.value = true;
+        requestFocusChosen();
       }
     });
     chooseOpeningAtom(null);
@@ -1284,7 +1280,7 @@ export function leaveOpenSurface(): void {
   if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
   clearReadReloadTimer();
   changedWhileReading.value = null;
-  pendingFocusChosen.value = true;
+  requestFocusChosen();
   const st = (history.state ?? {}) as { open?: boolean; from?: string };
   if (st.open === true) {
     closeStep();

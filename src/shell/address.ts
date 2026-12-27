@@ -449,7 +449,7 @@ async function runShow(
     (now === 1 || fromPop || leavingOpen)
   ) {
     // Desktop/tablet reload, Back/Forward, or leaving Open: move keyboard focus into the active Atoms view.
-    pendingFocusChosen.value = fromPop && focusChanged ? typeof step.chosen === "string" : true;
+    pendingFocusChosen.value = fromPop && focusChanged && typeof step.chosen !== "string" ? false : {};
   } else if (view?.place === "atoms" && view.bin !== true && focus) {
     // Explicit title-focusing navigation (breadcrumb click, live step-up, sidebar Atoms): do not retain stale row focus.
     pendingFocusChosen.value = false;
