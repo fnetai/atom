@@ -3026,7 +3026,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(leftAfterGroup.length).toBe(4);
       expect(new Set(leftAfterGroup.map(a => a.agent.id)).size).toBe(1);
 
-      // 2) Slow item taking 1.5 s to load: Create is dimmed while loading, NOT dimmed with aria-disabled="true" the moment it draws, and ignores immediate real press.
+      // 2) A slow request, whole only after the card's first pause is over: Create is dimmed while loading, NOT dimmed with aria-disabled="true" the moment it draws, and ignores immediate real press.
       const slowCreate = String((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "slow-note.json", type: "atom.file.json", text: "{\n  \"hello\": \"world\"\n}" } })).body.held_call.id);
       await page!.go(`${origin}/`);
       expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
@@ -3054,6 +3054,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null`)).toBe(true);
         expect(await page!.evaluate<boolean>(`document.querySelector(".held-footer .ask-actions button").disabled`)).toBe(true);
         expect(await page!.until(`typeof window.__releaseSlowHeld === "function"`)).toBe(true);
+        // The card's first pause ends: "Don’t Allow" takes a press again, while Create still waits for the rest.
+        expect(await page!.until(`(() => {
+          const b = [...document.querySelectorAll(".held-footer .ask-actions button")].find(x => x.textContent?.trim() === "Don’t Allow");
+          return b !== undefined && !b.disabled && b.getAttribute("aria-disabled") !== "true";
+        })()`)).toBe(true);
         await page!.evaluate(`window.__releaseSlowHeld()`);
         // The moment full card renders, Create is NOT disabled, has aria-disabled="true", and ignores an immediate real press.
         expect(await page!.until(`document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
