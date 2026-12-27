@@ -449,7 +449,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
         window.__releaseSite = null;
         window.__siteFetchHits = 0;
         const obs = new MutationObserver(() => {
-          if (document.querySelector(".sites-list-pane .waiting") || document.querySelector(".main > .waiting")) {
+          if (document.querySelector(".sites-list-pane .waiting") || document.querySelector(".focus-sheet > .waiting")) {
             window.__siteListSawWaiting = true;
           }
         });

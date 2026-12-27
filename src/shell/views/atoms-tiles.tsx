@@ -20,6 +20,7 @@ import {
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { levels } from "../first-level";
+import { focusedAtomOn } from "../focus";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { nameOf } from "../names";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
@@ -206,7 +207,7 @@ export function AtomsTiles() {
           onFocusIn={noteAtomsContainerFocus}
           onPointerDown={noteAtomsRowPointerDown}
           onKeyDown={ev => {
-            if (ev.target === scrollRef.current && ev.key === "ArrowLeft" && path.length > 0) {
+            if (ev.target === scrollRef.current && ev.key === "ArrowLeft" && path.length > 0 && focusedAtomOn(path)?.id !== folder?.id) {
               ev.preventDefault();
               up({ place: "atoms", id: above?.id ?? null });
             }

@@ -50,7 +50,7 @@ and records what is **not yet** true.
 | PA4 | **Failing** | `403`/`404` stay calm (info tone, no `"Try again"`, stepping up to the folder when gone); other failures show one `failure` banner with plain words and `"Try again"` (or the sheet's own inline error), never a blank view or raw error code (`UX5`, `UX6`, `MK10`, `SH22`, `LV7`, `LV8`). A fault is said once on a screen, by the pane it stopped, and names what could not be done (or that avioos cannot be reached). | `Banner tone="failure"` (`src/shell/ui/components.tsx`), `Field` error line (`src/shell/ui/field.tsx`) | `src/server/shell-plain-faults.test.ts`, `src/server/shell-design.test.ts`, `src/server/shell-opening-owner.test.ts`, `src/server/shell-patterns.test.ts` |
 | PA5 | **Empty** | An empty whole view shows a centered sign, title, and quiet explanation (plus its action when allowed); an empty pane or inline list uses the compact message; protected folders never say empty (`UX11`, `UX15`, `FL4`). | `EmptyView` and `Empty` (`src/shell/ui/empty-view.tsx`) | `src/server/shell-places.test.ts`, `src/server/shell-sites.test.ts`, `src/server/shell-asks.test.ts`, `src/server/shell-activity.test.ts`, `src/server/shell-vault.test.ts` |
 | PA6 | **Several chosen** | Show only actions permitted for every selected item in one bar inside the shared foot, clearing selection on `Escape` and keeping row positions fixed (`MK2`, `MK8`, `MK11`). | `SelectionBar` (`src/shell/ui/selection-bar.tsx`), `Foot` (`src/shell/ui/undo-toast.tsx`) | `src/server/shell-atoms-actions.test.ts`, `src/server/shell-patterns.test.ts`, `src/server/shell-parts-page.test.ts` |
-| PA7 | **Focus** | Keyboard focus moves predictably and returns to where the person was (`UX4`, `UX20`, `UX21`, `UX23`). Every interaction answers three questions: (1) **What is in focus?** (2) **What steps back?** (3) **Where does one return to?** The calm Focus mode itself (one folder alone) has one status list: `SUPPORTS_FOCUS` in `try/parts/parts.tsx` (never copied here). | `Sheet` (`src/shell/ui/sheet.tsx`), `ActionMenu` (`src/shell/ui/action-menu.tsx`), `ListDetail` (`src/shell/ui/list-detail.tsx`), `canApplyLateFocus` (`src/shell/late-focus.ts`), `focusViewTitle` (`src/shell/live.ts`) | `src/server/shell-sheet.test.ts`, `src/server/shell-list-detail.test.ts`, `src/server/shell-parts-page.test.ts`, `src/server/shell-atoms-views.test.ts`, `src/server/shell-patterns.test.ts`, `src/server/shell-changes.test.ts` |
+| PA7 | **Focus** | Keyboard focus moves predictably and returns to where the person was (`UX4`, `UX20`, `UX21`, `UX23`). Every interaction answers three questions: (1) **What is in focus?** (2) **What steps back?** (3) **Where does one return to?** The calm Focus mode itself (one folder alone) has one status list: `SUPPORTS_FOCUS` in `try/parts/parts.tsx` (never copied here). | `Sheet` (`src/shell/ui/sheet.tsx`), `ActionMenu` (`src/shell/ui/action-menu.tsx`), `ListDetail` (`src/shell/ui/list-detail.tsx`), `FocusHead` (`src/shell/ui/focus.tsx`), `canApplyLateFocus` (`src/shell/late-focus.ts`), `focusViewTitle` (`src/shell/live.ts`) | `src/server/shell-sheet.test.ts`, `src/server/shell-list-detail.test.ts`, `src/server/shell-parts-page.test.ts`, `src/server/shell-atoms-views.test.ts`, `src/server/shell-patterns.test.ts`, `src/server/shell-changes.test.ts`, `src/server/shell-focus-state.test.ts`, `src/server/shell-focus-part.test.ts`, `src/server/shell-focus-layout.test.ts`, `src/server/shell-focus-shell.test.ts`, `src/server/shell-focus-atoms.test.ts`, `src/server/shell-focus-geometry.test.ts`, `src/server/shell-focus-wrapper.test.ts`, `src/server/shell-focus-entry.test.ts`, `src/server/shell-focus-views.test.ts` |
 
 ## Sheet titles
 
@@ -58,7 +58,7 @@ Every sheet shows its title; it may be hidden only where the sheet draws its own
 
 ## Focus return (PA7)
 
-| What closed | Where the focus goes |
+| What happened | Where the focus goes |
 | --- | --- |
 | Menu | Its button or row |
 | Sheet | Its opener, else the row, else the title; the title never takes it from a control that got it as the sheet closed |
@@ -68,6 +68,8 @@ Every sheet shows its title; it may be hidden only where the sheet draws its own
 | Undo | The row that came back |
 | Try again, after a failed apps lookup | The title |
 | Try again, on a failed folder in Explorer’s tree | That folder’s row |
+| Entering or leaving Focus | The chosen row where a list shows one, else the title, also with a file open (`pendingFocusChosen`) |
+| Try again, in the Focus neighbour menu | `Try again` if it fails again, else the ticked folder (never `body`) |
 
 ## Lazy loaders
 
@@ -75,10 +77,14 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 
 ## Not yet
 
+- **The focus with the tree folded away:** in Explorer with its tree folded, entering or leaving Focus with a file chosen gives the focus to nothing: a row is wished for, and no list shows one. The title should take it, also after Back and a reload (`useAtomsPlaceFocus` in `src/shell/views/atoms-chrome.tsx`).
 - **Lazy loaders:** `openSheet` in `src/shell/views/home.tsx` still loads Home's sheets directly by hand rather than through a shared loader.
 - **PA2 (Undo):** Only Atoms Bin moves use `UndoToast`; other views do not yet offer timed undo.
 - **PA3 (Waiting):** **+ New** in the bar of Atoms appears when its permission answer comes, and moves the view switch beside it.
 - **PA4 (Failing):** When the apps lookup fails, a row’s menu leaves out Open with and does not say why.
 - **PA6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.
 - **PA7 (Focus):**
-  - Focus mode state (`src/shell/focus.ts`) and UI part (`src/shell/ui/focus.tsx`) exist, but nothing turns them on yet; the Focus rules come when Focus is wired into Atoms (see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`).
+  - Focus mode is live for Atoms folders (Explorer, Columns, List, Tiles, Phone, standalone `AppView`, and `⌘K` `first_in`); non-Atoms views (`DetailPane`, `ListDetail`, `ListSplit`) do not use Focus (see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`).
+  - Open folders in Explorer are not restored across a reload, and leaving Focus after a reload pushes a non-Focus step forward rather than stepping Back.
+  - The menu of folders beside this one does not say when there are more; `Show in <parent>` shows them.
+  - The Focus keyboard shortcut (`⌥F`) is wired only on Apple platforms (`Alt+F` opens the browser's menu on other systems), and is silent in a text field, with a sheet or menu open. Inside an app's frame `⌥F` does nothing, as ⌘K; use the button.

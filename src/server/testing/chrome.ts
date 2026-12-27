@@ -236,7 +236,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
       patienceAt(performance.now() - began),
     );
     let id = 0;
-    const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+    const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; sessionId?: string }>();
     let loaded: { resolve: () => void; reject: (error: Error) => void }[] = [];
     open.onmessage = event => {
       const message = JSON.parse(String(event.data));
@@ -245,6 +245,14 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
         waiting.delete(message.id);
         if (message.error) reject(new Error(`${message.error.message}`));
         else resolve(message.result);
+      }
+      // Chrome never answers what a frame was asked before it went away: who waits is told here.
+      if (message.method === "Target.detachedFromTarget") {
+        for (const [n, asked] of waiting) {
+          if (asked.sessionId === undefined || asked.sessionId !== message.params?.sessionId) continue;
+          waiting.delete(n);
+          asked.reject(new Error("the frame asked went away"));
+        }
       }
       if (message.method === "Page.loadEventFired") for (const done of loaded.splice(0)) done.resolve();
     };
@@ -264,7 +272,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
       return within(
         new Promise<any>((resolve, reject) => {
           const n = ++id;
-          waiting.set(n, { resolve, reject });
+          waiting.set(n, { resolve, reject, sessionId });
           open.send(JSON.stringify(sessionId === undefined ? { id: n, method, params } : { id: n, sessionId, method, params }));
         }),
         // A call that hangs is named with what it asked, so the log alone says where a test stood.

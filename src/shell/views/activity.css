@@ -6,6 +6,15 @@
   flex-direction: column;
   min-height: 0;
 }
+.activity-view > .pane,
+.activity-panel > .pane {
+  flex: 1;
+  min-width: 0;
+}
+.shell.wide .activity-view > .pane,
+.shell.wide .activity-panel > .pane {
+  scrollbar-gutter: stable both-edges;
+}
 .activity-stack,
 .activity-detail {
   width: 100%;

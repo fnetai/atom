@@ -23,7 +23,8 @@ import {
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { me, notice, openFind, youAgent, youAgentTitle } from "../state";
 import { Badge } from "../ui/badge";
-import { AgentIcon, Banner, Button, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
 import { sideBar } from "../ui/layout";

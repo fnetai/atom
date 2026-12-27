@@ -22,6 +22,7 @@ import {
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { levels } from "../first-level";
+import { focusOn, focusShown } from "../focus";
 import { iconKindOf, isFolder, isProtectedFolder, kindLabelOf, protectedAppOf } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { atomsOrder } from "../prefs";
@@ -48,7 +49,7 @@ import {
 } from "../atoms-actions";
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon } from "../ui/icons";
-import { finePointer } from "../ui/layout";
+import { finePointer } from "../ui/atoms-layout";
 import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
@@ -141,7 +142,7 @@ export function AtomsList() {
         enterFolder(cur, path);
       }
     } else if (event.key === "ArrowLeft") {
-      if (path.length > 0) {
+      if (path.length > 0 && !(focusShown.value && folder?.id === focusOn.value?.id)) {
         event.preventDefault();
         up({ place: "atoms", id: above?.id ?? null });
       }

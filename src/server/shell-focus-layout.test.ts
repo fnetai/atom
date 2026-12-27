@@ -2,6 +2,8 @@
 // Uses dynamic shell imports so root `bun check` never pulls DOM libs into server checking.
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
 
 // Load narrow on purpose: verifies FOCUS_ROOM never depends on initial window width.
@@ -40,13 +42,6 @@ const restoreGlobals = installShellPage({
       removeEventListener: () => {},
     }),
   },
-  getComputedStyle: () => ({
-    getPropertyValue: (name: string) => {
-      if (name === "--focus-room") return widthPx < 700 ? "0.5rem" : "1.25rem";
-      if (name === "--focus-room-wide") return "1.25rem";
-      return "";
-    },
-  }),
 });
 
 Object.defineProperty(globalThis, "requestAnimationFrame", { value: (fn: () => void) => (fn(), 1), configurable: true, writable: true });
@@ -63,6 +58,7 @@ afterAll(() => {
 const FOCUS_MOD = "../shell/focus";
 const STATE_MOD = "../shell/state";
 const LAYOUT_MOD = "../shell/ui/layout";
+const ATOMS_LAYOUT_MOD = "../shell/ui/atoms-layout";
 
 type Sig<T> = { value: T };
 
@@ -77,13 +73,17 @@ const state = (await import(STATE_MOD)) as {
   way: Sig<Array<{ id: string; name: string; type: string }>>;
   forget: () => void;
 };
-const layout = (await import(LAYOUT_MOD)) as {
+const baseLayout = (await import(LAYOUT_MOD)) as {
+  FOCUS_ROOM: number;
   sideBar: Sig<boolean>;
   rail: Sig<boolean>;
   columns: Sig<boolean>;
+};
+const atomsLayout = (await import(ATOMS_LAYOUT_MOD)) as {
   explorerCanSplit: Sig<boolean>;
   listPanelDefault: Sig<boolean>;
 };
+const layout = { ...baseLayout, ...atomsLayout };
 
 beforeEach(() => {
   state.forget();
@@ -98,6 +98,13 @@ beforeEach(() => {
 });
 
 describe("Focus layout third case and focusShown", () => {
+  test("FOCUS_ROOM matches --focus-room-wide in focus.css", () => {
+    const css = readFileSync(join(import.meta.dir, "..", "shell", "ui", "focus.css"), "utf8");
+    const m = css.match(/--focus-room-wide:\s*([\d.]+)rem;/);
+    expect(m).not.toBeNull();
+    expect(baseLayout.FOCUS_ROOM).toBe(2 * parseFloat(m![1]!));
+  });
+
   test("focusShown is true only on Atoms (non-Bin) when the focused folder is on way", () => {
     expect(focus.focusShown.value).toBe(false);
     focus.setFocus(["f1", "u1"]);

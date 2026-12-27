@@ -130,6 +130,9 @@ async function openExplorerOnNote(p: Page, targetOrigin: string): Promise<void> 
   expect(await p.until(`document.querySelector('.view-switch-btn[data-view="explorer"]') !== null`)).toBe(true);
   expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
   expect(await p.until(`document.querySelector('.explorer-tree-pane') !== null && document.querySelector('.split-handle[data-split-name="tree"]') !== null`)).toBe(true);
+  // The note's frame comes after the tree: a press or a focus before it is there is of a page still being made.
+  expect(await p.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+  await assertFrameAligned(p, "the note beside the tree");
 }
 
 async function signInPage(p: Page, targetOrigin: string): Promise<void> {
@@ -777,9 +780,9 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     const beforePagehideW = await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`);
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="tree"]').focus()`);
     await dispatchKey(page!, "ArrowRight", "ArrowRight", 39);
-    await nextFrames(page!, 1);
+    // The first divider key may still wait for its piece.
+    expect(await page!.until(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width) > ${beforePagehideW + 8}`)).toBe(true);
     const expectedW = await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`);
-    expect(expectedW).toBeGreaterThan(beforePagehideW + 8);
     await page!.reload();
     expect(await page!.until(`document.querySelector('.explorer-tree-pane') !== null`)).toBe(true);
     expect(Math.abs((await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`)) - expectedW)).toBeLessThanOrEqual(2);
@@ -937,6 +940,8 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
   }, 45_000);
 
   test("UX23: delayed split-drag chunk sets split-dragging from press and releases cleanly; waiting pill stays centered over resized content", async () => {
+    // Its own file goes to the Bin at the end: the note the other tests open stays.
+    const goesId = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "Goes.md", type: "atom.file.markdown", text: "goes\n" } })).id;
     let holdSplitChunk = true;
     let releaseSplitChunk: () => void = () => {};
     const splitGate = new Promise<void>(r => {
@@ -1006,7 +1011,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       expect(afterDrag).toBeGreaterThan(beforeDrag + 30);
 
       await p2.evaluate(`(() => {
-        const r = document.querySelector('[data-tree-id="${noteId}"]');
+        const r = document.querySelector('[data-tree-id="${goesId}"]');
         const rc = r.getBoundingClientRect();
         r.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
       })()`);

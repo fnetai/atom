@@ -11,6 +11,7 @@ import { asShown, onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
 import { changedList, listedOf, marked, onChange } from "./changing";
 import { levels, mineOnly } from "./first-level";
+import { focusedAtomOn, focusShown } from "./focus";
 import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
 import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
@@ -488,6 +489,12 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
 
 type ChildrenPage = { atoms: AtomSeen[]; next: string | null; error?: string };
 
+/** Builds the canonical light-listing URL for a folder's children (shared by Focus neighbours). */
+export function childrenUrlOf(folderId: string, cursor: string | null = null): string {
+  const base = `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`;
+  return cursor === null ? base : `${base}&after=${encodeURIComponent(cursor)}`;
+}
+
 function isStale(folderId: string, entry: FolderEntry): boolean {
   const markedAt = leftWatchAt.get(folderId);
   return markedAt !== undefined && entry.readAt < markedAt;
@@ -572,10 +579,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
       let nextCursor: string | null = null;
       let pages = 0;
       for (let page = 0; page < SORT_MAX_PAGES; page++) {
-        const url: string =
-          cursor === null
-            ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
-            : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
+        const url: string = childrenUrlOf(folderId, cursor);
         const res = await api<ChildrenPage>(url);
         if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
         if (!res.ok || res.data === null) {
@@ -641,7 +645,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
     });
     bumpFolders();
 
-    const res = await api<ChildrenPage>(`/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`);
+    const res = await api<ChildrenPage>(childrenUrlOf(folderId));
     if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
     if (!res.ok || res.data === null) {
       putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), isRetryableStatus(res.status)));
@@ -695,9 +699,7 @@ export async function loadMoreFolder(folderId: string): Promise<void> {
     folderMap.set(folderId, { ...cur, loadingMore: true, moreError: null });
     bumpFolders();
 
-    const res = await api<ChildrenPage>(
-      `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`,
-    );
+    const res = await api<ChildrenPage>(childrenUrlOf(folderId, cursor));
     if (storeGen !== myStoreGen || (folderGen.get(folderId) ?? 0) !== myGen) return;
     const latest = folderMap.get(folderId);
     if (latest === undefined) return;
@@ -859,9 +861,39 @@ effect(() => {
   setOpeningView(isShowingContentView());
 });
 
+/** Returns the focused folder and any expanded descendants reachable inside it (cached children only). */
+export function visibleExpandedInFocus(focusId: string, expanded: ReadonlySet<string>): string[] {
+  const out: string[] = [focusId];
+  const seen = new Set<string>(out);
+  for (let i = 0; i < out.length; i++) {
+    const id = out[i]!;
+    if (i > 0 && !expanded.has(id)) continue;
+    const entry = folderMap.get(id);
+    if (entry === undefined || !Array.isArray(entry.atoms)) continue;
+    for (const atom of entry.atoms) {
+      if (isFolder(atom) && expanded.has(atom.id) && !seen.has(atom.id)) {
+        seen.add(atom.id);
+        out.push(atom.id);
+      }
+    }
+  }
+  return out;
+}
+
 effect(() => {
   const inExplorer = atomsWide.value && atomsView.value === "explorer" && !atomsOpen.value;
-  const next = inExplorer ? [...expandedIds.value] : [];
+  const focused = focusShown.value ? focusedAtomOn(way.value) : null;
+  let next: string[];
+  if (inExplorer) {
+    if (focused !== null) {
+      void foldersVersion.value;
+      next = visibleExpandedInFocus(focused.id, expandedIds.value);
+    } else {
+      next = [...expandedIds.value];
+    }
+  } else {
+    next = [];
+  }
   const prev = watchedFolderIds.value;
   if (prev.length !== next.length || prev.some((id, i) => id !== next[i])) {
     watchedFolderIds.value = next;
@@ -875,12 +907,14 @@ function isInAtomsView(): boolean {
 /**
  * LV7: returns the folders currently shown in the active Atoms view, with the folder one stands
  * in first. List, Tiles, Phone, and Open return only the folder one stands in (never hidden
- * expanded Explorer folders).
+ * expanded Explorer folders). In Focus, folders above or outside the focused subtree are omitted.
  */
-function shownFolderIds(): string[] {
+export function shownFolderIds(): string[] {
   if (me.value === null || seeking.value || !isInAtomsView()) return [];
   const last = way.value.at(-1);
   const standingId = last !== undefined && isFolder(last) ? last.id : null;
+  const focused = focusShown.value ? focusedAtomOn(way.value) : null;
+  const focusIdx = focused !== null ? way.value.findIndex(a => a.id === focused.id) : -1;
   const mineId = mineOnly.value ? (levels.value?.mine?.id ?? null) : null;
   if (!atomsWide.value || atomsOpen.value || atomsView.value === "list" || atomsView.value === "tiles") {
     if (standingId !== null) return [standingId];
@@ -889,8 +923,18 @@ function shownFolderIds(): string[] {
   if (atomsView.value === "columns") {
     const out: string[] = [];
     if (standingId !== null) out.push(standingId);
-    for (const atom of way.value) {
+    const colWay = focusIdx >= 0 ? way.value.slice(focusIdx) : way.value;
+    for (const atom of colWay) {
       if (isFolder(atom) && !out.includes(atom.id)) out.push(atom.id);
+    }
+    return out;
+  }
+  if (focused !== null) {
+    const visible = visibleExpandedInFocus(focused.id, expandedIds.value);
+    const out: string[] = [];
+    if (standingId !== null && visible.includes(standingId)) out.push(standingId);
+    for (const id of visible) {
+      if (!out.includes(id)) out.push(id);
     }
     return out;
   }
@@ -964,7 +1008,7 @@ function flushStaleFolders(): void {
 
   for (const id of shownList) {
     const entry = folderMap.get(id);
-    if (entry === undefined) continue;
+    if (entry === undefined || !Array.isArray(entry.atoms)) continue;
     if (entry.failed !== null && !isGoneStatus(entry.failedStatus)) continue;
     const markedAt = leftWatchAt.get(id);
     const becameShown = !prevShownFolders.has(id);
@@ -1016,6 +1060,7 @@ effect(() => {
   void atomsWide.value;
   void atomsView.value;
   void way.value;
+  void focusShown.value;
   void expandedIds.value;
   void levels.value;
   void seeking.value;
@@ -1516,10 +1561,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
       let nextCursor: string | null = null;
       let pagesRead = 0;
       for (let p = 0; p < targetPages; p++) {
-        const url: string =
-          cursor === null
-            ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
-            : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
+        const url: string = childrenUrlOf(folderId, cursor);
         const res = await api<ChildrenPage>(url, { passive: true });
         if (storeGen !== myStoreGen) return;
         if (!res.ok || res.data === null) {
@@ -1561,7 +1603,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         if (missingHead.size > 0) {
           const readOnCap = Math.min(cur.pagesLoaded, SORT_MAX_PAGES);
           while (missingHead.size > 0 && nextCursor !== null && pagesRead < readOnCap) {
-            const pageUrl: string = `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(nextCursor)}`;
+            const pageUrl: string = childrenUrlOf(folderId, nextCursor);
             const res = await api<ChildrenPage>(pageUrl, { passive: true });
             if (storeGen !== myStoreGen) return;
             if (!res.ok || res.data === null) {

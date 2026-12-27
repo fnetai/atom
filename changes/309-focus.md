@@ -1,0 +1,4 @@
+- **Focus.** Press *Focus* in a folder's bar or menu (`⌥F` on Apple devices), and only that folder is left: it lies as a sheet on an empty desk, and the side bar and the tabs step back. It works in Explorer, Columns, List, Tiles and on the phone, also while you read or write.
+- The folder's name above the sheet leads to the folders beside it. *Leave Focus* takes you back to where you were, or leaves you where you are if you moved on inside; `Escape` never does it by accident.
+- In Focus, Search shows what is in the folder first, then everything else.
+- Focus only puts the rest out of sight. It is not a lock and changes no permission.

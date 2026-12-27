@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { closeStep, go } from "../address";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
+import { focusShown } from "../focus";
 import { nameOf } from "../names";
 import { openIn, openingWaitingAtom, openingWaitingBack } from "../opening";
 import { adoptPendingEditOrigin, frameLeft, hasPendingEditFocus, openFind, type Opened } from "../state";
@@ -35,7 +36,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
     if (typeof document !== "undefined") {
       const cur = document.activeElement;
       if (cur === null || cur === document.body || cur === document.documentElement) {
-        const heading = document.querySelector<HTMLElement>(".app-view h1.top-bar-title");
+        const heading = document.querySelector<HTMLElement>(".app-view .top-bar-title, .main .focus-title-btn, .main .focus-title:not(:has(.focus-title-btn))");
         heading?.focus();
         if (heading !== null && hasPendingEditFocus() && document.activeElement === heading) {
           adoptPendingEditOrigin(heading);
@@ -98,6 +99,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
   return (
     <div class="app-view">
       <TopBar
+        heading={!focusShown.value}
         title={
           waiting ? (
             <span class="band-title">{nameOf(waitingAtom)}</span>

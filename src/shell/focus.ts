@@ -1,6 +1,7 @@
 // Focus state kept in Home's entry chunk (SH4): the active pair, sessionStorage key, and last
 // place visited inside Focus for returning from "Atoms" in the side bar.
 import { computed, signal } from "@preact/signals";
+import type { ComponentType } from "preact";
 import { atomsBin, place, way } from "./state";
 
 export type FocusPair = readonly [id: string, who: string];
@@ -16,6 +17,8 @@ export interface FocusPlace {
 
 export const FOCUS_KEY = "atom.focus";
 export const focusOn = signal<FocusState | null>(null);
+export const focusHead = signal<ComponentType | null>(null);
+export const focusLoading = signal(false);
 export const focusInside: { current: { id: string; place: FocusPlace } | null } = { current: null };
 
 const store = (p: FocusPair | null): void => {
@@ -55,6 +58,7 @@ export function readStoredFocus(who: string | null): FocusPair | null {
 
 export function setFocus(pair: FocusPair | null): void {
   focusOn.value = pair ? { id: pair[0], who: pair[1] } : null;
+  if (!pair) focusLoading.value = false;
   if (!pair || focusInside.current?.id !== pair[0]) focusInside.current = null;
   store(pair);
 }

@@ -39,6 +39,29 @@ export function mergeWay(prev: readonly AtomSeen[], next: AtomSeen[]): AtomSeen[
   return changed ? merged : (prev as AtomSeen[]);
 }
 
+/** Schedules a passive way re-check once avioos is reachable again (for example after an unreachable ancestor lookup). */
+export function rememberPendingWayRetry(targetId: string): void {
+  pendingWayAfterEdit.value = targetId;
+}
+
+/** Ends Focus with `FOCUS_GONE` when the surviving way drops the focused folder, else steps up with `VIEW_GONE` (LV7). */
+export function stepUpFromGoneWithFocus(
+  target: { place: "atoms"; id: string | null },
+  gonePaths: readonly string[],
+  nextWay: AtomSeen[],
+): void {
+  const activeFocus = focusOn.value;
+  const focusLost = activeFocus !== null && !nextWay.some(a => a.id === activeFocus.id);
+  if (focusLost) setFocus(null);
+  stepUpFromGone(
+    target,
+    gonePaths,
+    focusLost ? FOCUS_GONE : VIEW_GONE,
+    nextWay,
+    focusLost ? { clearFocus: true } : undefined,
+  );
+}
+
 /** Finds the nearest surviving readable ancestor from `ancestors` (deepest first), collecting skipped gone ids. */
 export async function nearestSurviving(
   ancestors: readonly AtomSeen[],
@@ -161,33 +184,17 @@ async function runWayRefreshOnce(who: string): Promise<void> {
   if (res === "unreachable") return;
   if (keepEdit()) return;
   const gonePaths = [gonePath, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
-  const activeFocus = focusOn.value;
-  const focusLost = activeFocus !== null && (res.found === null || !res.found.some(a => a.id === activeFocus.id));
   if (res.found !== null) {
     if (pendingWayAfterEdit.value === targetId) pendingWayAfterEdit.value = null;
     const parent = res.found.at(-1)!;
-    if (focusLost) setFocus(null);
-    stepUpFromGone(
-      { place: "atoms", id: parent.id },
-      gonePaths,
-      focusLost ? FOCUS_GONE : VIEW_GONE,
-      res.found,
-      focusLost ? { clearFocus: true } : undefined,
-    );
+    stepUpFromGoneWithFocus({ place: "atoms", id: parent.id }, gonePaths, res.found);
   } else {
     const lv = await firstLevel(true);
     if (stale() || lv === "unreachable") return;
     if (keepEdit()) return;
     if (pendingWayAfterEdit.value === targetId) pendingWayAfterEdit.value = null;
     const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-    if (focusLost) setFocus(null);
-    stepUpFromGone(
-      { place: "atoms", id: null },
-      gonePaths,
-      focusLost ? FOCUS_GONE : VIEW_GONE,
-      fallbackWay,
-      focusLost ? { clearFocus: true } : undefined,
-    );
+    stepUpFromGoneWithFocus({ place: "atoms", id: null }, gonePaths, fallbackWay);
   }
 }
 

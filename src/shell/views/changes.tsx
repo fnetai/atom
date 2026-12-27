@@ -2,7 +2,7 @@
 // delete an atom, and the rows of the inspector that open them. What they share is in
 // ../changing.ts; where a change leaves the view is said here, once, for every view.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { addressOf, go, syncDocumentTitle } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { api } from "../api";
@@ -45,14 +45,20 @@ function useFirstPage(id: string | null): { atoms: AtomSeen[]; next: string | nu
 export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; onClose: () => void; done: (made: AtomSeen) => void }) {
   const page = useFirstPage(folder.id);
   const [name, setName] = useState<string | null>(null);
+  const typed = useRef(false);
   const [wrong, setWrong] = useState<string | undefined>();
   const [retry, setRetry] = useState(false);
   const [busy, setBusy] = useState(false);
-  // The field is there, focused, as the sheet opens; filled once the folder's first page says which names are taken, and selected.
+  // The field is there, focused, as the sheet opens; filled once the folder's first page says which names are taken, and selected, unless a name was typed before.
   useEffect(() => {
-    if (page === null || name !== null) return;
-    setName(newFolderName(page.atoms.map(each => each.name)));
-    setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.select());
+    // What a person typed is asked of the event, not of `name`: this runs after a drawing, and `name` may be older.
+    if (page === null || typed.current) return;
+    const free = newFolderName(page.atoms.map(each => each.name));
+    setName(free);
+    setTimeout(() => {
+      const field = document.querySelector<HTMLInputElement>("dialog[open] input");
+      if (!typed.current && field?.value === free) field.select();
+    });
   }, [page]);
   const create = async () => {
     if (busy) return;
@@ -87,6 +93,7 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
   return (
     <Sheet title="New folder" under={`In “${asShown(nameOf(folder))}”`} cancel="Cancel" focus="field" primary={{ label: retry ? "Try again" : "Create", onClick: () => void create(), busy, disabled: name === null }} onClose={onClose}>
       <Field label="Name" value={name ?? ""} error={wrong} autoComplete="off" autoCapitalize="sentences" autoCorrect="off" spellcheck={false} enterKeyHint="done" onInput={event => {
+        typed.current = true;
         setName((event.target as HTMLInputElement).value);
         setWrong(undefined);
       }} />

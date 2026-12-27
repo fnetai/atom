@@ -3,7 +3,7 @@
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { VIEW_GONE } from "../shell/common-words";
-import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
+import { defaultShellGlobals, installShellGlobals, installShellPage } from "./testing/shell-globals";
 
 interface HistoryEntry {
   state: unknown;
@@ -247,6 +247,7 @@ const address = (await import(ADDRESS_MOD)) as {
   _nav: {
     setPendingReplace: (r: { target: Record<string, unknown>; message: string; nextWay?: unknown[]; focus?: readonly [string, string] | null } | null) => void;
     setSuppressNextMove: (v: boolean) => void;
+    suppressNextPopFocusAnnounce: () => void;
     nowPos: () => number;
     trail: Map<number, { path: string; stepped: boolean; focus?: string | null }>;
   };
@@ -1621,6 +1622,472 @@ describe("Focus state and navigation traps", () => {
       atomsView.value = prevView;
       atomsWide.value = prevWide;
       liveSync.stopLiveSync();
+    }
+  });
+
+  test("standalone AppView deletion or revocation of focused folder ends Focus with FOCUS_GONE", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const { FOCUS_GONE } = await import("../shell/words");
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    focus.setFocus(["Folder000001", "User00000001"]);
+    resetHistory("/atoms/DocFile00001", { pos: 1, app: "app-1", focus: ["Folder000001", "User00000001"] });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+      docAtom,
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: false };
+    state.notice.value = null;
+
+    // Delete both file and focused folder so nearestSurviving lands on DirUser00001.
+    atomsDb.delete("DocFile00001");
+    atomsDb.delete("Folder000001");
+    liveSyncApps.refreshOpened("User00000001", true, true);
+    await new Promise(r => setTimeout(r, 30));
+    await flush();
+
+    expect(focus.focusOn.value).toBeNull();
+    expect(sessionMap.get(focus.FOCUS_KEY)).toBeUndefined();
+    const n1 = state.notice.value as { text: string; action?: unknown } | null;
+    expect(n1?.text).toBe(FOCUS_GONE);
+    expect(n1?.action).toBeUndefined();
+  });
+
+  test("standalone AppView file moved out of focused folder reconciles Focus and updates title", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const { LEFT_FOCUS } = await import("../shell/words");
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    focus.setFocus(["Folder000001", "User00000001"]);
+    resetHistory("/atoms/DocFile00001", { pos: 1, app: "app-1", focus: ["Folder000001", "User00000001"] });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+      docAtom,
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: false };
+    state.notice.value = null;
+
+    // Move DocFile00001 out from under Folder000001 to Folder000002 while app-1 still opens it.
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/v1/apps?")) return jsonResp(200, { apps: [app] });
+      return prevFetch(input, init);
+    }) as unknown as typeof fetch;
+    try {
+      atomsDb.set("Folder000002", { id: "Folder000002", name: "Archive", type: "atom.folder", parent_id: "DirUser00001", path: ["DirUser00001", "Folder000002"] });
+      atomsDb.set("DocFile00001", { ...docAtom, parent_id: "Folder000002", path: ["DirUser00001", "Folder000002", "DocFile00001"] });
+      liveSyncApps.refreshOpened("User00000001", true, false);
+      const deadline = Date.now() + 1000;
+      while (focus.focusOn.value !== null && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      await new Promise(r => setTimeout(r, 30));
+      await flush();
+
+      expect(focus.focusOn.value).toBeNull();
+      expect(sessionMap.get(focus.FOCUS_KEY)).toBeUndefined();
+      const n2 = state.notice.value as { text: string } | null;
+      expect(n2?.text).toBe(LEFT_FOCUS);
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001", "Folder000002", "DocFile00001"]);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  test("forgetTrail drops a pending Focus View Transition callback on sign-out", async () => {
+    const doc = (globalThis as unknown as { document: { documentElement: { dataset?: Record<string, string> }; startViewTransition?: unknown } }).document;
+    const savedStartVT = doc.startViewTransition;
+    const savedDataset = doc.documentElement.dataset;
+    doc.documentElement.dataset = {};
+    let heldCallback: (() => Promise<void>) | null = null;
+    doc.startViewTransition = (cb: () => Promise<void>) => {
+      heldCallback = cb;
+      return { finished: Promise.resolve(), skipTransition() {} };
+    };
+    const restoreGlobals = installShellGlobals({
+      document: doc,
+      window: (globalThis as unknown as { window: unknown }).window,
+      localStorage: (globalThis as unknown as { localStorage: unknown }).localStorage,
+      getComputedStyle: () => ({
+        getPropertyValue: (prop: string) => (prop === "--push" ? "300ms" : ""),
+      }),
+    });
+    const ATOMS_STORE_MOD_LOCAL = ATOMS_STORE_MOD;
+    const atomsStore = (await import(ATOMS_STORE_MOD_LOCAL)) as { expandedIds: Sig<Set<string>> };
+    try {
+      state.me.value = { id: "User00000001", name: "Ada", directory: "DirUser00001" };
+      state.way.value = [];
+      atomsStore.expandedIds.value = new Set();
+      let leaked = false;
+      (address.go as (v: Record<string, unknown>, s?: Record<string, unknown>, f?: boolean, d?: string | null, sc?: unknown, before?: () => void) => void)(
+        { place: "atoms", id: "Folder000001" },
+        { focus: ["Folder000001", "User00000001"] },
+        true,
+        "focus",
+        undefined,
+        () => {
+          leaked = true;
+          state.way.value = [{ id: "Folder000001", name: "Secret", type: "atom.folder" }];
+          atomsStore.expandedIds.value = new Set(["Folder000001"]);
+        },
+      );
+      expect(heldCallback).not.toBeNull();
+      // Sign out before the View Transition callback fires.
+      address.forgetTrail();
+      state.me.value = null;
+      state.way.value = [];
+      atomsStore.expandedIds.value = new Set();
+      focus.setFocus(null);
+
+      await heldCallback!();
+      await flush();
+
+      expect(leaked).toBe(false);
+      expect(state.way.value).toEqual([]);
+      expect(atomsStore.expandedIds.value.size).toBe(0);
+      expect(focus.focusOn.value).toBeNull();
+
+      // Next person's visit fetches from the API instead of reusing the prior person's way.
+      state.me.value = { id: "User00000002", name: "Bob", directory: "DirUser00002" };
+      atomFetchIds.length = 0;
+      resetHistory("/atoms/Folder000001", { pos: 0 });
+      await address.showAddress();
+      await flush();
+      expect(atomFetchIds).toContain("Folder000001");
+    } finally {
+      restoreGlobals();
+      if (savedStartVT !== undefined) doc.startViewTransition = savedStartVT;
+      else delete doc.startViewTransition;
+      if (savedDataset !== undefined) doc.documentElement.dataset = savedDataset;
+      else delete doc.documentElement.dataset;
+      atomsStore.expandedIds.value = new Set();
+    }
+  });
+
+  test("fromPop turning Focus on or off announces once, and suppressNextPopFocusAnnounce avoids duplicates", async () => {
+    address.follow();
+    resetHistory("/atoms/Folder000001", { pos: 0, focus: null });
+    await address.showAddress();
+    await flush();
+    expect(focus.focusOn.value).toBeNull();
+
+    // Push a Focus step and step Back/Forward via popstate.
+    address.go({ place: "atoms", id: "Folder000001" }, { focus: ["Folder000001", "User00000001"] });
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "Folder000001", who: "User00000001" });
+
+    announce.announced.value = null;
+    historyMock.back();
+    await flush();
+    expect(focus.focusOn.value).toBeNull();
+    expect((announce.announced.value as { text: string } | null)?.text).toBe("Left Focus");
+
+    announce.announced.value = null;
+    historyMock.go(1);
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "Folder000001", who: "User00000001" });
+    const a2 = announce.announced.value as { text: string } | null;
+    expect(a2?.text).toContain("Focus on");
+    expect(a2?.text).toContain("Renovation");
+
+    // leaveFocus()'s suppress flag prevents a duplicate announcement on history.back().
+    announce.announced.value = null;
+    address._nav.suppressNextPopFocusAnnounce();
+    historyMock.back();
+    await flush();
+    expect(focus.focusOn.value).toBeNull();
+    expect(announce.announced.value).toBeNull();
+  });
+
+  test("closeGoneAtom ignores stale deletion result after user navigated to another focused folder", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    const otherFolder = { id: "Folder000002", name: "Garden", type: "atom.folder", parent_id: "DirUser00001", path: ["DirUser00001", "Folder000002"] };
+    atomsDb.set("Folder000002", otherFolder);
+    focus.setFocus(["Folder000001", "User00000001"]);
+    resetHistory("/atoms/DocFile00001", { pos: 1, app: "app-1", focus: ["Folder000001", "User00000001"] });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+      docAtom,
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: false };
+    state.notice.value = null;
+
+    // Delete file and folder, and hold the Folder000001 lookup inside nearestSurviving
+    // (keeping DirUser00001 ungated so navigating to Folder000002 finishes immediately).
+    atomsDb.delete("DocFile00001");
+    atomsDb.delete("Folder000001");
+    let releaseFolder!: () => void;
+    let enteredNearest!: () => void;
+    const nearestStarted = new Promise<void>(r => { enteredNearest = r; });
+    atomGates.set("Folder000001", () => {
+      enteredNearest();
+      return new Promise<void>(r => { releaseFolder = r; });
+    });
+    try {
+      liveSyncApps.refreshOpened("User00000001", true, true);
+      await nearestStarted;
+
+      // Navigate to a different surviving folder and focus it while nearestSurviving is still waiting.
+      address.go({ place: "atoms", id: "Folder000002" }, { focus: ["Folder000002", "User00000001"] });
+      await flush();
+      expect(focus.focusOn.value).toEqual({ id: "Folder000002", who: "User00000001" });
+      state.notice.value = null;
+
+      releaseFolder();
+      await new Promise(r => setTimeout(r, 30));
+      await flush();
+
+      expect(focus.focusOn.value).toEqual({ id: "Folder000002", who: "User00000001" });
+      expect(state.notice.value).toBeNull();
+      expect(state.way.value.at(-1)?.id).toBe("Folder000002");
+    } finally {
+      atomGates.delete("Folder000001");
+      releaseFolder?.();
+    }
+  });
+
+  test("closeGoneAtom keeps Focus and retries on reconnect when ancestor read is unreachable", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    focus.setFocus(["Folder000001", "User00000001"]);
+    resetHistory("/atoms/DocFile00001", { pos: 1, app: "app-1", focus: ["Folder000001", "User00000001"] });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+      docAtom,
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: false };
+    state.notice.value = null;
+
+    liveSync.startLiveSync();
+    try {
+      atomsDb.delete("DocFile00001");
+      atomStatusOverrides.set("Folder000001", 503);
+      liveSyncApps.refreshOpened("User00000001", true, true);
+      const deadline = Date.now() + 1000;
+      while (state.opened.value !== null && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      await flush();
+
+      expect(focus.focusOn.value).toEqual({ id: "Folder000001", who: "User00000001" });
+      expect((state.notice.value as { text: string } | null)?.text).toBe(VIEW_GONE);
+      expect(state.way.value.at(-1)?.id).toBe("Folder000001");
+
+      // Once avioos is reachable again and reports Folder000001 deleted, reconnect re-checks and ends Focus.
+      atomStatusOverrides.delete("Folder000001");
+      atomsDb.delete("Folder000001");
+      liveSync.handleReconnect(true);
+      const { FOCUS_GONE } = await import("../shell/words");
+      const deadline2 = Date.now() + 1000;
+      while (focus.focusOn.value !== null && Date.now() < deadline2) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      expect(focus.focusOn.value).toBeNull();
+      expect((state.notice.value as { text: string } | null)?.text).toBe(FOCUS_GONE);
+    } finally {
+      atomStatusOverrides.delete("Folder000001");
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("embedded refreshOpened still delivers revision update if Focus is entered while in flight", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const { atomsStoreHooks } = (await import(STATE_MOD)) as {
+      atomsStoreHooks: { onReadRevision?: (atom: unknown) => void };
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", revision: 1, path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    atomsDb.set("DocFile00001", docAtom);
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: true, mode: "read", frameRevision: 1 };
+
+    let sawRevision = 0;
+    const prevHook = atomsStoreHooks.onReadRevision;
+    atomsStoreHooks.onReadRevision = (a: unknown) => {
+      sawRevision = (a as { revision?: number }).revision ?? 0;
+    };
+    let releaseDoc!: () => void;
+    let startedDoc!: () => void;
+    const docStarted = new Promise<void>(r => { startedDoc = r; });
+    atomGates.set("DocFile00001", () => {
+      startedDoc();
+      return new Promise<void>(r => { releaseDoc = r; });
+    });
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/v1/apps?")) return jsonResp(200, { apps: [app] });
+      return prevFetch(input, init);
+    }) as unknown as typeof fetch;
+    try {
+      liveSyncApps.refreshOpened("User00000001", true, false);
+      await docStarted;
+
+      // Entering Focus bumps currentVisit() while the same embedded file stays open.
+      address.go({ place: "atoms", id: "Folder000001" }, { chosen: "DocFile00001", open: true, focus: ["Folder000001", "User00000001"] });
+      await flush();
+
+      atomsDb.set("DocFile00001", { ...docAtom, revision: 2 } as typeof docAtom & { revision: number } as never);
+      releaseDoc();
+      const deadline = Date.now() + 1000;
+      while (sawRevision !== 2 && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      expect(sawRevision).toBe(2);
+    } finally {
+      atomsStoreHooks.onReadRevision = prevHook;
+      atomGates.delete("DocFile00001");
+      globalThis.fetch = prevFetch;
+      releaseDoc?.();
+    }
+  });
+
+  test("embedded refreshOpened still closes frame on 404 if Focus is entered while in flight", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const { atomsStoreHooks } = (await import(STATE_MOD)) as {
+      atomsStoreHooks: { onEmbeddedGone?: (atom: unknown) => void };
+    };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocFile00001", name: "Plan", type: "atom.file.markdown", parent_id: "Folder000001", revision: 1, path: ["DirUser00001", "Folder000001", "DocFile00001"] };
+    atomsDb.set("DocFile00001", docAtom);
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001" },
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Renovation", embedded: true, mode: "read", frameRevision: 1 };
+
+    let sawGone = false;
+    const prevHook = atomsStoreHooks.onEmbeddedGone;
+    atomsStoreHooks.onEmbeddedGone = () => { sawGone = true; };
+    let releaseDoc!: () => void;
+    let startedDoc!: () => void;
+    const docStarted = new Promise<void>(r => { startedDoc = r; });
+    atomGates.set("DocFile00001", () => {
+      startedDoc();
+      return new Promise<void>(r => { releaseDoc = r; });
+    });
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/v1/apps?")) return jsonResp(200, { apps: [app] });
+      return prevFetch(input, init);
+    }) as unknown as typeof fetch;
+    try {
+      liveSyncApps.refreshOpened("User00000001", true, false);
+      await docStarted;
+
+      // Entering Focus bumps currentVisit() while the same embedded file stays open.
+      address.go({ place: "atoms", id: "Folder000001" }, { chosen: "DocFile00001", open: true, focus: ["Folder000001", "User00000001"] });
+      await flush();
+
+      atomsDb.delete("DocFile00001");
+      releaseDoc();
+      const deadline = Date.now() + 1000;
+      while (!sawGone && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 15));
+        await flush();
+      }
+      expect(sawGone).toBe(true);
+      expect(state.opened.value).toBeNull();
+    } finally {
+      atomsStoreHooks.onEmbeddedGone = prevHook;
+      atomGates.delete("DocFile00001");
+      globalThis.fetch = prevFetch;
+      releaseDoc?.();
+    }
+  });
+
+  test("closeGoneAtom ignores stale firstLevel result when visit advances after nearestSurviving returns null", async () => {
+    const LIVE_SYNC_APPS_MOD = "../shell/live-sync-apps";
+    const liveSyncApps = (await import(LIVE_SYNC_APPS_MOD)) as {
+      refreshOpened: (who: string, wantAtom: boolean, wantApps: boolean) => void;
+    };
+    const { bumpVisit } = (await import(STATE_MOD)) as { bumpVisit: () => void };
+    const app = { id: "app-1", name: "Editor", scope: "@avioos/editor", version: "1.0.0", icon: null, grants: ["atom.get"], builtin: true };
+    const docAtom = { id: "DocGone00001", name: "Gone", type: "atom.file.markdown", parent_id: "FolderGone01", revision: 1, path: ["DirUser00001", "FolderGone01", "DocGone00001"] };
+    resetHistory("/atoms/DocGone00001", { pos: 0 });
+    state.place.value = "atoms";
+    state.way.value = [
+      { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory" },
+      { id: "FolderGone01", name: "Old", type: "atom.folder", parent_id: "DirUser00001" },
+    ];
+    state.opened.value = { app, atom: docAtom, back: "Old", embedded: false, mode: "read", frameRevision: 1 };
+
+    // Remove the document and all ancestors so nearestSurviving returns found: null and enters firstLevel(true).
+    atomsDb.delete("DocGone00001");
+    atomsDb.delete("FolderGone01");
+    atomsDb.delete("DirUser00001");
+
+    let rootsCalls = 0;
+    let rootsStarted!: () => void;
+    let releaseRoots!: (res: Response) => void;
+    const rootsGate = new Promise<void>(r => { rootsStarted = r; });
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/v1/roots")) {
+        rootsCalls++;
+        rootsStarted();
+        return await new Promise<Response>(r => { releaseRoots = r; });
+      }
+      if (url.includes("/api/v1/apps?")) return jsonResp(200, { apps: [app] });
+      return prevFetch(input, init);
+    }) as unknown as typeof fetch;
+    try {
+      liveSyncApps.refreshOpened("User00000001", true, false);
+      await rootsGate;
+      expect(rootsCalls).toBe(1);
+      // Advance visit while firstLevel(true) is in flight.
+      bumpVisit();
+      const beforePath = locationMock.pathname;
+      const beforeNotice = state.notice.value;
+      releaseRoots(jsonResp(200, { atoms: [], next: null }));
+      await new Promise(r => setTimeout(r, 30));
+      await flush();
+      expect(locationMock.pathname).toBe(beforePath);
+      expect(state.notice.value).toEqual(beforeNotice);
+    } finally {
+      globalThis.fetch = prevFetch;
+      releaseRoots?.(jsonResp(200, { atoms: [], next: null }));
     }
   });
 });

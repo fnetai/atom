@@ -686,7 +686,7 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     expect(fakeDoc.activeElement).toBe(otherBtn);
   });
 
-  test("desktop: held neighbour list moves focus to checked item on resolve, to failed row on reject, and never steals moved focus", async () => {
+  test("desktop: held neighbour list moves focus to checked item on resolve, to first enabled item on reject, and never steals moved focus", async () => {
     setViewportWide(true);
     let resolveList!: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
     let rejectList!: (err: Error) => void;
@@ -751,7 +751,7 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     await flush();
     expect(fakeDoc.activeElement).toBe(leaveBtn);
 
-    // 3) Failing promise -> focus moves onto the disabled failure row inside the menu.
+    // 3) Failing promise -> focus skips the aria-disabled failure row and moves to the first enabled item.
     dispatchDocKey("Escape");
     await flush();
     mode = "fail";
@@ -761,8 +761,8 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
 
     rejectList(new Error("boom"));
     await flush();
-    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Couldn’t load this list.");
-    expect(fakeDoc.activeElement?.getAttribute("aria-disabled")).toBe("true");
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Show all chapters");
+    expect(fakeDoc.activeElement?.getAttribute("aria-disabled")).toBeNull();
   });
 
   test("motion.ts allows 'focus' view transition even when columns is true", () => {

@@ -742,7 +742,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       expect(await p.until(`document.querySelectorAll('[data-carry-id]').length >= 3 && document.querySelector('[data-home-part="waiting"] li') === null`)).toBe(true);
       expect(await p.evaluate<boolean>(`document.querySelector(".shell.wide") !== null`), `a side bar at ${w}x${h}`).toBe(w === 1280);
       const anchor = await p.evaluate<{ id: string; top: number; scrolled: number }>(`(() => {
-        const pane = document.querySelector(".main > .pane");
+        const pane = document.querySelector(".focus-sheet > .pane");
         const usePane = pane && pane.scrollHeight > pane.clientHeight + 2;
         if (usePane) pane.scrollTop = Math.max(1, Math.floor((pane.scrollHeight - pane.clientHeight) / 2));
         else window.scrollTo(0, Math.max(1, Math.floor((document.documentElement.scrollHeight - window.innerHeight) / 2)));
@@ -765,7 +765,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       expect(await p.until(`document.querySelector('[data-held-row="${liveId}"]') !== null`)).toBe(true);
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
       const roomBelow = await p.evaluate<number>(`(() => {
-        const pane = document.querySelector(".main > .pane");
+        const pane = document.querySelector(".focus-sheet > .pane");
         return pane.scrollHeight > pane.clientHeight + 2
           ? Math.round(pane.scrollHeight - pane.clientHeight - pane.scrollTop)
           : Math.round(document.documentElement.scrollHeight - window.innerHeight - window.scrollY);

@@ -1,0 +1,1 @@
+- When you make a new folder and start typing its name at once, avioos keeps what you typed. Before, it could very rarely put "New folder" back in its place.

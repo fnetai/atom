@@ -209,6 +209,56 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     }
   }, 120_000);
 
+  test("MK3 a name typed as the first free name arrives is kept, neither written over nor selected", async () => {
+    ids.fay = await user("fay@atom.test");
+    const folder = await make(await directoryOf(ids.fay), "House");
+    await wide();
+    await visit("fay", `/atoms/${folder}`);
+    // Also a name that begins like the one the sheet would fill in.
+    for (const typed of ["New folder", "Electrical"]) {
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
+      // From the answer on, what a drawing leaves for the next frame (Preact's effects, with its own 35 ms limit) is held,
+      // until the name is typed right after that drawing.
+      await page!.evaluate(`(() => {
+        const later = window.setTimeout.bind(window), frame = window.requestAnimationFrame.bind(window), ask = window.fetch;
+        const held = [];
+        window.__typed = null;
+        const type = () => {
+          const field = document.querySelector("dialog[open] input");
+          window.__typed = field.value;
+          field.value = ${JSON.stringify(typed)};
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+          window.requestAnimationFrame = frame;
+          window.setTimeout = later;
+          later(() => { for (const run of held) run(performance.now()); });
+        };
+        window.fetch = async (...args) => {
+          const answer = await ask(...args);
+          if (!String(args[0]?.url ?? args[0]).includes("/children?fields=light") || !document.querySelector("dialog[open] input")) return answer;
+          window.fetch = ask;
+          window.requestAnimationFrame = run => (held.push(run), 0);
+          window.setTimeout = (run, ms, ...rest) => {
+            if (ms !== 35) return later(run, ms, ...rest);
+            if (held.push(run) && window.__typed === null) { window.__typed = undefined; later(type); }
+            return 0;
+          };
+          return answer;
+        };
+      })()`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New folder")`)).toBe(true);
+      expect(await page!.until(`typeof window.__typed === "string"`)).toBe(true);
+      // The first free name was not there yet as the name was typed.
+      expect(await page!.evaluate<string>(`window.__typed`)).toBe("");
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent === "Create" && !b.disabled)`)).toBe(true);
+      await nextFrames(page!, 3);
+      expect(await page!.evaluate(`(() => { const field = document.querySelector("dialog[open] input"); return { value: field.value, selected: field.selectionEnd - field.selectionStart }; })()`)).toEqual({ value: typed, selected: 0 });
+      expect(await page!.press("Create")).toBe(true);
+      expect(await gone()).toBe(true);
+      expect(await atom!.kernel.child(folder, typed)).not.toBeNull();
+    }
+  }, 60_000);
+
   test("MK3 MK4 MK9 MK12 a folder made from phone top bar, from an empty folder and from the columns; names asked well", async () => {
     await phone();
     try {

@@ -20,6 +20,9 @@
   --page-start: var(--rail-width);
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
+.shell.wide.focus-wait {
+  grid-template-columns: minmax(0, 1fr);
+}
 .shell.narrow {
   display: flex;
   flex-direction: column;
@@ -38,35 +41,6 @@
   pointer-events: none;
   z-index: 1;
 }
-.frame-host > iframe[data-frame-state="shown"] {
-  position: absolute;
-  border: 0;
-  background: var(--pane);
-  pointer-events: auto;
-  z-index: 1;
-}
-.frame-host > iframe[data-frame-state="spare"] {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  visibility: hidden;
-  pointer-events: none;
-  z-index: -1;
-}
-.frame-host > iframe[data-frame-state="retiring"] {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
-  border: 0;
-  visibility: hidden;
-  pointer-events: none;
-  z-index: -1;
-}
 .shell.wide .main {
   min-height: 0;
   overflow: hidden;
@@ -78,11 +52,20 @@ html {
 html:has(.shell.wide) {
   overscroll-behavior: none;
 }
+/* Permanent Focus wrapper: plain flex boxes outside Focus so sheet keeps a box for transitions. */
+.focus-desk,
+.focus-sheet {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.shell.wide .focus-desk,
+.shell.wide .focus-sheet {
+  min-height: 0;
+}
 /* A view of one pane: the pane takes what is under its top bar. */
-.main > .pane,
-.waiting-view > .pane,
-.activity-view > .pane,
-.activity-panel > .pane {
+.focus-sheet > .pane {
   flex: 1;
   min-width: 0;
 }
@@ -95,10 +78,7 @@ html:has(.shell.wide) {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
-.shell.wide .main > .pane,
-.shell.wide .waiting-view > .pane,
-.shell.wide .activity-view > .pane,
-.shell.wide .activity-panel > .pane {
+.shell.wide .focus-sheet > .pane {
   scrollbar-gutter: stable both-edges;
 }
 /* The side bar's head draws the top bar's line only beside a view that has a top bar (not Home). */
@@ -139,23 +119,12 @@ html:has(.shell.wide) {
     overflow: visible;
   }
   .shell.wide .side-bar,
-  .shell.wide .explorer-tree-pane,
-  .shell.wide .explorer-tree-scrim,
   .main [data-pane]:not([data-print]) {
     display: none;
   }
-  .shell.wide .columns > [data-pane].last {
-    display: block;
-  }
   .shell.wide .main,
-  .shell.wide .atoms-columns,
-  .shell.wide .columns,
-  .shell.wide .atoms-body-split,
-  .shell.wide .atoms-explorer,
-  .shell.wide .atoms-list-pane,
-  .shell.wide .atoms-tiles-pane,
-  .shell.wide .ld-split,
-  .shell.wide .vlist {
+  .shell.wide .focus-desk,
+  .shell.wide .focus-sheet {
     display: block;
     width: auto;
     height: auto;

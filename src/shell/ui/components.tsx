@@ -28,6 +28,8 @@ export function Button({
   disabled,
   busy,
   cancel,
+  ariaKeyShortcuts,
+  hint,
   children,
 }: {
   kind?: Kind;
@@ -43,6 +45,8 @@ export function Button({
   busy?: boolean;
   /** A sheet's way out: what its focus may be given to (MK7). */
   cancel?: boolean;
+  ariaKeyShortcuts?: string;
+  hint?: readonly [string, string?];
   children: ComponentChildren;
 }) {
   const [slow, setSlow] = useState(false);
@@ -66,6 +70,8 @@ export function Button({
       aria-busy={busy ? "true" : undefined}
       aria-label={label}
       aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
+      aria-keyshortcuts={ariaKeyShortcuts}
+      {...(hint ? hintOf(hint[0], hint[1]) : {})}
     >
       {showSpinner ? <span class="spinner" aria-hidden="true" /> : null}
       <span class="button-label">{children}</span>
@@ -681,16 +687,6 @@ export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
   return (
     <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
-}
-
-/** AG14 ("What people see"): rounded-square sign telling an agent's request from a flow's ask by shape, not color. */
-export function AgentIcon({ kind }: { kind?: boolean } = {}) {
-  return (
-    <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="4" y="4" width="16" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
-      <circle cx="12" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="1.75" />
     </svg>
   );
 }

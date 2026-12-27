@@ -8,7 +8,6 @@ import { ActionMenu, MoreButton } from "../../src/shell/ui/action-menu";
 import { Badge } from "../../src/shell/ui/badge";
 import {
   ActivityIcon,
-  AgentIcon,
   AlertIcon,
   AtomsIcon,
   Avatar,
@@ -43,7 +42,7 @@ import { Command, Door } from "../../src/shell/ui/door";
 import { DraftBar } from "../../src/shell/ui/draft-bar";
 import { Empty, EmptyView } from "../../src/shell/ui/empty-view";
 import { Field } from "../../src/shell/ui/field";
-import { Focus, type FocusNeighbour } from "../../src/shell/ui/focus";
+import { Focus, FocusHead, type FocusNeighbour } from "../../src/shell/ui/focus";
 import { PickerField, RadioGroup, Toggle } from "../../src/shell/ui/form-controls";
 import {
   AppIcon,
@@ -69,6 +68,7 @@ import {
   TreeToggleIcon,
   UpdateIcon,
 } from "../../src/shell/ui/icons";
+import { AgentIcon } from "../../src/shell/ui/agent-icon";
 import { KeyValue } from "../../src/shell/ui/key-value";
 import { sideBar } from "../../src/shell/ui/layout";
 import { ListDetail } from "../../src/shell/ui/list-detail";
@@ -97,7 +97,7 @@ const PART_GROUPS = [
     parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
   },
   { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
-  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle", "Focus"] },
+  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle", "Focus", "FocusHead"] },
 ] as const;
 
 type PartName = (typeof PART_GROUPS)[number]["parts"][number];
@@ -129,26 +129,27 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   Empty: "does not apply",
   EmptyView: "does not apply",
   Waiting: "does not apply",
-  UndoToast: "not yet",
-  SelectionBar: "not yet",
-  Foot: "not yet",
-  Hint: "not yet",
+  UndoToast: "yes",
+  SelectionBar: "yes",
+  Foot: "yes",
+  Hint: "yes",
   Section: "does not apply",
-  ActionMenu: "does not apply",
+  ActionMenu: "yes",
   Sheet: "does not apply",
   Door: "does not apply",
   Command: "does not apply",
-  TopBar: "not yet",
-  TabBar: "not yet",
-  SideBar: "not yet",
-  Crumbs: "not yet",
-  Pane: "not yet",
+  TopBar: "yes",
+  TabBar: "yes",
+  SideBar: "yes",
+  Crumbs: "yes",
+  Pane: "yes",
   DetailPane: "not yet",
   ListDetail: "not yet",
-  Split: "not yet",
+  Split: "yes",
   ListSplit: "not yet",
-  SplitHandle: "not yet",
+  SplitHandle: "yes",
   Focus: "yes",
+  FocusHead: "yes",
 };
 
 const noop = () => {};
@@ -1315,6 +1316,18 @@ const SPECIMENS: readonly Specimen[] = [
   { id: "focus/long-title", part: "Focus", state: "long-title", render: () => <FocusSpecimen variant="long-title" /> },
   { id: "focus/loading-neighbours", part: "Focus", state: "loading-neighbours", render: () => <FocusSpecimen variant="loading-neighbours" /> },
   { id: "focus/failed-neighbours", part: "Focus", state: "failed-neighbours", render: () => <FocusSpecimen variant="failed-neighbours" /> },
+  {
+    id: "focus-head/active",
+    part: "FocusHead",
+    state: "active",
+    render: () => (
+      <div class="parts-focus-box">
+        <div class="focus-desk focus-on">
+          <FocusHead name="Chapter 4 — Optics" onLeave={noop} />
+        </div>
+      </div>
+    ),
+  },
 ];
 
 const SPECIMENS_BY_PART = new Map<string, Specimen[]>();

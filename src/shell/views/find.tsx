@@ -6,17 +6,20 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
+import { endFocusGone } from "../address-routes";
 import { plainShown } from "../announce";
 import { api } from "../api";
 import { askBadge } from "../asks";
 import { levels } from "../first-level";
+import { focusedAtomOn, focusShown } from "../focus";
 import { DIRECTORY, isFolder, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
-import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, type App } from "../state";
-import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, FolderIcon, HomeIcon, IconButton, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, way, type App } from "../state";
+import { ActivityIcon, AtomsIcon, Banner, Button, FolderIcon, HomeIcon, IconButton, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
+import { AgentIcon } from "../ui/agent-icon";
 import { AppIcon, BinIcon, CloseIcon, VaultIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
@@ -34,7 +37,7 @@ interface SearchAtom {
 
 interface FindItem {
   key: string;
-  group: "places" | "actions" | "apps" | "atoms";
+  group: "places" | "actions" | "apps" | "atoms" | "inside" | "everywhere";
   title: ComponentChildren;
   detail?: ComponentChildren;
   below?: ComponentChildren;
@@ -129,6 +132,8 @@ export function Find() {
   const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
   // The words `foundAtoms` answers: until the answer to what is typed now comes, the atoms of the words before are still shown.
   const [foundFor, setFoundFor] = useState("");
+  const [foundInside, setFoundInside] = useState<number | null>(null);
+  const [insideMore, setInsideMore] = useState(false);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
@@ -213,11 +218,17 @@ export function Find() {
   }, []);
 
   const trimmed = query.trim();
+  const focusedFolder = focusShown.value ? focusedAtomOn(way.value) : null;
+  const firstInId = focusedFolder?.id ?? null;
+  const [foundFolderName, setFoundFolderName] = useState<string | null>(null);
 
-  // SC7: search atoms via POST /api/v1/search after 120 ms rest, aborting any superseded request.
+  // SC7, SR11-SR13: search atoms via POST /api/v1/search after 120 ms rest, aborting any superseded request.
   useEffect(() => {
     if (trimmed === "") {
       setFoundAtoms([]);
+      setFoundInside(null);
+      setFoundFolderName(null);
+      setInsideMore(false);
       setMore(false);
       setBusy(false);
       setError(null);
@@ -225,6 +236,9 @@ export function Find() {
     }
     if (trimmed.length > 100 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
       setFoundAtoms([]);
+      setFoundInside(null);
+      setFoundFolderName(null);
+      setInsideMore(false);
       setMore(false);
       setBusy(false);
       setError({ text: said("input.invalid"), retryable: false });
@@ -233,25 +247,43 @@ export function Find() {
     let gone = false;
     let controller: AbortController | null = null;
     const who = me.value?.id ?? null;
+    const searchFirstIn = firstInId;
+    const searchFolderName = focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : null;
     setBusy(true);
     setError(null);
     const delay = attempt > 0 ? 0 : DEBOUNCE_MS;
     const timer = setTimeout(() => {
-      controller = new AbortController();
-      void api<{ atoms: SearchAtom[]; more: boolean }>("/api/v1/search", {
+      const activeController = new AbortController();
+      controller = activeController;
+      const body = searchFirstIn !== null ? { q: trimmed, first_in: searchFirstIn } : { q: trimmed };
+      void api<{ atoms: SearchAtom[]; more: boolean; inside?: number; inside_more?: boolean }>("/api/v1/search", {
         method: "POST",
-        body: { q: trimmed },
-        signal: controller.signal,
-      }).then(answer => {
-        if (gone || controller?.signal.aborted || answer.aborted || me.value === null || me.value.id !== who) return;
+        body,
+        signal: activeController.signal,
+      }).then(async answer => {
+        if (gone || activeController.signal.aborted || answer.aborted || me.value === null || me.value.id !== who) return;
+        if (searchFirstIn !== null && answer.status === 404) {
+          // SR11: the focused folder is gone or unreadable; ending Focus clears `firstInId` so the effect searches once without it.
+          setFoundInside(null);
+          setFoundFolderName(null);
+          setInsideMore(false);
+          endFocusGone();
+          return;
+        }
         setBusy(false);
         setFoundFor(trimmed);
         if (answer.ok && answer.data !== null) {
           setFoundAtoms(answer.data.atoms);
           setMore(answer.data.more);
+          setFoundInside(searchFirstIn !== null ? (answer.data.inside ?? 0) : null);
+          setFoundFolderName(searchFirstIn !== null ? searchFolderName : null);
+          setInsideMore(searchFirstIn !== null && answer.data.inside_more === true);
           setError(null);
         } else {
           setFoundAtoms([]);
+          setFoundInside(null);
+          setFoundFolderName(null);
+          setInsideMore(false);
           setMore(false);
           setError({ text: said((answer.data as { error?: string } | null)?.error), retryable: answer.status === 0 || answer.status === 429 || answer.status >= 500 });
         }
@@ -262,7 +294,7 @@ export function Find() {
       clearTimeout(timer);
       controller?.abort();
     };
-  }, [trimmed, attempt]);
+  }, [trimmed, attempt, firstInId]);
 
   const folded = foldLocal(trimmed);
   const myDir = me.value?.directory ?? null;
@@ -327,7 +359,7 @@ export function Find() {
     }
   }
   if (trimmed !== "") {
-    for (const atom of foundAtoms) {
+    const pushAtom = (atom: SearchAtom, group: "atoms" | "inside" | "everywhere") => {
       const folder = isFolder({ id: atom.id, name: atom.name, type: atom.type });
       const way = atomWay(atom, userDirs);
       const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
@@ -336,7 +368,7 @@ export function Find() {
       const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;
       items.push({
         key: `atom:${atom.id}`,
-        group: "atoms",
+        group,
         title: markTitle ? <Marked text={shownTitle} ranges={atom.matched} /> : <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
         detail: way ? (
           <>
@@ -360,19 +392,27 @@ export function Find() {
         kind: folder ? "folder" : "document",
         open: () => go({ place: "atoms", id: atom.id }),
       });
+    };
+    if (foundInside !== null) {
+      const split = Math.max(0, Math.min(foundAtoms.length, foundInside));
+      for (const atom of foundAtoms.slice(0, split)) pushAtom(atom, "inside");
+      for (const atom of foundAtoms.slice(split)) pushAtom(atom, "everywhere");
+    } else {
+      for (const atom of foundAtoms) pushAtom(atom, "atoms");
     }
   }
 
   // SC7: what is shown as chosen stays chosen while the list changes around it, also the first that nobody chose with a key: an
   // answer that comes late never takes Enter from it. Only a first atom of the words typed before gives way: to the first atom
   // of the answer to these, and to nothing else. Where the chosen item itself goes, the first is chosen.
+  const isAtomGroup = (g: FindItem["group"]) => g === "atoms" || g === "inside" || g === "everywhere";
   const placeOf = (key: string | null) => Math.max(0, items.findIndex(item => item.key === key));
   const safeActive = items.length > 0 ? placeOf(chosen) : -1;
   useLayoutEffect(() => {
     const answered = how.current === "older" && foundFor === trimmed;
     if (chosen !== null && !answered && items.some(item => item.key === chosen)) return;
-    const first = (answered ? items.find(item => item.group === "atoms") : undefined) ?? items[0];
-    how.current = first?.group === "atoms" && foundFor !== trimmed ? "older" : "first";
+    const first = (answered ? items.find(item => isAtomGroup(item.group)) : undefined) ?? items[0];
+    how.current = first !== undefined && isAtomGroup(first.group) && foundFor !== trimmed ? "older" : "first";
     if ((first?.key ?? null) !== chosen) setChosen(first?.key ?? null);
   });
   const activeId = safeActive >= 0 ? optionId(items[safeActive]!) : undefined;
@@ -418,13 +458,23 @@ export function Find() {
     }
   };
 
-  const groups: Array<{ id: "places" | "actions" | "apps" | "atoms"; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
-  for (const [id, label] of [
-    ["places", "Places"],
-    ["actions", "Actions"],
-    ["apps", "Apps"],
-    ["atoms", "Atoms"],
-  ] as const) {
+  const groups: Array<{ id: FindItem["group"]; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
+  const groupDefs: ReadonlyArray<readonly [FindItem["group"], string]> =
+    foundInside !== null
+      ? [
+          ["places", "Places"],
+          ["actions", "Actions"],
+          ["apps", "Apps"],
+          ["inside", foundFolderName ?? (focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : "This folder")],
+          ["everywhere", "Everywhere else"],
+        ]
+      : [
+          ["places", "Places"],
+          ["actions", "Actions"],
+          ["apps", "Apps"],
+          ["atoms", "Atoms"],
+        ];
+  for (const [id, label] of groupDefs) {
     const entries = items.map((item, index) => ({ item, index })).filter(({ item }) => item.group === id);
     if (entries.length > 0) groups.push({ id, label, entries });
   }
@@ -508,16 +558,16 @@ export function Find() {
             ))}
           </div>
           {busy ? <Waiting label="Searching" /> : null}
-          {!busy && !error && trimmed !== "" && items.length === 0 ? (
+          {!busy && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
             <Empty>
               Nothing matches “<bdi dir="auto">{plainShown(trimmed)}</bdi>”.
             </Empty>
           ) : null}
         </div>
         {!busy && trimmed === "" ? <p class="find-hint">Type a name to search your atoms.</p> : null}
-        {!busy && more ? (
+        {!busy && (more || insideMore) ? (
           <p class="find-hint" role="status">
-            More matches exist — type a longer name to narrow it down.
+            {insideMore ? "There may be more. Type more of the name." : "More matches exist — type a longer name to narrow it down."}
           </p>
         ) : null}
       </div>

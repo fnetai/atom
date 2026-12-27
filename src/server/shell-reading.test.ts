@@ -275,7 +275,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     // System heading in Columns first-level (UX16):
     expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     const system = await page!.evaluate<string>(`${styleOf}(document.querySelector(".first-level .section-heading"))`);
-    expect(await page!.evaluate<boolean>(`(() => { const h = document.querySelector(".first-level .section-heading"); return document.querySelector(\`[aria-labelledby="\${h.id}"]\`) !== null; })()`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`(() => { const h = document.querySelector(".first-level .section-heading"); return document.querySelector(\`[role="listbox"][aria-labelledby="\${h.id}"]\`) !== null; })()`)).toBe(true);
     await visit("ada", "/");
     expect(await page!.until(`document.querySelectorAll(".home .section-heading").length >= 1`)).toBe(true);
     const home = await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(${styleOf})`);
@@ -294,6 +294,9 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     const find = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="listbox"] [role="group"] .section-heading')].map(${styleOf})`);
     expect(new Set(find)).toEqual(new Set([system]));
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll('[role="listbox"] [role="group"]')].every(g => g.getAttribute("aria-labelledby") === g.querySelector(".section-heading").id)`)).toBe(true);
+    // A folder's long name as ⌘K's heading keeps to one line, cut inside the box.
+    const long = await page!.evaluate<{ grew: number; cut: boolean }>(`(() => { const h = document.querySelector('[role="listbox"] [role="group"] .section-heading'); const one = h.getBoundingClientRect().height; const was = h.textContent; h.textContent = "A folder with a long name ".repeat(20); const got = { grew: h.getBoundingClientRect().height - one, cut: h.scrollWidth > h.clientWidth && getComputedStyle(h).overflowX === "hidden" && getComputedStyle(h).textOverflow === "ellipsis" }; h.textContent = was; return got; })()`);
+    expect(long).toEqual({ grew: 0, cut: true });
     // No stylesheet of a view keeps a rule for a group's heading.
     const views = join(import.meta.dir, "..", "shell", "views");
     const kept = readdirSync(views).filter(file => file.endsWith(".css") && /\.(list-heading|section-title|find-group-label|section-heading)\b/.test(readFileSync(join(views, file), "utf8")));

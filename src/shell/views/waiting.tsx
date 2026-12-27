@@ -35,7 +35,6 @@ import { nameOf } from "../names";
 import { remoteSignOut } from "../session";
 import { me, notice, openFind, seeking } from "../state";
 import {
-  AgentIcon,
   Banner,
   Button,
   List,
@@ -45,6 +44,7 @@ import {
   TopBar,
   Waiting as Spinner,
 } from "../ui/components";
+import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";

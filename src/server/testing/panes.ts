@@ -194,8 +194,22 @@ export async function dragSplitHandle(
     const canMove = ${JSON.stringify(deltaX)} > 0 ? (max > now + 1) : ${JSON.stringify(deltaX)} < 0 ? (now > min + 1) : false;
     return { w: pane.getBoundingClientRect().width, canMove };
   })()`);
+  await p.evaluate(`(() => {
+    window.__pressedOn = null;
+    window.addEventListener("pointerdown", e => {
+      const h = document.querySelector(${JSON.stringify(handleSelector)});
+      const on = e.target;
+      window.__pressedOn = h !== null && h.contains(on) ? "handle" : on.tagName + "." + on.className;
+    }, { capture: true, once: true });
+  })()`);
   await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: startX, y, button: "left", buttons: 1, clickCount: 1 });
   await nextFrames(p, 2);
+  // A press a frame took reaches no listener of the page: told here, not as a focus that is not there later.
+  const pressedOn = await p.evaluate<string | null>(`window.__pressedOn`);
+  if (pressedOn !== "handle") {
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: startX, y, button: "left", buttons: 0, clickCount: 1 });
+    throw new Error(`dragSplitHandle: the press at (${startX}, ${y}) did not reach ${handleSelector}; it went to ${pressedOn ?? "a frame"}`);
+  }
   if (Math.abs(deltaX) > 0) {
     await mouseMoveSteps(p, startX, startX + deltaX, y, opts.steps ?? 5);
     const shouldWait = (opts.waitForMove ?? true) && Math.abs(deltaX) > 2 && startInfo.canMove;

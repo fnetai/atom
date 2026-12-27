@@ -60,6 +60,11 @@ export function isFolder(atom: AtomSeen): boolean {
   return FOLDERS.has(atom.type) || atom.type.endsWith(".folder") || (atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn));
 }
 
+/** Whether `atom` may enter Focus (readable non-protected folder; never Bin, documents, or W7 stubs). */
+export function canFocusFolder(atom: AtomSeen | null | undefined, parent?: AtomSeen): boolean {
+  return atom !== null && atom !== undefined && isFolder(atom) && !isProtectedFolder(atom, parent) && readable(atom);
+}
+
 /**
  * W7, UX10: single canonical check distinguishing a readable atom (full or `?fields=light`)
  * from a W7 listed-not-got atom (`{ id, name, type }` alone).
@@ -89,4 +94,21 @@ export function iconKindOf(atom: AtomSeen, parent?: AtomSeen): AtomIconKind {
   if (atom.type === "atom.file.json" || atom.type === "atom.file.yaml") return "data";
   if (atom.type === "atom.file.text" || atom.type === "atom.file") return "text";
   return "document";
+}
+
+/** Resolves the folder targeted by ⌥F: chosen focusable folder, else the folder one stands in (null while chosen atom is still loading). */
+export function resolveShortcutFocusTarget(
+  path: readonly AtomSeen[],
+  cId: string | null,
+  chosen: AtomSeen | null,
+): { atom: AtomSeen; path: AtomSeen[] } | null {
+  if (cId !== null) {
+    if (chosen === null || chosen.id !== cId) return null;
+    const atEnd = path.at(-1)?.id === chosen.id;
+    const parent = atEnd ? path.at(-2) : path.at(-1);
+    const targetPath = atEnd ? [...path] : [...path, chosen];
+    if (canFocusFolder(chosen, parent)) return { atom: chosen, path: targetPath };
+  }
+  const standing = path.at(-1);
+  return canFocusFolder(standing, path.at(-2)) ? { atom: standing!, path: [...path] } : null;
 }

@@ -19,7 +19,7 @@ const queries: [MediaQueryList, Signal<boolean>][] = [];
  * screen's: the frame is held as the screen has it, so that the view printed is the view seen,
  * never a stack redrawn for the paper and printed before its rows come back.
  */
-function matching(query: string): Signal<boolean> {
+export function matching(query: string): Signal<boolean> {
   const list = window.matchMedia(query);
   const matches = signal(list.matches);
   list.addEventListener("change", event => {
@@ -51,12 +51,11 @@ function token(name: string, rems: number): number {
 
 /** Where a view is split in panes: its pane 62.5 rem wide or more (UX1). */
 const SPLIT = 62.5;
-/** UX1: Explorer needs 16.25 rem tree + 26.25 rem content = 42.5 rem; below that tree folds away. */
-const EXPLORER_SPLIT = 42.5;
-const SIDE = token("--side-width", 15);
-const RAIL = token("--rail-width", token("--touch", 2.75) + 2 * token("--space-3", 0.75));
-// Width-independent wide token so a page opened on a phone and widened keeps the desk Focus room.
-const FOCUS_ROOM = 2 * token("--focus-room-wide", 1.25);
+export const SIDE = token("--side-width", 15);
+export const RAIL = token("--rail-width", token("--touch", 2.75) + 2 * token("--space-3", 0.75));
+// Matches `--focus-room-wide` (1.25rem) in `focus.css`, which loads lazily with Focus
+// (kept in lockstep by `src/server/shell-focus-layout.test.ts`).
+export const FOCUS_ROOM = 2 * 1.25;
 
 /**
  * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer that hovers: a side bar holds
@@ -64,17 +63,11 @@ const FOCUS_ROOM = 2 * token("--focus-room-wide", 1.25);
  */
 export const sideBar = matching("(min-width: 43.75em) and ((min-height: 31.25em) or ((hover: hover) and (pointer: fine)))");
 
-/** UX3: primary pointer is fine & hovers (desktop density vs touch targets). */
-export const finePointer = matching("(hover: hover) and (pointer: fine)");
-
 /** Wide enough that the whole side bar leaves Atoms' pane 62.5 rem: with no choice made, the side bar is whole (UX21). */
 const roomForWhole = matching(`(min-width: ${SPLIT + SIDE}em)`);
 const roomBesideRail = matching(`(min-width: ${SPLIT + RAIL}em)`);
 const roomInFocus = matching(`(min-width: ${SPLIT + FOCUS_ROOM}em)`);
 const roomAlone = matching(`(min-width: ${SPLIT}em)`);
-const explorerWhole = matching(`(min-width: ${EXPLORER_SPLIT + SIDE}em)`);
-const explorerRail = matching(`(min-width: ${EXPLORER_SPLIT + RAIL}em)`);
-const explorerInFocus = matching(`(min-width: ${EXPLORER_SPLIT + FOCUS_ROOM}em)`);
 
 /** Where the browser keeps the choice of the side bar: this browser's, never sent (UX21). */
 const KEPT_AS = "atom.side-bar";
@@ -116,17 +109,3 @@ export const columns = computed(() =>
 
 /** UX1: Atoms uses the four desktop/tablet views whenever the side bar is present (including tablet). */
 export const atomsWide = sideBar;
-
-/** UX1: Explorer shows tree (16.25 rem) beside content (>= 26.25 rem) only when the pane fits both. */
-export const explorerCanSplit = computed(() =>
-  sideBar.value ? (focusShown.value ? explorerInFocus.value : rail.value ? explorerRail.value : explorerWhole.value) : false,
-);
-
-/** UX1: List opens the trailing Information panel by default when its pane is at least 68.75 rem (1,100 CSS px). */
-const LIST_PANEL_MIN = 68.75;
-const listPanelWhole = matching(`(min-width: ${LIST_PANEL_MIN + SIDE}em)`);
-const listPanelRail = matching(`(min-width: ${LIST_PANEL_MIN + RAIL}em)`);
-const listPanelInFocus = matching(`(min-width: ${LIST_PANEL_MIN + FOCUS_ROOM}em)`);
-export const listPanelDefault = computed(() =>
-  sideBar.value ? (focusShown.value ? listPanelInFocus.value : rail.value ? listPanelRail.value : listPanelWhole.value) : false,
-);

@@ -582,13 +582,10 @@
   padding: 0;
   background: var(--pane);
 }
-/* UX12, UX17: an inset group: on a view's ground, and on a sheet, where the sheet is the pane's colour */
+/* UX12, UX17: an inset group: on a view's ground */
 .list.inset {
   border-radius: var(--radius);
   overflow: hidden;
-}
-.sheet .list.inset {
-  background: var(--sheet-group);
 }
 .row-item {
   position: relative;
@@ -838,4 +835,10 @@
   color: var(--soft);
   letter-spacing: normal;
   text-transform: none;
+}
+/* UX16: over a group of options it can hold a folder's name, so it keeps to one line */
+[role="group"] > .section-heading {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
