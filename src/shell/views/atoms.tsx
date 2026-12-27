@@ -20,16 +20,18 @@ import {
 } from "../atoms-store";
 import { setShownHidden } from "../frame-host";
 import { shouldHideDrawnFrame } from "../opening-owner";
-import { isFolder } from "../kinds";
+import { FOCUS_KEY, focusHead, focusOn, focusShown } from "../focus";
+import { ensureFocusReady, runFocusAction } from "../focus-load";
+import { canFocusFolder, isFolder } from "../kinds";
 import { closeOpened, noteSeekingLoading } from "../opening";
 import { atomsView } from "../prefs";
-import { atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, inspecting, openFind, opened, seeking, way } from "../state";
+import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, finding, inspecting, openFind, opened, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
 import { binToast } from "../announce";
-import { actionDialog, atomMenu, prefetchChangingActions, selectionTargets } from "../changing";
+import { actionDialog, atomMenu, prefetchChangingActions, selectionTargets, sheetOpen } from "../changing";
 import { go } from "../address";
 
 function lazyPart(load: () => Promise<ComponentType>): ComponentType {
@@ -114,10 +116,31 @@ const LazyAtomMenuHost = lazyPart(() =>
   }),
 );
 
+function hasStoredFocus(): boolean {
+  if (focusOn.value !== null) return true;
+  if ((history.state as { focus?: unknown } | null)?.focus != null) return true;
+  try {
+    return sessionStorage.getItem(FOCUS_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Preloads Focus chunk and CSS in parallel on reload in Focus so the desk head never flashes. */
+export async function readyAtoms(): Promise<typeof Atoms> {
+  if (hasStoredFocus()) await ensureFocusReady();
+  return Atoms;
+}
+
 export function Atoms() {
   const path = way.value;
   const cId = chosenId.value;
   const fVer = foldersVersion.value;
+
+  // Load Focus head chunk lazily if Back/Forward enters Focus while Atoms is already mounted.
+  useEffect(() => {
+    if (focusShown.value && focusHead.value === null) void ensureFocusReady();
+  }, [focusShown.value]);
 
   // Load draft marks once on entering Atoms; prefetch mutation actions on idle; clear walk/reload timers on unmount (DI14).
   useEffect(() => {
@@ -126,6 +149,46 @@ export function Atoms() {
     return () => {
       clearWalkTimers();
     };
+  }, []);
+
+  // Apple-only ⌥F toggles Focus on the chosen/standing folder (no key on non-Apple platforms).
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+      if (!isApple || ev.defaultPrevented || ev.repeat) return;
+      if (!ev.altKey || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+      const isF = ev.key === "f" || ev.key === "F" || ev.key === "ƒ" || ev.code === "KeyF";
+      if (!isF) return;
+      if (
+        atomsBin.value ||
+        asking.value !== null ||
+        finding.value ||
+        atomMenu.value !== null ||
+        actionDialog.value !== null ||
+        sheetOpen.value !== null ||
+        document.querySelector("dialog[open]") !== null
+      ) {
+        return;
+      }
+      const el = ev.target as HTMLElement | null;
+      if (el !== null && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      if (!focusShown.value) {
+        if (selectionTargets.value !== null) return;
+        const cId = chosenId.value;
+        const candidate = cId !== null ? (chosenAtom.value?.id === cId ? chosenAtom.value : null) : way.value.at(-1) ?? null;
+        const parent =
+          candidate === null
+            ? undefined
+            : way.value.at(-1)?.id === candidate.id
+              ? way.value.at(-2)
+              : way.value.at(-1);
+        if (!canFocusFolder(candidate, parent)) return;
+      }
+      ev.preventDefault();
+      void runFocusAction((m, guard) => m.toggleFocusFromShortcut(guard));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // Part 6a: arriving at `/atoms/<id>` with `{ about: true }` on desktop/tablet opens the Info panel.
@@ -182,10 +245,15 @@ export function Atoms() {
     };
   }, [seeking.value]);
 
+  if (focusShown.value && focusHead.value === null) {
+    return <Waiting />;
+  }
+
   if (seeking.value) {
+    const inFocus = focusShown.value;
     return (
       <>
-        <TopBar title="Atoms" search={sideBar.value ? undefined : openFind} />
+        <TopBar heading={!inFocus} title={inFocus ? null : "Atoms"} search={sideBar.value && !inFocus ? undefined : openFind} />
         <Waiting />
       </>
     );

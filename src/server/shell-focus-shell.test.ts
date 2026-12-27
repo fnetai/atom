@@ -166,6 +166,7 @@ const { Shell } = (await import(SHELL_MOD)) as { Shell: () => unknown };
 const focus = (await import(FOCUS_MOD)) as {
   setFocus: (pair: readonly [string, string] | null) => void;
   focusShown: Sig<boolean>;
+  focusHead: Sig<unknown>;
 };
 const state = (await import(STATE_MOD)) as {
   told: Sig<boolean>;
@@ -195,6 +196,7 @@ beforeEach(() => {
   state.forget();
   staleBuild.updateReloadNeeded.value = false;
   focus.setFocus(null);
+  focus.focusHead.value = () => null;
   state.told.value = true;
   state.me.value = { id: "u1", name: "Ada", directory: "dir-u1" };
   state.place.value = "atoms";
@@ -338,6 +340,47 @@ describe("Shell Focus wrapper keeps exact element tree", () => {
     expect(sheetEl.childNodes[0]).toBe(viewNode);
     expect(mount.querySelector(el => el.getAttribute("data-frame-host") === "1")).toBe(frameHost);
     expect(mutations).toEqual([]);
+  });
+
+  test("keeps .focus-on off and hides SideBar until focusHead is loaded, then keeps sheet and view node identity when header mounts", async () => {
+    focus.focusHead.value = null;
+    render(h(Shell, null), mount);
+    await flush();
+
+    const shellEl = mount.querySelector(el => hasClass(el, "shell"))!;
+    const mainEl = mount.querySelector(el => el.tagName === "MAIN")!;
+    const deskEl = mount.querySelector(el => hasClass(el, "focus-desk"))!;
+    const sheetEl = mount.querySelector(el => hasClass(el, "focus-sheet"))!;
+    const viewNode = sheetEl.childNodes[0] as FakeElement;
+    const frameHost = mount.querySelector(el => el.getAttribute("data-frame-host") === "1")!;
+
+    const sheetMutations: string[] = [];
+    const origRemove = sheetEl.removeChild.bind(sheetEl);
+    const origMainRemove = mainEl.removeChild.bind(mainEl);
+    sheetEl.removeChild = (c: FakeNode) => {
+      sheetMutations.push("sheet:remove");
+      return origRemove(c);
+    };
+    mainEl.removeChild = (c: FakeNode) => {
+      sheetMutations.push("main:remove");
+      return origMainRemove(c);
+    };
+
+    focus.setFocus(["f1", "u1"]);
+    await flush();
+    expect(shellEl.className).toBe("shell wide focus-wait");
+    expect(deskEl.className).toBe("focus-desk");
+    expect(mount.querySelector(el => hasClass(el, "side-bar"))).toBeNull();
+
+    focus.focusHead.value = () => h("header", { class: "focus-head" });
+    await flush();
+    expect(shellEl.className).toBe("shell wide focus");
+    expect(deskEl.className).toBe("focus-desk focus-on");
+    expect(mount.querySelector(el => hasClass(el, "focus-head"))).not.toBeNull();
+    expect(mount.querySelector(el => hasClass(el, "focus-sheet"))).toBe(sheetEl);
+    expect(sheetEl.childNodes[0]).toBe(viewNode);
+    expect(mount.querySelector(el => el.getAttribute("data-frame-host") === "1")).toBe(frameHost);
+    expect(sheetMutations).toEqual([]);
   });
 
   test("standaloneApp stays outside Focus desk/frame-host inset until 5c wraps it in the sheet", async () => {

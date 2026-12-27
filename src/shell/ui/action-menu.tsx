@@ -13,6 +13,7 @@ export interface ActionMenuSubItem {
   hint?: string;
   checked?: boolean;
   disabled?: boolean;
+  keepOpen?: boolean;
   dataAction?: string;
   onSelect: () => void;
 }
@@ -24,6 +25,7 @@ export interface ActionMenuItem {
   danger?: boolean;
   checked?: boolean;
   disabled?: boolean;
+  keepOpen?: boolean;
   dataAction?: string;
   onSelect: () => void;
   /** Optional submenu (inline heading on desktop/tablet, expandable row on phone). */
@@ -84,6 +86,17 @@ export function ActionMenu({
   );
 }
 
+function menuItemSig(groups: readonly ActionMenuGroup[]): string {
+  return groups
+    .map(
+      g =>
+        `${g.id}:${g.items
+          .map(i => `${i.id}${i.checked ? "*" : ""}${i.disabled ? "!" : ""}${i.sub ? `(${i.sub.items.map(s => s.key).join(",")})` : ""}`)
+          .join(",")}`,
+    )
+    .join("|");
+}
+
 function DesktopActionMenu({
   label,
   anchor,
@@ -110,14 +123,7 @@ function DesktopActionMenu({
   const anchorX = "el" in anchor ? null : anchor.x;
   const anchorY = "el" in anchor ? null : anchor.y;
 
-  const itemSig = groups
-    .map(
-      g =>
-        `${g.id}:${g.items
-          .map(i => `${i.id}${i.checked ? "*" : ""}${i.disabled ? "!" : ""}${i.sub ? `(${i.sub.items.map(s => s.key).join(",")})` : ""}`)
-          .join(",")}`,
-    )
-    .join("|");
+  const itemSig = menuItemSig(groups);
 
   const placeMenu = useCallback(() => {
     const menu = menuRef.current;
@@ -189,9 +195,13 @@ function DesktopActionMenu({
     const focusPreferred = () => {
       const menu = menuRef.current;
       if (menu === null) return;
+      const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')];
+      const enabled = items.filter(el => el.getAttribute("aria-disabled") !== "true");
       const target =
-        menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][aria-checked="true"]') ??
-        menu.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]');
+        enabled.find(el => el.getAttribute("role") === "menuitemcheckbox" && el.getAttribute("aria-checked") === "true") ??
+        enabled[0] ??
+        items[0] ??
+        null;
       if (target !== null) {
         target.focus({ preventScroll: true });
         target.scrollIntoView?.({ block: "nearest" });
@@ -288,7 +298,7 @@ function DesktopActionMenu({
                   data-action={item.dataAction}
                   onClick={() => {
                     if (item.disabled) return;
-                    onClose(false);
+                    if (!item.keepOpen) onClose(false);
                     item.onSelect();
                   }}
                 >
@@ -358,11 +368,30 @@ function PhoneActionMenu({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [expandedSubs, setExpandedSubs] = useState<Readonly<Record<string, boolean>>>({});
+  const itemSig = menuItemSig(groups);
 
   useLayoutEffect(() => {
     const dlg = dialogRef.current;
     if (dlg !== null && !dlg.open) dlg.showModal();
   }, []);
+
+  useLayoutEffect(() => {
+    const dlg = dialogRef.current;
+    if (dlg === null || !dlg.open) return;
+    const cur = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    if (cur !== null && cur !== document.body && cur !== document.documentElement && cur !== dlg) return;
+    const items = [...dlg.querySelectorAll<HTMLButtonElement>(".atom-phone-sheet-row")];
+    const enabled = items.filter(el => el.getAttribute("aria-disabled") !== "true");
+    const target =
+      enabled.find(el => el.getAttribute("aria-checked") === "true") ??
+      enabled[0] ??
+      items[0] ??
+      null;
+    if (target !== null) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [itemSig]);
 
   const title = header?.title ?? label;
 
@@ -406,7 +435,7 @@ function PhoneActionMenu({
                   data-action={item.dataAction}
                   onClick={() => {
                     if (item.disabled) return;
-                    onClose(false);
+                    if (!item.keepOpen) onClose(false);
                     item.onSelect();
                   }}
                 >

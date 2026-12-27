@@ -60,6 +60,11 @@ export function isFolder(atom: AtomSeen): boolean {
   return FOLDERS.has(atom.type) || atom.type.endsWith(".folder") || (atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn));
 }
 
+/** Whether `atom` may enter Focus (readable non-protected folder; never Bin, documents, or W7 stubs). */
+export function canFocusFolder(atom: AtomSeen | null | undefined, parent?: AtomSeen): boolean {
+  return atom !== null && atom !== undefined && isFolder(atom) && !isProtectedFolder(atom, parent) && readable(atom);
+}
+
 /**
  * W7, UX10: single canonical check distinguishing a readable atom (full or `?fields=light`)
  * from a W7 listed-not-got atom (`{ id, name, type }` alone).

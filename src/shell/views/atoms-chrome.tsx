@@ -19,10 +19,12 @@ import {
   selectAtom,
   switchAtomsView,
 } from "../atoms-store";
-import { actionDialog, openBinPlace } from "../atoms-actions";
+import { actionDialog, isMacPlatform, openBinPlace } from "../atoms-actions";
 import { changingActionsWaiting, makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
-import { isFolder } from "../kinds";
+import { focusOn, focusShown } from "../focus";
+import { runFocusAction } from "../focus-load";
+import { canFocusFolder, isFolder } from "../kinds";
 import { canApplyLateFocus } from "../late-focus";
 import { MY_ATOMS, nameOf } from "../names";
 import { keyScrolledThisVisit } from "../panes";
@@ -35,7 +37,7 @@ import {
   protectedOpenLabel,
   type ProtectedListed,
 } from "../protected";
-import { asking, atomsOpen, chosenAtom, chosenId, finding, me, notice, seeking, way, type AtomSeen } from "../state";
+import { asking, atomsOpen, chosenAtom, chosenId, finding, me, notice, openFind, seeking, way, type AtomSeen } from "../state";
 import { Banner, Button, IconButton, InfoIcon, List, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
 import { Row } from "../ui/row";
 import { Crumbs, type Crumb } from "../ui/crumbs";
@@ -60,6 +62,23 @@ import { Inspector } from "./inspector";
 
 /** UX22, FL2: leading-edge crumbs for Atoms: My Atoms (when alone) or Atoms, then each folder on the way. */
 export function crumbsOf(path: readonly AtomSeen[]): Crumb[] {
+  const focusedId = focusShown.value ? focusOn.value?.id ?? null : null;
+  if (focusedId !== null) {
+    const focusIdx = path.findIndex(a => a.id === focusedId);
+    if (focusIdx >= 0) {
+      const sub = path.slice(focusIdx);
+      if (sub.length <= 1) return [];
+      return sub.map((atom, i) => ({
+        key: atom.id,
+        label: plainShown(nameOf(atom)),
+        current: i === sub.length - 1,
+        onClick: () => {
+          atomsOpen.value = false;
+          go({ place: "atoms", id: atom.id }, { chosen: null, open: false });
+        },
+      }));
+    }
+  }
   const steps: Crumb[] = path.map((atom, i) => ({
     key: atom.id,
     label: plainShown(nameOf(atom)),
@@ -137,6 +156,7 @@ function canMovePlaceFocus(container: HTMLElement | null): boolean {
       if (active.classList.contains("view-switch-btn")) return true;
       if (active.classList.contains("explorer-back")) return true;
       if (active.classList.contains("top-bar-title")) return !keyScrolledThisVisit();
+      if (active.classList.contains("focus-title") || active.classList.contains("focus-title-btn")) return !keyScrolledThisVisit();
       return active.closest(".explorer-unconsented") !== null;
     },
   });
@@ -454,11 +474,15 @@ export function AtomsBar({
   const fullLabels = columns.value;
   const infoActive = infoActiveProp ?? isInfoPanelOpen();
   const toggleInfo = onToggleInfo ?? toggleInfoPanel;
-  const folder = activeFolderPath(path).at(-1);
+  const inFocus = focusShown.value;
+  const crumbs = crumbsOf(path);
+  const folderSet = activeFolderPath(path);
+  const folder = folderSet.at(-1);
+  const offerFocus = !inFocus && !protectedAction && folder !== undefined && canFocusFolder(folder, folderSet.at(-2));
   const handleNewFile =
     onMakeFile ??
     (() => {
-      if (folder !== undefined) actionDialog.value = { kind: "new-file", folder, parentPath: activeFolderPath(path) };
+      if (folder !== undefined) actionDialog.value = { kind: "new-file", folder, parentPath: folderSet };
     });
 
   // Keep keyboard focus on the activated view button when the newly mounted view's AtomsBar renders (radio-group feel).
@@ -474,7 +498,9 @@ export function AtomsBar({
     <>
       <TopBar
         lead
-        title={<Crumbs items={crumbsOf(path)} />}
+        heading={!inFocus}
+        title={crumbs.length > 0 ? <Crumbs items={crumbs} /> : null}
+        search={inFocus ? openFind : undefined}
         actions={
           <div class="atoms-bar-actions">
             <div class="view-switch" role="group" aria-label="View">
@@ -498,6 +524,16 @@ export function AtomsBar({
                 );
               })}
             </div>
+            {offerFocus ? (
+              <Button
+                kind="quiet"
+                ariaKeyShortcuts={isMacPlatform() ? "Alt+F" : undefined}
+                hint={isMacPlatform() ? ["Focus", "⌥F"] : undefined}
+                onClick={() => void runFocusAction((m, guard) => m.enterFocus({ atom: folder!, path: folderSet }, guard))}
+              >
+                Focus
+              </Button>
+            ) : null}
             <button
               type="button"
               class={infoActive ? "atoms-tool-btn active" : "atoms-tool-btn"}

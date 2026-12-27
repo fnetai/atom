@@ -20,6 +20,9 @@
   --page-start: var(--rail-width);
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
+.shell.wide.focus-wait {
+  grid-template-columns: minmax(0, 1fr);
+}
 .shell.narrow {
   display: flex;
   flex-direction: column;

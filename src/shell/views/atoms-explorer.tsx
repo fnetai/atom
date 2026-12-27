@@ -23,9 +23,11 @@ import {
   sortAtoms,
   toggleFolderExpanded,
   treeFolded,
+  visibleExpandedInFocus,
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { levels, mineOnly } from "../first-level";
+import { focusedAtomOn, focusShown } from "../focus";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { nameOf } from "../names";
 import { atomsOrder, showSystemAtoms } from "../prefs";
@@ -144,6 +146,8 @@ export function AtomsExplorer() {
   const showSys = showSystemAtoms.value;
   const mineOnlyMode = mineOnly.value;
   const path = way.value;
+  const focused = focusShown.value ? focusedAtomOn(path) : null;
+  const focusIdx = focused !== null ? path.findIndex(a => a.id === focused.id) : -1;
   const chosen = chosenAtom.value;
   const activeId = chosenId.value ?? path.at(-1)?.id ?? null;
   const canSplit = explorerCanSplit.value;
@@ -152,8 +156,15 @@ export function AtomsExplorer() {
   // Subscribe to folder updates.
   void foldersVersion.value;
 
-  // Ensure root folder (My Atoms when mineOnly) and all expanded folders are loaded.
+  // Ensure root folder (focused folder in Focus, My Atoms when mineOnly) and visible expanded folders are loaded.
   useEffect(() => {
+    if (focused !== null) {
+      for (const id of visibleExpandedInFocus(focused.id, expanded)) {
+        const e = getFolderEntry(id);
+        if (e === undefined || e.failed === null) void ensureFolderLoaded(id);
+      }
+      return;
+    }
     if (lv === null) return;
     if (mineOnlyMode && lv.mine !== null) {
       void ensureFolderLoaded(lv.mine.id);
@@ -164,7 +175,7 @@ export function AtomsExplorer() {
       const e = getFolderEntry(id);
       if (e === undefined || e.failed === null) void ensureFolderLoaded(id);
     }
-  }, [lv, mineOnlyMode, expanded]);
+  }, [focused?.id, lv, mineOnlyMode, expanded]);
 
   // Build flattened visible tree nodes + collect any folder hitting the 1,000-item sort cap when non-name-asc ordered.
   const { nodes, tooManyFolder } = useMemo(() => {
@@ -241,7 +252,12 @@ export function AtomsExplorer() {
       }
     };
 
-    if (lv !== null) {
+    if (focused !== null && focusIdx >= 0) {
+      const rootEntry = getFolderEntry(focused.id);
+      if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0) && !(rootEntry.failed !== null && rootEntry.atoms.length === 0)) {
+        pushChildren(focused, path.slice(0, focusIdx + 1), 1);
+      }
+    } else if (lv !== null) {
       if (mineOnlyMode && lv.mine !== null) {
         const rootEntry = getFolderEntry(lv.mine.id);
         if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0) && !(rootEntry.failed !== null && rootEntry.atoms.length === 0)) {
@@ -279,7 +295,7 @@ export function AtomsExplorer() {
       }
     }
     return { nodes: out, tooManyFolder: tooMany };
-  }, [lv, mineOnlyMode, showSys, order, expanded, drafts, foldersVersion.value]);
+  }, [focused?.id, focusIdx, lv, mineOnlyMode, showSys, order, expanded, drafts, foldersVersion.value]);
 
   // Index of currently selected/focused atom in `nodes` (preferring chosen atom, then current place folder, then first atom).
   const placeEndId = path.at(-1)?.id ?? null;
@@ -498,7 +514,7 @@ export function AtomsExplorer() {
       ? { label: protectedOpenLabel(lastProtectedApp), onClick: () => openProtectedApp(lastProtectedApp, false) }
       : undefined;
 
-  const rootFolder = mineOnlyMode && lv?.mine ? lv.mine : null;
+  const rootFolder = focused ?? (mineOnlyMode && lv?.mine ? lv.mine : null);
   const rootEntry = rootFolder ? getFolderEntry(rootFolder.id) : undefined;
   const isEmptyRoot =
     rootFolder !== null &&
@@ -548,11 +564,12 @@ export function AtomsExplorer() {
     });
   }, [nodes, foldersVersion.value]);
 
-  // Wait while any folder along `way` (or My Atoms root) needed to render the place/chosen row is still loading.
+  // Wait while any folder along `way` (or active root) needed to render the place/chosen row is still loading.
+  const visiblePath = focusIdx >= 0 ? path.slice(focusIdx) : path;
   const pathLoading =
     (rootFolder !== null && (rootEntry === undefined || rootEntry.loading || rootEntry.loadingSort)) ||
-    path.some((a, i) => {
-      if (!isFolder(a) || isProtectedFolder(a, i > 0 ? path[i - 1] : undefined)) return false;
+    visiblePath.some((a, i) => {
+      if (!isFolder(a) || isProtectedFolder(a, i > 0 ? visiblePath[i - 1] : undefined)) return false;
       const e = getFolderEntry(a.id);
       return e === undefined || e.loading || e.loadingSort;
     });

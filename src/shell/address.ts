@@ -8,7 +8,7 @@
 import { batch } from "@preact/signals";
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
 import { movedBanner, sheetOpen } from "./announce";
-import { focusedAtomOn, focusInside, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
+import { focusedAtomOn, focusHead, focusInside, focusLoading, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
@@ -214,6 +214,7 @@ export function writeStep(mode: "replace" | "push", path: string, step: StepInpu
  */
 function moveOf(to: Step): Move | null {
   if (current.pos === undefined || to.pos === undefined || to.pos === current.pos) return null;
+  if ((current.focus?.[0] ?? null) !== (to.focus?.[0] ?? null)) return "focus";
   if (to.pos < current.pos) return current.down === true ? "up" : null;
   return to.down === true ? "down" : null;
 }
@@ -371,6 +372,25 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   const now = bumpVisit();
   const who = me.value?.id ?? null;
   const nextFocus = resolveStepFocus(who, fromPop, fromLoad);
+  // Hold the unfocused page only when Atoms is not yet drawn or the Focus head chunk is still missing.
+  const keepDrawnAtoms = place.value === "atoms" && !atomsBin.value && way.value.length > 0 && cachedRoutes !== null && focusHead.value !== null;
+  focusLoading.value = view?.place === "atoms" && view.bin !== true && nextFocus !== null && !keepDrawnAtoms;
+  try {
+    await runShow(view, step, focus, fromPop, now, who, nextFocus);
+  } finally {
+    if (currentVisit() === now) focusLoading.value = false;
+  }
+}
+
+async function runShow(
+  view: View | null,
+  step: Step,
+  focus: boolean,
+  fromPop: boolean,
+  now: number,
+  who: string | null,
+  nextFocus: FocusPair | null,
+): Promise<void> {
   if (view?.place !== "atoms" || view.bin === true) setFocus(nextFocus);
   const first = now === 1 || !focus;
   lateFocusOrigin.current = typeof document !== "undefined" ? document.activeElement : null;
@@ -647,6 +667,17 @@ function shown(first: boolean): void {
     pendingFocus = false;
   }
 }
+
+/** Current history entry position index. */
+export const currentPos = (): number => current.pos ?? position;
+
+/** True when Back returns immediately from Focus entry to a non-Focus history step. */
+export const canBackLeaveFocus = (entryPos: number): boolean => {
+  const p = current.pos ?? position;
+  if (p !== entryPos) return false;
+  const prev = trail.get(p - 1);
+  return prev !== undefined && prev.focus === null;
+};
 
 /** Returns true when the immediately preceding in-tab history entry matches `pathname` (non-stepped, same Focus). */
 export function canGoBackTo(pathname: string): boolean {

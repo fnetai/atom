@@ -80,6 +80,19 @@
   opacity: var(--disabled);
   cursor: default;
 }
+.atoms-bar-actions > .button.quiet {
+  min-width: 0;
+  min-height: var(--toolbar-control);
+  height: var(--toolbar-control);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-small);
+  color: var(--ink);
+  font-size: var(--text-control);
+  font-weight: 500;
+}
+.atoms-bar-actions > .button.quiet:hover:not(:disabled) {
+  background: var(--selected);
+}
 .atoms-new-btn {
   display: inline-flex;
   align-items: center;

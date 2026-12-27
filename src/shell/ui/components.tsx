@@ -28,6 +28,8 @@ export function Button({
   disabled,
   busy,
   cancel,
+  ariaKeyShortcuts,
+  hint,
   children,
 }: {
   kind?: Kind;
@@ -43,6 +45,8 @@ export function Button({
   busy?: boolean;
   /** A sheet's way out: what its focus may be given to (MK7). */
   cancel?: boolean;
+  ariaKeyShortcuts?: string;
+  hint?: readonly [string, string?];
   children: ComponentChildren;
 }) {
   const [slow, setSlow] = useState(false);
@@ -66,6 +70,8 @@ export function Button({
       aria-busy={busy ? "true" : undefined}
       aria-label={label}
       aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
+      aria-keyshortcuts={ariaKeyShortcuts}
+      {...(hint ? hintOf(hint[0], hint[1]) : {})}
     >
       {showSpinner ? <span class="spinner" aria-hidden="true" /> : null}
       <span class="button-label">{children}</span>

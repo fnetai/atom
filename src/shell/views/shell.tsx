@@ -4,15 +4,15 @@
 // the page scrolling as one. The view shown is the app that is open, else the place chosen.
 
 import { announced } from "../announce";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import type { ComponentProps, ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { api } from "../api";
 import { askBadge } from "../asks";
-import { focusShown } from "../focus";
+import { focusHead, focusLoading, focusShown } from "../focus";
 import { signOut, start } from "../session";
-import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
+import { asking, atomsBin, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
 import { lazyPart } from "../lazy-part";
@@ -29,7 +29,6 @@ import doorCss from "../ui/door.css" with { type: "file" };
 import draftBarCss from "../ui/draft-bar.css" with { type: "file" };
 import emptyViewCss from "../ui/empty-view.css" with { type: "file" };
 import fieldCss from "../ui/field.css" with { type: "file" };
-import focusCss from "../ui/focus.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
 import keyValueCss from "../ui/key-value.css" with { type: "file" };
 import listDetailCss from "../ui/list-detail.css" with { type: "file" };
@@ -84,7 +83,10 @@ const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() =>
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss, fieldCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, fieldCss, proofFieldsCss], "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, splitCss, waitingCss, askRowCss]);
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, focusCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
+const Atoms = lazyView(
+  () => import("./atoms").then(m => m.readyAtoms()),
+  [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss],
+);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, splitCss, sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, splitCss, activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, splitCss, vaultCss, proofFieldsCss]);
@@ -240,9 +242,11 @@ export function Shell() {
   ];
   const railed = rail.value;
   const standaloneApp = opened.value !== null && opened.value.embedded !== true;
-  // Until 5c wraps both Atoms and standalone AppView inside the Focus sheet, keep standalone frames
-  // out of Focus's desk and frame-host inset so they never sit without a sheet or title.
-  const inFocus = focusShown.value && !standaloneApp;
+  // Keep .focus-on off until both FocusHead and focus.css are loaded (no unstyled desk or sidebar flash).
+  const focusWanted = focusShown.value && !standaloneApp;
+  const FocusHeadComp = focusHead.value;
+  const inFocus = focusWanted && FocusHeadComp !== null;
+  const loadingFocus = !standaloneApp && place.value === "atoms" && !atomsBin.value && (focusLoading.value || (focusWanted && FocusHeadComp === null));
   const view =
     standaloneApp ? (
       <AppView opened={opened.value!} />
@@ -279,16 +283,18 @@ export function Shell() {
           wide
             ? inFocus
               ? "shell wide focus"
-              : railed
-                ? "shell wide rail"
-                : "shell wide"
+              : loadingFocus
+                ? "shell wide focus-wait"
+                : railed
+                  ? "shell wide rail"
+                  : "shell wide"
             : inFocus
               ? "shell narrow focus"
               : "shell narrow"
         }
         inert={modal}
       >
-        {wide && !inFocus ? (
+        {wide && !inFocus && !loadingFocus ? (
           <SideBar
             key="side"
             brand={
@@ -325,13 +331,14 @@ export function Shell() {
             </div>
           ) : null}
           <div key="focus-desk" class={inFocus ? "focus-desk focus-on" : "focus-desk"} data-focus-active={inFocus ? "1" : undefined}>
+            {inFocus && FocusHeadComp !== null ? <FocusHeadComp key="focus-head" /> : null}
             <div key="focus-sheet" class="focus-sheet" data-focus-sheet="">
               {view}
             </div>
           </div>
           <div key="frame-host" class="frame-host" data-frame-host="1" />
         </main>
-        {wide || inFocus || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar key="tab" places={phonePlaces} />}
+        {wide || inFocus || loadingFocus || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar key="tab" places={phonePlaces} />}
       </div>
       {ask !== null ? <Consent key={`${ask.app.id}:${ask.atom.id}`} {...ask} /> : null}
       {finding.value ? <Find /> : null}

@@ -25,17 +25,19 @@ import {
   type ChangingActionsModule,
 } from "./changing";
 export { actionDialog, atomMenu, type ActionDialogState, type AtomActionTarget, type AtomMenuState };
-import { isFolder, isProtectedFolder, readable } from "./kinds";
+import { focusOn } from "./focus";
+import { runFocusAction } from "./focus-load";
+import { canFocusFolder, isFolder, isProtectedFolder, readable } from "./kinds";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { atomsOpen, chosenAtom, chosenId, me, notice, pendingOpenMode, way, type App, type AtomSeen } from "./state";
+import { atomsBin, atomsOpen, chosenAtom, chosenId, me, notice, pendingOpenMode, way, type App, type AtomSeen } from "./state";
 import { atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
 import { arrowTakesFocus } from "./ui/row-focus";
 import { asWords } from "./wording";
 
-export type AtomActionId = "open" | "rename" | "duplicate" | "move" | "copy-link" | "about" | "bin";
+export type AtomActionId = "open" | "focus" | "leave-focus" | "rename" | "duplicate" | "move" | "copy-link" | "about" | "bin";
 
 export interface ResolvedAction {
   id: AtomActionId;
@@ -71,6 +73,11 @@ export function isMacPlatform(): boolean {
 /** Machine-appropriate shortcut hint for Move to Bin in menus. */
 export function binShortcutLabel(): string {
   return isMacPlatform() ? "⌘⌫" : "Del";
+}
+
+/** Apple-only shortcut hint for Focus / Leave Focus in menus (undefined on non-Apple platforms). */
+export function focusShortcutLabel(): string | undefined {
+  return isMacPlatform() ? "⌥F" : undefined;
 }
 
 const BACKSPACE_GUARD_MS = 500;
@@ -317,6 +324,7 @@ export async function resolveActionsForTargets(
 
   if (single) {
     const caps = capsList[0]!;
+    const singleTarget = targets[0]!;
     const openItems: ResolvedAction[] = [];
     if (caps.canOpen) {
       openItems.push({
@@ -327,6 +335,14 @@ export async function resolveActionsForTargets(
           caps.openWithApps.length >= 2
             ? caps.openWithApps.map((app, i) => ({ app, usual: i === 0 }))
             : undefined,
+      });
+    }
+    if (!atomsBin.value && canFocusFolder(singleTarget.atom, singleTarget.path.at(-2))) {
+      const leaving = focusOn.value?.id === singleTarget.atom.id;
+      openItems.push({
+        id: leaving ? "leave-focus" : "focus",
+        label: leaving ? "Leave Focus" : "Focus",
+        shortcut: shortcuts ? focusShortcutLabel() : undefined,
       });
     }
     if (openItems.length > 0) groups.push({ id: "open", items: openItems });
@@ -715,6 +731,12 @@ export async function runAtomAction(
     case "open":
       clearSelection();
       openAtom(first.atom, first.path.slice(0, -1));
+      return;
+    case "focus":
+      void runFocusAction((m, guard) => m.enterFocus(first, guard));
+      return;
+    case "leave-focus":
+      void runFocusAction(m => m.leaveFocus());
       return;
     case "rename":
       actionDialog.value = { kind: "rename", target: first };

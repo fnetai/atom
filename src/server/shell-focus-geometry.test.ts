@@ -72,6 +72,7 @@ import ${JSON.stringify(join(shellDir, "ui", "base.css"))};
 import ${JSON.stringify(join(shellDir, "ui", "components.css"))};
 import ${JSON.stringify(join(shellDir, "ui", "action-menu.css"))};
 import ${JSON.stringify(join(shellDir, "views", "shell.css"))};
+import ${JSON.stringify(join(shellDir, "views", "app-view.css"))};
 import ${JSON.stringify(join(shellDir, "ui", "focus.css"))};
 import { Focus } from ${JSON.stringify(join(shellDir, "ui", "focus.tsx"))};
 import { Banner } from ${JSON.stringify(join(shellDir, "ui", "components.tsx"))};

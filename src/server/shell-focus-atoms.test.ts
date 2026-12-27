@@ -1,0 +1,564 @@
+// Non-browser unit tests for 5c (b) Focus integration in Atoms:
+// canFocusFolder, crumbsOf, Focus/Leave Focus actions, FocusHead loading/retry,
+// watchedFolderIds/shownFolderIds scoping, and Shell waiting state before focusHead loads.
+// Uses dynamic imports so root `bun check` never pulls DOM libs into server checking.
+
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { defaultShellGlobals, installShellPage } from "./testing/shell-globals";
+
+mock.module("../shell/ui/css", () => ({ ensureCss: () => Promise.resolve() }));
+
+class FakeNode {
+  nodeType: number;
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  constructor(nodeType: number) {
+    this.nodeType = nodeType;
+  }
+  get isConnected(): boolean {
+    let cur: FakeNode | null = this;
+    while (cur.parentNode) cur = cur.parentNode;
+    return cur === fakeBody;
+  }
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i === -1 ? null : (this.parentNode.childNodes[i + 1] ?? null);
+  }
+  appendChild(child: FakeNode): FakeNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+    if (ref === null) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const i = this.childNodes.indexOf(ref);
+    if (i === -1) return this.appendChild(child);
+    child.parentNode = this;
+    this.childNodes.splice(i, 0, child);
+    return child;
+  }
+  removeChild(child: FakeNode): FakeNode {
+    const i = this.childNodes.indexOf(child);
+    if (i !== -1) {
+      if (child instanceof FakeElement && fakeDoc.activeElement !== null && child.contains(fakeDoc.activeElement)) {
+        fakeDoc.activeElement = fakeBody;
+      }
+      this.childNodes.splice(i, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  remove(): void {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+}
+
+class FakeText extends FakeNode {
+  data: string;
+  constructor(data: string) {
+    super(3);
+    this.data = data;
+  }
+  get textContent(): string {
+    return this.data;
+  }
+  set textContent(v: string) {
+    this.data = v;
+  }
+}
+
+class FakeElement extends FakeNode {
+  tagName: string;
+  attrs = new Map<string, string>();
+  listeners = new Map<string, Array<(ev: unknown) => void>>();
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  checked = false;
+  disabled = false;
+  tabIndex = 0;
+  value = "";
+  constructor(tag: string) {
+    super(1);
+    this.tagName = tag.toUpperCase();
+  }
+  get className(): string {
+    return this.attrs.get("class") ?? "";
+  }
+  set className(v: string) {
+    this.attrs.set("class", v);
+  }
+  get textContent(): string {
+    return this.childNodes.map(c => (c as FakeElement | FakeText).textContent ?? "").join("");
+  }
+  set textContent(v: string) {
+    this.childNodes = [];
+    if (v) this.appendChild(new FakeText(v));
+  }
+  setAttribute(k: string, v: string): void {
+    this.attrs.set(k, String(v));
+    if (k === "disabled") this.disabled = true;
+    if (k.startsWith("data-")) {
+      const camel = k.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      this.dataset[camel] = String(v);
+    }
+  }
+  removeAttribute(k: string): void {
+    this.attrs.delete(k);
+    if (k === "disabled") this.disabled = false;
+  }
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx !== -1) arr.splice(idx, 1);
+  }
+  dispatchEvent(ev: { type: string; target?: unknown; currentTarget?: unknown; bubbles?: boolean; preventDefault?: () => void; stopPropagation?: () => void }): boolean {
+    ev.target ??= this;
+    ev.preventDefault ??= () => {};
+    ev.stopPropagation ??= () => {};
+    let cur: FakeNode | null = this;
+    while (cur !== null) {
+      ev.currentTarget = cur;
+      if (cur instanceof FakeElement) {
+        for (const fn of [...(cur.listeners.get(ev.type) ?? [])]) fn.call(cur, ev);
+      }
+      if (!ev.bubbles) break;
+      cur = cur.parentNode;
+    }
+    return true;
+  }
+  click(): void {
+    this.dispatchEvent({ type: "click", bubbles: true });
+  }
+  focus(): void {
+    fakeDoc.activeElement = this;
+  }
+  closest(sel: string): FakeElement | null {
+    let cur: FakeNode | null = this;
+    while (cur !== null) {
+      if (cur instanceof FakeElement && matchesSimple(cur, sel)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  matches(sel: string): boolean {
+    return matchesSimple(this, sel);
+  }
+  getBoundingClientRect() {
+    return { left: 20, top: 20, right: 220, bottom: 56, width: 200, height: 36 };
+  }
+  querySelector(sel: string): FakeElement | null {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  querySelectorAll(sel: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const parts = sel.split(",").map(s => s.trim());
+    const walk = (node: FakeNode) => {
+      for (const c of node.childNodes) {
+        if (c instanceof FakeElement) {
+          if (parts.some(p => matchesSimple(c, p))) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  contains(node: FakeNode | null): boolean {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  showModal(): void {
+    this.setAttribute("open", "");
+  }
+  close(): void {
+    this.removeAttribute("open");
+  }
+}
+
+function matchesSimple(el: FakeElement, sel: string): boolean {
+  if (sel.startsWith(".")) {
+    const cls = el.className.split(/\s+/);
+    return cls.includes(sel.slice(1));
+  }
+  if (sel.startsWith("[role=\"")) {
+    const m = sel.match(/^\[role="([^"]+)"\]$/);
+    return m !== null && el.getAttribute("role") === m[1];
+  }
+  return el.tagName === sel.toUpperCase();
+}
+
+const fakeBody = new FakeElement("body");
+const fakeDoc = {
+  head: new FakeElement("head"),
+  body: fakeBody,
+  documentElement: new FakeElement("html"),
+  activeElement: fakeBody as FakeElement | null,
+  createElement: (tag: string) => new FakeElement(tag),
+  createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+  createTextNode: (t: string) => new FakeText(t),
+  querySelector: (sel: string) => fakeBody.querySelector(sel),
+  querySelectorAll: (sel: string) => fakeBody.querySelectorAll(sel),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  getElementById: () => null,
+};
+
+let platform = "MacIntel";
+let widthPx = 1280;
+const defaults = defaultShellGlobals();
+const restoreGlobals = installShellPage({
+  document: fakeDoc,
+  window: {
+    ...(defaults.window as Record<string, unknown>),
+    innerWidth: 1280,
+    innerHeight: 900,
+    matchMedia: (query: string) => ({
+      get matches() {
+        if (query === "print") return false;
+        if (query.includes("(hover: hover)")) return widthPx >= 700;
+        const m = query.match(/min-width:\s*([\d.]+)em/);
+        return m ? widthPx >= parseFloat(m[1]!) * 16 : false;
+      },
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout,
+    clearTimeout,
+  },
+});
+
+const savedNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+const savedRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+const savedCaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+const savedCss = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    get platform() {
+      return platform;
+    },
+    get userAgent() {
+      return platform.includes("Mac") ? "Macintosh" : "X11; Linux x86_64";
+    },
+  },
+  configurable: true,
+});
+const rafTimers = new Set<ReturnType<typeof setTimeout>>();
+Object.defineProperty(globalThis, "requestAnimationFrame", {
+  value: (fn: () => void) => {
+    const id = setTimeout(() => {
+      rafTimers.delete(id);
+      fn();
+    }, 0);
+    rafTimers.add(id);
+    return id;
+  },
+  configurable: true,
+});
+Object.defineProperty(globalThis, "cancelAnimationFrame", {
+  value: (id: ReturnType<typeof setTimeout>) => {
+    rafTimers.delete(id);
+    clearTimeout(id);
+  },
+  configurable: true,
+});
+Object.defineProperty(globalThis, "CSS", { value: { escape: (s: string) => s }, configurable: true });
+
+const origFetch = globalThis.fetch;
+globalThis.fetch = (async () =>
+  new Response(JSON.stringify({ allowed: true, apps: [] }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+
+const PREACT_MOD = "preact";
+const FOCUS_UI_MOD = "../shell/ui/focus";
+const FOCUS_STATE_MOD = "../shell/focus";
+const FOCUS_LOAD_MOD = "../shell/focus-load";
+const ANNOUNCE_MOD = "../shell/announce";
+const KINDS_MOD = "../shell/kinds";
+const STATE_MOD = "../shell/state";
+const CHROME_MOD = "../shell/views/atoms-chrome";
+const ACTIONS_MOD = "../shell/atoms-actions";
+const STORE_MOD = "../shell/atoms-store";
+const SHELL_MOD = "../shell/views/shell";
+const PREFS_MOD = "../shell/prefs";
+
+const { h, render } = (await import(PREACT_MOD)) as {
+  h: (...args: unknown[]) => unknown;
+  render: (vnode: unknown, parent: FakeElement) => void;
+};
+const { FocusHead } = (await import(FOCUS_UI_MOD)) as { FocusHead: unknown };
+const announceMod = (await import(ANNOUNCE_MOD)) as {
+  announced: { value: { text: string; seq: number } | null };
+  forgetShellNotices: () => void;
+};
+const focusLoad = (await import(FOCUS_LOAD_MOD)) as {
+  runFocusAction: (
+    action: (mod: unknown, guard: { visit: number; who: string | null }) => void | Promise<void>,
+    opts?: { fallbackToUnfocused?: boolean },
+  ) => Promise<boolean>;
+};
+const focus = (await import(FOCUS_STATE_MOD)) as {
+  focusOn: { value: { id: string; who: string } | null };
+  focusHead: { value: unknown };
+  focusLoading: { value: boolean };
+  focusShown: { value: boolean };
+  setFocus: (pair: readonly [string, string] | null) => void;
+};
+const kinds = (await import(KINDS_MOD)) as {
+  canFocusFolder: (atom: Record<string, unknown> | null | undefined, parent?: Record<string, unknown>) => boolean;
+};
+const state = (await import(STATE_MOD)) as {
+  me: { value: { id: string; name: string; directory: string | null } | null };
+  told: { value: boolean };
+  notice: { value: { text: string; tone: string } | null };
+  place: { value: string };
+  atomsBin: { value: boolean };
+  atomsOpen: { value: boolean };
+  way: { value: Array<Record<string, unknown>> };
+  watchedFolderIds: { value: string[] };
+  forget: () => void;
+};
+const { crumbsOf } = (await import(CHROME_MOD)) as {
+  crumbsOf: (path: Array<Record<string, unknown>>) => Array<{ key: string; label: string; current?: boolean; onClick?: () => void }>;
+};
+const actions = (await import(ACTIONS_MOD)) as {
+  resolveActionsForTargets: (targets: Array<{ atom: Record<string, unknown>; path: Array<Record<string, unknown>> }>, opts?: { showShortcuts?: boolean }) => Promise<Array<{ id: string; items: Array<{ id: string; label: string; shortcut?: string }> }>>;
+};
+const store = (await import(STORE_MOD)) as {
+  expandedIds: { value: Set<string> };
+  shownFolderIds: () => string[];
+  visibleExpandedInFocus: (focusId: string, expanded: ReadonlySet<string>) => string[];
+};
+const { Shell } = (await import(SHELL_MOD)) as { Shell: unknown };
+const prefs = (await import(PREFS_MOD)) as { atomsView: { value: string } };
+
+const flush = async () => {
+  await Promise.resolve();
+  await new Promise(r => setTimeout(r, 0));
+  await Promise.resolve();
+};
+
+const dir = { id: "Dir000000001", name: "My Atoms", type: "atom.user.directory", updated_at: "2026-01-01T00:00:00Z" };
+const folder = { id: "Fol000000001", name: "Renovation", type: "atom.folder", parent_id: dir.id, updated_at: "2026-01-01T00:00:00Z" };
+const sub = { id: "Sub000000001", name: "Kitchen", type: "atom.folder", parent_id: folder.id, updated_at: "2026-01-01T00:00:00Z" };
+const doc = { id: "Doc000000001", name: "Plan.md", type: "atom.file.markdown", parent_id: folder.id, updated_at: "2026-01-01T00:00:00Z" };
+const stub = { id: "Stb000000001", name: "Hidden", type: "atom.folder" };
+const sys = { id: "Sys000000001", name: "system", type: "atom.folder", urn: "system", updated_at: "2026-01-01T00:00:00Z" };
+const vault = { id: "Vlt000000001", name: "vault", type: "vault", urn: "vault", updated_at: "2026-01-01T00:00:00Z" };
+const agents = { id: "Agt000000001", name: "agents", type: "agents", urn: "agents", updated_at: "2026-01-01T00:00:00Z" };
+const held = { id: "Hld000000001", name: "held", type: "held", urn: "held", updated_at: "2026-01-01T00:00:00Z" };
+
+let mount: FakeElement;
+
+beforeEach(() => {
+  platform = "MacIntel";
+  widthPx = 1280;
+  fakeBody.childNodes = [];
+  mount = new FakeElement("div");
+  fakeBody.appendChild(mount);
+  fakeDoc.activeElement = fakeBody;
+  state.forget();
+  focus.setFocus(null);
+  focus.focusHead.value = null;
+  focus.focusLoading.value = false;
+  state.told.value = true;
+  state.me.value = { id: "Usr000000001", name: "Ada", directory: dir.id };
+  state.place.value = "atoms";
+  state.atomsBin.value = false;
+  state.atomsOpen.value = false;
+  state.way.value = [dir, folder];
+  prefs.atomsView.value = "explorer";
+  store.expandedIds.value = new Set([dir.id, folder.id]);
+});
+
+afterAll(() => {
+  for (const id of rafTimers) clearTimeout(id);
+  rafTimers.clear();
+  globalThis.fetch = origFetch;
+  restoreGlobals();
+  if (savedNav) Object.defineProperty(globalThis, "navigator", savedNav);
+  else delete (globalThis as Record<string, unknown>).navigator;
+  if (savedRaf) Object.defineProperty(globalThis, "requestAnimationFrame", savedRaf);
+  else delete (globalThis as Record<string, unknown>).requestAnimationFrame;
+  if (savedCaf) Object.defineProperty(globalThis, "cancelAnimationFrame", savedCaf);
+  else delete (globalThis as Record<string, unknown>).cancelAnimationFrame;
+  if (savedCss) Object.defineProperty(globalThis, "CSS", savedCss);
+  else delete (globalThis as Record<string, unknown>).CSS;
+});
+
+describe("5c (b) Focus Atoms integration", () => {
+  test("canFocusFolder allows readable normal folders and rejects protected folders, documents, and W7 stubs", () => {
+    expect(kinds.canFocusFolder(folder, dir)).toBe(true);
+    expect(kinds.canFocusFolder(dir, undefined)).toBe(true);
+    expect(kinds.canFocusFolder(vault, sys)).toBe(false);
+    expect(kinds.canFocusFolder(agents, sys)).toBe(false);
+    expect(kinds.canFocusFolder(held, sys)).toBe(false);
+    expect(kinds.canFocusFolder({ id: "Sec000000001", name: "tokens", type: "atom.folder", updated_at: "2026-01-01T00:00:00Z" }, sys)).toBe(false);
+    expect(kinds.canFocusFolder(doc, folder)).toBe(false);
+    expect(kinds.canFocusFolder(stub, dir)).toBe(false);
+    expect(kinds.canFocusFolder(null, dir)).toBe(false);
+  });
+
+  test("crumbsOf hides crumbs at the focused folder and starts at it when deeper", () => {
+    expect(crumbsOf([dir, folder]).map(c => c.label)).toEqual(["Atoms", "My Atoms", "Renovation"]);
+    focus.setFocus([folder.id, "Usr000000001"]);
+    expect(crumbsOf([dir, folder])).toEqual([]);
+    const deep = crumbsOf([dir, folder, sub]);
+    expect(deep.map(c => c.label)).toEqual(["Renovation", "Kitchen"]);
+    expect(typeof deep[0]!.onClick).toBe("function");
+    expect(deep[1]!.current).toBe(true);
+  });
+
+  test("resolveActionsForTargets offers Focus/Leave Focus only on eligible single non-Bin folders with Apple-only ⌥F", async () => {
+    const macGroups = await actions.resolveActionsForTargets([{ atom: folder, path: [dir, folder] }], { showShortcuts: true });
+    expect(macGroups[0]!.items.find(i => i.id === "focus")).toEqual({ id: "focus", label: "Focus", shortcut: "⌥F" });
+
+    platform = "Linux x86_64";
+    const linuxGroups = await actions.resolveActionsForTargets([{ atom: folder, path: [dir, folder] }], { showShortcuts: true });
+    expect(linuxGroups[0]!.items.find(i => i.id === "focus")).toEqual({ id: "focus", label: "Focus", shortcut: undefined });
+
+    focus.setFocus([folder.id, "Usr000000001"]);
+    const leaveGroups = await actions.resolveActionsForTargets([{ atom: folder, path: [dir, folder] }], { showShortcuts: true });
+    expect(leaveGroups[0]!.items.find(i => i.id === "leave-focus")?.label).toBe("Leave Focus");
+
+    focus.setFocus(null);
+    const vaultGroups = await actions.resolveActionsForTargets([{ atom: vault, path: [sys, vault] }], { showShortcuts: true });
+    expect(vaultGroups.flatMap(g => g.items).some(i => i.id === "focus" || i.id === "leave-focus")).toBe(false);
+
+    const docGroups = await actions.resolveActionsForTargets([{ atom: doc, path: [dir, folder, doc] }], { showShortcuts: true });
+    expect(docGroups.flatMap(g => g.items).some(i => i.id === "focus" || i.id === "leave-focus")).toBe(false);
+
+    const multiGroups = await actions.resolveActionsForTargets(
+      [
+        { atom: folder, path: [dir, folder] },
+        { atom: sub, path: [dir, folder, sub] },
+      ],
+      { showShortcuts: true },
+    );
+    expect(multiGroups.flatMap(g => g.items).some(i => i.id === "focus" || i.id === "leave-focus")).toBe(false);
+
+    state.atomsBin.value = true;
+    const binGroups = await actions.resolveActionsForTargets([{ atom: folder, path: [dir, folder] }], { showShortcuts: true });
+    expect(binGroups.flatMap(g => g.items).some(i => i.id === "focus" || i.id === "leave-focus")).toBe(false);
+  });
+
+  test("FocusHead hides Show all while loading and retries failed list in place via Try again", async () => {
+    let calls = 0;
+    let rejectLoad!: (e: Error) => void;
+    let resolveLoad!: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
+    const loader = () => {
+      calls++;
+      if (calls === 1) return new Promise<Array<{ id: string; name: string; current?: boolean }>>((_res, rej) => { rejectLoad = rej; });
+      return new Promise<Array<{ id: string; name: string; current?: boolean }>>(res => { resolveLoad = res; });
+    };
+
+    render(
+      h(FocusHead, {
+        name: "Renovation",
+        neighbours: loader,
+        failedLabel: "Couldn’t load the folders beside this one.",
+        loadedLabel: (n: number) => (n === 1 ? "1 folder" : `${n} folders`),
+        retryLabel: "Try again",
+        showAll: { label: "Show all", onSelect: () => {} },
+        onLeave: () => {},
+      }),
+      mount,
+    );
+    await flush();
+
+    mount.querySelector(".focus-title-btn")!.click();
+    await flush();
+    const loadingLabels = mount.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]').map(el => el.textContent.trim());
+    expect(loadingLabels).toEqual(["Loading…"]);
+    expect(announceMod.announced.value?.text).toBe("Loading…");
+
+    rejectLoad(new Error("boom"));
+    await flush();
+    const failedLabels = mount.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]').map(el => el.textContent.trim());
+    expect(failedLabels).toEqual(["Couldn’t load the folders beside this one.", "Try again", "Show all"]);
+    expect(announceMod.announced.value?.text).toBe("Couldn’t load the folders beside this one.");
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Try again");
+
+    const retryBtn = mount.querySelectorAll('[role="menuitem"]').find(el => el.textContent.trim() === "Try again")!;
+    retryBtn.click();
+    await flush();
+    expect(calls).toBe(2);
+    expect(mount.querySelector('[role="menu"]')).not.toBeNull();
+    expect(mount.querySelectorAll('[role="menuitem"]').map(el => el.textContent.trim())).toEqual(["Loading…"]);
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Loading…");
+    expect(announceMod.announced.value?.text).toBe("Loading…");
+
+    resolveLoad([{ id: folder.id, name: "Renovation", current: true }]);
+    await flush();
+    const okLabels = mount.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]').map(el => el.textContent.trim());
+    expect(okLabels).toEqual(["Renovation", "Show all"]);
+    expect(mount.querySelector('[role="menu"]')).not.toBeNull();
+    expect(fakeDoc.activeElement?.getAttribute("aria-checked")).toBe("true");
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Renovation");
+    expect(announceMod.announced.value?.text).toBe("1 folder");
+  });
+
+  test("runFocusAction propagates action errors without disguising them as chunk load failures, and sign-out clears notices cleanly", async () => {
+    state.notice.value = null;
+    await expect(
+      focusLoad.runFocusAction(() => {
+        throw new Error("action boom");
+      }),
+    ).rejects.toThrow("action boom");
+    expect(state.notice.value).toBeNull();
+
+    announceMod.announced.value = { text: "Loading…", seq: 1 };
+    announceMod.forgetShellNotices();
+    expect(announceMod.announced.value).toBeNull();
+  });
+
+  test("Explorer watchedFolderIds and shownFolderIds exclude outside folders in Focus without clearing expandedIds", async () => {
+    store.expandedIds.value = new Set([dir.id, "Outside00001", folder.id]);
+    focus.setFocus([folder.id, "Usr000000001"]);
+    await flush();
+    expect(state.watchedFolderIds.value).toEqual([folder.id]);
+    expect(store.shownFolderIds()).toEqual([folder.id]);
+    expect(store.expandedIds.value.has(dir.id)).toBe(true);
+    expect(store.expandedIds.value.has("Outside00001")).toBe(true);
+    expect(store.visibleExpandedInFocus(folder.id, store.expandedIds.value)).toEqual([folder.id]);
+  });
+
+  test("Shell keeps .focus-on off and hides SideBar/TabBar while Focus chunk is held", async () => {
+    render(h(Shell, null), mount);
+    await flush();
+    focus.setFocus([folder.id, "Usr000000001"]);
+    await flush();
+
+    const shellEl = mount.querySelector(".shell")!;
+    const deskEl = mount.querySelector(".focus-desk")!;
+    expect(shellEl.className).toBe("shell wide focus-wait");
+    expect(deskEl.className).toBe("focus-desk");
+    expect(mount.querySelector(".side-bar")).toBeNull();
+
+    focus.focusHead.value = () => null;
+    await flush();
+    expect(shellEl.className).toBe("shell wide focus");
+    expect(deskEl.className).toBe("focus-desk focus-on");
+    expect(mount.querySelector(".side-bar")).toBeNull();
+  });
+});
