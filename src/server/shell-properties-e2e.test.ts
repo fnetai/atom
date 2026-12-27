@@ -151,6 +151,15 @@ async function waitFrame(p: Page, readyExpr: string, label = "current frame"): P
   throw new Error(`Frame did not satisfy ${readyExpr} for ${label} (${last})`);
 }
 
+/** Presses a note in the tree and waits until its own frame stands in place of the one before. */
+async function pressNoteAndWaitFrame(p: Page, id: Id, readyExpr: string, label: string): Promise<void> {
+  const shown = `document.querySelector(".frame-host iframe[data-frame-state='shown']")?.src`;
+  const before = await p.evaluate<string | null>(`${shown} ?? null`);
+  expect(await clickWhen(p, `document.querySelector('[data-tree-id="${id}"]')`)).toBe(true);
+  expect(await p.until(`(() => { const now = ${shown}; return now !== undefined && now !== ${JSON.stringify(before)}; })()`)).toBe(true);
+  await waitFrame(p, readyExpr, label);
+}
+
 async function openAndWaitFrame(p: Page, id: Id | undefined, readyExpr: string): Promise<void> {
   if (!id) throw new Error(`Missing atom id for ${readyExpr}`);
   await p.go(`${origin}/atoms/${id}`);
@@ -998,9 +1007,9 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
           await p.until(`document.querySelector('[data-tree-id="${ids.six}"]') !== null`);
         }
       }
-      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${ids.six}"]')`)).toBe(true);
-      await waitFrame(
+      await pressNoteAndWaitFrame(
         p,
+        ids.six!,
         `document.querySelectorAll(".md-prop-row").length === 6 && document.querySelector('[data-role="properties-toggle"]')?.getAttribute("aria-expanded") === "true"`,
         "same-page second opening",
       );
@@ -1021,20 +1030,16 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     await p.go(`${origin}/atoms/${folderId}`);
     expect(await clickWhen(p, `[...document.querySelectorAll(".atoms-bar-actions .button.quiet")].find(b => b.textContent.trim() === "Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && !document.documentElement.hasAttribute("data-move")`)).toBe(true);
-    // The note read before still stands in its frame: ask only the frame that takes its place.
-    const before = await p.evaluate<string | null>(`document.querySelector(".frame-host iframe[data-frame-state='shown']")?.src ?? null`);
-    expect(await clickWhen(p, `document.querySelector('[data-tree-id="${ids.four}"]')`)).toBe(true);
-    expect(
-      await p.until(`(() => { const now = document.querySelector(".frame-host iframe[data-frame-state='shown']")?.src; return now !== undefined && now !== ${JSON.stringify(before)}; })()`),
-    ).toBe(true);
-    await waitFrame(p, `document.querySelectorAll(".md-prop-row").length === 4`, "Focus note properties");
-    const readerLabels = await frameEval<string[]>(p, `[...document.querySelectorAll(".md-prop-row dt")].map(el => el.textContent.trim())`);
-    expect(readerLabels).toEqual(["version", "zip", "done", "due"]);
+    await pressNoteAndWaitFrame(p, ids.four!, `document.querySelectorAll(".md-prop-row").length === 4`, "Focus note properties");
+    const rowsOf = (row: string) =>
+      `[...document.querySelectorAll('${row}')].map(r => [r.querySelector("dt").textContent.trim(), [...r.querySelectorAll("dd > :not([hidden])")].map(el => el.textContent).join("").trim()])`;
+    const inReader = await frameEval<[string, string][]>(p, rowsOf(".md-prop-row"));
+    expect(inReader.map(([name]) => name)).toEqual(["version", "zip", "done", "due"]);
+    expect(inReader.every(([, value]) => value !== "")).toBe(true);
 
     await ensureInfoOpen(p);
     expect(await p.until(`document.querySelectorAll(".inspector .fields.properties .field-row").length === 4`)).toBe(true);
-    const infoLabels = await p.evaluate<string[]>(`[...document.querySelectorAll(".inspector .fields.properties .field-row dt")].map(el => el.textContent.trim())`);
-    expect(infoLabels).toEqual(readerLabels);
+    expect(await p.evaluate<[string, string][]>(rowsOf(".inspector .fields.properties .field-row"))).toEqual(inReader);
 
     expect(await clickWhen(p, `[...document.querySelectorAll(".focus-desk button")].find(b => b.textContent.trim() === "Leave Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null && document.querySelector(".side-bar") !== null && !document.documentElement.hasAttribute("data-move")`)).toBe(true);
