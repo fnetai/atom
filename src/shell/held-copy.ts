@@ -3,7 +3,6 @@
 
 import { heldAtomLabel, type HeldCallItem } from "./held-title";
 import { asWords } from "./wording";
-export { ANSWER_SETTLE_MS } from "./answer-guard";
 export {
   heldAtomLabel,
   heldCallSentence,
