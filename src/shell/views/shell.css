@@ -47,9 +47,12 @@
   pointer-events: none;
   z-index: 1;
 }
+/* Iframes are positioned relative to `.frame-host` by `syncGeometry` (`frame-host.ts`); leaving
+   top at 0 avoids clipping under multi-line phone titles, desk banners, or update banners while
+   clipping the bottom and side corners to the sheet. */
 .shell.focus .frame-host {
-  inset: calc(var(--focus-head) + var(--focus-room)) var(--focus-room) var(--focus-room);
-  border-radius: var(--focus-radius);
+  inset: 0 var(--focus-room) var(--focus-room);
+  border-radius: 0 0 var(--focus-radius) var(--focus-radius);
   overflow: hidden;
 }
 .frame-host > iframe[data-frame-state="shown"] {

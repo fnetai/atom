@@ -4,7 +4,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
 
-let widthPx = 1280;
+// Load narrow on purpose: verifies FOCUS_ROOM never depends on initial window width.
+let widthPx = 390;
 const mqListeners: Array<{ query: string; fn: (ev: { matches: boolean }) => void }> = [];
 
 function matchesQuery(query: string): boolean {
@@ -39,6 +40,13 @@ const restoreGlobals = installShellGlobals({
       removeEventListener: () => {},
     }),
   },
+  getComputedStyle: () => ({
+    getPropertyValue: (name: string) => {
+      if (name === "--focus-room") return widthPx < 700 ? "0.5rem" : "1.25rem";
+      if (name === "--focus-room-wide") return "1.25rem";
+      return "";
+    },
+  }),
 });
 
 Object.defineProperty(globalThis, "requestAnimationFrame", { value: (fn: () => void) => (fn(), 1), configurable: true, writable: true });
@@ -108,8 +116,15 @@ describe("Focus layout third case and focusShown", () => {
     expect(focus.focusShown.value).toBe(false);
   });
 
-  test("rail, columns, explorerCanSplit, and listPanelDefault use window minus Focus room", () => {
-    // At 1056px: whole sidebar leaves < 62.5rem (so rail=true, columns=false without Focus if rail=false? Check 1152px too).
+  test("rail, columns, explorerCanSplit, and listPanelDefault use window minus Focus room (load narrow, widen)", () => {
+    // Loaded narrow (390px, --focus-room: 0.5rem); widening must still use wide Focus room (2.5rem = 40px).
+    focus.setFocus(["f1", "u1"]);
+    setWidth(1024); // 64em: 64 - 2.5 = 61.5em (< 62.5em) -> false (would be true if 1rem were cached!)
+    expect(layout.columns.value).toBe(false);
+    setWidth(1040); // 65em: 65 - 2.5 = 62.5em -> true
+    expect(layout.columns.value).toBe(true);
+
+    focus.setFocus(null);
     // At 1152px (72em):
     //   without Focus: whole sidebar 15em leaves 57em (< 62.5em) -> rail=true, listPanelDefault=false (needs 68.75+4.25=73em = 1168px)
     //   with Focus: 72em - 2.5em = 69.5em (>= 68.75em) -> rail=false, columns=true, listPanelDefault=true!

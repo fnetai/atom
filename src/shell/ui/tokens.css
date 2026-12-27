@@ -125,7 +125,8 @@
   /* Focus: calm single-item desk and raised sheet */
   --desk: #dcdce3;
   --focus-edge: #c8c8d2;
-  --focus-room: 1.25rem;
+  --focus-room-wide: 1.25rem;
+  --focus-room: var(--focus-room-wide);
   --focus-radius: var(--radius-large);
   --focus-head: 3rem;
   --focus-shadow: 0 0.125rem 0.375rem rgb(0 0 0 / 0.08), 0 0.75rem 2rem rgb(0 0 0 / 0.12);

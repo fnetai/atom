@@ -171,6 +171,7 @@ const state = (await import(STATE_MOD)) as {
   me: Sig<{ id: string; name: string; directory: string | null } | null>;
   place: Sig<string>;
   atomsBin: Sig<boolean>;
+  opened: Sig<Record<string, unknown> | null>;
   way: Sig<Array<{ id: string; name: string; type: string }>>;
   forget: () => void;
 };
@@ -256,5 +257,30 @@ describe("Shell Focus wrapper keeps exact element tree", () => {
     await flush();
     expect(shellEl.className).toBe("shell narrow");
     expect(mount.querySelector(el => hasClass(el, "tab-bar"))).not.toBeNull();
+  });
+
+  test("standaloneApp stays outside Focus desk/frame-host inset until 5c wraps it in the sheet", async () => {
+    render(h(Shell, null), mount);
+    await flush();
+    const shellEl = mount.querySelector(el => hasClass(el, "shell"))!;
+    focus.setFocus(["f1", "u1"]);
+    await flush();
+    expect(shellEl.className).toBe("shell wide focus");
+
+    state.opened.value = {
+      embedded: false,
+      app: { id: "app-1", scope: "s", name: "App", version: "1.0.0", grants: [] },
+      atom: { id: "f1", name: "Renovation", type: "atom.folder" },
+      back: "Renovation",
+      frame: "http://localhost:4280/f",
+      token: "tok",
+    };
+    await flush();
+    expect(shellEl.className).toBe("shell wide");
+    expect(mount.querySelector(el => hasClass(el, "side-bar"))).not.toBeNull();
+
+    state.opened.value = null;
+    await flush();
+    expect(shellEl.className).toBe("shell wide focus");
   });
 });

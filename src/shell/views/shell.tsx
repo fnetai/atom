@@ -239,8 +239,10 @@ export function Shell() {
     { id: "you", label: "You", icon: <PersonIcon />, current: (place.value === "you" || place.value === "settings") && opened.value === null, onClick: go("you") },
   ];
   const railed = rail.value;
-  const inFocus = focusShown.value;
   const standaloneApp = opened.value !== null && opened.value.embedded !== true;
+  // Until 5c wraps both Atoms and standalone AppView inside the Focus sheet, keep standalone frames
+  // out of Focus's desk and frame-host inset so they never sit without a sheet or title.
+  const inFocus = focusShown.value && !standaloneApp;
   const view =
     standaloneApp ? (
       <AppView opened={opened.value!} />

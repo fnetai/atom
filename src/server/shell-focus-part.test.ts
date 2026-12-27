@@ -126,6 +126,15 @@ class FakeElement extends FakeNode {
   focus(): void {
     fakeDoc.activeElement = this;
   }
+  closest(selector: string): FakeElement | null {
+    let cur: FakeNode | null = this;
+    while (cur instanceof FakeElement) {
+      if (selector.includes('[role="menu"]') && cur.getAttribute("role") === "menu") return cur;
+      if (selector.startsWith(".") && (cur.getAttribute("class") ?? "").split(/\s+/).includes(selector.slice(1))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
   dispatch(type: string, extra: Record<string, unknown> = {}): void {
     const ev = { type, target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...extra };
     for (const fn of [...(this.listeners.get(type) ?? [])]) fn.call(this, ev);
@@ -416,7 +425,8 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
 
     const btn = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
 
-    // First press fails: menu says so instead of pretending empty.
+    // First press fails (focus on title button, matching real browser click): menu says so instead of pretending empty.
+    btn.focus();
     btn.dispatch("click");
     await flush();
     expect(calls).toBe(1);
@@ -444,11 +454,57 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     release([]);
     await flush();
 
-    // Empty list without showAll drops the menu button to a plain h1 and keeps focus on it.
+    // Empty list without showAll drops the menu button to a plain h1 and keeps focus on it when focus stayed in menu/title.
     expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
     const h1 = mount.querySelector(el => el.tagName === "H1")!;
     expect(h1.textContent).toBe("Chapter 4 — Optics");
     expect(fakeDoc.activeElement).toBe(h1);
+
+    // Re-rendering with a new inline neighbours arrow keeps knownEmpty (button does not flicker back).
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 4 — Optics",
+          neighbours: () => Promise.resolve([{ id: "ch4", name: "Chapter 4 — Optics", current: true }]),
+          onLeave: () => {},
+        },
+        h("p", { class: "body" }, "Body"),
+      ),
+      mount as any,
+    );
+    await flush();
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
+
+    // Changing name/menuKey resets knownEmpty so a fresh button appears.
+    let releaseLate!: (list: Array<{ id: string; name: string }>) => void;
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 5 — Quantum",
+          neighbours: () => new Promise(r => { releaseLate = r; }),
+          onLeave: () => {},
+        },
+        h("p", { class: "body" }, "Body"),
+      ),
+      mount as any,
+    );
+    await flush();
+    const btn2 = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    expect(btn2).not.toBeNull();
+
+    // If the person moved focus elsewhere while neighbours() was pending, empty result must NOT steal focus.
+    btn2.dispatch("click");
+    await flush();
+    const leaveBtn = mount.querySelector(el => (el.getAttribute("class") ?? "").includes("focus-leave"))!;
+    leaveBtn.focus();
+    releaseLate([]);
+    await flush();
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
+    expect(fakeDoc.activeElement).toBe(leaveBtn);
   });
 
   test("motion.ts allows 'focus' view transition even when columns is true", () => {

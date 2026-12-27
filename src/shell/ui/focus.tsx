@@ -3,6 +3,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { canApplyLateFocus } from "../late-focus";
 import { ActionMenu, type ActionMenuGroup } from "./action-menu";
 import { ChevronDownIcon } from "./icons";
 import { sideBar } from "./layout";
@@ -16,6 +17,8 @@ export interface FocusNeighbour {
 export interface FocusProps {
   active?: boolean;
   name: string;
+  /** Explicit identity key for resetting cached empty-menu state (defaults to `name`). */
+  menuKey?: string;
   neighbours?: readonly FocusNeighbour[] | (() => Promise<readonly FocusNeighbour[]> | readonly FocusNeighbour[]);
   showAll?: { label: string; onSelect: () => void };
   onChoose?: (id: string) => void;
@@ -29,6 +32,7 @@ export interface FocusProps {
 export function Focus({
   active = true,
   name,
+  menuKey,
   neighbours,
   showAll,
   onChoose,
@@ -44,14 +48,13 @@ export function Focus({
   const [items, setItems] = useState<readonly FocusNeighbour[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [knownEmpty, setKnownEmpty] = useState(false);
+  const [knownEmptyFor, setKnownEmptyFor] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+  const emptyKey = menuKey ?? name;
+  const emptyKeyRef = useRef(emptyKey);
+  emptyKeyRef.current = emptyKey;
   const staticEmpty = Array.isArray(neighbours) && neighbours.length === 0 && showAll === undefined;
-  const hasNeighbours = neighbours !== undefined && !staticEmpty && !(knownEmpty && showAll === undefined);
-
-  useEffect(() => {
-    setKnownEmpty(false);
-  }, [name, neighbours, showAll]);
+  const hasNeighbours = neighbours !== undefined && !staticEmpty && !(knownEmptyFor === emptyKey && showAll === undefined);
 
   useEffect(() => {
     if (!active && menuOpen) {
@@ -76,8 +79,17 @@ export function Focus({
         setFailed(false);
         setLoading(false);
         setMenuOpen(false);
-        setKnownEmpty(true);
-        if (hadFocus && titleRef.current?.isConnected) titleRef.current.focus();
+        setKnownEmptyFor(emptyKeyRef.current);
+        if (
+          hadFocus &&
+          titleRef.current?.isConnected &&
+          canApplyLateFocus({
+            fromStart: false,
+            allowed: el => el === titleBtnRef.current || el.closest?.('[role="menu"]') != null,
+          })
+        ) {
+          titleRef.current.focus();
+        }
         return;
       }
       setItems(list);

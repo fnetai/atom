@@ -55,7 +55,8 @@ const SPLIT = 62.5;
 const EXPLORER_SPLIT = 42.5;
 const SIDE = token("--side-width", 15);
 const RAIL = token("--rail-width", token("--touch", 2.75) + 2 * token("--space-3", 0.75));
-const FOCUS_ROOM = 2 * token("--focus-room", 1.25);
+// Width-independent wide token so a page opened on a phone and widened keeps the desk Focus room.
+const FOCUS_ROOM = 2 * token("--focus-room-wide", 1.25);
 
 /**
  * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer that hovers: a side bar holds
