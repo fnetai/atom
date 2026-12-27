@@ -18,7 +18,6 @@ import { focusViewTitle, scheduleRefresh } from "../live";
 import { activity, activityTitle, me, notice, openFind } from "../state";
 import { AlertIcon, Banner, List, LiveBanner, Section, TopBar } from "../ui/components";
 import { Row } from "../ui/row";
-import { DetailPane } from "../ui/detail-pane";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
@@ -37,13 +36,11 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removeRetryable, setRemoveRetryable] = useState(true);
   const [removeForbidden, setRemoveForbidden] = useState(false);
-  const titleRef = useRef<HTMLHeadingElement>(null);
   const mountedRef = useRef(true);
   const pauseBusyRef = useRef(false);
   const removeBusyRef = useRef(false);
   const triggerId = item.trigger.id;
   const name = item.trigger.name;
-  const wide = sideBar.value;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -54,15 +51,6 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
 
   useEffect(() => {
     if (!split) refocusPending();
-  }, [split, triggerId]);
-
-  useEffect(() => {
-    if (split) return;
-    const el = titleRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const obs = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
-    obs.observe(el);
-    return () => obs.disconnect();
   }, [split, triggerId]);
 
   // AC11, MK10: when 403 removes primary button, move focus cleanly to the "OK" dismiss button.
@@ -184,44 +172,8 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
 
   return (
     <>
-      {!split ? (
-        <TopBar
-          title={scrolled ? <bdi dir="auto">{plainShown(name)}</bdi> : ""}
-          heading={false}
-          quiet={!scrolled}
-          back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
-          search={!wide ? openFind : undefined}
-        />
-      ) : null}
-      <DetailPane split={split} id={`activity:trigger:${triggerId}`} label={plainShown(name)}>
-        <div class="activity-detail">
-          {!split ? <LiveBanner /> : null}
-          {!split && notice.value ? <Banner tone={notice.value.tone}>{notice.value.text}</Banner> : null}
-          <div class="activity-head">
-            <p class={`activity-status-line ${item.kind === "invalid" ? "act-tone-danger" : item.off ? "act-tone-soft" : "act-tone-accent"}`}>
-              {item.kind === "invalid" ? (
-                <span class="act-icon-wrap act-tone-danger" aria-hidden="true">
-                  <AlertIcon />
-                </span>
-              ) : item.kind === "change" ? (
-                <BoltIcon muted={item.off} />
-              ) : (
-                <ClockIcon muted={item.off} />
-              )}
-              <span>{statusLabel}</span>
-            </p>
-            {split ? (
-              <h2 class="activity-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(name)}</bdi>
-              </h2>
-            ) : (
-              <h1 class="activity-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(name)}</bdi>
-              </h1>
-            )}
-          </div>
-
-          {last?.missed === true ? <Banner tone="info">Some earlier changes may have been missed.</Banner> : null}
+      <div class="activity-detail">
+        {last?.missed === true ? <Banner tone="info">Some earlier changes may have been missed.</Banner> : null}
 
           <KeyValue
             look="rows"
@@ -360,13 +312,12 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
             </List>
           ) : null}
 
-          {item.can_delete === true ? (
-            <List label="Remove trigger" inset>
-              <Row action="danger" title="Remove trigger" onClick={openRemove} />
-            </List>
-          ) : null}
-        </div>
-      </DetailPane>
+        {item.can_delete === true ? (
+          <List label="Remove trigger" inset>
+            <Row action="danger" title="Remove trigger" onClick={openRemove} />
+          </List>
+        ) : null}
+      </div>
 
       {removeOpen ? (
         <Sheet

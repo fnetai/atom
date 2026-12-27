@@ -2,6 +2,7 @@
 // NEVER reads or includes `item.reason`. Kept in lazy chunks (SH4).
 
 import { heldAtomLabel, type HeldCallItem } from "./held-title";
+import { asWords } from "./wording";
 export {
   heldAtomLabel,
   heldCallSentence,
@@ -9,12 +10,33 @@ export {
   waitingTitle,
   type HeldCallAction,
   type HeldCallItem,
+  type HeldRequest,
   type HeldSentenceParts,
   type HeldTouch,
   type HeldTouchAtom,
   type HeldTouchDiff,
   type HeldTouchPair,
 } from "./held-title";
+
+/** Server-computed file metadata fields tucked behind Details for file atoms. */
+export const FILE_META_KEYS = new Set(["sha256", "size", "frontmatter_error", "encoding"]);
+
+const DEFAULT_CONTENT_TYPES: Record<string, readonly string[]> = {
+  "atom.file": ["text/plain"],
+  "atom.file.text": ["text/plain"],
+  "atom.file.markdown": ["text/markdown"],
+  "atom.file.json": ["application/json"],
+  "atom.file.yaml": ["application/yaml"],
+};
+
+/** True when a caller-chosen file field on create matches the type's normal default. */
+export function isDefaultCreateFileField(type: string | undefined, key: string, value: string): boolean {
+  if (key === "content_type") {
+    const allowed = type ? DEFAULT_CONTENT_TYPES[type] : undefined;
+    return allowed !== undefined && allowed.includes(value);
+  }
+  return false;
+}
 
 const U_PLACE = "a place you can’t see";
 
@@ -24,16 +46,32 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
   const a = i.action;
   if (a === "delete") {
     const n = t.descendants ?? 0;
-    if (t.descendants_more) return `and more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`;
-    return n === 1 ? "and 1 atom inside it" : n > 1 ? `and ${n.toLocaleString("en")} atoms inside it` : "";
+    if (t.descendants_more) return `And more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`;
+    return n === 1 ? "And 1 atom inside it" : n > 1 ? `And ${n.toLocaleString("en")} atoms inside it` : "";
   }
-  if (a === "move") return t.to ? `to “${heldAtomLabel(t.to, d)}”` : `to ${U_PLACE}`;
-  if (a === "create") return t.parent ? `in “${heldAtomLabel(t.parent, d)}”` : `in ${U_PLACE}`;
+  if (a === "move") return t.to ? `To “${heldAtomLabel(t.to, d)}”` : `To ${U_PLACE}`;
+  if (a === "create") {
+    if (t.copy) return t.parent ? `To “${heldAtomLabel(t.parent, d)}”` : `To ${U_PLACE}`;
+    return t.parent ? `In “${heldAtomLabel(t.parent, d)}”` : `In ${U_PLACE}`;
+  }
   if (a === "update") {
-    const n = t.fields?.length ?? 0;
-    return !n ? "" : n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;
+    const fields = t.fields ?? [];
+    if (!fields.length) return "";
+    const isFile = t.atom?.type?.startsWith("atom.file") ?? false;
+    const visible = isFile ? fields.filter(f => !FILE_META_KEYS.has(f.key)) : fields;
+    if (!t.fields_more && visible.length === 1) {
+      const k = visible[0]!.key;
+      return isFile && k === "text" ? "Changes the text" : `Changes ${asWords(k).toLowerCase()}`;
+    }
+    if (!t.fields_more && visible.length === 2) {
+      const first = isFile && visible[0]!.key === "text" ? "text" : asWords(visible[0]!.key).toLowerCase();
+      const second = isFile && visible[1]!.key === "text" ? "text" : asWords(visible[1]!.key).toLowerCase();
+      return `Changes ${first} and ${second}`;
+    }
+    const n = visible.length > 0 ? visible.length : fields.length;
+    return n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;
   }
-  if (a === "run") return [t.entry, t.version ? `v${t.version}` : ""].filter(Boolean).join(" ");
+  if (a === "run") return [t.entry, t.version ? `Version ${t.version}` : ""].filter(Boolean).join(" ");
   return [t.name ? `“${t.name}”` : "", t.entry].filter(Boolean).join(" · ");
 }
 
@@ -46,7 +84,7 @@ export function heldDeleteConsequence(item: HeldCallItem): string {
   return item.touch.descendants_more || desc > 0 ? "They go to the Bin for 30 days." : "It goes to the Bin for 30 days.";
 }
 
-/** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Delete", "Move", etc.). */
+/** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Copy", "Move", etc.). */
 export function heldCallPrimaryLabel(item: HeldCallItem): string {
   switch (item.action) {
     case "delete": {
@@ -58,7 +96,7 @@ export function heldCallPrimaryLabel(item: HeldCallItem): string {
     case "move":
       return "Move";
     case "create":
-      return "Create";
+      return item.touch.copy ? "Copy" : "Create";
     case "update":
       return "Update";
     case "run":

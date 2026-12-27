@@ -9,7 +9,7 @@ import { signal } from "@preact/signals";
 export function findViewTitle(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>(
-      ".main .phone-folder-title, .main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title",
+      ".main .phone-folder-title, .main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main h1.ld-detail-title",
     ) ??
     document.querySelector<HTMLElement>(".main .focus-title-btn, .main .focus-title:not(:has(.focus-title-btn))") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title")
@@ -108,8 +108,9 @@ export const embeddedExplorerActive = signal(false);
  * Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered (PA7).
  * State rule: set by navigation/store when drawing a place; cleared when consumed or refused by
  * `canApplyLateFocus`; cleared on route transitions (`address.ts`) and sign-out (`forget()`).
+ * Each request is an object of its own, so that a drawing answers the request it was drawn with and never a newer one.
  */
-export const pendingFocusChosen = signal(false);
+export const pendingFocusChosen = signal<object | false>(false);
 /** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
 /**

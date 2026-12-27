@@ -20,12 +20,24 @@
   align-self: center;
 }
 .ask-row-say {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-weight: 500;
+}
+.held-row-who {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.held-row-act {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
-  font-weight: 500;
 }
 /* AS12: deadline / timing on something asking for an answer must never be truncated: wrap cleanly onto a second line. */
 .ask-row .row-detail {
@@ -33,6 +45,16 @@
   overflow: visible;
   text-overflow: clip;
   overflow-wrap: anywhere;
+}
+.ask-row-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.ask-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ask-row-time {
   white-space: nowrap;

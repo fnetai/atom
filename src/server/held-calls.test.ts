@@ -642,6 +642,41 @@ describe("Agents Part 2a: held calls on the server (AG7–AG10, AG11, DI14)", ()
       expect(staleRun.body).toEqual({ error: "held_call.stale" });
       expect(() => readFileSync(logFile, "utf8")).toThrow(); // Flow NEVER ran!
 
+      // 4b) Stale move COUNT (child added inside folder between hold and allow) & EDIT (child edited inside) & legacy move without fields still answers!
+      const mvFolder1 = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.ownerDir, doc: { name: "mv-box-1", type: "atom.folder" } } })).body.id;
+      const mvDest = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.ownerDir, doc: { name: "mv-dest", type: "atom.folder" } } })).body.id;
+      const hcMvAdd = (await env.req("POST", `/api/v1/atoms/${mvFolder1}/move`, { token: ag.token, body: { parent_id: mvDest } })).body.held_call.id;
+      expect((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: mvFolder1, doc: { name: "added-kid", type: "atom" } } })).status).toBe(201);
+      const staleMvAdd = await env.req("POST", `/api/v1/held-calls/${hcMvAdd}/answer`, { session: env.owner, body: { answer: "allow" } });
+      expect(staleMvAdd.status).toBe(409);
+      expect(staleMvAdd.body).toEqual({ error: "held_call.stale" });
+      expect((await env.atom.kernel.get(mvFolder1))!.parent_id).toBe(env.ownerDir);
+
+      const mvFolder2 = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.ownerDir, doc: { name: "mv-box-2", type: "atom.folder" } } })).body.id;
+      const mvKid2 = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: mvFolder2, doc: { name: "kid-2", type: "atom", v: 1 } } })).body.id;
+      const hcMvEdit = (await env.req("POST", `/api/v1/atoms/${mvFolder2}/move`, { token: ag.token, body: { parent_id: mvDest } })).body.held_call.id;
+      expect((await env.req("PATCH", `/api/v1/atoms/${mvKid2}`, { session: env.owner, body: { doc: { name: "kid-2", type: "atom", v: 2 } } })).status).toBe(200);
+      const staleMvEdit = await env.req("POST", `/api/v1/held-calls/${hcMvEdit}/answer`, { session: env.owner, body: { answer: "allow" } });
+      expect(staleMvEdit.status).toBe(409);
+      expect(staleMvEdit.body).toEqual({ error: "held_call.stale" });
+      expect((await env.atom.kernel.get(mvFolder2))!.parent_id).toBe(env.ownerDir);
+
+      // Legacy held move without descendants/newest_change snapshot fields still answers `done`.
+      const mvFolder3 = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.ownerDir, doc: { name: "mv-box-3", type: "atom.folder" } } })).body.id;
+      const hcMvLegacy = (await env.req("POST", `/api/v1/atoms/${mvFolder3}/move`, { token: ag.token, body: { parent_id: mvDest } })).body.held_call.id as Id;
+      const legacyAtom = (await env.atom.kernel.get(hcMvLegacy))!;
+      const legacyDoc = { ...(legacyAtom.doc as Record<string, unknown>) };
+      const legacySnap = { ...(legacyDoc.snapshot as Record<string, unknown>) };
+      delete legacySnap.descendants;
+      delete legacySnap.descendants_more;
+      delete legacySnap.newest_change;
+      legacyDoc.snapshot = legacySnap;
+      await env.atom.kernel.update(hcMvLegacy, legacyDoc as any, env.owner.userId);
+      const okLegacy = await env.req("POST", `/api/v1/held-calls/${hcMvLegacy}/answer`, { session: env.owner, body: { answer: "allow" } });
+      expect(okLegacy.status).toBe(200);
+      expect(okLegacy.body).toMatchObject({ state: "ended", outcome: "done" });
+      expect((await env.atom.kernel.get(mvFolder3))!.parent_id).toBe(mvDest);
+
       // 5) Batch deletes: ONE fresh proof allows up to 10 deletes of ONE agent together (with mixed valid + stale)!
       env.advance(61_000);
       const agBatch = await env.makeAgent(env.owner, { name: "batch-agent" });

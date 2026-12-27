@@ -62,6 +62,7 @@ const PAIRS: [string, string, number][] = [
   ["danger", "pane", 4.5],
   ["danger", "ground", 4.5],
   ["danger", "raised", 4.5],
+  ["danger", "selected", 4.5],
   ["ink", "sheet-group", 4.5],
   ["soft", "sheet-group", 4.5],
   ["accent-ink", "sheet-group", 4.5],
@@ -369,11 +370,9 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       "atoms-phone.tsx": { count: 8, reason: "rows and phone edit pill/bars" },
       "changes.tsx": { count: 1, reason: "move-sheet back trigger" },
       "home-away.tsx": { count: 1, reason: "rows" },
-      "home-waiting.tsx": { count: 1, reason: "rows" },
       "home.tsx": { count: 1, reason: "rows" },
       "inspector.tsx": { count: 1, reason: "inside-row link" },
-      "vault.tsx": { count: 1, reason: "Show/Hide of a field" },
-      "waiting.tsx": { count: 1, reason: "group toggle row" },
+      "vault-sheets.tsx": { count: 1, reason: "Show/Hide of a field" },
       "you.tsx": { count: 4, reason: "rows and disclosure buttons" },
     };
     const errors: string[] = [];

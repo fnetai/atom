@@ -3,25 +3,17 @@
 
 import type { RefObject } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { agentShown } from "../../shared/agent-shown";
 import { go } from "../address";
-import { announce, plainShown } from "../announce";
+import { announce } from "../announce";
 import { isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
-import { askRowTime } from "../when-fully";
 import { NETWORK_FAILED, SESSION_ENDED } from "../common-words";
 import { submitHeldCallAnswer } from "../held-answer";
-import {
-  HELD_DONT_ALLOW,
-  heldAtomLabel,
-  heldCallPrimaryLabel,
-  heldCallSentence,
-  heldCallSentenceParts,
-  heldCallSubline,
-  heldDeleteConsequence,
-} from "../held-copy";
+import { ANSWER_SETTLE_MS, isAnswerGuarded, noteAnswerGiven, resetAnswerGuard, useGlobalAnswerGuard, useListShiftGuard } from "../answer-guard";
+import { HELD_DONT_ALLOW, heldCallSentence } from "../held-copy";
 import { focusViewTitle } from "../live";
 import { remoteSignOut } from "../session";
-import { Banner, Button, Chevron, List, Section } from "../ui/components";
-import { AgentIcon } from "../ui/agent-icon";
+import { Banner, Button, List, Section } from "../ui/components";
 import { columns } from "../ui/layout";
 import { AskRow } from "./ask-row";
 
@@ -37,19 +29,6 @@ interface SettledRow {
   tone: "info" | "failure";
   minHeightRem: number;
   sticky: boolean;
-}
-
-/** Delay before removing a cleanly answered inline row & cross-row double-tap lock window (AG14). */
-const INLINE_SETTLE_MS = 650;
-
-const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
-
-function heldSub(a: HeldCallItem, d?: string | null) {
-  const t = a.touch;
-  if (a.action === "move" && t.to) return <>to “{iso(heldAtomLabel(t.to, d))}”</>;
-  if (a.action === "create" && t.parent) return <>in “{iso(heldAtomLabel(t.parent, d))}”</>;
-  const s = heldCallSubline(a, d);
-  return s ? iso(s) : null;
 }
 
 export function HomeWaitingSection({
@@ -69,14 +48,14 @@ export function HomeWaitingSection({
 }) {
   const mountedRef = useRef(true);
   const inlineBusyRef = useRef(false);
-  const lastInlineAnswerAtRef = useRef(0);
   const settledTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const releaseCleanupsRef = useRef<Set<() => void>>(new Set());
-  const [inlineBusy, setInlineBusy] = useState<{ id: string; choice: "allow" | "refuse" } | null>(null);
+  const [inlineBusy, setInlineBusy] = useState<{ id: string; choice: "refuse" } | null>(null);
   const [inlineErr, setInlineErr] = useState<string | null>(null);
   const [settledRows, setSettledRows] = useState<Record<string, SettledRow>>({});
   const settledRowsRef = useRef<Record<string, SettledRow>>({});
   settledRowsRef.current = settledRows;
+  const globalGuarded = useGlobalAnswerGuard();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -119,7 +98,6 @@ export function HomeWaitingSection({
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
-      if (Object.keys(next).length === 0) lastInlineAnswerAtRef.current = 0;
       return next;
     });
     onDropLocal(id);
@@ -196,38 +174,26 @@ export function HomeWaitingSection({
           dismissSettledRow(id);
         };
         finishRemove();
-      }, INLINE_SETTLE_MS);
+      }, ANSWER_SETTLE_MS);
       settledTimersRef.current.set(id, timer);
     }
   }, [dismissSettledRow, pointerDownRef, waitingRef]);
 
-  const handleInlineHeldAction = async (item: HeldCallItem, index: number, choice: "allow" | "refuse") => {
+  const handleInlineRefuse = async (item: HeldCallItem, index: number) => {
     if (inlineBusyRef.current) return;
     if (item.id in settledRowsRef.current) return;
-    // Layout-independent double-tap guard: ignore presses on any other row's answer buttons during the settle window.
-    if (Date.now() - lastInlineAnswerAtRef.current < INLINE_SETTLE_MS) return;
-    if (choice === "allow" && item.needs_proof) {
-      // Proof-required deletes open the Waiting detail screen for fresh A27 passkey/password confirmation (AG10, AG14).
-      go({ place: "waiting", id: item.id }, {}, true, !columns.value ? "down" : null);
-      return;
-    }
+    // Layout-independent double-tap guard shared across Home and Waiting.
+    if (isAnswerGuarded() || isShifted()) return;
     inlineBusyRef.current = true;
-    lastInlineAnswerAtRef.current = Date.now();
+    noteAnswerGiven();
     setInlineErr(null);
-    setInlineBusy({ id: item.id, choice });
+    setInlineBusy({ id: item.id, choice: "refuse" });
     try {
-      const outcome = await submitHeldCallAnswer(item.id, choice);
+      const outcome = await submitHeldCallAnswer(item.id, "refuse");
       if (!mountedRef.current || outcome === null) return;
 
-      if (outcome.kind === "allowed") {
-        lastInlineAnswerAtRef.current = Date.now();
-        settleRowInPlace(item, index, "Allowed.", "info", false);
-        announce("Allowed.");
-        onRefresh();
-        return;
-      }
       if (outcome.kind === "refused") {
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         settleRowInPlace(item, index, "You didn’t allow it.", "info", false);
         announce("You didn’t allow it.");
         onRefresh();
@@ -237,13 +203,9 @@ export function HomeWaitingSection({
         remoteSignOut();
         return;
       }
-      if (outcome.kind === "needs_proof") {
-        go({ place: "waiting", id: item.id }, {}, true, !columns.value ? "down" : null);
-        return;
-      }
       if (outcome.kind === "gone") {
         // Answered elsewhere meanwhile — pin the settled row at its exact slot without shifting neighbours.
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         settleRowInPlace(item, index, "This request is no longer waiting.", "info", true);
         announce("This request is no longer waiting.");
         onRefresh();
@@ -252,7 +214,7 @@ export function HomeWaitingSection({
       const { said } = await import("../words");
       if (!mountedRef.current) return;
       if (outcome.kind === "stale") {
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         const msg = said("held_call.stale");
         settleRowInPlace(item, index, msg, "info", true);
         announce(msg);
@@ -260,15 +222,16 @@ export function HomeWaitingSection({
         return;
       }
       if (outcome.kind === "failed") {
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         const msg = said(outcome.failure);
         settleRowInPlace(item, index, msg, "failure", true);
         announce(msg);
         onRefresh();
         return;
       }
-      lastInlineAnswerAtRef.current = 0;
-      setInlineErr(outcome.code === "network.failed" ? NETWORK_FAILED : outcome.code === "session.ended" ? SESSION_ENDED : said(outcome.code));
+      resetAnswerGuard();
+      const errCode = outcome.kind === "error" ? outcome.code : undefined;
+      setInlineErr(errCode === "network.failed" ? NETWORK_FAILED : errCode === "session.ended" ? SESSION_ENDED : said(errCode));
     } finally {
       inlineBusyRef.current = false;
       if (mountedRef.current) setInlineBusy(null);
@@ -292,6 +255,14 @@ export function HomeWaitingSection({
     shownAsks.push(liveWithoutSettled[liveCursor++]!);
   }
 
+  const homeOrderSig = shownAsks.map(waitingId).join("\0");
+  const { shifted: listShifted, isShifted } = useListShiftGuard(homeOrderSig, true);
+  const answerPaused = globalGuarded || listShifted;
+  const openItem = (id: string) => {
+    if (isAnswerGuarded()) return;
+    go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null);
+  };
+
   if (shownAsks.length === 0) return null;
 
   return (
@@ -309,7 +280,7 @@ export function HomeWaitingSection({
               <AskRow
                 key={id}
                 ask={ask}
-                onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+                onClick={() => openItem(id)}
               />
             );
           }
@@ -338,55 +309,41 @@ export function HomeWaitingSection({
               </li>
             );
           }
-          const p = heldCallSentenceParts(ask, directory);
-          const sentence = plainShown(heldCallSentence(ask, directory));
-          const primaryText = heldCallPrimaryLabel(ask);
-          const sub = heldSub(ask, directory);
-          const time = askRowTime({ asked_at: ask.held_at, until: ask.until });
+          const sentence = agentShown(heldCallSentence(ask, directory));
           const rowBusy = inlineBusy !== null && inlineBusy.id === ask.id;
           return (
-            <li class="home-held-item" key={id} data-held-row={ask.id}>
-              <button
-                class="row ask-row"
-                type="button"
-                data-live-id={id}
-                onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
-              >
-                <AgentIcon kind />
-                <span class="row-text">
-                  <span class="ask-row-say">
-                    {iso(p.who)} {p.verb} {p.target !== undefined ? <>“{iso(p.target)}”</> : p.fallback}
-                  </span>
-                  <span class="row-detail">
-                    {sub}
-                    {sub && time ? " · " : ""}
-                    {time ? <span class="ask-row-time">{time}</span> : null}
-                  </span>
-                </span>
-                <Chevron />
-              </button>
-              {ask.action === "delete" ? <p class="home-held-consequence">{heldDeleteConsequence(ask)}</p> : null}
-              <div class="home-held-actions">
-                <Button
-                  kind={ask.needs_proof ? "danger" : "primary"}
-                  label={`${primaryText}: ${sentence}`}
-                  busy={rowBusy && inlineBusy?.choice === "allow"}
-                  disabled={rowBusy && inlineBusy?.choice !== "allow"}
-                  onClick={() => void handleInlineHeldAction(ask, idx, "allow")}
-                >
-                  {primaryText}
-                </Button>
-                <Button
-                  kind="plain"
-                  label={`${HELD_DONT_ALLOW}: ${sentence}`}
-                  busy={rowBusy && inlineBusy?.choice === "refuse"}
-                  disabled={rowBusy && inlineBusy?.choice !== "refuse"}
-                  onClick={() => void handleInlineHeldAction(ask, idx, "refuse")}
-                >
-                  {HELD_DONT_ALLOW}
-                </Button>
-              </div>
-            </li>
+            <AskRow
+              key={id}
+              ask={ask}
+              chevron={false}
+              itemClass="home-held-item"
+              dataHeldRow={ask.id}
+              directory={directory}
+              onClick={() => openItem(id)}
+              actions={
+                <div class="home-held-actions">
+                  <Button
+                    kind="plain"
+                    label={`Review: ${sentence}`}
+                    disabled={rowBusy}
+                    ariaDisabled={globalGuarded}
+                    onClick={() => openItem(id)}
+                  >
+                    Review
+                  </Button>
+                  <Button
+                    kind="plain"
+                    label={`${HELD_DONT_ALLOW}: ${sentence}`}
+                    busy={rowBusy && inlineBusy?.choice === "refuse"}
+                    disabled={rowBusy && inlineBusy?.choice !== "refuse"}
+                    ariaDisabled={answerPaused}
+                    onClick={() => void handleInlineRefuse(ask, idx)}
+                  >
+                    {HELD_DONT_ALLOW}
+                  </Button>
+                </div>
+              }
+            />
           );
         })}
       </List>

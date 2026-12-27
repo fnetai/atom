@@ -1,12 +1,12 @@
-// Part 6a: shared List-Detail view used by both You and Settings.
+// Shared List-Detail view used by You, Settings, Waiting, Activity (Runs, Triggers, Agents), Sites, and Vault.
 // - Desktop & tablet (`sideBar.value`): left entries (400 px / 320 px portrait tablet) beside
 //   left-aligned detail (max 720 px, identical left edge on every entry). First entry opens when none named.
 // - Phone (`!sideBar.value`): entries as a list; opening an entry pushes a detail step with Back at top left.
-// - Keyboard: ArrowUp/ArrowDown move through entries, Enter/ArrowRight move into detail,
-//   ArrowLeft/Escape return to entries; reload & Back focus follows Part 5a Atoms place-focus rule.
+// - Keyboard: ArrowUp/ArrowDown move through entries, Enter/ArrowRight move into detail title,
+//   ArrowLeft/Escape return to entries; reload & Back focus follows the place-focus rule.
 
-import type { ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import type { ComponentChildren, RefObject } from "preact";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { canApplyLateFocus, isEditableTarget } from "../late-focus";
 import { openFind, pendingFocusListDetail } from "../state";
 import { Banner, Chevron, LiveBanner, Pane, Section, TopBar, Waiting } from "./components";
@@ -15,17 +15,35 @@ import { ListSplit } from "./split";
 
 export interface ListDetailEntry<K extends string> {
   id: K;
-  icon: ComponentChildren;
+  /** Stable id exposed as `data-live-id` for live focus recovery (defaults to `id`). */
+  liveId?: string;
+  /** Optional leading icon; omitted cleanly when undefined. */
+  icon?: ComponentChildren;
+  /** Plain-text title for `aria-label`, default `TopBar`, and fallback heading. */
   title: string;
+  /** Optional rich/BiDi-isolated title rendered inside rows and detail headings. */
+  titleContent?: ComponentChildren;
+  /** Optional unclamped title rendered inside detail headings when row clamping differs. */
+  detailTitleContent?: ComponentChildren;
   /** One state-now line (never what the entry is for). While `loading`, height is kept so nothing jumps. */
-  stateLine: string;
+  stateLine?: ComponentChildren;
   loading?: boolean;
   failed?: boolean;
   onRetry?: () => void;
-  /** Settings scope label ("For you" or "For this avioos"). */
-  scope?: "For you" | "For this avioos";
-  /** One sentence explaining the idea to somebody new to avioos (shown at top of detail when `renderHead` is not used). */
+  /** Short scope, status, or metadata badge shown beside the title. */
+  scope?: ComponentChildren;
+  /** One sentence explaining the idea to somebody new to avioos (shown below the title when `renderHead` is not used). */
   sentence?: string;
+  /** Optional extra class added to the row button (e.g. `"ask-row"` for 2-line headline clamping). */
+  rowClass?: string;
+  /** Optional collapsible child entries for grouped rows (e.g. >3 requests from one agent). */
+  children?: readonly ListDetailEntry<K>[];
+  expanded?: boolean;
+  onToggle?: () => void;
+  /** Optional trailing action button rendered as a sibling beside the group toggle (never nested inside `<button>`). */
+  trailingAction?: ComponentChildren;
+  /** Accessible label for the child `<ul>` of a group entry. */
+  groupLabel?: string;
   renderDetail: () => ComponentChildren;
 }
 
@@ -35,50 +53,145 @@ export interface ListDetailSection<K extends string> {
   entries: readonly ListDetailEntry<K>[];
 }
 
+interface NavRow<K extends string> {
+  entry: ListDetailEntry<K>;
+  isGroup: boolean;
+  parentGroupId?: K;
+}
+
+function collectNavAndSelectable<K extends string>(
+  topEntries: readonly ListDetailEntry<K>[],
+): { navRows: NavRow<K>[]; selectable: ListDetailEntry<K>[]; parentOf: Map<K, K> } {
+  const navRows: NavRow<K>[] = [];
+  const selectable: ListDetailEntry<K>[] = [];
+  const parentOf = new Map<K, K>();
+  for (const entry of topEntries) {
+    if (entry.children !== undefined) {
+      navRows.push({ entry, isGroup: true });
+      for (const child of entry.children) {
+        parentOf.set(child.id, entry.id);
+        selectable.push(child);
+        if (entry.expanded) navRows.push({ entry: child, isGroup: false, parentGroupId: entry.id });
+      }
+    } else {
+      navRows.push({ entry, isGroup: false });
+      selectable.push(entry);
+    }
+  }
+  return { navRows, selectable, parentOf };
+}
+
 export function ListDetail<K extends string>({
   placeId,
   placeTitle,
   entries = [],
   sections,
   listBar,
+  listFooter,
+  listEmpty,
+  empty,
+  wholeState,
+  activeEntry,
   renderHead,
   selectedId,
   onSelect,
   onBackToList,
   phoneRootBack,
   phoneFooter,
+  phoneDetailTopBar,
+  phoneTitleInBody = false,
+  topBar,
+  topBarTitle,
+  topBarActions,
+  noLiveBanner = false,
   topBanner,
+  listPaneRef,
+  detailPaneRef,
+  listPaneClass,
+  detailPaneClass,
+  splitClass,
+  nameLines,
+  printList,
   deferFocus = false,
+  autoSelectFirst = true,
+  detailEmpty,
 }: {
   placeId: string;
   placeTitle: string;
   entries?: readonly ListDetailEntry<K>[];
   sections?: readonly ListDetailSection<K>[];
   listBar?: ComponentChildren;
+  listFooter?: ComponentChildren;
+  /** Shown inside the list pane when the list is empty while a detail item is open. */
+  listEmpty?: ComponentChildren;
+  /** Whole-pane empty view spanning both panes when the list is empty and no detail item is open. */
+  empty?: ComponentChildren;
+  /** Whole-pane loading/failed/denied state spanning both panes when no detail item is open. */
+  wholeState?: ComponentChildren;
+  /** Detail entry for a deep link whose id is not present in the currently loaded page. */
+  activeEntry?: ListDetailEntry<K> | null;
   renderHead?: (entry: ListDetailEntry<K>) => ComponentChildren;
   selectedId: K | null;
   onSelect: (id: K, replace?: boolean) => void;
   onBackToList: () => void;
   phoneRootBack?: { label: string; onClick: () => void };
   phoneFooter?: ComponentChildren;
+  phoneDetailTopBar?: (entry: ListDetailEntry<K>) => ComponentChildren | null;
+  /** When true, phone detail renders `h1.ld-detail-title` inside the pane body (paired with a quiet TopBar). */
+  phoneTitleInBody?: boolean;
+  /** Custom TopBar node, or `null` when the parent draws its own sticky header above `ListDetail`. */
+  topBar?: ComponentChildren | null;
+  /** Custom title/Crumbs for the default wide TopBar. */
+  topBarTitle?: ComponentChildren;
+  /** Action button(s) for the default TopBar. */
+  topBarActions?: ComponentChildren;
+  /** Set true when the parent already renders `<LiveBanner />` above `ListDetail`. */
+  noLiveBanner?: boolean;
   topBanner?: ComponentChildren;
-  /** When true, an entry named in the URL is still resolving (e.g. conditional Notifications); hold focus recovery and phone fallback until loaded. */
+  listPaneRef?: RefObject<HTMLDivElement | null>;
+  detailPaneRef?: RefObject<HTMLDivElement | null>;
+  listPaneClass?: string;
+  detailPaneClass?: string;
+  splitClass?: string;
+  nameLines?: number;
+  printList?: boolean;
+  /** When true, an entry named in the URL is still resolving; hold focus recovery and fallback until loaded. */
   deferFocus?: boolean;
+  /** When false, desktop split keeps the detail pane empty until the user explicitly chooses an entry. */
+  autoSelectFirst?: boolean;
+  /** Shown inside the desktop detail pane when `autoSelectFirst` is false and no entry is selected. */
+  detailEmpty?: ComponentChildren;
 }) {
   const wide = sideBar.value;
+  // Avoid colliding with components.css `.waiting` spinner styles when placeId is "waiting".
+  const placeClass = placeId === "waiting" ? "waiting-place" : placeId;
   const listRef = useRef<HTMLElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const detailTitleRef = useRef<HTMLHeadingElement>(null);
 
   const flatEntries: readonly ListDetailEntry<K>[] = sections !== undefined ? sections.flatMap(s => s.entries) : entries;
+  const { navRows, selectable, parentOf } = collectNavAndSelectable(flatEntries);
+
   const active: ListDetailEntry<K> | null =
     selectedId !== null
-      ? (flatEntries.find(e => e.id === selectedId) ?? (wide && !deferFocus ? (flatEntries[0] ?? null) : null))
-      : wide
-        ? (flatEntries[0] ?? null)
+      ? (selectable.find(e => e.id === selectedId) ??
+        (activeEntry !== undefined && activeEntry !== null && activeEntry.id === selectedId
+          ? activeEntry
+          : deferFocus || !autoSelectFirst
+            ? null
+            : wide
+              ? (selectable[0] ?? null)
+              : null))
+      : wide && autoSelectFirst
+        ? (selectable[0] ?? null)
         : null;
 
   const activeId = active?.id ?? null;
+  const activeInNav = activeId !== null && navRows.some(r => !r.isGroup && r.entry.id === activeId);
+  const navIndexById = new Map<K, number>();
+  navRows.forEach((r, idx) => navIndexById.set(r.entry.id, idx));
+
+  const entryBtn = (id: K) => listRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${CSS.escape(id)}"]`);
 
   // Reload & Back focus recovery using the shared late-focus rule (PA7, UX4).
   const wantFocus = pendingFocusListDetail.value;
@@ -87,16 +200,33 @@ export function ListDetail<K extends string>({
     pendingFocusListDetail.value = false;
     if (
       !canApplyLateFocus({
-        blocked: active => detailRef.current?.contains(active) === true,
-        allowed: active =>
-          (listRef.current?.contains(active) ?? false) || active.classList.contains("top-bar-title"),
+        blocked: el => detailRef.current?.contains(el) === true,
+        allowed: el =>
+          (listRef.current?.contains(el) ?? false) || el.classList.contains("top-bar-title"),
       })
     ) {
       return;
     }
-    const btn = listRef.current?.querySelector<HTMLButtonElement>(`.ld-entry[data-entry-id="${CSS.escape(activeId)}"]`);
-    btn?.focus({ preventScroll: true });
-  }, [wide, wantFocus, deferFocus, activeId]);
+    const targetId = activeInNav ? activeId : (parentOf.get(activeId) ?? navRows[0]?.entry.id ?? null);
+    if (targetId === null) return;
+    entryBtn(targetId)?.focus({ preventScroll: true });
+  }, [wide, wantFocus, deferFocus, activeId, activeInNav]);
+
+  // Keep the chosen row scrolled into view once when opened by address on wide screens.
+  // Before the drawing, not after it: on a slow machine a person scrolls first, and it would undo that.
+  // The chosen row that comes later (Load more) leaves a list alone that was scrolled meanwhile.
+  const scrolledForRef = useRef<K | null>(null);
+  const lateRef = useRef<K | null>(null);
+  useLayoutEffect(() => {
+    if (!wide || activeId === null) { scrolledForRef.current = null; return; }
+    const late = lateRef.current === activeId;
+    if (!activeInNav) { lateRef.current = activeId; return; }
+    lateRef.current = null;
+    if (scrolledForRef.current === activeId) return;
+    scrolledForRef.current = activeId;
+    const p = listRef.current?.parentElement;
+    if (p && p.scrollHeight > p.clientHeight && !(late && p.scrollTop > 0)) entryBtn(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [wide, activeId, activeInNav]);
 
   // Phone detail Escape shortcut -> Back to list (when no dialog, modifier key, or text field is active).
   useEffect(() => {
@@ -114,69 +244,46 @@ export function ListDetail<K extends string>({
   }, [wide, active, onBackToList]);
 
   const focusEntry = (id: K) => {
-    setTimeout(() => {
-      const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${CSS.escape(id)}"]`);
-      btn?.focus();
-    });
+    setTimeout(() => entryBtn(id)?.focus());
   };
 
   const focusDetail = () => {
-    const title = detailTitleRef.current;
-    if (title !== null) {
-      title.focus({ preventScroll: true });
-      return;
-    }
-    const first = detailRef.current?.querySelector<HTMLElement>(
-      "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
-    );
-    first?.focus();
+    detailTitleRef.current?.focus({ preventScroll: true });
+  };
+
+  const selectEntry = (id: K, replace = false) => {
+    scrolledForRef.current = id;
+    onSelect(id, replace);
   };
 
   const onListKeyDown = (ev: KeyboardEvent, index: number) => {
-    if (flatEntries.length === 0) return;
+    if (navRows.length === 0) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-    if (ev.key === "ArrowDown") {
+    const navIdx =
+      ev.key === "ArrowDown" ? Math.min(navRows.length - 1, index + 1)
+      : ev.key === "ArrowUp" ? Math.max(0, index - 1)
+      : ev.key === "Home" ? 0
+      : ev.key === "End" ? navRows.length - 1
+      : -1;
+    if (navIdx >= 0) {
       ev.preventDefault();
-      const nextIdx = Math.min(flatEntries.length - 1, index + 1);
-      const next = flatEntries[nextIdx]!;
-      if (wide) {
-        if (next.id !== activeId) onSelect(next.id, true);
-      }
-      focusEntry(next.id);
-      return;
-    }
-    if (ev.key === "ArrowUp") {
-      ev.preventDefault();
-      const prevIdx = Math.max(0, index - 1);
-      const prev = flatEntries[prevIdx]!;
-      if (wide) {
-        if (prev.id !== activeId) onSelect(prev.id, true);
-      }
-      focusEntry(prev.id);
-      return;
-    }
-    if (ev.key === "Home") {
-      ev.preventDefault();
-      const first = flatEntries[0]!;
-      if (wide && first.id !== activeId) onSelect(first.id, true);
-      focusEntry(first.id);
-      return;
-    }
-    if (ev.key === "End") {
-      ev.preventDefault();
-      const last = flatEntries[flatEntries.length - 1]!;
-      if (wide && last.id !== activeId) onSelect(last.id, true);
-      focusEntry(last.id);
+      const target = navRows[navIdx]!;
+      if (wide && !target.isGroup && target.entry.id !== activeId) selectEntry(target.entry.id, true);
+      focusEntry(target.entry.id);
       return;
     }
     if (ev.key === "ArrowRight" || ev.key === "Enter") {
       ev.preventDefault();
-      const chosen = flatEntries[index]!;
+      const chosen = navRows[index]!;
+      if (chosen.isGroup) {
+        chosen.entry.onToggle?.();
+        return;
+      }
       if (wide) {
-        if (chosen.id !== activeId) onSelect(chosen.id, false);
+        if (chosen.entry.id !== activeId) selectEntry(chosen.entry.id, false);
         setTimeout(() => focusDetail());
       } else {
-        onSelect(chosen.id, false);
+        selectEntry(chosen.entry.id, false);
       }
     }
   };
@@ -188,19 +295,90 @@ export function ListDetail<K extends string>({
     if (document.querySelector("dialog[open]") !== null) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
-    focusEntry(activeId);
+    const backId = activeInNav ? activeId : (parentOf.get(activeId) ?? navRows[0]?.entry.id ?? null);
+    if (backId !== null) focusEntry(backId);
   };
+
+  const defaultTopBar =
+    topBar === null ? null : topBar !== undefined ? (
+      topBar
+    ) : wide ? (
+      <TopBar title={topBarTitle ?? placeTitle} actions={topBarActions} lead />
+    ) : (
+      <TopBar title={placeTitle} back={phoneRootBack} actions={topBarActions} search={openFind} />
+    );
+
+  // Whole-pane loading, failed, denied, or empty state spanning both panes when nothing is active.
+  if (active === null && !deferFocus && (wholeState !== undefined || (flatEntries.length === 0 && empty !== undefined))) {
+    return (
+      <>
+        {defaultTopBar}
+        {noLiveBanner ? null : <LiveBanner />}
+        <Pane id={placeId} label={placeTitle} main print class={`${placeClass} ld-whole-pane`}>
+          {topBanner}
+          {wholeState ?? empty}
+        </Pane>
+      </>
+    );
+  }
+
+  const renderDetailHead = (entry: ListDetailEntry<K>, asH1: boolean) => {
+    const title = entry.detailTitleContent ?? entry.titleContent ?? entry.title;
+    return (
+      <div class="ld-detail-head">
+        <div class="ld-detail-title-row">
+          {asH1 ? (
+            <h1 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>{title}</h1>
+          ) : (
+            <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>{title}</h2>
+          )}
+          {renderHead === undefined && entry.scope ? <span class="ld-detail-scope">{entry.scope}</span> : null}
+        </div>
+        {renderHead !== undefined ? renderHead(entry) : entry.sentence !== undefined ? <p class="ld-detail-sentence">{entry.sentence}</p> : null}
+      </div>
+    );
+  };
+
+  const renderDetailBody = (entry: ListDetailEntry<K>) =>
+    entry.failed ? (
+      <Banner tone="failure" action={entry.onRetry ? { label: "Try again", onClick: entry.onRetry } : undefined}>
+        Could not load.
+      </Banner>
+    ) : (
+      entry.renderDetail()
+    );
 
   // Phone: pushed detail step
   if (!wide && active !== null) {
+    const detailBar =
+      phoneDetailTopBar !== undefined ? (
+        phoneDetailTopBar(active)
+      ) : (
+        <TopBar
+          title={phoneTitleInBody ? "" : (active.titleContent ?? active.title)}
+          heading={!phoneTitleInBody}
+          quiet={phoneTitleInBody}
+          back={{ label: placeTitle, onClick: onBackToList }}
+          search={openFind}
+        />
+      );
     return (
       <>
-        <TopBar title={active.title} back={{ label: placeTitle, onClick: onBackToList }} search={openFind} />
-        <LiveBanner />
-        <Pane id={`${placeId}-${active.id}`} label={active.title} main print class={`${placeId} ld-phone-detail-pane`}>
+        {detailBar}
+        {noLiveBanner ? null : <LiveBanner />}
+        <Pane
+          id={`${placeId}-${active.id}`}
+          label={active.title}
+          main
+          print
+          class={`${placeClass} ld-phone-detail-pane${detailPaneClass ? ` ${detailPaneClass}` : ""}`}
+          paneRef={detailPaneRef}
+        >
           <div class="ld-detail-inner" data-ld-detail={active.id} ref={detailRef}>
             {topBanner}
-            {renderHead !== undefined ? (
+            {phoneTitleInBody ? (
+              renderDetailHead(active, true)
+            ) : renderHead !== undefined ? (
               renderHead(active)
             ) : (
               <>
@@ -208,191 +386,244 @@ export function ListDetail<K extends string>({
                 {active.sentence !== undefined ? <p class="ld-detail-sentence">{active.sentence}</p> : null}
               </>
             )}
-            {active.failed ? (
-              <Banner tone="failure" action={active.onRetry ? { label: "Try again", onClick: active.onRetry } : undefined}>
-                Could not load.
-              </Banner>
-            ) : (
-              active.renderDetail()
-            )}
+            {renderDetailBody(active)}
           </div>
         </Pane>
       </>
     );
   }
 
-  // Phone: while a conditional entry named in the URL is still resolving, keep a calm Waiting surface so the list does not flash before pushing detail.
-  if (!wide && deferFocus && active === null) {
+  // While a conditional or deep-linked entry named in the URL is still resolving, hold a calm Waiting surface.
+  if (deferFocus && active === null) {
     return (
       <>
-        <TopBar title={placeTitle} back={phoneRootBack} search={openFind} />
-        <LiveBanner />
-        <Pane id={placeId} label={placeTitle} main print class={`${placeId} ld-phone-detail-pane`}>
+        {defaultTopBar}
+        {noLiveBanner ? null : <LiveBanner />}
+        <Pane id={placeId} label={placeTitle} main print class={`${placeClass} ld-whole-pane`}>
           <Waiting />
         </Pane>
       </>
     );
   }
 
-  const renderPhoneRow = (entry: ListDetailEntry<K>, idx: number) => (
-    <li class="ld-phone-item" key={entry.id}>
-      <button
-        type="button"
-        class="ld-phone-row"
-        data-entry-id={entry.id}
-        onClick={() => onSelect(entry.id, false)}
-        onKeyDown={ev => onListKeyDown(ev, idx)}
-      >
-        <span class="ld-entry-icon">{entry.icon}</span>
-        <span class="ld-entry-text">
-          <span class="ld-entry-head">
-            <span class="ld-entry-title">{entry.title}</span>
-            {entry.scope ? <span class="ld-entry-scope">{entry.scope}</span> : null}
-          </span>
+  const renderRowBody = (entry: ListDetailEntry<K>) => (
+    <>
+      {entry.icon !== undefined ? <span class="ld-entry-icon">{entry.icon}</span> : null}
+      <span class="ld-entry-text">
+        <span class="ld-entry-head">
+          <span class="ld-entry-title">{entry.titleContent ?? entry.title}</span>
+          {entry.scope ? <span class="ld-entry-scope">{entry.scope}</span> : null}
+        </span>
+        {entry.stateLine !== undefined || entry.loading || entry.failed ? (
           <span class={entry.failed ? "ld-entry-state failed" : "ld-entry-state"}>
             {entry.failed ? "Could not load" : entry.loading ? "\u00A0" : entry.stateLine || "\u00A0"}
           </span>
-        </span>
-        <Chevron />
-      </button>
-    </li>
+        ) : null}
+      </span>
+    </>
   );
 
-  // Phone: entries list
-  if (!wide) {
-    let flatIdx = 0;
-    return (
-      <>
-        <TopBar title={placeTitle} back={phoneRootBack} search={openFind} />
-        <LiveBanner />
-        <Pane id={placeId} label={placeTitle} main print class={`${placeId} ld-phone-list-pane`}>
-          {topBanner}
-          {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
-          {sections !== undefined ? (
-            <div class="ld-sections" ref={el => { listRef.current = el; }}>
-              {sections.map(section => (
-                section.title ? (
-                  <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
-                    <ul class="ld-phone-group" aria-label={section.title}>
-                      {section.entries.map(entry => renderPhoneRow(entry, flatIdx++))}
-                    </ul>
-                  </Section>
-                ) : (
-                  <section class="ld-list-section" key={section.id}>
-                    <ul class="ld-phone-group" aria-label={placeTitle}>
-                      {section.entries.map(entry => renderPhoneRow(entry, flatIdx++))}
-                    </ul>
-                  </section>
-                )
-              ))}
-              {phoneFooter ? <ul class="ld-phone-group">{phoneFooter}</ul> : null}
-            </div>
-          ) : (
-            <ul class="ld-phone-group" aria-label={placeTitle} ref={el => { listRef.current = el; }}>
-              {flatEntries.map((entry, idx) => renderPhoneRow(entry, idx))}
-              {phoneFooter}
+  const renderPhoneEntry = (entry: ListDetailEntry<K>): ComponentChildren => {
+    const idx = navIndexById.get(entry.id) ?? 0;
+    const isGroup = entry.children !== undefined;
+    const rowCls = `ld-phone-row${entry.rowClass ? ` ${entry.rowClass}` : ""}`;
+    if (isGroup) {
+      return (
+        <li class="ld-phone-item ld-group-item" key={entry.id}>
+          <div class="ld-group-bar">
+            <button
+              type="button"
+              class={rowCls}
+              data-entry-id={entry.id}
+              data-live-id={entry.liveId ?? entry.id}
+              aria-expanded={entry.expanded ? "true" : "false"}
+              onClick={() => entry.onToggle?.()}
+              onKeyDown={ev => onListKeyDown(ev, idx)}
+            >
+              {renderRowBody(entry)}
+            </button>
+            {entry.trailingAction ? <div class="ld-group-action">{entry.trailingAction}</div> : null}
+          </div>
+          {entry.expanded ? (
+            <ul class="ld-phone-group ld-group-children" aria-label={entry.groupLabel ?? entry.title}>
+              {entry.children!.map(child => renderPhoneEntry(child))}
             </ul>
-          )}
-        </Pane>
-      </>
-    );
-  }
-
-  const renderDesktopRow = (entry: ListDetailEntry<K>, idx: number) => {
-    const isCurrent = entry.id === activeId;
+          ) : null}
+        </li>
+      );
+    }
     return (
-      <li key={entry.id}>
+      <li class="ld-phone-item" key={entry.id}>
         <button
           type="button"
-          class="ld-entry"
+          class={rowCls}
           data-entry-id={entry.id}
-          aria-current={isCurrent ? "page" : undefined}
-          tabIndex={isCurrent ? 0 : -1}
-          onClick={() => onSelect(entry.id, false)}
+          data-live-id={entry.liveId ?? entry.id}
+          onClick={() => selectEntry(entry.id, false)}
           onKeyDown={ev => onListKeyDown(ev, idx)}
         >
-          <span class="ld-entry-icon">{entry.icon}</span>
-          <span class="ld-entry-text">
-            <span class="ld-entry-head">
-              <span class="ld-entry-title">{entry.title}</span>
-              {entry.scope ? <span class="ld-entry-scope">{entry.scope}</span> : null}
-            </span>
-            <span class={entry.failed ? "ld-entry-state failed" : "ld-entry-state"}>
-              {entry.failed ? "Could not load" : entry.loading ? "\u00A0" : entry.stateLine || "\u00A0"}
-            </span>
-          </span>
+          {renderRowBody(entry)}
+          <Chevron />
         </button>
       </li>
     );
   };
 
-  let desktopFlatIdx = 0;
+  const renderListBody = (
+    ulClass: string,
+    renderEntry: (entry: ListDetailEntry<K>) => ComponentChildren,
+    footer?: ComponentChildren,
+  ) =>
+    flatEntries.length === 0 && listEmpty !== undefined ? (
+      listEmpty
+    ) : sections !== undefined ? (
+      <div class="ld-sections" ref={el => { listRef.current = el; }}>
+        {sections.map(section =>
+          section.title ? (
+            <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
+              <ul class={ulClass} aria-label={section.title}>
+                {section.entries.map(renderEntry)}
+              </ul>
+            </Section>
+          ) : (
+            <section class="ld-list-section" key={section.id}>
+              <ul class={ulClass} aria-label={placeTitle}>
+                {section.entries.map(renderEntry)}
+              </ul>
+            </section>
+          ),
+        )}
+        {footer ? <ul class={ulClass}>{footer}</ul> : null}
+      </div>
+    ) : (
+      <ul class={ulClass} aria-label={placeTitle} ref={el => { listRef.current = el; }}>
+        {flatEntries.map(renderEntry)}
+        {footer}
+      </ul>
+    );
+
+  // Phone: entries list
+  if (!wide) {
+    return (
+      <>
+        {defaultTopBar}
+        {noLiveBanner ? null : <LiveBanner />}
+        <Pane
+          id={placeId}
+          label={placeTitle}
+          main
+          print
+          class={`${placeClass} ld-phone-list-pane${listPaneClass ? ` ${listPaneClass}` : ""}`}
+          paneRef={listPaneRef}
+        >
+          {topBanner}
+          {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
+          {renderListBody("ld-phone-group", renderPhoneEntry, phoneFooter)}
+          {listFooter !== undefined ? <div class="ld-list-footer">{listFooter}</div> : null}
+        </Pane>
+      </>
+    );
+  }
+
+  const renderDesktopEntry = (entry: ListDetailEntry<K>): ComponentChildren => {
+    const idx = navIndexById.get(entry.id) ?? 0;
+    const isGroup = entry.children !== undefined;
+    const isCurrent = !isGroup && entry.id === activeId;
+    const isTabStop = activeInNav ? isCurrent : idx === 0;
+    const rowCls = `ld-entry${entry.rowClass ? ` ${entry.rowClass}` : ""}`;
+    if (isGroup) {
+      return (
+        <li class="ld-group-item" key={entry.id}>
+          <div class="ld-group-bar">
+            <button
+              type="button"
+              class={`${rowCls} ld-group-toggle`}
+              data-entry-id={entry.id}
+              data-live-id={entry.liveId ?? entry.id}
+              aria-expanded={entry.expanded ? "true" : "false"}
+              tabIndex={isTabStop ? 0 : -1}
+              onClick={() => entry.onToggle?.()}
+              onKeyDown={ev => onListKeyDown(ev, idx)}
+            >
+              {renderRowBody(entry)}
+            </button>
+            {entry.trailingAction ? <div class="ld-group-action">{entry.trailingAction}</div> : null}
+          </div>
+          {entry.expanded ? (
+            <ul class="ld-list ld-group-children" aria-label={entry.groupLabel ?? entry.title}>
+              {entry.children!.map(child => renderDesktopEntry(child))}
+            </ul>
+          ) : null}
+        </li>
+      );
+    }
+    return (
+      <li key={entry.id}>
+        <button
+          type="button"
+          class={rowCls}
+          data-entry-id={entry.id}
+          data-live-id={entry.liveId ?? entry.id}
+          aria-current={isCurrent ? "page" : undefined}
+          tabIndex={isTabStop ? 0 : -1}
+          onClick={() => selectEntry(entry.id, false)}
+          onKeyDown={ev => onListKeyDown(ev, idx)}
+        >
+          {renderRowBody(entry)}
+        </button>
+      </li>
+    );
+  };
+
+  const shouldPrintList = printList ?? active === null;
 
   // Desktop & tablet: split list (400 px / 320 px portrait tablet) beside detail (max 720 px, fixed left edge)
   return (
     <>
-      <TopBar title={placeTitle} lead />
-      <LiveBanner />
+      {defaultTopBar}
+      {noLiveBanner ? null : <LiveBanner />}
       <ListSplit
         own="var(--ld-list-own)"
         controlsId={`${placeId}-list`}
-        class={`${placeId} ld-split`}
+        class={`${placeClass} ld-split${splitClass ? ` ${splitClass}` : ""}`}
         dataLdPlace={placeId}
+        print={shouldPrintList}
         measureSelector=".ld-entry"
         nameSelector=".ld-entry-title"
+        nameLines={nameLines}
         pane={
-          <Pane id={`${placeId}-list`} label={`${placeTitle} entries`} class="ld-list-pane">
+          <Pane
+            id={`${placeId}-list`}
+            label={`${placeTitle} entries`}
+            main={active === null}
+            print={shouldPrintList}
+            class={`ld-list-pane${listPaneClass ? ` ${listPaneClass}` : ""}`}
+            paneRef={listPaneRef}
+          >
             {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
-            {sections !== undefined ? (
-              <div class="ld-sections" ref={el => { listRef.current = el; }}>
-                {sections.map(section => (
-                  section.title ? (
-                    <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
-                      <ul class="ld-list" aria-label={section.title}>
-                        {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
-                      </ul>
-                    </Section>
-                  ) : (
-                    <section class="ld-list-section" key={section.id}>
-                      <ul class="ld-list" aria-label={placeTitle}>
-                        {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
-                      </ul>
-                    </section>
-                  )
-                ))}
-              </div>
-            ) : (
-              <ul class="ld-list" aria-label={placeTitle} ref={el => { listRef.current = el; }}>
-                {flatEntries.map((entry, idx) => renderDesktopRow(entry, idx))}
-              </ul>
-            )}
+            {renderListBody("ld-list", renderDesktopEntry)}
+            {listFooter !== undefined ? <div class="ld-list-footer">{listFooter}</div> : null}
           </Pane>
         }
       >
-        <Pane id={`${placeId}-detail`} label={active?.title ?? placeTitle} main print class="ld-detail-pane">
+        <Pane
+          id={`${placeId}-detail`}
+          label={active?.title ?? placeTitle}
+          main
+          print={active !== null}
+          class={`ld-detail-pane${detailPaneClass ? ` ${detailPaneClass}` : ""}`}
+          paneRef={detailPaneRef}
+        >
           {active !== null ? (
             <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
-              {renderHead !== undefined ? (
-                renderHead(active)
-              ) : (
-                <div class="ld-detail-head">
-                  <div class="ld-detail-title-row">
-                    <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
-                      {active.title}
-                    </h2>
-                    {active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
-                  </div>
-                  {active.sentence !== undefined ? <p class="ld-detail-sentence">{active.sentence}</p> : null}
-                </div>
-              )}
-              {active.failed ? (
-                <Banner tone="failure" action={active.onRetry ? { label: "Try again", onClick: active.onRetry } : undefined}>
-                  Could not load.
-                </Banner>
-              ) : (
-                active.renderDetail()
-              )}
+              {renderDetailHead(active, false)}
+              {renderDetailBody(active)}
+            </div>
+          ) : detailEmpty !== undefined ? (
+            <div class="ld-detail-inner" ref={detailRef}>
+              {topBanner}
+              {detailEmpty}
             </div>
           ) : null}
         </Pane>

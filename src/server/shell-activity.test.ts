@@ -148,7 +148,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
   await p.go(`${origin}/`);
   expect(await p.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
   if (await p.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
-    await p.go(`${origin}/you`);
+    await p.go(`${origin}/you/account`);
     expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
     await p.press("Sign out");
     expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
@@ -472,7 +472,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     );
 
     await page.go(`${origin}/activity`);
-    expect(await page.until(`document.querySelectorAll(".activity-list-pane .row").length >= 3`)).toBe(true);
+    expect(await page.until(`document.querySelectorAll(".activity-list-pane .ld-entry").length >= 3`)).toBe(true);
 
     // "In progress" and "Recent" sections appear on All runs; no raw run IDs leak.
     const listCheck = await page.evaluate<{ sections: string[]; hasRawId: boolean }>(`(() => {
@@ -500,7 +500,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // Select askRunId in split view: keeps keyboard focus on list row (UX4), shows "Open in Waiting" and "Cancel run".
     await page.evaluate(`(() => { const b = document.querySelector('[data-live-id="${askRunId}"]'); b.focus(); b.click(); })()`);
-    expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail .activity-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail")?.textContent.includes("Cancel run")`)).toBe(true);
     await nextFrames(page, 2);
     // focus-stayed: desktop row keeps focus after opening detail
     expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe(askRunId);
@@ -539,7 +539,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await page.until(`!document.querySelector("dialog[open]") && document.querySelector(".activity-status-line")?.textContent.includes("Cancelled")`)).toBe(true);
     expect(await page.evaluate<boolean>(`!document.querySelector(".activity-detail").textContent.includes("Cancel run") && !document.querySelector(".activity-detail").textContent.includes("Open in Waiting")`)).toBe(true);
-    await expectFocus(page, `document.activeElement?.classList.contains("activity-title")`);
+    await expectFocus(page, `document.activeElement?.classList.contains("ld-detail-title")`);
     expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Run cancelled.");
 
     // 409 run.over: open Cancel sheet on bidiRunId, cancel bidiRunId server-side while sheet is open, then press Cancel run -> calm info banner.
@@ -563,7 +563,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // Phone stack (390x844): open Triggers, check invalid trigger, open waitingTrigger -> Open run -> ‹ Approval watcher back button!
     await resize(page, 390, 844, true, "light");
     await page.go(`${origin}/activity/triggers`);
-    expect(await page.until(`document.querySelectorAll(".activity-stack .row").length >= 5`)).toBe(true);
+    expect(await page.until(`document.querySelectorAll(".activity-view .ld-phone-row").length >= 5`)).toBe(true);
 
     // Filter button is NOT shown on Triggers (AC10).
     expect(await page.evaluate<boolean>(`!document.querySelector('button[aria-label^="Filter"]')`)).toBe(true);
@@ -571,7 +571,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // Invalid trigger shows "Trigger setting cannot be used" and danger icon; BiDi + control chars in trigger name are sanitized inside <bdi dir="auto">.
     const invalidOk = await page.evaluate<boolean>(`(() => {
       const row = document.querySelector('[data-live-id="${invalidTriggerId}"]');
-      const bidiRow = document.querySelector('[data-live-id="${timeTriggerId}"] .row-title bdi');
+      const bidiRow = document.querySelector('[data-live-id="${timeTriggerId}"] .ld-entry-title bdi');
       const bidiText = bidiRow?.textContent ?? "";
       return (
         !!row &&
@@ -713,7 +713,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await resize(page, 1280, 800, false, "light");
     await browserSignIn(page, ADMIN);
     await page.go(`${origin}/activity/triggers/${starId}`);
-    expect(await page.until(`!!document.querySelector('[data-live-id="${starId}"]') && document.querySelector(".activity-detail .activity-title")?.textContent.includes("Latest runner")`)).toBe(true);
+    expect(await page.until(`!!document.querySelector('[data-live-id="${starId}"]') && document.querySelector(".ld-detail-title")?.textContent.includes("Latest runner") && document.querySelector(".activity-detail")?.textContent.includes("Recent runs")`)).toBe(true);
 
     // 1. Live `run_state` ("Finished", not stale "Waiting") in BOTH list row & detail, "Latest" (not "*"), and Recent runs (1 clickable + 1 static).
     const detailCheck = await page.evaluate<{
@@ -754,7 +754,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // 2. Non-admin viewer sees NEITHER Pause/Resume NOR Remove trigger.
     await browserSignIn(page, VIEWER);
     await page.go(`${origin}/activity/triggers/${starId}`);
-    expect(await page.until(`document.querySelector(".activity-detail .activity-title")?.textContent.includes("Latest runner")`)).toBe(true);
+    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent.includes("Latest runner") && document.querySelector(".activity-detail")?.textContent.includes("Recent runs")`)).toBe(true);
     const viewerText = await page.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
     expect(viewerText).not.toContain("Pause trigger");
     expect(viewerText).not.toContain("Resume trigger");
@@ -796,10 +796,11 @@ describe("Activity in the shell (AC8 to AC12)", () => {
   test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale & offline deep links, and sign-out filter reset", async () => {
     if (!page) return;
     await resize(page, 1280, 800, false, "light");
+    await browserSignIn(page, ADMIN);
 
     // 1. Live arrival on /activity without reload (via watch: { activity: true }).
     await page.go(`${origin}/activity`);
-    expect(await page.until(`document.querySelector(".activity-list-pane .row")`)).toBe(true);
+    expect(await page.until(`document.querySelector(".activity-list-pane .ld-entry")`)).toBe(true);
     const liveRunId = await startRunAt("plain-wait");
     expect(await page.until(`!!document.querySelector('[data-live-id="${liveRunId}"]')`)).toBe(true);
 
@@ -859,7 +860,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     }
     expect(await page.press("Try again")).toBe(true);
-    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".activity-detail .activity-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".ld-detail-title")`)).toBe(true);
 
     // 6. Live admin demotion while viewing /activity/processes (403 on passive refresh) silently redirects to /activity and hides Processes (AC12).
     // Promote VIEWER temporarily to administrator, sign in as VIEWER, open /activity/processes, then demote VIEWER live!
@@ -879,8 +880,8 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       if ((await atom!.kernel.get(viewerAdminMember.id)) !== null) await atom!.kernel.remove(viewerAdminMember.id);
     }
 
-    // 7. Tablet (820x1180) stack detail navigation focuses `<h1 class="activity-title">` cleanly (UX4, AC10) and `ArrowLeft` switches tabs with `focus=false`.
-    await resize(page, 820, 1180, false, "light");
+    // 7. Phone (390x844) stack detail navigation focuses `<h1 class="ld-detail-title">` cleanly (UX4, AC10) and `ArrowLeft` switches tabs with `focus=false`.
+    await resize(page, 390, 844, true, "light");
     await browserSignIn(page, ADMIN);
     const tabletRunId = await startRunAt("plain-wait");
     await page.go(`${origin}/activity`);
@@ -891,7 +892,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))`);
     expect(await page.until(`location.pathname === "/activity" && document.activeElement?.id === "activity-tab-runs"`)).toBe(true);
     await page.evaluate(`document.querySelector('[data-live-id="${tabletRunId}"]').click()`);
-    expect(await page.until(`location.pathname === "/activity/runs/${tabletRunId}" && document.activeElement?.tagName === "H1" && document.activeElement?.classList.contains("activity-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${tabletRunId}" && document.activeElement?.tagName === "H1" && document.activeElement?.classList.contains("ld-detail-title")`)).toBe(true);
   }, 55_000);
 
   test("AC2 AC10 (#205) Run detail Input & Result cards, redaction/truncation notes, BiDi/Tag/XSS safety, Returned nothing, and non-admin omission", async () => {
@@ -1017,7 +1018,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // Non-admin trigger viewer sees ZERO Input and ZERO Result sections on the exact same run!
     await browserSignIn(page, VIEWER);
     await page.go(`${origin}/activity/runs/${richRunId}`);
-    expect(await page.until(`document.querySelector(".activity-detail .activity-title")?.textContent.includes("Approval watcher")`)).toBe(true);
+    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent.includes("Approval watcher") && document.querySelector(".activity-detail dt") !== null`)).toBe(true);
     const viewerCheck = await page.evaluate<{ hasInput: boolean; hasResult: boolean; text: string }>(`(() => ({
       hasInput: !!document.querySelector("#activity-run-input"),
       hasResult: !!document.querySelector("#activity-run-result"),
@@ -1241,9 +1242,9 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       expect(await p2.until(`document.querySelector('.top-bar .back')?.getAttribute("aria-label") === "Back to Activity" && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
       expect(heldSeen).toBe(true);
       releaseHold();
-      expect(await p2.until(`!!document.querySelector(".activity-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
+      expect(await p2.until(`!!document.querySelector(".ld-detail-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
       await settleFrames();
-      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "phone held nav focuses title" });
+      await expectFocus(p2, `document.activeElement === document.querySelector(".ld-detail-title")`, { label: "phone held nav focuses title" });
 
       // 3) Phone (390x844), Back while held cancels cleanly and does not draw detail when chunk resolves.
       heldSeen = false;
@@ -1252,7 +1253,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       expect(await clickWhen(p2, `document.querySelector('[data-live-id="${targetRunId}"]')`)).toBe(true);
       expect(await p2.until(`document.querySelector('.top-bar .back')?.getAttribute("aria-label") === "Back to Activity" && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
       expect(await clickWhen(p2, `document.querySelector('.top-bar .back')`)).toBe(true);
-      expect(await p2.until(`location.pathname === "/activity" && document.querySelector(".activity-list-pane, .activity-view .row") !== null`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/activity" && document.querySelector(".activity-list-pane, .activity-view .ld-phone-row") !== null`)).toBe(true);
       releaseHold();
       await settleFrames();
       expect(await p2.evaluate<boolean>(`location.pathname === "/activity" && !document.querySelector("#activity-run-result")`), "Back while held keeps Runs list").toBe(true);
@@ -1265,9 +1266,9 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "phone blocked plain load stays on body").toBe(true);
       chunkMode = "pass";
       expect(await clickWhen(p2, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
-      expect(await p2.until(`!!document.querySelector(".activity-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
+      expect(await p2.until(`!!document.querySelector(".ld-detail-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
       await settleFrames();
-      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "phone Try again focuses title" });
+      await expectFocus(p2, `document.activeElement === document.querySelector(".ld-detail-title")`, { label: "phone Try again focuses title" });
 
       // 5) Phone (390x844), blocked chunk as after update -> single Reload banner with Back standing and focus on body.
       chunkMode = "fail";

@@ -427,7 +427,7 @@ export async function loadMoreRuns(): Promise<string | null> {
 }
 
 /** AC2, AC10, AC12: loads a single run detail (O(1) via `GET /api/v1/activity/runs/<id>`). */
-export async function loadRunDetail(id: string): Promise<void> {
+export async function loadRunDetail(id: string, allowAutoSelect = false): Promise<void> {
   const who = me.value?.id;
   if (!who) return;
   const epoch = sessionEpoch;
@@ -436,7 +436,7 @@ export async function loadRunDetail(id: string): Promise<void> {
   activeRunLoading.value = activeRun.value?.run.id !== id;
   const res = await api<{ run: ActivityRunItem }>(`/api/v1/activity/runs/${encodeURIComponent(id)}`);
   if (epoch !== sessionEpoch || gen !== runDetailGen || me.value?.id !== who) return;
-  if (place.value !== "activity" || activity.value.tab !== "runs" || activity.value.id !== id) return;
+  if (place.value !== "activity" || activity.value.tab !== "runs" || (!allowAutoSelect && activity.value.id !== id) || (allowAutoSelect && activity.value.id !== null && activity.value.id !== id)) return;
   activeRunLoading.value = false;
   if (res.status === 401) {
     remoteSignOut();
@@ -444,6 +444,7 @@ export async function loadRunDetail(id: string): Promise<void> {
   }
   if (res.status === 404 || res.status === 403) {
     activeRun.value = null;
+    if (activity.value.id !== id) return;
     activity.value = { tab: "runs", id: null };
     activityTitle.value = null;
     replacePath("/activity", true);
@@ -518,7 +519,7 @@ export async function loadMoreTriggers(): Promise<string | null> {
 }
 
 /** AC4, AC11, AC12: loads a single trigger detail (`GET /api/v1/activity/triggers/<id>`). */
-export async function loadTriggerDetail(id: string): Promise<void> {
+export async function loadTriggerDetail(id: string, allowAutoSelect = false): Promise<void> {
   const who = me.value?.id;
   if (!who) return;
   const epoch = sessionEpoch;
@@ -527,7 +528,7 @@ export async function loadTriggerDetail(id: string): Promise<void> {
   activeTriggerLoading.value = activeTrigger.value?.trigger.id !== id;
   const res = await api<{ trigger: ActivityTriggerItem }>(`/api/v1/activity/triggers/${encodeURIComponent(id)}`);
   if (epoch !== sessionEpoch || gen !== triggerDetailGen || me.value?.id !== who) return;
-  if (place.value !== "activity" || activity.value.tab !== "triggers" || activity.value.id !== id) return;
+  if (place.value !== "activity" || activity.value.tab !== "triggers" || (!allowAutoSelect && activity.value.id !== id) || (allowAutoSelect && activity.value.id !== null && activity.value.id !== id)) return;
   activeTriggerLoading.value = false;
   if (res.status === 401) {
     remoteSignOut();
@@ -535,6 +536,7 @@ export async function loadTriggerDetail(id: string): Promise<void> {
   }
   if (res.status === 404 || res.status === 403) {
     activeTrigger.value = null;
+    if (activity.value.id !== id) return;
     activity.value = { tab: "triggers", id: null };
     activityTitle.value = null;
     replacePath("/activity/triggers", true);
@@ -628,7 +630,7 @@ export async function loadActivityAgents(): Promise<void> {
 }
 
 /** AG13: loads one agent's 30-day trail, held calls, and approximate reads (`GET /api/v1/activity/agents/:id`). */
-export async function loadActivityAgentDetail(id: string): Promise<void> {
+export async function loadActivityAgentDetail(id: string, allowAutoSelect = false): Promise<void> {
   const who = me.value?.id;
   if (!who) return;
   const epoch = sessionEpoch;
@@ -637,7 +639,7 @@ export async function loadActivityAgentDetail(id: string): Promise<void> {
   activeAgentActivityLoading.value = activeAgentActivity.value?.agent.id !== id;
   const res = await api<ActivityAgentDetail>(`/api/v1/activity/agents/${encodeURIComponent(id)}`);
   if (epoch !== sessionEpoch || gen !== agentDetailGen || me.value?.id !== who) return;
-  if (place.value !== "activity" || activity.value.tab !== "agents" || activity.value.id !== id) return;
+  if (place.value !== "activity" || activity.value.tab !== "agents" || (!allowAutoSelect && activity.value.id !== id) || (allowAutoSelect && activity.value.id !== null && activity.value.id !== id)) return;
   activeAgentActivityLoading.value = false;
   if (res.status === 401) {
     remoteSignOut();
@@ -653,6 +655,7 @@ export async function loadActivityAgentDetail(id: string): Promise<void> {
       focusViewTitle();
       return;
     }
+    if (activity.value.id !== id) return;
     activity.value = { tab: "agents", id: null };
     activityTitle.value = null;
     replacePath("/activity/agents", true);

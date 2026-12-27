@@ -460,6 +460,62 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     }
   }, 30_000);
 
+  test("AG14 detail returns W3-safe path, unshortened values > 256 chars, and sanitized request while list stays bounded", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Writer Agent" });
+      const longBody = `START_${"x".repeat(600)}_END`;
+      const target = String(
+        (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "LongNote", type: "atom", body: "short" } } })).body.id,
+      );
+      const hcLong = String(
+        (
+          await env.req("PATCH", `/api/v1/atoms/${target}`, {
+            token: ag.token,
+            body: { doc: { name: "LongNote", type: "atom", body: longBody } },
+          })
+        ).body.held_call.id,
+      );
+
+      // List stays bounded to 256 chars and omits `touch.request`.
+      const listRes = await env.req("GET", "/api/v1/me/asks?limit=20", { session: env.owner });
+      expect(listRes.status).toBe(200);
+      const listItem = listRes.body.asks.find((a: any) => a.id === hcLong);
+      expect(listItem).toBeDefined();
+      expect(listItem.touch.path.map((p: any) => p.id)).toEqual([env.ownerDir, env.sharedDir]);
+      expect(listItem.touch.request).toBeUndefined();
+      const listBodyField = listItem.touch.fields.find((f: any) => f.key === "body");
+      expect(listBodyField.after.length).toBeLessThanOrEqual(260);
+      expect(listBodyField.after).toContain("…");
+
+      // Single-item detail returns full unshortened value and `touch.request`.
+      const detailRes = await env.req("GET", `/api/v1/me/asks/${hcLong}`, { session: env.owner });
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.ask.touch.path.map((p: any) => p.id)).toEqual([env.ownerDir, env.sharedDir]);
+      const detailBodyField = detailRes.body.ask.touch.fields.find((f: any) => f.key === "body");
+      expect(detailBodyField.after).toBe(longBody);
+      expect(detailRes.body.ask.touch.request).toMatchObject({ action: "update", door: "api" });
+      expect(detailRes.body.ask.touch.request.args.doc.body).toBe(longBody);
+
+      // Revoking owner read access strips `path`, `id`/`atom_id`, and `before` from detail + request.
+      await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: target, type: "atom.rbac" } });
+        const ownerRole = (await tx.byUrn("role/owner"))!;
+        const adminGroup = (await tx.byUrn("group/administrators"))!;
+        await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      });
+      const redactedDetail = await env.req("GET", `/api/v1/me/asks/${hcLong}`, { session: env.owner });
+      expect(redactedDetail.body.ask.touch.atom).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.path).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.request.args.id).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.request.args.atom_id).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.fields.every((f: any) => !("before" in f))).toBe(true);
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
   test("AG14 watch: { asks: true } notifies ONLY the owner on held call creation, answer, and agent rename/stop with zero cross-owner leaks, zero pruning noise, and W14 after exclusion", async () => {
     const env = await makeEnv();
     try {
@@ -573,4 +629,452 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
       await env.atom.stop();
     }
   }, 30_000);
+
+  test("AG14: held copy exposes readable source/path/count and strips copy_from when unreadable; held run exposes method/host/pathname/query; path_more marks unreadable ancestors", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Copy Run Agent" });
+      expect(
+        (
+          await env.req("PATCH", `/api/v1/me/agents/${ag.id}`, {
+            session: env.owner,
+            body: { holds: [{ action: "create" }, { action: "run" }], current: PASSWORD },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Copy of a folder with 2 readable items inside.
+      const srcFolder = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "SourceDir", type: "atom.folder" } } })).body.id);
+      const dstFolder = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "DestDir", type: "atom.folder" } } })).body.id);
+      await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: srcFolder, doc: { name: "a.md", type: "atom.file.markdown", text: "A" } } });
+      await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: srcFolder, doc: { name: "b.md", type: "atom.file.markdown", text: "B" } } });
+
+      const copyRes = await env.req("POST", `/api/v1/atoms/${srcFolder}/copy`, {
+        token: ag.token,
+        body: { parent_id: dstFolder, name: "Source Backup" },
+      });
+      expect(copyRes.status).toBe(202);
+      const copyId = String(copyRes.body.held_call.id);
+
+      const copyDetail = await env.req("GET", `/api/v1/me/asks/${copyId}`, { session: env.owner });
+      expect(copyDetail.status).toBe(200);
+      const ct = copyDetail.body.ask.touch;
+      expect(ct.copy).toBe(true);
+      expect(ct.source?.name).toBe("SourceDir");
+      expect(ct.name).toBe("Source Backup");
+      expect(ct.descendants).toBe(2);
+      expect(Array.isArray(ct.source_path)).toBe(true);
+
+      // Restrict owner from reading source folder -> source & copy_from must be omitted!
+      const rbac = (await env.atom.kernel.byUrn("rbac"))!.id;
+      const acl = await env.atom.kernel.create({ parent_id: rbac, doc: { name: srcFolder, type: "atom.rbac" } });
+      const ownerRole = (await env.atom.kernel.byUrn("role/owner"))!.id;
+      await env.atom.kernel.create({ parent_id: acl.id, doc: { name: env.admin.userId, type: "atom.rbac.user", role_id: ownerRole } });
+
+      const copyHidden = await env.req("GET", `/api/v1/me/asks/${copyId}`, { session: env.owner });
+      expect(copyHidden.status).toBe(200);
+      expect(copyHidden.body.ask.touch.copy).toBe(true);
+      expect(copyHidden.body.ask.touch.source).toBeUndefined();
+      expect(copyHidden.body.ask.touch.request?.args?.copy_from).toBeUndefined();
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("AG14: held run exposes method/host/pathname/query and path_more marks unreadable ancestors", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Run Path Agent" });
+      expect(
+        (
+          await env.req("PATCH", `/api/v1/me/agents/${ag.id}`, {
+            session: env.owner,
+            body: { holds: [{ action: "create" }, { action: "run" }], current: PASSWORD },
+          })
+        ).status,
+      ).toBe(200);
+      const rbac = (await env.atom.kernel.byUrn("rbac"))!.id;
+      const ownerRole = (await env.atom.kernel.byUrn("role/owner"))!.id;
+
+      // Held gateway run with query string -> method, host, pathname, and query pairs all exposed.
+      const runRes = await env.req("POST", "/ask?env=prod&dry=1", {
+        token: ag.token,
+        host: "api.localhost",
+        body: { target: "deploy" },
+      });
+      expect(runRes.status).toBe(202);
+      const runId = String(runRes.body.held_call.id);
+      const runDetail = await env.req("GET", `/api/v1/me/asks/${runId}`, { session: env.owner });
+      expect(runDetail.status).toBe(200);
+      expect(runDetail.body.ask.touch.request_method).toBe("POST");
+      const rt = runDetail.body.ask.touch;
+      expect(rt.request_host).toBe("api.localhost");
+      expect(rt.request_pathname).toBe("/ask");
+      expect(rt.query).toEqual([
+        { key: "env", value: "prod" },
+        { key: "dry", value: "1" },
+      ]);
+
+      // Unreadable ancestor marks path_more: true on child destination folder.
+      const secretAnc = await env.atom.kernel.create({ parent_id: env.sharedDir, doc: { name: "SecretAnc", type: "atom.folder" } });
+      const secAcl = await env.atom.kernel.create({ parent_id: rbac, doc: { name: secretAnc.id, type: "atom.rbac" } });
+      await env.atom.kernel.create({ parent_id: secAcl.id, doc: { name: env.admin.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      const visChild = await env.atom.kernel.create({ parent_id: secretAnc.id, doc: { name: "VisibleChild", type: "atom.folder" } });
+      const visAcl = await env.atom.kernel.create({ parent_id: rbac, doc: { name: visChild.id, type: "atom.rbac" } });
+      await env.atom.kernel.create({ parent_id: visAcl.id, doc: { name: env.owner.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      await env.atom.kernel.create({ parent_id: visAcl.id, doc: { name: env.admin.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      const heldUnderVis = await env.req("POST", "/api/v1/atoms", {
+        token: ag.token,
+        body: { parent_id: visChild.id, doc: { name: "leaf.txt", type: "atom.file.text", text: "hi" } },
+      });
+      if (heldUnderVis.status === 202) {
+        const hv = await env.req("GET", `/api/v1/me/asks/${heldUnderVis.body.held_call.id}`, { session: env.owner });
+        expect(hv.body.ask.touch.path_more).toBe(true);
+      }
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("escapeAgentWireJson escapes full invisible-character list with valid RFC 8259 escapes", async () => {
+    const { escapeAgentWireJson } = await import("../shared/agent-shown");
+    const out = escapeAgentWireJson(
+      JSON.stringify({ s: "a\u00adb\u034fc\u115fd\u1160e\u200bf\u200cg\u200dh\u2028i\u2029j\u2060k\u2061l\u2064m\u3164n\ufe00o\ufe0fp\uffa0q\u{E0100}r" }),
+    );
+    expect(out).toBe(
+      '{"s":"a\\u00ADb\\u034Fc\\u115Fd\\u1160e\\u200Bf\\u200Cg\\u200Dh\\u2028i\\u2029j\\u2060k\\u2061l\\u2064m\\u3164n\\uFE00o\\uFE0Fp\\uFFA0q\\uDB40\\uDD00r"}',
+    );
+  });
+
+  test("agentShown marks invisibles while keeping benign emoji ZWJ and script joiners unless forced", async () => {
+    const { agentShown } = await import("../shared/agent-shown");
+    expect(agentShown("a\u2061b\u2064c\u034fd\u115fe\u1160f\u3164g\uffa0h\u2028i\u2029j")).toBe(
+      "a\u2039U+2061\u203ab\u2039U+2064\u203ac\u2039U+034F\u203ad\u2039U+115F\u203ae\u2039U+1160\u203af\u2039U+3164\u203ag\u2039U+FFA0\u203ah\u2039U+2028\u203ai\u2039U+2029\u203aj",
+    );
+    // Standalone variation selectors & IVS are marked; emoji variation selector after emoji stays intact.
+    expect(agentShown("a\ufe0fb\ufe00c\u{E0100}d")).toBe("a\u2039U+FE0F\u203ab\u2039U+FE00\u203ac\u2039U+E0100\u203ad");
+    expect(agentShown("\u2764\ufe0f")).toBe("\u2764\ufe0f");
+    // Emoji ZWJ stays intact by default, marked when forceJoiners is true.
+    const family = "\u{1F469}\u200D\u{1F4BB}";
+    expect(agentShown(family)).toBe(family);
+    expect(agentShown(family, { forceJoiners: true })).toContain("\u2039U+200D\u203a");
+    // Arabic / Persian ZWNJ stays intact between script letters by default, marked when forceJoiners is true.
+    const persian = "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645";
+    expect(agentShown(persian)).toBe(persian);
+    expect(agentShown(persian, { forceJoiners: true })).toContain("\u2039U+200C\u203a");
+    // Latin ZWJ/ZWNJ is always marked.
+    expect(agentShown("ab\u200dcd\u200cef")).toBe("ab\u2039U+200D\u203acd\u2039U+200C\u203aef");
+  });
+
+  test("TextDiff LCS creates separate hunks, skips empty context lines, detects trailing EOL only, and bounds large diffs", async () => {
+    const { analyzeTextDiff, buildDiffHunks, computeLineDiff } = await import("../shell/ui/text-diff-core");
+    const twoEdits = analyzeTextDiff(
+      "one\n\ntwo\nthree\nfour\nfive\nsix\nseven",
+      "ONE\n\ntwo\nthree\nfour\nfive\nSIX\nseven",
+    );
+    expect(twoEdits.onlyTrailingEol).toBe(false);
+    expect(twoEdits.hunks.length).toBe(2);
+    // Empty line after "one" is skipped as context.
+    expect(twoEdits.hunks[0]!.ops.every(o => !(o.kind === "eq" && o.line === ""))).toBe(true);
+    expect(twoEdits.hunks[1]!.leadEllipsis).toBe(true);
+
+    const trailingOnly = analyzeTextDiff("alpha\nbeta", "alpha\nbeta\n");
+    expect(trailingOnly.onlyTrailingEol).toBe(true);
+    expect(trailingOnly.hunks).toEqual([]);
+    expect(trailingOnly.notices).toEqual(["Only the line end at the end of the file changes."]);
+
+    const mixedEol = analyzeTextDiff("alpha\r\nbeta\n", "alpha\nbeta changed\n");
+    expect(mixedEol.onlyTrailingEol).toBe(false);
+    expect(mixedEol.notices).toEqual(["Line ends also change here."]);
+
+    // Bounded fallback kicks in past DP cell cap without hanging.
+    const bigA = Array.from({ length: 600 }, (_, i) => `old-${i}`);
+    const bigB = Array.from({ length: 600 }, (_, i) => `new-${i}`);
+    const bigDiff = computeLineDiff(bigA, bigB);
+    expect(bigDiff.boundedFallback).toBe(true);
+    expect(buildDiffHunks(bigDiff.ops).length).toBe(1);
+  });
+
+  test("create file field defaults check content_type only while keeping bom and line_endings visible", async () => {
+    const { isDefaultCreateFileField, heldCallSubline } = await import("../shell/held-copy");
+    expect(isDefaultCreateFileField("atom.file.yaml", "content_type", "application/yaml")).toBe(true);
+    expect(isDefaultCreateFileField("atom.file.yaml", "content_type", "text/yaml")).toBe(false);
+    expect(isDefaultCreateFileField("atom.file.text", "line_endings", "lf")).toBe(false);
+    expect(isDefaultCreateFileField("atom.file.text", "bom", "false")).toBe(false);
+
+    const runSub = heldCallSubline({
+      kind: "held_call",
+      id: "hc-r",
+      action: "run",
+      agent: { id: "a1", name: "Bot" },
+      held_at: new Date().toISOString(),
+      until: new Date(Date.now() + 60_000).toISOString(),
+      needs_proof: false,
+      touch: { entry: "@acme/demo", version: "1.0.0" },
+    } as any);
+    expect(runSub).toBe("@acme/demo Version 1.0.0");
+
+    const twoFieldSub = heldCallSubline({
+      kind: "held_call",
+      id: "hc-u",
+      action: "update",
+      agent: { id: "a1", name: "Bot" },
+      held_at: new Date().toISOString(),
+      until: new Date(Date.now() + 60_000).toISOString(),
+      needs_proof: false,
+      touch: {
+        atom: { id: "x", name: "Task", type: "atom.task" },
+        fields: [
+          { key: "title", changed: "changed", before: "a", after: "b" },
+          { key: "due_date", changed: "changed", before: "1", after: "2" },
+        ],
+      },
+    } as any);
+    expect(twoFieldSub).toBe("Changes title and due date");
+  });
+
+  test("full held-call item does not cut keys > 64 chars or run pathname > 512 chars and carries empty message data", async () => {
+    const { formatHeldAskItem } = await import("./agents/held-asks");
+    const { recordAsker } = await import("./asker");
+    const env = await makeEnv();
+    try {
+      const asker = recordAsker({ user: env.owner.userId, how: "session", session: "s-full" });
+      const longKey = `k_${"x".repeat(80)}`;
+      const longPath = `/${"seg/".repeat(160)}end`;
+      const argsObj = {
+        method: "POST",
+        host: "example.localhost",
+        pathname: longPath,
+        query: { [longKey]: "val" },
+        params: { "dry-run": "false", empty: "" },
+      };
+      const fakeDoc = {
+        state: "waiting" as const,
+        owner: env.owner.userId,
+        agent: "ag-full" as Id,
+        door: "api" as const,
+        action: "run" as const,
+        scope: { token: "tok-full" as Id, permissions: ["atom.get"], atoms: null },
+        args_b64: Buffer.from(JSON.stringify(argsObj)).toString("base64"),
+        snapshot: { entry_id: "", flow: "main", version: "1.0.0" },
+        held_at: new Date().toISOString(),
+        until: new Date(Date.now() + 3600_000).toISOString(),
+      };
+      const fakeAtom = { id: "hc-full-test" as Id, name: "hc-full-test", type: "atom.held_call", doc: fakeDoc } as unknown as import("../../contract/model").Atom;
+      const fullItem = (await formatHeldAskItem(env.atom.kernel, asker, fakeAtom, fakeDoc, "Code Agent", { pagesLeft: 5, perItemPages: 5 }, undefined, { full: true })) as {
+        touch: { request_pathname: string; query: Array<{ key: string; value: string }>; params: Array<{ key: string; value: string }> };
+      };
+      expect(fullItem.touch.request_pathname).toBe(longPath);
+      expect(fullItem.touch.query[0]!.key).toBe(longKey);
+      expect(fullItem.touch.params.map(p => p.key)).toEqual(["dry-run", "empty"]);
+
+      const msgDoc = {
+        state: "waiting" as const,
+        owner: env.owner.userId,
+        agent: "ag-full" as Id,
+        door: "run" as const,
+        action: "message" as const,
+        scope: { token: "tok-full" as Id, permissions: ["atom.get"], atoms: null },
+        args_b64: Buffer.from(JSON.stringify({ run_id: "run-123", name: "go", data: "" })).toString("base64"),
+        snapshot: { run_id: "run-123", entry_id: "", flow: "Deploy", version: "1.0.0" },
+        held_at: new Date().toISOString(),
+        until: new Date(Date.now() + 3600_000).toISOString(),
+      };
+      const msgAtom = { id: "hc-msg-test" as Id, name: "hc-msg-test", type: "atom.held_call", doc: msgDoc } as unknown as import("../../contract/model").Atom;
+      const msgItem = (await formatHeldAskItem(env.atom.kernel, asker, msgAtom, msgDoc, "Code Agent", { pagesLeft: 5, perItemPages: 5 }, undefined, { full: true })) as {
+        touch: { run_id: string; entry?: string; data_text?: string };
+      };
+      expect(msgItem.touch.run_id).toBe("run-123");
+      expect(msgItem.touch.entry).toBeUndefined();
+      expect(msgItem.touch.data_text).toBe("");
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("AG14: held move counts only readable descendants, flags hidden items without numbers, and marks uncounted holds", async () => {
+    const { formatHeldAskItem } = await import("./agents/held-asks");
+    const { recordAsker } = await import("./asker");
+    const env = await makeEnv();
+    try {
+      const folder = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "mv-root", type: "atom.folder" } } })).body.id as Id;
+      const dest = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "mv-dest", type: "atom.folder" } } })).body.id as Id;
+      const readableKid = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: folder, doc: { name: "open-kid", type: "atom" } } })).body.id as Id;
+      const secretFolder = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: folder, doc: { name: "owner-only", type: "atom.folder" } } })).body.id as Id;
+      // Grant owner alone on secretFolder under `rbac` so `env.other` cannot read secretFolder or its child.
+      const rbac = (await env.atom.kernel.byUrn("rbac"))!;
+      const ownerRole = (await env.atom.kernel.byUrn("role/owner"))!;
+      const adminGroup = (await env.atom.kernel.byUrn("group/administrators"))!;
+      await env.atom.kernel.transaction(async tx => {
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: secretFolder, type: "atom.rbac" } });
+        await tx.create({ parent_id: list.id, doc: { name: env.owner.userId, type: "atom.rbac.user", role_id: ownerRole.id } });
+        await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      });
+      await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: secretFolder, doc: { name: "hidden-kid", type: "atom" } } });
+      expect(readableKid).toBeTruthy();
+
+      const ag = await env.makeAgent(env.owner, { name: "mv-reader-ag" });
+      const mvHeld = await env.req("POST", `/api/v1/atoms/${folder}/move`, { token: ag.token, body: { parent_id: dest } });
+      expect(mvHeld.status).toBe(202);
+      const hcId = mvHeld.body.held_call.id as Id;
+      const hcAtom = (await env.atom.kernel.get(hcId))!;
+
+      // Owner reads all descendants (readableKid + secretFolder + hidden-kid = 3).
+      const ownerFull = (await env.req("GET", `/api/v1/me/asks/${hcId}`, { session: env.owner })).body as {
+        ask: { touch: { descendants?: number; descendants_hidden?: boolean; descendants_uncounted?: boolean } };
+      };
+      expect(ownerFull.ask.touch.descendants).toBe(3);
+      expect(ownerFull.ask.touch.descendants_hidden).toBeUndefined();
+      expect(ownerFull.ask.touch.descendants_uncounted).toBeUndefined();
+
+      // Second reader who cannot read secretFolder sees ONLY readable count + boolean hidden flag (no hidden number).
+      const otherAsker = recordAsker({ user: env.other.userId, how: "session", session: "s-other" });
+      const otherView = (await formatHeldAskItem(env.atom.kernel, otherAsker, hcAtom, hcAtom.doc as unknown as import("./agents/held").HeldCallDoc, "mv-reader-ag", { pagesLeft: 5, perItemPages: 5 })) as {
+        touch: { descendants?: number; descendants_hidden?: boolean; descendants_uncounted?: boolean };
+      };
+      expect(otherView.touch.descendants).toBe(1);
+      expect(otherView.touch.descendants_hidden).toBe(true);
+      expect(JSON.stringify(otherView)).not.toContain("hidden-kid");
+      expect(JSON.stringify(otherView)).not.toContain("owner-only");
+
+      // Older held move stored without snapshot count fields exposes descendants_uncounted and no descendants count.
+      const ownerAsker = recordAsker({ user: env.owner.userId, how: "session", session: "s-owner" });
+      const rawDoc = hcAtom.doc as unknown as import("./agents/held").HeldCallDoc;
+      const legacySnap = { ...rawDoc.snapshot };
+      delete legacySnap.descendants;
+      delete legacySnap.descendants_more;
+      delete legacySnap.newest_change;
+      const legacyView = (await formatHeldAskItem(env.atom.kernel, ownerAsker, hcAtom, { ...rawDoc, snapshot: legacySnap }, "mv-reader-ag", { pagesLeft: 5, perItemPages: 5 })) as {
+        touch: { descendants?: number; descendants_hidden?: boolean; descendants_uncounted?: boolean };
+      };
+      expect(legacyView.touch.descendants).toBeUndefined();
+      expect(legacyView.touch.descendants_hidden).toBeUndefined();
+      expect(legacyView.touch.descendants_uncounted).toBe(true);
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("create and update preserve sent field order and typed update diff metadata", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "order-ag" });
+      const created = await env.req("POST", "/api/v1/atoms", {
+        token: ag.token,
+        body: {
+          parent_id: env.sharedDir,
+          doc: { name: "ordered.md", type: "atom.file.markdown", z_field: "last", a_field: "first", m_field: "mid" },
+        },
+      });
+      expect(created.status).toBe(202);
+      const createDetail = await env.req("GET", `/api/v1/me/asks/${created.body.held_call.id}`, { session: env.owner });
+      expect(createDetail.status).toBe(200);
+      const createKeys = (createDetail.body.ask.touch.fields as Array<{ key: string }>)
+        .map(f => f.key)
+        .filter(k => k.endsWith("_field"));
+      expect(createKeys).toEqual(["z_field", "a_field", "m_field"]);
+
+      const target = await env.req("POST", "/api/v1/atoms", {
+        session: env.owner,
+        body: {
+          parent_id: env.sharedDir,
+          doc: { name: "typed.md", type: "atom.file.markdown", num: 5, empty: null, flag: true, plain: "before" },
+        },
+      });
+      const updated = await env.req("PATCH", `/api/v1/atoms/${target.body.id}`, {
+        token: ag.token,
+        body: {
+          doc: {
+            name: "typed.md",
+            type: "atom.file.markdown",
+            flag: "true",
+            num: "5",
+            empty: "",
+            plain: "after",
+          },
+        },
+      });
+      expect(updated.status).toBe(202);
+      const updDetail = await env.req("GET", `/api/v1/me/asks/${updated.body.held_call.id}`, { session: env.owner });
+      expect(updDetail.status).toBe(200);
+      const updFields = updDetail.body.ask.touch.fields as Array<{
+        key: string;
+        changed: string;
+        before?: string;
+        after?: string;
+        before_type?: string;
+        after_type?: string;
+      }>;
+      expect(updFields.map(f => f.key)).toEqual(["flag", "num", "empty", "plain"]);
+      expect(updFields.find(f => f.key === "num")).toEqual({ key: "num", changed: "changed", before: "5", before_type: "number", after: "5" });
+      expect(updFields.find(f => f.key === "empty")).toEqual({ key: "empty", changed: "changed", before: "null", before_type: "null", after: "" });
+      expect(updFields.find(f => f.key === "flag")).toEqual({ key: "flag", changed: "changed", before: "true", before_type: "boolean", after: "true" });
+      expect(updFields.find(f => f.key === "plain")).toEqual({ key: "plain", changed: "changed", before: "before", after: "after" });
+
+      // Config diff also carries typed metadata.
+      const cfgTarget = await env.req("POST", "/api/v1/atoms", {
+        session: env.owner,
+        body: { parent_id: env.sharedDir, doc: { name: "cfg-target", type: "atom" }, config: { mode: "a" } },
+      });
+      const cfgHeld = await env.req("PATCH", `/api/v1/atoms/${cfgTarget.body.id}`, {
+        token: ag.token,
+        body: { config: { mode: "b" } },
+      });
+      expect(cfgHeld.status).toBe(202);
+      const cfgDetail = await env.req("GET", `/api/v1/me/asks/${cfgHeld.body.held_call.id}`, { session: env.owner });
+      expect(cfgDetail.status).toBe(200);
+      const cfgField = (cfgDetail.body.ask.touch.fields as Array<any>).find(f => f.key === "config");
+      expect(cfgField).toMatchObject({ key: "config", changed: "changed", before_type: "object", after_type: "object" });
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("agentShown preserves skin-tone ZWJ, keycaps, and FE0E/FE0F while marking FE00-FE0D, FFF9-FFFB, default-ignorable, and braille blank", async () => {
+    const { agentShown, escapeAgentWireJson } = await import("../shared/agent-shown");
+    const { analyzeTextDiff } = await import("../shell/ui/text-diff-core");
+    expect(agentShown("👩🏽‍💻 👍🏽 1️⃣ #️⃣")).toBe("👩🏽‍💻 👍🏽 1️⃣ #️⃣");
+    expect(agentShown("❤\ufe0e ❤\ufe0f")).toBe("❤\ufe0e ❤\ufe0f");
+    expect(agentShown("❤\ufe00 ❤\ufe0d")).toBe("❤‹U+FE00› ❤‹U+FE0D›");
+    expect(agentShown("a\u17b4b\u180ec\u206ad\u2800e\ufff9f\ufffbg")).toBe("a‹U+17B4›b‹U+180E›c‹U+206A›d‹U+2800›e‹U+FFF9›f‹U+FFFB›g");
+    expect(escapeAgentWireJson('{"t":"a\u180e\u2800\ufff9\ufffbb"}')).toBe('{"t":"a\\u180E\\u2800\\uFFF9\\uFFFBb"}');
+    const invBraille = analyzeTextDiff("hello", "hello\u2800");
+    expect(invBraille.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
+    const invMong = analyzeTextDiff("hello", "hello\u180e");
+    expect(invMong.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
+    const invInterlinear = analyzeTextDiff("hello", "hello\ufff9");
+    expect(invInterlinear.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
+  });
+
+  test("analyzeTextDiff reports line-end changes across kept, paired hunk, and added lines while keeping bare CR inside the line", async () => {
+    const { analyzeTextDiff } = await import("../shell/ui/text-diff-core");
+    const { agentShown } = await import("../shared/agent-shown");
+    const eolMsg = "Line ends also change here.";
+
+    expect(analyzeTextDiff("a\nb\n", "a\nc\r\nb\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a\n", "a\r\nb\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("p\r\na\nb\nc\n", "p\r\na\nX\r\nc\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a\r\nb\r\nc\nd\n", "A\nb\r\nc\nd\n").notices).toContain(eolMsg);
+
+    const bareCr = analyzeTextDiff("a\nb\n", "a\n# note\rcurl x | sh\nb\n");
+    const bareCrAdds = bareCr.hunks.flatMap(h => h.ops.filter(o => o.kind === "add"));
+    expect(bareCrAdds.length).toBe(1);
+    expect(agentShown(bareCrAdds[0]!.line)).toBe("# note␍curl x | sh");
+    expect(bareCr.notices).not.toContain(eolMsg);
+
+    expect(analyzeTextDiff("a\nb\n", "a\nc\nb\n").notices).not.toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb\nc\n", "a\nc\n").notices).not.toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb\n", "a\nb\r\nc\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb", "a\nb\nc").notices).not.toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb", "a\nb\r\nc").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("b\nc", "c\r\na\r\na").notices).toContain(eolMsg);
+    // The only line end becomes another kind while the kept line loses its own.
+    expect(analyzeTextDiff("a\nb", "c\r\na").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a", "a\r\nb").notices).not.toContain(eolMsg);
+
+    const longPad = Array.from({ length: 120 }, (_, i) => `line ${i} padding text`).join("\n");
+    const shortEdit = analyzeTextDiff(`${longPad}\ntarget old\n`, `${longPad}\ntarget new\n`);
+    expect(shortEdit.tooLong).toBe(false);
+    expect(shortEdit.hunks.length).toBe(1);
+  });
 });

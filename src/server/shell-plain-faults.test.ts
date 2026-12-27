@@ -267,7 +267,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       await page.go(`${origin}/sites`);
       expect(
         await waitUntil(async () =>
-          page.evaluate<boolean>(`document.querySelector('.sites-list-pane .banner.failure[role="alert"] button')?.textContent?.trim() === "Try again"`),
+          page.evaluate<boolean>(`document.querySelector('.ld-whole-pane .banner.failure[role="alert"] button')?.textContent?.trim() === "Try again"`),
         ),
       ).toBe(true);
     } finally {
@@ -291,7 +291,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       await page.go(`${origin}/sites`);
       expect(
         await waitUntil(async () =>
-          page.evaluate<boolean>(`document.querySelector('.sites-list-pane .empty-view') !== null && document.querySelector('.sites-list-pane .banner.failure') === null`),
+          page.evaluate<boolean>(`document.querySelector('.ld-whole-pane .empty-view') !== null && document.querySelector('.ld-whole-pane .banner.failure') === null`),
         ),
       ).toBe(true);
     } finally {
@@ -451,7 +451,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
   test("Home held-call failure settled row uses role=alert", async () => {
     await page.go(`${origin}/`);
-    expect(await page.until(`[...document.querySelectorAll(".home-held-actions button")].some(b => b.textContent.trim() === "Move")`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".home-held-actions button")].some(b => b.textContent.trim() === "Don’t Allow")`)).toBe(true);
     await page.evaluate(`(() => {
       window.__origFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
@@ -462,7 +462,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         return window.__origFetch(input, init);
       };
     })()`);
-    await page.evaluate(`[...document.querySelectorAll(".home-held-actions button")].find(b => b.textContent.trim() === "Move").click()`);
+    await page.evaluate(`[...document.querySelectorAll(".home-held-actions button")].find(b => b.textContent.trim() === "Don’t Allow").click()`);
     expect(
       await waitUntil(async () =>
         page.evaluate<boolean>(`document.querySelector(".home-held-settled.failure") !== null`),

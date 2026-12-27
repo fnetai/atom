@@ -26,6 +26,7 @@ export function Button({
   expanded,
   liveId,
   disabled,
+  ariaDisabled,
   busy,
   cancel,
   ariaKeyShortcuts,
@@ -42,6 +43,8 @@ export function Button({
   expanded?: boolean;
   liveId?: string;
   disabled?: boolean;
+  /** Keeps the button's normal look while exposing `aria-disabled="true"` and ignoring presses. */
+  ariaDisabled?: boolean;
   busy?: boolean;
   /** A sheet's way out: what its focus may be given to (MK7). */
   cancel?: boolean;
@@ -55,21 +58,23 @@ export function Button({
     const timer = setTimeout(() => setSlow(true), 100);
     return () => clearTimeout(timer);
   }, [busy]);
-  const showSpinner = Boolean(busy && slow);
+  const showSpinner = busy && slow;
+  const blockPress = busy || ariaDisabled;
+  const onPress = blockPress ? (type === "submit" ? (e: MouseEvent) => e.preventDefault() : undefined) : onClick;
   return (
     <button
       ref={buttonRef}
       class={`button ${kind}${cancel ? " sheet-cancel" : ""}${showSpinner ? " busy-shown" : ""}`}
       type={type}
       data-live-id={liveId}
-      onClick={busy ? undefined : onClick}
+      onClick={onPress}
       onPointerDown={onPointerDown}
       onPointerCancel={onPointerCancel}
       disabled={disabled}
-      aria-disabled={busy ? "true" : undefined}
-      aria-busy={busy ? "true" : undefined}
+      aria-disabled={blockPress || undefined}
+      aria-busy={busy || undefined}
       aria-label={label}
-      aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
+      aria-expanded={expanded}
       aria-keyshortcuts={ariaKeyShortcuts}
       {...(hint ? hintOf(hint[0], hint[1]) : {})}
     >
@@ -80,9 +85,32 @@ export function Button({
 }
 
 /** A control that shows an icon, with the name a reader of the screen says. */
-export function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: ComponentChildren }) {
+export function IconButton({
+  label,
+  buttonRef,
+  expanded,
+  haspopup,
+  onClick,
+  children,
+}: {
+  label: string;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  expanded?: boolean;
+  haspopup?: "menu" | "dialog" | "listbox" | "true";
+  onClick: () => void;
+  children: ComponentChildren;
+}) {
   return (
-    <button class="icon-button" type="button" aria-label={label} title={label} onClick={onClick}>
+    <button
+      ref={buttonRef}
+      class="icon-button"
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-expanded={expanded}
+      aria-haspopup={haspopup}
+      onClick={onClick}
+    >
       {children}
     </button>
   );

@@ -19,7 +19,7 @@ import {
   type ActivityAgentHeldCall,
   type ActivityAgentSummary,
 } from "../activity-data";
-import { go, refocusPending } from "../address";
+import { go, refocusPending, replaceView } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import {
   AGENT_WORDS,
@@ -28,14 +28,15 @@ import {
 } from "../agent-words";
 import { bumpAgentsChanged, putBackAgentChange, signOutIfSessionEnded, stopAnyAgentAsAdmin, stopMyAgent } from "../agents-data";
 import { loadAsks } from "../asks";
+import { personLabelOf } from "../changed-by";
 import { scheduleRefresh } from "../live";
 import { me, notice } from "../state";
 import { Badge } from "../ui/badge";
-import { Banner, Button, List, LiveBanner, Pane, Section, Waiting as Spinner } from "../ui/components";
+import { Banner, Button, List, Section, Waiting as Spinner } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
 import { Empty, EmptyView } from "../ui/empty-view";
-import { ListSplit } from "../ui/split";
+import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { Sheet } from "../ui/sheet";
 import { locale, saidWhen } from "../when";
 import { saidWhenFully } from "../when-fully";
@@ -50,7 +51,7 @@ function formatDate(iso: string): string {
 
 function agentListDetail(agent: ActivityAgentSummary): string {
   const parts: string[] = [];
-  if (!agent.is_owner && agent.owner.name) parts.push(asShown(agent.owner.name));
+  if (!agent.is_owner && agent.owner.name) parts.push(asShown(personLabelOf(agent.owner.name)));
   if (agent.stopped !== null) parts.push(AGENT_WORDS.statusStopped);
   else if (agent.waiting_count > 0) parts.push(`${agent.waiting_count} waiting`);
   else if (agent.used) parts.push(saidWhen(agent.used));
@@ -192,7 +193,6 @@ function AgentActivityDetailBody({
   split: boolean;
 }) {
   const { agent, changes, changes_next, held_calls, trail_usage } = detail;
-  const Heading = split ? "h2" : "h1";
   const [putBackBusy, setPutBackBusy] = useState<string | null>(null);
   const [putBackNotice, setPutBackNotice] = useState<{ tone: "info" | "failure"; text: string } | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
@@ -274,36 +274,12 @@ function AgentActivityDetailBody({
     scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, "agents", agent.id));
   };
 
-  const showOwner = !agent.is_owner && agent.owner.name;
   const isStopped = agent.stopped !== null;
 
   return (
     <div class="activity-detail">
       {trail_usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
       {putBackNotice ? <Banner tone={putBackNotice.tone}>{putBackNotice.text}</Banner> : null}
-
-      <div class="activity-head">
-        <div class="agent-head-row">
-          <AgentIcon />
-          <Heading class="activity-title" tabindex={-1}>
-            <bdi dir="auto">{plainShown(agent.name)}</bdi>
-          </Heading>
-          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
-            {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
-          </Badge>
-        </div>
-        <p class="activity-timing">
-          {showOwner ? (
-            <>
-              Owner: <bdi dir="auto">{plainShown(agent.owner.name!)}</bdi>
-              {" · "}
-            </>
-          ) : null}
-          {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
-          {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
-        </p>
-        <p class="agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
-      </div>
 
       <div class="agent-actions-row">
         {agent.is_owner ? (
@@ -416,116 +392,114 @@ export function ActivityAgentsPanel({
   const openErr = activeAgentActivityError.value;
   const noticeVal = notice.value;
 
-  const renderDetail = () => {
-    if (openId === null) {
-      return (
-        <EmptyView sign="activity" title="Nothing chosen">
-          Choose an agent to see what it did.
-        </EmptyView>
-      );
-    }
-    if (openLoading && open?.agent.id !== openId) return <Spinner />;
-    if (openErr && open?.agent.id !== openId) {
+  const topBannerNode = (
+    <>
+      {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
+      {usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
+    </>
+  );
+
+  const renderAgentDetail = (id: string) => {
+    if (openLoading && open?.agent.id !== id) return <Spinner />;
+    if (openErr && open?.agent.id !== id) {
       return (
         <div class="activity-detail">
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgentDetail(openId) }}>
+          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgentDetail(id) }}>
             {openErr}
           </Banner>
         </div>
       );
     }
-    if (open === null || open.agent.id !== openId) return <Spinner />;
+    if (open === null || open.agent.id !== id) return <Spinner />;
     return <AgentActivityDetailBody key={open.agent.id} detail={open} split={split} />;
   };
 
-  if (!split && openId !== null) {
-    return (
-      <Pane id={`activity:agents:${openId}`} label={open ? plainShown(open.agent.name) : "Agent"} main print>
-        <LiveBanner />
-        {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
-        {renderDetail()}
-      </Pane>
-    );
-  }
+  const toEntry = (ag: ActivityAgentSummary): ListDetailEntry<string> => ({
+    id: ag.id,
+    liveId: `agent:${ag.id}`,
+    icon: <AgentIcon />,
+    title: plainShown(ag.name),
+    titleContent: <bdi dir="auto">{plainShown(ag.name)}</bdi>,
+    stateLine: agentListDetail(ag),
+    renderDetail: () => renderAgentDetail(ag.id),
+  });
 
-  // AC9, UX15: full-pane designed EmptyView whenever Agents list is empty and no agent is open.
-  if (list !== null && list.length === 0 && openId === null && !err) {
+  const ldEntries: ListDetailEntry<string>[] = (list ?? []).map(toEntry);
+  const inList = openId !== null && (list?.some(a => a.id === openId) ?? false);
+  const activeEntry: ListDetailEntry<string> | null =
+    openId !== null && !inList
+      ? {
+          id: openId,
+          liveId: `agent:${openId}`,
+          icon: <AgentIcon />,
+          title: open?.agent.id === openId ? plainShown(open.agent.name) : "Agent",
+          titleContent: open?.agent.id === openId ? <bdi dir="auto">{plainShown(open.agent.name)}</bdi> : "Agent",
+          renderDetail: () => renderAgentDetail(openId),
+        }
+      : null;
+
+  const renderAgentHead = (entry: ListDetailEntry<string>) => {
+    if (open === null || open.agent.id !== entry.id) return null;
+    const { agent } = open;
+    const showOwner = !agent.is_owner && agent.owner.name;
+    const isStopped = agent.stopped !== null;
     return (
-      <Pane id="activity:agents" label="Agents" main print>
-        <LiveBanner />
-        {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
-        {usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
+      <>
+        <p class="activity-timing">
+          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
+            {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
+          </Badge>
+          {" "}
+          {showOwner ? (
+            <>
+              Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
+              {" · "}
+            </>
+          ) : null}
+          {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
+          {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
+        </p>
+        <p class="activity-timing agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
+      </>
+    );
+  };
+
+  const wholeState =
+    err && openId === null ? (
+      <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgents() }}>
+        {err}
+      </Banner>
+    ) : list === null && openId === null ? (
+      <Spinner />
+    ) : undefined;
+
+  return (
+    <ListDetail
+      placeId="activity:agents"
+      placeTitle="Agents"
+      topBar={null}
+      noLiveBanner
+      phoneTitleInBody
+      entries={ldEntries}
+      activeEntry={activeEntry}
+      selectedId={openId}
+      onSelect={(id, replace) => {
+        if (replace) replaceView({ place: "activity", tab: "agents", id }, {}, false);
+        else go({ place: "activity", tab: "agents", id }, {}, !split, !split ? "down" : null);
+      }}
+      onBackToList={() => go({ place: "activity", tab: "agents", id: null }, {}, true, "up")}
+      renderHead={renderAgentHead}
+      topBanner={topBannerNode}
+      wholeState={wholeState}
+      empty={
         <EmptyView sign="activity" title="No agents yet">
           Agents you create, and agents in avioos, will appear here.
         </EmptyView>
-      </Pane>
-    );
-  }
-
-  const listItems =
-    list === null ? null : (
-      <List label="Agents" inset={!split}>
-        {list.map(ag => (
-          <Row
-            key={ag.id}
-            liveId={`agent:${ag.id}`}
-            icon={<AgentIcon />}
-            title={<bdi dir="auto">{plainShown(ag.name)}</bdi>}
-            detail={agentListDetail(ag)}
-            state={split && openId === ag.id ? "focus" : undefined}
-            chevron={!split}
-            onClick={() => go({ place: "activity", tab: "agents", id: ag.id }, {}, !split, !split ? "down" : null)}
-          />
-        ))}
-      </List>
-    );
-
-  if (split) {
-    return (
-      <ListSplit
-        controlsId="activity:agents:list"
-        class="activity-split"
-        print={openId === null}
-        pane={
-          <Pane id="activity:agents:list" label="Agents" main print={openId === null} class="activity-list-pane" paneRef={listRef}>
-            <LiveBanner />
-            {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
-            {usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
-            {err ? (
-              <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgents() }}>
-                {err}
-              </Banner>
-            ) : list === null ? (
-              <Spinner />
-            ) : (
-              listItems
-            )}
-          </Pane>
-        }
-      >
-        <Pane id="activity:agents:detail" label={open ? plainShown(open.agent.name) : "Agent details"} print={openId !== null} class="activity-detail-pane">
-          {renderDetail()}
-        </Pane>
-      </ListSplit>
-    );
-  }
-
-  return (
-    <Pane id="activity:agents" label="Agents" main print>
-      <div class="activity-stack" ref={listRef}>
-        <LiveBanner />
-        {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
-        {usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
-        {err ? (
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgents() }}>
-            {err}
-          </Banner>
-        ) : list === null ? (
-          <Spinner />
-        ) : (
-          listItems
-        )}
-      </div>
-    </Pane>
+      }
+      listPaneRef={listRef}
+      listPaneClass="activity-list-pane"
+      detailPaneClass="activity-detail-pane"
+      splitClass="activity-split"
+    />
   );
 }

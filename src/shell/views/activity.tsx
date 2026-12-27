@@ -56,7 +56,7 @@ import {
   runTitle,
   scheduleSummary,
 } from "../activity-words";
-import { canGoBackTo, go, refocusPending, replacePath, syncDocumentTitle, up } from "../address";
+import { canGoBackTo, go, refocusPending, replacePath, replaceView, syncDocumentTitle, up } from "../address";
 import { plainShown } from "../announce";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
@@ -75,13 +75,13 @@ import {
   Waiting as Spinner,
 } from "../ui/components";
 import { Empty, EmptyView } from "../ui/empty-view";
-import { columns, sideBar } from "../ui/layout";
+import { sideBar } from "../ui/layout";
+import { ListDetail, type ListDetailEntry, type ListDetailSection } from "../ui/list-detail";
 import { Row } from "../ui/row";
-import { ListSplit } from "../ui/split";
 import { SegmentedControl, type SegmentOption } from "../ui/segmented";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
-import { saidUntilFully } from "../when-fully";
+import { saidUntilFully, saidWhenInSentence } from "../when-fully";
 import { BoltIcon, ClockIcon, StatusIcon, triggerBackFromState } from "./activity-shared";
 
 function FilterIcon() {
@@ -92,64 +92,31 @@ function FilterIcon() {
   );
 }
 
-/** AC10: single run row (semantic icon, sanitized title, plain-English state + time, chevron). */
-function RunRow({ item, active, onClick }: { item: ActivityRunItem; active?: boolean; onClick: () => void }) {
-  const info = runStateInfo(item.state);
-  const when = runRowTime(item);
-  return (
-    <Row
-      liveId={item.run.id}
-      icon={<StatusIcon kind={info.icon} tone={info.tone} />}
-      title={<bdi dir="auto">{plainShown(runTitle(item))}</bdi>}
-      detail={when ? `${info.label} · ${when}` : info.label}
-      state={active ? "focus" : undefined}
-      chevron
-      onClick={onClick}
-    />
-  );
+function triggerStateLine(item: ActivityTriggerItem): string {
+  if (item.kind === "invalid") return "Trigger setting cannot be used";
+  const how = item.kind === "change" ? "On change" : item.schedule ? scheduleSummary(item.schedule) : "Scheduled";
+  let outcome: string;
+  if (item.off) {
+    outcome = "Paused";
+  } else if (item.last !== null) {
+    const info = effectiveFiringInfo(item.last);
+    const when = saidWhen(item.last.began);
+    outcome = when ? `${info.label} ${when}` : info.label;
+  } else {
+    outcome = "Hasn’t run yet";
+  }
+  return `${how} · ${outcome}`;
 }
 
-/** AC11: single trigger row (schedule/change/invalid icon, sanitized name, single metadata line, chevron). */
-function TriggerRow({ item, active, onClick }: { item: ActivityTriggerItem; active?: boolean; onClick: () => void }) {
-  const icon =
-    item.kind === "invalid" ? (
-      <span class="act-icon-wrap act-tone-danger" aria-hidden="true">
-        <AlertIcon />
-      </span>
-    ) : item.kind === "change" ? (
-      <BoltIcon muted={item.off} />
-    ) : (
-      <ClockIcon muted={item.off} />
-    );
-
-  let detail: string;
-  if (item.kind === "invalid") {
-    detail = "Trigger setting cannot be used";
-  } else {
-    const how = item.kind === "change" ? "On change" : item.schedule ? scheduleSummary(item.schedule) : "Scheduled";
-    let outcome: string;
-    if (item.off) {
-      outcome = "Paused";
-    } else if (item.last !== null) {
-      const info = effectiveFiringInfo(item.last);
-      const when = saidWhen(item.last.began);
-      outcome = when ? `${info.label} ${when}` : info.label;
-    } else {
-      outcome = "Hasn’t run yet";
-    }
-    detail = `${how} · ${outcome}`;
-  }
-
-  return (
-    <Row
-      liveId={item.trigger.id}
-      icon={icon}
-      title={<bdi dir="auto">{plainShown(item.trigger.name)}</bdi>}
-      detail={detail}
-      state={active ? "focus" : undefined}
-      chevron
-      onClick={onClick}
-    />
+function triggerRowIcon(item: ActivityTriggerItem) {
+  return item.kind === "invalid" ? (
+    <span class="act-icon-wrap act-tone-danger" aria-hidden="true">
+      <AlertIcon />
+    </span>
+  ) : item.kind === "change" ? (
+    <BoltIcon muted={item.off} />
+  ) : (
+    <ClockIcon muted={item.off} />
   );
 }
 
@@ -158,7 +125,6 @@ export default function ActivityView() {
   const { tab, id: openId } = activity.value;
   const filter = runsFilter.value;
   const wide = sideBar.value;
-  const split = columns.value;
   const banner = notice.value;
   const retryCount = tries.value;
 
@@ -167,6 +133,21 @@ export default function ActivityView() {
   const [filterOpen, setFilterOpen] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
+
+  // Compute the effective open item so wide views auto-select the first row cleanly.
+  const firstRunId = (() => {
+    const list = runsList.value;
+    if (!list || list.length === 0) return null;
+    if (filter === "all") {
+      const firstActive = list.find(r => isRunActive(r.state));
+      return (firstActive ?? list[0]!).run.id;
+    }
+    return list[0]!.run.id;
+  })();
+  const firstTriggerId = triggersList.value?.[0]?.trigger.id ?? null;
+  const firstAgentId = activityAgentsList.value?.[0]?.id ?? null;
+  const effectiveOpenId =
+    openId ?? (wide ? (tab === "runs" ? firstRunId : tab === "triggers" ? firstTriggerId : tab === "agents" ? firstAgentId : null) : null);
 
   // Cancel any in-flight detail/process requests when leaving Activity altogether.
   useEffect(() => {
@@ -205,12 +186,13 @@ export default function ActivityView() {
     }
   }, [tab, filter, retryCount]);
 
-  // Fetch open run/trigger/agent detail whenever `tab` or `openId` changes.
+  // Fetch open run/trigger/agent detail whenever `tab` or `effectiveOpenId` changes.
   useEffect(() => {
+    const auto = openId === null;
     if (tab === "runs") void LazyRunDetail.preload();
-    if (tab === "runs" && openId !== null) {
-      if (activeRun.value?.run.id !== openId) activeRun.value = null;
-      void loadRunDetail(openId);
+    if (tab === "runs" && effectiveOpenId !== null) {
+      if (activeRun.value?.run.id !== effectiveOpenId) activeRun.value = null;
+      void loadRunDetail(effectiveOpenId, auto);
     } else {
       cancelRunDetailLoad();
       activeRun.value = null;
@@ -218,25 +200,25 @@ export default function ActivityView() {
       activeRunLoading.value = false;
     }
     if (tab === "triggers") void LazyTriggerDetail.preload();
-    if (tab === "triggers" && openId !== null) {
-      if (activeTrigger.value?.trigger.id !== openId) activeTrigger.value = null;
-      void loadTriggerDetail(openId);
+    if (tab === "triggers" && effectiveOpenId !== null) {
+      if (activeTrigger.value?.trigger.id !== effectiveOpenId) activeTrigger.value = null;
+      void loadTriggerDetail(effectiveOpenId, auto);
     } else {
       cancelTriggerDetailLoad();
       activeTrigger.value = null;
       activeTriggerError.value = null;
       activeTriggerLoading.value = false;
     }
-    if (tab === "agents" && openId !== null) {
-      if (activeAgentActivity.value?.agent.id !== openId) activeAgentActivity.value = null;
-      void loadActivityAgentDetail(openId);
+    if (tab === "agents" && effectiveOpenId !== null) {
+      if (activeAgentActivity.value?.agent.id !== effectiveOpenId) activeAgentActivity.value = null;
+      void loadActivityAgentDetail(effectiveOpenId, auto);
     } else {
       cancelAgentDetailLoad();
       activeAgentActivity.value = null;
       activeAgentActivityError.value = null;
       activeAgentActivityLoading.value = false;
     }
-  }, [tab, openId, retryCount]);
+  }, [tab, effectiveOpenId, retryCount]);
 
   // UX5, UX20: restore saved per-pane / page scroll positions on Back once the visible list has rendered.
   const listSettled =
@@ -326,81 +308,15 @@ export default function ActivityView() {
     nonAdminNoTriggers.value === true &&
     openId === null;
 
-  // Stack detail views (pane narrower than 62.5 rem, scope bar omitted per AC9).
-  if (!split && tab === "runs" && openId !== null) {
-    if (activeRun.value !== null && activeRun.value.run.id === openId) {
-      return (
-        <div class="activity-view">
-          <LazyRunDetail key={openId} run={activeRun.value} split={false} />
-        </div>
-      );
-    }
-    const triggerBack = triggerBackFromState(false);
-    const backLabel = triggerBack ?? "Activity";
-    return (
-      <div class="activity-view">
-        <TopBar
-          title="Activity"
-          heading={activeRunError.value !== null}
-          back={{
-            label: backLabel,
-            onClick: () => {
-              if (triggerBack !== null) history.back();
-              else up({ place: "activity", tab: "runs", id: null }, true);
-            },
-          }}
-          search={!wide ? openFind : undefined}
-        />
-        <Pane id={`activity:run:${openId}`} label="Activity" main print>
-          {activeRunError.value ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRunDetail(openId) }}>
-              {activeRunError.value}
-            </Banner>
-          ) : (
-            <Spinner />
-          )}
-        </Pane>
-      </div>
-    );
-  }
-
-  if (!split && tab === "triggers" && openId !== null) {
-    if (activeTrigger.value !== null && activeTrigger.value.trigger.id === openId) {
-      return (
-        <div class="activity-view">
-          <LazyTriggerDetail key={openId} item={activeTrigger.value} split={false} />
-        </div>
-      );
-    }
-    return (
-      <div class="activity-view">
-        <TopBar
-          title="Triggers"
-          heading={activeTriggerError.value !== null}
-          back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
-          search={!wide ? openFind : undefined}
-        />
-        <Pane id={`activity:trigger:${openId}`} label="Triggers" main print>
-          {activeTriggerError.value ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggerDetail(openId) }}>
-              {activeTriggerError.value}
-            </Banner>
-          ) : (
-            <Spinner />
-          )}
-        </Pane>
-      </div>
-    );
-  }
-
-  if (!split && tab === "agents" && openId !== null) {
+  // Phone Agents pushed detail view uses a TopBar above LazyActivityAgents (ListDetail handles the detail pane).
+  if (!wide && tab === "agents" && openId !== null) {
     return (
       <div class="activity-view">
         <TopBar
           title="Agents"
           heading={activeAgentActivityError.value !== null}
           back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
-          search={!wide ? openFind : undefined}
+          search={openFind}
         />
         <LazyActivityAgents split={false} openId={openId} listRef={listRef} />
       </div>
@@ -454,23 +370,25 @@ export default function ActivityView() {
         }
     : undefined;
 
-  const header = (
+  const showPhoneDetail = !wide && openId !== null && tab !== "processes";
+  const header = showPhoneDetail ? null : (
     <div class="activity-sticky">
-      <TopBar title="Activity" lead={split} back={phoneTopBack} actions={filterControl} search={!wide ? openFind : undefined} />
+      <TopBar title="Activity" lead={wide} back={phoneTopBack} actions={filterControl} search={!wide ? openFind : undefined} />
       {showScopeBar ? (
-        <div class={split ? "activity-scope lead" : "activity-scope"}>
+        <div class={wide ? "activity-scope lead" : "activity-scope"}>
           <SegmentedControl label="Activity sections" options={segments} value={tab} onChange={selectSegment} />
         </div>
       ) : null}
     </div>
   );
 
-  // Render Runs segment body.
+  // Render Runs segment body using shared ListDetail.
   const renderRunsContent = () => {
     const list = runsList.value;
     const err = runsError.value;
     const next = runsNext.value;
-    const open = activeRun.value !== null && activeRun.value.run.id === openId ? activeRun.value : null;
+    const activeId = effectiveOpenId;
+    const open = activeId !== null && activeRun.value !== null && activeRun.value.run.id === activeId ? activeRun.value : null;
 
     const filterBar =
       filter !== "all" ? (
@@ -482,70 +400,70 @@ export default function ActivityView() {
         </div>
       ) : null;
 
-    const renderListItems = (inset: boolean) => {
-      const items = list!;
-      if (filter === "all") {
-        const activeItems = items.filter(r => isRunActive(r.state));
-        const recentItems = items.filter(r => !isRunActive(r.state));
+    const renderRunDetailBody = (id: string) => {
+      if (open !== null && open.run.id === id) return <LazyRunDetail key={id} run={open} split={wide} />;
+      if (activeRunLoading.value) return <Spinner />;
+      if (activeRunError.value) {
         return (
-          <>
-            {activeItems.length > 0 ? (
-              <Section id="runs-in-progress" title="In progress">
-                <List labelledby="runs-in-progress" inset={inset}>
-                  {activeItems.map(item => (
-                    <RunRow
-                      key={item.run.id}
-                      item={item}
-                      active={split && openId === item.run.id}
-                      onClick={() => go({ place: "activity", tab: "runs", id: item.run.id }, {}, !split, !split ? "down" : null)}
-                    />
-                  ))}
-                </List>
-              </Section>
-            ) : null}
-            {recentItems.length > 0 ? (
-              <Section id="runs-recent" title="Recent">
-                <List labelledby="runs-recent" inset={inset}>
-                  {recentItems.map(item => (
-                    <RunRow
-                      key={item.run.id}
-                      item={item}
-                      active={split && openId === item.run.id}
-                      onClick={() => go({ place: "activity", tab: "runs", id: item.run.id }, {}, !split, !split ? "down" : null)}
-                    />
-                  ))}
-                </List>
-              </Section>
-            ) : null}
-          </>
+          <div class="activity-detail">
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRunDetail(id) }}>
+              {activeRunError.value}
+            </Banner>
+          </div>
         );
       }
-      return (
-        <>
-          {filterBar}
-          <List label="Runs" inset={inset}>
-            {items.map(item => (
-              <RunRow
-                key={item.run.id}
-                item={item}
-                active={split && openId === item.run.id}
-                onClick={() => go({ place: "activity", tab: "runs", id: item.run.id }, {}, !split, !split ? "down" : null)}
-              />
-            ))}
-          </List>
-        </>
-      );
+      return <Spinner />;
     };
+
+    const toRunEntry = (item: ActivityRunItem): ListDetailEntry<string> => {
+      const info = runStateInfo(item.state);
+      const when = runRowTime(item);
+      const titleStr = plainShown(runTitle(item));
+      return {
+        id: item.run.id,
+        liveId: item.run.id,
+        icon: <StatusIcon kind={info.icon} tone={info.tone} />,
+        title: titleStr,
+        titleContent: <bdi dir="auto">{titleStr}</bdi>,
+        stateLine: when ? `${info.label} · ${when}` : info.label,
+        renderDetail: () => renderRunDetailBody(item.run.id),
+      };
+    };
+
+    const sections: ListDetailSection<string>[] | undefined =
+      list !== null && filter === "all" && list.length > 0
+        ? [
+            ...(list.some(r => isRunActive(r.state))
+              ? [{ id: "in-progress", title: "In progress", entries: list.filter(r => isRunActive(r.state)).map(toRunEntry) }]
+              : []),
+            ...(list.some(r => !isRunActive(r.state))
+              ? [{ id: "recent", title: "Recent", entries: list.filter(r => !isRunActive(r.state)).map(toRunEntry) }]
+              : []),
+          ]
+        : undefined;
+
+    const flatEntries: ListDetailEntry<string>[] = list !== null && filter !== "all" ? list.map(toRunEntry) : [];
+    const inList = activeId !== null && (list?.some(r => r.run.id === activeId) ?? false);
+    const activeEntry: ListDetailEntry<string> | null =
+      activeId !== null && !inList
+        ? {
+            id: activeId,
+            liveId: activeId,
+            title: open !== null ? plainShown(runTitle(open)) : "Run",
+            titleContent: open !== null ? <bdi dir="auto">{plainShown(runTitle(open))}</bdi> : "Run",
+            renderDetail: () => renderRunDetailBody(activeId),
+          }
+        : null;
 
     const loadMoreBlock =
       next !== null ? (
-        <div class="activity-more">
+        <>
           {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
           <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMoreRuns()}>
             Load more
           </Button>
-        </div>
-      ) : null;
+        </>
+      ) : undefined;
 
     const emptyView = wholeEmptyNonAdmin ? (
       <EmptyView sign="activity" title="No activity yet">
@@ -565,126 +483,166 @@ export default function ActivityView() {
       </EmptyView>
     );
 
-    if (split) {
-      const bothFailed = list === null && err !== null && open === null && activeRunError.value !== null;
-      const emptyWhole = list !== null && list.length === 0 && openId === null;
-      return (
-        <>
-          <LiveBanner />
-          {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
-          {bothFailed ? (
-            <Pane id="activity:runs" label="Runs" main print>
-              <div class="activity-stack">
-                <Banner
-                  tone="failure"
-                  action={{
-                    label: "Try again",
-                    onClick: () => {
-                      void loadRuns(filter);
-                      if (openId) void loadRunDetail(openId);
-                    },
-                  }}
-                >
-                  {activeRunError.value}
-                </Banner>
-              </div>
-            </Pane>
-          ) : list === null && err === null && openId === null ? (
-            <Spinner />
-          ) : list === null && err !== null && openId === null ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
-              {err}
-            </Banner>
-          ) : emptyWhole ? (
-            <Pane id="activity:runs" label="Runs" main print>
-              {emptyView}
-            </Pane>
-          ) : (
-            <ListSplit
-              controlsId="activity:runs:list"
-              class="activity-split"
-              print={open === null}
-              pane={
-                <Pane id="activity:runs:list" label="Runs" main print={open === null} class="activity-list-pane" paneRef={listRef}>
-                  {list === null && err === null ? (
-                    <Spinner />
-                  ) : list === null && err !== null ? (
-                    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
-                      {err}
-                    </Banner>
-                  ) : list!.length === 0 ? (
-                    <>
-                      {filterBar}
-                      <Empty>No runs match this filter.</Empty>
-                    </>
-                  ) : (
-                    renderListItems(false)
-                  )}
-                  {loadMoreBlock}
-                </Pane>
-              }
-            >
-              <Pane id="activity:runs:detail" label={open ? plainShown(runTitle(open)) : "Run details"} print={open !== null} class="activity-detail-pane">
-                {open ? (
-                  <LazyRunDetail key={open.run.id} run={open} split />
-                ) : activeRunLoading.value ? (
-                  <Spinner />
-                ) : activeRunError.value ? (
-                  <div class="activity-detail">
-                    <Banner tone="failure" action={{ label: "Try again", onClick: () => openId && void loadRunDetail(openId) }}>
-                      {activeRunError.value}
-                    </Banner>
-                  </div>
-                ) : (
-                  <EmptyView sign="activity" title="Nothing chosen">
-                    Choose a run to inspect it here.
-                  </EmptyView>
-                )}
-              </Pane>
-            </ListSplit>
-          )}
-        </>
+    const bothFailed = list === null && err !== null && open === null && activeRunError.value !== null;
+    const wholeState = bothFailed ? (
+      <Banner
+        tone="failure"
+        action={{
+          label: "Try again",
+          onClick: () => {
+            void loadRuns(filter);
+            if (openId) void loadRunDetail(openId);
+          },
+        }}
+      >
+        {activeRunError.value}
+      </Banner>
+    ) : list === null && err === null && openId === null ? (
+      <Spinner />
+    ) : list === null && err !== null && openId === null ? (
+      <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
+        {err}
+      </Banner>
+    ) : undefined;
+
+    const listEmptyNode =
+      list === null && err === null ? (
+        <Spinner />
+      ) : list === null && err !== null ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
+          {err}
+        </Banner>
+      ) : (
+        <Empty>No runs match this filter.</Empty>
       );
-    }
 
     return (
-      <Pane id="activity:runs" label="Runs" main print>
+      <>
         <LiveBanner />
-        {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
-        {list === null && err === null ? (
-          <Spinner />
-        ) : list === null && err !== null ? (
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
-            {err}
-          </Banner>
-        ) : list!.length === 0 ? (
-          emptyView
-        ) : (
-          <div class="activity-stack" ref={listRef}>
-            {renderListItems(true)}
-            {loadMoreBlock}
-          </div>
-        )}
-      </Pane>
+        <ListDetail
+          placeId="activity:runs"
+          placeTitle="Runs"
+          topBar={null}
+          noLiveBanner
+          phoneTitleInBody
+          sections={sections}
+          entries={sections === undefined ? flatEntries : undefined}
+          activeEntry={activeEntry}
+          selectedId={activeId}
+          onSelect={(id, replace) => {
+            if (replace) replaceView({ place: "activity", tab: "runs", id }, {}, false);
+            else go({ place: "activity", tab: "runs", id }, {}, !wide, !wide ? "down" : null);
+          }}
+          onBackToList={() => {
+            const tb = triggerBackFromState(false);
+            if (tb !== null) history.back();
+            else up({ place: "activity", tab: "runs", id: null }, true);
+          }}
+          phoneDetailTopBar={() => {
+            const tb = triggerBackFromState(false);
+            return (
+              <TopBar
+                title={open !== null ? "" : "Activity"}
+                heading={open === null && activeRunError.value !== null}
+                quiet={open !== null}
+                back={{
+                  label: tb ?? "Activity",
+                  onClick: () => {
+                    if (tb !== null) history.back();
+                    else up({ place: "activity", tab: "runs", id: null }, true);
+                  },
+                }}
+                search={openFind}
+              />
+            );
+          }}
+          listBar={filterBar ?? undefined}
+          listFooter={loadMoreBlock}
+          listEmpty={listEmptyNode}
+          empty={emptyView}
+          wholeState={wholeState}
+          topBanner={banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
+          renderHead={entry => {
+            const runItem = open !== null && open.run.id === entry.id ? open : list?.find(r => r.run.id === entry.id);
+            if (!runItem) return null;
+            const info = runStateInfo(runItem.state);
+            return (
+              <>
+                <p class={`activity-status-line act-tone-${info.tone}`}>
+                  <StatusIcon kind={info.icon} tone={info.tone} />
+                  <span>{info.label}</span>
+                </p>
+                <p class="activity-timing">
+                  Started {saidWhenInSentence(runItem.began)}
+                  {runItem.over ? ` · Ended ${saidWhenInSentence(runItem.over)}` : ` · Updated ${saidWhenInSentence(runItem.updated)}`}
+                </p>
+              </>
+            );
+          }}
+          listPaneRef={listRef}
+          listPaneClass="activity-list-pane"
+          detailPaneClass="activity-detail-pane"
+          splitClass="activity-split"
+        />
+      </>
     );
   };
 
-  // Render Triggers segment body.
+  // Render Triggers segment body using shared ListDetail.
   const renderTriggersContent = () => {
     const list = triggersList.value;
     const err = triggersError.value;
     const next = triggersNext.value;
-    const open = activeTrigger.value !== null && activeTrigger.value.trigger.id === openId ? activeTrigger.value : null;
+    const activeId = effectiveOpenId;
+    const open = activeId !== null && activeTrigger.value !== null && activeTrigger.value.trigger.id === activeId ? activeTrigger.value : null;
+
+    const renderTriggerDetailBody = (id: string) => {
+      if (open !== null && open.trigger.id === id) return <LazyTriggerDetail key={id} item={open} split={wide} />;
+      if (activeTriggerLoading.value) return <Spinner />;
+      if (activeTriggerError.value) {
+        return (
+          <div class="activity-detail">
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggerDetail(id) }}>
+              {activeTriggerError.value}
+            </Banner>
+          </div>
+        );
+      }
+      return <Spinner />;
+    };
+
+    const toTriggerEntry = (item: ActivityTriggerItem): ListDetailEntry<string> => ({
+      id: item.trigger.id,
+      liveId: item.trigger.id,
+      icon: triggerRowIcon(item),
+      title: plainShown(item.trigger.name),
+      titleContent: <bdi dir="auto">{plainShown(item.trigger.name)}</bdi>,
+      stateLine: triggerStateLine(item),
+      renderDetail: () => renderTriggerDetailBody(item.trigger.id),
+    });
+
+    const ldEntries: ListDetailEntry<string>[] = (list ?? []).map(toTriggerEntry);
+    const inList = activeId !== null && (list?.some(t => t.trigger.id === activeId) ?? false);
+    const activeEntry: ListDetailEntry<string> | null =
+      activeId !== null && !inList
+        ? {
+            id: activeId,
+            liveId: activeId,
+            title: open !== null ? plainShown(open.trigger.name) : "Trigger",
+            titleContent: open !== null ? <bdi dir="auto">{plainShown(open.trigger.name)}</bdi> : "Trigger",
+            renderDetail: () => renderTriggerDetailBody(activeId),
+          }
+        : null;
 
     const loadMoreBlock =
       next !== null ? (
-        <div class="activity-more">
+        <>
           {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
           <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMoreTriggers()}>
             Load more
           </Button>
-        </div>
-      ) : null;
+        </>
+      ) : undefined;
 
     const emptyView = (
       <EmptyView sign="activity" title="No triggers">
@@ -692,121 +650,87 @@ export default function ActivityView() {
       </EmptyView>
     );
 
-    if (split) {
-      const bothFailed = list === null && err !== null && open === null && activeTriggerError.value !== null;
-      const emptyWhole = list !== null && list.length === 0 && openId === null;
-      return (
-        <>
-          <LiveBanner />
-          {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
-          {bothFailed ? (
-            <Pane id="activity:triggers" label="Triggers" main print>
-              <div class="activity-stack">
-                <Banner
-                  tone="failure"
-                  action={{
-                    label: "Try again",
-                    onClick: () => {
-                      void loadTriggers();
-                      if (openId) void loadTriggerDetail(openId);
-                    },
-                  }}
-                >
-                  {activeTriggerError.value}
-                </Banner>
-              </div>
-            </Pane>
-          ) : list === null && err === null && openId === null ? (
-            <Spinner />
-          ) : list === null && err !== null && openId === null ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
-              {err}
-            </Banner>
-          ) : emptyWhole ? (
-            <Pane id="activity:triggers" label="Triggers" main print>
-              {emptyView}
-            </Pane>
-          ) : (
-            <ListSplit
-              controlsId="activity:triggers:list"
-              class="activity-split"
-              print={open === null}
-              pane={
-                <Pane id="activity:triggers:list" label="Triggers" main print={open === null} class="activity-list-pane" paneRef={listRef}>
-                  {list === null && err === null ? (
-                    <Spinner />
-                  ) : list === null && err !== null ? (
-                    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
-                      {err}
-                    </Banner>
-                  ) : list!.length === 0 ? (
-                    <Empty>No triggers.</Empty>
-                  ) : (
-                    <List label="Triggers">
-                      {list!.map(item => (
-                        <TriggerRow
-                          key={item.trigger.id}
-                          item={item}
-                          active={openId === item.trigger.id}
-                          onClick={() => go({ place: "activity", tab: "triggers", id: item.trigger.id }, {}, false)}
-                        />
-                      ))}
-                    </List>
-                  )}
-                  {loadMoreBlock}
-                </Pane>
-              }
-            >
-              <Pane id="activity:triggers:detail" label={open ? plainShown(open.trigger.name) : "Trigger details"} print={open !== null} class="activity-detail-pane">
-                {open ? (
-                  <LazyTriggerDetail key={open.trigger.id} item={open} split />
-                ) : activeTriggerLoading.value ? (
-                  <Spinner />
-                ) : activeTriggerError.value ? (
-                  <div class="activity-detail">
-                    <Banner tone="failure" action={{ label: "Try again", onClick: () => openId && void loadTriggerDetail(openId) }}>
-                      {activeTriggerError.value}
-                    </Banner>
-                  </div>
-                ) : (
-                  <EmptyView sign="activity" title="Nothing chosen">
-                    Choose a trigger to inspect it here.
-                  </EmptyView>
-                )}
-              </Pane>
-            </ListSplit>
-          )}
-        </>
+    const bothFailed = list === null && err !== null && open === null && activeTriggerError.value !== null;
+    const wholeState = bothFailed ? (
+      <Banner
+        tone="failure"
+        action={{
+          label: "Try again",
+          onClick: () => {
+            void loadTriggers();
+            if (openId) void loadTriggerDetail(openId);
+          },
+        }}
+      >
+        {activeTriggerError.value}
+      </Banner>
+    ) : list === null && err === null && openId === null ? (
+      <Spinner />
+    ) : list === null && err !== null && openId === null ? (
+      <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
+        {err}
+      </Banner>
+    ) : undefined;
+
+    const listEmptyNode =
+      list === null && err === null ? (
+        <Spinner />
+      ) : list === null && err !== null ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
+          {err}
+        </Banner>
+      ) : (
+        <Empty>No triggers.</Empty>
       );
-    }
 
     return (
-      <Pane id="activity:triggers" label="Triggers" main print>
+      <>
         <LiveBanner />
-        {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
-        {list === null && err === null ? (
-          <Spinner />
-        ) : list === null && err !== null ? (
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
-            {err}
-          </Banner>
-        ) : list!.length === 0 ? (
-          emptyView
-        ) : (
-          <div class="activity-stack" ref={listRef}>
-            <List label="Triggers" inset>
-              {list!.map(item => (
-                <TriggerRow
-                  key={item.trigger.id}
-                  item={item}
-                  onClick={() => go({ place: "activity", tab: "triggers", id: item.trigger.id }, {}, true, "down")}
-                />
-              ))}
-            </List>
-            {loadMoreBlock}
-          </div>
-        )}
-      </Pane>
+        <ListDetail
+          placeId="activity:triggers"
+          placeTitle="Triggers"
+          topBar={null}
+          noLiveBanner
+          phoneTitleInBody
+          entries={ldEntries}
+          activeEntry={activeEntry}
+          selectedId={activeId}
+          onSelect={(id, replace) => {
+            if (replace) replaceView({ place: "activity", tab: "triggers", id }, {}, false);
+            else go({ place: "activity", tab: "triggers", id }, {}, !wide, !wide ? "down" : null);
+          }}
+          onBackToList={() => up({ place: "activity", tab: "triggers", id: null }, true)}
+          phoneDetailTopBar={() => (
+            <TopBar
+              title={open !== null ? "" : "Triggers"}
+              heading={open === null && activeTriggerError.value !== null}
+              quiet={open !== null}
+              back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
+              search={openFind}
+            />
+          )}
+          listFooter={loadMoreBlock}
+          listEmpty={listEmptyNode}
+          empty={emptyView}
+          wholeState={wholeState}
+          topBanner={banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
+          renderHead={entry => {
+            const trigItem = open !== null && open.trigger.id === entry.id ? open : list?.find(t => t.trigger.id === entry.id);
+            if (!trigItem) return null;
+            const statusLabel = trigItem.kind === "invalid" ? "Cannot be used" : trigItem.off ? "Paused" : "On";
+            return (
+              <p class={`activity-status-line ${trigItem.kind === "invalid" ? "act-tone-danger" : trigItem.off ? "act-tone-soft" : "act-tone-accent"}`}>
+                {triggerRowIcon(trigItem)}
+                <span>{statusLabel}</span>
+              </p>
+            );
+          }}
+          listPaneRef={listRef}
+          listPaneClass="activity-list-pane"
+          detailPaneClass="activity-detail-pane"
+          splitClass="activity-split"
+        />
+      </>
     );
   };
 
@@ -916,7 +840,7 @@ export default function ActivityView() {
         {tab === "triggers"
           ? renderTriggersContent()
           : tab === "agents"
-            ? <LazyActivityAgents split={split} openId={openId} listRef={listRef} />
+            ? <LazyActivityAgents split={wide} openId={effectiveOpenId} listRef={listRef} />
             : tab === "processes"
               ? renderProcessesContent()
               : renderRunsContent()}
@@ -952,49 +876,10 @@ type RunDetailProps = { run: ActivityRunItem; split: boolean };
 const LazyRunDetail = lazyPart<RunDetailProps>({
   load: () => import("./activity-run-detail").then(m => m.RunDetail),
   waiting: <Spinner />,
-  frame: (content, { run, split }) => {
-    if (split) return content;
-    const tb = triggerBackFromState(false);
-    return (
-      <>
-        <TopBar
-          title=""
-          heading={false}
-          quiet
-          back={{
-            label: tb ?? "Activity",
-            onClick: () => {
-              if (tb !== null) history.back();
-              else up({ place: "activity", tab: "runs", id: null }, true);
-            },
-          }}
-          search={!sideBar.value ? openFind : undefined}
-        />
-        <Pane id={`activity:run:${run.run.id}`} label="Activity" main print>
-          {content}
-        </Pane>
-      </>
-    );
-  },
 });
 
 type TriggerDetailProps = { item: ActivityTriggerItem; split: boolean };
 const LazyTriggerDetail = lazyPart<TriggerDetailProps>({
   load: () => import("./activity-trigger-detail").then(m => m.TriggerDetail),
   waiting: <Spinner />,
-  frame: (content, { item, split }) =>
-    split ? (
-      content
-    ) : (
-      <>
-        <TopBar
-          title="Triggers"
-          back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
-          search={!sideBar.value ? openFind : undefined}
-        />
-        <Pane id={`activity:trigger:${item.trigger.id}`} label="Triggers" main print>
-          {content}
-        </Pane>
-      </>
-    ),
 });

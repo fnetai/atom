@@ -100,6 +100,40 @@ async function signIn(): Promise<void> {
   expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
 }
 
+/**
+ * Back to Notes, and `name` opened there with a key before the view has given its own focus. What follows a paint
+ * (Preact's effects: a frame, or 35 ms) is held until the row is open, as on a machine too busy to paint in between.
+ */
+async function openBeforeLateFocus(name: string, press: string): Promise<void> {
+  const seen = await page!.evaluate<{ drawn: boolean; held: number; opened: boolean }>(`(async () => {
+    const frame = window.requestAnimationFrame, start = window.setTimeout, held = [];
+    const until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => start.call(window, r, 10)); return Boolean(f()); };
+    const last = () => document.querySelector(".crumbs .crumb-last")?.textContent?.trim();
+    const row = () => [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent?.includes(${JSON.stringify(name)}));
+    window.requestAnimationFrame = run => (held.push(() => run(performance.now())), 0);
+    window.setTimeout = (run, after, ...rest) => (after === 35 ? (held.push(() => run(...rest)), 0) : start.call(window, run, after, ...rest));
+    try {
+      // What the drawing before left runs first: Preact asks for one frame for all that waits, so that a later drawing would join it and nothing be held.
+      do {
+        for (const run of held.splice(0)) run();
+        await new Promise(r => frame.call(window, () => start.call(window, r)));
+      } while (held.length > 0);
+      history.back();
+      const drawn = await until(() => last() === "Notes" && row());
+      const waiting = held.length;
+      row()?.focus();
+      row()?.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(press)}, bubbles: true, cancelable: true }));
+      return { drawn, held: waiting, opened: await until(() => last() === ${JSON.stringify(name)}) };
+    } finally {
+      window.requestAnimationFrame = frame;
+      window.setTimeout = start;
+      for (const run of held) run();
+    }
+  })()`);
+  expect(seen.drawn && seen.opened).toBe(true);
+  expect(seen.held).toBeGreaterThan(0);
+}
+
 async function key(name: string, code: string, keyCode: number): Promise<void> {
   if (name === "Enter") {
     await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" });
@@ -1530,9 +1564,28 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "beta.md"`)).toBe(true);
     await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true`, { label: "Space with tree folded focuses title" });
 
+    // UX4: the same, before the view just come back to has given its own focus: the new title has it.
+    await openBeforeLateFocus("beta.md", " ");
+    await expectFocus(page!, `document.activeElement?.matches("h1.top-bar-title") === true && document.activeElement.textContent?.trim() === "beta.md"`, { label: "Space before a late focus wish focuses title" });
+
     // Restore tree open.
     await clickWhen(page!, `document.querySelector("[data-tree-toggle]")`);
   }, 60_000);
+
+  test("List: a folder entered before the view come back to has given its own focus takes the focus to its first row (UX4)", async () => {
+    await setViewport(1280, 800, { touch: false });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/`);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    const subRow = `[...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent?.includes("Subfolder"))`;
+    expect(await page!.until(`${subRow} !== undefined`)).toBe(true);
+    await page!.evaluate(`${subRow}.focus()`);
+    await key("Enter", "Enter", 13);
+    const nested = `document.activeElement?.matches(".atoms-list-row") === true && document.activeElement.textContent?.includes("nested.md") === true`;
+    await expectFocus(page!, nested, { label: "Enter on a folder focuses its first row" });
+    await openBeforeLateFocus("Subfolder", "Enter");
+    await expectFocus(page!, nested, { label: "Enter before a late focus wish focuses the folder's first row" });
+  }, 45_000);
 
   test("List view keeps a dedicated 44px touch actions column visible when Kind hides at narrow widths", async () => {
     await setViewport(720, 800, { touch: true });

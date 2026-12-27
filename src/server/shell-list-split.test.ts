@@ -381,12 +381,12 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     const cases: Array<{ name: string; path: string; sel: string; expected: Record<number, number | null> }> = [
       { name: "you", path: "/you", sel: ".ld-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
       { name: "settings", path: "/settings", sel: ".ld-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
-      { name: "sites", path: "/sites", sel: ".sites-list-pane", expected: { 700: null, 820: null, 1000: null, 1280: 224, 1600: 224 } },
-      { name: "waiting", path: "/waiting", sel: ".waiting-list-pane", expected: { 700: null, 820: null, 1000: null, 1280: 352, 1600: 352 } },
-      { name: "activity-runs", path: "/activity", sel: ".activity-list-pane", expected: { 700: null, 820: null, 1000: null, 1280: 352, 1600: 352 } },
-      { name: "activity-triggers", path: "/activity/triggers", sel: ".activity-list-pane", expected: { 700: null, 820: null, 1000: null, 1280: 352, 1600: 352 } },
-      { name: "activity-agents", path: "/activity/agents", sel: ".activity-list-pane", expected: { 700: null, 820: null, 1000: null, 1280: 352, 1600: 352 } },
-      { name: "vault", path: "/vault", sel: ".vault-list-pane", expected: { 700: null, 820: null, 1000: null, 1280: 352, 1600: 352 } },
+      { name: "sites", path: "/sites", sel: ".sites-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
+      { name: "waiting", path: "/waiting", sel: ".waiting-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
+      { name: "activity-runs", path: "/activity", sel: ".activity-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
+      { name: "activity-triggers", path: "/activity/triggers", sel: ".activity-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
+      { name: "activity-agents", path: "/activity/agents", sel: ".activity-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
+      { name: "vault", path: "/vault", sel: ".vault-list-pane", expected: { 700: 320, 820: 320, 1000: 400, 1280: 400, 1600: 400 } },
     ];
     for (const vw of [700, 820, 1000, 1280, 1600] as const) {
       await setDesktop(page!, vw, 800);
@@ -477,7 +477,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     }
   }, 60_000);
 
-  test("UX23: 14.5 rem chosen in Sites is clamped to 16 rem in Settings without overwriting storage, then returns to 14.5 rem in Sites", async () => {
+  test("UX23: 14.5 rem stored width is clamped to the shared 16 rem ListDetail minimum across Sites and Settings without overwriting storage", async () => {
     await setDesktop(page!, 1280, 800);
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ list: 14.5 }));`);
     await goAndWait(page!, "/sites", ".sites-list-pane");
@@ -486,7 +486,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       min: Number(document.querySelector('.split-handle[data-split-name="list"]').getAttribute("aria-valuemin")),
       stored: JSON.parse(localStorage.getItem("atom.panes")).list,
     })`);
-    expect(sitesState).toEqual({ w: 232, min: 224, stored: 14.5 });
+    expect(sitesState).toEqual({ w: 256, min: 256, stored: 14.5 });
 
     await goAndWait(page!, "/settings", ".ld-list-pane");
     const settingsState = await page!.evaluate<{ w: number; min: number; stored: number }>(`({
@@ -502,7 +502,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       min: Number(document.querySelector('.split-handle[data-split-name="list"]').getAttribute("aria-valuemin")),
       stored: JSON.parse(localStorage.getItem("atom.panes")).list,
     })`);
-    expect(backSites).toEqual({ w: 232, min: 224, stored: 14.5 });
+    expect(backSites).toEqual({ w: 256, min: 256, stored: 14.5 });
   }, 45_000);
 
   test("UX23: dragging in Waiting keeps a half-typed answer, focus, and scroll; dragging in Vault with secret hidden keeps panes mounted, sends nothing, and selects no text; revealed value survives resize", async () => {
@@ -674,23 +674,26 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     await dispatchKey(page!, "End", "End", 35);
     expect(await page!.until(`Math.round(document.querySelector(".ld-list-pane").getBoundingClientRect().width) === 620`)).toBe(true);
 
-    // Single-line double-click and Enter auto-fit on Sites fits the long hostname without jumping to max, and resets back to 224 px.
-    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    // Single-line double-click and Enter auto-fit on Sites fits the long hostname without jumping to max, and resets back to 400 px.
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ list: 16 }));`);
     await goAndWait(page!, "/sites", ".sites-list-pane");
     await setDesktop(page!, 1600, 800);
+    expect(await page!.evaluate<number>(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width)`)).toBe(256);
     await doubleClickHandle(page!);
-    expect(await page!.until(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) > 300`)).toBe(true);
-    const sitesFit = await assertTightFit(page!, ".sites-list-pane", ".row-title", 1, "Sites dblclick");
+    expect(await page!.until(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) > 256`)).toBe(true);
+    const sitesFit = await assertTightFit(page!, ".sites-list-pane", ".ld-entry-title", 1, "Sites dblclick");
     expect(sitesFit.paneW).toBeGreaterThan(300);
     await doubleClickHandle(page!);
-    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) - 224) <= 1`)).toBe(true);
+    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) - 400) <= 1`)).toBe(true);
 
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ list: 16 }));`);
+    await goAndWait(page!, "/sites", ".sites-list-pane");
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="list"]').focus()`);
     await dispatchKey(page!, "Enter", "Enter", 13);
-    expect(await page!.until(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) > 300`)).toBe(true);
-    await assertTightFit(page!, ".sites-list-pane", ".row-title", 1, "Sites Enter");
+    expect(await page!.until(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) > 256`)).toBe(true);
+    await assertTightFit(page!, ".sites-list-pane", ".ld-entry-title", 1, "Sites Enter");
     await dispatchKey(page!, "Enter", "Enter", 13);
-    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) - 224) <= 1`)).toBe(true);
+    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) - 400) <= 1`)).toBe(true);
 
     // Waiting: double-click fits longest ask on <= 2 lines (strictly narrower than max), and Enter after double-click does NOT submit the half-typed answer.
     await setDesktop(page!, 1280, 800);
@@ -712,13 +715,13 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     })()`);
     await typeInPage(page!, "half an ans");
     await doubleClickHandle(page!);
-    expect(await page!.until(`Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
-    const waitingFit = await measureMaxLines(page!, ".waiting-list-pane", ".ask-row-say");
+    expect(await page!.until(`Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) !== 400`)).toBe(true);
+    const waitingFit = await measureMaxLines(page!, ".waiting-list-pane", ".ld-entry-title");
     expect(waitingFit.maxLines).toBeLessThanOrEqual(2);
     expect(waitingFit.paneW).toBeLessThan(waitingFit.maxW);
     await expectFocus(page!, `document.activeElement?.matches('.split-handle[data-split-name="list"]') === true`);
     await dispatchKey(page!, "Enter", "Enter", 13);
-    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) - 352) <= 1`)).toBe(true);
+    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) - 400) <= 1`)).toBe(true);
     const waitingEnterState = await page!.evaluate<{ posts: number; val: string; hasInput: boolean; focusedOnHandle: boolean }>(`({
       posts: window.__answerPosts,
       val: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']")?.value ?? "",
@@ -729,8 +732,8 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     expect(waitingEnterState).toEqual({ posts: 0, val: "half an ans", hasInput: true, focusedOnHandle: true });
     // Verify Waiting auto-fit is tight after restoring handle state.
     await doubleClickHandle(page!);
-    expect(await page!.until(`Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
-    await assertTightFit(page!, ".waiting-list-pane", ".ask-row-say", 2, "Waiting dblclick");
+    expect(await page!.until(`Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) !== 400`)).toBe(true);
+    await assertTightFit(page!, ".waiting-list-pane", ".ld-entry-title", 2, "Waiting dblclick");
 
     // You: wrapped `.ld-entry-title` at 16 rem fits to 1 line on double-click and resets back to 400 px.
     await setDesktop(page!, 1280, 800);
@@ -750,17 +753,17 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     await setDesktop(page!, 1600, 800);
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
     await goAndWait(page!, "/activity/triggers", ".activity-list-pane");
-    expect(await page!.until(`document.querySelectorAll(".activity-list-pane .row-title").length > 0`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll(".activity-list-pane .ld-entry-title").length > 0`)).toBe(true);
     await doubleClickHandle(page!);
-    expect(await page!.until(`Math.round(document.querySelector(".activity-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
-    await assertTightFit(page!, ".activity-list-pane", ".row-title", 1, "Activity Triggers fit");
+    expect(await page!.until(`Math.round(document.querySelector(".activity-list-pane").getBoundingClientRect().width) !== 400`)).toBe(true);
+    await assertTightFit(page!, ".activity-list-pane", ".ld-entry-title", 1, "Activity Triggers fit");
 
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
     await goAndWait(page!, "/vault", ".vault-list-pane");
-    expect(await page!.until(`document.querySelectorAll(".vault-list-pane .row-title").length >= 2`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll(".vault-list-pane .ld-entry-title").length >= 2`)).toBe(true);
     await doubleClickHandle(page!);
-    expect(await page!.until(`Math.round(document.querySelector(".vault-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
-    await assertTightFit(page!, ".vault-list-pane", ".row-title", 1, "Vault fit");
+    expect(await page!.until(`Math.round(document.querySelector(".vault-list-pane").getBoundingClientRect().width) !== 400`)).toBe(true);
+    await assertTightFit(page!, ".vault-list-pane", ".ld-entry-title", 1, "Vault fit");
 
     await setDesktop(page!, 1280, 800);
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
@@ -783,7 +786,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
 
     await goAndWait(page!, "/vault", ".vault-list-pane");
     await page!.evaluate(`window.__vaultPaneRef = document.querySelector(".vault-list-pane"); window.__vaultDetailRef = document.querySelector(".vault-detail-pane");`);
-    await page!.evaluate(`document.querySelector('.vault-list-pane .row')?.click()`);
+    await page!.evaluate(`document.querySelector('.vault-list-pane .ld-entry')?.click()`);
     expect(await page!.until(`location.pathname.startsWith("/vault/") && document.querySelector(".vault-detail-pane") !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef && document.querySelector(".vault-detail-pane") === window.__vaultDetailRef`)).toBe(true);
     await page!.evaluate(`history.back()`);
@@ -978,7 +981,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load /activity/agents @ 1280").toBe(true);
 
       await p2.go(`${proxyOrigin}/activity/triggers/${triggerId}`);
-      expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+      expect(await p2.until(`document.querySelector(".ld-detail-title") !== null`)).toBe(true);
       await nextFrames(p2, 2);
       expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load /activity/triggers/<id> @ 1280").toBe(true);
 
@@ -991,15 +994,15 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       // 1) Hold TriggerDetail chunk while navigating from Triggers list to Trigger detail: TopBar + Back stand while waiting, then focus ends on title.
       chunkMode = "hold";
       await p2.go(`${proxyOrigin}/activity/triggers`);
-      expect(await clickWhen(p2, `document.querySelector(".activity-view .row")`)).toBe(true);
-      // Wait for LazyTriggerDetail's framed loading state (TopBar heading=true + Back + Waiting).
-      expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && document.querySelector(".main h1.top-bar-title") !== null && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
+      expect(await clickWhen(p2, `document.querySelector(".activity-view .ld-phone-row")`)).toBe(true);
+      // Wait for LazyTriggerDetail's framed loading state (TopBar Back + body h1 title + Waiting).
+      expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && document.querySelector(".main h1.ld-detail-title") !== null && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
       await nextFrames(p2, 2);
       expect(heldChunkSeen).toBe(true);
       holdState.release?.();
-      expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+      expect(await p2.until(`document.querySelector(".ld-detail-title") !== null`)).toBe(true);
       await nextFrames(p2, 2);
-      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "held nav finishes on trigger title" });
+      await expectFocus(p2, `document.activeElement === document.querySelector(".ld-detail-title")`, { label: "held nav finishes on trigger title" });
 
       // 2) Block TriggerDetail chunk on plain load: Back stands, Try again shown, focus stays on body; pressing Try again ends on title.
       chunkMode = "fail";
@@ -1014,9 +1017,9 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
 
       chunkMode = "pass";
       expect(await clickWhen(p2, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
-      expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+      expect(await p2.until(`document.querySelector(".ld-detail-title") !== null`)).toBe(true);
       await nextFrames(p2, 2);
-      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "Try again ends on trigger title" });
+      await expectFocus(p2, `document.activeElement === document.querySelector(".ld-detail-title")`, { label: "Try again ends on trigger title" });
 
       // 3) Block TriggerDetail chunk + spoof updated entry HTML: one Reload banner shown with Back standing and focus staying on body.
       chunkMode = "fail";

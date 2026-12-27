@@ -281,6 +281,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       awayTimesCount: number;
       carryCount: number;
       awayCount: number;
+      hasConsequence: boolean;
     }>(`(() => {
       const apiReqs = performance.getEntriesByType("resource")
         .filter(e => e.initiatorType !== "img")
@@ -293,7 +294,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         badgeText: document.querySelector(".side-badge")?.textContent?.trim() ?? "",
         allActivityButtons: [...document.querySelectorAll("button")].filter(b => b.textContent.trim() === "All activity").length,
         seeAllActivityButtons: [...document.querySelectorAll("button")].filter(b => b.textContent.trim() === "See all activity").length,
-        consequenceText: document.querySelector(".home-held-consequence")?.textContent?.trim() ?? "",
+        hasConsequence: document.querySelector(".home-held-consequence") !== null,
         apiCount: apiReqs.length,
         awayTimesCount: document.querySelectorAll(".home-away-time").length,
         carryCount: document.querySelectorAll('[data-home-part="carry-on"] li').length,
@@ -305,22 +306,20 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(desktopCheck.badgeText).toBe("5");
     expect(desktopCheck.allActivityButtons).toBe(1);
     expect(desktopCheck.seeAllActivityButtons).toBe(0);
-    expect(desktopCheck.consequenceText).toBe("They go to the Bin for 30 days.");
+    expect(desktopCheck.hasConsequence).toBe(false);
     expect(desktopCheck.apiCount).toBeLessThanOrEqual(4);
     expect(desktopCheck.carryCount).toBe(6);
     expect(desktopCheck.awayCount).toBe(5);
     expect(desktopCheck.awayTimesCount).toBe(5);
 
-    // Leading-edge alignment: Bin consequence line and inline action buttons start at the exact x of `.ask-row-say`.
-    const align1280 = await p.evaluate<{ sayX: number; consX: number; btnX: number }>(`(() => {
+    // Leading-edge alignment: inline action buttons start at the exact x of `.ask-row-say`.
+    const align1280 = await p.evaluate<{ sayX: number; btnX: number }>(`(() => {
       const row = document.querySelector('[data-held-row="${delHc}"]');
       return {
         sayX: Math.round(row.querySelector(".ask-row-say").getBoundingClientRect().left),
-        consX: Math.round(row.querySelector(".home-held-consequence").getBoundingClientRect().left),
         btnX: Math.round(row.querySelector(".home-held-actions .button").getBoundingClientRect().left),
       };
     })()`);
-    expect(Math.abs(align1280.consX - align1280.sayX)).toBeLessThanOrEqual(1);
     expect(Math.abs(align1280.btnX - align1280.sayX)).toBeLessThanOrEqual(1);
 
     // Tablet (834x1194): inline answer buttons stay >= 44 px tall and >= 12 px apart (UX3).
@@ -338,7 +337,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     // 3) Phone (390x844): UX12 date & Search on one row, 44 px buttons, exact text edge alignment, Phone tabs + Phone Activity back button.
     await resize(p, 390, 844, true, "light");
     expect(await untilLaidOut(p, '.home-title-row button[aria-label="Search"]', { frames: 2 })).toBe(true);
-    const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean; btnH: number; sayX: number; consX: number; btnX: number }>(`(() => {
+    const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean; btnH: number; sayX: number; btnX: number }>(`(() => {
       const title = document.querySelector(".home-title").getBoundingClientRect();
       const search = document.querySelector('.home-title-row button[aria-label="Search"]').getBoundingClientRect();
       const times = [...document.querySelectorAll(".ask-row-time")];
@@ -349,7 +348,6 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         timesVisible: times.length > 0 && times.every(t => t.scrollWidth <= t.clientWidth + 1),
         btnH: Math.round(row.querySelector(".home-held-actions .button").getBoundingClientRect().height),
         sayX: Math.round(row.querySelector(".ask-row-say").getBoundingClientRect().left),
-        consX: Math.round(row.querySelector(".home-held-consequence").getBoundingClientRect().left),
         btnX: Math.round(row.querySelector(".home-held-actions .button").getBoundingClientRect().left),
       };
     })()`);
@@ -357,7 +355,6 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(phoneCheck.tabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "You"]);
     expect(phoneCheck.timesVisible).toBe(true);
     expect(phoneCheck.btnH).toBeGreaterThanOrEqual(44);
-    expect(Math.abs(phoneCheck.consX - phoneCheck.sayX)).toBeLessThanOrEqual(1);
     expect(Math.abs(phoneCheck.btnX - phoneCheck.sayX)).toBeLessThanOrEqual(1);
 
     // Phone Home -> "All activity" -> Activity has top-left back button labeled "Home" returning to "/".
@@ -380,21 +377,32 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on")`)).toBe(true);
     expect(await p.until(`location.pathname === "/" && document.querySelector('[data-carry-id="${notes[0]}"]') !== null`)).toBe(true);
 
-    // 5) AG14 & UX4: contextual button labels, proof-required delete opens /waiting/<delHc>, real mouse double-clicks
+    // 5) AG14 & UX4: Home never says yes — every held call shows plain Review (first) and Don't Allow (second).
+    // Review opens /waiting/<delHc> where the Bin consequence lives; real mouse double-clicks on Don't Allow
     // on rows 1, 2, and 3 (at 60 ms, 150 ms, 300 ms) answer strictly ONE call on the server without shifting neighbours,
     // keyboard Enter moves focus to the replacement row button (never body or an answer button), and held-refresh
     // concurrent elsewhere-answer settles pinned at its exact slot without jumping.
-    expect(await p.until(`document.querySelector('[data-held-row="${delHc}"] .button.danger') !== null`)).toBe(true);
-    const delBtnLabels = await p.evaluate<{ primary: string; secondary: string }>(`(() => {
+    expect(await p.until(`document.querySelector('[data-held-row="${delHc}"] .home-held-actions .button') !== null`)).toBe(true);
+    const delBtnLabels = await p.evaluate<{ count: number; hasDanger: boolean; primaryText: string; primaryLabel: string; secondaryText: string; secondaryLabel: string }>(`(() => {
       const row = document.querySelector('[data-held-row="${delHc}"]');
+      const btns = [...row.querySelectorAll(".home-held-actions .button")];
       return {
-        primary: row.querySelector(".button.danger")?.getAttribute("aria-label") ?? "",
-        secondary: row.querySelector(".button.plain")?.getAttribute("aria-label") ?? "",
+        count: btns.length,
+        hasDanger: row.querySelector(".button.danger") !== null,
+        primaryText: btns[0]?.textContent?.trim() ?? "",
+        primaryLabel: btns[0]?.getAttribute("aria-label") ?? "",
+        secondaryText: btns[1]?.textContent?.trim() ?? "",
+        secondaryLabel: btns[1]?.getAttribute("aria-label") ?? "",
       };
     })()`);
-    expect(delBtnLabels.primary).toContain("wants to delete");
-    expect(delBtnLabels.secondary).toContain("Don’t Allow:");
-    await p.evaluate(`document.querySelector('[data-held-row="${delHc}"] .button.danger').click()`);
+    expect(delBtnLabels.count).toBe(2);
+    expect(delBtnLabels.hasDanger).toBe(false);
+    expect(delBtnLabels.primaryText).toBe("Review");
+    expect(delBtnLabels.primaryLabel).toContain("Review:");
+    expect(delBtnLabels.primaryLabel).toContain("wants to delete");
+    expect(delBtnLabels.secondaryText).toBe("Don’t Allow");
+    expect(delBtnLabels.secondaryLabel).toContain("Don’t Allow:");
+    await p.evaluate(`document.querySelectorAll('[data-held-row="${delHc}"] .home-held-actions .button')[0].click()`);
     expect(await p.until(`location.pathname === "/waiting/${delHc}" && document.querySelector(".held-consequence")?.textContent?.trim() === "They go to the Bin for 30 days."`)).toBe(true);
 
     // Clear the proof-required delete via API and seed 5 fresh non-proof moves (A..E) so rows 1, 2, 3 are all non-proof moves.
@@ -419,13 +427,13 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     await p.go(`${origin}/`);
     expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li').length === 3`)).toBe(true);
-    expect(await untilLaidOut(p, `[data-held-row="${moveHcs[1]}"] .button.primary`, { frames: 2 })).toBe(true);
+    expect(await untilLaidOut(p, `[data-held-row="${moveHcs[1]}"] .home-held-actions .button:nth-of-type(2)`, { frames: 2 })).toBe(true);
     expect(await waitingCountOnServer()).toBe(5);
 
     // Double-click ROW 2 (index 1: moveHcs[1]) 60 ms apart with real mouse events -> strictly 1 call answered, row 1 stays untouched at top!
     const beforeRow2 = await p.evaluate<{ row0Top: number; row1Top: number; row1Id: string | null; x: number; y: number }>(`(() => {
       const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
-      const btn = rows[1].querySelector(".button.primary").getBoundingClientRect();
+      const btn = rows[1].querySelector(".home-held-actions .button:nth-of-type(2)").getBoundingClientRect();
       return {
         row0Top: Math.round(rows[0].getBoundingClientRect().top),
         row1Top: Math.round(rows[1].getBoundingClientRect().top),
@@ -479,7 +487,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     // Wait for settle window to finish and verify the last settled state stayed pinned at index 1!
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"]') === null`)).toBe(true);
     const whileSettledRow2 = await readSettledRow("__settledRow2");
-    expect(whileSettledRow2.text).toContain("Allowed.");
+    expect(whileSettledRow2.text).toContain("You didn’t allow it.");
     expect(whileSettledRow2.idx).toBe(1);
     expect(whileSettledRow2.ids[0]).toBe(moveHcs[0]);
     expect(whileSettledRow2.ids[1]).toBe(moveHcs[1]);
@@ -489,9 +497,10 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(await waitingCountOnServer()).toBe(4);
 
     // Double-click ROW 1 (index 0: moveHcs[0]) 150 ms apart -> strictly 1 call answered (3 remain)!
-    expect(await untilLaidOut(p, `[data-held-row="${moveHcs[0]}"] .button.primary`, { frames: 2 })).toBe(true);
+    expect(await p.until(`(() => { const b = document.querySelector('[data-held-row="${moveHcs[0]}"] .home-held-actions .button:nth-of-type(2)'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
+    expect(await untilLaidOut(p, `[data-held-row="${moveHcs[0]}"] .home-held-actions .button:nth-of-type(2)`, { frames: 2 })).toBe(true);
     const row1Coords = await p.evaluate<{ x: number; y: number }>(`(() => {
-      const btn = document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')[0].querySelector(".button.primary").getBoundingClientRect();
+      const btn = document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')[0].querySelector(".home-held-actions .button:nth-of-type(2)").getBoundingClientRect();
       return { x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) };
     })()`);
     await watchSettledRow(moveHcs[0]!, "__settledRow1");
@@ -501,17 +510,18 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await mouseClickAt(row1Coords.x, row1Coords.y);
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"]') === null`)).toBe(true);
     const settledRow1 = await readSettledRow("__settledRow1");
-    expect(settledRow1.text).toContain("Allowed.");
+    expect(settledRow1.text).toContain("You didn’t allow it.");
     expect(settledRow1.idx).toBe(0);
     expect(settledRow1.settledButtons).toBe(0);
     expect(await waitingCountOnServer()).toBe(3);
 
     // Double-click ROW 3 (index 2: moveHcs[4]) 300 ms apart -> strictly 1 call answered (2 remain)!
     expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]').length === 3`)).toBe(true);
-    expect(await untilLaidOut(p, '[data-held-row]:nth-child(3) .button.primary', { frames: 2 })).toBe(true);
+    expect(await p.until(`(() => { const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')]; const b = rows[2]?.querySelector(".home-held-actions .button:nth-of-type(2)"); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
+    expect(await untilLaidOut(p, '[data-held-row]:nth-child(3) .home-held-actions .button:nth-of-type(2)', { frames: 2 })).toBe(true);
     const row3Coords = await p.evaluate<{ id: string; x: number; y: number }>(`(() => {
       const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
-      const btn = rows[2].querySelector(".button.primary").getBoundingClientRect();
+      const btn = rows[2].querySelector(".home-held-actions .button:nth-of-type(2)").getBoundingClientRect();
       return { id: rows[2].getAttribute("data-held-row"), x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) };
     })()`);
     await watchSettledRow(row3Coords.id, "__settledRow3");
@@ -521,14 +531,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await mouseClickAt(row3Coords.x, row3Coords.y);
     expect(await p.until(`document.querySelector('[data-held-row="${row3Coords.id}"]') === null`)).toBe(true);
     const settledRow3 = await readSettledRow("__settledRow3");
-    expect(settledRow3.text).toContain("Allowed.");
+    expect(settledRow3.text).toContain("You didn’t allow it.");
     expect(settledRow3.idx).toBe(2);
     expect(settledRow3.settledButtons).toBe(0);
     expect(await waitingCountOnServer()).toBe(2);
 
     // Keyboard Enter on row 1 (moveHcs[2]) -> focus recovers to replacement row button (moveHcs[3]'s `.row.ask-row`, NEVER body or answer button)!
-    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[2]}"] .button.primary') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[2]}"] .button.primary').focus()`);
+    expect(await p.until(`(() => { const b = document.querySelector('[data-held-row="${moveHcs[2]}"] .home-held-actions .button:nth-of-type(2)'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[2]}"] .home-held-actions .button:nth-of-type(2)').focus()`);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[2]}"]') === null && document.activeElement?.matches?.('button.row.ask-row[data-live-id="${moveHcs[3]}"]')`)).toBe(true);
@@ -553,7 +563,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       body: { answer: "refuse" },
     });
     expect(concurrentAns.status).toBe(200);
-    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[3]}"] .button.primary').click()`);
+    expect(await clickWhen(p, `(() => { const b = document.querySelector('[data-held-row="${moveHcs[3]}"] .home-held-actions .button:nth-of-type(2)'); return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null; })()`)).toBe(true);
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[3]}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
     await p.evaluate(`window.__unholdHome()`);
     await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[3]}"] button').click()`);
@@ -774,16 +784,16 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       const afterTop = await p.evaluate<number>(`Math.round(document.querySelector('[data-carry-id="${anchor.id}"]').getBoundingClientRect().top)`);
       expect(Math.abs(afterTop - anchor.top), `Carry on jump at ${w}x${h}: ${anchor.top} -> ${afterTop}`).toBeLessThanOrEqual(1);
 
-      // Single waiting ask answered with passive refresh NOT held: "Allowed." stays visible and focus never falls to body.
+      // Single waiting ask answered with passive refresh NOT held: "You didn’t allow it." stays visible and focus never falls to body.
       if (w === 1280) {
-        await p.evaluate(`document.querySelector('[data-held-row="${liveId}"] .button.primary').focus()`);
+        await p.evaluate(`document.querySelector('[data-held-row="${liveId}"] .home-held-actions .button:nth-of-type(2)').focus()`);
         await p.evaluate(`(() => {
           window.__allowedAt = null;
           window.__allowedGoneAt = null;
           window.__allowedActiveTag = null;
           const obs = new MutationObserver(() => {
             const el = document.querySelector('[data-held-row="${liveId}"][data-held-settled="1"]');
-            if (el && el.textContent.includes("Allowed.")) {
+            if (el && el.textContent.includes("You didn’t allow it.")) {
               if (window.__allowedAt === null) {
                 window.__allowedAt = performance.now();
                 requestAnimationFrame(() => {
@@ -810,8 +820,8 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
             activeTag: document.activeElement?.tagName ?? "",
           };
         })()`);
-        expect(settleObs.dur, "Allowed. stays visible > 200 ms").toBeGreaterThanOrEqual(200);
-        expect(settleObs.settledActiveTag, "focus stays inside settled row while Allowed. is shown").not.toBe("BODY");
+        expect(settleObs.dur, "You didn’t allow it. stays visible > 200 ms").toBeGreaterThanOrEqual(200);
+        expect(settleObs.settledActiveTag, "focus stays inside settled row while You didn’t allow it. is shown").not.toBe("BODY");
         expect(settleObs.activeTag).not.toBe("BODY");
 
         // Single sticky ask (answered elsewhere): hold passive /api/v1/me/home refresh until settled shows,
@@ -820,7 +830,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         const stickyMove = await apiReq("POST", `/api/v1/atoms/${stickyNote}/move`, { bearer: agKey, body: { parent_id: archiveDir } });
         expect(stickyMove.status).toBe(202);
         const stickyId = String((stickyMove.data.held_call as { id: string }).id);
-        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"] .button.primary') !== null`)).toBe(true);
+        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"] .home-held-actions .button:nth-of-type(2)') !== null`)).toBe(true);
         await p.evaluate(`(() => {
           const orig = window.fetch.bind(window);
           window.__stickyOrigFetch = orig;
@@ -843,7 +853,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         let origCarryDoc: Record<string, unknown> | null = null;
         try {
           expect((await apiReq("POST", `/api/v1/held-calls/${stickyId}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
-          await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] .button.primary')?.click()`);
+          expect(await clickWhen(p, `(() => { const b = document.querySelector('[data-held-row="${stickyId}"] .home-held-actions .button:nth-of-type(2)'); return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null; })()`)).toBe(true);
           expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
           expect(await p.until(`window.__stickyRefreshHits >= 1 && typeof window.__stickyRelease === "function"`)).toBe(true);
           const gotCarry = await apiReq("GET", `/api/v1/atoms/${anchor.id}`, { cookie: adaCookie });

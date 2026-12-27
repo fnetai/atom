@@ -34,8 +34,8 @@ export async function submitHeldCallAnswer(
   if (me.value?.id !== who) return null;
   if (res.ok) {
     removeHeldCallLocal(id);
-    if (choice === "refuse") return { kind: "refused" };
     if (res.data?.outcome === "failed") return { kind: "failed", failure: res.data.failure };
+    if (choice === "refuse") return { kind: "refused" };
     return { kind: "allowed" };
   }
   const code = answerError(res);

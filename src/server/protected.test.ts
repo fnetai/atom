@@ -500,8 +500,12 @@ describe("FL3, FL18: GET /api/v1/protected/:id/children", () => {
     expect(typeof adminAgentsP1.body.next).toBe("string");
 
     // Tampered / malformed / oversized / cross-folder / cross-user cursors -> 400 page.invalid.
+    // One letter in the middle is always another one: a fixed ending can be the one the cursor has.
+    const sealed: string = vaultP1.body.next;
+    const mid = sealed.length >> 1;
+    const tampered = `${sealed.slice(0, mid)}${sealed[mid] === "A" ? "B" : "A"}${sealed.slice(mid + 1)}`;
     for (const [label, sess, target, cursor] of [
-      ["tampered", admin, ids.vault!, `${vaultP1.body.next.slice(0, -2)}AA`],
+      ["tampered", admin, ids.vault!, tampered],
       ["bad chars", admin, ids.vault!, "not!valid!cursor"],
       ["oversized", admin, ids.vault!, "a".repeat(2100)],
       ["cross-folder vault->agents", admin, ids.agents!, vaultP1.body.next],

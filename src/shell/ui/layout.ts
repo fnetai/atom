@@ -1,7 +1,7 @@
 // UX1, UX20, UX21: how the shell is laid out, as signals. A phone, or a window less than 700
 // CSS pixels wide, or less than 500 tall where it is touched (a phone on its side), is a stack
-// with the tab bar; from there a side bar, whole or a rail; Atoms (and every view split in
-// panes) in columns where its pane, not the window, is 62.5 rem wide or more. Each is a query of
+// with the tab bar; from there a side bar, whole or a rail, and a list beside what is chosen in
+// it; Atoms in columns where its pane, not the window, is 62.5 rem wide or more. Each is a query of
 // the browser's media, kept up to date as the window turns or its text is made larger, and
 // held as the screen has them while the page is printed (UX20).
 
@@ -99,9 +99,9 @@ export function chooseRail(yes: boolean): void {
 }
 
 /**
- * UX1, UX20: a view is split in panes (Atoms' columns and inspector, Sites' hosts beside a host,
- * a list beside what is chosen in it) where its pane is 62.5 rem wide or more: the window less
- * the side bar or the rail, decided here (no stylesheet asks it of a container).
+ * UX1, UX20: Atoms is split in panes (its columns and inspector) where its pane is 62.5 rem wide
+ * or more: the window less the side bar or the rail, decided here (no stylesheet asks it of a
+ * container).
  */
 export const columns = computed(() =>
   focusShown.value ? roomInFocus.value : !sideBar.value ? roomAlone.value : rail.value ? roomBesideRail.value : roomForWhole.value,

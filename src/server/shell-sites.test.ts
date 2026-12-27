@@ -154,28 +154,31 @@ afterAll(async () => {
   }
 });
 
+/** Two drawings and what they put off until after them. */
+const DRAWN_TWICE = `new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`;
+
 describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () => {
   test("SC4 an administrator sees all hosts by name; a user with no access sees the empty message with Sites still in the navigation; a user who may get only one host sees only that one", async () => {
     await as("root");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-columns") && [...document.querySelectorAll(".sites-list-pane .row-title")].length >= 2`)).toBe(true);
-    const adminHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .row-title")].map(el => el.textContent.trim())`);
+    expect(await page!.until(`document.querySelector(".sites-columns") && [...document.querySelectorAll(".sites-list-pane .ld-entry-title")].length >= 2`)).toBe(true);
+    const adminHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .ld-entry-title")].map(el => el.textContent.trim())`);
     expect(adminHosts).toEqual(["alpha.localhost", "beta.localhost"]);
     // No raw type names shown on host rows (UX6).
     expect(await page!.evaluate<string>(`document.querySelector(".sites-list-pane").textContent`)).not.toContain("gateway.host");
 
-    // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees empty message, no error banner, Sites still on the side.
+    // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees whole-pane empty message, no error banner, Sites still on the side.
     await as("nobody");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-list-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".sites-list-pane .empty-view")?.textContent?.includes("avioos serves no site to you")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-whole-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".ld-whole-pane .empty-view")?.textContent?.includes("avioos serves no site to you")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".banner")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
 
     // User who may get `alpha.localhost` and only list `beta.localhost` (W7, no doc): sees only `alpha.localhost`.
     await as("partial");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`[...document.querySelectorAll(".sites-list-pane .row-title")].length === 1`)).toBe(true);
-    const partialHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .row-title")].map(el => el.textContent.trim())`);
+    expect(await page!.until(`[...document.querySelectorAll(".sites-list-pane .ld-entry-title")].length === 1`)).toBe(true);
+    const partialHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .ld-entry-title")].map(el => el.textContent.trim())`);
     expect(partialHosts).toEqual(["alpha.localhost"]);
   }, 30_000);
 
@@ -322,13 +325,13 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     })()`);
     expect(await page!.until(`document.querySelector(".address-tree") && location.pathname === "/sites/${ids.alpha}"`)).toBe(true);
 
-    // History: click the first crumb (the design system's `Crumbs`, UX22) -> `/sites`, back -> `/sites/<alpha>`, forward -> `/sites`.
+    // History: click the first crumb (the design system's `Crumbs`, UX22) -> `/sites` (auto-selects first host), back -> `/sites/<alpha>`, forward -> `/sites`.
     expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector(".main .crumbs button.crumb"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
-    expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".ld-detail-title")?.textContent?.trim() === "alpha.localhost"`)).toBe(true);
     await page!.evaluate("history.back()");
     expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
     await page!.evaluate("history.forward()");
-    expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".ld-detail-title")?.textContent?.trim() === "alpha.localhost"`)).toBe(true);
 
     // SC3: signing out from `/sites/<alpha>` forgets `site` for the next user in the same tab.
     await page!.go(`${origin}/sites/${ids.alpha}`);
@@ -366,7 +369,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // Offline `/sites/<id>`: shows failure banner once, keeps address, leaves nothing waiting, Try again recovers.
     await as("root");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-list-pane .row-title")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".sites-list-pane .ld-entry-title")`)).toBe(true);
     await page!.send("Network.enable");
     await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     try {
@@ -386,12 +389,12 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     await resize(page!, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     try {
       await page!.go(`${origin}/sites`);
-      expect(await page!.until(`document.querySelector(".sites-stack .row-title")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".sites.ld-phone-list-pane .ld-entry-title")`)).toBe(true);
       expect(await page!.press("alpha.localhost")).toBe(true);
       expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
       const length = await page!.evaluate<number>("history.length");
       expect(await page!.press("Back to Sites")).toBe(true);
-      expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".sites-stack .row-title")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".sites.ld-phone-list-pane .ld-entry-title")`)).toBe(true);
       expect(await page!.evaluate<number>("history.length")).toBe(length);
       await page!.evaluate("history.forward()");
       expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
@@ -414,18 +417,145 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     try {
       await as("root");
       await page!.go(`${origin}/sites`);
-      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 100`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry-title").length === 100`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
       expect(await page!.press("Load more")).toBe(true);
-      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 107`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry-title").length === 107`)).toBe(true);
       // Wait for Load more check to finish before cleanup
       expect(await page!.evaluate<boolean>(`![...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
+
+      // Direct deep link to a host past page 1 opens that host immediately without pressing Load more.
+      const page2HostId = extra[extra.length - 1]!;
+      await page!.go(`${origin}/sites/${page2HostId}`);
+      expect(await page!.until(`location.pathname === "/sites/${page2HostId}" && document.querySelector(".ld-detail-title")?.textContent?.includes("site-105.localhost") && document.querySelector(".sites-list-pane .ld-entry-title") !== null`)).toBe(true);
     } finally {
       await kernel.transaction(async tx => {
         for (const id of extra) await tx.remove(id);
       }, rootId);
     }
   }, 30_000);
+
+  test("UX5: a list a person scrolled as soon as its rows were drawn stays where they put it", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 30; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `early-${String(i).padStart(2, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    let script: string | null = null;
+    try {
+      await as("root");
+      // A slow machine: what the page put off until after the drawing waits here from the moment the
+      // rows are drawn, and the person scrolls first.
+      script = (await page!.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+        const held = [];
+        let holding = false;
+        const later = f => (...a) => { if (holding) held.push(() => f(...a)); else f(...a); };
+        const frame = window.requestAnimationFrame.bind(window), timer = window.setTimeout.bind(window);
+        window.requestAnimationFrame = f => frame(later(f));
+        window.setTimeout = (f, ms, ...a) => timer(typeof f === "function" ? later(f) : f, ms, ...a);
+        window.__scrolledTo = null;
+        window.__heldCount = () => held.length;
+        window.__letGo = () => { holding = false; for (const run of held.splice(0)) run(); };
+        new MutationObserver((_, watch) => {
+          const pane = document.querySelector(".sites-list-pane");
+          if (pane === null || pane.querySelectorAll(".ld-entry").length < 30) return;
+          watch.disconnect();
+          holding = true;
+          pane.scrollTop = 180;
+          window.__scrolledTo = pane.scrollTop;
+        }).observe(document, { childList: true, subtree: true });
+      })()` })).identifier as string;
+      await page!.go(`${origin}/sites`);
+      expect(await page!.until(`window.__scrolledTo !== null && window.__heldCount() > 0`)).toBe(true);
+      const put = await page!.evaluate<number>(`window.__scrolledTo`);
+      expect(put).toBeGreaterThan(0);
+      await page!.evaluate(`window.__letGo()`);
+      expect(await page!.until(`document.querySelector('.sites-list-pane .ld-entry[aria-current]') !== null`)).toBe(true);
+      await page!.evaluate(DRAWN_TWICE);
+      expect(await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)).toBe(put);
+    } finally {
+      if (script !== null) await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
+    }
+  }, 60_000);
+
+  test("UX5: on a wide screen Back shows the hosts where they were scrolled, also with the chosen one out of sight", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 40; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `back-${String(i).padStart(2, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    try {
+      await as("root");
+      for (const at of ["/sites", `/sites/${extra[39]!}`]) {
+        await page!.go(`${origin}${at}`);
+        expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry").length >= 40 && document.querySelector(".sites-list-pane .ld-entry[aria-current]") !== null`)).toBe(true);
+        const put = await page!.evaluate<number>(`(() => { const pane = document.querySelector(".sites-list-pane"); pane.scrollTop = 180; return pane.scrollTop; })()`);
+        expect(put).toBe(180);
+        await page!.evaluate(`[...document.querySelectorAll(".side-bar button")].find(b => b.textContent.trim() === "Home").click()`);
+        expect(await page!.until(`location.pathname === "/" && document.querySelector(".sites-list-pane") === null`)).toBe(true);
+        // The chosen host's own answer comes after the list, the order that would bring its row into view last.
+        await page!.evaluate(`(() => {
+          const real = window.fetch.bind(window);
+          window.__realFetch = real;
+          window.__letHostCome = null;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith("/api/v1/atoms/${extra[39]!}")) await new Promise(come => { window.__letHostCome = come; });
+            return real(input, init);
+          };
+          history.back();
+        })()`);
+        const chosen = at === "/sites" ? null : extra[39]!;
+        expect(await page!.until(`location.pathname === ${JSON.stringify(at)} && document.querySelectorAll(".sites-list-pane .ld-entry").length >= 40`)).toBe(true);
+        if (chosen !== null) {
+          expect(await page!.until(`window.__letHostCome !== null`)).toBe(true);
+          await page!.evaluate(`window.__letHostCome()`);
+        }
+        await page!.evaluate(`window.fetch = window.__realFetch`);
+        expect(await page!.until(`document.querySelector('.sites-list-pane ${chosen === null ? ".ld-entry" : `[data-entry-id="${chosen}"]`}[aria-current]') !== null`)).toBe(true);
+        await page!.evaluate(DRAWN_TWICE);
+        expect([at, await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)]).toEqual([at, 180]);
+      }
+    } finally {
+      await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
+    }
+  }, 60_000);
+
+  test("UX5: a chosen host whose row comes with Load more does not move the list a person scrolled", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 140; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `more-${String(i).padStart(3, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    try {
+      await as("root");
+      const chosen = `.sites-list-pane .ld-entry[data-entry-id="${extra[139]!}"]`;
+      await page!.go(`${origin}/sites/${extra[139]!}`);
+      expect(await page!.until(`document.querySelector(".sites-more button") !== null && document.querySelector(".sites-detail-pane")?.textContent.includes("more-140") === true`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector('${chosen}') === null`)).toBe(true);
+      const put = await page!.evaluate<number>(`(() => { const pane = document.querySelector(".sites-list-pane"); pane.scrollTop = pane.scrollHeight; return pane.scrollTop; })()`);
+      expect(put).toBeGreaterThan(0);
+      await page!.evaluate(`document.querySelector(".sites-more button").click()`);
+      expect(await page!.until(`document.querySelector('${chosen}') !== null`)).toBe(true);
+      await page!.evaluate(DRAWN_TWICE);
+      expect(await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)).toBe(put);
+    } finally {
+      await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
+    }
+  }, 60_000);
 
   test("UX4, UX5: wide Sites keeps host list mounted, scrolled, and focused when choosing a site with a held answer", async () => {
     const kernel = atom!.kernel;
@@ -440,11 +570,11 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     try {
       await as("root");
       await page!.go(`${origin}/sites`);
-      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row").length >= 30`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry").length >= 30`)).toBe(true);
       await page!.evaluate(`(() => {
         const pane = document.querySelector(".sites-list-pane");
         pane.scrollTop = 180;
-        window.__siteRowsBefore = [...document.querySelectorAll(".sites-list-pane .row")];
+        window.__siteRowsBefore = [...document.querySelectorAll(".sites-list-pane .ld-entry")];
         window.__siteListSawWaiting = false;
         window.__releaseSite = null;
         window.__siteFetchHits = 0;
@@ -477,7 +607,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       expect(await page!.until(`window.__siteFetchHits >= 1 && typeof window.__releaseSite === "function"`)).toBe(true);
       expect(await page!.until(`document.querySelector(".sites-detail-pane .waiting") !== null`)).toBe(true);
       const mid = await page!.evaluate<{ sameNodes: boolean; scrollTop: number; focusedId: string | null; listWaiting: boolean }>(`(() => {
-        const now = [...document.querySelectorAll(".sites-list-pane .row")];
+        const now = [...document.querySelectorAll(".sites-list-pane .ld-entry")];
         const sameNodes = now.length === window.__siteRowsBefore.length && now.every((el, i) => el === window.__siteRowsBefore[i]);
         return {
           sameNodes,
@@ -493,7 +623,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       await page!.evaluate(`window.__releaseSite(); window.fetch = window.__origFetch; window.__stopSiteObs();`);
       expect(await page!.until(`location.pathname === "/sites/${extra[10]!}" && document.querySelector(".sites-detail-pane .waiting") === null`)).toBe(true);
       const after = await page!.evaluate<{ sameNodes: boolean; scrollTop: number; focusedId: string | null; listWaiting: boolean }>(`(() => {
-        const now = [...document.querySelectorAll(".sites-list-pane .row")];
+        const now = [...document.querySelectorAll(".sites-list-pane .ld-entry")];
         const sameNodes = now.length === window.__siteRowsBefore.length && now.every((el, i) => el === window.__siteRowsBefore[i]);
         return {
           sameNodes,

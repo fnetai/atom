@@ -396,7 +396,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`location.pathname === "/activity/agents/${helperId}" && document.querySelector(".agent-reads-line") !== null`)).toBe(true);
 
     const detailText = await p.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
-    expect(detailText).toContain("About 2 reads in the last 30 days");
+    // The head says it, with what it says of the agent's use.
+    expect(await p.evaluate<string>(`document.querySelector(".ld-detail-head .agent-reads-line")?.textContent ?? ""`)).toBe("About 2 reads in the last 30 days");
     expect(detailText).toContain("Original summary");
     expect(detailText).toContain("Agent edited summary");
     expect(detailText).toContain("You didn’t allow it");
@@ -420,16 +421,17 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`[...document.querySelectorAll(".agent-change-item button")].find(b => b.textContent.trim() === "Put back").click()`);
     expect(await p.until(`document.querySelector(".activity-detail .banner.info")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.putBackChanged)}) ?? false`)).toBe(true);
 
+    // The list names the agent before its detail has come: what the detail holds is waited for, not its title.
     // 4. Admin viewing Alice's agent: sees owner attribution, ZERO reason/put-back, can Stop, and live removal steps up cleanly!
     await browserSignIn(p, ADMIN);
     await p.go(`${origin}/activity/agents/${helperId}`);
     expect(
       await p.until(
-        `(document.querySelector(".activity-detail .activity-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4`,
+        `(document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4 && (document.querySelector(".activity-detail")?.textContent?.includes("Not allowed") ?? false)`,
       ),
     ).toBe(true);
     const adminView = await p.evaluate<{ text: string; hasPutBack: boolean; tabs: string[] }>(`({
-      text: document.querySelector(".activity-detail").textContent,
+      text: document.querySelector(".ld-detail-inner").textContent,
       hasPutBack: [...document.querySelectorAll(".activity-detail button")].some(b => b.textContent.trim() === "Put back"),
       tabs: [...document.querySelectorAll('[role="tab"]')].map(t => t.textContent.trim()),
     })`);
@@ -449,14 +451,14 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect([w, clipped]).toEqual([w, []]);
     }
     await p.go(`${origin}/activity/agents/${helperId}`);
-    expect(await p.until(`document.querySelector(".activity-detail .activity-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
+    expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
 
     // Admin stops Alice's agent via confirmation sheet.
-    await p.evaluate(`[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop")).click()`);
+    expect(await clickWhen(p, `[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop"))`)).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".activity-detail .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".ld-detail-inner .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
 
     // Live removal by Alice while Admin views `/activity/agents/${helperId}` steps up calmly to `/activity/agents`!
     expect((await apiReq("DELETE", `/api/v1/me/agents/${helperId}`, { cookie: aliceCookie, guard: aliceGuard })).status).toBe(200);
@@ -945,6 +947,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
 
       // 4b. #201: Empty Waiting (after declining the waiting item) -> no banner shown and zero /api/v1/system/notifications fetches!
       await p.evaluate(`document.querySelector(".ask-row")?.click()`);
+      expect(await p.until(`(() => { const b = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)}); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)})`)).toBe(true);
       expect(await p.until(`document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.emptyTitle)})`)).toBe(true);
       await p.go(`${macOrigin}/waiting`);

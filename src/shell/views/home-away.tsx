@@ -3,6 +3,7 @@
 
 import { Fragment, type RefObject } from "preact";
 import { go } from "../address";
+import { isAnswerGuarded } from "../answer-guard-core";
 import { plainShown } from "../announce";
 import { Chevron, List, Section } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
@@ -104,6 +105,7 @@ export function HomeAwaySection({
                   type="button"
                   data-live-id={`away:${group.agent.id}:${idx}`}
                   onClick={() => {
+                    if (isAnswerGuarded()) return;
                     if (group.count === 1 && group.count_more !== true && group.sample[0] !== undefined) {
                       go({ place: "atoms", id: group.sample[0].id });
                     } else {

@@ -225,7 +225,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // Shortcut also works from Atoms and Sites.
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-columns")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".sites")`)).toBe(true);
     await key("k", mod, true);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await key("Escape");

@@ -6,20 +6,19 @@
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { compareNames } from "../../shared/sort-key";
-import { addressOf, again, go, syncDocumentTitle, up } from "../address";
+import { addressOf, again, go, replaceView, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { plainShown } from "../announce";
 import { api, isRetryableStatus } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
-import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
-import { AlertIcon, Banner, Button, List, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
-import { Row } from "../ui/row";
+import { gatewayId, me, notice, openFind, scrollTo, seeking, site, tries, type AtomSeen } from "../state";
+import { AlertIcon, Banner, Button, Waiting } from "../ui/components";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { ExternalIcon } from "../ui/icons";
 import { Crumbs } from "../ui/crumbs";
 import { putBack } from "../panes-back";
-import { columns, sideBar } from "../ui/layout";
-import { ListSplit } from "../ui/split";
+import { sideBar } from "../ui/layout";
+import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { said, VIEW_GONE } from "../words";
 import { asWords } from "../wording";
 
@@ -507,6 +506,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
 /** SC5: fetches the open host's address tree and live `served` answers. */
 function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; reload: () => void } {
   const [attempt, setAttempt] = useState(0);
+  const retryCount = tries.value;
   const [state, setState] = useState<TreeState>({ status: "loading" });
   const [collected, setCollected] = useState<SiteAtom[]>([]);
   const activeHost = useRef(host.id);
@@ -622,7 +622,7 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
       gone = true;
       unsub();
     };
-  }, [host.id, attempt]);
+  }, [host.id, attempt, retryCount]);
 
   const loadMore = useCallback(() => {
     if (state.status !== "ready" || state.next === null || state.loadingMore) return;
@@ -687,136 +687,118 @@ function chooseHost(host: AtomSeen, focus: boolean): void {
 }
 
 export function Sites() {
-  if (seeking.value && !columns.value) {
-    return (
-      <>
-        <TopBar title="Sites" search={sideBar.value ? undefined : openFind} />
-        <Waiting />
-      </>
-    );
-  }
-  return columns.value ? <WideSites /> : <StackSites />;
-}
-
-/** Wide screen: hosts column beside the open host's address tree. */
-function WideSites() {
+  const wide = sideBar.value;
   const openHost = site.value;
   const hosts = useHosts();
-  return (
-    <>
-      <TopBar
-        lead
-        title={
-          openHost ? (
-            <Crumbs
-              items={[
-                { key: "sites", label: "Sites", onClick: () => go({ place: "sites", id: null }) },
-                { key: openHost.id, label: openHost.name, current: true },
-              ]}
-            />
-          ) : (
-            "Sites"
-          )
-        }
-      />
-      <Notice />
-      <LiveBanner />
-      <ListSplit
-        own="var(--column-width)"
-        min="var(--column-width)"
-        controlsId="sites:hosts"
-        class="sites-columns"
-        print={openHost === null}
-        pane={
-          <Pane id="sites:hosts" label="Sites" main print={openHost === null} class="sites-list-pane">
-            <HostList hosts={hosts} chosenId={openHost?.id ?? null} wide />
-          </Pane>
-        }
-      >
-        <Pane id="sites:addresses" as="section" label={openHost ? openHost.name : "Site addresses"} print={openHost !== null} class="sites-detail-pane">
-          {seeking.value ? (
-            <Waiting />
-          ) : openHost !== null ? (
-            <HostAddresses key={openHost.id} host={openHost} />
-          ) : hosts.state.status === "ready" && hosts.state.hosts.length > 0 ? (
-            <Empty>Choose a site to see its addresses here.</Empty>
-          ) : null}
-        </Pane>
-      </ListSplit>
-    </>
-  );
-}
-
-/** Phone and tablet: stack layout — either the list of hosts or the open host's addresses. */
-function StackSites() {
-  const openHost = site.value;
-  const hosts = useHosts();
-  useScrollKept(openHost === null && hosts.state.status !== "loading", openHost?.id ?? null);
-  return (
-    <>
-      <TopBar
-        title={openHost?.name ?? "Sites"}
-        back={openHost ? { label: "Sites", onClick: () => up({ place: "sites", id: null }) } : undefined}
-        search={sideBar.value ? undefined : openFind}
-      />
-      <Notice />
-      <LiveBanner />
-      <Pane key={openHost?.id ?? ""} id={`sites:${openHost?.id ?? ""}`} label={openHost?.name ?? "Sites"} main print class="sites-stack">
-        {openHost ? <HostAddresses key={openHost.id} host={openHost} /> : <HostList hosts={hosts} chosenId={null} wide={false} />}
-      </Pane>
-    </>
-  );
-}
-
-function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts>; chosenId: string | null; wide: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
   const { state, loadMore, reload } = hosts;
+
   const hostIds = state.status === "ready" ? state.hosts.map(h => h.id) : [];
   useListFocus(listRef, hostIds, focusViewTitle);
-  if (state.status === "loading") return <Waiting />;
-  if (state.status === "failed") {
-    if (notice.value?.tone === "failure") return null;
-    if (state.retryable) {
-      return (
+  useScrollKept((wide || openHost === null) && !seeking.value && state.status !== "loading", openHost?.id ?? null);
+
+  const toHostEntry = (host: AtomSeen): ListDetailEntry<string> => ({
+    id: host.id,
+    liveId: host.id,
+    title: plainShown(host.name),
+    titleContent: <bdi dir="auto">{plainShown(host.name)}</bdi>,
+    stateLine: hostRowDetail(host),
+    renderDetail: () => <HostAddresses key={host.id} host={host} />,
+  });
+
+  const entries: ListDetailEntry<string>[] = state.status === "ready" ? state.hosts.map(toHostEntry) : [];
+  const inList = openHost !== null && state.status === "ready" && state.hosts.some(h => h.id === openHost.id);
+  const activeEntry: ListDetailEntry<string> | null = openHost !== null && !inList ? toHostEntry(openHost) : null;
+
+  // Keep `site` synced only for explicit picks (never mutating history on initial auto-selection).
+  const handleSelect = (id: string, replace?: boolean) => {
+    const found = state.status === "ready" ? state.hosts.find(h => h.id === id) : undefined;
+    if (replace) {
+      if (found) site.value = found;
+      replaceView({ place: "sites", id }, {}, false);
+    } else if (found) chooseHost(found, !wide);
+    else go({ place: "sites", id }, {}, !wide);
+  };
+
+  const topBannerNode = <Notice />;
+
+  const wholeState =
+    state.status === "loading" && openHost === null ? (
+      <Waiting />
+    ) : state.status === "failed" && openHost === null ? (
+      notice.value?.tone === "failure" ? null : state.retryable ? (
         <Banner tone="failure" action={{ label: "Try again", onClick: reload }}>
           {state.message}
         </Banner>
-      );
-    }
-    return <Empty>{state.message}</Empty>;
-  }
-  if (state.hosts.length === 0 && state.next === null)
-    return (
-      <EmptyView title="No sites" sign="sites">
-        avioos serves no site to you.
-      </EmptyView>
-    );
-  return (
-    <div ref={listRef}>
-      {state.hosts.length > 0 ? (
-        <List label="Sites">
-          {state.hosts.map(host => (
-            <Row
-              key={host.id}
-              liveId={host.id}
-              title={host.name}
-              detail={hostRowDetail(host)}
-              chevron
-              state={wide && chosenId === host.id ? "focus" : undefined}
-              onClick={() => chooseHost(host, !wide)}
-            />
-          ))}
-        </List>
-      ) : null}
-      {state.moreError ? <Banner tone="failure">{state.moreError}</Banner> : null}
-      {state.next !== null ? (
-        <div class="sites-more">
+      ) : (
+        <Empty>{state.message}</Empty>
+      )
+    ) : undefined;
+
+  const listEmptyNode =
+    state.status === "loading" ? (
+      <Waiting />
+    ) : state.status === "failed" ? (
+      notice.value?.tone === "failure" ? null : state.retryable ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: reload }}>
+          {state.message}
+        </Banner>
+      ) : (
+        <Empty>{state.message}</Empty>
+      )
+    ) : undefined;
+
+  const loadMoreFooter =
+    state.status === "ready" && (state.moreError || state.next !== null) ? (
+      <div class="sites-more">
+        {state.moreError ? <Banner tone="failure">{state.moreError}</Banner> : null}
+        {state.next !== null ? (
           <Button kind="plain" busy={state.loadingMore} onClick={loadMore}>
             Load more
           </Button>
-        </div>
-      ) : null}
-    </div>
+        ) : null}
+      </div>
+    ) : undefined;
+
+  const topBarTitle =
+    openHost !== null ? (
+      <Crumbs
+        items={[
+          { key: "sites", label: "Sites", onClick: () => go({ place: "sites", id: null }) },
+          { key: openHost.id, label: openHost.name, current: true },
+        ]}
+      />
+    ) : (
+      "Sites"
+    );
+
+  return (
+    <ListDetail
+      placeId="sites"
+      placeTitle="Sites"
+      topBarTitle={topBarTitle}
+      entries={entries}
+      activeEntry={activeEntry}
+      selectedId={openHost?.id ?? null}
+      onSelect={handleSelect}
+      onBackToList={() => up({ place: "sites", id: null })}
+      topBanner={topBannerNode}
+      wholeState={wholeState}
+      listEmpty={listEmptyNode}
+      empty={
+        state.status === "ready" && state.hosts.length === 0 && state.next === null ? (
+          <EmptyView title="No sites" sign="sites">
+            avioos serves no site to you.
+          </EmptyView>
+        ) : undefined
+      }
+      listFooter={loadMoreFooter}
+      listPaneRef={listRef}
+      listPaneClass="sites-list-pane"
+      detailPaneClass="sites-detail-pane"
+      splitClass="sites-columns"
+      deferFocus={seeking.value}
+    />
   );
 }
 
