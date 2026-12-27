@@ -45,6 +45,7 @@ import {
 } from "../atoms-actions";
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon } from "../ui/icons";
+import { focusRow, keyRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { saidWhen } from "../when";
 import { said } from "../words";
@@ -100,13 +101,7 @@ export function AtomsTiles() {
     const atom = atoms[idx];
     if (atom === undefined) return;
     selectAtom(atom, { parentPath: path });
-    requestAnimationFrame(() => {
-      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(atom.id)}"]`);
-      if (el !== null && el !== undefined) {
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
-    });
+    focusRow(scrollRef.current, "data-tile-id", atom.id);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -114,7 +109,7 @@ export function AtomsTiles() {
     const target = event.target as HTMLElement | null;
     const tile = target?.closest<HTMLElement>("[data-tile-id]");
     if (tile === null || tile === undefined) return;
-    const id = tile.dataset.tileId;
+    const id = keyRow(tile.dataset.tileId);
     const idx = atoms.findIndex(a => a.id === id);
     if (idx === -1) return;
     const cur = atoms[idx]!;

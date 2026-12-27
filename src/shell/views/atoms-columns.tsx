@@ -54,6 +54,7 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
+import { focusRow, keyRow } from "../ui/row-focus";
 import { SplitHandle, readPaneWidth } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
@@ -132,7 +133,7 @@ function ColumnKeyNav(
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.shiftKey) return;
   const row = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-col-id]");
   if (row === null || row === undefined || container === null) return;
-  const id = row.dataset.colId;
+  const id = keyRow(row.dataset.colId);
   const idx = items.findIndex(a => a.id === id);
   if (idx === -1) return;
   const cur = items[idx]!;
@@ -150,13 +151,7 @@ function ColumnKeyNav(
     if (top < container.scrollTop) container.scrollTop = top;
     else if (bottom > container.scrollTop + container.clientHeight) container.scrollTop = bottom - container.clientHeight;
     chooseInColumn(depth, target, parentPath);
-    requestAnimationFrame(() => {
-      const el = container.querySelector<HTMLElement>(`[data-col-id="${CSS.escape(target.id)}"]`);
-      if (el !== null) {
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
-    });
+    focusRow(container, "data-col-id", target.id);
   };
 
   if (event.key === "ArrowDown") {

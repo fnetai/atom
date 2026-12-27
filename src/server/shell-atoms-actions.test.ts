@@ -863,6 +863,59 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 45_000);
 
+  test("UX4, MK11: a key pressed right after an arrow acts on the row that arrow chose, also before the next frame and where its row is not drawn yet", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+      const key = async (name: string, code: number, modifiers = 0) => {
+        await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+      };
+      const views = [
+        { view: "list", attr: "data-list-id", next: ["ArrowDown", 40], far: true },
+        { view: "tiles", attr: "data-tile-id", next: ["ArrowRight", 39], far: true },
+        { view: "columns", attr: "data-col-id", next: ["ArrowDown", 40], far: true },
+        // End leads out of this folder in Explorer's tree, so there the row after the two is taken.
+        { view: "explorer", attr: "data-tree-id", next: ["ArrowDown", 40], far: false },
+      ] as const;
+      for (const { view, attr, next, far } of views) {
+        const folder = (await atom!.kernel.create({ parent_id: w.work, doc: { name: `keys-${view}`, type: "atom.folder" } }, rootId)).id;
+        const ids: Id[] = [];
+        for (let i = 0; i < 80; i++) {
+          ids.push((await atom!.kernel.create({ parent_id: folder, doc: { name: `k${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "k" } }, rootId)).id);
+        }
+        expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: view, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${folder}`);
+        expect(await clickWhen(page!, `document.querySelector('[${attr}="${ids[0]}"]')`)).toBe(true);
+        await page!.evaluate(`document.querySelector('[${attr}="${ids[0]}"]').focus()`);
+        await expectFocus(page!, `document.activeElement?.getAttribute("${attr}") === "${ids[0]}"`);
+        // timer-wait: past the 500 ms in which the Bin's shortcut does nothing after the focus comes in
+        await Bun.sleep(560);
+
+        // No frame is drawn while the keys come.
+        await page!.evaluate(`(() => {
+          window.__frames = [];
+          window.__raf = window.requestAnimationFrame;
+          window.requestAnimationFrame = cb => window.__frames.push(cb);
+        })()`);
+        await key(next[0], next[1]);
+        await key(next[0], next[1]);
+        expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("${attr}") ?? null`), `${view}: two arrows are two rows`).toBe(ids[2]!);
+        const gone = far ? ids.at(-1)! : ids[3]!;
+        await key(far ? "End" : next[0], far ? 35 : next[1]);
+        await key(isMac ? "Backspace" : "Delete", isMac ? 8 : 46, isMac ? 4 : 0);
+        await page!.evaluate(`(() => {
+          window.requestAnimationFrame = window.__raf;
+          for (const cb of window.__frames.splice(0)) cb(performance.now());
+        })()`);
+        expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`), `${view}: moved to the Bin`).toBe(true);
+        const left = await Promise.all(ids.map(async id => ((await atom!.kernel.get(id)) === null ? id : null)));
+        expect(left.filter(id => id !== null), `${view}: the chosen row went, and no other`).toEqual([gone]);
+      }
+    });
+  }, 90_000);
+
   test("Floating desktop multi-select bar causes 0 px row shift and moves items sequentially to Archive", async () => {
     await withWorkFolder({ withDest: true }, async w => {
       await setEnv(1280, 800, false);

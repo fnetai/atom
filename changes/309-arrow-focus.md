@@ -1,0 +1,1 @@
+- In List, Columns and Tiles, a key pressed quickly after an arrow now always acts on the item you just chose. Before, on a slow moment, ⌘⌫ or F2 could still act on the one before it, and quick arrow presses could be lost.
