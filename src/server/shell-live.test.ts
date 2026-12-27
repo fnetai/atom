@@ -2427,10 +2427,24 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       folders.push((await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: `SW${String(i).padStart(2, "0")}`, type: "atom.folder" } })).body.id as Id);
     }
     const targetFolder = folders[11]!;
+    // The watch budget refills by the page's monotonic clock, one send a second. While that clock is held, a
+    // budget that was used up stays used up, however long the machine takes between two clicks.
+    const useUpWatchBudget = async () => {
+      await p.evaluate("window.__heldClock = window.__clock()");
+      for (let i = 1; i <= 10; i++) {
+        await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
+      }
+    };
+    const letClockGo = () => p.evaluate("window.__heldClock = null");
+    const watchSent = (id: Id) =>
+      p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(id)})`);
     await adminAsk("POST", "/api/v1/atoms", { parent_id: targetFolder, doc: { name: "Initial.md", type: "atom.file.markdown", text: "init\n" } });
     try {
       await p.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `(() => {
+          window.__clock = performance.now.bind(performance);
+          window.__heldClock = null;
+          performance.now = () => window.__heldClock ?? window.__clock();
           const OrigWS = window.WebSocket;
           window.__lastWatchAtoms = null;
           window.__origFetch = window.fetch.bind(window);
@@ -2467,15 +2481,15 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await Bun.sleep(350); // timer-wait: confirm duplicate second pass does not fire after first open
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(folders[0]!)}] ?? 0`)).toBe(1);
 
-      // (a) Exhaust burst 8 quickly by clicking folders 1..10 in Columns.
-      for (let i = 1; i <= 10; i++) {
-        await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
-      }
+      // (a) Use up the burst of 8 by clicking folders 1..10 in Columns.
+      await useUpWatchBudget();
       // Open SW11 while budget has 0 tokens (so watch is deferred).
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("Initial.md") === true`), Boolean, 5000, "Initial.md shown in SW11");
+      expect(await watchSent(targetFolder)).toBe(false);
       // Write a file AFTER SW11's initial GET and while its watch is still deferred.
       await adminAsk("POST", "/api/v1/atoms", { parent_id: targetFolder, doc: { name: "CaughtUpAfterSend.md", type: "atom.file.markdown", text: "hi\n" } });
+      await letClockGo();
       // Once the deferred watch sends, SW11 must quietly refresh EXACTLY once (1 + 1 = 2, never 3).
       await waitFor(
         () => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("CaughtUpAfterSend.md") === true`),
@@ -2489,28 +2503,24 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // (b) Kept, marked folder shown again while watch waits and LEFT before send -> 1 read, no second read.
       await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[9]!}"]')?.click()`);
       await Bun.sleep(1500); // timer-wait: wait past the 1000 ms guard
-      for (let i = 1; i <= 10; i++) {
-        await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
-      }
+      await useUpWatchBudget();
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("CaughtUpAfterSend.md") === true`), Boolean, 5000, "SW11 reopened (left case)");
+      expect(await watchSent(targetFolder)).toBe(false);
       // Leave SW11 immediately before its deferred watch sends.
       await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[10]!}"]')?.click()`);
-      await Bun.sleep(1500); // timer-wait: confirm deferred watch send does not fetch left folder
+      await letClockGo();
+      await waitFor(() => watchSent(folders[10]!), Boolean, 6000, "SW10 watch sent after SW11 was left");
+      await Bun.sleep(450); // timer-wait: confirm deferred watch send does not fetch left folder
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(1);
 
       // (c) Kept, marked folder shown again while watch waits and KEPT open -> 1 read at once + 1 more when watch sends = 2.
-      for (let i = 1; i <= 10; i++) {
-        await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
-      }
+      await useUpWatchBudget();
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`window.__childrenHits[${JSON.stringify(targetFolder)}] >= 1`), Boolean, 5000, "SW11 immediate read on reopen");
-      await waitFor(
-        () => p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(targetFolder)})`),
-        Boolean,
-        6000,
-        "SW11 watch sent",
-      );
+      expect(await watchSent(targetFolder)).toBe(false);
+      await letClockGo();
+      await waitFor(() => watchSent(targetFolder), Boolean, 6000, "SW11 watch sent");
       await Bun.sleep(450); // timer-wait: confirm catch-up refresh does not send extra request
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(2);
     } finally {
