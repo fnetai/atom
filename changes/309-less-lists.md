@@ -4,3 +4,4 @@
 - Waiting opens no request by itself. After an answer it says what you answered; on a computer or a tablet also how many wait, with *Next request*.
 - Buttons that answer ignore a press for a moment after an answer, or when the list has just moved, so a double press never answers the next request.
 - If something inside a folder changed after an agent asked to move it, allowing it is refused and nothing is moved.
+- Renaming from a row's menu now says when someone else renamed it meanwhile, instead of writing over their name.

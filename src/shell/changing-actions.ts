@@ -81,6 +81,9 @@ async function got(id: string): Promise<Answer<AtomSeen>> {
   return api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(id)}`);
 }
 
+/** MK5: another's new name, said; the next press sends with what was got. */
+const renamedMeanwhile = (theirs: AtomSeen): Failure => ({ text: `Someone renamed this “${asShown(nameOf(theirs))}” while you were here.` });
+
 /**
  * MK5: `atom` renamed `name`: its doc as read, with the new name, saying the revision read. Where
  * it changed since, it is got again: where its name is still `shown`, sent again once with what
@@ -94,6 +97,8 @@ export async function rename(atom: AtomSeen, shown: string, name: string, press?
     const now = await got(atom.id);
     if (press !== undefined && !press.still()) return stopped();
     if (!now.ok || now.data === null) return { failed: failureOf("rename", now, shown) };
+    // A row's atom comes without its doc: what is read only now can have another's name already.
+    if (nameOf(now.data) !== shown) return { failed: renamedMeanwhile(now.data), atom: now.data };
     read = now.data;
   }
   const send = (doc: Record<string, unknown>, revision: number) => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`, { method: "PATCH", body: { doc: { ...doc, name: trimmed(name) } }, expecting: revision });
@@ -112,7 +117,7 @@ export async function rename(atom: AtomSeen, shown: string, name: string, press?
       const latest = now.data.doc?.name === shown ? await got(atom.id) : now;
       if (press !== undefined && !press.still()) return stopped();
       const theirs = latest.ok && latest.data !== null ? latest.data : now.data;
-      return { failed: { text: `Someone renamed this “${asShown(nameOf(theirs))}” while you were here.` }, atom: theirs };
+      return { failed: renamedMeanwhile(theirs), atom: theirs };
     }
   }
   return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("rename", answer, trimmed(name)) };

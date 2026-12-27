@@ -113,6 +113,11 @@ async function openBeforeLateFocus(name: string, press: string): Promise<void> {
     window.requestAnimationFrame = run => (held.push(() => run(performance.now())), 0);
     window.setTimeout = (run, after, ...rest) => (after === 35 ? (held.push(() => run(...rest)), 0) : start.call(window, run, after, ...rest));
     try {
+      // What the drawing before left runs first: Preact asks for one frame for all that waits, so that a later drawing would join it and nothing be held.
+      do {
+        for (const run of held.splice(0)) run();
+        await new Promise(r => frame.call(window, () => start.call(window, r)));
+      } while (held.length > 0);
       history.back();
       const drawn = await until(() => last() === "Notes" && row());
       const waiting = held.length;

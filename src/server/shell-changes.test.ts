@@ -391,6 +391,24 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await enter();
     expect(await gone()).toBe(true);
     expect((await atom!.kernel.get(ids.report!))!.doc.name).toBe("My report");
+    // The same from a row's menu, whose atom comes without its doc: another's name is said, never written over unseen.
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Notes");
+      const at = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.left + 80, clientY: at.top + 12 }));
+    })()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu-item")].find(b => (b.textContent || "").trim().includes("Rename"))`)).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Notes"`)).toBe(true);
+    const notes = (await atom!.kernel.get(ids.notes!))!;
+    await atom!.kernel.update(ids.notes!, { doc: { ...notes.doc, name: "Their notes" } });
+    await type("My notes");
+    await enter();
+    expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.includes("Someone renamed this")`)).toBe(true);
+    expect((await atom!.kernel.get(ids.notes!))!.doc.name).toBe("Their notes");
+    await enter();
+    expect(await gone()).toBe(true);
+    expect((await atom!.kernel.get(ids.notes!))!.doc.name).toBe("My notes");
+    await atom!.kernel.update(ids.notes!, { doc: notes.doc });
     // MK13: a name of someone's text, shown as signs, isolated, never the sheet's own words.
     const odd = (await atom!.kernel.get(ids.odd!))!;
     await atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
