@@ -185,7 +185,7 @@ async function goAndWait(p: Page, path: string, selector: string): Promise<void>
   await p.go(`${origin}${path}`);
   expect(
     await p.until(
-      `document.querySelector(${JSON.stringify(selector)}) !== null && !document.querySelector(".main > .waiting") && !document.querySelector(${JSON.stringify(`${selector} .waiting`)})`,
+      `document.querySelector(${JSON.stringify(selector)}) !== null && !document.querySelector(".focus-sheet > .waiting") && !document.querySelector(${JSON.stringify(`${selector} .waiting`)})`,
     ),
     `waiting for ${selector} on ${path}`,
   ).toBe(true);
@@ -399,7 +399,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
         } else {
           expect(
             await page!.until(
-              `document.querySelector(${JSON.stringify(c.sel)}) !== null && !document.querySelector(".main > .waiting") && !document.querySelector(${JSON.stringify(`${c.sel} .waiting`)})`,
+              `document.querySelector(${JSON.stringify(c.sel)}) !== null && !document.querySelector(".focus-sheet > .waiting") && !document.querySelector(${JSON.stringify(`${c.sel} .waiting`)})`,
             ),
             `${c.name} @ ${vw} split ready`,
           ).toBe(true);

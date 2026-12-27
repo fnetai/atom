@@ -324,7 +324,11 @@ export function Shell() {
               </Banner>
             </div>
           ) : null}
-          {view}
+          <div key="focus-desk" class={inFocus ? "focus-desk focus-on" : "focus-desk"} data-focus-active={inFocus ? "1" : undefined}>
+            <div key="focus-sheet" class="focus-sheet" data-focus-sheet="">
+              {view}
+            </div>
+          </div>
           <div key="frame-host" class="frame-host" data-frame-host="1" />
         </main>
         {wide || inFocus || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar key="tab" places={phonePlaces} />}

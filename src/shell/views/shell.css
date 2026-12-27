@@ -78,8 +78,20 @@ html {
 html:has(.shell.wide) {
   overscroll-behavior: none;
 }
+/* Permanent Focus wrapper: plain flex boxes outside Focus so sheet keeps a box for transitions. */
+.focus-desk,
+.focus-sheet {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.shell.wide .focus-desk,
+.shell.wide .focus-sheet {
+  min-height: 0;
+}
 /* A view of one pane: the pane takes what is under its top bar. */
-.main > .pane,
+.focus-sheet > .pane,
 .waiting-view > .pane,
 .activity-view > .pane,
 .activity-panel > .pane {
@@ -95,7 +107,7 @@ html:has(.shell.wide) {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
-.shell.wide .main > .pane,
+.shell.wide .focus-sheet > .pane,
 .shell.wide .waiting-view > .pane,
 .shell.wide .activity-view > .pane,
 .shell.wide .activity-panel > .pane {
@@ -148,6 +160,8 @@ html:has(.shell.wide) {
     display: block;
   }
   .shell.wide .main,
+  .shell.wide .focus-desk,
+  .shell.wide .focus-sheet,
   .shell.wide .atoms-columns,
   .shell.wide .columns,
   .shell.wide .atoms-body-split,
