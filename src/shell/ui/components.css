@@ -302,8 +302,8 @@
 }
 .side-you {
   width: 100%;
-  height: var(--touch);
-  padding: 0;
+  min-height: var(--touch);
+  padding: 0 calc((var(--touch) - var(--space-6)) / 2);
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;
@@ -326,7 +326,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
   padding-inline-end: var(--space-2);
 }
 .brand {
@@ -461,8 +460,8 @@
   flex: none;
   display: flex;
   align-items: center;
-  margin: var(--space-2) var(--space-2) var(--space-3);
-  padding: var(--space-1);
+  margin: var(--space-1) 0 var(--space-3);
+  padding: 0 var(--space-3);
   overflow: hidden;
 }
 /* UX21: a rail: the signs alone, each with its count as on the tab bar (AS11) */
@@ -473,7 +472,18 @@
 .rail .side-place[aria-current="page"] {
   color: var(--accent-ink);
 }
-.side-you[aria-current="page"] .avatar {
+.rail .side-foot {
+  margin: var(--space-2) var(--space-2) var(--space-3);
+  padding: var(--space-1);
+}
+.rail .side-you {
+  justify-content: center;
+  padding: 0;
+}
+.rail .who {
+  display: none;
+}
+.rail .side-you[aria-current="page"] .avatar {
   box-shadow: 0 0 0 0.125rem var(--accent-ink);
 }
 .rail .side-search {
@@ -503,6 +513,12 @@
     padding: 0 var(--space-2);
   }
   .side-bar:not(.rail) .side-place {
+    min-height: var(--row-list);
+    font-size: var(--text-control);
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+  }
+  .side-bar:not(.rail) .side-you {
     min-height: var(--row-list);
     font-size: var(--text-control);
     gap: var(--space-2);
@@ -553,16 +569,6 @@
     top: var(--space-2);
     left: auto;
     right: var(--space-3);
-  }
-  .side-bar.rail .side-foot {
-    margin: var(--space-2) var(--space-2) var(--space-3);
-    padding: var(--space-1);
-  }
-  .side-bar.rail .side-you {
-    justify-content: center;
-  }
-  .side-bar.rail .who {
-    display: none;
   }
 }
 /* UX21: a control's name beside it, on hover and on focus: over the view, never opening the rail */

@@ -393,7 +393,7 @@ export function SideBar({
       </div>
       <div class="side-foot">
         <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
-          <Avatar name={you.name} />
+          <Avatar name={you.name} compact />
           <span class="who side-words" aria-hidden={rail ? "true" : undefined}>
             {you.name}
           </span>

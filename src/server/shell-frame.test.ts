@@ -486,6 +486,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).not.toContain(ink.accent);
     await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`);
     expect(await box(".side-toggle")).toEqual(where);
   }, 30_000);
