@@ -2489,6 +2489,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await watchSent(targetFolder)).toBe(false);
       // Write a file AFTER SW11's initial GET and while its watch is still deferred.
       await adminAsk("POST", "/api/v1/atoms", { parent_id: targetFolder, doc: { name: "CaughtUpAfterSend.md", type: "atom.file.markdown", text: "hi\n" } });
+      // The server tells of a write in batches: a watch sent before this batch is out would be told of it too.
+      await Bun.sleep(300); // timer-wait: past the 100 ms guard
       await letClockGo();
       // Once the deferred watch sends, SW11 must quietly refresh EXACTLY once (1 + 1 = 2, never 3).
       await waitFor(
@@ -2502,7 +2504,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // (b) Kept, marked folder shown again while watch waits and LEFT before send -> 1 read, no second read.
       await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[9]!}"]')?.click()`);
-      await Bun.sleep(1500); // timer-wait: wait past the 1000 ms guard
+      await waitFor(() => watchSent(folders[9]!), Boolean, 6000, "SW09 watch sent, SW11 no longer watched");
       await useUpWatchBudget();
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("CaughtUpAfterSend.md") === true`), Boolean, 5000, "SW11 reopened (left case)");
@@ -2742,8 +2744,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           window.__origPerfNow = origPerfNow;
           window.__dateOffset = 0;
           window.__perfOffset = 0;
+          window.__heldPerf = null;
           Date.now = () => origDateNow() + window.__dateOffset;
-          performance.now = () => origPerfNow() + window.__perfOffset;
+          performance.now = () => window.__heldPerf ?? origPerfNow() + window.__perfOffset;
           let vis = "visible";
           Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
           window.__setVis = v => { vis = v; document.dispatchEvent(new Event("visibilitychange")); };
@@ -2801,12 +2804,16 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open after no-hint reconnect");
 
       // (b) Monotonic clock: exhaust the burst FIRST, THEN step Date.now() back -1 hour.
-      // WatchBudget must still refill via performance.now() and send the next folder watch.
+      // WatchBudget must still refill via performance.now() and send the next folder watch. That clock is held
+      // meanwhile, so the budget stays used up however long the clicks take.
+      await p.evaluate("window.__heldPerf = performance.now()");
       for (let i = 0; i < 9; i++) {
         await p.evaluate(`document.querySelector('.columns [data-col-id="${monoIds[i]!}"]')?.click()`);
       }
       await p.evaluate(`window.__dateOffset = -3600_000;`);
       await p.evaluate(`document.querySelector('.columns [data-col-id="${monoIds[9]!}"]')?.click()`);
+      expect(await p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(monoIds[9]!)})`)).toBe(true);
+      await p.evaluate("window.__heldPerf = null");
       await waitFor(
         () => p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(monoIds[9]!)})`),
         Boolean,
