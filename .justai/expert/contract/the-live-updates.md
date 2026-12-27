@@ -38,6 +38,9 @@ queries:
   - "What happens to an open app when its atom changes, disappears, or the app is revoked?"
   - "Why did /api/v1/watch send reset?"
   - "Is live updates built yet?"
+  - "Why did Focus end?"
+  - "Focus ended because that folder is no longer available."
+  - "FOCUS_GONE"
 
   # Noun/keyword phrases
   - "GET /api/v1/watch"

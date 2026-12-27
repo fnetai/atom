@@ -25,7 +25,7 @@ const chrome = chromeOf();
 requireChromeInCi(chrome, "Focus Atoms Chrome test: CI has no Chrome");
 const log: Log = { info: () => {}, error: () => {} };
 
-const ADA = { name: "Ada", password: "ada-focus-5c-b-password-123" };
+const ADA = { name: "Ada", password: "ada-focus-entry-password-123" };
 
 let atom: Started;
 let page: Page | null = null;
@@ -269,11 +269,11 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     // Watch fetch for parent /children calls; none must happen before pressing the title button.
     await p.evaluate(`(() => {
       window.__parentChildrenReqs = 0;
-      window.__origFetch5cb = window.fetch.bind(window);
+      window.__origFetchFocusEntry = window.fetch.bind(window);
       window.fetch = (...args) => {
         const url = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url;
         if (url.includes(${JSON.stringify(`/api/v1/atoms/${adaDir}/children`)})) window.__parentChildrenReqs++;
-        return window.__origFetch5cb(...args);
+        return window.__origFetchFocusEntry(...args);
       };
     })()`);
     try {
@@ -285,7 +285,7 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       expect(await p.until(`document.querySelector(".atom-menu") !== null && document.querySelectorAll('.atom-menu [role="menuitemcheckbox"]').length === 2`)).toBe(true);
       expect(await p.evaluate<number>(`window.__parentChildrenReqs`)).toBeGreaterThanOrEqual(1);
     } finally {
-      await p.evaluate(`if (window.__origFetch5cb) { window.fetch = window.__origFetch5cb; delete window.__origFetch5cb; }`);
+      await p.evaluate(`if (window.__origFetchFocusEntry) { window.fetch = window.__origFetchFocusEntry; delete window.__origFetchFocusEntry; }`);
     }
     const items = await p.evaluate<{ checked: string[]; labels: string[] }>(`(() => ({
       checked: [...document.querySelectorAll('.atom-menu [role="menuitemcheckbox"][aria-checked="true"]')].map(e => e.textContent.trim()),

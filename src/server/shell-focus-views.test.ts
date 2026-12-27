@@ -1,4 +1,4 @@
-// Chrome integration tests for 5c (c) Focus across Columns, Tiles, Explorer (Bin hidden),
+// Chrome integration tests for Focus across Columns, Tiles, Explorer (Bin hidden),
 // Phone (root, deeper, PhoneRead), standalone AppView (read + edit identity), + New inside Focus,
 // and ⌘K search with `first_in` (two groups, inside_more, 404 retry, and non-Focus unchanged).
 
@@ -22,10 +22,10 @@ import {
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
-requireChromeInCi(chrome, "Focus 5c (c) Chrome test: CI has no Chrome");
+requireChromeInCi(chrome, "Focus views Chrome test: CI has no Chrome");
 const log: Log = { info: () => {}, error: () => {} };
 
-const ADA = { name: "Ada", password: "ada-focus-5c-c-password-123" };
+const ADA = { name: "Ada", password: "ada-focus-views-password-123" };
 
 let atom: Started;
 let page: Page | null = null;
@@ -141,7 +141,7 @@ afterAll(async () => {
   }
 });
 
-describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and Search (Chrome)", () => {
+describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search (Chrome)", () => {
   test("Columns, Tiles, and Explorer hide outer ancestors and Bin in Focus, and ArrowLeft stays inside", async () => {
     const p = page!;
     await signIn(p);
@@ -329,13 +329,13 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
     // Record search POST bodies via fetch wrapper.
     await p.evaluate(`(() => {
       window.__searchBodies = [];
-      window.__origFetch5cc = window.fetch.bind(window);
+      window.__origFetchFocusViews = window.fetch.bind(window);
       window.fetch = (...args) => {
         const url = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url;
         if (url.endsWith("/api/v1/search") && typeof args[1]?.body === "string") {
           window.__searchBodies.push(JSON.parse(args[1].body));
         }
-        return window.__origFetch5cc(...args);
+        return window.__origFetchFocusViews(...args);
       };
     })()`);
     try {
@@ -370,7 +370,7 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
               return Promise.resolve(new Response(JSON.stringify({ atoms: [], inside: 0, inside_more: true, more: true }), { status: 200, headers: { "content-type": "application/json" } }));
             }
           }
-          return window.__origFetch5cc(...args);
+          return window.__origFetchFocusViews(...args);
         };
       })()`);
       await setInput(p, ".find-input", "UnseenMatch");
@@ -393,7 +393,7 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
               return Promise.resolve(new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } }));
             }
           }
-          return window.__origFetch5cc(...args);
+          return window.__origFetchFocusViews(...args);
         };
       })()`);
       await setInput(p, ".find-input", "Budget ");
@@ -419,7 +419,7 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
       expect("first_in" in plainBodies.at(-1)!).toBe(false);
       expect(await p.evaluate<boolean>(`document.getElementById("find-group-inside") === null`)).toBe(true);
     } finally {
-      await p.evaluate(`if (window.__origFetch5cc) { window.fetch = window.__origFetch5cc; delete window.__origFetch5cc; delete window.__searchBodies; }`);
+      await p.evaluate(`if (window.__origFetchFocusViews) { window.fetch = window.__origFetchFocusViews; delete window.__origFetchFocusViews; delete window.__searchBodies; }`);
     }
     expect(insideNoteId).not.toBe(outsideNoteId);
   }, 45_000);
@@ -483,17 +483,17 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
 
     expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
     await p.evaluate(`(() => {
-      window.__sheet5cc = document.querySelector(".focus-sheet");
-      window.__iframe5cc = document.querySelector('.frame-host > iframe[data-frame-state="shown"]');
+      window.__sheetFocusViews = document.querySelector(".focus-sheet");
+      window.__iframeFocusViews = document.querySelector('.frame-host > iframe[data-frame-state="shown"]');
     })()`);
     expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
     expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
     const same = await p.evaluate<{ sheet: boolean; iframe: boolean; stillEditing: boolean }>(`({
-      sheet: document.querySelector(".focus-sheet") === window.__sheet5cc,
-      iframe: document.querySelector('.frame-host > iframe[data-frame-state="shown"]') === window.__iframe5cc,
+      sheet: document.querySelector(".focus-sheet") === window.__sheetFocusViews,
+      iframe: document.querySelector('.frame-host > iframe[data-frame-state="shown"]') === window.__iframeFocusViews,
       stillEditing: [...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Done"),
     })`);
     expect(same).toEqual({ sheet: true, iframe: true, stillEditing: true });
-    await p.evaluate(`delete window.__sheet5cc; delete window.__iframe5cc;`);
+    await p.evaluate(`delete window.__sheetFocusViews; delete window.__iframeFocusViews;`);
   }, 45_000);
 });
