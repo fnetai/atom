@@ -58,8 +58,8 @@ async function adminAsk(method: string, path: string, body?: unknown): Promise<{
   return { status: res.status, body: data };
 }
 
+/** Resizes the fine-pointer browser without ever enabling touch emulation (Linux keeps fine pointer). */
 async function setDesktop(p: Page, width: number, height = 800): Promise<void> {
-  await p.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await p.send("Emulation.setEmulatedMedia", {
     features: [
       { name: "prefers-color-scheme", value: "light" },
@@ -182,7 +182,12 @@ async function signInPage(p: Page): Promise<void> {
 
 async function goAndWait(p: Page, path: string, selector: string): Promise<void> {
   await p.go(`${origin}${path}`);
-  expect(await p.until(`document.querySelector(${JSON.stringify(selector)}) !== null && !document.querySelector(".waiting")`), `waiting for ${selector} on ${path}`).toBe(true);
+  expect(
+    await p.until(
+      `document.querySelector(${JSON.stringify(selector)}) !== null && !document.querySelector(".main > .waiting") && !document.querySelector(${JSON.stringify(`${selector} .waiting`)})`,
+    ),
+    `waiting for ${selector} on ${path}`,
+  ).toBe(true);
   await nextFrames(p, 2);
 }
 
@@ -378,7 +383,12 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
           expect(await pWaitForMain(page!), `${c.name} @ ${vw}`).toBe(true);
           expect(await page!.evaluate<boolean>(`document.querySelector(${JSON.stringify(c.sel)}) === null`), `${c.name} @ ${vw} should be stack`).toBe(true);
         } else {
-          expect(await page!.until(`document.querySelector(${JSON.stringify(c.sel)}) !== null && !document.querySelector(".waiting")`), `${c.name} @ ${vw} split ready`).toBe(true);
+          expect(
+            await page!.until(
+              `document.querySelector(${JSON.stringify(c.sel)}) !== null && !document.querySelector(".main > .waiting") && !document.querySelector(${JSON.stringify(`${c.sel} .waiting`)})`,
+            ),
+            `${c.name} @ ${vw} split ready`,
+          ).toBe(true);
           await nextFrames(page!, 2);
           const got = await page!.evaluate<{ w: number; borderCount: number }>(`(() => {
             const pane = document.querySelector(${JSON.stringify(c.sel)});
@@ -826,20 +836,28 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     await setDesktop(page!, 1280, 800);
     await goAndWait(page!, "/settings", ".ld-list-pane");
 
-    // Touch hides divider; phone has no split/divider.
-    await page!.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    await page!.send("Emulation.setEmulatedMedia", {
-      features: [
-        { name: "hover", value: "none" },
-        { name: "pointer", value: "coarse" },
-        { name: "prefers-color-scheme", value: "light" },
-        { name: "prefers-reduced-motion", value: "reduce" },
-      ],
-    });
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('.split-handle[data-split-name="list"]')).display`)).toBe("none");
-    await resize(page!, { width: 390, height: 844, mobile: true }, shellReady(844));
-    await goAndWait(page!, "/settings", ".ld-phone-list-pane");
-    expect(await page!.evaluate<number>(`document.querySelectorAll('.split-handle[data-split-name="list"]').length`)).toBe(0);
+    // Touch hides divider; phone has no split/divider (uses its own page so the fine-pointer page never enables touch emulation).
+    const touchPage = await openChrome(chrome!);
+    try {
+      await touchPage.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await touchPage.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "none" },
+          { name: "pointer", value: "coarse" },
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await signInPage(touchPage);
+      await resize(touchPage, { width: 1280, height: 800, mobile: false }, shellReady(800));
+      await goAndWait(touchPage, "/settings", ".ld-list-pane");
+      expect(await touchPage.evaluate<string>(`getComputedStyle(document.querySelector('.split-handle[data-split-name="list"]')).display`)).toBe("none");
+      await resize(touchPage, { width: 390, height: 844, mobile: true }, shellReady(844));
+      await goAndWait(touchPage, "/settings", ".ld-phone-list-pane");
+      expect(await touchPage.evaluate<number>(`document.querySelectorAll('.split-handle[data-split-name="list"]').length`)).toBe(0);
+    } finally {
+      await touchPage.close();
+    }
   }, 90_000);
 
   test("UX5, SH22: late TriggerDetail chunk at 390 px keeps TopBar and Back while waiting, when blocked, and after update", async () => {
