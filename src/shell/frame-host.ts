@@ -8,7 +8,7 @@
 import { api, currentGuard } from "./api";
 import { onPanesChanged } from "./panes";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
-import { asking, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
+import { asking, editFrameActive, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
 /** Hidden retiring grace window for editing frames so a last blur draft can flush. */
@@ -34,6 +34,20 @@ interface FrameEntry {
 let shown: FrameEntry | null = null;
 let spare: FrameEntry | null = null;
 let retiring: FrameEntry | null = null;
+
+function syncEditFrameActive(): void {
+  editFrameActive.value = shown?.mode === "edit" || retiring?.mode === "edit";
+}
+
+function setShown(next: FrameEntry | null): void {
+  shown = next;
+  syncEditFrameActive();
+}
+
+function setRetiring(next: FrameEntry | null): void {
+  retiring = next;
+  syncEditFrameActive();
+}
 let targetBox: HTMLElement | null = null;
 let boxObserver: ResizeObserver | null = null;
 let hostObserver: ResizeObserver | null = null;
@@ -251,10 +265,10 @@ function setSpare(next: FrameEntry | null): void {
 /** SH8, SH11: second load inside a frame tears it down immediately, leaves its token, and notifies the shell. */
 function handleSecondLoad(entry: FrameEntry): void {
   const wasShown = shown === entry;
-  if (shown === entry) shown = null;
+  if (shown === entry) setShown(null);
   if (wasShown) clearPendingFocusRequest();
   if (spare === entry) setSpare(null);
-  if (retiring === entry) retiring = null;
+  if (retiring === entry) setRetiring(null);
   destroyEntry(entry, true);
   if (wasShown) {
     frameLeft.value = entry.frame;
@@ -403,21 +417,21 @@ function createIframeEntry(
 function retireOrRemoveShown(immediate: boolean): void {
   if (shown === null) return;
   const prev = shown;
-  shown = null;
+  setShown(null);
   if (!immediate && prev.mode === "edit") {
     // At most one retiring frame at a time: finish any earlier retiring frame first.
     if (retiring !== null) {
       const old = retiring;
-      retiring = null;
+      setRetiring(null);
       destroyEntry(old, true);
     }
     prev.state = "retiring";
     // Blur the retiring edit frame explicitly so pending drafts flush immediately even when left via touch/shortcut.
     prev.el.blur();
     applyState(prev);
-    retiring = prev;
+    setRetiring(prev);
     prev.retireTimer = setTimeout(() => {
-      if (retiring === prev) retiring = null;
+      if (retiring === prev) setRetiring(null);
       destroyEntry(prev, true);
     }, RETIRE_MS);
   } else {
@@ -539,7 +553,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     adopted.builtin = isBuiltin;
     adopted.mode = open.mode;
     adopted.el.title = title;
-    shown = adopted;
+    setShown(adopted);
     applyState(adopted);
     if (adopted.readyPort !== null) {
       deliverProps(adopted, adopted.readyPort, props);
@@ -551,18 +565,20 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     if (spare !== null && spare.appId === open.app.id) {
       discardSpare();
     }
-    shown = createIframeEntry(host, {
-      frame: open.frame,
-      appId: open.app.id,
-      appVersion: open.app.version,
-      entryId: open.app.entry,
-      atomId: open.atom.id,
-      builtin: isBuiltin,
-      mode: open.mode,
-      state: "shown",
-      title,
-      pendingProps: props,
-    });
+    setShown(
+      createIframeEntry(host, {
+        frame: open.frame,
+        appId: open.app.id,
+        appVersion: open.app.version,
+        entryId: open.app.entry,
+        atomId: open.atom.id,
+        builtin: isBuiltin,
+        mode: open.mode,
+        state: "shown",
+        title,
+        pendingProps: props,
+      }),
+    );
   }
 
   // Warm the next spare for verified built-in apps so the next open is instant.
@@ -623,17 +639,17 @@ export function endDrawnFrame(frame: string, reason: "closed" | "replaced"): voi
   }
 }
 
-/** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
-export function closeShownImmediate(): void {
+/** SH8, SH16, LV7: immediately removes the shown frame (and retiring frame unless `keepRetiringEdit` preserves an edit frame's grace second). */
+export function closeShownImmediate(keepRetiringEdit = false): void {
   cancelPendingFlushes();
   clearPendingFocusRequest();
   const revokedAppId = shown?.appId ?? null;
   if (shown !== null) {
     retireOrRemoveShown(true);
   }
-  if (retiring !== null) {
+  if (retiring !== null && !(keepRetiringEdit && retiring.mode === "edit")) {
     const r = retiring;
-    retiring = null;
+    setRetiring(null);
     destroyEntry(r, true);
   }
   if (revokedAppId !== null && spare !== null && spare.appId === revokedAppId) {
@@ -647,7 +663,7 @@ export function syncSpareWithApps(listed: readonly App[]): void {
     const retiringMatch = listed.find(a => a.id === retiring!.appId);
     if (retiringMatch === undefined || retiringMatch.version !== retiring.appVersion) {
       const r = retiring;
-      retiring = null;
+      setRetiring(null);
       destroyEntry(r, true);
     }
   }
@@ -681,12 +697,12 @@ function onShellPageHide(): void {
   clearPendingFocusRequest();
   if (shown !== null) {
     const s = shown;
-    shown = null;
+    setShown(null);
     detachEntryForPageHide(s);
   }
   if (retiring !== null) {
     const r = retiring;
-    retiring = null;
+    setRetiring(null);
     detachEntryForPageHide(r);
   }
   if (spare !== null) {
@@ -710,12 +726,12 @@ export function teardownFramesSync(): void {
   clearPendingFocusRequest();
   if (shown !== null) {
     const s = shown;
-    shown = null;
+    setShown(null);
     destroyEntry(s, true);
   }
   if (retiring !== null) {
     const r = retiring;
-    retiring = null;
+    setRetiring(null);
     destroyEntry(r, true);
   }
   if (spare !== null) {

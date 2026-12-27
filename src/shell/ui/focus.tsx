@@ -10,12 +10,14 @@ import { sideBar } from "./layout";
 
 export interface FocusNeighbour {
   id: string;
+  /** Plain-text name, already sanitized by the caller (for example via `plainShown`). */
   name: string;
   current?: boolean;
 }
 
 export interface FocusProps {
   active?: boolean;
+  /** Plain-text heading name, already sanitized by the caller (for example via `plainShown`). */
   name: string;
   /**
    * Explicit identity key for resetting cached empty-menu state and closing an open menu
@@ -227,11 +229,11 @@ export function Focus({
                 aria-expanded={menuOpen}
                 onClick={openMenu}
               >
-                <span class="focus-title-text">{name}</span>
+                <span class="focus-title-text"><bdi dir="auto">{name}</bdi></span>
                 <ChevronDownIcon />
               </button>
             ) : (
-              name
+              <bdi dir="auto">{name}</bdi>
             )}
           </h1>
           {onLeave !== undefined ? (

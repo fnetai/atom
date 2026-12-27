@@ -2,7 +2,7 @@
 // `apps`, Atoms' first level and `way`, an open app frame, and an open consent sheet up to date
 // quietly in place (or stepping up calmly when what is viewed disappears or loses access).
 
-import { effect, untracked } from "@preact/signals";
+import { effect, signal, untracked } from "@preact/signals";
 import { addressOf, replacePath, syncDocumentTitle } from "./address";
 import { reconcileFocusForWay, stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
@@ -10,14 +10,17 @@ import { asksList } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusOn, setFocus } from "./focus";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
-import { apps, asking, deletedWhileEditing, me, notice, opened, place, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
+import { apps, asking, currentVisit, deletedWhileEditing, editFrameActive, me, notice, opened, place, seeking, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
 import { VIEW_GONE } from "./common-words";
 import { FOCUS_GONE } from "./words";
 
 let unsubscribe: (() => void) | null = null;
 let unsubReconnect: (() => void) | null = null;
 let disposeEditEffect: (() => void) | null = null;
-let pendingWayAfterEdit = false;
+const pendingWayAfterEdit = signal<string | null>(null);
+const pendingWayWhileSeeking = signal(false);
+let wayRunning = false;
+let wayQueuedWho: string | null = null;
 
 /** Preserves object identity for unchanged atoms so Inspector text selection is never disturbed (LV6). */
 export function mergeWay(prev: readonly AtomSeen[], next: AtomSeen[]): AtomSeen[] {
@@ -86,41 +89,66 @@ function refreshRoots(who: string): void {
 
 /** Handles edits, renames, moves, removals, and access loss on the viewed Atoms `way` (LV6, LV7). */
 async function runWayRefresh(who: string): Promise<void> {
+  if (wayRunning) {
+    wayQueuedWho = who;
+    return;
+  }
+  wayRunning = true;
+  try {
+    await runWayRefreshOnce(who);
+  } finally {
+    wayRunning = false;
+    const queued = wayQueuedWho;
+    wayQueuedWho = null;
+    if (queued !== null && me.value?.id === queued) void runWayRefresh(queued);
+  }
+}
+
+async function runWayRefreshOnce(who: string): Promise<void> {
   const off = () => me.value?.id !== who || place.value !== "atoms" || (opened.value !== null && !opened.value.embedded);
-  const keepEdit = () => {
-    const o = opened.value;
-    if (!o?.embedded || o.mode !== "edit") return false;
-    deletedWhileEditing.value = o.atom.id;
-    pendingWayAfterEdit = true;
-    return true;
-  };
   if (off()) return;
+  if (seeking.value) {
+    pendingWayWhileSeeking.value = true;
+    return;
+  }
   const prevWay = way.value;
   const target = prevWay.at(-1);
   if (target === undefined) return;
   const targetId = target.id;
+  const visit = currentVisit();
+  const stale = () => off() || seeking.value || currentVisit() !== visit || way.value.at(-1)?.id !== targetId;
+  const keepEdit = () => {
+    const o = opened.value;
+    const editingShown = o?.embedded === true && o.mode === "edit";
+    if (!editingShown && !editFrameActive.value) return false;
+    if (editingShown) deletedWhileEditing.value = o.atom.id;
+    pendingWayAfterEdit.value = targetId;
+    return true;
+  };
   const gonePath = addressOf({ place: "atoms", id: targetId });
   const found = await wayTo(targetId, true);
-  if (off() || way.value.at(-1)?.id !== targetId) return;
+  if (stale()) return;
   if (found === "unreachable") return;
   if (found !== null) {
+    if (pendingWayAfterEdit.value === targetId) pendingWayAfterEdit.value = null;
     const merged = mergeWay(way.value, found);
     if (merged !== way.value) way.value = merged;
     reconcileFocusForWay(found);
     syncDocumentTitle();
     return;
   }
-  // LV7: never close an active embedded editing frame when its folder or atom disappeared remotely.
+  // LV7: never close an active or retiring editing frame when its folder or atom disappeared remotely.
   if (keepEdit()) return;
   // Atom removed, lost access, or moved under an unreadable ancestor (SC2, LV7): step up to nearest surviving readable parent.
   const res = await nearestSurviving(prevWay.slice(0, -1), who);
-  if (off() || way.value.at(-1)?.id !== targetId) return;
+  if (stale()) return;
   if (res === "unreachable") return;
   if (keepEdit()) return;
   const gonePaths = [gonePath, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
   const activeFocus = focusOn.value;
   const focusLost = activeFocus !== null && (res.found === null || !res.found.some(a => a.id === activeFocus.id));
   if (res.found !== null) {
+    if (pendingWayAfterEdit.value === targetId) pendingWayAfterEdit.value = null;
     const parent = res.found.at(-1)!;
     if (focusLost) setFocus(null);
     stepUpFromGone(
@@ -131,9 +159,10 @@ async function runWayRefresh(who: string): Promise<void> {
       focusLost ? { clearFocus: true } : undefined,
     );
   } else {
-    await firstLevel(true);
-    if (off() || way.value.at(-1)?.id !== targetId) return;
+    const lv = await firstLevel(true);
+    if (stale() || lv === "unreachable") return;
     if (keepEdit()) return;
+    if (pendingWayAfterEdit.value === targetId) pendingWayAfterEdit.value = null;
     const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
     if (focusLost) setFocus(null);
     stepUpFromGone(
@@ -143,6 +172,34 @@ async function runWayRefresh(who: string): Promise<void> {
       fallbackWay,
       focusLost ? { clearFocus: true } : undefined,
     );
+  }
+}
+
+function retryPendingWay(who: string | undefined, immediate = false): void {
+  const afterEdit = pendingWayAfterEdit.value;
+  const afterSeek = pendingWayWhileSeeking.value;
+  if (afterEdit === null && !afterSeek) return;
+  if (seeking.value) return;
+  if (place.value !== "atoms" || (opened.value !== null && !opened.value.embedded)) {
+    pendingWayWhileSeeking.value = false;
+    return;
+  }
+  if (afterEdit !== null && !way.value.some(a => a.id === afterEdit)) {
+    pendingWayAfterEdit.value = null;
+    if (!afterSeek) return;
+  }
+  if (!who) return;
+  if (afterSeek) {
+    pendingWayWhileSeeking.value = false;
+    if (way.value.length > 0) {
+      if (immediate) void runWayRefresh(who);
+      else refreshWay(who);
+    }
+    return;
+  }
+  if (pendingWayAfterEdit.value !== null && !(opened.value?.embedded === true && opened.value.mode === "edit") && !editFrameActive.value) {
+    if (immediate) void runWayRefresh(who);
+    else refreshWay(who);
   }
 }
 
@@ -196,6 +253,8 @@ function handleNotice(ev: LiveNotice): void {
     if (reset || ev.roots) refreshRoots(who);
     if (way.value.length > 0 && (reset || way.value.some(a => atomsHit(a.id)))) {
       refreshWay(who);
+    } else if (pendingWayAfterEdit.value !== null) {
+      retryPendingWay(who);
     }
   }
 
@@ -214,20 +273,25 @@ export function startLiveSync(): void {
     if (!reconnect) return;
     const who = me.value?.id;
     if (who && (place.value !== "home" || asksList.value !== null)) scheduleAsksRefresh(who);
+    retryPendingWay(who);
   });
   disposeEditEffect = effect(() => {
-    const o = opened.value;
-    if (o?.embedded === true && o.mode === "edit") return;
-    if (!pendingWayAfterEdit) return;
-    pendingWayAfterEdit = false;
-    const who = untracked(() => me.value?.id);
-    if (who && untracked(() => place.value) === "atoms") void runWayRefresh(who);
+    void pendingWayAfterEdit.value;
+    void pendingWayWhileSeeking.value;
+    void opened.value;
+    void editFrameActive.value;
+    void seeking.value;
+    void place.value;
+    void way.value;
+    retryPendingWay(untracked(() => me.value?.id), true);
   });
 }
 
 /** Detaches the global live-notice handler on sign-out. */
 export function stopLiveSync(): void {
-  pendingWayAfterEdit = false;
+  pendingWayAfterEdit.value = null;
+  pendingWayWhileSeeking.value = false;
+  wayQueuedWho = null;
   if (disposeEditEffect !== null) {
     disposeEditEffect();
     disposeEditEffect = null;

@@ -5,6 +5,7 @@
 // back closes them. Going up a stack by its
 // way back takes the step the browser's back would, and never adds one.
 
+import { batch } from "@preact/signals";
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
 import { movedBanner, sheetOpen } from "./announce";
 import { focusedAtomOn, focusInside, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
@@ -414,46 +415,47 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     // Explicit title-focusing navigation (breadcrumb click, live step-up, sidebar Atoms): do not retain stale row focus.
     pendingFocusChosen.value = false;
   }
-  if (step.app === undefined || opened.value?.app.id !== step.app) {
-    if (step.app === undefined) {
-      // SH8, SH10: only keep an embedded frame alive when the destination still renders that
-      // embedded surface (entering Open/PhoneRead, or staying in Explorer on the same atom).
-      // Never retain a standalone `.app-view` (`embedded !== true`) when stepping back to a step without `app`.
-      const inEmbeddedStep =
-        view?.place === "atoms" &&
-        step.about !== true &&
-        step.inside !== true &&
-        !leavingOpen &&
-        (step.open === true || embeddedExplorerActive.value);
-      const keepEmbedded =
-        opened.value?.embedded === true &&
-        inEmbeddedStep &&
-        (step.open === true || step.chosen === opened.value.atom.id);
-      if (!keepEmbedded) {
-        if (!(inEmbeddedStep && opened.value === null)) {
-          cancelOpeningsIfLoaded();
-        }
-        opened.value = null;
-        notifyDrawnClosedIfLoaded();
-        changedWhileReading.value = null;
-      }
-    } else {
-      // UX11: when reopening a history step's app, leave the drawn frame and pane in place until
-      // the new frame actually opens.
-    }
-  }
   if (view === null) {
     writeStep("replace", "/", { pos: position });
     view = { place: "home" };
   }
+  const leaveOpened =
+    (step.app === undefined || opened.value?.app.id !== step.app) &&
+    step.app === undefined &&
+    !(
+      opened.value?.embedded === true &&
+      view.place === "atoms" &&
+      step.about !== true &&
+      step.inside !== true &&
+      !leavingOpen &&
+      (step.open === true || embeddedExplorerActive.value) &&
+      (step.open === true || step.chosen === opened.value.atom.id)
+    );
+  const inEmbeddedStep =
+    view.place === "atoms" &&
+    step.about !== true &&
+    step.inside !== true &&
+    !leavingOpen &&
+    (step.open === true || embeddedExplorerActive.value);
+  if (leaveOpened && !(inEmbeddedStep && opened.value === null)) {
+    cancelOpeningsIfLoaded();
+  }
   // MK6: a move's Banner goes when the view changes.
-  if (movedBanner.value !== null && view !== null && movedBanner.value.at !== addressOf(view)) movedBanner.value = null;
+  if (movedBanner.value !== null && movedBanner.value.at !== addressOf(view)) movedBanner.value = null;
   const carriedNotice = pendingLiveNotice;
   pendingLiveNotice = null;
-  place.value = view.place;
-  inspecting.value = step.about === true;
-  looking.value = step.inside === true;
-  scrollTo.value = scrollsOf(step.scroll);
+  batch(() => {
+    seeking.value = view.place === "atoms" && view.bin !== true;
+    place.value = view.place;
+    inspecting.value = step.about === true;
+    looking.value = step.inside === true;
+    scrollTo.value = scrollsOf(step.scroll);
+    if (leaveOpened) {
+      opened.value = null;
+      notifyDrawnClosedIfLoaded();
+      changedWhileReading.value = null;
+    }
+  });
   const finish = (skipFocus: boolean) => {
     if (carriedNotice !== null && notice.value === null) notice.value = { text: carriedNotice, tone: "info" };
     shown(skipFocus);
@@ -590,7 +592,9 @@ export function syncDocumentTitle(): void {
       cachedRoutes = m;
       if (_nav.isCurrent(now) && me.value?.id === who) document.title = m.titleOf();
     },
-    () => undefined,
+    () => {
+      if (_nav.isCurrent(now) && me.value?.id === who) document.title = "avioos";
+    },
   );
 }
 

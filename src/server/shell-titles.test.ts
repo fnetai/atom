@@ -78,7 +78,9 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   const u = new URL(raw, "http://localhost:4280");
   fetchedUrls.push(u.pathname);
   if (u.pathname === "/api/v1/roots") return jsonResp(200, { atoms: [], next: null });
-  if (u.pathname === "/api/v1/atoms/dir-u1") return jsonResp(200, { id: "dir-u1", name: "My Atoms", type: "atom.user.directory", parent_id: null, path: ["dir-u1"] });
+  if (u.pathname === "/api/v1/atoms/DirUser00001") return jsonResp(200, { id: "DirUser00001", name: "My Atoms", type: "atom.user.directory", parent_id: null, path: ["DirUser00001"] });
+  if (u.pathname === "/api/v1/atoms/BidFold00001") return jsonResp(200, { id: "BidFold00001", name: "Plan\u202e\u0007", type: "atom.folder", parent_id: "DirUser00001", path: ["DirUser00001", "BidFold00001"] });
+  if (u.pathname === "/api/v1/atoms/BidChild0001") return jsonResp(200, { id: "BidChild0001", name: "Doc\u200f\u001b", type: "atom.folder", parent_id: "BidFold00001", path: ["DirUser00001", "BidFold00001", "BidChild0001"] });
   if (u.pathname === "/api/v1/vault") return jsonResp(403, { error: "forbidden" });
   if (u.pathname === "/api/v1/prefs") return jsonResp(200, {});
   return jsonResp(200, { atoms: [], runs: [], asks: [] });
@@ -135,7 +137,7 @@ type Sig<T> = { value: T };
 const address = (await import(ADDRESS_MOD)) as {
   follow: () => void;
   forgetTrail: () => void;
-  go: (view: Record<string, unknown>) => void;
+  go: (view: Record<string, unknown>, step?: Record<string, unknown>) => void;
   showAddress: () => Promise<void>;
 };
 
@@ -193,7 +195,7 @@ beforeEach(() => {
   titleLog.length = 0;
   fetchedUrls.length = 0;
   state.forget();
-  state.me.value = { id: "u1", name: "Ada", directory: "dir-u1" };
+  state.me.value = { id: "User00000001", name: "Ada", directory: "DirUser00001" };
 });
 
 describe("document.title never flashes wrong or generic values", () => {
@@ -205,11 +207,28 @@ describe("document.title never flashes wrong or generic values", () => {
     expect(fetchedUrls).toEqual([]);
   });
 
-  test("cold load of /you/account writes the exact entry title immediately", async () => {
+  test("cold load of /you/account writes the exact entry title once the routes chunk loads", async () => {
     resetHistory("/you/account");
     await address.showAddress();
     await waitTitle();
     expect(titleLog).toEqual(["Who you are – You – avioos"]);
+  });
+
+  test("single atom and Focus tab titles sanitize control and BiDi characters via plainShown", async () => {
+    resetHistory("/atoms/BidFold00001");
+    await address.showAddress();
+    await waitTitle();
+    expect(titleLog.at(-1)).toBe("Plan‹U+202E›␇ – avioos");
+
+    titleLog.length = 0;
+    address.go({ place: "atoms", id: "BidFold00001" }, { focus: ["BidFold00001", "User00000001"] });
+    await flush();
+    expect(titleLog.at(-1)).toBe("Plan‹U+202E›␇ – avioos");
+
+    titleLog.length = 0;
+    address.go({ place: "atoms", id: "BidChild0001" });
+    await flush();
+    expect(titleLog.at(-1)).toBe("Doc‹U+200F›␛ – Plan‹U+202E›␇ – avioos");
   });
 
   test("every place by cold load, go, and Back records only its exact title", async () => {

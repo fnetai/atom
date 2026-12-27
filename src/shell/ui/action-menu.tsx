@@ -237,7 +237,7 @@ function DesktopActionMenu({
                       {item.checked ? <CheckIcon /> : null}
                     </span>
                   ) : null}
-                  <span class="atom-menu-label">{item.label}</span>
+                  <span class="atom-menu-label"><bdi dir="auto">{item.label}</bdi></span>
                   {item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
                 {item.sub !== undefined && item.sub.items.length >= 1 ? (
@@ -267,7 +267,7 @@ function DesktopActionMenu({
                               {entry.checked ? <CheckIcon /> : null}
                             </span>
                           ) : null}
-                          <span class="atom-menu-label">{entry.label}</span>
+                          <span class="atom-menu-label"><bdi dir="auto">{entry.label}</bdi></span>
                           {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
                         </button>
                       ))}
@@ -350,7 +350,7 @@ function PhoneActionMenu({
                     item.onSelect();
                   }}
                 >
-                  <span class="atom-menu-label">{item.label}</span>
+                  <span class="atom-menu-label"><bdi dir="auto">{item.label}</bdi></span>
                   {item.checked ? <CheckIcon /> : null}
                   {item.disabled && item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
@@ -381,7 +381,7 @@ function PhoneActionMenu({
                               entry.onSelect();
                             }}
                           >
-                            <span class="atom-menu-label">{entry.label}</span>
+                            <span class="atom-menu-label"><bdi dir="auto">{entry.label}</bdi></span>
                             {entry.checked ? <CheckIcon /> : null}
                             {entry.hint && (entry.disabled || !entry.checked) ? <span class="atom-menu-hint">{entry.hint}</span> : null}
                           </button>

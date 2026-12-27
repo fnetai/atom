@@ -1,1 +1,1 @@
-- Closing an editor whose folder was deleted or moved away now updates the view immediately instead of waiting for another live update.
+- Closing an editor whose folder was deleted or can no longer be seen now updates the view immediately instead of waiting for another live update.

@@ -362,6 +362,9 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     render(h(Focus as any, { active: true, name: "Quarterly review", onLeave: () => {} }, h("p", { class: "body" }, "Notes")), mount as any);
     const title = mount.querySelector(el => el.tagName === "H1");
     expect(title?.textContent).toBe("Quarterly review");
+    // Plain heading wraps name in <bdi dir="auto">.
+    expect(title?.querySelector("bdi")?.getAttribute("dir")).toBe("auto");
+    expect(title?.querySelector("bdi")?.textContent).toBe("Quarterly review");
     expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
     expect(mount.querySelector(el => el.getAttribute("class")?.includes("focus-leave") === true)).not.toBeNull();
   });
@@ -398,12 +401,15 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     // Never asked on mount.
     expect(calls).toBe(0);
 
-    // Pressing title button loads neighbours and opens menu.
+    // Pressing title button loads neighbours and opens menu (with <bdi dir="auto"> on button title & neighbours).
     const btn = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    expect(btn.querySelector("bdi")?.getAttribute("dir")).toBe("auto");
+    expect(btn.querySelector("bdi")?.textContent).toBe("Chapter 4 — Optics");
     btn.dispatch("click");
     await flush();
     expect(calls).toBe(1);
     const menuItems = mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true);
+    expect(menuItems.every(el => el.querySelector("bdi")?.getAttribute("dir") === "auto")).toBe(true);
     expect(menuItems.map(el => el.textContent.trim())).toEqual([
       "Chapter 3 — Waves",
       "Chapter 4 — Optics",

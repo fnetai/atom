@@ -27,8 +27,16 @@ const store = (p: FocusPair | null): void => {
   }
 };
 
+const KERNEL_ID = /^[0-9A-Za-z]{12}$/;
+
 export const validFocus = (raw: unknown, who: string | null): FocusPair | null =>
-  who !== null && Array.isArray(raw) && raw.length === 2 && typeof raw[0] === "string" && raw[0].length > 0 && raw[1] === who
+  who !== null &&
+  KERNEL_ID.test(who) &&
+  Array.isArray(raw) &&
+  raw.length === 2 &&
+  typeof raw[0] === "string" &&
+  KERNEL_ID.test(raw[0]) &&
+  raw[1] === who
     ? [raw[0], raw[1]]
     : null;
 

@@ -11,7 +11,8 @@ import { waitingTitle } from "./held-title";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, place, seeking, settingsEntry, site, vaultSecret, way, youAgent, youAgentTitle, youEntry, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { plainShown } from "../shared/shown";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, currentVisit, gatewayId, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, place, seeking, settingsEntry, site, vaultSecret, way, youAgent, youAgentTitle, youEntry, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { ASK_LINK_GONE, FOCUS_GONE, LEFT_FOCUS, LINK_GONE, said } from "./words";
 
 const YOU_ENTRY_TITLES: Record<YouEntryId, string> = {
@@ -38,7 +39,7 @@ function titleSay(say: string): string {
 
 /** Computes `document.title` for the current view (loaded lazily from `address.ts` so Home stays lean, SH4). */
 export function titleOf(): string {
-  const atomName = (a: AtomSeen) => nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name);
+  const atomName = (a: AtomSeen) => plainShown(nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name));
   const last = way.value.at(-1);
   const name =
     place.value === "home"
@@ -72,7 +73,7 @@ export function titleOf(): string {
                   ? `${SETTINGS_ENTRY_TITLES[settingsEntry.value]} – Settings`
                   : "Settings"
                 : place.value === "sites"
-                  ? (site.value?.name ?? "Sites")
+                  ? (site.value?.name !== undefined ? plainShown(site.value.name) : "Sites")
                   : atomsBin.value
                     ? "Bin"
                     : atomsOpen.value && chosenAtom.value !== null
@@ -193,7 +194,7 @@ export async function showSiteDetail(id: string, now: number, who: string | null
 /** Closes any drawn frame and cancels pending openings when a reopen target cannot be loaded. */
 function closeStaleFrame(): void {
   cancelOpeningsIfLoaded();
-  closeShownFrameImmediate();
+  closeShownFrameImmediate(true);
   opened.value = null;
   notifyDrawnClosedIfLoaded();
   changedWhileReading.value = null;
@@ -224,18 +225,29 @@ export function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { sil
       action: {
         label: "Go back",
         onClick: () => {
-          if (canBack) {
-            history.back();
-          } else {
-            go(
-              { place: "atoms", id: returnTo?.id ?? endedId },
-              {
-                ...(returnTo?.chosen !== undefined ? { chosen: returnTo.chosen } : {}),
-                ...(returnTo?.open !== undefined ? { open: returnTo.open } : {}),
-                focus: [endedId, endedWho],
-              },
-            );
-          }
+          const visit = currentVisit();
+          void (async () => {
+            let useReturn = returnTo !== null && returnTo.id === endedId;
+            if (returnTo !== null && returnTo.id !== endedId) {
+              const check = await wayTo(returnTo.id);
+              if (me.value?.id !== endedWho || currentVisit() !== visit) return;
+              useReturn = Array.isArray(check) && check.some(a => a.id === endedId);
+            }
+            const backTo = useReturn && returnTo !== null ? returnTo : { id: endedId };
+            const backPath = addressOf({ place: "atoms", id: backTo.id });
+            if (canBack && prev.path === backPath) {
+              history.back();
+            } else {
+              go(
+                { place: "atoms", id: backTo.id },
+                {
+                  ...(useReturn && returnTo?.chosen !== undefined ? { chosen: returnTo.chosen } : {}),
+                  ...(useReturn && returnTo?.open !== undefined ? { open: returnTo.open } : {}),
+                  focus: [endedId, endedWho],
+                },
+              );
+            }
+          })();
         },
       },
     };
@@ -287,6 +299,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
   if (view.id === null) {
     // My Atoms alone: `/atoms` is what is in it.
     batch(() => {
+      seeking.value = false;
       way.value = mineOnly.value ? [levels.value!.mine!] : [];
       const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
       chosenId.value = nextChosen;
