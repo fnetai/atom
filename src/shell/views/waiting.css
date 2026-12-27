@@ -309,5 +309,6 @@
   padding: var(--space-3) 0;
 }
 .held-footer.over-tabs { bottom: calc(var(--touch) + 2 * var(--space-1) + env(safe-area-inset-bottom)); }
+.ld-phone-detail-pane .ld-detail-inner:has(.held-footer) { padding-bottom: 0; }
 .held-foot-stop { display: flex; padding-bottom: var(--space-2); }
 .held-stop-body { font-size: var(--text-body); }

@@ -2323,7 +2323,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
       // 4b) Held folder move displays readable child count in both title and card Inside row.
       await page!.go(`${origin}/waiting/${hcMvBox}`);
-      expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("and 2 atoms inside it") === true`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("and 2 atoms inside it") === true && document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
       expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`)).toContain("2 atoms inside");
 
       // 5) Footer button bounding rects stay identical before & after held /me/asks/:id load at 1280 and 390!
