@@ -4,6 +4,7 @@
 
 import type { ComponentChildren, ComponentType } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { findViewTitle } from "./state";
 import { Banner, Waiting } from "./ui/components";
 import { ensureCss } from "./ui/css";
 import {
@@ -60,8 +61,8 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
     const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
     const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
     const [attempt, setAttempt] = useState(0);
-    const prevRef = useRef<Element | null>(null);
-    const retryRef = useRef(false);
+    const prevFocusRef = useRef<Element | null>(null);
+    const retriedRef = useRef(false);
 
     useEffect(() => {
       if (cached !== null) {
@@ -73,7 +74,7 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
       void ensureLoaded().then(
         loaded => {
           if (!gone) {
-            prevRef.current = document.activeElement;
+            prevFocusRef.current = document.activeElement;
             setComp(() => loaded);
           }
         },
@@ -99,19 +100,15 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
     useEffect(() => {
       if (Comp === null || quiet) return;
       onReady?.();
-      const prev = prevRef.current;
-      const retry = retryRef.current;
-      prevRef.current = null;
-      retryRef.current = false;
-      const doc = document;
-      const cur = doc.activeElement;
-      const lost = prev !== null && prev !== doc.body && prev !== doc.documentElement && !prev.isConnected;
-      if ((retry || lost) && (cur === null || cur === doc.body || cur === doc.documentElement)) {
-        const t =
-          doc.querySelector<HTMLElement>(".main .home-title,.main .ask-title,.main .activity-title,.main .vault-title,.main .agent-title,.main .phone-folder-title") ??
-          doc.querySelector<HTMLElement>(".main h1.top-bar-title") ??
-          doc.querySelector<HTMLElement>(".main .top-bar .back");
-        t?.focus({ preventScroll: true });
+      const prev = prevFocusRef.current;
+      const retried = retriedRef.current;
+      prevFocusRef.current = null;
+      retriedRef.current = false;
+      const current = document.activeElement;
+      const replacedFocused = prev !== null && prev !== document.body && prev !== document.documentElement && !prev.isConnected;
+      if ((retried || replacedFocused) && (current === null || current === document.body || current === document.documentElement)) {
+        const target = findViewTitle() ?? document.querySelector<HTMLElement>(".main .top-bar .back");
+        target?.focus({ preventScroll: true });
       }
     }, [Comp]);
 
@@ -126,7 +123,7 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
           action={
             failKind === "updated"
               ? { label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }
-              : { label: "Try again", onClick: () => { retryRef.current = true; setAttempt(a => a + 1); } }
+              : { label: "Try again", onClick: () => { retriedRef.current = true; setAttempt(a => a + 1); } }
           }
         >
           {chunkFailureMessage(failKind)}
@@ -135,7 +132,7 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
       if (frame !== undefined) return frame(banner, props);
       return unreachedWrap ? <main class="unreached">{banner}</main> : banner;
     }
-    const waitEl = waiting ?? <Waiting />;
+    const waitEl = waiting === undefined ? <Waiting /> : waiting;
     return frame !== undefined ? frame(waitEl, props) : waitEl;
   } as LazyPartComponent<P>;
 

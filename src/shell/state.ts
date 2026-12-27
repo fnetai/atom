@@ -5,6 +5,15 @@
 import type { Scrolls } from "./panes";
 import { signal } from "@preact/signals";
 
+/** UX4: finds the active view's title heading (content title before top bar heading). */
+export function findViewTitle(): HTMLElement | null {
+  return (
+    document.querySelector<HTMLElement>(
+      ".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title",
+    ) ?? document.querySelector<HTMLElement>(".main h1.top-bar-title")
+  );
+}
+
 export interface AtomSeen {
   id: string;
   name: string;

@@ -11,7 +11,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, hasPendingEditFocus, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -608,9 +608,7 @@ export function refocusPending(): void {
     pendingFocus = false;
     return;
   }
-  const target =
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
-    document.querySelector<HTMLElement>(".main h1.top-bar-title");
+  const target = findViewTitle();
   if (hasPendingEditFocus() || opened.value?.mode === "edit") {
     const cur = document.activeElement;
     if (target && (cur === null || cur === document.body || cur === document.documentElement)) {

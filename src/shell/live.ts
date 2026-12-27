@@ -8,7 +8,7 @@ import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { api, currentGuard } from "./api";
 import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget } from "./coalesce";
-import { adoptPendingEditOrigin, asking, chosenId, gatewayId, hasPendingEditFocus, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
+import { adoptPendingEditOrigin, asking, chosenId, findViewTitle, gatewayId, hasPendingEditFocus, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
 
 export { Coalescer, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget };
 
@@ -659,9 +659,7 @@ export function retryLive(): void {
 /** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7). */
 export function focusViewTitle(): void {
   setTimeout(() => {
-    const target =
-      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
-      document.querySelector<HTMLElement>(".main h1.top-bar-title");
+    const target = findViewTitle();
     if (hasPendingEditFocus()) {
       const cur = document.activeElement;
       if (target && (cur === null || cur === document.body || cur === document.documentElement)) {
