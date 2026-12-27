@@ -34,12 +34,13 @@ export function loadFocusChunk(): Promise<AtomsFocusModule> {
 }
 
 /** Handles a Focus chunk load failure using SH22 messages; optionally falls back to unfocused Atoms. */
-async function handleFocusChunkFailure(fallbackToUnfocused: boolean): Promise<void> {
+async function handleFocusChunkFailure(fallbackToUnfocused: boolean, guard: FocusActionGuard): Promise<void> {
   if (fallbackToUnfocused) {
     focusLoading.value = false;
     setFocus(null);
   }
   const kind = await classifyChunkFailure();
+  if (!isFocusActionCurrent(guard)) return;
   if (kind !== "signed_out" && kind !== "updated") {
     notice.value = { text: chunkFailureMessage(kind), tone: "failure" };
   }
@@ -56,7 +57,7 @@ export async function runFocusAction(
     mod = await loadFocusChunk();
   } catch {
     if (isFocusActionCurrent(guard)) {
-      await handleFocusChunkFailure(opts?.fallbackToUnfocused === true);
+      await handleFocusChunkFailure(opts?.fallbackToUnfocused === true, guard);
     }
     return false;
   }

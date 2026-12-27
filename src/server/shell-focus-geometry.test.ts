@@ -551,4 +551,47 @@ describe.skipIf(chrome === null)("Focus frame-host geometry and phone empty-menu
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".focus-title-btn") === null`)).toBe(true);
     await expectFocus(p, `document.activeElement === document.querySelector("h1.focus-title")`, { label: "focus lands on plain h1 after phone dialog closes" });
   });
+
+  test("print media shows Focus title as plain text without chevron or Leave Focus", async () => {
+    const p = finePage!;
+    await p.go(origin);
+    expect(await p.until(`Boolean(window.__fg)`)).toBe(true);
+    await resize(p, { width: 1280, height: 800, mobile: false }, `document.querySelector(".shell.wide.focus") !== null`);
+    await p.evaluate(`window.__fg.setMenuMode("ok"); window.__fg.setMenuKey("print-check"); window.__fg.setTitle("Printable Folder"); window.__fg.setActive(true);`);
+    expect(await p.until(`document.querySelector(".focus-title-btn") !== null && document.querySelector(".focus-leave") !== null`)).toBe(true);
+
+    await p.send("Emulation.setEmulatedMedia", { media: "print" });
+    try {
+      await nextFrames(p, 2);
+      const printInfo = await p.evaluate<{
+        headDisplay: string;
+        titleText: string;
+        titleVisible: boolean;
+        svgDisplay: string;
+        leaveDisplay: string;
+      }>(`(() => {
+        const head = document.querySelector(".focus-head");
+        const title = document.querySelector(".focus-title");
+        const svg = document.querySelector(".focus-title-btn > svg");
+        const leave = document.querySelector(".focus-leave");
+        const r = title.getBoundingClientRect();
+        return {
+          headDisplay: getComputedStyle(head).display,
+          titleText: title.textContent.trim(),
+          titleVisible: r.width > 0 && r.height > 0,
+          svgDisplay: svg ? getComputedStyle(svg).display : "none",
+          leaveDisplay: leave ? getComputedStyle(leave).display : "none",
+        };
+      })()`);
+      expect(printInfo).toEqual({
+        headDisplay: "block",
+        titleText: "Printable Folder",
+        titleVisible: true,
+        svgDisplay: "none",
+        leaveDisplay: "none",
+      });
+    } finally {
+      await p.send("Emulation.setEmulatedMedia", { media: "" });
+    }
+  });
 });

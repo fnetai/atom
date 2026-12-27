@@ -321,12 +321,14 @@ export function AtomsOptionsSheet({
   onAbout,
   showAbout,
   onSelect,
+  onFocus,
   onBin,
 }: {
   onClose: () => void;
   onAbout?: () => void;
   showAbout?: boolean;
   onSelect?: () => void;
+  onFocus?: () => void;
   onBin?: () => void;
 }) {
   const order = atomsOrder.value;
@@ -378,6 +380,15 @@ export function AtomsOptionsSheet({
         </List>
       ) : null}
       <List label="Atoms options" inset>
+        {onFocus ? (
+          <Row
+            title="Focus"
+            onClick={() => {
+              onClose();
+              onFocus();
+            }}
+          />
+        ) : null}
         {onSelect ? (
           <Row
             title="Select"

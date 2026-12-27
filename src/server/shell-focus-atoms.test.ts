@@ -633,4 +633,52 @@ describe("5c (b) Focus Atoms integration", () => {
       cssHook = null;
     }
   });
+
+  test("fetchFocusNeighbours forces a fresh parent fetch when order is not Name ascending", async () => {
+    const prefsMod = (await import(PREFS_MOD)) as { atomsOrder: { value: { by: string; dir: string } } };
+    const storeMod = (await import(STORE_MOD)) as { ensureFolderLoaded: (id: string, force?: boolean) => Promise<void> };
+    const prevOrder = prefsMod.atomsOrder.value;
+    const prevFetch = globalThis.fetch;
+    let calls = 0;
+    const garden = { ...folder, id: "Fol000000002", name: "Garden", updated_at: "2026-01-02T00:00:00Z" };
+    globalThis.fetch = (async () => {
+      calls++;
+      const list = calls === 1 ? [folder, garden] : [folder];
+      return new Response(JSON.stringify({ atoms: list, next: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    try {
+      prefsMod.atomsOrder.value = { by: "changed", dir: "desc" };
+      await storeMod.ensureFolderLoaded(dir.id);
+      expect(calls).toBe(1);
+      const items = await atomsFocus.fetchFocusNeighbours(dir, folder);
+      expect(calls).toBe(2);
+      expect(items.map(i => i.name)).toEqual(["Renovation"]);
+    } finally {
+      prefsMod.atomsOrder.value = prevOrder;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  test("runFocusAction ignores chunk failure notice if navigation or sign-out happens during classifyChunkFailure", async () => {
+    let releaseMe!: (res: Response) => void;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (() => new Promise<Response>(r => { releaseMe = r; })) as unknown as typeof fetch;
+    cssHook = () => Promise.reject(new Error("chunk gone"));
+    try {
+      state.notice.value = null;
+      const pending = focusLoad.runFocusAction(() => {});
+      await flush();
+      state.bumpVisit();
+      releaseMe(new Response("error", { status: 500 }));
+      const ok = await pending;
+      expect(ok).toBe(false);
+      expect(state.notice.value).toBeNull();
+    } finally {
+      cssHook = null;
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

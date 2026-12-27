@@ -7,12 +7,12 @@
 
 import { batch } from "@preact/signals";
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
-import { movedBanner, sheetOpen } from "./announce";
+import { announce, asShown, movedBanner, sheetOpen } from "./announce";
 import { focusedAtomOn, focusHead, focusInside, focusLoading, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -371,12 +371,29 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   }
   const now = bumpVisit();
   const who = me.value?.id ?? null;
+  const prevFocusId = focusOn.value?.id ?? null;
+  const suppressAnnounce = fromPop && suppressPopFocusAnnounce;
+  if (fromPop) suppressPopFocusAnnounce = false;
   const nextFocus = resolveStepFocus(who, fromPop, fromLoad);
   // Hold the unfocused page only when Atoms is not yet drawn or the Focus head chunk is still missing.
   const keepDrawnAtoms = place.value === "atoms" && !atomsBin.value && way.value.length > 0 && cachedRoutes !== null && focusHead.value !== null;
   focusLoading.value = view?.place === "atoms" && view.bin !== true && nextFocus !== null && !keepDrawnAtoms;
   try {
-    await runShow(view, step, focus, fromPop, now, who, nextFocus);
+    await runShow(view, step, focus, fromPop, now, who, nextFocus, prevFocusId);
+    if (fromPop && !suppressAnnounce && currentVisit() === now) {
+      const afterFocusId = focusOn.value?.id ?? null;
+      if (afterFocusId !== prevFocusId) {
+        if (afterFocusId !== null) {
+          const focused = focusedAtomOn(way.value);
+          if (focused !== null) {
+            const name = nameHooks.nameOf?.(focused) ?? (me.value?.directory === focused.id ? "My Atoms" : focused.name);
+            announce(`Focus on ${asShown(name)}`);
+          }
+        } else if (notice.value === null) {
+          announce("Left Focus");
+        }
+      }
+    }
   } finally {
     if (currentVisit() === now) focusLoading.value = false;
   }
@@ -390,6 +407,7 @@ async function runShow(
   now: number,
   who: string | null,
   nextFocus: FocusPair | null,
+  prevFocusId: string | null,
 ): Promise<void> {
   if (view?.place !== "atoms" || view.bin === true) setFocus(nextFocus);
   const first = now === 1 || !focus;
@@ -419,6 +437,7 @@ async function runShow(
     pendingFocusChosen.value = false;
   }
   atomsBin.value = view?.place === "atoms" && view.bin === true;
+  const focusChanged = prevFocusId !== (nextFocus?.[0] ?? null);
   if (
     view?.place === "atoms" &&
     view.bin !== true &&
@@ -430,7 +449,7 @@ async function runShow(
     (now === 1 || fromPop || leavingOpen)
   ) {
     // Desktop/tablet reload, Back/Forward, or leaving Open: move keyboard focus into the active Atoms view.
-    pendingFocusChosen.value = true;
+    pendingFocusChosen.value = fromPop && focusChanged ? typeof step.chosen === "string" : true;
   } else if (view?.place === "atoms" && view.bin !== true && focus) {
     // Explicit title-focusing navigation (breadcrumb click, live step-up, sidebar Atoms): do not retain stale row focus.
     pendingFocusChosen.value = false;
@@ -712,6 +731,9 @@ export const _nav = {
   setPendingReplace: (r: { target: View; message: string; nextWay?: AtomSeen[]; focus?: FocusPair | null } | null) => {
     pendingReplace = r;
   },
+  suppressNextPopFocusAnnounce: () => {
+    suppressPopFocusAnnounce = true;
+  },
 };
 
 /** Shows again the view of the address shown now, asked anew: a way to try again. */
@@ -767,13 +789,17 @@ export function follow(): void {
   });
 }
 
+let suppressPopFocusAnnounce = false;
+
 /** Clears the in-memory history trail and invalidates any in-flight `show`/`reopen` on sign-out (SC3). */
 export function forgetTrail(): void {
   bumpVisit();
+  drop();
   cancelOpeningsIfLoaded();
   trail.clear();
   pendingLiveNotice = null;
   suppressNextMove = false;
+  suppressPopFocusAnnounce = false;
   pendingReplace = null;
   pendingFocus = false;
 }

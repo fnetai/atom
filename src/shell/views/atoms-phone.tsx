@@ -28,7 +28,8 @@ import { VIEW_GONE } from "../common-words";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
-import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
+import { runFocusAction } from "../focus-load";
+import { canFocusFolder, iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
@@ -465,6 +466,11 @@ export function AtomsPhone() {
           onClose={() => setOptionsOpen(false)}
           showAbout={folder !== null}
           onAbout={folder !== null ? () => go({ place: "atoms", id: folder.id }, { about: true, chosen: null, open: false, over: nameOf(folder) }) : undefined}
+          onFocus={
+            !inFocus && folder !== null && pApp === null && canFocusFolder(folder, above)
+              ? () => void runFocusAction((m, guard) => m.enterFocus({ atom: folder, path }, guard))
+              : undefined
+          }
           onSelect={atoms.length > 0 && pApp === null ? () => (phoneSelectMode.value = true) : undefined}
           onBin={
             inFocus ||

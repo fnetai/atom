@@ -3,7 +3,7 @@
 
 import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
-import { currentPos, canBackLeaveFocus, go, here } from "../address";
+import { _nav, currentPos, canBackLeaveFocus, go, here } from "../address";
 import { announce, asShown, onSignOutClean, plainShown } from "../announce";
 import { api } from "../api";
 import { clearSelection, isMacPlatform, selectedIds, type AtomActionTarget } from "../atoms-actions";
@@ -115,6 +115,7 @@ export function leaveFocus(): void {
 
   announce("Left Focus");
   if (unchanged) {
+    _nav.suppressNextPopFocusAnnounce();
     history.back();
     return;
   }
@@ -166,7 +167,7 @@ export async function fetchFocusNeighbours(
   let source: readonly AtomSeen[];
   let tooManyForSort = false;
   if (order.by !== "name" || order.dir !== "asc") {
-    await ensureFolderLoaded(parent.id);
+    await ensureFolderLoaded(parent.id, true);
     const entry = getFolderEntry(parent.id);
     if (entry === undefined || entry.failed !== null) {
       throw new Error("Could not load folders");

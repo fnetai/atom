@@ -364,6 +364,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     // Show all -> leaves Focus to parent (canonical /atoms for My Atoms) with Renovation chosen.
     expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.trim() === "Show all")`)).toBe(true);
     expect(await p.until(`document.querySelector(".side-bar") !== null && (location.pathname === "/atoms" || location.pathname === ${JSON.stringify(`/atoms/${adaDir}`)})`)).toBe(true);
+    expect(await p.until(`history.state?.chosen === ${JSON.stringify(renovationId)}`)).toBe(true);
+    expect(await p.until(`document.querySelector('[aria-selected="true"][data-tree-id="${renovationId}"], [aria-selected="true"][data-list-id="${renovationId}"], [aria-selected="true"][data-col-id="${renovationId}"], [aria-current="true"][data-live-id="${renovationId}"], [data-live-id="${renovationId}"][aria-selected="true"]') !== null`)).toBe(true);
 
     // Root folder (My Atoms) has no parent -> plain h1, no menu button.
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(adaDir)}, ${JSON.stringify(adaId)}]))`);

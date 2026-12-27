@@ -3,11 +3,11 @@
 // with neither open, does not load it (SH4).
 
 import { addressOf, syncDocumentTitle } from "./address";
-import { leaveRevokedApp, stepUpFromGone, wayTo } from "./address-routes";
+import { leaveRevokedApp, reconcileFocusForWay, wayTo } from "./address-routes";
 import { api } from "./api";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
-import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
+import { mergeWay, nearestSurviving, refreshWay, stepUpFromGoneWithFocus } from "./live-sync";
 import { nameOf } from "./names";
 import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, refuseOpeningIfLoaded, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
@@ -75,17 +75,17 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
       if (me.value?.id !== who) return;
       if (res === "unreachable") {
         const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-        stepUpFromGone({ place: "atoms", id: null }, [gonePath], VIEW_GONE, fallbackWay);
+        stepUpFromGoneWithFocus({ place: "atoms", id: null }, [gonePath], fallbackWay);
         return;
       }
       const gonePaths = [gonePath, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
       if (res.found !== null) {
-        stepUpFromGone({ place: "atoms", id: res.found.at(-1)!.id }, gonePaths, VIEW_GONE, res.found);
+        stepUpFromGoneWithFocus({ place: "atoms", id: res.found.at(-1)!.id }, gonePaths, res.found);
       } else {
         await firstLevel(true);
         if (me.value?.id !== who) return;
         const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-        stepUpFromGone({ place: "atoms", id: null }, gonePaths, VIEW_GONE, fallbackWay);
+        stepUpFromGoneWithFocus({ place: "atoms", id: null }, gonePaths, fallbackWay);
       }
     };
 
@@ -100,6 +100,8 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
       if (still.embedded !== true) {
         const merged = mergeWay(way.value, atomWay);
         if (merged !== way.value) way.value = merged;
+        reconcileFocusForWay(atomWay);
+        syncDocumentTitle();
       }
     }
 

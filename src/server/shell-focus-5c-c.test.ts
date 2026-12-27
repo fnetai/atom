@@ -215,17 +215,50 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
     const names = (children.data.atoms as Array<{ name: string }>).map(a => a.name);
     expect(names).toContain("Electrical");
 
-    // Leave Focus with Kitchen chosen -> focus lands on Kitchen row and stays there (focusViewTitle does not steal it).
-    await p.evaluate(`document.querySelector('[data-list-id="${kitchenId}"]')?.focus()`);
-    await expectFocus(p, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(kitchenId)}`, { label: "Kitchen row focused" });
+    // Leave Focus with Kitchen chosen -> focus lands strictly on Kitchen row and stays there.
+    expect(await clickWhen(p, `document.querySelector('[data-list-id="${kitchenId}"]')`, { focus: true })).toBe(true);
+    expect(await p.until(`document.querySelector('[data-list-id="${kitchenId}"]')?.getAttribute("aria-selected") === "true"`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
     expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
     await nextFrames(p, 4);
     await expectFocus(
       p,
-      `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(kitchenId)} || document.activeElement?.classList.contains("top-bar-title") === true`,
-      { label: "intended focus retained after leaving Focus" },
+      `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(kitchenId)}`,
+      { label: "Kitchen row focused after leaving Focus" },
     );
+
+    // Unchanged leave with nothing chosen -> focus lands strictly on the title (not a row).
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".side-bar") !== null && document.querySelector(".atoms-bar-actions .button.quiet") !== null`)).toBe(true);
+    await p.evaluate(`(() => { window.__focusSaid = []; const obs = new MutationObserver(() => { const s = document.querySelector('.visually-hidden[role="status"]')?.textContent?.trim(); if (s && window.__focusSaid.at(-1) !== s) window.__focusSaid.push(s); }); obs.observe(document.body, { childList: true, subtree: true, characterData: true }); window.__stopFocusSaid = () => obs.disconnect(); })()`);
+    try {
+      expect(await clickWhen(p, `document.querySelector(".atoms-bar-actions .button.quiet")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".focus-leave") !== null`)).toBe(true);
+      expect(await p.until(`history.state?.chosen == null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
+      await nextFrames(p, 4);
+      await expectFocus(
+        p,
+        `document.activeElement?.classList.contains("top-bar-title") === true`,
+        { label: "view title focused after unchanged leave with nothing chosen" },
+      );
+
+      // Browser Forward/Back toggling Focus announces once each.
+      await p.evaluate(`window.__focusSaid = []`);
+      await p.evaluate(`history.forward()`);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+      expect(await p.until(`window.__focusSaid.includes("Focus on Renovation")`)).toBe(true);
+      expect((await p.evaluate<string[]>(`window.__focusSaid`)).filter(s => s === "Focus on Renovation").length).toBe(1);
+
+      await p.evaluate(`window.__focusSaid = []`);
+      await p.evaluate(`history.back()`);
+      expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
+      expect(await p.until(`window.__focusSaid.includes("Left Focus")`)).toBe(true);
+      expect((await p.evaluate<string[]>(`window.__focusSaid`)).filter(s => s === "Left Focus").length).toBe(1);
+    } finally {
+      await p.evaluate(`window.__stopFocusSaid?.(); delete window.__stopFocusSaid; delete window.__focusSaid;`);
+    }
 
     // Verify empty folder still shows calm empty state inside Focus.
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(emptyFolderId)}, ${JSON.stringify(adaId)}]))`);
@@ -265,6 +298,23 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
     expect(await clickWhen(p, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
     expect(await p.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
     expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+
+    // Outside Focus on Phone: "…" More offers Focus in My Atoms (standing alone) and in a subfolder.
+    await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
+    await p.go(`${origin}/atoms`);
+    expect(await p.until(`document.querySelector(".shell.narrow") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Focus")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Focus")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector("h1.focus-title")?.textContent.trim() === "My Atoms"`)).toBe(true);
+
+    await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".shell.narrow") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Focus")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Focus")`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".focus-title")?.textContent.trim() === "Renovation"`)).toBe(true);
 
     await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
   }, 45_000);
@@ -353,6 +403,7 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
       expect(retryBodies[0]!.first_in).toBe(renovationId);
       expect("first_in" in retryBodies[1]!).toBe(false);
       expect(await p.evaluate<string | null>(`sessionStorage.getItem("atom.focus")`)).toBeNull();
+      expect(await p.until(`document.querySelector(".banner.info")?.textContent?.trim() === "Focus ended because that folder is no longer available."`)).toBe(true);
 
       // Close ⌘K and verify non-Focus search omits first_in.
       await pressKey(p, "Escape", "Escape", 27);
@@ -370,6 +421,48 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
       await p.evaluate(`if (window.__origFetch5cc) { window.fetch = window.__origFetch5cc; delete window.__origFetch5cc; delete window.__searchBodies; }`);
     }
     expect(insideNoteId).not.toBe(outsideNoteId);
+  }, 45_000);
+
+  test("SelectionBar and UndoToast follow Focus --page-start inset", async () => {
+    const p = page!;
+    await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
+    await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+    await p.go(`${origin}/atoms/${renovationId}`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".atoms-list-row").length >= 2`)).toBe(true);
+
+    // Multi-select two rows and verify SelectionBar left edge aligns with .focus-sheet left + 16px.
+    const rows = await p.evaluate<string[]>(`[...document.querySelectorAll(".atoms-list-row")].slice(0, 2).map(r => r.getAttribute("data-list-id"))`);
+    expect(rows.length).toBe(2);
+    expect(await clickWhen(p, `document.querySelector('[data-list-id="${rows[0]}"]')`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-list-id="${rows[1]}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true, ctrlKey: true }))`);
+    expect(await p.until(`document.querySelector(".selection-bar") !== null`)).toBe(true);
+    const selPos = await p.evaluate<{ barLeft: number; expectedLeft: number }>(`(() => {
+      const sheet = document.querySelector(".focus-sheet").getBoundingClientRect();
+      const bar = document.querySelector(".selection-bar").getBoundingClientRect();
+      return { barLeft: Math.round(bar.left), expectedLeft: Math.round(sheet.left + 16) };
+    })()`);
+    expect(Math.abs(selPos.barLeft - selPos.expectedLeft)).toBeLessThanOrEqual(2);
+
+    // Move one temporary note to Bin and verify UndoToast left edge aligns with .focus-sheet left + 16px.
+    const created = await apiReq("POST", `/api/v1/atoms`, {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: renovationId, doc: { name: "ToastProbe.md", type: "atom.file.markdown", text: "hi" } },
+    });
+    const probeId = String(created.data.id);
+    expect(await p.until(`document.querySelector('[data-list-id="${probeId}"]') !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('[data-list-id="${probeId}"]')`)).toBe(true);
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
+    expect(await p.until(`document.querySelector(".undo-toast") !== null`)).toBe(true);
+    const toastPos = await p.evaluate<{ toastLeft: number; expectedLeft: number }>(`(() => {
+      const sheet = document.querySelector(".focus-sheet").getBoundingClientRect();
+      const toast = document.querySelector(".undo-toast").getBoundingClientRect();
+      return { toastLeft: Math.round(toast.left), expectedLeft: Math.round(sheet.left + 16) };
+    })()`);
+    expect(Math.abs(toastPos.toastLeft - toastPos.expectedLeft)).toBeLessThanOrEqual(2);
   }, 45_000);
 
   test("open file in Edit mode keeps exact sheet and iframe DOM identity across leaving Focus", async () => {
