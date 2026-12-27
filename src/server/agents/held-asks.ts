@@ -376,18 +376,21 @@ export async function formatHeldAskItem(
     if (args.config !== undefined) {
       if (targetAtom !== null) {
         if (!sameJson(targetAtom.config, args.config)) {
+          const bk = valueKind(targetAtom.config);
+          const ak = valueKind(args.config);
           pushField({
             key: "config",
             changed: targetAtom.config === null ? "added" : args.config === null ? "removed" : "changed",
-            ...(targetAtom.config !== null ? { before: previewValue(targetAtom.config, full) } : {}),
-            ...(args.config !== null ? { after: previewValue(args.config, full) } : {}),
+            ...(targetAtom.config !== null ? { before: previewValue(targetAtom.config, full), ...(bk !== undefined ? { before_type: bk } : {}) } : {}),
+            ...(args.config !== null ? { after: previewValue(args.config, full), ...(ak !== undefined ? { after_type: ak } : {}) } : {}),
           });
         }
       } else {
+        const ak = valueKind(args.config);
         pushField({
           key: "config",
           changed: args.config === null ? "removed" : "changed",
-          ...(args.config !== null ? { after: previewValue(args.config, full) } : {}),
+          ...(args.config !== null ? { after: previewValue(args.config, full), ...(ak !== undefined ? { after_type: ak } : {}) } : {}),
         });
       }
     }

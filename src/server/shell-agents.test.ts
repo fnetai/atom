@@ -945,6 +945,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
 
       // 4b. #201: Empty Waiting (after declining the waiting item) -> no banner shown and zero /api/v1/system/notifications fetches!
       await p.evaluate(`document.querySelector(".ask-row")?.click()`);
+      expect(await p.until(`(() => { const b = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)}); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true"); })()`)).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)})`)).toBe(true);
       expect(await p.until(`document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.emptyTitle)})`)).toBe(true);
       await p.go(`${macOrigin}/waiting`);

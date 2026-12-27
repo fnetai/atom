@@ -6,20 +6,20 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { canGoBackTo, replacePath, show, syncDocumentTitle, up } from "../address";
+import { _nav, canGoBackTo, replacePath, show, syncDocumentTitle } from "../address";
 import { api } from "../api";
-import { activeAsk, activeAskGone, answerError, asksList, isHeldCall, waitingId, type HeldCallItem, type HeldTouchAtom, type HeldTouchDiff, type HeldTouchPair } from "../asks";
-import { fetchAskById, removeAgentCallsLocal } from "../asks-more";
-import { announce, plainShown } from "../announce";
+import { isAnswerGuarded, noteAnswerGiven, resetAnswerGuard, useCardGuard, useGlobalAnswerGuard } from "../answer-guard";
+import { activeAsk, activeAskGone, answerError, asksList, isHeldCall, waitingId, waitingKey, type HeldCallItem, type HeldTouchAtom, type HeldTouchDiff, type HeldTouchPair } from "../asks";
+import { fetchAskById } from "../asks-more";
+import { announce } from "../announce";
 import { submitHeldCallAnswer } from "../held-answer";
 import { agentShown, escapeAgentWireJson } from "../../shared/agent-shown";
-import { ANSWER_SETTLE_MS, FILE_META_KEYS, heldAtomLabel, heldCallSentence, heldCallSentenceParts, isDefaultCreateFileField } from "../held-copy";
+import { FILE_META_KEYS, heldAtomLabel, isDefaultCreateFileField } from "../held-copy";
 import { isFolder, kindLabelOf as atomKindLabel } from "../kinds";
-import { focusViewTitle, nextSurvivingId } from "../live";
+import { nextSurvivingId } from "../live";
 import { remoteSignOut } from "../session";
 import { me } from "../state";
 import { Banner, Button, DocumentIcon, FolderIcon, Waiting as Spinner } from "../ui/components";
-import { AgentIcon } from "../ui/agent-icon";
 import { Field } from "../ui/field";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
@@ -27,7 +27,6 @@ import { analyzeTextDiff, TextDiff } from "../ui/text-diff";
 import { listMyWays } from "../vault-data";
 import { heldCallPrimaryLabel, heldDeleteConsequence, WAITING_WORDS } from "../waiting-words";
 import { getPasskeyResponse, webAuthnSupported, type RequestOptionsJson } from "../webauthn";
-import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { said } from "../words";
 
@@ -206,20 +205,33 @@ function AtomPill({ atom, fallback }: { atom?: { id: string; name: string; type:
   );
 }
 
-function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | null }) {
-  const p = heldCallSentenceParts(item, myDir);
+function heldOutcomeSentence(item: HeldCallItem, allowed: boolean, myDir?: string | null): string {
+  const prefix = allowed ? "You allowed" : "You didn’t allow";
+  const t = item.touch;
+  const label = (atom?: HeldTouchAtom) => (atom ? `“${agentShown(heldAtomLabel(atom, myDir))}”` : null);
+  const nouns: Record<string, [string, string | null]> = {
+    update: ["the update", label(t.atom)],
+    delete: ["the delete", label(t.atom)],
+    move: ["the move", label(t.atom)],
+    create: t.copy ? ["the copy", label(t.source)] : ["creating", t.name ? `“${agentShown(t.name)}”` : null],
+    run: ["running", t.flow ? `“${agentShown(t.flow)}”` : null],
+    message: ["sending", t.name ? `“${agentShown(t.name)}”` : null],
+  };
+  const [act, what] = nouns[item.action] ?? ["the request", null];
+  const join = act.startsWith("the ") ? " of " : " ";
+  return what ? `${prefix} ${act}${join}${what}.` : `${prefix} ${act}.`;
+}
+
+function HeldReason({ name, reason }: { name: string; reason: string }) {
   return (
-    <>
-      <bdi dir="auto">{agentShown(p.who)}</bdi> {p.verb}{" "}
-      {p.target !== undefined ? (
-        <>
-          “<bdi dir="auto">{agentShown(p.target)}</bdi>”
-        </>
-      ) : (
-        p.fallback
-      )}
-      {p.suffix ? ` ${p.suffix}` : ""}
-    </>
+    <section class="held-reason" aria-label={agentShown(WAITING_WORDS.agentSays(name))}>
+      <p class="held-reason-label">
+        <bdi dir="auto">{agentShown(name)}</bdi> says
+      </p>
+      <p class="held-reason-text" dir="auto">
+        {agentShown(reason)}
+      </p>
+    </section>
   );
 }
 
@@ -740,7 +752,7 @@ function HeldMore({
                 after={d.after}
                 beforeType={d.before_type}
                 afterType={d.after_type}
-                typed
+                typed={!(isFile && d.key === "text")}
                 raw
               />
             ),
@@ -753,7 +765,7 @@ function HeldMore({
             quiet: true,
             value: (
               <span class="held-raw-val">
-                <bdi dir="auto">{formatExactScalar(p, rawDoc)}</bdi>
+                <bdi dir="auto">{isFile && p.key === "text" ? multilineShown(p.value) : formatExactScalar(p, rawDoc)}</bdi>
               </span>
             ),
           }))
@@ -886,40 +898,27 @@ function HeldMore({
   );
 }
 
-export function HeldDetailHead({ item }: { item: HeldCallItem }) {
-  const askedRaw = saidWhenFully(item.held_at);
-  const askedWhen = askedRaw.startsWith("Today ") || askedRaw.startsWith("Yesterday ") ? `${askedRaw[0]!.toLowerCase()}${askedRaw.slice(1)}` : askedRaw;
-  return (
-    <>
-      <p class="ask-from held-from">
-        <AgentIcon />
-        <bdi dir="auto">{agentShown(item.agent.name)}</bdi>
-      </p>
-      <p class="ask-timing">
-        Asked {askedWhen} · Ends {saidUntilFully(item.until)}
-      </p>
-    </>
-  );
+export interface OutcomeNotice {
+  title: string;
+  nextKey: string | null;
 }
 
 export function HeldDetail({
   item,
   split,
   listRef,
+  hasOtherWaiting = false,
+  onNextRequest,
   onOutcome,
 }: {
   item: HeldCallItem;
   split: boolean;
   listRef: { current: HTMLElement | null };
-  onOutcome?: (text: string) => void;
+  hasOtherWaiting?: boolean;
+  onNextRequest?: () => void;
+  onOutcome?: (outcome: OutcomeNotice) => void;
 }) {
   const id = item.id;
-  const [settling, setSettling] = useState(true);
-  useEffect(() => {
-    setSettling(true);
-    const t = setTimeout(() => setSettling(false), ANSWER_SETTLE_MS);
-    return () => clearTimeout(t);
-  }, [id]);
   const [submitting, setSubmitting] = useState<"allow" | "refuse" | null>(null);
   const [topError, setTopError] = useState<string | null>(null);
   const [endedBanner, setEndedBanner] = useState<string | null>(null);
@@ -930,6 +929,10 @@ export function HeldDetail({
   const [fetchAttempt, setFetchAttempt] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
+  const globalGuarded = useGlobalAnswerGuard();
+  const { cardGuarded, mountGuarded, isCardGuarded, isMountGuarded } = useCardGuard(id, fullState === "ready");
+  const primaryGuarded = globalGuarded || cardGuarded;
+  const refuseGuarded = globalGuarded || mountGuarded || (fullState === "ready" && cardGuarded);
 
   // A27 proof state for delete: prefetched passkey challenge + password/TOTP fallback.
   const [ways, setWays] = useState<{ ready: boolean; passkey: boolean; password: boolean; totp: boolean }>({
@@ -946,6 +949,7 @@ export function HeldDetail({
 
   const confirmRef = useRef<HTMLFormElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
+  const goneBannerRef = useRef<HTMLDivElement>(null);
   const [unpinned, setUnpinned] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1019,12 +1023,23 @@ export function HeldDetail({
     };
   }, [item, fetchAttempt]);
 
-  // Clear password/TOTP/passkey state immediately if the open request ends or disappears live.
+  // Clear password/TOTP/passkey state immediately if the open request ends or disappears live,
+  // and keep keyboard focus on the gone banner instead of ringing another row in the list.
   useEffect(() => {
     if (!gone) return;
     prefetchedRef.current = null;
     prefetchCtrlRef.current?.abort();
     clearConfirmSecrets();
+    const cur = document.activeElement;
+    if (
+      cur === null ||
+      cur === document.body ||
+      cur === document.documentElement ||
+      cur.classList.contains("top-bar-title") ||
+      listRef.current?.contains(cur)
+    ) {
+      goneBannerRef.current?.focus({ preventScroll: true });
+    }
   }, [gone]);
 
   // AG14 ("Confirming it's you"): prefetch user's ways and passkey challenge as soon as a delete request opens
@@ -1062,18 +1077,34 @@ export function HeldDetail({
       if (!footerEl) return;
       const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const pane = footerEl.closest<HTMLElement>(".ld-detail-pane");
+      const scrollHost = pane ?? footerEl.closest<HTMLElement>(".pane");
+      const cardEl = footerEl.closest(".held-detail")?.querySelector<HTMLElement>(".held-touch") ?? null;
       const topBarH = document.querySelector<HTMLElement>(".waiting-view .top-bar")?.offsetHeight ?? 0;
       const tabBarH = tabBarEl?.getBoundingClientRect().height ?? 0;
       if (!pane && tabBarH > 0) footerEl.style.setProperty("--held-over-tabs", `${tabBarH}px`);
       else footerEl.style.removeProperty("--held-over-tabs");
       const availHeight = pane ? pane.clientHeight : Math.max(0, window.innerHeight - topBarH - tabBarH);
-      setUnpinned(availHeight < rootFontSize * 28 || footerEl.offsetHeight > availHeight * 0.35);
+      let cardRoom = availHeight;
+      if (cardEl !== null) {
+        const footerH = footerEl.offsetHeight;
+        if (pane) {
+          const cardTopAtZero = cardEl.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+          cardRoom = pane.clientHeight - footerH - cardTopAtZero;
+        } else {
+          const scrollY = scrollHost ? scrollHost.scrollTop : window.scrollY;
+          const cardTopAtZero = cardEl.getBoundingClientRect().top + scrollY;
+          cardRoom = window.innerHeight - tabBarH - footerH - cardTopAtZero;
+        }
+      }
+      setUnpinned(availHeight < rootFontSize * 28 || footerEl.offsetHeight > availHeight * 0.35 || (cardEl !== null && cardRoom < rootFontSize * 6));
     };
     check();
     window.addEventListener("resize", check);
     const pane = footerRef.current?.closest<HTMLElement>(".ld-detail-pane");
+    const cardEl = footerRef.current?.closest(".held-detail")?.querySelector<HTMLElement>(".held-touch") ?? null;
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(check) : null;
     if (ro && pane) ro.observe(pane);
+    if (ro && cardEl) ro.observe(cardEl);
     if (ro && footerRef.current) ro.observe(footerRef.current);
     if (ro && tabBarEl) ro.observe(tabBarEl);
     return () => {
@@ -1082,34 +1113,23 @@ export function HeldDetail({
     };
   }, [gone, showPassword, fullState, wide]);
 
-  const leaveAfterAction = (nextFocusId: string | null, outcomeText: string) => {
+  const leaveAfterAction = (nextKey: string | null, outcomeText: string) => {
     if (split) {
       activeAsk.value = null;
       activeAskGone.value = false;
-      onOutcome?.(outcomeText);
+      onOutcome?.({ title: outcomeText, nextKey });
       replacePath("/waiting", true);
       syncDocumentTitle();
-      setTimeout(() => {
-        const outcomeEl = document.querySelector<HTMLElement>(".waiting-view .waiting-outcome");
-        if (outcomeEl) {
-          outcomeEl.focus({ preventScroll: true });
-          return;
-        }
-        const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
-        if (emptyTitle) {
-          emptyTitle.focus({ preventScroll: true });
-          return;
-        }
-        focusViewTitle();
-      });
       return;
     }
     const from = (history.state as { from?: string } | null)?.from;
     if ((from === "/" && canGoBackTo("/")) || (from === "/waiting" && canGoBackTo("/waiting"))) {
+      _nav.setPendingLiveNotice(outcomeText);
       history.back();
     } else {
       activeAsk.value = null;
       activeAskGone.value = false;
+      _nav.setPendingLiveNotice(outcomeText);
       replacePath("/waiting", true);
       void show({ place: "waiting", id: null }, {}, true);
     }
@@ -1121,7 +1141,6 @@ export function HeldDetail({
     if (split) {
       replacePath("/waiting", true);
       syncDocumentTitle();
-      focusViewTitle();
       return;
     }
     if (canGoBackTo("/waiting")) {
@@ -1134,8 +1153,9 @@ export function HeldDetail({
   };
 
   const submitAnswer = async (choice: "allow" | "refuse", proofBody: { proof?: string; current?: string; code?: string } = {}) => {
-    const idsBefore = (asksList.value ?? []).map(waitingId);
-    const nextFocusId = nextSurvivingId(id, idsBefore, idsBefore.filter(x => x !== id));
+    const myKey = waitingKey(item);
+    const keysBefore = (asksList.value ?? []).map(waitingKey);
+    const nextKey = nextSurvivingId(myKey, keysBefore, keysBefore.filter(x => x !== myKey));
 
     const outcome = await submitHeldCallAnswer(id, choice, proofBody);
     if (outcome === null) return;
@@ -1149,16 +1169,21 @@ export function HeldDetail({
         setTotp("");
       }
       if (outcome.kind === "refused") {
-        announce(WAITING_WORDS.requestRefused);
-        if (stillOpen) leaveAfterAction(nextFocusId, WAITING_WORDS.requestRefused);
+        noteAnswerGiven();
+        const sentence = heldOutcomeSentence(fullItem ?? item, false, me.value?.directory);
+        announce(sentence);
+        if (stillOpen) leaveAfterAction(nextKey, sentence);
         return;
       }
       if (outcome.kind === "failed") {
+        noteAnswerGiven();
         if (stillOpen) setEndedBanner(said(outcome.failure));
         return;
       }
-      announce(WAITING_WORDS.requestAllowed);
-      if (stillOpen) leaveAfterAction(nextFocusId, WAITING_WORDS.requestAllowed);
+      noteAnswerGiven();
+      const sentence = heldOutcomeSentence(fullItem ?? item, true, me.value?.directory);
+      announce(sentence);
+      if (stillOpen) leaveAfterAction(nextKey, sentence);
       return;
     }
 
@@ -1167,6 +1192,7 @@ export function HeldDetail({
       return;
     }
     if (outcome.kind === "needs_proof") {
+      resetAnswerGuard();
       if (stillOpen) {
         setSubmitting(null);
         setShowPassword(true);
@@ -1175,6 +1201,7 @@ export function HeldDetail({
       return;
     }
     if (outcome.kind === "stale") {
+      noteAnswerGiven();
       if (stillOpen) {
         setSubmitting(null);
         clearConfirmSecrets();
@@ -1183,6 +1210,7 @@ export function HeldDetail({
       return;
     }
     if (outcome.kind === "gone") {
+      noteAnswerGiven();
       if (stillOpen) {
         setSubmitting(null);
         clearConfirmSecrets();
@@ -1190,6 +1218,7 @@ export function HeldDetail({
       }
       return;
     }
+    resetAnswerGuard();
     if (stillOpen) {
       setSubmitting(null);
       setTopError(said(outcome.code));
@@ -1197,11 +1226,12 @@ export function HeldDetail({
   };
 
   const handlePrimaryClick = async () => {
-    if (busyRef.current || locked || settling || fullState !== "ready") return;
+    if (busyRef.current || locked || fullState !== "ready" || isAnswerGuarded() || isCardGuarded()) return;
     setTopError(null);
     setProofError(null);
 
     if (!item.needs_proof) {
+      noteAnswerGiven();
       busyRef.current = true;
       setSubmitting("allow");
       try {
@@ -1329,7 +1359,7 @@ export function HeldDetail({
 
   const handlePasswordSubmit = async (e: Event) => {
     e.preventDefault();
-    if (busyRef.current || locked || settling || fullState !== "ready") return;
+    if (busyRef.current || locked || fullState !== "ready" || isAnswerGuarded() || isCardGuarded()) return;
     if (!password) {
       setProofError("Enter your password.");
       confirmRef.current?.querySelector<HTMLInputElement>('input[type="password"]')?.focus();
@@ -1339,6 +1369,7 @@ export function HeldDetail({
       setProofError("Enter your authenticator code.");
       return;
     }
+    noteAnswerGiven();
     busyRef.current = true;
     setProofError(null);
     setTopError(null);
@@ -1354,7 +1385,8 @@ export function HeldDetail({
   };
 
   const handleRefuseClick = async () => {
-    if (busyRef.current || locked || settling) return;
+    if (busyRef.current || locked || isAnswerGuarded() || isMountGuarded() || (fullState === "ready" && isCardGuarded())) return;
+    noteAnswerGiven();
     busyRef.current = true;
     setTopError(null);
     clearConfirmSecrets();
@@ -1369,29 +1401,27 @@ export function HeldDetail({
   const activeShown = fullItem !== null && fullItem.id === item.id ? fullItem : null;
   const primaryLabel = heldCallPrimaryLabel(activeShown ?? item);
   const cappedReason = item.reason ? capReason(item.reason) : null;
+  const goneAction = split
+    ? hasOtherWaiting && onNextRequest
+      ? { label: WAITING_WORDS.nextRequest, onClick: onNextRequest }
+      : undefined
+    : { label: "Back to Waiting", onClick: dismissGone };
 
   return (
     <div class="ask-detail held-detail">
       {gone ? (
-        <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
-          {endedBanner ?? WAITING_WORDS.requestGone}
-        </Banner>
+        <div class="gone-banner-focus" ref={goneBannerRef} tabIndex={-1}>
+          <Banner tone="info" action={goneAction}>
+            {endedBanner ?? WAITING_WORDS.requestGone}
+          </Banner>
+        </div>
       ) : null}
 
       {activeShown !== null ? (
         <>
           <TouchSummary item={activeShown} />
 
-          {cappedReason !== null ? (
-            <section class="held-reason" aria-label={agentShown(WAITING_WORDS.agentSays(item.agent.name))}>
-              <p class="held-reason-label">
-                <bdi dir="auto">{agentShown(item.agent.name)}</bdi> says
-              </p>
-              <p class="held-reason-text" dir="auto">
-                {agentShown(cappedReason)}
-              </p>
-            </section>
-          ) : null}
+          {cappedReason !== null ? <HeldReason name={item.agent.name} reason={cappedReason} /> : null}
 
           <HeldMore
             item={activeShown}
@@ -1410,16 +1440,7 @@ export function HeldDetail({
           ) : (
             <Spinner />
           )}
-          {cappedReason !== null ? (
-            <section class="held-reason" aria-label={agentShown(WAITING_WORDS.agentSays(item.agent.name))}>
-              <p class="held-reason-label">
-                <bdi dir="auto">{agentShown(item.agent.name)}</bdi> says
-              </p>
-              <p class="held-reason-text" dir="auto">
-                {agentShown(cappedReason)}
-              </p>
-            </section>
-          ) : null}
+          {cappedReason !== null ? <HeldReason name={item.agent.name} reason={cappedReason} /> : null}
         </>
       )}
       {activeShown !== null && fullState === "failed" ? (
@@ -1467,7 +1488,8 @@ export function HeldDetail({
               kind="danger"
               type="submit"
               busy={submitting === "allow"}
-              disabled={(locked && submitting !== "allow") || settling || fullState !== "ready"}
+              disabled={(locked && submitting !== "allow") || fullState !== "ready"}
+              ariaDisabled={primaryGuarded}
             >
               {WAITING_WORDS.confirmSubmit}
             </Button>
@@ -1484,7 +1506,8 @@ export function HeldDetail({
             <Button
               kind={item.needs_proof ? "danger" : "primary"}
               busy={submitting === "allow"}
-              disabled={(locked && submitting !== "allow") || settling || fullState !== "ready"}
+              disabled={(locked && submitting !== "allow") || fullState !== "ready"}
+              ariaDisabled={primaryGuarded}
               onClick={() => void handlePrimaryClick()}
             >
               {primaryLabel}
@@ -1492,7 +1515,8 @@ export function HeldDetail({
             <Button
               kind="plain"
               busy={submitting === "refuse"}
-              disabled={(locked && submitting !== "refuse") || settling}
+              disabled={locked && submitting !== "refuse"}
+              ariaDisabled={refuseGuarded}
               onClick={() => void handleRefuseClick()}
             >
               {WAITING_WORDS.dontAllow}
@@ -1504,7 +1528,8 @@ export function HeldDetail({
           <Button
             kind="plain"
             busy={submitting === "refuse"}
-            disabled={(locked && submitting !== "refuse") || settling}
+            disabled={locked && submitting !== "refuse"}
+            ariaDisabled={refuseGuarded}
             onClick={() => void handleRefuseClick()}
           >
             {WAITING_WORDS.dontAllow}

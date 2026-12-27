@@ -272,9 +272,9 @@ export async function refreshAsksPassive(who: string): Promise<void> {
     if (!res.ok || res.data === null) return;
     pagesRead++;
     for (const item of res.data.asks) {
-      const id = waitingId(item);
-      if (!seen.has(id)) {
-        seen.add(id);
+      const key = waitingKey(item);
+      if (!seen.has(key)) {
+        seen.add(key);
         collected.push(item);
       }
     }
@@ -303,6 +303,12 @@ export async function refreshAsksPassive(who: string): Promise<void> {
         activeAsk.value = match;
         syncDocumentTitle();
       }
+      return;
+    }
+    // If the list holds a newer leg of the same run, the open leg has ended immediately without a lookup.
+    if (!isHeldCall(open) && filtered.some(a => !isHeldCall(a) && a.run.id === open.run.id && a.leg !== open.leg)) {
+      clearAskDraftsForRun(open.run.id);
+      activeAskGone.value = true;
       return;
     }
     // If more pages exist (or leg changed), confirm directly via `/me/asks/<id>` before marking gone.
@@ -341,7 +347,7 @@ export function removeAskLocal(runId: string, leg: number, clearDraft = true): v
   if (clearDraft) clearAskDraftsForRun(runId);
   const current = asksList.value;
   if (current === null) return;
-  const next = current.filter(a => isHeldCall(a) || a.run.id !== runId);
+  const next = current.filter(a => isHeldCall(a) || a.run.id !== runId || a.leg !== leg);
   if (next.length !== current.length) asksList.value = next;
 }
 

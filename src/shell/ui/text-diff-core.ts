@@ -23,7 +23,7 @@ export const FRONT_PREVIEW_CHARS = 800;
 export const FRONT_PREVIEW_LINES = 12;
 
 const SPACE_OR_INVISIBLE_RE =
-  /[\s\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029]/gu;
+  /[\s\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029\ufff9-\ufffb]/gu;
 const JOINER_RE = /[\u200c\u200d]/g;
 
 function joinerCount(s: string): string {
@@ -36,14 +36,10 @@ export function splitEolInfo(s: string): { lines: string[]; interiorEols: string
   let start = 0;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (ch === "\r") {
+    if (ch === "\r" && s[i + 1] === "\n") {
       lines.push(s.slice(start, i));
-      if (s[i + 1] === "\n") {
-        eols.push("\r\n");
-        i++;
-      } else {
-        eols.push("\r");
-      }
+      eols.push("\r\n");
+      i++;
       start = i + 1;
     } else if (ch === "\n") {
       lines.push(s.slice(start, i));
@@ -190,39 +186,87 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
     };
   }
 
+  const lineEol = (info: { lines: string[]; interiorEols: string[]; trailingEol: string }, i: number): string =>
+    i < info.interiorEols.length ? info.interiorEols[i]! : info.trailingEol;
+  const neighborEol = (info: { lines: string[]; interiorEols: string[]; trailingEol: string }, i: number, fallbackIdx: number): string => {
+    if (i > 0) {
+      const prev = lineEol(info, i - 1);
+      if (prev !== "") return prev;
+    }
+    return fallbackIdx < info.lines.length ? lineEol(info, fallbackIdx) : "";
+  };
+
   const { ops, boundedFallback } = computeLineDiff(bInfo.lines, aInfo.lines);
-  // Adding or removing a line changes the number of interior line ends without changing line-end style;
-  // only report interior line-end changes when matched lines disagree or a replacement swaps line-end kinds.
+  // Compare line ends of every kept non-final line, every removed/added pair in order inside a
+  // hunk, and every remaining added line against the line before it (or after the hunk if first).
   let interiorEolChanged = false;
   if (linesEqual) {
     interiorEolChanged = exactInteriorEolChanged;
   } else {
     let bi = 0;
     let ai = 0;
-    let hasDel = false;
-    let hasAdd = false;
-    for (const op of ops) {
+    for (let oi = 0; oi < ops.length; ) {
+      const op = ops[oi]!;
       if (op.kind === "eq") {
-        if (bi < bInfo.interiorEols.length && ai < aInfo.interiorEols.length && bInfo.interiorEols[bi] !== aInfo.interiorEols[ai]) {
-          interiorEolChanged = true;
-          break;
+        const bEol = lineEol(bInfo, bi);
+        const aEol = lineEol(aInfo, ai);
+        const bothLast = bi === bInfo.lines.length - 1 && ai === aInfo.lines.length - 1;
+        if (!bothLast) {
+          if (bEol !== "" && aEol !== "" && bEol !== aEol) {
+            interiorEolChanged = true;
+            break;
+          }
+          if (bEol === "" && aEol !== "") {
+            const ref = neighborEol(aInfo, ai, ai + 1);
+            if (ref !== "" && aEol !== ref) {
+              interiorEolChanged = true;
+              break;
+            }
+          }
         }
         bi++;
         ai++;
-      } else if (op.kind === "del") {
-        hasDel = true;
-        bi++;
-      } else {
-        hasAdd = true;
-        ai++;
+        oi++;
+        continue;
       }
-    }
-    if (!interiorEolChanged && hasDel && hasAdd && bInfo.interiorEols.length > 0 && aInfo.interiorEols.length > 0) {
-      const bStyles = new Set(bInfo.interiorEols);
-      const aStyles = new Set(aInfo.interiorEols);
-      if (bStyles.size !== aStyles.size || [...bStyles].some(s => !aStyles.has(s))) {
-        interiorEolChanged = true;
+      const dels: number[] = [];
+      const adds: number[] = [];
+      while (oi < ops.length && ops[oi]!.kind !== "eq") {
+        if (ops[oi]!.kind === "del") {
+          dels.push(bi++);
+        } else {
+          adds.push(ai++);
+        }
+        oi++;
       }
+      const paired = Math.min(dels.length, adds.length);
+      for (let k = 0; k < paired; k++) {
+        const bEol = lineEol(bInfo, dels[k]!);
+        const aEol = lineEol(aInfo, adds[k]!);
+        if (bEol !== "" && aEol !== "" && bEol !== aEol) {
+          interiorEolChanged = true;
+          break;
+        }
+        if (bEol === "" && aEol !== "") {
+          const ref = neighborEol(aInfo, adds[k]!, ai);
+          if (ref !== "" && aEol !== ref) {
+            interiorEolChanged = true;
+            break;
+          }
+        }
+      }
+      if (interiorEolChanged) break;
+      for (let k = paired; k < adds.length; k++) {
+        const idx = adds[k]!;
+        const aEol = lineEol(aInfo, idx);
+        if (aEol === "") continue;
+        const ref = neighborEol(aInfo, idx, ai);
+        if (ref !== "" && aEol !== ref) {
+          interiorEolChanged = true;
+          break;
+        }
+      }
+      if (interiorEolChanged) break;
     }
   }
 

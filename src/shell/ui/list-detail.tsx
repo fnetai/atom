@@ -191,6 +191,8 @@ export function ListDetail<K extends string>({
   const navIndexById = new Map<K, number>();
   navRows.forEach((r, idx) => navIndexById.set(r.entry.id, idx));
 
+  const entryBtn = (id: K) => listRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${CSS.escape(id)}"]`);
+
   // Reload & Back focus recovery using the shared late-focus rule (PA7, UX4).
   const wantFocus = pendingFocusListDetail.value;
   useEffect(() => {
@@ -207,9 +209,17 @@ export function ListDetail<K extends string>({
     }
     const targetId = activeInNav ? activeId : (parentOf.get(activeId) ?? navRows[0]?.entry.id ?? null);
     if (targetId === null) return;
-    const btn = listRef.current?.querySelector<HTMLButtonElement>(`.ld-entry[data-entry-id="${CSS.escape(targetId)}"]`);
-    btn?.focus({ preventScroll: true });
+    entryBtn(targetId)?.focus({ preventScroll: true });
   }, [wide, wantFocus, deferFocus, activeId, activeInNav]);
+
+  // Keep the chosen row scrolled into view once when opened by address on wide screens.
+  const scrolledForRef = useRef<K | null>(null);
+  useEffect(() => {
+    if (!wide || activeId === null) { scrolledForRef.current = null; return; }
+    if (!activeInNav || scrolledForRef.current === activeId) return;
+    scrolledForRef.current = activeId;
+    entryBtn(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [wide, activeId, activeInNav]);
 
   // Phone detail Escape shortcut -> Back to list (when no dialog, modifier key, or text field is active).
   useEffect(() => {
@@ -227,10 +237,7 @@ export function ListDetail<K extends string>({
   }, [wide, active, onBackToList]);
 
   const focusEntry = (id: K) => {
-    setTimeout(() => {
-      const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${CSS.escape(id)}"]`);
-      btn?.focus();
-    });
+    setTimeout(() => entryBtn(id)?.focus());
   };
 
   const focusDetail = () => {

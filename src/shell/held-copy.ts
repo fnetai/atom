@@ -2,6 +2,8 @@
 // NEVER reads or includes `item.reason`. Kept in lazy chunks (SH4).
 
 import { heldAtomLabel, type HeldCallItem } from "./held-title";
+import { asWords } from "./wording";
+export { ANSWER_SETTLE_MS } from "./answer-guard";
 export {
   heldAtomLabel,
   heldCallSentence,
@@ -17,9 +19,6 @@ export {
   type HeldTouchPair,
 } from "./held-title";
 
-/** Delay before a newly drawn request accepts an answer, and settle window after an inline refusal. */
-export const ANSWER_SETTLE_MS = 650;
-
 /** Server-computed file metadata fields tucked behind Details for file atoms. */
 export const FILE_META_KEYS = new Set(["sha256", "size", "frontmatter_error", "encoding"]);
 
@@ -33,8 +32,6 @@ const DEFAULT_CONTENT_TYPES: Record<string, readonly string[]> = {
 
 /** True when a caller-chosen file field on create matches the type's normal default. */
 export function isDefaultCreateFileField(type: string | undefined, key: string, value: string): boolean {
-  if (key === "line_endings") return value === "lf";
-  if (key === "bom") return value === "false";
   if (key === "content_type") {
     const allowed = type ? DEFAULT_CONTENT_TYPES[type] : undefined;
     return allowed !== undefined && allowed.includes(value);
@@ -63,13 +60,19 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
     if (!fields.length) return "";
     const isFile = t.atom?.type?.startsWith("atom.file") ?? false;
     const visible = isFile ? fields.filter(f => !FILE_META_KEYS.has(f.key)) : fields;
-    if (isFile && !t.fields_more && visible.length === 1 && visible[0]!.key === "text") {
-      return "Changes the text";
+    if (!t.fields_more && visible.length === 1) {
+      const k = visible[0]!.key;
+      return isFile && k === "text" ? "Changes the text" : `Changes the ${asWords(k).toLowerCase()}`;
+    }
+    if (!t.fields_more && visible.length === 2) {
+      const first = isFile && visible[0]!.key === "text" ? "text" : asWords(visible[0]!.key).toLowerCase();
+      const second = isFile && visible[1]!.key === "text" ? "text" : asWords(visible[1]!.key).toLowerCase();
+      return `Changes the ${first} and ${second}`;
     }
     const n = visible.length > 0 ? visible.length : fields.length;
     return n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;
   }
-  if (a === "run") return [t.entry, t.version ? `v${t.version}` : ""].filter(Boolean).join(" ");
+  if (a === "run") return [t.entry, t.version ? `Version ${t.version}` : ""].filter(Boolean).join(" ");
   return [t.name ? `“${t.name}”` : "", t.entry].filter(Boolean).join(" · ");
 }
 

@@ -12,7 +12,7 @@ import { NETWORK_FAILED } from "../common-words";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
-import { homeWatchedAtomIds, me, openFind, pendingOpenMode } from "../state";
+import { homeWatchedAtomIds, me, notice, openFind, pendingOpenMode } from "../state";
 import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
@@ -426,6 +426,7 @@ export function Home() {
             />
           ) : null}
 
+          {notice.value && (n => <Banner tone={n.tone}>{n.text}</Banner>)(notice.value)}
           {sheetErr ? <Banner tone="failure">{sheetErr}</Banner> : null}
 
           {!ready ? (

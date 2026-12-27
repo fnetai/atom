@@ -26,6 +26,7 @@ export function Button({
   expanded,
   liveId,
   disabled,
+  ariaDisabled,
   busy,
   cancel,
   ariaKeyShortcuts,
@@ -42,6 +43,8 @@ export function Button({
   expanded?: boolean;
   liveId?: string;
   disabled?: boolean;
+  /** Keeps the button's normal look while exposing `aria-disabled="true"` and ignoring presses. */
+  ariaDisabled?: boolean;
   busy?: boolean;
   /** A sheet's way out: what its focus may be given to (MK7). */
   cancel?: boolean;
@@ -55,21 +58,23 @@ export function Button({
     const timer = setTimeout(() => setSlow(true), 100);
     return () => clearTimeout(timer);
   }, [busy]);
-  const showSpinner = Boolean(busy && slow);
+  const showSpinner = busy && slow;
+  const blockPress = busy || ariaDisabled;
+  const onPress = blockPress ? (type === "submit" ? (e: MouseEvent) => e.preventDefault() : undefined) : onClick;
   return (
     <button
       ref={buttonRef}
       class={`button ${kind}${cancel ? " sheet-cancel" : ""}${showSpinner ? " busy-shown" : ""}`}
       type={type}
       data-live-id={liveId}
-      onClick={busy ? undefined : onClick}
+      onClick={onPress}
       onPointerDown={onPointerDown}
       onPointerCancel={onPointerCancel}
       disabled={disabled}
-      aria-disabled={busy ? "true" : undefined}
-      aria-busy={busy ? "true" : undefined}
+      aria-disabled={blockPress || undefined}
+      aria-busy={busy || undefined}
       aria-label={label}
-      aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
+      aria-expanded={expanded}
       aria-keyshortcuts={ariaKeyShortcuts}
       {...(hint ? hintOf(hint[0], hint[1]) : {})}
     >

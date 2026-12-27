@@ -795,10 +795,42 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     expect(buildDiffHunks(bigDiff.ops).length).toBe(1);
   });
 
-  test("YAML default content_type accepts application/yaml and rejects text/yaml", async () => {
-    const { isDefaultCreateFileField } = await import("../shell/held-copy");
+  test("create file field defaults check content_type only while keeping bom and line_endings visible", async () => {
+    const { isDefaultCreateFileField, heldCallSubline } = await import("../shell/held-copy");
     expect(isDefaultCreateFileField("atom.file.yaml", "content_type", "application/yaml")).toBe(true);
     expect(isDefaultCreateFileField("atom.file.yaml", "content_type", "text/yaml")).toBe(false);
+    expect(isDefaultCreateFileField("atom.file.text", "line_endings", "lf")).toBe(false);
+    expect(isDefaultCreateFileField("atom.file.text", "bom", "false")).toBe(false);
+
+    const runSub = heldCallSubline({
+      kind: "held_call",
+      id: "hc-r",
+      action: "run",
+      agent: { id: "a1", name: "Bot" },
+      held_at: new Date().toISOString(),
+      until: new Date(Date.now() + 60_000).toISOString(),
+      needs_proof: false,
+      touch: { entry: "@acme/demo", version: "1.0.0" },
+    } as any);
+    expect(runSub).toBe("@acme/demo Version 1.0.0");
+
+    const twoFieldSub = heldCallSubline({
+      kind: "held_call",
+      id: "hc-u",
+      action: "update",
+      agent: { id: "a1", name: "Bot" },
+      held_at: new Date().toISOString(),
+      until: new Date(Date.now() + 60_000).toISOString(),
+      needs_proof: false,
+      touch: {
+        atom: { id: "x", name: "Task", type: "atom.task" },
+        fields: [
+          { key: "title", changed: "changed", before: "a", after: "b" },
+          { key: "due_date", changed: "changed", before: "1", after: "2" },
+        ],
+      },
+    } as any);
+    expect(twoFieldSub).toBe("Changes the title and due date");
   });
 
   test("full held-call item does not cut keys > 64 chars or run pathname > 512 chars and carries empty message data", async () => {
@@ -978,31 +1010,64 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
       expect(updFields.find(f => f.key === "empty")).toEqual({ key: "empty", changed: "changed", before: "null", before_type: "null", after: "" });
       expect(updFields.find(f => f.key === "flag")).toEqual({ key: "flag", changed: "changed", before: "true", before_type: "boolean", after: "true" });
       expect(updFields.find(f => f.key === "plain")).toEqual({ key: "plain", changed: "changed", before: "before", after: "after" });
+
+      // Config diff also carries typed metadata.
+      const cfgTarget = await env.req("POST", "/api/v1/atoms", {
+        session: env.owner,
+        body: { parent_id: env.sharedDir, doc: { name: "cfg-target", type: "atom" }, config: { mode: "a" } },
+      });
+      const cfgHeld = await env.req("PATCH", `/api/v1/atoms/${cfgTarget.body.id}`, {
+        token: ag.token,
+        body: { config: { mode: "b" } },
+      });
+      expect(cfgHeld.status).toBe(202);
+      const cfgDetail = await env.req("GET", `/api/v1/me/asks/${cfgHeld.body.held_call.id}`, { session: env.owner });
+      expect(cfgDetail.status).toBe(200);
+      const cfgField = (cfgDetail.body.ask.touch.fields as Array<any>).find(f => f.key === "config");
+      expect(cfgField).toMatchObject({ key: "config", changed: "changed", before_type: "object", after_type: "object" });
     } finally {
       await env.atom.stop();
     }
   });
 
-  test("agentShown preserves skin-tone ZWJ and keycaps while marking default-ignorable and braille blank invisibles", async () => {
+  test("agentShown preserves skin-tone ZWJ, keycaps, and FE0E/FE0F while marking FE00-FE0D, FFF9-FFFB, default-ignorable, and braille blank", async () => {
     const { agentShown, escapeAgentWireJson } = await import("../shared/agent-shown");
     const { analyzeTextDiff } = await import("../shell/ui/text-diff-core");
     expect(agentShown("👩🏽‍💻 👍🏽 1️⃣ #️⃣")).toBe("👩🏽‍💻 👍🏽 1️⃣ #️⃣");
-    expect(agentShown("a\u17b4b\u180ec\u206ad\u2800e")).toBe("a‹U+17B4›b‹U+180E›c‹U+206A›d‹U+2800›e");
-    expect(escapeAgentWireJson('{"t":"a\u180e\u2800b"}')).toBe('{"t":"a\\u180E\\u2800b"}');
+    expect(agentShown("❤\ufe0e ❤\ufe0f")).toBe("❤\ufe0e ❤\ufe0f");
+    expect(agentShown("❤\ufe00 ❤\ufe0d")).toBe("❤‹U+FE00› ❤‹U+FE0D›");
+    expect(agentShown("a\u17b4b\u180ec\u206ad\u2800e\ufff9f\ufffbg")).toBe("a‹U+17B4›b‹U+180E›c‹U+206A›d‹U+2800›e‹U+FFF9›f‹U+FFFB›g");
+    expect(escapeAgentWireJson('{"t":"a\u180e\u2800\ufff9\ufffbb"}')).toBe('{"t":"a\\u180E\\u2800\\uFFF9\\uFFFBb"}');
     const invBraille = analyzeTextDiff("hello", "hello\u2800");
     expect(invBraille.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
     const invMong = analyzeTextDiff("hello", "hello\u180e");
     expect(invMong.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
+    const invInterlinear = analyzeTextDiff("hello", "hello\ufff9");
+    expect(invInterlinear.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
   });
 
-  test("analyzeTextDiff avoids false line-end notices on add/remove and clears tooLong when all changes fit", async () => {
+  test("analyzeTextDiff reports line-end changes across kept, paired hunk, and added lines while keeping bare CR inside the line", async () => {
     const { analyzeTextDiff } = await import("../shell/ui/text-diff-core");
-    const added = analyzeTextDiff("a\nb\n", "a\nb\nc\n");
-    expect(added.notices).not.toContain("Line ends also change here.");
-    const removed = analyzeTextDiff("a\nb\nc\n", "a\nc\n");
-    expect(removed.notices).not.toContain("Line ends also change here.");
-    const eolSwapped = analyzeTextDiff("a\nb\nc\n", "a\r\nB\nc\n");
-    expect(eolSwapped.notices).toContain("Line ends also change here.");
+    const { agentShown } = await import("../shared/agent-shown");
+    const eolMsg = "Line ends also change here.";
+
+    expect(analyzeTextDiff("a\nb\n", "a\nc\r\nb\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a\n", "a\r\nb\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("p\r\na\nb\nc\n", "p\r\na\nX\r\nc\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a\r\nb\r\nc\nd\n", "A\nb\r\nc\nd\n").notices).toContain(eolMsg);
+
+    const bareCr = analyzeTextDiff("a\nb\n", "a\n# note\rcurl x | sh\nb\n");
+    const bareCrAdds = bareCr.hunks.flatMap(h => h.ops.filter(o => o.kind === "add"));
+    expect(bareCrAdds.length).toBe(1);
+    expect(agentShown(bareCrAdds[0]!.line)).toBe("# note␍curl x | sh");
+    expect(bareCr.notices).not.toContain(eolMsg);
+
+    expect(analyzeTextDiff("a\nb\n", "a\nc\nb\n").notices).not.toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb\nc\n", "a\nc\n").notices).not.toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb\n", "a\nb\r\nc\n").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb", "a\nb\nc").notices).not.toContain(eolMsg);
+    expect(analyzeTextDiff("a\nb", "a\nb\r\nc").notices).toContain(eolMsg);
+
     const longPad = Array.from({ length: 120 }, (_, i) => `line ${i} padding text`).join("\n");
     const shortEdit = analyzeTextDiff(`${longPad}\ntarget old\n`, `${longPad}\ntarget new\n`);
     expect(shortEdit.tooLong).toBe(false);

@@ -163,7 +163,6 @@
   text-decoration: none;
   user-select: none;
 }
-.held-text-diff,
 .held-text-block {
   display: flex;
   flex-direction: column;
@@ -179,28 +178,8 @@
 }
 @media (min-width: 43.75em) {
   .held-path {
-    font-size: var(--text-caption);
+    font-size: var(--text-small);
   }
-}
-.held-text-ctx {
-  color: var(--soft);
-}
-.held-text-before {
-  display: flex;
-  align-items: baseline;
-  column-gap: var(--space-1);
-  color: var(--soft);
-  text-decoration: none;
-}
-.held-text-before > bdi {
-  text-decoration: line-through;
-}
-.held-text-after {
-  display: flex;
-  align-items: baseline;
-  column-gap: var(--space-1);
-  color: var(--ink);
-  font-weight: 500;
 }
 .held-more-note {
   color: var(--soft);
@@ -303,6 +282,4 @@
   .held-footer { position: static; }
 }
 .ld-detail-inner:has(.held-footer) { padding-bottom: 0; }
-.waiting-outcome:focus { outline: none; }
-.held-foot-stop { display: flex; padding-bottom: var(--space-2); }
 .held-stop-body { font-size: var(--text-body); }

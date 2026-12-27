@@ -9,7 +9,8 @@ import { announce } from "../announce";
 import { isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
 import { NETWORK_FAILED, SESSION_ENDED } from "../common-words";
 import { submitHeldCallAnswer } from "../held-answer";
-import { ANSWER_SETTLE_MS, HELD_DONT_ALLOW, heldCallSentence } from "../held-copy";
+import { ANSWER_SETTLE_MS, isAnswerGuarded, noteAnswerGiven, resetAnswerGuard, useGlobalAnswerGuard, useListShiftGuard } from "../answer-guard";
+import { HELD_DONT_ALLOW, heldCallSentence } from "../held-copy";
 import { focusViewTitle } from "../live";
 import { remoteSignOut } from "../session";
 import { Banner, Button, List, Section } from "../ui/components";
@@ -47,7 +48,6 @@ export function HomeWaitingSection({
 }) {
   const mountedRef = useRef(true);
   const inlineBusyRef = useRef(false);
-  const lastInlineAnswerAtRef = useRef(0);
   const settledTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const releaseCleanupsRef = useRef<Set<() => void>>(new Set());
   const [inlineBusy, setInlineBusy] = useState<{ id: string; choice: "refuse" } | null>(null);
@@ -55,6 +55,7 @@ export function HomeWaitingSection({
   const [settledRows, setSettledRows] = useState<Record<string, SettledRow>>({});
   const settledRowsRef = useRef<Record<string, SettledRow>>({});
   settledRowsRef.current = settledRows;
+  const globalGuarded = useGlobalAnswerGuard();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -97,7 +98,6 @@ export function HomeWaitingSection({
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
-      if (Object.keys(next).length === 0) lastInlineAnswerAtRef.current = 0;
       return next;
     });
     onDropLocal(id);
@@ -182,10 +182,10 @@ export function HomeWaitingSection({
   const handleInlineRefuse = async (item: HeldCallItem, index: number) => {
     if (inlineBusyRef.current) return;
     if (item.id in settledRowsRef.current) return;
-    // Layout-independent double-tap guard: ignore presses on any other row's answer buttons during the settle window.
-    if (Date.now() - lastInlineAnswerAtRef.current < ANSWER_SETTLE_MS) return;
+    // Layout-independent double-tap guard shared across Home and Waiting.
+    if (isAnswerGuarded() || isShifted()) return;
     inlineBusyRef.current = true;
-    lastInlineAnswerAtRef.current = Date.now();
+    noteAnswerGiven();
     setInlineErr(null);
     setInlineBusy({ id: item.id, choice: "refuse" });
     try {
@@ -193,7 +193,7 @@ export function HomeWaitingSection({
       if (!mountedRef.current || outcome === null) return;
 
       if (outcome.kind === "refused") {
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         settleRowInPlace(item, index, "You didn’t allow it.", "info", false);
         announce("You didn’t allow it.");
         onRefresh();
@@ -205,7 +205,7 @@ export function HomeWaitingSection({
       }
       if (outcome.kind === "gone") {
         // Answered elsewhere meanwhile — pin the settled row at its exact slot without shifting neighbours.
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         settleRowInPlace(item, index, "This request is no longer waiting.", "info", true);
         announce("This request is no longer waiting.");
         onRefresh();
@@ -214,7 +214,7 @@ export function HomeWaitingSection({
       const { said } = await import("../words");
       if (!mountedRef.current) return;
       if (outcome.kind === "stale") {
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         const msg = said("held_call.stale");
         settleRowInPlace(item, index, msg, "info", true);
         announce(msg);
@@ -222,14 +222,14 @@ export function HomeWaitingSection({
         return;
       }
       if (outcome.kind === "failed") {
-        lastInlineAnswerAtRef.current = Date.now();
+        noteAnswerGiven();
         const msg = said(outcome.failure);
         settleRowInPlace(item, index, msg, "failure", true);
         announce(msg);
         onRefresh();
         return;
       }
-      lastInlineAnswerAtRef.current = 0;
+      resetAnswerGuard();
       const errCode = outcome.kind === "error" ? outcome.code : undefined;
       setInlineErr(errCode === "network.failed" ? NETWORK_FAILED : errCode === "session.ended" ? SESSION_ENDED : said(errCode));
     } finally {
@@ -255,6 +255,14 @@ export function HomeWaitingSection({
     shownAsks.push(liveWithoutSettled[liveCursor++]!);
   }
 
+  const homeOrderSig = shownAsks.map(waitingId).join("\0");
+  const { shifted: listShifted, isShifted } = useListShiftGuard(homeOrderSig, true);
+  const answerPaused = globalGuarded || listShifted;
+  const openItem = (id: string) => {
+    if (isAnswerGuarded()) return;
+    go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null);
+  };
+
   if (shownAsks.length === 0) return null;
 
   return (
@@ -272,7 +280,7 @@ export function HomeWaitingSection({
               <AskRow
                 key={id}
                 ask={ask}
-                onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+                onClick={() => openItem(id)}
               />
             );
           }
@@ -311,14 +319,15 @@ export function HomeWaitingSection({
               itemClass="home-held-item"
               dataHeldRow={ask.id}
               directory={directory}
-              onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+              onClick={() => openItem(id)}
               actions={
                 <div class="home-held-actions">
                   <Button
                     kind="plain"
                     label={`Review: ${sentence}`}
                     disabled={rowBusy}
-                    onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+                    ariaDisabled={globalGuarded}
+                    onClick={() => openItem(id)}
                   >
                     Review
                   </Button>
@@ -327,6 +336,7 @@ export function HomeWaitingSection({
                     label={`${HELD_DONT_ALLOW}: ${sentence}`}
                     busy={rowBusy && inlineBusy?.choice === "refuse"}
                     disabled={rowBusy && inlineBusy?.choice !== "refuse"}
+                    ariaDisabled={answerPaused}
                     onClick={() => void handleInlineRefuse(ask, idx)}
                   >
                     {HELD_DONT_ALLOW}

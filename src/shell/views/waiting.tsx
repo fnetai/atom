@@ -3,9 +3,10 @@
 // Its pane 62.5 rem or wider (`columns`, UX1, UX20): a master-detail split (`--inspector-width` list + `--readable` detail), each a pane.
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
-import { again, canGoBackTo, go, replacePath, replaceView, show, syncDocumentTitle, up } from "../address";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { _nav, again, canGoBackTo, go, replacePath, replaceView, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
+import { isAnswerGuarded, noteAnswerGiven, resetAnswerGuard, useCardGuard, useGlobalAnswerGuard, useListShiftGuard } from "../answer-guard";
 import { askAttribution } from "../when-fully";
 import {
   activeAsk,
@@ -29,10 +30,10 @@ import {
 import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, removeAskLocal, setAskDraft } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { agentShown } from "../../shared/agent-shown";
-import { ANSWER_SETTLE_MS, heldCallSentenceParts, waitingTitle } from "../held-copy";
+import { heldCallSentenceParts, waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
 import { lazyPart } from "../lazy-part";
-import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
+import { focusViewTitle, nextSurvivingId } from "../live";
 import { nameOf } from "../names";
 import { remoteSignOut } from "../session";
 import { me, notice, openFind, seeking } from "../state";
@@ -64,28 +65,15 @@ import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
 import { heldSub } from "./ask-row";
-function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | null }) {
-  const p = heldCallSentenceParts(item, myDir);
-  return (
-    <>
-      <bdi dir="auto">{plainShown(p.who)}</bdi> {p.verb}{" "}
-      {p.target !== undefined ? (
-        <>
-          “<bdi dir="auto">{plainShown(p.target)}</bdi>”
-        </>
-      ) : (
-        p.fallback
-      )}
-      {p.suffix ? ` ${p.suffix}` : ""}
-    </>
-  );
-}
+import type { OutcomeNotice } from "./held-detail";
 
 const LazyHeldDetail = lazyPart<{
   item: HeldCallItem;
   split: boolean;
   listRef: { current: HTMLElement | null };
-  onOutcome?: (text: string) => void;
+  hasOtherWaiting?: boolean;
+  onNextRequest?: () => void;
+  onOutcome?: (outcome: OutcomeNotice) => void;
 }>({
   load: () => import("./held-detail").then(m => m.HeldDetail),
   styles: [textDiffCss],
@@ -138,14 +126,13 @@ function localTimezoneCaption(): string {
 }
 
 /** Range hint for numeric fields (AS13). */
-function numberHint(prop: AskProperty): string | undefined {
-  const whole = prop.type === "integer";
-  if (prop.minimum !== undefined && prop.maximum !== undefined) {
-    return whole ? `Whole number from ${prop.minimum} to ${prop.maximum}` : `Between ${prop.minimum} and ${prop.maximum}`;
-  }
-  if (prop.minimum !== undefined) return whole ? `Whole number, at least ${prop.minimum}` : `At least ${prop.minimum}`;
-  if (prop.maximum !== undefined) return whole ? `Whole number, at most ${prop.maximum}` : `At most ${prop.maximum}`;
-  return whole ? "Whole number" : undefined;
+function numberHint({ type, minimum: lo, maximum: hi }: AskProperty): string | undefined {
+  const whole = type === "integer";
+  const p = whole ? "Whole number" : "";
+  if (lo !== undefined && hi !== undefined) return whole ? `${p} from ${lo} to ${hi}` : `Between ${lo} and ${hi}`;
+  if (lo !== undefined) return whole ? `${p}, at least ${lo}` : `At least ${lo}`;
+  if (hi !== undefined) return whole ? `${p}, at most ${hi}` : `At most ${hi}`;
+  return whole ? p : undefined;
 }
 
 /** Choice options for `enum` / `oneOf` properties with BiDi isolation (AS13, MK13). */
@@ -225,26 +212,28 @@ function AskDetail({
   ask,
   split,
   listRef,
+  hasOtherWaiting = false,
+  onNextRequest,
   onOutcome,
 }: {
   ask: FlowAskItem;
   split: boolean;
   listRef: { current: HTMLElement | null };
-  onOutcome?: (text: string) => void;
+  hasOtherWaiting?: boolean;
+  onNextRequest?: () => void;
+  onOutcome?: (outcome: OutcomeNotice) => void;
 }) {
   const runId = ask.run.id;
   const leg = ask.leg;
-  const [settling, setSettling] = useState(true);
-  useEffect(() => {
-    setSettling(true);
-    const t = setTimeout(() => setSettling(false), ANSWER_SETTLE_MS);
-    return () => clearTimeout(t);
-  }, [runId, leg]);
+  const globalGuarded = useGlobalAnswerGuard();
+  const { cardGuarded, isCardGuarded } = useCardGuard(`${runId}:${leg}`, true);
+  const answerPaused = globalGuarded || cardGuarded;
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(runId, leg, ask.form));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>(() => blankMap<string>());
   const [topError, setTopError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const goneBannerRef = useRef<HTMLDivElement>(null);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -258,6 +247,15 @@ function AskDetail({
   const gone = activeAskGone.value;
   const locked = submitting !== null || gone;
   const requiredSet = new Set(ask.form?.required ?? []);
+
+  // Keep focus on the gone banner when the open ask disappears live (never ringing another row).
+  useEffect(() => {
+    if (!gone) return;
+    const cur = document.activeElement;
+    if (!cur || cur === document.body || cur === document.documentElement || cur.classList.contains("top-bar-title") || listRef.current?.contains(cur)) {
+      goneBannerRef.current?.focus({ preventScroll: true });
+    }
+  }, [gone]);
 
   const updateValue = (key: string, nextVal: unknown) => {
     setValues(prev => {
@@ -278,60 +276,45 @@ function AskDetail({
     });
   };
 
-  const leaveAfterSubmit = (nextFocusId: string | null) => {
+  const closeWaitingGone = () => {
+    activeAsk.value = null;
+    activeAskGone.value = false;
+    replacePath("/waiting", true);
+    syncDocumentTitle();
+    if (!split) void show({ place: "waiting", id: null }, {}, true);
+  };
+
+  const leaveAfterSubmit = (nextKey: string | null) => {
+    const say = ask.say.trim();
+    const title = say ? `You answered “${plainShown(say)}”.` : ASK_ANSWER_SENT;
     if (split) {
       activeAsk.value = null;
       activeAskGone.value = false;
-      onOutcome?.(ASK_ANSWER_SENT);
+      onOutcome?.({ title, nextKey });
       replacePath("/waiting", true);
       syncDocumentTitle();
-      setTimeout(() => {
-        const outcomeEl = document.querySelector<HTMLElement>(".waiting-view .waiting-outcome");
-        if (outcomeEl) {
-          outcomeEl.focus({ preventScroll: true });
-          return;
-        }
-        const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
-        if (emptyTitle) {
-          emptyTitle.focus({ preventScroll: true });
-          return;
-        }
-        focusViewTitle();
-      });
       return;
     }
     const from = (history.state as { from?: string } | null)?.from;
-    if ((from === "/" && canGoBackTo("/")) || (from === "/waiting" && canGoBackTo("/waiting"))) {
-      history.back();
-    } else {
-      activeAsk.value = null;
-      activeAskGone.value = false;
-      replacePath("/waiting", true);
-      void show({ place: "waiting", id: null }, {}, true);
-    }
+    _nav.setPendingLiveNotice(title);
+    if ((from === "/" && canGoBackTo("/")) || (from === "/waiting" && canGoBackTo("/waiting"))) history.back();
+    else closeWaitingGone();
   };
 
   const dismissGone = () => {
     clearAskDraft(runId, leg);
-    activeAsk.value = null;
-    activeAskGone.value = false;
-    if (split) {
-      replacePath("/waiting", true);
-      syncDocumentTitle();
-      focusViewTitle();
-      return;
-    }
-    if (canGoBackTo("/waiting")) {
+    if (!split && canGoBackTo("/waiting")) {
+      activeAsk.value = null;
+      activeAskGone.value = false;
       history.back();
       return;
     }
-    replacePath("/waiting", true);
-    syncDocumentTitle();
-    void show({ place: "waiting", id: null }, {}, true);
+    closeWaitingGone();
   };
 
   const submitAnswer = async (ans: AskAnswer) => {
-    if (submittingRef.current || locked || settling) return;
+    if (submittingRef.current || locked || isAnswerGuarded() || isCardGuarded()) return;
+    noteAnswerGiven();
     submittingRef.current = true;
     const who = me.value?.id;
     setTopError(null);
@@ -344,8 +327,9 @@ function AskDetail({
     }
 
     // Compute next surviving row BEFORE removing this ask from `asksList`.
-    const idsBefore = (asksList.value ?? []).map(waitingId);
-    const nextFocusId = nextSurvivingId(runId, idsBefore, idsBefore.filter(id => id !== runId));
+    const myKey = waitingKey(ask);
+    const keysBefore = (asksList.value ?? []).map(waitingKey);
+    const nextKey = nextSurvivingId(myKey, keysBefore, keysBefore.filter(k => k !== myKey));
 
     const res = await api<{ run?: { id: string }; leg?: number; error?: string; issues?: AskIssue[] }>(
       `/api/v1/runs/${encodeURIComponent(runId)}/answer`,
@@ -361,10 +345,11 @@ function AskDetail({
       (currentOpen === null || (!isHeldCall(currentOpen) && currentOpen.run.id === runId && currentOpen.leg === leg));
 
     if (res.status === 202 || res.ok) {
+      noteAnswerGiven();
       if (mountedRef.current) setSubmitting(null);
       removeAskLocal(runId, leg, true);
       announce(ASK_ANSWER_SENT);
-      if (stillOpen) leaveAfterSubmit(nextFocusId);
+      if (stillOpen) leaveAfterSubmit(nextKey);
       return;
     }
 
@@ -374,6 +359,7 @@ function AskDetail({
     }
 
     if (res.status === 404 || res.status === 409) {
+      noteAnswerGiven();
       // AS13, AS14: clear draft from `drafts` Map immediately while keeping visible typed `values` intact on screen.
       removeAskLocal(runId, leg, true);
       if (stillOpen) {
@@ -387,6 +373,7 @@ function AskDetail({
     setSubmitting(null);
 
     if (res.status === 422 && res.data?.issues && Array.isArray(res.data.issues)) {
+      resetAnswerGuard();
       const nextErrors = blankMap<string>();
       let formLevel: string | null = null;
       const props = ask.form?.properties;
@@ -425,6 +412,7 @@ function AskDetail({
       return;
     }
 
+    resetAnswerGuard();
     setTopError(said(answerError(res)));
   };
 
@@ -438,13 +426,20 @@ function AskDetail({
 
   const count = ask.answers.length;
   const actionsClass = count >= 4 ? "ask-actions many" : count >= 2 ? "ask-actions few" : "ask-actions single";
+  const goneAction = split
+    ? hasOtherWaiting && onNextRequest
+      ? { label: WAITING_WORDS.nextRequest, onClick: onNextRequest }
+      : undefined
+    : { label: "Back to Waiting", onClick: dismissGone };
 
   return (
     <div class="ask-detail">
       {gone ? (
-        <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
-          {ASK_GONE_OPEN}
-        </Banner>
+        <div class="gone-banner-focus" ref={goneBannerRef} tabIndex={-1}>
+          <Banner tone="info" action={goneAction}>
+            {ASK_GONE_OPEN}
+          </Banner>
+        </div>
       ) : null}
 
       {ask.about ? (
@@ -587,7 +582,8 @@ function AskDetail({
                       key={ans.name}
                       type={count === 1 ? "submit" : "button"}
                       kind={kind}
-                      disabled={(locked && !isBusy) || settling}
+                      disabled={locked && !isBusy}
+                      ariaDisabled={answerPaused}
                       busy={isBusy}
                       onClick={count === 1 ? undefined : () => void submitAnswer(ans)}
                     >
@@ -649,13 +645,16 @@ interface WaitingNotifStatus {
 export default function WaitingView() {
   const listRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const nextBtnRef = useRef<HTMLButtonElement>(null);
+  const hadListFocusRef = useRef(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [refusingAgent, setRefusingAgent] = useState<string | null>(null);
   const [stopTarget, setStopTarget] = useState<{ agent: { id: string; name: string }; itemId: string } | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
-  const [outcomeText, setOutcomeText] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<OutcomeNotice | null>(null);
+  const globalGuarded = useGlobalAnswerGuard();
   const [notif, setNotif] = useState<WaitingNotifStatus | null>(null);
   const [notifDismissed, setNotifDismissed] = useState(() => notifPromptDismissed);
   const [notifBusy, setNotifBusy] = useState(false);
@@ -679,6 +678,29 @@ export default function WaitingView() {
   const banner = notice.value;
   const hasWaiting = list !== null && list.length > 0;
   const myDir = me.value?.directory;
+
+  // Clear the post-answer outcome whenever a request opens (click, Back, Forward, or Cmd+K).
+  useEffect(() => {
+    if (open !== null) setOutcome(null);
+  }, [open]);
+
+  // Focus "Next request" (with its normal ring) or the empty title after a wide answer.
+  useEffect(() => {
+    if (!wide || outcome === null) return;
+    const t = setTimeout(() => {
+      if (nextBtnRef.current?.isConnected) {
+        nextBtnRef.current.focus({ preventScroll: true });
+        return;
+      }
+      const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
+      if (emptyTitle) {
+        emptyTitle.focus({ preventScroll: true });
+        return;
+      }
+      focusViewTitle();
+    });
+    return () => clearTimeout(t);
+  }, [wide, outcome]);
 
   useEffect(() => {
     if (asksList.value === null && asksError.value === null) void loadAsks();
@@ -760,68 +782,65 @@ export default function WaitingView() {
     notif.enabled === true &&
     notif.permission === "denied";
 
-  const notifBanner = notifError ? (
+  const dismissAct = (label: string) => ({ label, onClick: dismissNotifBanner });
+  const turnOnAct = (label: string) => ({ label, onClick: () => void handleTurnOnNotifications() });
+  const notifCfg: { tone: "info" | "failure"; text: string; action: { label: string; onClick: () => void }; secondAction?: { label: string; onClick: () => void } } | null = notifError
+    ? { tone: "failure", text: notifError, action: turnOnAct(WAITING_WORDS.notifyTryAgain), secondAction: dismissAct(WAITING_WORDS.notifyNotNow) }
+    : showNotifPrompt
+      ? { tone: "info", text: WAITING_WORDS.notifyPrompt, action: turnOnAct(WAITING_WORDS.notifyTurnOn), secondAction: dismissAct(WAITING_WORDS.notifyNotNow) }
+      : showNotifOff
+        ? { tone: "info", text: WAITING_WORDS.notifyOff, action: { label: WAITING_WORDS.notifyManageInSettings, onClick: () => go({ place: "settings", entry: "notifications" }) }, secondAction: dismissAct(WAITING_WORDS.notifyOk) }
+        : showNotifDenied
+          ? { tone: "info", text: WAITING_WORDS.notifyDenied, action: dismissAct(WAITING_WORDS.notifyOk) }
+          : null;
+  const notifBanner = notifCfg ? (
     <div ref={notifWrapRef}>
-      <Banner
-        tone="failure"
-        action={{ label: WAITING_WORDS.notifyTryAgain, onClick: () => void handleTurnOnNotifications() }}
-        secondAction={{
-          label: WAITING_WORDS.notifyNotNow,
-          onClick: dismissNotifBanner,
-        }}
-      >
-        {notifError}
-      </Banner>
-    </div>
-  ) : showNotifPrompt ? (
-    <div ref={notifWrapRef}>
-      <Banner
-        tone="info"
-        action={{ label: WAITING_WORDS.notifyTurnOn, onClick: () => void handleTurnOnNotifications() }}
-        secondAction={{
-          label: WAITING_WORDS.notifyNotNow,
-          onClick: dismissNotifBanner,
-        }}
-      >
-        {WAITING_WORDS.notifyPrompt}
-      </Banner>
-    </div>
-  ) : showNotifOff ? (
-    <div ref={notifWrapRef}>
-      <Banner
-        tone="info"
-        action={{ label: WAITING_WORDS.notifyManageInSettings, onClick: () => go({ place: "settings", entry: "notifications" }) }}
-        secondAction={{
-          label: WAITING_WORDS.notifyOk,
-          onClick: dismissNotifBanner,
-        }}
-      >
-        {WAITING_WORDS.notifyOff}
-      </Banner>
-    </div>
-  ) : showNotifDenied ? (
-    <div ref={notifWrapRef}>
-      <Banner
-        tone="info"
-        action={{
-          label: WAITING_WORDS.notifyOk,
-          onClick: dismissNotifBanner,
-        }}
-      >
-        {WAITING_WORDS.notifyDenied}
+      <Banner tone={notifCfg.tone} action={notifCfg.action} secondAction={notifCfg.secondAction}>
+        {notifCfg.text}
       </Banner>
     </div>
   ) : null;
 
   const entries = list !== null ? groupWaitingItems(list) : [];
-  const focusIds = entries.flatMap(e =>
-    e.kind === "item"
-      ? [waitingId(e.item)]
-      : [`group:${e.agent.id}`, ...(expandedGroups[e.agent.id] ? e.items.map(i => i.id) : [])],
-  );
+  const listOrderSig = entries.map(e => (e.kind === "item" ? waitingKey(e.item) : `g:${e.agent.id}:${e.items.length}`)).join("\0");
+  const { shifted: listShifted, isShifted } = useListShiftGuard(listOrderSig, list !== null);
+  const groupRefusePaused = globalGuarded || listShifted;
 
-  // LV6: recover focus inside the list when a focused row disappears live.
-  useListFocus(listRef, focusIds);
+  // Never move the ring onto another row when a focused list row disappears live.
+  if (listRef.current !== null && typeof document !== "undefined") {
+    const active = document.activeElement;
+    if (active !== null && listRef.current.contains(active)) hadListFocusRef.current = true;
+    else if (active !== null && active !== document.body && active.isConnected) hadListFocusRef.current = false;
+  }
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (!hadListFocusRef.current || (active !== null && active !== document.body && active !== document.documentElement && active.isConnected)) return;
+    hadListFocusRef.current = false;
+    const goneEl = activeAsk.value !== null && activeAskGone.value ? document.querySelector<HTMLElement>(".waiting-detail-pane .gone-banner-focus, .waiting-view .gone-banner-focus") : null;
+    if (goneEl) goneEl.focus({ preventScroll: true });
+    else focusViewTitle();
+  }, [listOrderSig]);
+
+  const openKey = open !== null ? waitingKey(open) : null;
+  const otherWaiting = (list ?? []).filter(a => waitingKey(a) !== openKey);
+  const hasOtherWaiting = otherWaiting.length > 0;
+  const remainingCount = list !== null ? list.length : 0;
+
+  const openNextRequest = (preferredKey?: string | null) => {
+    const items = asksList.value ?? [];
+    const curKey = activeAsk.value !== null ? waitingKey(activeAsk.value) : null;
+    const target =
+      (preferredKey ? items.find(a => waitingKey(a) === preferredKey && waitingKey(a) !== curKey) : undefined) ??
+      items.find(a => waitingKey(a) !== curKey);
+    if (!target) {
+      setOutcome(null);
+      return;
+    }
+    setOutcome(null);
+    activeAsk.value = target;
+    activeAskGone.value = false;
+    go({ place: "waiting", id: waitingId(target) }, {}, !wide, wide ? null : "down");
+  };
 
   const handleLoadMore = async () => {
     if (loadingMore) return;
@@ -837,18 +856,25 @@ export default function WaitingView() {
   };
 
   const handleRefuseAll = async (agent: { id: string; name: string }, count: number) => {
-    if (refusingAgent !== null) return;
+    if (refusingAgent !== null || isAnswerGuarded() || isShifted()) return;
+    noteAnswerGiven();
     setRefusingAgent(agent.id);
     const who = me.value?.id;
     const res = await api<{ refused: number }>(`/api/v1/me/agents/${encodeURIComponent(agent.id)}/refuse-waiting`, { method: "POST" });
     setRefusingAgent(null);
     if (!who || me.value?.id !== who) return;
 
-    if (res.ok) {
+    const finishAgentRemoval = (msg?: string) => {
       removeAgentCallsLocal(agent.id);
       if (activeAsk.value !== null && isHeldCall(activeAsk.value) && activeAsk.value.agent.id === agent.id) {
         activeAskGone.value = true;
+      } else if (msg !== undefined) {
+        notice.value = { text: msg, tone: "info" };
       }
+    };
+    if (res.ok) {
+      noteAnswerGiven();
+      finishAgentRemoval();
       const refused = res.data?.refused ?? count;
       announce(refused === 0 ? WAITING_WORDS.requestGone : WAITING_WORDS.requestRefusedAll(refused));
       return;
@@ -859,60 +885,47 @@ export default function WaitingView() {
     }
     // AG14: concurrent stop/removal in another tab -> remove locally and show calm info banner, no error toast.
     if (res.status === 404 || res.status === 410) {
-      removeAgentCallsLocal(agent.id);
-      if (activeAsk.value !== null && isHeldCall(activeAsk.value) && activeAsk.value.agent.id === agent.id) {
-        activeAskGone.value = true;
-      } else {
-        notice.value = { text: WAITING_WORDS.requestGone, tone: "info" };
-      }
+      noteAnswerGiven();
+      finishAgentRemoval(WAITING_WORDS.requestGone);
       return;
     }
+    resetAnswerGuard();
     notice.value = { text: said(answerError(res)), tone: "failure" };
   };
 
   const toEntry = (item: WaitingItem): ListDetailEntry<string> => {
-    const id = waitingId(item);
+    const key = waitingKey(item);
+    const liveId = waitingId(item);
     const held = isHeldCall(item);
     const titleStr = held ? agentShown(waitingTitle(item, myDir)) : plainShown(waitingTitle(item, myDir));
     const sub = held ? heldSub(item, myDir) : <bdi dir="auto">{plainShown(item.about ? nameOf(item.about) : askAttribution(item.from))}</bdi>;
     const time = askRowTime(held ? { asked_at: item.held_at, until: item.until } : item);
     const p = held ? heldCallSentenceParts(item, myDir) : null;
     const shownWho = p ? agentShown(p.who) : "";
+    const actNode = p ? (
+      <>
+        {p.verb}{" "}
+        {p.target !== undefined ? <>“<bdi dir="auto">{agentShown(p.target)}</bdi>”</> : p.fallback}
+        {p.suffix ? ` ${p.suffix}` : ""}
+      </>
+    ) : null;
     return {
-      id,
-      liveId: id,
+      id: key,
+      liveId,
       rowClass: "ask-row",
       icon: held ? <AgentIcon kind /> : <WaitingIcon kind />,
       title: titleStr,
       titleContent: p ? (
         <span class="ask-row-say">
           <span class="held-row-who" title={shownWho}><bdi dir="auto">{shownWho}</bdi></span>{" "}
-          <span class="held-row-act">
-            {p.verb}{" "}
-            {p.target !== undefined ? (
-              <>
-                “<bdi dir="auto">{agentShown(p.target)}</bdi>”
-              </>
-            ) : (
-              p.fallback
-            )}
-            {p.suffix ? ` ${p.suffix}` : ""}
-          </span>
+          <span class="held-row-act">{actNode}</span>
         </span>
       ) : (
         <bdi dir="auto">{plainShown((item as Exclude<WaitingItem, HeldCallItem>).say)}</bdi>
       ),
       detailTitleContent: p ? (
         <>
-          <bdi dir="auto">{shownWho}</bdi> {p.verb}{" "}
-          {p.target !== undefined ? (
-            <>
-              “<bdi dir="auto">{agentShown(p.target)}</bdi>”
-            </>
-          ) : (
-            p.fallback
-          )}
-          {p.suffix ? ` ${p.suffix}` : ""}
+          <bdi dir="auto">{shownWho}</bdi> {actNode}
         </>
       ) : undefined,
       stateLine: (
@@ -923,11 +936,15 @@ export default function WaitingView() {
       ),
       renderDetail: () => {
         const detailItem = open !== null && waitingKey(open) === waitingKey(item) ? open : item;
-        return isHeldCall(detailItem) ? (
-          <LazyHeldDetail key={waitingKey(item)} item={detailItem} split={wide} listRef={listRef} onOutcome={text => setOutcomeText(text)} />
-        ) : (
-          <AskDetail key={waitingKey(item)} ask={detailItem} split={wide} listRef={listRef} onOutcome={text => setOutcomeText(text)} />
-        );
+        const common = {
+          key,
+          split: wide,
+          listRef,
+          hasOtherWaiting,
+          onNextRequest: () => openNextRequest(),
+          onOutcome: setOutcome,
+        };
+        return isHeldCall(detailItem) ? <LazyHeldDetail {...common} item={detailItem} /> : <AskDetail {...common} ask={detailItem} />;
       },
     };
   };
@@ -956,6 +973,7 @@ export default function WaitingView() {
           kind="plain"
           busy={isRefusing}
           disabled={refusingAgent !== null && !isRefusing}
+          ariaDisabled={groupRefusePaused}
           label={`Don’t allow all requests from ${agentShown(entry.agent.name)}`}
           onClick={() => void handleRefuseAll(entry.agent, entry.items.length)}
         >
@@ -967,17 +985,17 @@ export default function WaitingView() {
     };
   });
 
-  const itemById = new Map<string, WaitingItem>();
+  const itemByKey = new Map<string, WaitingItem>();
   if (list !== null) {
-    for (const item of list) itemById.set(waitingId(item), item);
+    for (const item of list) itemByKey.set(waitingKey(item), item);
   }
-  if (open !== null) itemById.set(waitingId(open), open);
+  if (open !== null) itemByKey.set(waitingKey(open), open);
 
-  const selectedId = open !== null ? waitingId(open) : null;
-  const activeEntry = open !== null && !(list?.some(a => waitingId(a) === selectedId)) ? toEntry(open) : null;
+  const selectedKey = open !== null ? waitingKey(open) : null;
+  const activeEntry = open !== null && !(list?.some(a => waitingKey(a) === selectedKey)) ? toEntry(open) : null;
 
   const renderWaitingHead = (entry: ListDetailEntry<string>) => {
-    const item = itemById.get(entry.id);
+    const item = itemByKey.get(entry.id);
     if (!item) return null;
     if (isHeldCall(item)) {
       const askedRaw = saidWhenFully(item.held_at);
@@ -1009,16 +1027,18 @@ export default function WaitingView() {
   };
 
   // Sync URL and activeAsk when the user chooses a row (or moves with arrow keys on wide).
-  const handleSelect = (id: string, replace?: boolean) => {
-    if (id.startsWith("group:")) return;
-    setOutcomeText(null);
-    const item = itemById.get(id);
+  const handleSelect = (key: string, replace?: boolean) => {
+    if (key.startsWith("group:")) return;
+    if (!replace && isAnswerGuarded()) return;
+    setOutcome(null);
+    const item = itemByKey.get(key);
+    const routeId = item !== undefined ? waitingId(item) : key;
     if (item !== undefined) {
       activeAsk.value = item;
       activeAskGone.value = false;
     }
-    if (replace) replaceView({ place: "waiting", id }, {}, false);
-    else go({ place: "waiting", id }, {}, !wide, wide ? null : "down");
+    if (replace) replaceView({ place: "waiting", id: routeId }, {}, false);
+    else go({ place: "waiting", id: routeId }, {}, !wide, wide ? null : "down");
   };
 
   const backFromHome = !wide && (history.state as { from?: string } | null)?.from === "/" && canGoBackTo("/");
@@ -1077,6 +1097,21 @@ export default function WaitingView() {
       </IconButton>
     ) : undefined;
 
+  const outcomeView =
+    outcome !== null ? (
+      <EmptyView
+        sign="waiting"
+        title={outcome.title}
+        action={
+          remainingCount > 0
+            ? { label: WAITING_WORDS.nextRequest, kind: "quiet", buttonRef: nextBtnRef, onClick: () => openNextRequest(outcome.nextKey) }
+            : undefined
+        }
+      >
+        {remainingCount > 0 ? WAITING_WORDS.moreWaiting(remainingCount, next !== null) : WAITING_WORDS.nothingElseWaiting}
+      </EmptyView>
+    ) : null;
+
   return (
     <div class="waiting-view">
       <ListDetail
@@ -1085,7 +1120,7 @@ export default function WaitingView() {
         topBarActions={wide ? stopBarActions : undefined}
         entries={ldEntries}
         activeEntry={activeEntry}
-        selectedId={selectedId}
+        selectedId={selectedKey}
         onSelect={handleSelect}
         onBackToList={handleBackToList}
         phoneTitleInBody
@@ -1103,17 +1138,17 @@ export default function WaitingView() {
         topBanner={hasTopBanner ? topBannerNode : undefined}
         wholeState={wholeState}
         empty={
-          <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
-            {outcomeText ?? WAITING_WORDS.emptySubtitle}
-          </EmptyView>
+          wide && outcomeView !== null ? (
+            outcomeView
+          ) : (
+            <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
+              {WAITING_WORDS.emptySubtitle}
+            </EmptyView>
+          )
         }
         autoSelectFirst={false}
         detailEmpty={
-          outcomeText !== null ? (
-            <div class="waiting-outcome" tabIndex={-1}>
-              <Banner tone="info">{outcomeText}</Banner>
-            </div>
-          ) : (
+          outcomeView ?? (
             <EmptyView sign="waiting" title={WAITING_WORDS.chooseTitle}>
               {WAITING_WORDS.chooseSubtitle}
             </EmptyView>
