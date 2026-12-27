@@ -80,13 +80,14 @@ export function ListDetail<K extends string>({
 
   const activeId = active?.id ?? null;
 
-  // Reload & Back focus recovery using the shared late-focus rule (PT7, UX4).
+  // Reload & Back focus recovery using the shared late-focus rule (PA7, UX4).
   const wantFocus = pendingFocusListDetail.value;
   useEffect(() => {
     if (!wide || !wantFocus || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
     if (
       !canApplyLateFocus({
+        blocked: active => detailRef.current?.contains(active) === true,
         allowed: active =>
           (listRef.current?.contains(active) ?? false) || active.classList.contains("top-bar-title"),
       })

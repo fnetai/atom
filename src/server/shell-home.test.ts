@@ -605,7 +605,9 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       return next;
     };
     const blockedChunks = new Set<string>();
-    const chunkSeen = { waiting: 0, away: 0, sheets: 0 };
+    const chunkSeen = { waiting: 0, away: 0, sheets: 0, newFile: 0 };
+    let holdNewFileFail = false;
+    let releaseNewFileFail: (() => void) | null = null;
     const proxy = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -623,10 +625,17 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         });
         if (!u.pathname.endsWith(".js")) return res;
         const body = await res.text();
-        let kind: "waiting" | "away" | "sheets" | null = null;
+        let kind: "waiting" | "away" | "sheets" | "newFile" | null = null;
         if (body.includes("home-held-settled")) kind = "waiting";
         else if (body.includes("home-away-row")) kind = "away";
         else if (body.includes("New note") && body.length < 10_000) kind = "sheets";
+        else if (body.includes("Untitled.md") && body.includes("New file")) kind = "newFile";
+        if (kind === "newFile" && holdNewFileFail) {
+          chunkSeen.newFile++;
+          holdNewFileFail = false;
+          await new Promise<void>(r => { releaseNewFileFail = r; });
+          return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+        }
         if (kind !== null && blockedChunks.has(kind)) {
           chunkSeen[kind]++;
           return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
@@ -676,12 +685,27 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       expect(await p2.until(`Boolean(document.querySelector(".banner.failure"))`)).toBe(true);
       expect(chunkSeen.sheets).toBeGreaterThanOrEqual(1);
       blockedChunks.clear();
+      // Hold the inner new-file-sheet chunk failure until Connect an agent has opened -> agent sheet stays open.
+      holdNewFileFail = true;
       expect(await p2.press("New note")).toBe(true);
-      expect(await p2.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
-      await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
-      expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && releaseNewFileFail === null; ) {
+        // timer-wait: wait for proxy to capture the inner new-file-sheet request
+        await Bun.sleep(15);
+      }
+      expect(releaseNewFileFail).not.toBeNull();
       expect(await p2.press("Connect an agent")).toBe(true);
       expect(await p2.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+      // Release the held New note failure now that Connect an agent is open -> agent sheet stays open and New note retries cleanly.
+      const release = releaseNewFileFail as (() => void) | null;
+      releaseNewFileFail = null;
+      expect(release).not.toBeNull();
+      release!();
+      await p2.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p2.evaluate<boolean>(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+      await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
+      expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await p2.press("New note")).toBe(true);
+      expect(await p2.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
       await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
       expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
     } finally {
@@ -736,10 +760,16 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         await p.evaluate(`(() => {
           window.__allowedAt = null;
           window.__allowedGoneAt = null;
+          window.__allowedActiveTag = null;
           const obs = new MutationObserver(() => {
             const el = document.querySelector('[data-held-row="${liveId}"][data-held-settled="1"]');
             if (el && el.textContent.includes("Allowed.")) {
-              if (window.__allowedAt === null) window.__allowedAt = performance.now();
+              if (window.__allowedAt === null) {
+                window.__allowedAt = performance.now();
+                requestAnimationFrame(() => {
+                  window.__allowedActiveTag = document.activeElement?.tagName ?? "";
+                });
+              }
             } else if (window.__allowedAt !== null && window.__allowedGoneAt === null) {
               window.__allowedGoneAt = performance.now();
             }
@@ -749,35 +779,64 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         })()`);
         await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
         await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-        expect(await p.until(`document.querySelector('[data-held-row="${liveId}"][data-held-settled="1"]')?.textContent?.includes("Allowed.")`)).toBe(true);
-        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-        expect(await p.evaluate<string>(`document.activeElement?.tagName ?? ""`), "focus stays inside settled row while Allowed. is shown").not.toBe("BODY");
-        expect(await p.until(`document.querySelector('[data-held-row="${liveId}"]') === null`)).toBe(true);
+        // Wait for the whole settle lifecycle to finish (never polling for the 650 ms row itself).
+        expect(await p.until(`window.__allowedGoneAt !== null`)).toBe(true);
         expect(await p.until(`document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
-        const settleObs = await p.evaluate<{ dur: number; activeTag: string }>(`(() => {
+        const settleObs = await p.evaluate<{ dur: number; settledActiveTag: string | null; activeTag: string }>(`(() => {
           window.__stopAllowedObs?.();
           return {
             dur: window.__allowedAt !== null && window.__allowedGoneAt !== null ? Math.round(window.__allowedGoneAt - window.__allowedAt) : 0,
+            settledActiveTag: window.__allowedActiveTag,
             activeTag: document.activeElement?.tagName ?? "",
           };
         })()`);
         expect(settleObs.dur, "Allowed. stays visible > 200 ms").toBeGreaterThanOrEqual(200);
+        expect(settleObs.settledActiveTag, "focus stays inside settled row while Allowed. is shown").not.toBe("BODY");
         expect(settleObs.activeTag).not.toBe("BODY");
 
-        // Single sticky ask (answered elsewhere) with refresh NOT held: message stays visible until dismissed.
+        // Single sticky ask (answered elsewhere): hold passive /api/v1/me/home refresh until settled shows,
+        // release it, wait for its answer to apply, and assert the sticky settled notice stays visible (no sleep).
         const stickyNote = await mk(adaDir, "Sticky-Only.md");
         const stickyMove = await apiReq("POST", `/api/v1/atoms/${stickyNote}/move`, { bearer: agKey, body: { parent_id: archiveDir } });
         expect(stickyMove.status).toBe(202);
         const stickyId = String((stickyMove.data.held_call as { id: string }).id);
         expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"] .button.primary') !== null`)).toBe(true);
-        expect((await apiReq("POST", `/api/v1/held-calls/${stickyId}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
-        await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] .button.primary').click()`);
-        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
-        // timer-wait: confirm passive live refresh does not unmount the sticky settled notice
-        await Bun.sleep(250);
-        expect(await p.evaluate<boolean>(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.") === true`)).toBe(true);
-        await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] button').click()`);
-        expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"]') === null`)).toBe(true);
+        await p.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.__stickyOrigFetch = orig;
+          window.__stickyHold = true;
+          window.__stickyRefreshHits = 0;
+          window.__stickyRefreshDone = false;
+          window.__stickyRelease = null;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const passive = init?.headers?.["x-atom-passive"] === "1" || init?.headers?.["X-Atom-Passive"] === "1";
+            if (url.includes("/api/v1/me/home") && passive) {
+              window.__stickyRefreshHits++;
+              if (window.__stickyHold) {
+                await new Promise(r => { window.__stickyRelease = r; });
+              }
+              const res = await orig(input, init);
+              setTimeout(() => { window.__stickyRefreshDone = true; }, 0);
+              return res;
+            }
+            return orig(input, init);
+          };
+        })()`);
+        try {
+          expect((await apiReq("POST", `/api/v1/held-calls/${stickyId}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
+          await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] .button.primary')?.click()`);
+          expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
+          expect(await p.until(`window.__stickyRefreshHits >= 1 && typeof window.__stickyRelease === "function"`)).toBe(true);
+          await p.evaluate(`window.__stickyHold = false; window.__stickyRelease();`);
+          expect(await p.until(`window.__stickyRefreshDone === true`)).toBe(true);
+          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          expect(await p.evaluate<boolean>(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.") === true`)).toBe(true);
+          await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] button').click()`);
+          expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"]') === null`)).toBe(true);
+        } finally {
+          await p.evaluate(`if (window.__stickyOrigFetch) window.fetch = window.__stickyOrigFetch;`).catch(() => {});
+        }
       } else {
         await clearWaiting();
       }

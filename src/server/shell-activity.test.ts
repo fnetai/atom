@@ -1032,6 +1032,14 @@ describe("Activity in the shell (AC8 to AC12)", () => {
   test("UX5, SH22: late activity-run-detail chunk keeps TopBar and Back while waiting, blocked, updated, and back-cancelled (390 and 1280)", async () => {
     if (!chrome) return;
     const k = atom!.kernel;
+    const lateAdmin = { name: "late-chunk-admin@atom.test", password: "late chunk admin activity password" };
+    const usersRoot = (await k.byUrn("users"))!;
+    const adminsMembers = (await k.child((await k.byUrn("group/administrators"))!.id, "members"))!;
+    const lateAdminRes = await adminApi("POST", "/api/v1/atoms", { parent_id: usersRoot.id, doc: { name: lateAdmin.name, type: "atom.user" } });
+    expect(lateAdminRes.status).toBe(201);
+    const lateAdminId = lateAdminRes.body.id as Id;
+    expect((await adminApi("PUT", `/api/v1/users/${lateAdminId}/password`, { password: lateAdmin.password, current: ADMIN.password })).status).toBe(200);
+    const lateAdminMember = await k.create({ parent_id: adminsMembers.id, doc: { name: lateAdminId, type: "atom.group.member" } });
     const runsRoot = (await k.byUrn("runs"))!;
     const entryAtom = (await k.child((await k.child((await k.byUrn("registry"))!.id, "@acme"))!.id, "act-shell"))!;
     const now = Date.now();
@@ -1069,7 +1077,15 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     let spoofUpdatedHtml = false;
     let detailChunkPath: string | null = null;
     let heldSeen = false;
+    let onChunkHeld: (() => void) | null = null;
+    let onWatchReady: (() => void) | null = null;
     const holdState: { release: (() => void) | null } = { release: null };
+    const markHeld = () => {
+      heldSeen = true;
+      const fn = onChunkHeld;
+      onChunkHeld = null;
+      fn?.();
+    };
     const releaseHold = () => {
       const fn = holdState.release;
       holdState.release = null;
@@ -1084,12 +1100,24 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       return next;
     };
 
-    const proxy = Bun.serve({
+    const proxy = Bun.serve<{ targetUrl: string; protocols: string | null; cookie: string | null; originHdr: string | null; upstream?: WebSocket; queue: string[] }>({
       hostname: "127.0.0.1",
       port: 0,
       idleTimeout: 30,
-      async fetch(req) {
+      async fetch(req, server) {
         const u = new URL(req.url);
+        if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+          const ok = server.upgrade(req, {
+            data: {
+              targetUrl: `ws://127.0.0.1:${atom!.port}${u.pathname}${u.search}`,
+              protocols: req.headers.get("sec-websocket-protocol"),
+              cookie: req.headers.get("cookie"),
+              originHdr: origin,
+              queue: [],
+            },
+          });
+          if (ok) return undefined;
+        }
         const headers = new Headers(req.headers);
         headers.set("host", `localhost:${atom!.port}`);
         if (headers.has("origin")) headers.set("origin", origin);
@@ -1108,7 +1136,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
           if (body.includes("activity-run-input")) detailChunkPath = u.pathname;
           if (detailChunkPath === u.pathname && chunkMode !== "pass") {
             if (chunkMode === "hold") {
-              heldSeen = true;
+              markHeld();
               await new Promise<void>(r => { holdState.release = r; });
               return new Response(body, { status: 200, headers: noCacheHeaders(res.headers) });
             }
@@ -1118,7 +1146,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
         }
         if (detailChunkPath !== null && u.pathname === detailChunkPath) {
           if (chunkMode === "hold") {
-            heldSeen = true;
+            markHeld();
             await new Promise<void>(r => { holdState.release = r; });
             return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
           }
@@ -1131,6 +1159,39 @@ describe("Activity in the shell (AC8 to AC12)", () => {
           return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
         }
         return res;
+      },
+      websocket: {
+        open(ws) {
+          const hdrs: Record<string, string> = { host: `localhost:${atom!.port}` };
+          if (ws.data.cookie) hdrs.cookie = ws.data.cookie;
+          if (ws.data.originHdr) hdrs.origin = ws.data.originHdr;
+          const up = new WebSocket(ws.data.targetUrl, { headers: hdrs } as never);
+          ws.data.upstream = up;
+          up.onmessage = ev => {
+            const text = String(ev.data);
+            if (onWatchReady !== null && text.includes('"kind":"ready"')) {
+              const fn = onWatchReady;
+              onWatchReady = null;
+              fn();
+            }
+            if (ws.readyState === WebSocket.OPEN) ws.send(text);
+          };
+          up.onopen = () => {
+            for (const msg of ws.data.queue) up.send(msg);
+            ws.data.queue = [];
+          };
+          up.onclose = () => {
+            if (ws.readyState === WebSocket.OPEN) ws.close();
+          };
+        },
+        message(ws, msg) {
+          const s = String(msg);
+          if (ws.data.upstream?.readyState === WebSocket.OPEN) ws.data.upstream.send(s);
+          else ws.data.queue.push(s);
+        },
+        close(ws) {
+          ws.data.upstream?.close();
+        },
       },
     });
 
@@ -1148,8 +1209,8 @@ describe("Activity in the shell (AC8 to AC12)", () => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
           el.dispatchEvent(new Event("input", { bubbles: true }));
         };
-        set(inputs[0], ${JSON.stringify(ADMIN.name)});
-        set(inputs[1], ${JSON.stringify(ADMIN.password)});
+        set(inputs[0], ${JSON.stringify(lateAdmin.name)});
+        set(inputs[1], ${JSON.stringify(lateAdmin.password)});
         document.querySelector(".sign-in form").requestSubmit();
       })()`);
       expect(await p2.until(`document.querySelector(".home-title")`)).toBe(true);
@@ -1238,10 +1299,41 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       chunkMode = "pass";
       expect(await clickWhen(p2, `[...document.querySelectorAll('.activity-detail-pane button')].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
       expect(await p2.until(`!!document.querySelector(".activity-detail-pane #activity-run-result")`)).toBe(true);
+
+      // 8) Waiting run cancelled live while activity-run-detail chunk is held -> releasing renders Cancelled state cleanly.
+      const liveCancelId = await startRunAt("plain-wait");
+      heldSeen = false;
+      const chunkHeld = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("activity-run-detail chunk was not held")), 4000);
+        onChunkHeld = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      const watchReady = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("watch ready frame did not arrive")), 4000);
+        onWatchReady = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      chunkMode = "hold";
+      await p2.go(`${proxyOrigin}/activity/runs/${liveCancelId}`);
+      expect(await p2.until(`document.querySelector('.activity-detail-pane .waiting') !== null`)).toBe(true);
+      await Promise.all([chunkHeld, watchReady]);
+      expect(heldSeen).toBe(true);
+      expect((await adminApi("POST", `/api/v1/runs/${liveCancelId}/cancel`, {})).status).toBe(200);
+      expect(await p2.until(`document.querySelector('[data-live-id="${liveCancelId}"]')?.textContent?.includes("Cancelled") === true`)).toBe(true);
+      releaseHold();
+      expect(await p2.until(`document.querySelector('.activity-detail-pane .waiting') === null && document.querySelector(".activity-detail-pane")?.textContent?.includes("Cancelled") === true`)).toBe(true);
     } finally {
+      onChunkHeld = null;
+      onWatchReady = null;
       holdState.release?.();
       await p2.close();
       proxy.stop(true);
+      if ((await k.get(lateAdminMember.id)) !== null) await k.remove(lateAdminMember.id);
+      if ((await k.get(lateAdminId)) !== null) await k.remove(lateAdminId);
     }
   }, 60_000);
 });

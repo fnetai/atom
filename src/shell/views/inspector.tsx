@@ -122,6 +122,7 @@ export function Inspector({
   preview,
   hideOpen,
   hideTitle,
+  hideAppsFailure,
 }: {
   atom: AtomSeen;
   path?: readonly AtomSeen[];
@@ -131,6 +132,7 @@ export function Inspector({
   preview?: InspectorPreview;
   hideOpen?: boolean;
   hideTitle?: boolean;
+  hideAppsFailure?: boolean;
 }) {
   // UX17: source and technical "More" start closed for each atom (keyed synchronously by atom.id).
   const [sourceFor, setSourceFor] = useState<string | null>(null);
@@ -141,6 +143,8 @@ export function Inspector({
   const showMore = (open: boolean) => setMoreFor(open ? atom.id : null);
   const [fullAtom, setFullAtom] = useState<AtomSeen | null>(null);
   const [apps, setApps] = useState<App[]>([]);
+  const [appsFailure, setAppsFailure] = useState("");
+  const [appsAttempt, setAppsAttempt] = useState(0);
   const [choosing, choose] = useState(false);
   const [failure, setFailure] = useState("");
   const [cut, setCut] = useState(true);
@@ -188,11 +192,20 @@ export function Inspector({
   useEffect(() => {
     if (!got || protectedUrn !== null) {
       setApps([]);
+      setAppsFailure("");
       return;
     }
     let gone = false;
+    setAppsFailure("");
     void resolveAppsForAtom(shown).then(found => {
-      if (!gone) setApps(found);
+      if (gone) return;
+      if (Array.isArray(found)) {
+        setApps(found);
+        setAppsFailure("");
+      } else {
+        setApps([]);
+        setAppsFailure(found.failed);
+      }
     });
     // LV6, LV7: refresh apps available for this atom passively on `apps` or `reset` notices.
     const unsub = onLiveNotice(ev => {
@@ -201,6 +214,7 @@ export function Inspector({
         if (gone) return;
         const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(shown.id)}`, { passive: true });
         if (gone || !found.ok || !found.data) return;
+        setAppsFailure("");
         setApps(prev => (JSON.stringify(prev) === JSON.stringify(found.data!.apps) ? prev : found.data!.apps));
       });
     });
@@ -208,7 +222,7 @@ export function Inspector({
       gone = true;
       unsub();
     };
-  }, [shown.id, shown.type, got, protectedUrn]);
+  }, [shown.id, shown.type, got, protectedUrn, appsAttempt]);
   // Close the "Open with" sheet if no other apps remain after a live update.
   useEffect(() => {
     if (choosing && apps.length <= 1) choose(false);
@@ -407,6 +421,11 @@ export function Inspector({
         </p>
       ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {!hideAppsFailure && appsFailure ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAppsAttempt(n => n + 1) }}>
+          {appsFailure}
+        </Banner>
+      ) : null}
       {protectedNote}
       {actions.group}
       {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={shown} /> : null}

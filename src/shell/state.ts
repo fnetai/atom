@@ -103,15 +103,21 @@ export const changedWhileReading = signal<string | null>(null);
 /** True while desktop/tablet Explorer is mounted (keeps embedded frame alive only when Explorer remains active). */
 export const embeddedExplorerActive = signal(false);
 /**
- * Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered (PT7).
+ * Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered (PA7).
  * State rule: set by navigation/store when drawing a place; cleared when consumed or refused by
  * `canApplyLateFocus`; cleared on route transitions (`address.ts`) and sign-out (`forget()`).
  */
 export const pendingFocusChosen = signal(false);
 /** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
-/** Requests Atoms to open a specific atom directly in Edit (or Read) mode once mounted (e.g. Home New note / unsaved draft). */
-export const pendingOpenMode = signal<{ id: string; mode: OpenMode; caret?: "end"; origin?: Element | null } | null>(null);
+/**
+ * Requests Atoms to open a specific atom directly in Edit (or Read, optionally with an explicit app
+ * from "Open with") once mounted.
+ * State rule: set by Home New note / Carry on draft or `executeOpenWith`; consumed once by
+ * `scheduleExplorerContent`; cleared on route transitions away from that atom (`address.ts`) and on
+ * sign-out (`forget()`).
+ */
+export const pendingOpenMode = signal<{ id: string; mode: OpenMode; app?: App; caret?: "end"; origin?: Element | null } | null>(null);
 /** LV3, UX1: folder IDs currently expanded in Explorer so live watch covers visible tree folders. */
 export const watchedFolderIds = signal<string[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
@@ -135,7 +141,7 @@ export const settingsEntry = signal<SettingsEntryId | null>(null);
 /** Part 6b: atom IDs currently named on Home (Carry on + Away samples, <= 16) watched for live rename/Bin updates. */
 export const homeWatchedAtomIds = signal<string[]>([]);
 /**
- * Requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (PT7).
+ * Requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (PA7).
  * State rule: set by navigation (`address.ts`); cleared when consumed or refused by `canApplyLateFocus`;
  * cleared on route transitions (`address.ts`) and sign-out (`forget()`).
  */
@@ -317,7 +323,7 @@ export function bumpVisit(): number {
 }
 
 /**
- * PT7, UX4: remembers the opener of a sheet across `inert={modal}` commits (e.g. `Consent`,
+ * PA7, UX4: remembers the opener of a sheet across `inert={modal}` commits (e.g. `Consent`,
  * `StopAllAgents`) and menu-to-sheet handoffs (`Rename`, `Move`, `Delete`).
  * State rule: set by `Shell` synchronously before `inert={modal}` commits (or when a menu opens
  * a sheet); consumed and cleared by `Sheet` on mount (or cleared when `modal` closes unconsumed);
@@ -341,8 +347,24 @@ export function clearSheetOpener(): void {
   rememberedSheetOpener = null;
 }
 
+/**
+ * PA7, UX4: remembers where focus stood when a navigation began so late focus only yields to a
+ * move the person made *after* starting navigation (not where focus sat before Back/Forward).
+ * State rule: set at the start of `show()` in `address.ts`; cleared on sign-out in `forget()`.
+ */
+let lateFocusOrigin: Element | null = null;
+
+export function noteLateFocusOrigin(el: Element | null): void {
+  lateFocusOrigin = el;
+}
+
+export function getLateFocusOrigin(): Element | null {
+  return lateFocusOrigin;
+}
+
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
+  lateFocusOrigin = null;
   clearSheetOpener();
   frameHooks.cancelOpenings?.();
   frameHooks.teardown?.();

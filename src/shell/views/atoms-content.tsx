@@ -19,11 +19,13 @@ import {
   staleRefreshingIds,
 } from "../atoms-store";
 import { plainShown } from "../changing";
+import { VIEW_GONE } from "../common-words";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { isFolder } from "../kinds";
+import { canApplyLateFocus } from "../late-focus";
 import { nameOf, rowByOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
-import { chosenAtom, currentVisit, frameLeft, opened, way, type AtomSeen } from "../state";
+import { adoptPendingEditOrigin, chosenAtom, currentVisit, frameLeft, hasPendingEditFocus, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Pane, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { DraftBar } from "../ui/draft-bar";
@@ -75,6 +77,26 @@ export function AtomsContent({
     setFailure("");
     setBusy(false);
   }, [atom?.id, open?.frame]);
+
+  // PA7, UX4: when an unconsented Open with notice mounts and focus fell to body (e.g. from a row menu),
+  // move focus to its button so the second press is keyboard-ready without stealing focus from Explorer arrows.
+  const isUnconsented = atom !== null && state.kind === "unconsented" && state.atom.id === atom.id;
+  useEffect(() => {
+    if (!isUnconsented) return;
+    setTimeout(() => {
+      if (
+        !canApplyLateFocus({
+          fromStart: false,
+          allowed: active =>
+            active.closest(".open-surface .explorer-back") !== null ||
+            (openSurface && active.classList.contains("top-bar-title")),
+        })
+      ) {
+        return;
+      }
+      document.querySelector<HTMLElement>(".explorer-unconsented button")?.focus({ preventScroll: true });
+    });
+  }, [isUnconsented, openSurface, atom?.id]);
 
   useLayoutEffect(() => {
     if (open === null || left || boxRef.current === null) {
@@ -156,8 +178,10 @@ export function AtomsContent({
     setBusy(false);
     if (res.kind === "failed") {
       setFailure(res.message);
-      clearAppsTypeCache();
-      scheduleExplorerContent(state.atom, true);
+      if (res.message !== VIEW_GONE) {
+        clearAppsTypeCache();
+        scheduleExplorerContent(state.atom, true);
+      }
     }
   };
 
@@ -293,7 +317,7 @@ export function AtomsContent({
               <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); scheduleExplorerContent(atom, true); } }}>
                 {state.message}
               </Banner>
-              <Inspector key={atom.id} atom={atom} path={atomPath} hideOpen hideTitle />
+              <Inspector key={atom.id} atom={atom} path={atomPath} hideOpen hideTitle hideAppsFailure />
             </Pane>
           )
         ) : state.kind === "no-app" && state.atom.id === atom.id ? (
@@ -325,12 +349,16 @@ export function AtomsOpenSurface() {
     if (target !== null) scheduleExplorerContent(target, true);
   }, [target?.id]);
 
-  // PT7, UX4: Forward or interactive open into the Open surface ends focus on a real control, never document.body.
+  // PA7, UX4: Forward or interactive open into the Open surface ends focus on a real control, never document.body.
   useEffect(() => {
     if (currentVisit() <= 1) return;
     const cur = document.activeElement;
     if (cur === null || cur === document.body || cur === document.documentElement) {
-      document.querySelector<HTMLElement>(".open-surface .explorer-back")?.focus({ preventScroll: true });
+      const back = document.querySelector<HTMLElement>(".open-surface .explorer-back");
+      back?.focus({ preventScroll: true });
+      if (back !== null && hasPendingEditFocus() && document.activeElement === back) {
+        adoptPendingEditOrigin(back);
+      }
     }
   }, [target?.id]);
 

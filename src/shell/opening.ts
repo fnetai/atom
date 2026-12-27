@@ -89,7 +89,7 @@ const appById = new Map<string, App>();
 const pendingKeeps = new Map<string, Set<PendingKeep>>();
 const abortedKeepFrames = new Map<string, Set<string>>();
 const appsByType = new Map<string, App[]>();
-const appsByTypeInFlight = new Map<string, Promise<App[]>>();
+const appsByTypeInFlight = new Map<string, Promise<App[] | { failed: string }>>();
 
 function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
   if (storeHooks !== null) {
@@ -159,8 +159,8 @@ function keepConsent(appId: string, frame: string): Promise<void> {
   return entry.promise;
 }
 
-/** Resolves apps that open `atom` (in SH12 order), caching by `atom.type` until apps change or sign-out. */
-export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[]> {
+/** Resolves apps that open `atom` (in SH12 order), caching successes by `atom.type` until apps change or sign-out. */
+export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[] | { failed: string }> {
   if (!readable(atom)) return [];
   const cached = appsByType.get(atom.type);
   if (cached !== undefined) {
@@ -170,14 +170,19 @@ export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[]> {
   const pending = appsByTypeInFlight.get(atom.type);
   if (pending !== undefined) return pending;
   const who = me.value?.id ?? null;
-  const p = api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true }).then(res => {
-    if (me.value?.id !== who) return [];
-    if (appsByTypeInFlight.get(atom.type) === p) appsByTypeInFlight.delete(atom.type);
-    if (!res.ok || res.data === null) return [];
-    for (const app of res.data.apps) appById.set(app.id, app);
-    appsByType.set(atom.type, res.data.apps);
-    return res.data.apps;
-  });
+  const p = api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true }).then(
+    (res): App[] | { failed: string } => {
+      if (appsByTypeInFlight.get(atom.type) === p) appsByTypeInFlight.delete(atom.type);
+      if (me.value?.id !== who) return [];
+      if (!res.ok || res.data === null) {
+        if (res.status === 404 || res.status === 403) return { failed: VIEW_GONE };
+        return { failed: res.status === 0 ? said("network.failed") : said(res.data?.error) };
+      }
+      for (const app of res.data.apps) appById.set(app.id, app);
+      appsByType.set(atom.type, res.data.apps);
+      return res.data.apps;
+    },
+  );
   appsByTypeInFlight.set(atom.type, p);
   return p;
 }

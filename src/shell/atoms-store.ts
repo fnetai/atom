@@ -1210,7 +1210,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   if (pending !== null && pending.id === atom.id) {
     pendingOpenMode.value = null;
     if (pending.mode === "edit") requestFocusEditFrame(atom.id, pending.origin);
-    void openContentMode(atom, pending.mode, undefined, undefined, pending.caret);
+    void openContentMode(atom, pending.mode, pending.app, undefined, pending.caret);
     return;
   }
   changedWhileReading.value = null;
