@@ -14,6 +14,7 @@ import {
   infoOpen,
   openAtom,
   pendingFocusChosen,
+  pendingFocusTarget,
   pendingFocusViewBtn,
   searchingChosen,
   selectAtom,
@@ -194,6 +195,10 @@ export interface PlaceFocusSpec {
 export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   const wantFocus = pendingFocusChosen.value;
   const focusSeq = focusChosenSeq.value;
+  const targetWish = pendingFocusTarget.value;
+  const currentWayId = way.value.at(-1)?.id ?? null;
+  const currentFocusId = focusOn.value?.id ?? null;
+  const isFocusShown = focusShown.value;
   const askClosed = asking.value === null;
   const wide = atomsWide.value;
   const isSeeking = seeking.value;
@@ -203,12 +208,31 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   const specRef = useRef(spec);
   specRef.current = spec;
   useEffect(() => {
-    if (!wantFocus || !wide || !pendingFocusChosen.value) return;
+    if (!wantFocus || !wide || !pendingFocusChosen.value) {
+      if (!pendingFocusChosen.value && pendingFocusTarget.value !== null) {
+        pendingFocusTarget.value = null;
+      }
+      return;
+    }
+    const expected = pendingFocusTarget.value;
+    if (expected !== null) {
+      if (typeof location !== "undefined" && expected.expectedPath !== location.pathname) {
+        pendingFocusTarget.value = null;
+      } else if (
+        currentWayId !== expected.wayId ||
+        currentFocusId !== expected.focusId ||
+        (expected.focusId !== null && !isFocusShown)
+      ) {
+        // The drawn list is not the place gone to yet (e.g. a View Transition is about to swap it).
+        return;
+      }
+    }
     const { hidden, loading, containerRef, scrollContainerRef, resolveTarget } = specRef.current;
     if (hidden) return;
     const container = containerRef.current;
     if (!canMovePlaceFocus(container)) {
       pendingFocusChosen.value = false;
+      pendingFocusTarget.value = null;
       return;
     }
     if (isSeeking || isSearchingChosen || !hasLevels || awaitingWay || loading) return;
@@ -216,6 +240,7 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
 
     const target = resolveTarget();
     pendingFocusChosen.value = false;
+    pendingFocusTarget.value = null;
 
     if (target === null) {
       container.focus({ preventScroll: true });
@@ -247,7 +272,7 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
         else requestAnimationFrame(focusAfterScroll);
       });
     }
-  }, [wantFocus, focusSeq, askClosed, wide, isSeeking, isSearchingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
+  }, [wantFocus, focusSeq, targetWish, currentWayId, currentFocusId, isFocusShown, askClosed, wide, isSeeking, isSearchingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */

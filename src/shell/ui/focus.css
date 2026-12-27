@@ -61,7 +61,7 @@
 }
 
 .shell.focus .shell-update-banner {
-  padding: max(var(--space-3), env(safe-area-inset-top)) var(--focus-pad-right) 0 var(--focus-pad-left);
+  padding: max(var(--space-3), var(--focus-pad-top)) var(--focus-pad-right) 0 var(--focus-pad-left);
 }
 
 .shell.focus .shell-update-banner .banner {
@@ -187,6 +187,10 @@
   view-transition-name: focus-sheet;
 }
 
+:root[data-move="focus"] .main .focus-sheet .top-bar {
+  view-transition-name: none;
+}
+
 :root[data-move="focus"] .frame-host:has(> iframe[data-frame-state="shown"]) {
   view-transition-name: focus-frame;
 }
@@ -200,21 +204,16 @@
 }
 
 @media (max-width: 43.74em) {
-  .focus-desk.focus-on::before {
+  .shell.narrow.focus .main::before {
     content: "";
     position: sticky;
     top: 0;
-    z-index: 3;
+    z-index: 4;
     display: block;
     height: var(--focus-pad-top);
-    margin: calc(-1 * var(--focus-pad-top)) calc(-1 * var(--focus-pad-right)) 0 calc(-1 * var(--focus-pad-left));
+    margin-bottom: calc(-1 * var(--focus-pad-top));
     background: var(--desk);
-    pointer-events: none;
     flex-shrink: 0;
-  }
-
-  .shell-update-banner + .focus-desk.focus-on::before {
-    display: none;
   }
 
   .focus-desk.focus-on .top-bar {

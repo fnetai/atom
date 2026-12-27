@@ -681,4 +681,64 @@ describe("Focus Atoms integration", () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  test("resolveShortcutFocusTarget handles chosen folder, file fallback, protected folder, and unloaded choice", async () => {
+    const KINDS_MOD = "../shell/kinds";
+    const { resolveShortcutFocusTarget } = (await import(KINDS_MOD)) as {
+      resolveShortcutFocusTarget: (
+        path: readonly Record<string, unknown>[],
+        cId: string | null,
+        chosen: Record<string, unknown> | null,
+      ) => { atom: Record<string, unknown>; path: Record<string, unknown>[] } | null;
+    };
+    const root = { id: "Dir000000001", name: "My Atoms", type: "atom.user.directory", updated_at: "2026-01-01T00:00:00Z" };
+    const sub = { id: "Fol000000001", name: "Renovation", type: "atom.folder", parent_id: root.id, updated_at: "2026-01-01T00:00:00Z" };
+    const file = { id: "Doc000000001", name: "Plan.md", type: "atom.file.markdown", parent_id: root.id, updated_at: "2026-01-01T00:00:00Z" };
+    const sys = { id: "Sys000000001", name: "system", type: "atom.folder", urn: "system" };
+    const vault = { id: "Vlt000000001", name: "vault", type: "atom.folder", urn: "vault", parent_id: sys.id, updated_at: "2026-01-01T00:00:00Z" };
+
+    // Chosen focusable folder (child of standing folder) targets that folder.
+    expect(resolveShortcutFocusTarget([root], sub.id, sub)).toEqual({ atom: sub, path: [root, sub] });
+    // Chosen focusable folder already at end of way (Columns) keeps the same path without duplicating it.
+    expect(resolveShortcutFocusTarget([root, sub], sub.id, sub)).toEqual({ atom: sub, path: [root, sub] });
+    // Chosen file falls back to the standing focusable folder.
+    expect(resolveShortcutFocusTarget([root], file.id, file)).toEqual({ atom: root, path: [root] });
+    // Chosen protected folder falls back to the standing focusable folder (or null when standing is not focusable).
+    expect(resolveShortcutFocusTarget([root], vault.id, vault)).toEqual({ atom: root, path: [root] });
+    expect(resolveShortcutFocusTarget([sys], vault.id, vault)).toBeNull();
+    // While chosen item is still loading (chosenId set, chosenAtom null or mismatched), returns null instead of focusing standing folder.
+    expect(resolveShortcutFocusTarget([root], sub.id, null)).toBeNull();
+    expect(resolveShortcutFocusTarget([root], sub.id, file)).toBeNull();
+    // With nothing chosen, targets the standing focusable folder.
+    expect(resolveShortcutFocusTarget([root], null, null)).toEqual({ atom: root, path: [root] });
+    expect(resolveShortcutFocusTarget([sys, vault], null, null)).toBeNull();
+  });
+
+  test("motion.ts skips startViewTransition when document.hidden is true", async () => {
+    const MOTION_MOD = "../shell/motion";
+    const motion = (await import(MOTION_MOD)) as {
+      move: (direction: "down" | "up" | "focus" | null, change: () => unknown) => void;
+    };
+    const docRec = fakeDoc as Record<string, unknown>;
+    const prevStart = docRec.startViewTransition;
+    const prevHidden = Object.getOwnPropertyDescriptor(fakeDoc, "hidden");
+    let vtCalls = 0;
+    let ran = false;
+    docRec.startViewTransition = () => {
+      vtCalls++;
+      return { finished: Promise.resolve(), skipTransition: () => {} };
+    };
+    Object.defineProperty(fakeDoc, "hidden", { value: true, configurable: true });
+    try {
+      motion.move("focus", () => {
+        ran = true;
+      });
+      expect(ran).toBe(true);
+      expect(vtCalls).toBe(0);
+    } finally {
+      docRec.startViewTransition = prevStart;
+      if (prevHidden) Object.defineProperty(fakeDoc, "hidden", prevHidden);
+      else delete docRec.hidden;
+    }
+  });
 });

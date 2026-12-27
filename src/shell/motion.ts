@@ -27,6 +27,7 @@ export function drop(): void {
 /** Whether a move is to be seen: the browser draws it, more than no time is given to it, and stacks only slide below columns. */
 function seen(direction: Move): boolean {
   if (typeof document.startViewTransition !== "function") return false;
+  if (document.hidden) return false;
   if (direction !== "focus" && columns.value) return false;
   return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--push")) > 0;
 }

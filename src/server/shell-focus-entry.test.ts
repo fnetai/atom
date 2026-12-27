@@ -266,13 +266,22 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       await expectFocus(p, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(planFileId)}`, { label: "Plan.md row focused" });
       await pressKey(p, "Enter", "Enter", 13);
       expect(await p.until(`document.querySelector(".explorer-content, .app-view") !== null`)).toBe(true);
+      // M2: while the shell holds focus on an open file, ⌥F falls back to the standing folder (Renovation).
+      await pressKey(p, "f", "KeyF", 70, 1);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".focus-title")?.textContent.trim() === "Renovation"`)).toBe(true);
+      await pressKey(p, "f", "KeyF", 70, 1);
+      expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null`)).toBe(true);
+      // PA7: inside an app's focused iframe, ⌥F does nothing.
+      expect(await p.until(`document.querySelector(".frame-host iframe[data-frame-state='shown']") !== null`)).toBe(true);
+      await p.evaluate(`document.querySelector(".frame-host iframe[data-frame-state='shown']")?.focus()`);
+      await nextFrames(p, 2);
       await pressKey(p, "f", "KeyF", 70, 1);
       await nextFrames(p, 2);
       expect(await p.evaluate<boolean>(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(false);
     }
   }, 45_000);
 
-  test("neighbour menu loads lazily, filters to folders, retries in place, switches in one step, Show all leaves Focus, and root is plain heading", async () => {
+  test("neighbour menu loads lazily, filters to folders, retries in place, switches in one step, Show in My Atoms leaves Focus, and root is plain heading", async () => {
     const p = page!;
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
     await p.go(`${origin}/atoms/${renovationId}`);
@@ -292,7 +301,7 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       await nextFrames(p, 2);
       expect(await p.evaluate<number>(`window.__parentChildrenReqs`)).toBe(0);
 
-      // Open menu -> only folders, Renovation checked, Show all present.
+      // Open menu -> only folders, Renovation checked, Show in My Atoms present.
       expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`)).toBe(true);
       expect(await p.until(`document.querySelector(".atom-menu") !== null && document.querySelectorAll('.atom-menu [role="menuitemcheckbox"]').length === 2`)).toBe(true);
       expect(await p.evaluate<number>(`window.__parentChildrenReqs`)).toBeGreaterThanOrEqual(1);
@@ -559,4 +568,97 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       proxy.stop(true);
     }
   }, 45_000);
+
+  test("with motion on, focus lands on the right row across Show in My Atoms, row menu Focus, and ⌥F", async () => {
+    const p = page!;
+    await p.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+    });
+    await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelector(".sign-in, .home-title") !== null`)).toBe(true);
+    if (await p.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+      await signIn(p, origin);
+    }
+
+    const waitTransitionDone = async () => {
+      await p.until(`!document.documentElement.hasAttribute("data-move")`);
+      await nextFrames(p, 2);
+    };
+
+    try {
+      // 1 & 2. "Show in My Atoms" in Columns, List, Tiles, and Explorer -> Renovation row focused (never body, never wrong row).
+      for (const view of ["columns", "list", "tiles", "explorer"] as const) {
+        await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
+        await p.go(`${origin}/atoms/${renovationId}`);
+        expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector('.view-switch-btn[data-view="${view}"]') !== null`)).toBe(true);
+        const sel = `[data-tree-id="${renovationId}"], [data-list-id="${renovationId}"], [data-col-id="${renovationId}"], [role="option"][data-live-id="${renovationId}"]`;
+        expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="${view}"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector('.view-switch-btn[data-view="${view}"]')?.getAttribute("aria-pressed") === "true" && document.querySelector(".focus-title-btn") !== null`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`)).toBe(true);
+        expect(await p.until(`[...document.querySelectorAll('.atom-menu [role="menuitem"]')].some(e => e.textContent.trim() === "Show in My Atoms")`)).toBe(true);
+        expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.trim() === "Show in My Atoms")`)).toBe(true);
+        expect(await p.until(`document.querySelector(".side-bar") !== null && history.state?.chosen === ${JSON.stringify(renovationId)}`)).toBe(true);
+        await waitTransitionDone();
+        await expectFocus(
+          p,
+          `document.activeElement?.matches(${JSON.stringify(sel)}) === true`,
+          { label: `Renovation row focused after Show in My Atoms in ${view} with motion on` },
+        );
+      }
+
+      // 3. Row menu Focus in Columns (with Renovation chosen) -> first row inside Renovation focused (never body).
+      await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
+      await p.go(`${origin}/atoms`);
+      expect(await p.until(`document.querySelector('.view-switch-btn[data-view="columns"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-col-id="${renovationId}"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-col-id="${renovationId}"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-col-id="${renovationId}"]')?.classList.contains("selected") === true`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-col-id="${renovationId}"]')?.closest(".col-row-wrap")?.querySelector(".row-dots-btn")`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-action="focus"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-action="focus"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)}`)).toBe(true);
+      await waitTransitionDone();
+      await expectFocus(
+        p,
+        `document.activeElement?.hasAttribute("data-col-id") === true && document.activeElement?.getAttribute("data-col-id") !== ${JSON.stringify(renovationId)}`,
+        { label: "first row inside Renovation focused after row menu Focus in Columns with motion on" },
+      );
+
+      // 4. ⌥F with folder chosen in Columns (macOS) -> first row inside Renovation focused (never body).
+      if (process.platform === "darwin") {
+        await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
+        await p.go(`${origin}/atoms`);
+        expect(await p.until(`document.querySelector('[data-col-id="${renovationId}"]') !== null`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('[data-col-id="${renovationId}"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector('[data-col-id="${renovationId}"]')?.classList.contains("selected") === true`)).toBe(true);
+        await pressKey(p, "f", "KeyF", 70, 1);
+        expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)}`)).toBe(true);
+        await waitTransitionDone();
+        await expectFocus(
+          p,
+          `document.activeElement?.hasAttribute("data-col-id") === true && document.activeElement?.getAttribute("data-col-id") !== ${JSON.stringify(renovationId)}`,
+          { label: "first row inside Renovation focused after Alt/Opt+F in Columns with motion on" },
+        );
+
+        // ⌥F with Renovation chosen in List while standing in My Atoms enters Focus on Renovation (not My Atoms).
+        await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
+        await p.go(`${origin}/atoms`);
+        expect(await p.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector('[data-list-id="${renovationId}"]') !== null`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('[data-list-id="${renovationId}"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector('[data-list-id="${renovationId}"]')?.getAttribute("aria-selected") === "true"`)).toBe(true);
+        await pressKey(p, "f", "KeyF", 70, 1);
+        expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && location.pathname === ${JSON.stringify(`/atoms/${renovationId}`)}`)).toBe(true);
+        await waitTransitionDone();
+        expect(await p.evaluate<string>(`document.querySelector("h1.focus-title")?.textContent?.trim() ?? ""`)).toBe("Renovation");
+      }
+    } finally {
+      await p.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+      });
+    }
+  }, 60_000);
 });

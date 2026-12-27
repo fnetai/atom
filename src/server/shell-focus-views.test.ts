@@ -130,6 +130,14 @@ beforeAll(async () => {
     })).data.id,
   ) as Id;
 
+  for (let i = 1; i <= 24; i++) {
+    await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: kitchenId, doc: { name: `Item ${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: `# Item ${i}\n` } },
+    });
+  }
+
   page = await openChrome(chrome, { finePointer: true });
 }, 60_000);
 
@@ -302,28 +310,75 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Leave Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") === null && document.querySelector(".tab-bar") !== null`)).toBe(true);
 
-    // Re-enter Focus via "…" More -> navigate back to Kitchen -> open Budget Plan.md on Phone -> single h1 (desk head).
+    // Re-enter Focus via sessionStorage -> navigate back to Kitchen -> open Budget Plan.md on Phone -> single h1 (desk head).
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
     await p.go(`${origin}/atoms/${kitchenId}`);
-    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelectorAll(".phone-atom-row").length >= 1`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelectorAll(".phone-atom-row").length >= 20`)).toBe(true);
 
-    // M3: Phone notch safe-area (47 px top inset): scrolled sticky top-bar stays below notch & hit-testable, waiting holder clears bar.
+    // Scrolled phone notch safe-area (47 px top inset): sticky strip blocks row hits inside top 47 px with and without update banner.
     await p.evaluate(`document.documentElement.style.setProperty("--focus-pad-top", "47px")`);
-    await nextFrames(p, 2);
-    const notchGeom = await p.evaluate<{ barTop: number; barBottom: number; holderTop: number; hitInsideBar: boolean }>(`(() => {
-      const bar = document.querySelector(".focus-desk.focus-on .top-bar");
-      const btn = bar.querySelector("button");
-      const br = bar.getBoundingClientRect();
-      const btnR = btn.getBoundingClientRect();
-      const hit = document.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
-      const holder = document.querySelector(".actions-waiting-holder");
-      const hr = holder ? holder.getBoundingClientRect() : { top: br.bottom };
-      return { barTop: Math.round(br.top), barBottom: Math.round(br.bottom), holderTop: Math.round(hr.top), hitInsideBar: bar.contains(hit) };
+    await p.evaluate(`(() => {
+      const scroller = document.querySelector(".shell.narrow.focus .main") ?? document.scrollingElement;
+      if (scroller && scroller.scrollHeight > scroller.clientHeight) scroller.scrollTop = 200;
+      window.scrollTo(0, 200);
     })()`);
+    await nextFrames(p, 2);
+    const checkNotch = () =>
+      p.evaluate<{
+        scrolled: number;
+        barTop: number;
+        barBottom: number;
+        holderTop: number;
+        hitInsideBar: boolean;
+        notchHitRow: boolean;
+      }>(`(() => {
+        const scroller = document.querySelector(".shell.narrow.focus .main");
+        const scrolled = Math.max(window.scrollY, scroller?.scrollTop ?? 0);
+        const bar = document.querySelector(".focus-desk.focus-on .top-bar");
+        const btn = bar.querySelector("button");
+        const br = bar.getBoundingClientRect();
+        const btnR = btn.getBoundingClientRect();
+        const hit = document.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+        const notchHit = document.elementFromPoint(195, 20);
+        const holder = document.querySelector(".actions-waiting-holder");
+        const hr = holder ? holder.getBoundingClientRect() : { top: br.bottom };
+        return {
+          scrolled,
+          barTop: Math.round(br.top),
+          barBottom: Math.round(br.bottom),
+          holderTop: Math.round(hr.top),
+          hitInsideBar: bar.contains(hit),
+          notchHitRow: Boolean(notchHit?.closest(".phone-atom-row")),
+        };
+      })()`);
+    const notchGeom = await checkNotch();
+    expect(notchGeom.scrolled).toBeGreaterThanOrEqual(47);
     expect(notchGeom.barTop).toBeGreaterThanOrEqual(46);
     expect(notchGeom.hitInsideBar).toBe(true);
     expect(notchGeom.holderTop).toBeGreaterThanOrEqual(notchGeom.barBottom - 1);
-    await p.evaluate(`document.documentElement.style.removeProperty("--focus-pad-top")`);
+    expect(notchGeom.notchHitRow).toBe(false);
+
+    // Same guarantee when .shell-update-banner is shown above .focus-desk.
+    await p.evaluate(`(() => {
+      const main = document.querySelector(".shell.narrow.focus .main");
+      const banner = document.createElement("div");
+      banner.className = "shell-update-banner";
+      banner.dataset.testNotch = "1";
+      banner.textContent = "Update available";
+      main.insertBefore(banner, main.querySelector(".focus-desk"));
+      main.scrollTop = 200;
+      window.scrollTo(0, 200);
+    })()`);
+    await nextFrames(p, 2);
+    const notchWithBanner = await checkNotch();
+    expect(notchWithBanner.notchHitRow).toBe(false);
+    await p.evaluate(`(() => {
+      document.querySelector('[data-test-notch="1"]')?.remove();
+      document.documentElement.style.removeProperty("--focus-pad-top");
+      const main = document.querySelector(".shell.narrow.focus .main");
+      if (main) main.scrollTop = 0;
+      window.scrollTo(0, 0);
+    })()`);
 
     expect(await clickWhen(p, `[...document.querySelectorAll(".phone-atom-row")].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
     expect(await p.until(`document.querySelector(".phone-read") !== null`)).toBe(true);

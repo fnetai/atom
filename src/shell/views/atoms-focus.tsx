@@ -3,7 +3,7 @@
 
 import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
-import { _nav, currentPos, canBackLeaveFocus, go, here } from "../address";
+import { _nav, addressOf, currentPos, canBackLeaveFocus, go, here } from "../address";
 import { announce, asShown, onSignOutClean, plainShown } from "../announce";
 import { api } from "../api";
 import { clearSelection, isMacPlatform, selectedIds, type AtomActionTarget } from "../atoms-actions";
@@ -14,9 +14,10 @@ import {
   focusChosenSeq,
   getFolderEntry,
   pendingFocusChosen,
+  pendingFocusTarget,
   sortAtoms,
 } from "../atoms-store";
-import { focusHead, focusedAtomOn, focusShown } from "../focus";
+import { focusHead, focusedAtomOn, focusShown, setFocus } from "../focus";
 import { isFocusActionCurrent, type FocusActionGuard } from "../focus-load";
 import { canFocusFolder, isProtectedFolder, readable, resolveShortcutFocusTarget } from "../kinds";
 import { nameOf } from "../names";
@@ -65,7 +66,8 @@ function buildTargetWay(target: AtomActionTarget): AtomSeen[] {
 /** Enters Focus on `target` in one step (way known before `go`, zero waiting flash). */
 export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGuard): Promise<void> {
   const check: FocusActionGuard = guard ?? { visit: currentVisit(), who: me.value?.id ?? null };
-  if (!check.who || !isFocusActionCurrent(check) || atomsBin.value || !canFocusFolder(target.atom, target.path.at(-2))) return;
+  const who = check.who;
+  if (!who || !isFocusActionCurrent(check) || atomsBin.value || !canFocusFolder(target.atom, target.path.at(-2))) return;
 
   await prepareFocus();
   if (!isFocusActionCurrent(check) || atomsBin.value) return;
@@ -75,12 +77,12 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
   const chosen = alreadyHere ? chosenId.value : null;
   const open = alreadyHere ? atomsOpen.value : false;
   const nextWay = buildTargetWay(target);
-  pendingFocusChosen.value = chosen !== null;
-  if (chosen !== null) focusChosenSeq.value++;
+  const targetView = { place: "atoms" as const, id: target.atom.id };
+  const targetPath = addressOf(targetView);
 
   go(
-    { place: "atoms", id: target.atom.id },
-    { chosen, open, focus: [target.atom.id, check.who] },
+    targetView,
+    { chosen, open, focus: [target.atom.id, who] },
     chosen === null,
     "focus",
     scrolled(),
@@ -93,6 +95,11 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
           chosenAtom.value = null;
           atomsOpen.value = false;
         }
+        setFocus([target.atom.id, who]);
+        pendingFocusChosen.value = chosen !== null;
+        pendingFocusTarget.value =
+          chosen !== null ? { expectedPath: targetPath, wayId: target.atom.id, focusId: target.atom.id } : null;
+        if (chosen !== null) focusChosenSeq.value++;
       });
       void ensureFolderLoaded(target.atom.id);
     },
@@ -120,11 +127,17 @@ export function leaveFocus(): void {
     return;
   }
   const chosen = chosenId.value;
-  if (chosen !== null) {
-    pendingFocusChosen.value = true;
-    focusChosenSeq.value++;
-  }
-  go(here(), { chosen, open: atomsOpen.value, focus: null }, chosen === null, "focus");
+  const targetView = here();
+  const targetPath = addressOf(targetView);
+  go(targetView, { chosen, open: atomsOpen.value, focus: null }, chosen === null, "focus", scrolled(), () => {
+    batch(() => {
+      setFocus(null);
+      pendingFocusChosen.value = chosen !== null;
+      pendingFocusTarget.value =
+        chosen !== null ? { expectedPath: targetPath, wayId: way.value.at(-1)?.id ?? null, focusId: null } : null;
+      if (chosen !== null) focusChosenSeq.value++;
+    });
+  });
 }
 
 /** Resolves the folder targeted by ⌥F when Focus is off (chosen folder, else standing folder). */
@@ -241,9 +254,20 @@ export function AtomsFocusHead() {
               onSelect: () => {
                 focusEntry = null;
                 announce("Left Focus");
-                pendingFocusChosen.value = true;
-                focusChosenSeq.value++;
-                go({ place: "atoms", id: parent.id }, { chosen: focused.id, open: false, focus: null }, false, "focus");
+                const targetView = { place: "atoms" as const, id: parent.id };
+                const targetPath = addressOf(targetView);
+                go(targetView, { chosen: focused.id, open: false, focus: null }, false, "focus", scrolled(), () => {
+                  batch(() => {
+                    way.value = parentPath;
+                    chosenId.value = focused.id;
+                    chosenAtom.value = focused;
+                    atomsOpen.value = false;
+                    setFocus(null);
+                    pendingFocusChosen.value = true;
+                    pendingFocusTarget.value = { expectedPath: targetPath, wayId: parent.id, focusId: null };
+                    focusChosenSeq.value++;
+                  });
+                });
               },
             }
           : undefined
@@ -254,7 +278,6 @@ export function AtomsFocusHead() {
         const chosen = neighbourAtomsRef.current.get(id);
         const nextWay = chosen !== undefined ? [...parentPath, chosen] : null;
         focusEntry = null;
-        pendingFocusChosen.value = false;
         const chosenName = chosen !== undefined ? nameOf(chosen) : displayName;
         go(
           { place: "atoms", id },
@@ -262,18 +285,21 @@ export function AtomsFocusHead() {
           true,
           "focus",
           scrolled(),
-          nextWay !== null
-            ? () => {
-                batch(() => {
-                  expandWayFolders(nextWay);
-                  way.value = nextWay;
-                  chosenId.value = null;
-                  chosenAtom.value = null;
-                  atomsOpen.value = false;
-                });
-                void ensureFolderLoaded(id);
+          () => {
+            batch(() => {
+              setFocus([id, who]);
+              pendingFocusChosen.value = false;
+              pendingFocusTarget.value = null;
+              if (nextWay !== null) {
+                expandWayFolders(nextWay);
+                way.value = nextWay;
+                chosenId.value = null;
+                chosenAtom.value = null;
+                atomsOpen.value = false;
               }
-            : undefined,
+            });
+            if (nextWay !== null) void ensureFolderLoaded(id);
+          },
         );
         announce(`Focus on ${asShown(chosenName)}`);
       }}

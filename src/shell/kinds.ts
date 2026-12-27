@@ -96,13 +96,14 @@ export function iconKindOf(atom: AtomSeen, parent?: AtomSeen): AtomIconKind {
   return "document";
 }
 
-/** Resolves the folder targeted by ⌥F: chosen focusable folder, else the folder one stands in. */
+/** Resolves the folder targeted by ⌥F: chosen focusable folder, else the folder one stands in (null while chosen atom is still loading). */
 export function resolveShortcutFocusTarget(
   path: readonly AtomSeen[],
   cId: string | null,
   chosen: AtomSeen | null,
 ): { atom: AtomSeen; path: AtomSeen[] } | null {
-  if (cId !== null && chosen !== null && chosen.id === cId) {
+  if (cId !== null) {
+    if (chosen === null || chosen.id !== cId) return null;
     const atEnd = path.at(-1)?.id === chosen.id;
     const parent = atEnd ? path.at(-2) : path.at(-1);
     const targetPath = atEnd ? [...path] : [...path, chosen];
