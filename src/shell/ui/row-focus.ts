@@ -15,10 +15,16 @@ export function focusRow(container: HTMLElement | null, attr: string, id: string
   awaited = null;
   if (take()) return;
   awaited = id;
+  // Where the focus goes elsewhere before that frame (an arrow into another column), this row is no longer meant.
+  const forget = () => {
+    document.removeEventListener("focusin", forget, true);
+    if (awaited === id) awaited = null;
+  };
+  document.addEventListener("focusin", forget, true);
   requestAnimationFrame(() => {
-    if (awaited !== id) return;
-    awaited = null;
-    take();
+    const waits = awaited === id;
+    forget();
+    if (waits) take();
   });
 }
 

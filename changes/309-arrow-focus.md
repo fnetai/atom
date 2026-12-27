@@ -1,1 +1,1 @@
-- In List, Columns and Tiles, a key pressed quickly after an arrow now always acts on the item you just chose. Before, on a slow moment, ⌘⌫ or F2 could still act on the one before it, and quick arrow presses could be lost.
+- In Explorer, List, Columns and Tiles, a key pressed right after an arrow now always acts on the item you just chose. Before, if you were quick, Rename or Move to Bin could act on the item before it, and some arrow presses were lost.

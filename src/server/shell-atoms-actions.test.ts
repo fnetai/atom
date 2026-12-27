@@ -868,19 +868,19 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await setEnv(1280, 800, false);
       await signInAs(rootToken);
       const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
-      const key = async (name: string, code: number, modifiers = 0) => {
-        await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
-        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code, modifiers });
-      };
       const views = [
-        { view: "list", attr: "data-list-id", next: ["ArrowDown", 40], far: true },
-        { view: "tiles", attr: "data-tile-id", next: ["ArrowRight", 39], far: true },
-        { view: "columns", attr: "data-col-id", next: ["ArrowDown", 40], far: true },
+        { view: "list", attr: "data-list-id", next: "ArrowDown", far: true },
+        { view: "tiles", attr: "data-tile-id", next: "ArrowRight", far: true },
+        { view: "columns", attr: "data-col-id", next: "ArrowDown", far: true },
         // End leads out of this folder in Explorer's tree, so there the row after the two is taken.
-        { view: "explorer", attr: "data-tree-id", next: ["ArrowDown", 40], far: false },
-      ] as const;
-      for (const { view, attr, next, far } of views) {
-        const folder = (await atom!.kernel.create({ parent_id: w.work, doc: { name: `keys-${view}`, type: "atom.folder" } }, rootId)).id;
+        { view: "explorer", attr: "data-tree-id", next: "ArrowDown", far: false },
+        // Where the focus goes to another row while the one End chose is still to be drawn, that row is meant.
+        { view: "list", attr: "data-list-id", next: "ArrowDown", far: true, elsewhere: true },
+        { view: "tiles", attr: "data-tile-id", next: "ArrowRight", far: true, elsewhere: true },
+        { view: "columns", attr: "data-col-id", next: "ArrowDown", far: true, elsewhere: true },
+      ] as { view: string; attr: string; next: string; far: boolean; elsewhere?: boolean }[];
+      for (const { view, attr, next, far, elsewhere = false } of views) {
+        const folder = (await atom!.kernel.create({ parent_id: w.work, doc: { name: `keys-${view}${elsewhere ? "-elsewhere" : ""}`, type: "atom.folder" } }, rootId)).id;
         const ids: Id[] = [];
         for (let i = 0; i < 80; i++) {
           ids.push((await atom!.kernel.create({ parent_id: folder, doc: { name: `k${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "k" } }, rootId)).id);
@@ -890,28 +890,29 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         expect(await clickWhen(page!, `document.querySelector('[${attr}="${ids[0]}"]')`)).toBe(true);
         await page!.evaluate(`document.querySelector('[${attr}="${ids[0]}"]').focus()`);
         await expectFocus(page!, `document.activeElement?.getAttribute("${attr}") === "${ids[0]}"`);
-        // timer-wait: past the 500 ms in which the Bin's shortcut does nothing after the focus comes in
-        await Bun.sleep(560);
+        // The Bin's shortcut does nothing for 500 ms after the focus comes in.
+        await Bun.sleep(560); // timer-wait: past the 500 ms guard
 
-        // No frame is drawn while the keys come.
-        await page!.evaluate(`(() => {
-          window.__frames = [];
-          window.__raf = window.requestAnimationFrame;
-          window.requestAnimationFrame = cb => window.__frames.push(cb);
+        // The keys come from the page itself, one after the other within one task: each has its effect
+        // and its drawing by Preact, and no frame can come between them, however slow the machine is.
+        const gone = elsewhere ? ids[1]! : far ? ids.at(-1)! : ids[3]!;
+        const second = await page!.evaluate<string | null>(`(async () => {
+          const press = async (key, held = {}) => {
+            (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true, ...held }));
+            for (let i = 0; i < 20; i++) await null;
+          };
+          await press("${next}");
+          await press("${next}");
+          const second = document.activeElement?.getAttribute("${attr}") ?? null;
+          await press("${far ? "End" : next}");
+          if (${elsewhere}) document.querySelector('[${attr}="${gone}"]').focus({ preventScroll: true });
+          await press(${isMac ? `"Backspace", { metaKey: true }` : `"Delete"`});
+          return second;
         })()`);
-        await key(next[0], next[1]);
-        await key(next[0], next[1]);
-        expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("${attr}") ?? null`), `${view}: two arrows are two rows`).toBe(ids[2]!);
-        const gone = far ? ids.at(-1)! : ids[3]!;
-        await key(far ? "End" : next[0], far ? 35 : next[1]);
-        await key(isMac ? "Backspace" : "Delete", isMac ? 8 : 46, isMac ? 4 : 0);
-        await page!.evaluate(`(() => {
-          window.requestAnimationFrame = window.__raf;
-          for (const cb of window.__frames.splice(0)) cb(performance.now());
-        })()`);
+        expect(second, `${view}: two arrows are two rows`).toBe(ids[2]!);
         expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`), `${view}: moved to the Bin`).toBe(true);
-        const left = await Promise.all(ids.map(async id => ((await atom!.kernel.get(id)) === null ? id : null)));
-        expect(left.filter(id => id !== null), `${view}: the chosen row went, and no other`).toEqual([gone]);
+        const kept = await Promise.all(ids.map(id => atom!.kernel.get(id)));
+        expect(ids.filter((_, i) => kept[i] === null), `${view}: the chosen row went, and no other`).toEqual([gone]);
       }
     });
   }, 90_000);
