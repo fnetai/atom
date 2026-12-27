@@ -1,34 +1,38 @@
-// UX4: the arrows of Explorer, List, Columns and Tiles. The row an arrow chose has the focus at
-// once, so the next key, and what it does (rename, move to the Bin), acts on the row that is chosen.
+// UX4: the arrows of Explorer, List, Columns and Tiles. The row an arrow chose has the focus before
+// any other key can come, so that key, and what it does (rename, move to the Bin), acts on that row.
 
-/** The row chosen by the last arrow while it is not drawn yet (the window of a long list follows in the next frame). */
-let awaited: string | null = null;
+/** Ends the wait for a chosen row that is still to be drawn. */
+let stopWaiting = (): void => {};
+
+let taking = false;
+
+/** Whether the focus that comes in just now is an arrow's: the list had it all along, although its row may be gone. */
+export function arrowTakesFocus(): boolean {
+  return taking;
+}
 
 /** Gives the focus to the row `id` (`attr` is what the view marks its rows with): now, or as soon as it is drawn. */
 export function focusRow(container: HTMLElement | null, attr: string, id: string): void {
+  stopWaiting();
   const take = (): boolean => {
     const row = container?.querySelector<HTMLElement>(`[${attr}="${CSS.escape(id)}"]`) ?? null;
+    taking = true;
     row?.focus({ preventScroll: true });
+    taking = false;
     row?.scrollIntoView({ block: "nearest", inline: "nearest" });
     return row !== null;
   };
-  awaited = null;
-  if (take()) return;
-  awaited = id;
-  // Where the focus goes elsewhere before that frame (an arrow into another column), this row is no longer meant.
-  const forget = () => {
-    document.removeEventListener("focusin", forget, true);
-    if (awaited === id) awaited = null;
-  };
-  document.addEventListener("focusin", forget, true);
-  requestAnimationFrame(() => {
-    const waits = awaited === id;
-    forget();
-    if (waits) take();
+  if (container === null || take()) return;
+  // A long list always draws its chosen row, at the end of this same task. The observer hears of that
+  // drawing at once; a frame would be too late, for a second key can come before it.
+  const drawn = new MutationObserver(() => {
+    if (take()) stopWaiting();
   });
-}
-
-/** The row a key acts on: the focused one, or the one just chosen whose row is still to be drawn. */
-export function keyRow(focused: string | undefined): string | undefined {
-  return awaited ?? focused;
+  drawn.observe(container, { childList: true, subtree: true });
+  const frame = requestAnimationFrame(() => stopWaiting());
+  stopWaiting = () => {
+    drawn.disconnect();
+    cancelAnimationFrame(frame);
+    stopWaiting = () => {};
+  };
 }

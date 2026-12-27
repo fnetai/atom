@@ -54,7 +54,7 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
-import { focusRow, keyRow } from "../ui/row-focus";
+import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
@@ -384,7 +384,7 @@ export function AtomsExplorer() {
     const target = event.target as HTMLElement | null;
     const item = target?.closest<HTMLElement>("[data-tree-id]");
     if (item === null || item === undefined) return;
-    const id = keyRow(item.dataset.treeId);
+    const id = item.dataset.treeId;
     const idx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === id);
     if (idx === -1) return;
     const cur = nodes[idx] as TreeAtomNode;

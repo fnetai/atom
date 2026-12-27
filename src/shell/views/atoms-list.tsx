@@ -49,7 +49,7 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
-import { focusRow, keyRow } from "../ui/row-focus";
+import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
@@ -112,7 +112,7 @@ export function AtomsList() {
     const target = event.target as HTMLElement | null;
     const row = target?.closest<HTMLElement>("[data-list-id]");
     if (row === null || row === undefined) return;
-    const id = keyRow(row.dataset.listId);
+    const id = row.dataset.listId;
     const idx = atoms.findIndex(a => a.id === id);
     if (idx === -1) return;
     const cur = atoms[idx]!;

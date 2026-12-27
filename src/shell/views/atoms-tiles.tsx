@@ -45,7 +45,7 @@ import {
 } from "../atoms-actions";
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon } from "../ui/icons";
-import { focusRow, keyRow } from "../ui/row-focus";
+import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { saidWhen } from "../when";
 import { said } from "../words";
@@ -109,7 +109,7 @@ export function AtomsTiles() {
     const target = event.target as HTMLElement | null;
     const tile = target?.closest<HTMLElement>("[data-tile-id]");
     if (tile === null || tile === undefined) return;
-    const id = keyRow(tile.dataset.tileId);
+    const id = tile.dataset.tileId;
     const idx = atoms.findIndex(a => a.id === id);
     if (idx === -1) return;
     const cur = atoms[idx]!;
