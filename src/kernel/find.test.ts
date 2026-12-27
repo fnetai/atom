@@ -630,6 +630,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
           .filter(a => a.path.join("/").startsWith(scopePrefix))
           .map(a => ({ id: a.id, found: a.found, matched: a.matched }));
         const actual = under.atoms.map(a => ({ id: a.id, found: a.found, matched: a.matched }));
+        expect([q, expected.length > 0]).toEqual([q, true]);
         expect([q, actual]).toEqual([q, expected]);
       }
 
@@ -645,14 +646,16 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect(cafeUnder.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
       expect(cafeOutside.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
 
-      // 3) Pinned SQLite EXPLAIN QUERY PLAN using `STATEMENTS.findTextByIds` and `STATEMENTS.subtreeBelow` directly.
+      // 3) Pinned SQLite EXPLAIN QUERY PLAN using `STATEMENTS.findTextByIds`, `STATEMENTS.lookBelowFrom`, and `STATEMENTS.lookBelow` directly.
       const db = new Database(join(folder, "store.sqlite"), { readonly: true });
       try {
-        const probePlan = db
-          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.subtreeBelow}`)
-          .all(scopeDir.path.join("/"), scopePrefix, scopeDir.path.join("/") + "0") as Array<{ detail: string }>;
-        expect(probePlan.map(r => r.detail).some(d => d.includes("atom_ix_path"))).toBe(true);
-        expect(probePlan.map(r => r.detail).some(d => d.includes("TEMP B-TREE"))).toBe(false);
+        for (const sql of [STATEMENTS.lookBelowFrom, STATEMENTS.lookBelow]) {
+          const probePlan = db
+            .query(`EXPLAIN QUERY PLAN ${sql}`)
+            .all(scopePrefix, scopeDir.path.join("/") + "0", FIND_READS + 1) as Array<{ detail: string }>;
+          expect(probePlan.map(r => r.detail).some(d => d.includes("atom_ix_path"))).toBe(true);
+          expect(probePlan.map(r => r.detail).some(d => d.includes("TEMP B-TREE"))).toBe(false);
+        }
 
         const textPlan = db
           .query(`EXPLAIN QUERY PLAN ${STATEMENTS.findTextByIds}`)
@@ -751,6 +754,56 @@ describe("the index of names in the store (SC12, SC13)", () => {
           expect(largeRes.atoms.map(a => a.id)).not.toContain(largeOutside.id);
         } finally {
           await kernel.remove(visDir.id);
+        }
+
+        // 4c) Exact scan truncation flip at 4,003 vs 4,004 closed siblings, and 20 vs 21 closed folders of 220 atoms each.
+        //     Guards `!scan.truncated &&` and keeps SR12's maxVisited = 4,004 bound honest.
+        const sibFlip = await kernel.create({ parent_id: null, doc: { name: "SibFlip4004", type: "atom.folder" } });
+        await viewer(sibFlip, someone);
+        const rbacFlip = (await kernel.byUrn("rbac"))!;
+        try {
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < 4003; i++) {
+              const h = await tx.create({ parent_id: sibFlip.id, doc: { name: `cs-${i}`, type: "atom" } });
+              await tx.create({ parent_id: rbacFlip.id, doc: { name: h.id, type: "atom.rbac" } });
+            }
+          });
+          const sibHit = await kernel.create({ parent_id: sibFlip.id, doc: { name: "zz probe", type: "atom" } });
+          // 4,003 closed + 1 readable = 4,004 visited, not truncated -> small road finds sibHit.
+          const at4003 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
+          expect([at4003.atoms.map(a => a.id), at4003.more]).toEqual([[sibHit.id], false]);
+          // Add 1 more closed sibling (4,004 closed + 1 readable = 4,005 > maxVisited) -> truncated -> flips to index road.
+          const hExtra = await kernel.create({ parent_id: sibFlip.id, doc: { name: "cs-4003", type: "atom" } });
+          await kernel.create({ parent_id: rbacFlip.id, doc: { name: hExtra.id, type: "atom.rbac" } });
+          const at4004 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
+          expect([at4004.atoms, at4004.more]).toEqual([[], true]);
+        } finally {
+          await kernel.remove(sibFlip.id);
+        }
+
+        const dirFlip = await kernel.create({ parent_id: null, doc: { name: "DirFlip21", type: "atom.folder" } });
+        await viewer(dirFlip, someone);
+        try {
+          for (let f = 0; f < 20; f++) {
+            const sub = await kernel.create({ parent_id: dirFlip.id, doc: { name: `cd-${String(f).padStart(2, "0")}`, type: "atom.folder" } });
+            await viewer(sub, root);
+            await kernel.transaction(async tx => {
+              for (let i = 0; i < 220; i++) await tx.create({ parent_id: sub.id, doc: { name: `m-${i}`, type: "atom" } });
+            });
+          }
+          const dirHit = await kernel.create({ parent_id: dirFlip.id, doc: { name: "zz probe", type: "atom" } });
+          const at20 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: dirFlip.id });
+          expect([at20.atoms.map(a => a.id), at20.more]).toEqual([[dirHit.id], false]);
+
+          const sub21 = await kernel.create({ parent_id: dirFlip.id, doc: { name: "cd-20", type: "atom.folder" } });
+          await viewer(sub21, root);
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < 220; i++) await tx.create({ parent_id: sub21.id, doc: { name: `m-${i}`, type: "atom" } });
+          });
+          const at21 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: dirFlip.id });
+          expect([at21.atoms, at21.more]).toEqual([[], true]);
+        } finally {
+          await kernel.remove(dirFlip.id);
         }
       } finally {
         await kernel.remove(leakOutside.id);

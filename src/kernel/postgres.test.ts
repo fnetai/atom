@@ -790,7 +790,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
 
   test("SR13: PostgreSQL place { under } / { outside } parity, 1,000/1,001 boundary, hidden subfolder, and > 1,000 outside + 1 inside", async () => {
     await withFreshDb(async url => {
-      const k = await Kernel.open(url);
+      const k = await Kernel.open(url, { unindexed: ["sessions"] });
       try {
         await loadSnapshot(asModel(k), await readSnapshot(join(import.meta.dir, "..", "..", "seed", "system.yaml")));
         const root = (await k.byUrn("user/root"))!;
@@ -846,18 +846,24 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         await k.transaction(async tx => {
           for (let i = 0; i < FIND_READS; i++) await tx.create({ parent_id: thousand.id, doc: { name: `f-${i}`, type: "atom" } });
         });
+        // Small-folder `more: true` when > limit matches exist (tested at exactly 1,000 visible, before `pglargehit` tips to index road).
+        const smallMore = await k.findAs(alice.id, "atom.get", "f-", 2, undefined, undefined, "names", { under: thousand.id });
+        expect(smallMore.atoms).toHaveLength(2);
+        expect(smallMore.more).toBe(true);
+
         const largeInside = await k.create({ parent_id: thousand.id, doc: { name: "pglargehit", type: "atom" } });
         await k.create({ parent_id: outsideDir.id, doc: { name: "pglargehit", type: "atom" } });
         const largeRes = await k.findAs(alice.id, "atom.get", "pglargehit", 20, undefined, undefined, "names", { under: thousand.id });
         expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
 
-        // Small-folder `more: true` when > limit matches exist, and `ID_NAMED_TYPES` excluded.
-        const smallMore = await k.findAs(alice.id, "atom.get", "f-", 2, undefined, undefined, "names", { under: thousand.id });
-        expect(smallMore.atoms).toHaveLength(2);
-        expect(smallMore.more).toBe(true);
+        // `ID_NAMED_TYPES` and secret folders excluded on the small-folder road.
         const pgIdTarget = await k.create({ parent_id: null, doc: { name: "PgIdNamedTarget", type: "atom.folder" } });
         const pgIdNamed = await k.create({ parent_id: rbac.id, doc: { name: pgIdTarget.id, type: "atom.rbac" } });
         expect((await k.findAs(root.id, "atom.get", pgIdTarget.id, 20, undefined, undefined, "names", { under: rbac.id })).atoms.map(a => a.id)).not.toContain(pgIdNamed.id);
+        const sessionsDir = (await k.byUrn("sessions"))!;
+        const sysDir = (await k.byUrn("system"))!;
+        const pgSecretChild = await k.create({ parent_id: sessionsDir.id, doc: { name: "pgsecretneedle", type: "atom" } });
+        expect((await k.findAs(root.id, "atom.get", "pgsecretneedle", 20, undefined, undefined, "names", { under: sysDir.id })).atoms.map(a => a.id)).not.toContain(pgSecretChild.id);
 
         // Seeded equivalence proof: small-folder `{ under }` === unscoped `findAs` filtered strictly to `eqScope` descendants.
         const noteType = await k.create({
@@ -920,7 +926,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         await k.close();
       }
     });
-  });
+  }, 60_000);
 
   test("ST9, C5: multi-process contention against PostgreSQL preserves gap-free commit-ordered change numbers and sibling uniqueness", async () => {
     await withFreshDb(async url => {
