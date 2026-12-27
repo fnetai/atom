@@ -672,6 +672,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
       await waitTransitionDone();
 
+      await expectFocus(p, `document.activeElement?.matches(".focus-title-btn") === true`, { label: "the title focused after Focus is pressed with a file open" });
+
       // Verify computed view-transition-name during data-move="focus".
       const vtNames = await p.evaluate<{ frame: string; topBar: string }>(`(() => {
         document.documentElement.dataset.move = "focus";
@@ -699,6 +701,19 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
         `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(planFileId)}`,
         { label: "Plan.md row focused after Back from leaving Focus" },
       );
+
+      // 6. With a file open, leaving Focus by a new step (after a reload there is no step to go back to) focuses the title too.
+      await pressKey(p, "Enter", "Enter", 13);
+      expect(await p.until(`document.querySelector(".frame-host iframe[data-frame-state='shown']") !== null && document.querySelector(".atoms-bar-actions .button.quiet") !== null`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".atoms-bar-actions .button.quiet")].find(b => b.textContent.trim() === "Focus")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+      await waitTransitionDone();
+      await p.evaluate(`window.__beforeReload = true; location.reload()`);
+      expect(await p.until(`window.__beforeReload === undefined && document.querySelector(".focus-desk.focus-on .focus-leave") !== null && document.querySelector(".frame-host iframe[data-frame-state='shown']") !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null && document.querySelector(".side-bar") !== null`)).toBe(true);
+      await waitTransitionDone();
+      await expectFocus(p, `document.activeElement?.matches("h1, h1 *") === true`, { label: "the title focused after leaving Focus by a new step with a file open" });
     } finally {
       await p.send("Emulation.setEmulatedMedia", {
         features: [{ name: "prefers-reduced-motion", value: "reduce" }],

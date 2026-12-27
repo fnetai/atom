@@ -77,11 +77,13 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
   const open = alreadyHere ? atomsOpen.value : false;
   const nextWay = buildTargetWay(target);
   const targetView = { place: "atoms" as const, id: target.atom.id };
+  // With the file open there is no list, so no row could take the focus: the title takes it.
+  const toRow = chosen !== null && !open;
 
   go(
     targetView,
     { chosen, open, focus: [target.atom.id, who] },
-    chosen === null,
+    !toRow,
     "focus",
     scrolled(),
     () => {
@@ -94,8 +96,8 @@ export async function enterFocus(target: AtomActionTarget, guard?: FocusActionGu
           atomsOpen.value = false;
         }
         setFocus([target.atom.id, who]);
-        pendingFocusChosen.value = chosen !== null;
-        if (chosen !== null) focusChosenSeq.value++;
+        pendingFocusChosen.value = toRow;
+        if (toRow) focusChosenSeq.value++;
       });
       void ensureFolderLoaded(target.atom.id);
     },
@@ -123,11 +125,13 @@ export function leaveFocus(): void {
     return;
   }
   const chosen = chosenId.value;
-  go(here(), { chosen, open: atomsOpen.value, focus: null }, chosen === null, "focus", scrolled(), () => {
+  const open = atomsOpen.value;
+  const toRow = chosen !== null && !open;
+  go(here(), { chosen, open, focus: null }, !toRow, "focus", scrolled(), () => {
     batch(() => {
       setFocus(null);
-      pendingFocusChosen.value = chosen !== null;
-      if (chosen !== null) focusChosenSeq.value++;
+      pendingFocusChosen.value = toRow;
+      if (toRow) focusChosenSeq.value++;
     });
   });
 }

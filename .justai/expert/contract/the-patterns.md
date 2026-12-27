@@ -68,7 +68,7 @@ Every sheet shows its title; it may be hidden only where the sheet draws its own
 | Undo | The row that came back |
 | Try again, after a failed apps lookup | The title |
 | Try again, on a failed folder in Explorer’s tree | That folder’s row |
-| Entering or leaving Focus | The chosen row where there was one, else the title (`pendingFocusChosen`) |
+| Entering or leaving Focus | The chosen row where a list shows one, else the title, also with a file open (`pendingFocusChosen`) |
 | Try again, in the Focus neighbour menu | `Try again` if it fails again, else the ticked folder (never `body`) |
 
 ## Lazy loaders
