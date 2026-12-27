@@ -1,8 +1,16 @@
-/* Part 6a: shared List-Detail layout for You and Settings (UX1, UX2, UX3, UX4, UX7). */
+/* Shared List-Detail layout for You, Settings, Waiting, Activity, Sites, and Vault (UX1, UX2, UX3, UX4, UX7). */
+
+.ld-whole-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--pane);
+}
 
 .ld-split {
   --ld-list-own: var(--ld-list-portrait);
   flex: 1;
+  align-items: stretch;
   min-height: 0;
   min-width: 0;
 }
@@ -31,6 +39,14 @@
 
 .ld-list-bar {
   margin-bottom: var(--space-3);
+}
+
+.ld-list-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
 }
 
 .ld-sections {
@@ -113,8 +129,41 @@
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+.ld-entry.ask-row .ld-entry-title,
+.ld-phone-row.ask-row .ld-entry-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .ld-entry[aria-current="page"] .ld-entry-title {
   font-weight: 600;
+}
+
+.ld-group-item {
+  display: flex;
+  flex-direction: column;
+}
+.ld-group-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline-end: var(--space-2);
+}
+.ld-group-toggle {
+  flex: 1;
+  min-width: 0;
+}
+.ld-group-action {
+  flex: none;
+}
+.ld-group-children {
+  border-top: var(--hairline) solid var(--line);
+  padding-inline-start: var(--space-4);
+}
+.ld-phone-row.ld-group-toggle {
+  flex: 1;
+  min-width: 0;
 }
 
 .ld-entry-scope {
@@ -133,6 +182,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ld-entry-state > .ask-row-meta {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ld-entry-state > .ask-row-meta > .ask-row-sub + .ask-row-time::before {
+  content: " · ";
+  color: var(--soft);
+}
+.ld-entry-state > .ask-row-meta > .ask-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.ld-entry-state > .ask-row-meta > .ask-row-time {
+  flex: none;
+  white-space: nowrap;
+}
 .ld-entry-state.failed {
   color: var(--danger);
 }
@@ -145,6 +215,16 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+.ld-split > .split-pane {
+  min-height: 0;
+}
+.ld-split > .split-rest {
+  min-height: 0;
+}
+.ld-detail-inner .list.inset {
+  background: var(--ground);
+  border: var(--hairline) solid var(--line);
 }
 
 .ld-detail-head {

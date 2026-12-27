@@ -1,37 +1,15 @@
 /* Sites (SC4, SC5): tokens only, rem only, 44 by 44 to touch (UX2, UX3, UX7). */
 
-.sites-stack {
-  flex: 1;
-}
 .sites-columns {
   flex: 1;
   min-height: 0;
 }
 .sites-list-pane {
-  flex: 1;
-  min-height: 0;
-  border-right: var(--hairline) solid var(--line);
-  background: var(--pane);
-  overflow-y: auto;
-}
-.sites-list-pane .row:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
-}
-.sites-detail-pane {
-  flex: 1;
-  min-width: 0;
-  background: var(--ground);
-  overflow-y: auto;
+  padding: var(--space-3) var(--space-2);
 }
 
 .site-tree {
-  padding: var(--space-4);
-  max-width: var(--readable);
-}
-.sites-detail-pane .site-tree {
-  position: sticky;
-  top: calc(var(--touch) + var(--space-2));
+  max-width: 100%;
 }
 .address-tree,
 .address-children {

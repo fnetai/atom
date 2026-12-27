@@ -158,24 +158,24 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
   test("SC4 an administrator sees all hosts by name; a user with no access sees the empty message with Sites still in the navigation; a user who may get only one host sees only that one", async () => {
     await as("root");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-columns") && [...document.querySelectorAll(".sites-list-pane .row-title")].length >= 2`)).toBe(true);
-    const adminHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .row-title")].map(el => el.textContent.trim())`);
+    expect(await page!.until(`document.querySelector(".sites-columns") && [...document.querySelectorAll(".sites-list-pane .ld-entry-title")].length >= 2`)).toBe(true);
+    const adminHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .ld-entry-title")].map(el => el.textContent.trim())`);
     expect(adminHosts).toEqual(["alpha.localhost", "beta.localhost"]);
     // No raw type names shown on host rows (UX6).
     expect(await page!.evaluate<string>(`document.querySelector(".sites-list-pane").textContent`)).not.toContain("gateway.host");
 
-    // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees empty message, no error banner, Sites still on the side.
+    // User with no access to gateway (GET /api/v1/urn/gateway returns 404): sees whole-pane empty message, no error banner, Sites still on the side.
     await as("nobody");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-list-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".sites-list-pane .empty-view")?.textContent?.includes("avioos serves no site to you")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-whole-pane .empty-view .empty-title")?.textContent === "No sites" && document.querySelector(".ld-whole-pane .empty-view")?.textContent?.includes("avioos serves no site to you")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".banner")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
 
     // User who may get `alpha.localhost` and only list `beta.localhost` (W7, no doc): sees only `alpha.localhost`.
     await as("partial");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`[...document.querySelectorAll(".sites-list-pane .row-title")].length === 1`)).toBe(true);
-    const partialHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .row-title")].map(el => el.textContent.trim())`);
+    expect(await page!.until(`[...document.querySelectorAll(".sites-list-pane .ld-entry-title")].length === 1`)).toBe(true);
+    const partialHosts = await page!.evaluate<string[]>(`[...document.querySelectorAll(".sites-list-pane .ld-entry-title")].map(el => el.textContent.trim())`);
     expect(partialHosts).toEqual(["alpha.localhost"]);
   }, 30_000);
 
@@ -322,13 +322,13 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     })()`);
     expect(await page!.until(`document.querySelector(".address-tree") && location.pathname === "/sites/${ids.alpha}"`)).toBe(true);
 
-    // History: click the first crumb (the design system's `Crumbs`, UX22) -> `/sites`, back -> `/sites/<alpha>`, forward -> `/sites`.
+    // History: click the first crumb (the design system's `Crumbs`, UX22) -> `/sites` (auto-selects first host), back -> `/sites/<alpha>`, forward -> `/sites`.
     expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector(".main .crumbs button.crumb"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
-    expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".ld-detail-title")?.textContent?.trim() === "alpha.localhost"`)).toBe(true);
     await page!.evaluate("history.back()");
     expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
     await page!.evaluate("history.forward()");
-    expect(await page!.until(`location.pathname === "/sites" && !document.querySelector(".address-tree")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".ld-detail-title")?.textContent?.trim() === "alpha.localhost"`)).toBe(true);
 
     // SC3: signing out from `/sites/<alpha>` forgets `site` for the next user in the same tab.
     await page!.go(`${origin}/sites/${ids.alpha}`);
@@ -366,7 +366,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // Offline `/sites/<id>`: shows failure banner once, keeps address, leaves nothing waiting, Try again recovers.
     await as("root");
     await page!.go(`${origin}/sites`);
-    expect(await page!.until(`document.querySelector(".sites-list-pane .row-title")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".sites-list-pane .ld-entry-title")`)).toBe(true);
     await page!.send("Network.enable");
     await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     try {
@@ -386,12 +386,12 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     await resize(page!, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     try {
       await page!.go(`${origin}/sites`);
-      expect(await page!.until(`document.querySelector(".sites-stack .row-title")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".sites.ld-phone-list-pane .ld-entry-title")`)).toBe(true);
       expect(await page!.press("alpha.localhost")).toBe(true);
       expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
       const length = await page!.evaluate<number>("history.length");
       expect(await page!.press("Back to Sites")).toBe(true);
-      expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".sites-stack .row-title")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/sites" && document.querySelector(".sites.ld-phone-list-pane .ld-entry-title")`)).toBe(true);
       expect(await page!.evaluate<number>("history.length")).toBe(length);
       await page!.evaluate("history.forward()");
       expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
@@ -414,12 +414,17 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     try {
       await as("root");
       await page!.go(`${origin}/sites`);
-      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 100`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry-title").length === 100`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
       expect(await page!.press("Load more")).toBe(true);
-      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 107`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry-title").length === 107`)).toBe(true);
       // Wait for Load more check to finish before cleanup
       expect(await page!.evaluate<boolean>(`![...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
+
+      // Direct deep link to a host past page 1 opens that host immediately without pressing Load more.
+      const page2HostId = extra[extra.length - 1]!;
+      await page!.go(`${origin}/sites/${page2HostId}`);
+      expect(await page!.until(`location.pathname === "/sites/${page2HostId}" && document.querySelector(".ld-detail-title")?.textContent?.includes("site-105.localhost") && document.querySelector(".sites-list-pane .ld-entry-title") !== null`)).toBe(true);
     } finally {
       await kernel.transaction(async tx => {
         for (const id of extra) await tx.remove(id);
@@ -440,11 +445,11 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     try {
       await as("root");
       await page!.go(`${origin}/sites`);
-      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row").length >= 30`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry").length >= 30`)).toBe(true);
       await page!.evaluate(`(() => {
         const pane = document.querySelector(".sites-list-pane");
         pane.scrollTop = 180;
-        window.__siteRowsBefore = [...document.querySelectorAll(".sites-list-pane .row")];
+        window.__siteRowsBefore = [...document.querySelectorAll(".sites-list-pane .ld-entry")];
         window.__siteListSawWaiting = false;
         window.__releaseSite = null;
         window.__siteFetchHits = 0;
@@ -477,7 +482,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       expect(await page!.until(`window.__siteFetchHits >= 1 && typeof window.__releaseSite === "function"`)).toBe(true);
       expect(await page!.until(`document.querySelector(".sites-detail-pane .waiting") !== null`)).toBe(true);
       const mid = await page!.evaluate<{ sameNodes: boolean; scrollTop: number; focusedId: string | null; listWaiting: boolean }>(`(() => {
-        const now = [...document.querySelectorAll(".sites-list-pane .row")];
+        const now = [...document.querySelectorAll(".sites-list-pane .ld-entry")];
         const sameNodes = now.length === window.__siteRowsBefore.length && now.every((el, i) => el === window.__siteRowsBefore[i]);
         return {
           sameNodes,
@@ -493,7 +498,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       await page!.evaluate(`window.__releaseSite(); window.fetch = window.__origFetch; window.__stopSiteObs();`);
       expect(await page!.until(`location.pathname === "/sites/${extra[10]!}" && document.querySelector(".sites-detail-pane .waiting") === null`)).toBe(true);
       const after = await page!.evaluate<{ sameNodes: boolean; scrollTop: number; focusedId: string | null; listWaiting: boolean }>(`(() => {
-        const now = [...document.querySelectorAll(".sites-list-pane .row")];
+        const now = [...document.querySelectorAll(".sites-list-pane .ld-entry")];
         const sameNodes = now.length === window.__siteRowsBefore.length && now.every((el, i) => el === window.__siteRowsBefore[i]);
         return {
           sameNodes,

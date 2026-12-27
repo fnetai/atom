@@ -6,12 +6,23 @@
   flex-direction: column;
   min-height: 0;
 }
+.waiting-view > .top-bar {
+  flex: none;
+}
 .waiting-view > .pane {
   flex: 1;
   min-width: 0;
 }
 .shell.wide .waiting-view > .pane {
   scrollbar-gutter: stable both-edges;
+}
+.waiting-view > .ld-split {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.waiting-view > .ld-split > .split-pane,
+.waiting-view > .ld-split > .split-rest {
+  min-height: 0;
 }
 
 .waiting-stack-list {
@@ -32,39 +43,19 @@
   padding: var(--space-2) 0;
 }
 
-/* The split (its pane 62.5 rem or wider, UX1): master list pane + readable detail pane, each scrolling on its own (UX20) */
+/* The split uses shared ListDetail surfaces (--ground list, --pane detail). */
 .waiting-split {
   flex: 1;
   min-height: 0;
 }
 
 .waiting-list-pane {
-  flex: 1;
-  min-height: 0;
-  border-right: var(--hairline) solid var(--line);
-  background: var(--pane);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-}
-.waiting-list-pane .row:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
-}
-
-.waiting-detail-pane {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-  background: var(--ground);
+  padding: var(--space-3) var(--space-2);
 }
 
 /* Ask detail & form (AS13) */
 .ask-detail {
   width: 100%;
-  max-width: var(--readable);
-  margin: 0 auto;
-  padding: var(--space-4) var(--space-4) var(--space-6);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -129,7 +120,7 @@
 .held-touch,
 .held-reason,
 .held-confirm {
-  background: var(--pane);
+  background: var(--ground);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
@@ -179,7 +170,7 @@
   padding: var(--space-2) var(--space-3);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-small);
-  background: var(--ground);
+  background: var(--pane);
   font-size: var(--text-small);
   line-height: var(--line-height);
   white-space: pre-wrap;
@@ -217,7 +208,7 @@
 }
 .held-more-body {
   width: 100%;
-  background: var(--pane);
+  background: var(--ground);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
@@ -242,7 +233,7 @@
   padding: var(--space-3);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-small);
-  background: var(--ground);
+  background: var(--pane);
   color: var(--soft);
   font-size: var(--text-caption);
   line-height: var(--line-height);
@@ -293,7 +284,7 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
-  background: var(--ground);
+  background: var(--pane);
   border-top: var(--hairline) solid var(--line);
   margin-top: auto;
   padding: var(--space-3) 0;

@@ -464,7 +464,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     })()`);
     expect(tabBadge).toEqual({ text: "4", ariaLabel: "Waiting, 4" });
     await page!.evaluate(`document.querySelector('[aria-labelledby="waiting-heading"] .ask-row').click()`);
-    expect(await page!.until(`location.pathname === "/waiting/${soonId}" && document.querySelector("h1.ask-title")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${soonId}" && document.querySelector("h1.ld-detail-title")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".top-bar .back-label")?.textContent?.trim() ?? ""`)).toBe("Home");
     await page!.evaluate(`document.querySelector(".top-bar .back").click()`);
     expect(await page!.until(`location.pathname === "/" && document.querySelector(".home-title")`)).toBe(true);
@@ -483,7 +483,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     await page!.go(`${origin}/waiting`);
     expect(await page!.until(`document.querySelectorAll(".waiting-list-pane .ask-row").length === 3`)).toBe(true);
 
-    // Verify order, >= 44px touch targets, <bdi dir="auto">, no run IDs or inline action buttons, empty detail prompt.
+    // Verify order, >= 44px touch targets, <bdi dir="auto">, no run IDs or inline action buttons,
+    // no chevrons on desktop split, and first row auto-selected (no "Nothing chosen").
     const splitInfo = await page!.evaluate<{
       titles: string[];
       metas: string[];
@@ -491,22 +492,22 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       bdiCount: number;
       hasRunId: boolean;
       inlineButtons: number;
-      emptyText: string;
-      emptyTitle: string;
+      chevrons: number;
+      detailTitle: string;
       detailName: string;
       topH1: string;
     }>(`(() => {
       const rows = [...document.querySelectorAll(".waiting-list-pane .ask-row")];
       const text = rows.map(r => r.textContent).join(" ");
       return {
-        titles: rows.map(r => r.querySelector(".ask-row-say").textContent.trim()),
-        metas: rows.map(r => r.querySelector(".row-detail").textContent.trim()),
+        titles: rows.map(r => r.querySelector(".ld-entry-title").textContent.trim()),
+        metas: rows.map(r => r.querySelector(".ld-entry-state").textContent.trim()),
         heights: rows.map(r => Math.round(r.getBoundingClientRect().height)),
-        bdiCount: rows.filter(r => !!r.querySelector('.ask-row-say bdi[dir="auto"]')).length,
+        bdiCount: rows.filter(r => !!r.querySelector('.ld-entry-title bdi[dir="auto"]')).length,
         hasRunId: text.includes(${JSON.stringify(firstId)}) || text.includes(${JSON.stringify(aliceDocId)}),
         inlineButtons: rows.reduce((n, r) => n + r.querySelectorAll("button").length, 0),
-        emptyText: document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent?.trim() ?? "",
-        emptyTitle: document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() ?? "",
+        chevrons: rows.reduce((n, r) => n + r.querySelectorAll(".chevron").length, 0),
+        detailTitle: document.querySelector(".waiting-detail-pane h2.ld-detail-title")?.textContent?.trim() ?? "",
         detailName: document.querySelector(".waiting-detail-pane")?.getAttribute("aria-label") ?? "",
         topH1: document.querySelector("h1.top-bar-title")?.textContent?.trim() ?? "",
       };
@@ -519,43 +520,45 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(splitInfo.bdiCount).toBe(3);
     expect(splitInfo.hasRunId).toBe(false);
     expect(splitInfo.inlineButtons).toBe(0);
-    expect(splitInfo.emptyText).toBe("Choose an item to read and answer it here.");
-    expect(splitInfo.emptyTitle).toBe("Nothing chosen");
-    expect(splitInfo.detailName).toBe("Nothing chosen");
+    expect(splitInfo.chevrons).toBe(0);
+    expect(splitInfo.detailTitle).toBe("First deadline");
+    expect(splitInfo.detailName).toBe("First deadline");
     expect(splitInfo.topH1).toBe("Waiting");
 
-    // Selecting a row in desktop split renders h2.ask-title and RETAINS focus on the chosen list row (AS12).
+    // Selecting a row in desktop split renders h2.ld-detail-title and RETAINS focus on the chosen list row (AS12).
     await page!.evaluate(`(() => { const r = document.querySelectorAll(".waiting-list-pane .ask-row")[1]; r.focus(); r.click(); })()`);
-    expect(await page!.until(`location.pathname === "/waiting/${secondId}" && document.querySelector("h2.ask-title")?.textContent?.trim() === "Later deadline"`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${secondId}" && document.querySelector("h2.ld-detail-title")?.textContent?.trim() === "Later deadline"`)).toBe(true);
     await nextFrames(page!);
     const desktopSelect = await page!.evaluate<{ h1Count: number; h2Text: string; activeRowId: string | null }>(`({
       h1Count: document.querySelectorAll("h1").length,
-      h2Text: document.querySelector("h2.ask-title")?.textContent?.trim() ?? "",
+      h2Text: document.querySelector("h2.ld-detail-title")?.textContent?.trim() ?? "",
       activeRowId: document.activeElement?.getAttribute("data-live-id") ?? null,
     })`);
     expect(desktopSelect.h1Count).toBe(1);
     expect(desktopSelect.h2Text).toBe("Later deadline");
     expect(desktopSelect.activeRowId).toBe(secondId);
 
-    // Tablet (820x1180) and phone (390x844) use stack layout with sole h1.ask-title and quiet TopBar (heading={false}).
-    for (const [w, h, mobile, scheme] of [
-      [820, 1180, false, "light"],
-      [390, 844, true, "dark"],
-    ] as const) {
-      await resize(page!, w, h, mobile, scheme);
-      await page!.go(`${origin}/waiting`);
-      expect(await page!.until(`document.querySelectorAll(".waiting-stack-list .ask-row").length === 3`)).toBe(true);
-      expect(await clickWhen(page!, `document.querySelector(".waiting-stack-list .ask-row")`)).toBe(true);
-      expect(await page!.until(`location.pathname === "/waiting/${firstId}" && document.querySelector("h1.ask-title")`)).toBe(true);
-      const stackCheck = await page!.evaluate<{ h1Count: number; backLabel: string; hasTopH1: boolean }>(`({
-        h1Count: document.querySelectorAll("h1").length,
-        backLabel: document.querySelector(".top-bar .back-label")?.textContent?.trim() ?? "",
-        hasTopH1: !!document.querySelector("h1.top-bar-title"),
-      })`);
-      expect(stackCheck.h1Count).toBe(1);
-      expect(stackCheck.backLabel).toBe("Waiting");
-      expect(stackCheck.hasTopH1).toBe(false);
-    }
+    // Tablet (820x1180) uses ListDetail split layout with h2.ld-detail-title.
+    await resize(page!, 820, 1180, false, "light");
+    await page!.go(`${origin}/waiting`);
+    expect(await page!.until(`document.querySelectorAll(".waiting-list-pane .ask-row").length === 3`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".waiting-list-pane .ask-row")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${firstId}" && document.querySelector("h2.ld-detail-title")`)).toBe(true);
+
+    // Phone (390x844) uses stack layout with sole h1.ld-detail-title and quiet TopBar (heading={false}).
+    await resize(page!, 390, 844, true, "dark");
+    await page!.go(`${origin}/waiting`);
+    expect(await page!.until(`document.querySelectorAll(".ld-phone-list-pane .ask-row").length === 3`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".ld-phone-list-pane .ask-row")`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${firstId}" && document.querySelector("h1.ld-detail-title")`)).toBe(true);
+    const stackCheck = await page!.evaluate<{ h1Count: number; backLabel: string; hasTopH1: boolean }>(`({
+      h1Count: document.querySelectorAll("h1").length,
+      backLabel: document.querySelector(".top-bar .back-label")?.textContent?.trim() ?? "",
+      hasTopH1: !!document.querySelector("h1.top-bar-title"),
+    })`);
+    expect(stackCheck.h1Count).toBe(1);
+    expect(stackCheck.backLabel).toBe("Waiting");
+    expect(stackCheck.hasTopH1).toBe(false);
 
     // Create 49 more asks (total 52) to test 50+ badge, ⌘K "50+ waiting", Load more, and deep link past page 1!
     await resize(page!, 1280, 800, false, "light");
@@ -589,7 +592,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // Cold deep link to an ask past page 1 loads via GET /api/v1/me/asks/<id> (AS5, AS13).
     await page!.go(`${origin}/waiting/${lastAskId}`);
-    expect(await page!.until(`document.querySelector(".ask-title")?.textContent?.trim() === "Queued item 49"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() === "Queued item 49"`)).toBe(true);
     expect(thirdId).toBeTruthy();
   }, 45_000);
 
@@ -609,7 +612,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // Open full_form ask directly.
     await page!.go(`${origin}/waiting/${formAskId}`);
-    expect(await page!.until(`document.querySelector("h1.ask-title") && document.querySelector("#ask-field-note")`)).toBe(true);
+    expect(await page!.until(`document.querySelector("h1.ld-detail-title") && document.querySelector("#ask-field-note")`)).toBe(true);
 
     // Anti-phishing header, BiDi isolation, zero HTML/script injection, zero <select>, zero type="password", inputMode gating, dotted label.
     const formAnatomy = await page!.evaluate<{
@@ -640,7 +643,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       return {
         xss: Boolean(window.__xss),
         imgCount: document.querySelectorAll(".ask-detail img, .ask-detail script").length,
-        sayText: document.querySelector("h1.ask-title").textContent.trim(),
+        sayText: document.querySelector("h1.ld-detail-title").textContent.trim(),
         title: document.title,
         timing: document.querySelector(".ask-timing")?.textContent?.trim() ?? "",
         aboutName: document.querySelector('[aria-labelledby="ask-about-heading"] .row-title')?.textContent?.trim() ?? "",
@@ -1000,7 +1003,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Offline deep link keeps `/waiting/<id>` URL and shows network.failed + "Try again", recovering when online (AS14, SC2).
     const offlineAskId = await triggerAsk("simple", { say: "Offline deep link ask" });
     await page!.go(`${origin}/waiting`);
-    expect(await page!.until(`document.querySelector(".waiting-stack-list .ask-row")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-phone-list-pane .ask-row")`)).toBe(true);
     // Navigate via address bar to a fresh ask not in asksList while offline:
     await page!.send("Network.enable");
     await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
@@ -1019,7 +1022,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     }
     expect(await page!.until(`navigator.onLine === true`)).toBe(true);
     expect(await page!.press("Try again")).toBe(true);
-    expect(await page!.until(`location.pathname === "/waiting/${deepOfflineId}" && document.querySelector("h1.ask-title")?.textContent?.trim() === "Cold offline ask"`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${deepOfflineId}" && document.querySelector("h1.ld-detail-title")?.textContent?.trim() === "Cold offline ask"`)).toBe(true);
 
     // Sign-in redirect preserves `/waiting/<id>` (SC3, AS13).
     await browserSignOut(page!);
@@ -1036,7 +1039,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       set(inputs[1], ${JSON.stringify(ALICE.password)});
     })()`);
     expect(await page!.press("Sign in")).toBe(true);
-    expect(await page!.until(`location.pathname === "/waiting/${offlineAskId}" && document.querySelector("h1.ask-title")?.textContent?.trim() === "Offline deep link ask"`)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${offlineAskId}" && document.querySelector("h1.ld-detail-title")?.textContent?.trim() === "Offline deep link ask"`)).toBe(true);
   }, 45_000);
 
   test("AG14: agent requests in Waiting & Home — AgentIcon, reason exclusion & RTL layout (phone/tablet/desktop light/dark), passkey prefetch + password fallback delete, >3 grouping & Don't Allow All, Stop sheet & 404/410 calm races", async () => {
@@ -1152,7 +1155,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // 2) Opened delete detail: verify consequence, items, primary label, and isolated reason!
     await page!.go(`${origin}/waiting/${hcDel}`);
-    expect(await page!.until(`document.querySelector(".held-detail .held-reason-text")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".held-detail .held-reason-text") && document.querySelector(".held-consequence")`)).toBe(true);
     const detailCheck = await page!.evaluate<{
       title: string;
       docTitle: string;
@@ -1163,7 +1166,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       itemsCount: number;
       bodyText: string;
     }>(`({
-      title: document.querySelector(".held-detail .ask-title")?.textContent?.trim() ?? "",
+      title: document.querySelector(".ld-detail-title")?.textContent?.trim() ?? "",
       docTitle: document.title,
       consequence: document.querySelector(".held-consequence")?.textContent?.trim() ?? "",
       primary: document.querySelector(".held-footer .button.danger")?.textContent?.trim() ?? "",
@@ -1189,7 +1192,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     for (const [w, h, mobile] of [[375, 812, true], [390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
       for (const scheme of ["light", "dark"] as const) {
         await resize(page!, w, h, mobile, scheme);
-        const expectSplit = w >= 1200;
+        const expectSplit = w >= 700;
         expect(
           await page!.until(
             `${expectSplit ? "!!" : "!"}document.querySelector(".waiting-split") && !!document.querySelector(".held-detail")`,
@@ -1288,7 +1291,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // 5) Move request: Don't Allow announces "You didn’t allow it." and leaves atom in place!
     await page!.go(`${origin}/waiting/${hcMove}`);
-    expect(await page!.until(`document.querySelector(".held-detail .ask-title")?.textContent?.includes("Draft-Report")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Draft-Report")`)).toBe(true);
     expect(await page!.press(WAITING_WORDS.dontAllow)).toBe(true);
     expect(await page!.until(`document.querySelector('.visually-hidden[role="status"]')?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.requestRefused)}`)).toBe(true);
     expect((await atom!.kernel.get(moveTarget))?.parent_id).toBe(aliceDir);
@@ -1310,7 +1313,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     await page!.go(`${origin}/waiting`);
     expect(await page!.until(`document.querySelector('[data-live-id="group:${agBurstId}"]')`)).toBe(true);
-    expect(await untilLaidOut(page!, ".held-group-toggle")).toBe(true);
+    expect(await untilLaidOut(page!, ".ld-group-toggle")).toBe(true);
     const groupCheck = await page!.evaluate<{
       text: string;
       nestedButtons: number;
@@ -1318,8 +1321,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       refuseHeight: number;
     }>(`(() => {
       const item = document.querySelector('[data-live-id="group:${agBurstId}"]')?.closest("li");
-      const toggle = item?.querySelector(".held-group-toggle");
-      const refuse = item?.querySelector(".held-group-action button");
+      const toggle = item?.querySelector(".ld-group-toggle");
+      const refuse = item?.querySelector(".ld-group-action button");
       return {
         text: toggle?.textContent?.trim() ?? "",
         nestedButtons: toggle ? toggle.querySelectorAll("button").length : -1,
@@ -1358,7 +1361,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     const staleTarget = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "Stale-Doc", type: "atom" } })).body.id);
     const hcStale = String((await agentApi(ag1Key, "POST", `/api/v1/atoms/${staleTarget}/move`, { parent_id: destFolder })).body.held_call.id);
     await page!.go(`${origin}/waiting/${hcStale}`);
-    expect(await page!.until(`document.querySelector(".held-detail .ask-title")?.textContent?.includes("Stale-Doc")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Stale-Doc") && [...document.querySelectorAll(".held-detail button")].some(b => b.textContent?.trim() === "Move" && !b.disabled)`)).toBe(true);
     // Modify the target atom externally so the held move's revision becomes stale before clicking Allow!
     expect((await aliceApi("PATCH", `/api/v1/atoms/${staleTarget}`, { doc: { name: "Stale-Doc", type: "atom", summary: "changed by carol" } })).status).toBe(200);
     expect(await page!.press("Move")).toBe(true);
@@ -1959,7 +1962,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         await agentApi(agKey, "PATCH", `/api/v1/atoms/${longFile}`, {
           doc: { name: "long256.md", type: "atom.file.markdown", text: "A".repeat(400) + "OTHER_CALL" },
         });
-        expect(await page!.until(`document.querySelectorAll('[data-live-id^="hc:"], .held-group-item, .waiting-list-pane .ask-row').length >= 2`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('[data-live-id^="hc:"], .ld-group-item, .waiting-list-pane .ask-row').length >= 2`)).toBe(true);
         expect(await page!.evaluate<boolean>(`document.querySelector(".held-more-body") !== null`)).toBe(true);
 
         // Verify failed full /me/asks/<id> load shows failure banner + "Try again" with primary button disabled, then recovers.

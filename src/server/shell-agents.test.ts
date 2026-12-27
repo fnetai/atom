@@ -425,11 +425,11 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.go(`${origin}/activity/agents/${helperId}`);
     expect(
       await p.until(
-        `(document.querySelector(".activity-detail .activity-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4`,
+        `(document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4`,
       ),
     ).toBe(true);
     const adminView = await p.evaluate<{ text: string; hasPutBack: boolean; tabs: string[] }>(`({
-      text: document.querySelector(".activity-detail").textContent,
+      text: document.querySelector(".ld-detail-inner").textContent,
       hasPutBack: [...document.querySelectorAll(".activity-detail button")].some(b => b.textContent.trim() === "Put back"),
       tabs: [...document.querySelectorAll('[role="tab"]')].map(t => t.textContent.trim()),
     })`);
@@ -449,14 +449,14 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect([w, clipped]).toEqual([w, []]);
     }
     await p.go(`${origin}/activity/agents/${helperId}`);
-    expect(await p.until(`document.querySelector(".activity-detail .activity-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
+    expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
 
     // Admin stops Alice's agent via confirmation sheet.
     await p.evaluate(`[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop")).click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".activity-detail .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".ld-detail-inner .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
 
     // Live removal by Alice while Admin views `/activity/agents/${helperId}` steps up calmly to `/activity/agents`!
     expect((await apiReq("DELETE", `/api/v1/me/agents/${helperId}`, { cookie: aliceCookie, guard: aliceGuard })).status).toBe(200);

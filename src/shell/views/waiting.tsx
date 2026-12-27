@@ -4,7 +4,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { again, canGoBackTo, go, replacePath, show, syncDocumentTitle, up } from "../address";
+import { again, canGoBackTo, go, replacePath, replaceView, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
 import { askAttribution } from "../when-fully";
 import {
@@ -28,7 +28,7 @@ import {
 } from "../asks";
 import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, removeAskLocal, setAskDraft } from "../asks-more";
 import { announce, plainShown } from "../announce";
-import { waitingTitle } from "../held-copy";
+import { heldAtomLabel, heldCallSentenceParts, heldCallSubline, waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
@@ -40,37 +40,54 @@ import {
   Button,
   List,
   LiveBanner,
-  Pane,
   Section,
   TopBar,
   Waiting as Spinner,
+  WaitingIcon,
 } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
-import { Empty, EmptyView } from "../ui/empty-view";
+import { EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
-import { columns, sideBar } from "../ui/layout";
-import { DetailPane } from "../ui/detail-pane";
-import { ListSplit } from "../ui/split";
+import { sideBar } from "../ui/layout";
+import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { WAITING_WORDS } from "../waiting-words";
-import { saidUntilFully, saidWhenFully } from "../when-fully";
+import { askRowTime, saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
-import { AskRow } from "./ask-row";
+function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | null }) {
+  const p = heldCallSentenceParts(item, myDir);
+  return (
+    <>
+      <bdi dir="auto">{plainShown(p.who)}</bdi> {p.verb}{" "}
+      {p.target !== undefined ? (
+        <>
+          “<bdi dir="auto">{plainShown(p.target)}</bdi>”
+        </>
+      ) : (
+        p.fallback
+      )}
+      {p.suffix ? ` ${p.suffix}` : ""}
+    </>
+  );
+}
+
+function heldSub(a: HeldCallItem, d?: string | null) {
+  const t = a.touch;
+  if (a.action === "move" && t.to) return <>to “<bdi dir="auto">{plainShown(heldAtomLabel(t.to, d))}</bdi>”</>;
+  if (a.action === "create" && t.copy) {
+    return t.parent ? <>to “<bdi dir="auto">{plainShown(heldAtomLabel(t.parent, d))}</bdi>”</> : <>to a place you can’t see</>;
+  }
+  if (a.action === "create" && t.parent) return <>in “<bdi dir="auto">{plainShown(heldAtomLabel(t.parent, d))}</bdi>”</>;
+  const s = heldCallSubline(a, d);
+  return s ? <bdi dir="auto">{plainShown(s)}</bdi> : null;
+}
+
 const LazyHeldDetail = lazyPart<{ item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }>({
   load: () => import("./held-detail").then(m => m.HeldDetail),
   waiting: <Spinner />,
-  frame: (content, props) =>
-    props.split ? (
-      content
-    ) : (
-      <>
-        <TopBar title="" quiet back={{ label: "Waiting", onClick: () => up({ place: "waiting", id: null }) }} />
-        {content}
-      </>
-    ),
 });
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -203,8 +220,6 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>(() => blankMap<string>());
   const [topError, setTopError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<string | null>(null);
-  const [scrolled, setScrolled] = useState(false);
-  const titleRef = useRef<HTMLHeadingElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const submittingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -216,21 +231,9 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
     };
   }, []);
 
-  // On stack layouts (the pane narrower than 62.5 rem), keep TopBar quiet until `say` scrolls out of view (AS13, UX12).
-  useEffect(() => {
-    if (split) return;
-    const el = titleRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const obs = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [split, runId]);
-
   const gone = activeAskGone.value;
   const locked = submitting !== null || gone;
   const requiredSet = new Set(ask.form?.required ?? []);
-  const backFromHome = !split && (history.state as { from?: string } | null)?.from === "/" && canGoBackTo("/");
-  const wide = sideBar.value;
 
   const updateValue = (key: string, nextVal: unknown) => {
     setValues(prev => {
@@ -330,7 +333,9 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
     if (!who || me.value?.id !== who) return;
 
     const currentOpen = activeAsk.value;
-    const stillOpen = mountedRef.current && currentOpen !== null && !isHeldCall(currentOpen) && currentOpen.run.id === runId && currentOpen.leg === leg;
+    const stillOpen =
+      mountedRef.current &&
+      (currentOpen === null || (!isHeldCall(currentOpen) && currentOpen.run.id === runId && currentOpen.leg === leg));
 
     if (res.status === 202 || res.ok) {
       if (mountedRef.current) setSubmitting(null);
@@ -408,57 +413,18 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
     }
   };
 
-  const goBackStack = () => {
-    if (backFromHome || ((history.state as { from?: string } | null)?.from === "/waiting" && canGoBackTo("/waiting"))) {
-      history.back();
-    } else {
-      up({ place: "waiting", id: null });
-    }
-  };
-
   const count = ask.answers.length;
   const actionsClass = count >= 4 ? "ask-actions many" : count >= 2 ? "ask-actions few" : "ask-actions single";
-  const untilText = ask.until ? saidUntilFully(ask.until) : "";
 
   return (
-    <>
-      {!split ? (
-        <TopBar
-          title={scrolled ? <bdi dir="auto">{plainShown(ask.say)}</bdi> : ""}
-          heading={false}
-          quiet={!scrolled}
-          back={{ label: backFromHome ? "Home" : "Waiting", onClick: goBackStack }}
-          search={!wide ? openFind : undefined}
-        />
+    <div class="ask-detail">
+      {gone ? (
+        <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
+          {ASK_GONE_OPEN}
+        </Banner>
       ) : null}
-      <DetailPane split={split} id={`waiting:${runId}`} label={plainShown(ask.say)}>
-        <div class="ask-detail">
-          {!split ? <LiveBanner /> : null}
-          {gone ? (
-            <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
-              {ASK_GONE_OPEN}
-            </Banner>
-          ) : null}
-          <div class="ask-header">
-            <p class="ask-from">
-              <bdi dir="auto">{plainShown(askAttribution(ask.from))}</bdi>
-            </p>
-            <p class="ask-timing">
-              Asked {saidWhenFully(ask.asked_at)}
-              {untilText ? ` · Ends ${untilText}` : ""}
-            </p>
-            {split ? (
-              <h2 class="ask-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(ask.say)}</bdi>
-              </h2>
-            ) : (
-              <h1 class="ask-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(ask.say)}</bdi>
-              </h1>
-            )}
-          </div>
 
-          {ask.about ? (
+      {ask.about ? (
             <Section id="ask-about-heading" title="About">
               <List labelledby="ask-about-heading" inset>
                 <Row
@@ -608,8 +574,6 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
             </div>
           </form>
         </div>
-      </DetailPane>
-    </>
   );
 }
 
@@ -683,9 +647,9 @@ export default function WaitingView() {
   const err = asksError.value;
   const open = activeAsk.value;
   const wide = sideBar.value;
-  const split = columns.value;
   const banner = notice.value;
   const hasWaiting = list !== null && list.length > 0;
+  const myDir = me.value?.directory;
 
   useEffect(() => {
     if (asksList.value === null && asksError.value === null) void loadAsks();
@@ -877,216 +841,200 @@ export default function WaitingView() {
     notice.value = { text: said(answerError(res)), tone: "failure" };
   };
 
-  const renderEntries = (asSplit: boolean) =>
-    entries.map(entry => {
-      if (entry.kind === "item") {
-        const id = waitingId(entry.item);
-        return (
-          <AskRow
-            key={id}
-            ask={entry.item}
-            state={asSplit && open !== null && waitingId(open) === id ? "focus" : undefined}
-            onClick={() => go({ place: "waiting", id }, {}, !asSplit, asSplit ? null : "down")}
-          />
-        );
-      }
-      const isExpanded = Boolean(expandedGroups[entry.agent.id]);
-      const isRefusing = refusingAgent === entry.agent.id;
-      return (
-        <li class="row-item held-group-item" key={`group:${entry.agent.id}`}>
-          <div class="held-group-bar">
-            <button
-              class="row ask-row held-group-toggle"
-              type="button"
-              data-live-id={`group:${entry.agent.id}`}
-              aria-expanded={isExpanded ? "true" : "false"}
-              onClick={() => toggleGroup(entry.agent.id)}
-            >
-              <AgentIcon kind />
-              <span class="row-text">
-                <span class="ask-row-say">
-                  <bdi dir="auto">{plainShown(entry.agent.name)}</bdi> · {WAITING_WORDS.waitingCount(entry.items.length)}
-                </span>
-                <span class="row-detail">{isExpanded ? WAITING_WORDS.hideRequests : WAITING_WORDS.showRequests}</span>
-              </span>
-            </button>
-            <div class="held-group-action">
-              <Button
-                kind="plain"
-                busy={isRefusing}
-                disabled={refusingAgent !== null && !isRefusing}
-                label={`Don’t allow all requests from ${plainShown(entry.agent.name)}`}
-                onClick={() => void handleRefuseAll(entry.agent, entry.items.length)}
-              >
-                {WAITING_WORDS.dontAllowAll}
-              </Button>
-            </div>
-          </div>
-          {isExpanded ? (
-            <ul class="list held-group-children" aria-label={plainShown(entry.agent.name)}>
-              {entry.items.map(child => (
-                <AskRow
-                  key={child.id}
-                  ask={child}
-                  state={asSplit && open !== null && waitingId(open) === child.id ? "focus" : undefined}
-                  onClick={() => go({ place: "waiting", id: child.id }, {}, !asSplit, asSplit ? null : "down")}
-                />
-              ))}
-            </ul>
-          ) : null}
-        </li>
-      );
-    });
-
-  // Stack detail view (the pane narrower than 62.5 rem) when an ask or agent request is open.
-  if (!split && open !== null) {
-    return (
-      <div class="waiting-view">
-        {isHeldCall(open) ? (
-          <LazyHeldDetail key={waitingKey(open)} item={open} split={false} listRef={listRef} />
+  const toEntry = (item: WaitingItem): ListDetailEntry<string> => {
+    const id = waitingId(item);
+    const held = isHeldCall(item);
+    const titleStr = plainShown(waitingTitle(item, myDir));
+    const sub = held ? heldSub(item, myDir) : <bdi dir="auto">{plainShown(item.about ? nameOf(item.about) : askAttribution(item.from))}</bdi>;
+    const time = askRowTime(held ? { asked_at: item.held_at, until: item.until } : item);
+    return {
+      id,
+      liveId: id,
+      rowClass: "ask-row",
+      icon: held ? <AgentIcon kind /> : <WaitingIcon kind />,
+      title: titleStr,
+      titleContent: held ? <HeldSentence item={item} myDir={myDir} /> : <bdi dir="auto">{plainShown(item.say)}</bdi>,
+      stateLine: (
+        <span class="ask-row-meta">
+          {sub ? <span class="ask-row-sub">{sub}</span> : null}
+          {time ? <span class="ask-row-time">{time}</span> : null}
+        </span>
+      ),
+      renderDetail: () =>
+        isHeldCall(item) ? (
+          <LazyHeldDetail key={waitingKey(item)} item={item} split={wide} listRef={listRef} />
         ) : (
-          <AskDetail key={waitingKey(open)} ask={open} split={false} listRef={listRef} />
-        )}
-      </div>
-    );
-  }
+          <AskDetail key={waitingKey(item)} ask={item} split={wide} listRef={listRef} />
+        ),
+    };
+  };
 
-  // Stack offline deep-link failure view (`SC2`: keeps `/waiting/<id>` with "Try again").
-  if (!split && open === null && banner?.tone === "failure") {
+  const ldEntries: ListDetailEntry<string>[] = entries.map(entry => {
+    if (entry.kind === "item") return toEntry(entry.item);
+    const isExpanded = Boolean(expandedGroups[entry.agent.id]);
+    const isRefusing = refusingAgent === entry.agent.id;
+    return {
+      id: `group:${entry.agent.id}`,
+      liveId: `group:${entry.agent.id}`,
+      rowClass: "ask-row",
+      icon: <AgentIcon kind />,
+      title: `${plainShown(entry.agent.name)} · ${WAITING_WORDS.waitingCount(entry.items.length)}`,
+      titleContent: (
+        <>
+          <bdi dir="auto">{plainShown(entry.agent.name)}</bdi> · {WAITING_WORDS.waitingCount(entry.items.length)}
+        </>
+      ),
+      stateLine: isExpanded ? WAITING_WORDS.hideRequests : WAITING_WORDS.showRequests,
+      expanded: isExpanded,
+      onToggle: () => toggleGroup(entry.agent.id),
+      groupLabel: plainShown(entry.agent.name),
+      trailingAction: (
+        <Button
+          kind="plain"
+          busy={isRefusing}
+          disabled={refusingAgent !== null && !isRefusing}
+          label={`Don’t allow all requests from ${plainShown(entry.agent.name)}`}
+          onClick={() => void handleRefuseAll(entry.agent, entry.items.length)}
+        >
+          {WAITING_WORDS.dontAllowAll}
+        </Button>
+      ),
+      children: entry.items.map(toEntry),
+      renderDetail: () => null,
+    };
+  });
+
+  const itemById = new Map<string, WaitingItem>();
+  if (list !== null) {
+    for (const item of list) itemById.set(waitingId(item), item);
+  }
+  if (open !== null) itemById.set(waitingId(open), open);
+
+  const selectedId = open !== null ? waitingId(open) : null;
+  const activeEntry = open !== null && !(list?.some(a => waitingId(a) === selectedId)) ? toEntry(open) : null;
+
+  const renderWaitingHead = (entry: ListDetailEntry<string>) => {
+    const item = itemById.get(entry.id);
+    if (!item) return null;
+    if (isHeldCall(item)) {
+      const askedRaw = saidWhenFully(item.held_at);
+      const askedWhen = askedRaw.startsWith("Today ") || askedRaw.startsWith("Yesterday ") ? `${askedRaw[0]!.toLowerCase()}${askedRaw.slice(1)}` : askedRaw;
+      return (
+        <>
+          <p class="ask-from held-from">
+            <AgentIcon />
+            <bdi dir="auto">{plainShown(item.agent.name)}</bdi>
+          </p>
+          <p class="ask-timing">
+            Asked {askedWhen} · Ends {saidUntilFully(item.until)}
+          </p>
+        </>
+      );
+    }
+    const untilText = item.until ? saidUntilFully(item.until) : "";
     return (
-      <div class="waiting-view">
-        <TopBar
-          title="Waiting"
-          back={{ label: "Waiting", onClick: () => go({ place: "waiting", id: null }) }}
-          search={!wide ? openFind : undefined}
-        />
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+      <>
+        <p class="ask-from">
+          <bdi dir="auto">{plainShown(askAttribution(item.from))}</bdi>
+        </p>
+        <p class="ask-timing">
+          Asked {saidWhenFully(item.asked_at)}
+          {untilText ? ` · Ends ${untilText}` : ""}
+        </p>
+      </>
+    );
+  };
+
+  // Sync URL and activeAsk when the user chooses a row (or moves with arrow keys on wide).
+  const handleSelect = (id: string, replace?: boolean) => {
+    if (id.startsWith("group:")) return;
+    const item = itemById.get(id);
+    if (item !== undefined) {
+      activeAsk.value = item;
+      activeAskGone.value = false;
+    }
+    if (replace) replaceView({ place: "waiting", id }, {}, false);
+    else go({ place: "waiting", id }, {}, !wide, wide ? null : "down");
+  };
+
+  const backFromHome = !wide && (history.state as { from?: string } | null)?.from === "/" && canGoBackTo("/");
+  const handleBackToList = () => {
+    if (backFromHome || ((history.state as { from?: string } | null)?.from === "/waiting" && canGoBackTo("/waiting"))) {
+      history.back();
+    } else {
+      up({ place: "waiting", id: null });
+    }
+  };
+
+  const linkFailed = banner?.tone === "failure" && open === null;
+  const wholeState = linkFailed ? null : list === null && err === null && open === null ? (
+    <Spinner />
+  ) : list === null && err !== null && open === null ? (
+    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+      {err}
+    </Banner>
+  ) : undefined;
+
+  const topBannerNode = (
+    <>
+      {notifBanner}
+      {banner ? (
+        <Banner tone={banner.tone} action={banner.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}>
           {banner.text}
         </Banner>
-      </div>
-    );
-  }
+      ) : null}
+    </>
+  );
 
-  // Stack seeking deep link spinner.
-  if (!split && seeking.value) {
-    return (
-      <div class="waiting-view">
-        <TopBar title="Waiting" search={!wide ? openFind : undefined} />
-        <Spinner />
-      </div>
-    );
-  }
+  // Only pass topBanner when a banner actually exists so empty fragments don't create extra flex gap.
+  const hasTopBanner = Boolean(notifBanner || banner);
 
-  // The split (the pane 62.5 rem or wider).
-  if (split) {
-    const linkFailed = banner?.tone === "failure" && open === null;
-    const empty = !linkFailed && list !== null && list.length === 0 && open === null && !seeking.value;
-    return (
-      <div class="waiting-view">
-        <TopBar title="Waiting" lead />
-        <LiveBanner />
-        {notifBanner}
-        {banner ? (
-          <Banner tone={banner.tone} action={banner.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}>
-            {banner.text}
-          </Banner>
-        ) : null}
-        {linkFailed ? null : list === null && err === null && open === null ? (
-          <Spinner />
-        ) : list === null && err !== null && open === null ? (
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-            {err}
-          </Banner>
-        ) : empty ? (
-          <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
-            {WAITING_WORDS.emptySubtitle}
-          </EmptyView>
-        ) : (
-          <ListSplit
-            controlsId="waiting:list"
-            class="waiting-split"
-            print={open === null}
-            nameSelector=".ask-row-say"
-            nameLines={2}
-            pane={
-              <Pane id="waiting:list" label="Waiting" main print={open === null} class="waiting-list-pane" paneRef={listRef}>
-                {list === null && err === null ? (
-                  <Spinner />
-                ) : list === null && err !== null ? (
-                  <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-                    {err}
-                  </Banner>
-                ) : list !== null && list.length > 0 ? (
-                  <List label="Waiting">{renderEntries(true)}</List>
-                ) : (
-                  <Empty>Nothing else is waiting.</Empty>
-                )}
-                {next !== null ? (
-                  <div class="waiting-more">
-                    {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
-                    <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
-                      Load more
-                    </Button>
-                  </div>
-                ) : null}
-              </Pane>
-            }
-          >
-            <Pane id="waiting:detail" label={open !== null ? plainShown(waitingTitle(open, me.value?.directory)) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
-              {open !== null ? (
-                isHeldCall(open) ? (
-                  <LazyHeldDetail key={waitingKey(open)} item={open} split listRef={listRef} />
-                ) : (
-                  <AskDetail key={waitingKey(open)} ask={open} split listRef={listRef} />
-                )
-              ) : seeking.value ? (
-                <Spinner />
-              ) : (
-                <EmptyView sign="waiting" title="Nothing chosen">
-                  Choose an item to read and answer it here.
-                </EmptyView>
-              )}
-            </Pane>
-          </ListSplit>
-        )}
-      </div>
-    );
-  }
+  const loadMoreFooter =
+    next !== null ? (
+      <>
+        {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
+        <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
+          Load more
+        </Button>
+      </>
+    ) : undefined;
 
-  // Stack list view (the pane narrower than 62.5 rem).
   return (
     <div class="waiting-view">
-      <TopBar title="Waiting" search={!wide ? openFind : undefined} />
-      <Pane id="waiting" label="Waiting" main print>
-        <LiveBanner />
-        {notifBanner}
-        {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
-        {list === null && err === null ? (
-          <Spinner />
-        ) : list === null && err !== null ? (
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-            {err}
-          </Banner>
-        ) : list!.length === 0 ? (
+      <ListDetail
+        placeId="waiting"
+        placeTitle="Waiting"
+        entries={ldEntries}
+        activeEntry={activeEntry}
+        selectedId={selectedId}
+        onSelect={handleSelect}
+        onBackToList={handleBackToList}
+        phoneTitleInBody
+        phoneDetailTopBar={() => (
+          <TopBar
+            title=""
+            heading={false}
+            quiet
+            back={{ label: backFromHome ? "Home" : "Waiting", onClick: handleBackToList }}
+            search={!wide ? openFind : undefined}
+          />
+        )}
+        renderHead={renderWaitingHead}
+        topBanner={hasTopBanner ? topBannerNode : undefined}
+        wholeState={wholeState}
+        empty={
           <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
             {WAITING_WORDS.emptySubtitle}
           </EmptyView>
-        ) : (
-          <div class="waiting-stack-list" ref={listRef}>
-            <List label="Waiting" inset>
-              {renderEntries(false)}
-            </List>
-            {next !== null ? (
-              <div class="waiting-more">
-                {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
-                <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
-                  Load more
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        )}
-      </Pane>
+        }
+        listFooter={loadMoreFooter}
+        listPaneRef={listRef}
+        listPaneClass="waiting-list-pane"
+        detailPaneClass="waiting-detail-pane"
+        splitClass="waiting-split"
+        nameLines={2}
+        deferFocus={seeking.value}
+      />
     </div>
   );
 }

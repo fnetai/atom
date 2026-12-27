@@ -218,32 +218,24 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelRetryable, setCancelRetryable] = useState(true);
   const [cancelForbidden, setCancelForbidden] = useState(false);
-  const titleRef = useRef<HTMLHeadingElement>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
 
   const runId = run.run.id;
   const title = runTitle(run);
   const info = runStateInfo(run.state);
-  const wide = sideBar.value;
+
+  const focusDetailHeading = () => {
+    document.querySelector<HTMLElement>(".ld-detail-title")?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
     mountedRef.current = true;
-    // UX4, AC10: focus the mounted stack `<h1 class="activity-title">` once async detail finishes loading.
+    // UX4, AC10: focus the mounted stack `<h1 class="ld-detail-title">` once async detail finishes loading.
     if (!split) refocusPending();
     return () => {
       mountedRef.current = false;
     };
-  }, [split, runId]);
-
-  // Stack quiet TopBar switches to non-heading <span> once heading scrolls out of view (AC10, UX12).
-  useEffect(() => {
-    if (split) return;
-    const el = titleRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const obs = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
-    obs.observe(el);
-    return () => obs.disconnect();
   }, [split, runId]);
 
   // AC12, MK11: close Cancel sheet calmly if the run ends live while POST /cancel is NOT in flight.
@@ -258,7 +250,7 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
       setCancelError(null);
       setCancelForbidden(false);
       notice.value = { text: RUN_ALREADY_ENDED, tone: "info" };
-      setTimeout(() => titleRef.current?.focus({ preventScroll: true }));
+      setTimeout(focusDetailHeading);
     });
     return () => setOnRunEndedLive(null);
   }, [cancelOpen, runId]);
@@ -303,7 +295,7 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
       applyCancelledLocal(runId, outcome.over);
       setCancelOpen(false);
       announce(RUN_CANCELLED_ANNOUNCEMENT);
-      setTimeout(() => titleRef.current?.focus({ preventScroll: true }));
+      setTimeout(focusDetailHeading);
       scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, activity.value.tab, activity.value.id));
       return;
     }
@@ -312,7 +304,7 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
       markRunEndedLocal(runId);
       setCancelOpen(false);
       notice.value = { text: RUN_ALREADY_ENDED, tone: "info" };
-      setTimeout(() => titleRef.current?.focus({ preventScroll: true }));
+      setTimeout(focusDetailHeading);
       void refreshVisibleActivityPassive(who, activity.value.tab, activity.value.id);
       return;
     }
@@ -335,56 +327,14 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
     setCancelError(outcome.text);
   };
 
-  const triggerBack = triggerBackFromState(split);
-
-  const goBack = () => {
-    if (triggerBack !== null) {
-      history.back();
-      return;
-    }
-    up({ place: "activity", tab: "runs", id: null }, !split);
-  };
-
   const whyText = whySentence(run.why);
   const waitUntil = run.state === "waiting" ? (run.waits?.until ?? run.until) : undefined;
   const waitForList = run.state === "waiting" && run.waits?.for && run.waits.for.length > 0 ? run.waits.for.map(n => plainShown(asWords(n))) : null;
 
   return (
     <>
-      {!split ? (
-        <TopBar
-          title={scrolled ? <bdi dir="auto">{plainShown(title)}</bdi> : ""}
-          heading={false}
-          quiet={!scrolled}
-          back={{ label: triggerBack ?? "Activity", onClick: goBack }}
-          search={!wide ? openFind : undefined}
-        />
-      ) : null}
-      <DetailPane split={split} id={`activity:run:${runId}`} label={plainShown(title)}>
-        <div class="activity-detail">
-          {!split ? <LiveBanner /> : null}
-          {!split && notice.value ? <Banner tone={notice.value.tone}>{notice.value.text}</Banner> : null}
-          <div class="activity-head">
-            <p class={`activity-status-line act-tone-${info.tone}`}>
-              <StatusIcon kind={info.icon} tone={info.tone} />
-              <span>{info.label}</span>
-            </p>
-            <p class="activity-timing">
-              Started {saidWhenFully(run.began)}
-              {run.over ? ` · Ended ${saidWhenFully(run.over)}` : ` · Updated ${saidWhenFully(run.updated)}`}
-            </p>
-            {split ? (
-              <h2 class="activity-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(title)}</bdi>
-              </h2>
-            ) : (
-              <h1 class="activity-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(title)}</bdi>
-              </h1>
-            )}
-          </div>
-
-          {run.waiting_for_you === true ? (
+      <div class="activity-detail">
+        {run.waiting_for_you === true ? (
             <List label="Waiting handoff" inset>
               <Row
                 icon={<WaitingIcon kind />}
@@ -466,13 +416,12 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
           {run.input ? <RunInputSection input={run.input} split={split} /> : null}
           {run.result ? <RunResultSection result={run.result} split={split} /> : null}
 
-          {run.can_cancel ? (
-            <List label="Run actions" inset>
-              <Row action="danger" title="Cancel run" onClick={openCancel} />
-            </List>
-          ) : null}
-        </div>
-      </DetailPane>
+        {run.can_cancel ? (
+          <List label="Run actions" inset>
+            <Row action="danger" title="Cancel run" onClick={openCancel} />
+          </List>
+        ) : null}
+      </div>
 
       {cancelOpen ? (
         <Sheet

@@ -844,12 +844,27 @@ function HeldMore({
   );
 }
 
+export function HeldDetailHead({ item }: { item: HeldCallItem }) {
+  const askedRaw = saidWhenFully(item.held_at);
+  const askedWhen = askedRaw.startsWith("Today ") || askedRaw.startsWith("Yesterday ") ? `${askedRaw[0]!.toLowerCase()}${askedRaw.slice(1)}` : askedRaw;
+  return (
+    <>
+      <p class="ask-from held-from">
+        <AgentIcon />
+        <bdi dir="auto">{plainShown(item.agent.name)}</bdi>
+      </p>
+      <p class="ask-timing">
+        Asked {askedWhen} · Ends {saidUntilFully(item.until)}
+      </p>
+    </>
+  );
+}
+
 export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }) {
   const id = item.id;
   const [submitting, setSubmitting] = useState<"allow" | "refuse" | null>(null);
   const [topError, setTopError] = useState<string | null>(null);
   const [endedBanner, setEndedBanner] = useState<string | null>(null);
-  const [scrolled, setScrolled] = useState(false);
 
   // Stop agent confirmation sheet state.
   const [stopOpen, setStopOpen] = useState(false);
@@ -876,7 +891,6 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   const [totp, setTotp] = useState("");
   const [proofError, setProofError] = useState<string | null>(null);
 
-  const titleRef = useRef<HTMLHeadingElement>(null);
   const confirmRef = useRef<HTMLFormElement>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -886,7 +900,6 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   const gone = activeAskGone.value || endedBanner !== null;
   const locked = submitting !== null || stopping || gone;
   const wide = sideBar.value;
-  const backFromHome = !split && (history.state as { from?: string } | null)?.from === "/" && canGoBackTo("/");
 
   const clearConfirmSecrets = () => {
     setShowPassword(false);
@@ -1000,16 +1013,6 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
     if (showPassword) setTimeout(() => confirmRef.current?.querySelector<HTMLInputElement>('input[type="password"]')?.focus());
   }, [showPassword]);
 
-  // Keep stack TopBar quiet until the heading scrolls out of view (UX12).
-  useEffect(() => {
-    if (split) return;
-    const el = titleRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const obs = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [split, id]);
-
   const leaveAfterAction = (nextFocusId: string | null) => {
     if (split) {
       activeAsk.value = null;
@@ -1068,7 +1071,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
 
     const outcome = await submitHeldCallAnswer(id, choice, proofBody);
     if (outcome === null) return;
-    const stillOpen = mountedRef.current && activeAsk.value !== null && waitingId(activeAsk.value) === id;
+    const stillOpen = mountedRef.current && (activeAsk.value === null || waitingId(activeAsk.value) === id);
 
     if (outcome.kind === "allowed" || outcome.kind === "refused" || outcome.kind === "failed") {
       if (mountedRef.current) {
@@ -1332,155 +1335,105 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
     setStopError(said(answerError(res)));
   };
 
-  const myDir = me.value?.directory;
-  const sentence = heldCallSentence(item, myDir);
   const primaryLabel = heldCallPrimaryLabel(item);
-  const Heading = split ? "h2" : "h1";
   const cappedReason = item.reason ? capReason(item.reason) : null;
-  const askedRaw = saidWhenFully(item.held_at);
-  const askedWhen = askedRaw.startsWith("Today ") || askedRaw.startsWith("Yesterday ") ? `${askedRaw[0]!.toLowerCase()}${askedRaw.slice(1)}` : askedRaw;
 
   return (
     <>
-      {split ? null : (
-        <TopBar
-          title={scrolled ? <HeldSentence item={item} myDir={myDir} /> : ""}
-          heading={false}
-          quiet={!scrolled}
-          back={{
-            label: backFromHome ? "Home" : "Waiting",
-            onClick: () => {
-              if (backFromHome || canGoBackTo("/waiting")) {
-                history.back();
-                return;
-              }
-              up({ place: "waiting", id: null });
-            },
-          }}
-          search={!wide ? openFind : undefined}
-        />
-      )}
-      <DetailPane split={split} id={`waiting:${id}`} label={plainShown(sentence)}>
-        <div class="ask-detail held-detail">
-          {!split ? <LiveBanner /> : null}
-          <div class="ask-header">
-            <p class="ask-from held-from">
-              <AgentIcon />
-              <bdi dir="auto">{plainShown(item.agent.name)}</bdi>
+      <div class="ask-detail held-detail">
+        {gone ? (
+          <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
+            {endedBanner ?? WAITING_WORDS.requestGone}
+          </Banner>
+        ) : null}
+
+        {fullState === "loading" ? (
+          <Spinner />
+        ) : fullState === "failed" ? (
+          <Banner tone="failure" action={{ label: "Try again", onClick: () => setFetchAttempt(n => n + 1) }}>
+            {WAITING_WORDS.fullLoadFailed}
+          </Banner>
+        ) : (
+          <>
+            <TouchSummary item={fullItem !== null && fullItem.id === item.id ? fullItem : item} />
+
+            <HeldMore
+              item={fullItem !== null && fullItem.id === item.id ? fullItem : item}
+              moreOpen={moreOpen}
+              setMoreOpen={setMoreOpen}
+              rawOpen={rawOpen}
+              setRawOpen={setRawOpen}
+            />
+          </>
+        )}
+
+        {cappedReason !== null ? (
+          <section class="held-reason" aria-label={plainShown(WAITING_WORDS.agentSays(item.agent.name))}>
+            <p class="held-reason-label">
+              <bdi dir="auto">{plainShown(item.agent.name)}</bdi> says
             </p>
-            <p class="ask-timing">
-              Asked {askedWhen} · Ends {saidUntilFully(item.until)}
+            <p class="held-reason-text" dir="auto">
+              {plainShown(cappedReason)}
             </p>
-            <Heading class="ask-title" tabindex={-1} ref={titleRef}>
-              <HeldSentence item={item} myDir={myDir} />
-            </Heading>
-          </div>
+          </section>
+        ) : null}
 
-          {gone ? (
-            <Banner tone="info" action={{ label: "Back to Waiting", onClick: dismissGone }}>
-              {endedBanner ?? WAITING_WORDS.requestGone}
-            </Banner>
-          ) : null}
+        {topError ? <Banner tone="failure">{topError}</Banner> : null}
 
-          {fullState === "loading" ? (
-            <Spinner />
-          ) : fullState === "failed" ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => setFetchAttempt(n => n + 1) }}>
-              {WAITING_WORDS.fullLoadFailed}
-            </Banner>
-          ) : (
-            <>
-              <TouchSummary item={fullItem !== null && fullItem.id === item.id ? fullItem : item} />
-
-              <HeldMore
-                item={fullItem !== null && fullItem.id === item.id ? fullItem : item}
-                moreOpen={moreOpen}
-                setMoreOpen={setMoreOpen}
-                rawOpen={rawOpen}
-                setRawOpen={setRawOpen}
-              />
-            </>
-          )}
-
-          {cappedReason !== null ? (
-            <section class="held-reason" aria-label={plainShown(WAITING_WORDS.agentSays(item.agent.name))}>
-              <p class="held-reason-label">
-                <bdi dir="auto">{plainShown(item.agent.name)}</bdi> says
-              </p>
-              <p class="held-reason-text" dir="auto">
-                {plainShown(cappedReason)}
-              </p>
-            </section>
-          ) : null}
-
-          {topError ? <Banner tone="failure">{topError}</Banner> : null}
-
-          {showPassword && !gone ? (
-            <form class="held-confirm" ref={confirmRef} onSubmit={e => void handlePasswordSubmit(e)} noValidate>
-              <p class="held-confirm-title">{WAITING_WORDS.confirmTitle}</p>
-              <p class="held-muted">{passwordNote ?? WAITING_WORDS.confirmPasswordHint}</p>
+        {showPassword && !gone ? (
+          <form class="held-confirm" ref={confirmRef} onSubmit={e => void handlePasswordSubmit(e)} noValidate>
+            <p class="held-confirm-title">{WAITING_WORDS.confirmTitle}</p>
+            <p class="held-muted">{passwordNote ?? WAITING_WORDS.confirmPasswordHint}</p>
+            <Field
+              id={`held-pw-${id}`}
+              label={WAITING_WORDS.confirmPasswordLabel}
+              type="password"
+              autocomplete="current-password"
+              value={password}
+              disabled={locked}
+              error={!ways.totp ? proofError ?? undefined : undefined}
+              onInput={e => {
+                setPassword((e.target as HTMLInputElement).value);
+                setProofError(null);
+              }}
+            />
+            {ways.totp ? (
               <Field
-                id={`held-pw-${id}`}
-                label={WAITING_WORDS.confirmPasswordLabel}
-                type="password"
-                autocomplete="current-password"
-                value={password}
+                id={`held-code-${id}`}
+                label={WAITING_WORDS.confirmCodeLabel}
+                inputMode="numeric"
+                autocomplete="one-time-code"
+                value={totp}
                 disabled={locked}
-                error={!ways.totp ? proofError ?? undefined : undefined}
+                error={proofError ?? undefined}
                 onInput={e => {
-                  setPassword((e.target as HTMLInputElement).value);
+                  setTotp((e.target as HTMLInputElement).value);
                   setProofError(null);
                 }}
               />
-              {ways.totp ? (
-                <Field
-                  id={`held-code-${id}`}
-                  label={WAITING_WORDS.confirmCodeLabel}
-                  inputMode="numeric"
-                  autocomplete="one-time-code"
-                  value={totp}
-                  disabled={locked}
-                  error={proofError ?? undefined}
-                  onInput={e => {
-                    setTotp((e.target as HTMLInputElement).value);
-                    setProofError(null);
-                  }}
-                />
-              ) : null}
-              <div class="held-confirm-actions">
-                <Button kind="danger" type="submit" busy={submitting === "allow"} disabled={locked && submitting !== "allow"}>
-                  {WAITING_WORDS.confirmSubmit}
-                </Button>
-                <Button kind="plain" disabled={locked} onClick={clearConfirmSecrets}>
-                  {WAITING_WORDS.confirmCancel}
-                </Button>
-              </div>
-            </form>
-          ) : null}
-
-          {!(showPassword && !gone) ? (
-            <div class={`held-footer${wide ? "" : " over-tabs"}`}>
-              <div class="ask-actions few">
-                <Button
-                  kind={item.needs_proof ? "danger" : "primary"}
-                  busy={submitting === "allow"}
-                  disabled={(locked && submitting !== "allow") || fullState !== "ready"}
-                  onClick={() => void handlePrimaryClick()}
-                >
-                  {primaryLabel}
-                </Button>
-                <Button
-                  kind="plain"
-                  busy={submitting === "refuse"}
-                  disabled={locked && submitting !== "refuse"}
-                  onClick={() => void handleRefuseClick()}
-                >
-                  {WAITING_WORDS.dontAllow}
-                </Button>
-              </div>
+            ) : null}
+            <div class="held-confirm-actions">
+              <Button kind="danger" type="submit" busy={submitting === "allow"} disabled={locked && submitting !== "allow"}>
+                {WAITING_WORDS.confirmSubmit}
+              </Button>
+              <Button kind="plain" disabled={locked} onClick={clearConfirmSecrets}>
+                {WAITING_WORDS.confirmCancel}
+              </Button>
             </div>
-          ) : (
-            <div class="held-confirm-refuse">
+          </form>
+        ) : null}
+
+        {!(showPassword && !gone) ? (
+          <div class={`held-footer${wide ? "" : " over-tabs"}`}>
+            <div class="ask-actions few">
+              <Button
+                kind={item.needs_proof ? "danger" : "primary"}
+                busy={submitting === "allow"}
+                disabled={(locked && submitting !== "allow") || fullState !== "ready"}
+                onClick={() => void handlePrimaryClick()}
+              >
+                {primaryLabel}
+              </Button>
               <Button
                 kind="plain"
                 busy={submitting === "refuse"}
@@ -1490,17 +1443,28 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
                 {WAITING_WORDS.dontAllow}
               </Button>
             </div>
-          )}
-
-          <div class="held-foot-stop">
-            <Button kind="quiet" disabled={locked} onClick={() => { setStopError(null); setStopOpen(true); }}>
-              <span>
-                Stop <bdi dir="auto">{plainShown(item.agent.name)}</bdi>…
-              </span>
+          </div>
+        ) : (
+          <div class="held-confirm-refuse">
+            <Button
+              kind="plain"
+              busy={submitting === "refuse"}
+              disabled={locked && submitting !== "refuse"}
+              onClick={() => void handleRefuseClick()}
+            >
+              {WAITING_WORDS.dontAllow}
             </Button>
           </div>
+        )}
+
+        <div class="held-foot-stop">
+          <Button kind="quiet" disabled={locked} onClick={() => { setStopError(null); setStopOpen(true); }}>
+            <span>
+              Stop <bdi dir="auto">{plainShown(item.agent.name)}</bdi>…
+            </span>
+          </Button>
         </div>
-      </DetailPane>
+      </div>
 
       {stopOpen ? (
         <Sheet

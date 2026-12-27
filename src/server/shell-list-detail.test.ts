@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "ListDetail: CI has no Chrome to check shared UI behavior with");
@@ -26,8 +26,83 @@ import { sideBar } from "./ui/layout";
 function Harness() {
   const [selected, setSelected] = useState<string | null>("a1");
   const [phoneStep, setPhoneStep] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [loadMoreClicks, setLoadMoreClicks] = useState(0);
+  const [refuseClicks, setRefuseClicks] = useState(0);
   const mode = new URLSearchParams(location.search).get("mode") ?? "custom";
   const isPhone = !sideBar.value;
+  if (mode === "empty") {
+    return (
+      <div class={isPhone ? "shell narrow" : "shell wide"}>
+        <main class="main">
+          <ListDetail
+            placeId="demo"
+            placeTitle="Demo"
+            entries={[]}
+            empty={<p class="demo-whole-empty">Nothing here yet</p>}
+            selectedId={null}
+            onSelect={() => {}}
+            onBackToList={() => {}}
+          />
+        </main>
+      </div>
+    );
+  }
+  if (mode === "extended") {
+    const entries = [
+      {
+        id: "g1",
+        icon: <span>G</span>,
+        title: "Grouped Agent",
+        scope: "4 waiting",
+        stateLine: expanded ? "Hide requests" : "Show requests",
+        expanded,
+        onToggle: () => setExpanded(v => !v),
+        groupLabel: "Grouped Agent",
+        trailingAction: (
+          <button type="button" class="demo-trailing-btn" onClick={() => setRefuseClicks(n => n + 1)}>
+            Refuse all
+          </button>
+        ),
+        children: [
+          { id: "c1", title: "Child One", scope: "Child", stateLine: "Waiting", renderDetail: () => <p class="custom-body">Body C1</p> },
+          { id: "c2", title: "Child Two", stateLine: "Waiting", renderDetail: () => <p class="custom-body">Body C2</p> },
+        ],
+        renderDetail: () => null,
+      },
+      {
+        id: "s1",
+        title: "Solo Row",
+        scope: "Custom scope",
+        stateLine: "Ready",
+        renderDetail: () => <p class="custom-body">Body S1</p>,
+      },
+    ];
+    const offPage = new URLSearchParams(location.search).get("offpage") === "1";
+    const activeEntry = offPage
+      ? { id: "off1", title: "Off-Page Entry", stateLine: "Loaded directly", renderDetail: () => <p class="custom-body">Body Off</p> }
+      : null;
+    return (
+      <div class={isPhone ? "shell narrow" : "shell wide"}>
+        <main class="main">
+          <ListDetail
+            placeId="demo"
+            placeTitle="Demo"
+            entries={entries}
+            activeEntry={activeEntry}
+            listFooter={<button type="button" class="demo-load-more" data-clicks={String(loadMoreClicks)} onClick={() => setLoadMoreClicks(n => n + 1)}>Load more</button>}
+            selectedId={offPage ? "off1" : isPhone ? phoneStep : selected}
+            onSelect={id => {
+              if (isPhone) setPhoneStep(id);
+              else setSelected(id);
+            }}
+            onBackToList={() => setPhoneStep(null)}
+          />
+          <span class="demo-refuse-clicks" hidden>{refuseClicks}</span>
+        </main>
+      </div>
+    );
+  }
   const sections: ListDetailSection<string>[] = [
     {
       id: "alpha",
@@ -198,6 +273,75 @@ render(<Harness />, document.getElementById("root")!);
     expect(await page!.until(`document.querySelector(".ld-phone-detail-pane") !== null`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".top-bar-title")?.textContent?.trim() ?? ""`)).toBe("Beta One");
     expect(await page!.evaluate<boolean>(`document.querySelector(".ld-phone-detail-pane .ld-detail-sentence") === null`)).toBe(true);
+  }, 30_000);
+
+  test("UX4, UX7: empty whole pane, listFooter (wide + phone), arbitrary scope, collapsible group row, and off-page activeEntry", async () => {
+    // 1) Whole-pane empty state when entries is empty.
+    await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page!.go(`${origin}/?mode=empty`);
+    expect(await page!.until(`document.querySelector(".ld-whole-pane .demo-whole-empty")?.textContent?.trim() === "Nothing here yet"`)).toBe(true);
+
+    // 2) Wide extended mode: listFooter, arbitrary scope, group row mouse + keyboard toggle, trailingAction outside toggle button.
+    await page!.go(`${origin}/?mode=extended`);
+    expect(await page!.until(`document.querySelector(".ld-list-pane .demo-load-more") !== null && document.querySelector('[data-entry-id="g1"]') !== null`)).toBe(true);
+    const meta = await page!.evaluate<{
+      scopeText: string;
+      nestedButtons: number;
+      hasExpanded: string | null;
+      childCount: number;
+    }>(`(() => {
+      const toggle = document.querySelector('[data-entry-id="g1"]');
+      return {
+        scopeText: document.querySelector('[data-entry-id="s1"] .ld-entry-scope')?.textContent?.trim() ?? "",
+        nestedButtons: toggle ? toggle.querySelectorAll("button").length : -1,
+        hasExpanded: toggle ? toggle.getAttribute("aria-expanded") : null,
+        childCount: document.querySelectorAll(".ld-group-children [data-entry-id]").length,
+      };
+    })()`);
+    expect(meta).toEqual({ scopeText: "Custom scope", nestedButtons: 0, hasExpanded: "false", childCount: 0 });
+
+    // Footer click works on wide.
+    await page!.evaluate(`document.querySelector(".ld-list-pane .demo-load-more").click()`);
+    expect(await page!.until(`document.querySelector(".ld-list-pane .demo-load-more")?.getAttribute("data-clicks") === "1"`)).toBe(true);
+
+    // Trailing action click fires independently without toggling group.
+    await page!.evaluate(`document.querySelector(".ld-group-action .demo-trailing-btn").click()`);
+    expect(await page!.until(`document.querySelector(".demo-refuse-clicks")?.textContent === "1"`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("aria-expanded") ?? ""`)).toBe("false");
+
+    // Collapsed ArrowDown skips children and moves straight to s1.
+    const sendKey = (key: string) =>
+      page!.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(key)}, bubbles: true }))`);
+    await page!.evaluate(`document.querySelector('[data-entry-id="g1"]').focus()`);
+    await sendKey("ArrowDown");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "s1"`)).toBe(true);
+
+    // Mouse toggle expands group; ArrowDown moves into c1 -> c2 -> s1; Enter toggles collapsed again.
+    await page!.evaluate(`document.querySelector('[data-entry-id="g1"]').click()`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("aria-expanded") === "true" && document.querySelectorAll(".ld-group-children [data-entry-id]").length === 2`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-entry-id="g1"]').focus()`);
+    await sendKey("ArrowDown");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "c1"`)).toBe(true);
+    await sendKey("ArrowDown");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "c2"`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-entry-id="g1"]').focus()`);
+    await sendKey("Enter");
+    expect(await page!.until(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("aria-expanded") === "false"`)).toBe(true);
+    await sendKey("ArrowRight");
+    expect(await page!.until(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("aria-expanded") === "true"`)).toBe(true);
+
+    // 3) Off-page activeEntry renders detail while keeping first list row Tab-reachable (tabindex="0").
+    await page!.go(`${origin}/?mode=extended&offpage=1`);
+    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() === "Off-Page Entry"`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("tabindex") ?? ""`)).toBe("0");
+
+    // 4) Phone extended mode renders listFooter and group row cleanly.
+    await resize(page!, { width: 390, height: 844, mobile: true }, `innerWidth === 390`);
+    await page!.go(`${origin}/?mode=extended`);
+    expect(await clickWhen(page!, `document.querySelector(".ld-phone-list-pane .demo-load-more")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-phone-list-pane .demo-load-more")?.getAttribute("data-clicks") === "1"`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('[data-entry-id="g1"]')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("aria-expanded") === "true"`)).toBe(true);
   }, 30_000);
 });
 

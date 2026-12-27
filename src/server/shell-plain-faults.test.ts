@@ -267,7 +267,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       await page.go(`${origin}/sites`);
       expect(
         await waitUntil(async () =>
-          page.evaluate<boolean>(`document.querySelector('.sites-list-pane .banner.failure[role="alert"] button')?.textContent?.trim() === "Try again"`),
+          page.evaluate<boolean>(`document.querySelector('.ld-whole-pane .banner.failure[role="alert"] button')?.textContent?.trim() === "Try again"`),
         ),
       ).toBe(true);
     } finally {
@@ -291,7 +291,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       await page.go(`${origin}/sites`);
       expect(
         await waitUntil(async () =>
-          page.evaluate<boolean>(`document.querySelector('.sites-list-pane .empty-view') !== null && document.querySelector('.sites-list-pane .banner.failure') === null`),
+          page.evaluate<boolean>(`document.querySelector('.ld-whole-pane .empty-view') !== null && document.querySelector('.ld-whole-pane .banner.failure') === null`),
         ),
       ).toBe(true);
     } finally {

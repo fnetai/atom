@@ -743,7 +743,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // 9. Phone viewport (390x844, dark): stacked version rows, no horizontal overflow, Back button says "Vault", touch targets >= 44px!
     await setViewport(p, 390, 844, "dark");
     await p.go(`${origin}/vault/service_key`);
-    expect(await p.until(`document.querySelector(".vault-title") !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector("h1.top-bar-title")?.textContent?.trim() === "service_key"`)).toBe(true);
     expect(await untilLaidOut(p, ".vault-ver-row")).toBe(true);
     const phoneMetrics = await p.evaluate<{ overflow: boolean; backLabel: string; minBtnHeight: number; verDirection: string }>(`(() => {
       const buttons = [...document.querySelectorAll("button")].filter(b => b.offsetParent !== null);
@@ -898,6 +898,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.body.textContent.includes("Bindings & reads")`)).toBe(true);
 
     // 1. Calm empty state: 1.0.0 was stopped in test 1, so zero runnable versions declare secrets.
+    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Bind to version…")`)).toBe(true);
     expect(await p.press("Bind to version…")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("No runnable package versions declare any secrets yet.") ?? false`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] #vault-proof-password") === null`)).toBe(true);
@@ -1014,6 +1015,61 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     } finally {
       await p.close();
       await apiReq("DELETE", `/api/v1/vault/${name}`, { cookie: adminCookie, guard: adminGuard, body: { current: ADMIN.password } });
+    }
+  }, 45_000);
+
+  test("VT11, UX4: desktop keyboard navigation replaces URL cleanly and deep link past page 1 auto-pages", async () => {
+    const vaultId = (await atom!.kernel.byUrn("vault"))!.id;
+    const adminId = String((await apiReq("GET", "/api/v1/me", { cookie: adminCookie })).body.id) as Id;
+    const created: Id[] = [];
+    await atom!.kernel.transaction(async tx => {
+      for (let i = 1; i <= 102; i++) {
+        const sName = `zzz_page_secret_${String(i).padStart(3, "0")}`;
+        created.push(
+          (await tx.create({
+            parent_id: vaultId,
+            doc: { name: sName, type: "vault.secret", description: `Page test ${i}`, kind: "text", next_version: 1 },
+          })).id,
+        );
+      }
+    }, adminId);
+    const p = await openChrome(chrome!);
+    try {
+      await setViewport(p, 1280, 800, "light");
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/vault`);
+      expect(await p.until(`document.querySelectorAll(".vault-list-pane .ld-entry").length >= 2`)).toBe(true);
+
+      const firstTwo = await p.evaluate<string[]>(`[...document.querySelectorAll(".vault-list-pane .ld-entry")].slice(0, 2).map(el => el.getAttribute("data-entry-id") ?? "")`);
+      const histBefore = await p.evaluate<number>(`history.length`);
+      await p.evaluate(`document.querySelector('[data-entry-id="${firstTwo[0]}"]').focus()`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await p.until(`location.pathname === "/vault/${firstTwo[1]}" && document.activeElement?.getAttribute("data-entry-id") === "${firstTwo[1]}"`)).toBe(true);
+      expect(await p.evaluate<number>(`history.length`)).toBe(histBefore);
+
+      // Enter focuses h2.ld-detail-title with zero reveal/proof prompt; Escape returns focus to the active list row.
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await expectFocus(p, `document.activeElement?.matches("h2.ld-detail-title") === true`, { label: "Vault Enter focuses detail title" });
+      expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      const revealReqs = await p.evaluate<string[]>(`performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes("/reveal"))`);
+      expect(revealReqs).toEqual([]);
+
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await expectFocus(p, `document.activeElement?.getAttribute("data-entry-id") === "${firstTwo[1]}"`, { label: "Vault Escape returns focus to row" });
+
+      // Deep link to a secret past page 1 auto-pages and opens it without pressing Load more.
+      const page2Name = "zzz_page_secret_102";
+      await p.go(`${origin}/vault/${page2Name}`);
+      expect(await p.until(`location.pathname === "/vault/${page2Name}" && document.querySelector(".ld-detail-title")?.textContent?.trim() === "${page2Name}"`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector('.vault-list-pane [data-entry-id="${page2Name}"]') !== null`)).toBe(true);
+    } finally {
+      await p.close();
+      await atom!.kernel.transaction(async tx => {
+        for (const id of created) await tx.remove(id);
+      }, adminId);
     }
   }, 45_000);
 });

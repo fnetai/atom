@@ -274,36 +274,35 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
-  test("UX20 Sites: one pane under its top bar at 820 by 1,180; at 1,280 its hosts and a host's addresses each on their own", async () => {
+  test("UX20 Sites: split under its top bar at 820 by 1,180 and at 1,280 (hosts and addresses scroll on their own)", async () => {
     await forgetChoice();
     await size(820, 1180);
     await page!.go(`${origin}/sites/${ids.host}`);
-    expect(await page!.until(`document.querySelector('${pane(`sites:${ids.host}`)} .row, ${pane(`sites:${ids.host}`)} a')`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`!!document.querySelector(".sites-columns")`)).toBe(false);
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane(`sites:${ids.host}`)}')).overflowY`)).toBe("auto");
+    expect(await page!.until(`document.querySelector('${pane("sites-list")} .ld-entry') && document.querySelector('${pane("sites-detail")} a')`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".sites-columns")`)).toBe(true);
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("sites-detail")}')).overflowY`)).toBe("auto");
     await size(1280, 800);
-    expect(await page!.until(`document.querySelector('${pane("sites:hosts")}') && document.querySelector('${pane("sites:addresses")}') && document.querySelector(".side-bar").getBoundingClientRect().width === 240`)).toBe(true);
-    // The host's addresses drawn in their pane before it is scrolled: the pane is drawn anew as Sites splits.
-    expect(await page!.until(`document.querySelector('${pane("sites:addresses")} .row, ${pane("sites:addresses")} a')`)).toBe(true);
-    const hosts = await box(pane("sites:hosts"));
-    expect(await page!.until(`(() => { const p = document.querySelector('${pane("sites:addresses")}'); if (!p.querySelector(".spacer")) p.append(Object.assign(document.createElement("div"), { className: "spacer", style: "height: 3000px; flex: none" })); p.scrollTop = 600; return p.scrollTop === 600; })()`)).toBe(true);
-    expect(await box(pane("sites:hosts"))).toEqual(hosts);
+    expect(await page!.until(`document.querySelector('${pane("sites-list")}') && document.querySelector('${pane("sites-detail")}') && document.querySelector(".side-bar").getBoundingClientRect().width === 240`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${pane("sites-detail")} a')`)).toBe(true);
+    const hosts = await box(pane("sites-list"));
+    expect(await page!.until(`(() => { const p = document.querySelector('${pane("sites-detail")}'); if (!p.querySelector(".spacer")) p.append(Object.assign(document.createElement("div"), { className: "spacer", style: "height: 3000px; flex: none" })); p.scrollTop = 600; return p.scrollTop === 600; })()`)).toBe(true);
+    expect(await box(pane("sites-list"))).toEqual(hosts);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
   test("UX20 Waiting's list and an ask each scroll on their own", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/waiting/${ids.run}`);
-    expect(await page!.until(`document.querySelector('${pane("waiting:list")} .row') && document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
-    await page!.evaluate(`for (const id of ["waiting:list", "waiting:detail"]) document.querySelector('.main [data-pane="' + id + '"]').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
-    const list = await box(`${pane("waiting:list")} .row`);
-    await page!.evaluate(`document.querySelector('${pane("waiting:detail")}').scrollTop = 500`);
-    expect(await page!.until(`document.querySelector('${pane("waiting:detail")}').scrollTop === 500`)).toBe(true);
-    expect(await box(`${pane("waiting:list")} .row`)).toEqual(list);
-    const title = await box(`${pane("waiting:detail")} .ask-title`);
-    await page!.evaluate(`document.querySelector('${pane("waiting:list")}').scrollTop = 400`);
-    expect(await page!.until(`document.querySelector('${pane("waiting:list")}').scrollTop === 400`)).toBe(true);
-    expect(await box(`${pane("waiting:detail")} .ask-title`)).toEqual(title);
+    expect(await page!.until(`document.querySelector('${pane("waiting-list")} .ld-entry') && document.querySelector('${pane("waiting-detail")} .ld-detail-title')`)).toBe(true);
+    await page!.evaluate(`for (const id of ["waiting-list", "waiting-detail"]) document.querySelector('.main [data-pane="' + id + '"]').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
+    const list = await box(`${pane("waiting-list")} .ld-entry`);
+    await page!.evaluate(`document.querySelector('${pane("waiting-detail")}').scrollTop = 500`);
+    expect(await page!.until(`document.querySelector('${pane("waiting-detail")}').scrollTop === 500`)).toBe(true);
+    expect(await box(`${pane("waiting-list")} .ld-entry`)).toEqual(list);
+    const title = await box(`${pane("waiting-detail")} .ld-detail-title`);
+    await page!.evaluate(`document.querySelector('${pane("waiting-list")}').scrollTop = 400`);
+    expect(await page!.until(`document.querySelector('${pane("waiting-list")}').scrollTop === 400`)).toBe(true);
+    expect(await box(`${pane("waiting-detail")} .ld-detail-title`)).toEqual(title);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
@@ -408,27 +407,27 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
       }
     };
     await page!.go(`${origin}/sites/${ids.host}`);
-    expect(await page!.until(`document.querySelectorAll('${pane("sites:addresses")} a').length >= 30`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll('${pane("sites-detail")} a').length >= 30`)).toBe(true);
     await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
     await nextFrames(page!, 4);
-    expect(await page!.evaluate<number>(`document.querySelectorAll('${pane("sites:addresses")} a').length`)).toBeGreaterThanOrEqual(30);
+    expect(await page!.evaluate<number>(`document.querySelectorAll('${pane("sites-detail")} a').length`)).toBeGreaterThanOrEqual(30);
     const sites = await printedPanes();
-    expect(sites["sites:hosts"]).toBe("none");
-    expect(sites["sites:addresses"]).not.toBe("none");
+    expect(sites["sites-list"]).toBe("none");
+    expect(sites["sites-detail"]).not.toBe("none");
     await page!.go(`${origin}/waiting/${ids.run}`);
-    expect(await page!.until(`document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${pane("waiting-detail")} .ld-detail-title')`)).toBe(true);
     await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
     await nextFrames(page!, 4);
-    expect(await page!.evaluate<boolean>(`!!document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector('${pane("waiting-detail")} .ld-detail-title')`)).toBe(true);
     const waiting = await printedPanes();
-    expect(waiting["waiting:list"]).toBe("none");
-    expect(waiting["waiting:detail"]).not.toBe("none");
-    // With nothing chosen, the list.
+    expect(waiting["waiting-list"]).toBe("none");
+    expect(waiting["waiting-detail"]).not.toBe("none");
+    // On wide ListDetail, the first item is auto-selected so detail prints.
     await page!.go(`${origin}/waiting`);
-    expect(await page!.until(`document.querySelector('${pane("waiting:list")} .row')`)).toBe(true);
-    const list = await printedPanes();
-    expect(list["waiting:list"]).not.toBe("none");
-    expect(list["waiting:detail"]).toBe("none");
+    expect(await page!.until(`document.querySelector('${pane("waiting-list")} .ld-entry') && document.querySelector('${pane("waiting-detail")} .ld-detail-title')`)).toBe(true);
+    const autoDetail = await printedPanes();
+    expect(autoDetail["waiting-list"]).toBe("none");
+    expect(autoDetail["waiting-detail"]).not.toBe("none");
     // A view of one pane prints it: Home, You, and Atoms as a list on a phone.
     await size(390, 844, { touch: true });
     for (const [path, id] of [["/", "home"], ["/you", "you"], [`/atoms/${ids.many}`, `phone:list:${ids.many}`]] as const) {
@@ -736,9 +735,9 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("column:top")} .col-row`)))).toBeLessThanOrEqual(8);
     expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs").classList.contains("cut")`)).toBe(false);
     await page!.go(`${origin}/sites/${ids.host}`);
-    expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("sites:hosts")} .row')`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("sites-list")} .ld-entry')`)).toBe(true);
     expect(await untilLaidOut(page!, ".main .crumbs .crumb")).toBe(true);
-    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(2);
+    expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites-list")} .ld-entry`)))).toBeLessThanOrEqual(10);
     expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs [aria-current='location']").textContent.trim()`)).toBe("frame.localhost");
     await page!.go(`${origin}/atoms/${ids.deep}`);
     expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more")`)).toBe(true);

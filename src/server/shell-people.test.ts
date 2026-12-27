@@ -58,7 +58,7 @@ const settled = () => until(`!document.querySelector(".waiting") && !document.do
 
 /** Waits until `shown(false)` -> `setTimeout(refocusPending)` has finished focusing the view's title so it cannot steal focus mid-Tab (UX4, #208). */
 const titleFocused = () =>
-  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title, .main h1.top-bar-title")`);
+  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title, .main .ld-detail-title, .main h1.top-bar-title")`);
 
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
   await settled();
@@ -189,7 +189,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await check("atom");
         // Sites, and an open host.
         expect(await press("Sites")).toBe(true);
-        expect(await until(`document.querySelector(${size.width < 1000 ? '".sites-stack"' : '".sites-columns"'})`)).toBe(true);
+        expect(await until(`document.querySelector(${size.width < 700 ? '".sites.ld-phone-list-pane"' : '".sites-columns"'})`)).toBe(true);
         expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("hello.localhost"))`)).toBe(true);
         expect(await until(`document.title === "Sites \u2013 avioos"`)).toBe(true);
         expect(await titleFocused()).toBe(true);
@@ -197,7 +197,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         expect(await press("hello.localhost")).toBe(true);
         expect(await until(`document.querySelector(".address-tree")`)).toBe(true);
         expect(await until(`document.title === "hello.localhost \u2013 avioos"`)).toBe(true);
-        if (size.width < 1000) expect(await titleFocused()).toBe(true);
+        if (size.width < 700) expect(await titleFocused()).toBe(true);
         await check("site");
         // ⌘K search box: opened via side bar on wide screens or top bar on phone.
         expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".side-search") || document.querySelector('.top-bar button[aria-label="Search"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);

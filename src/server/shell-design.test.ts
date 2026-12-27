@@ -372,8 +372,7 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       "home-waiting.tsx": { count: 1, reason: "rows" },
       "home.tsx": { count: 1, reason: "rows" },
       "inspector.tsx": { count: 1, reason: "inside-row link" },
-      "vault.tsx": { count: 1, reason: "Show/Hide of a field" },
-      "waiting.tsx": { count: 1, reason: "group toggle row" },
+      "vault-sheets.tsx": { count: 1, reason: "Show/Hide of a field" },
       "you.tsx": { count: 4, reason: "rows and disclosure buttons" },
     };
     const errors: string[] = [];
