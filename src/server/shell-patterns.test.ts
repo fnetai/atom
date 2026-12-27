@@ -446,9 +446,13 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           source: `(() => {
             window.__releaseGone = null;
             window.__goneStarted = false;
+            window.__goodAppsCalls = 0;
             const orig = window.fetch.bind(window);
             window.fetch = async (input, init) => {
               const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              if (u.includes("/api/v1/apps?for=${good}")) {
+                window.__goodAppsCalls++;
+              }
               if (u.includes("/api/v1/apps?for=${gone}")) {
                 window.__goneStarted = true;
                 await new Promise(r => { window.__releaseGone = r; });
@@ -468,9 +472,12 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           expect(await clickWhen(p, `document.querySelector('[data-tree-id="${gone}"]')`)).toBe(true);
           expect(await p.until(`window.__goneStarted === true && typeof window.__releaseGone === "function"`)).toBe(true);
           expect(await clickWhen(p, `document.querySelector('[data-tree-id="${good}"]')`)).toBe(true);
-          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          // Wait until good's walk clears the 60 ms rest debounce and shows Waiting while sharing gone's in-flight lookup.
+          expect(await p.until(`document.querySelector(".explorer-body .waiting") !== null`)).toBe(true);
+          expect(await p.evaluate<number>(`window.__goodAppsCalls`)).toBe(0);
           await p.evaluate(`window.__releaseGone()`);
           expect(await p.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+          expect(await p.evaluate<number>(`window.__goodAppsCalls`)).toBe(1);
           expect(await p.evaluate<boolean>(`document.querySelector(".explorer-body .banner") === null`)).toBe(true);
         } finally {
           await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: shareHoldId }).catch(() => {});
@@ -525,6 +532,8 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       const laterOpens = await p.evaluate<string[]>(`window.__openCalls`);
       expect(laterOpens.some(u => u.includes("/apps/${s2ExtId}/open"))).toBe(false);
       await p.evaluate(`window.fetch = window.__origS2;`);
+
+      // S2 covers /open failure only: in List view openAtom() navigates with the already-loaded atom and never fetches /api/v1/atoms/<id>.
 
       // C3 (inert handling in sheet.tsx): List -> inspector "Open with…" -> outside app -> "Don't allow" -> focus returns to "Open with…".
       await p.go(`${origin}/`);
@@ -602,7 +611,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
             expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
             expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner button")].some(b => b.textContent === "Try again")`)).toBe(false);
 
-            // 3) Explicit opening (direct /atoms/<doc> link steps up to /atoms/<folder> calmly)
+            // 3a) Direct link opening (direct /atoms/<doc> link steps up to /atoms/<folder> calmly)
             await p.go(`${origin}/`);
             await p.go(`${origin}/atoms/${doc}`);
             expect(await p.until(`location.pathname === "/atoms/${folder}" && document.querySelector(".banner.info")?.textContent?.includes("no longer available") === true`)).toBe(true);
@@ -611,6 +620,29 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           } finally {
             await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: goneId }).catch(() => {});
           }
+
+          // 3b) Explicit mode opening (press Edit when /open, /apps?for=, and /atoms/<doc> all answer 403/404)
+          await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+          await p.go(`${origin}/`);
+          await p.go(`${origin}/atoms/${folder}`);
+          expect(await p.until(`document.querySelector('[data-tree-id="${doc}"]') !== null`)).toBe(true);
+          expect(await clickWhen(p, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
+          expect(await p.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+          await p.evaluate(`(() => {
+            window.__origExplicitGone = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              if (u.endsWith("/open") || u.includes("/api/v1/apps?for=${doc}") || u.endsWith("/api/v1/atoms/${doc}")) {
+                return new Response(JSON.stringify({ error: "atom.not_found" }), { status: ${status}, headers: { "content-type": "application/json" } });
+              }
+              return window.__origExplicitGone(input, init);
+            };
+          })()`);
+          expect(await clickWhen(p, `[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+          expect(await p.until(`document.querySelector(".banner.info")?.textContent?.includes("no longer available") === true`)).toBe(true);
+          expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
+          expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner button")].some(b => b.textContent === "Try again")`)).toBe(false);
+          await p.evaluate(`if (window.__origExplicitGone) window.fetch = window.__origExplicitGone;`);
         }
       }
     } finally {
@@ -717,7 +749,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
     try {
       await browserSignIn(p);
 
-      // D1: 500 on /api/v1/apps?for= shows EXACTLY 1 failure banner naming what failed ("Couldn't find the apps that open this."),
+      // D1: 500 on /api/v1/apps?for= shows EXACTLY 1 failure banner naming what failed ("Couldn’t find the apps that open this."),
       // both on Phone reading view (390x844) and in Explorer at 1280x800 with About open; Try again focuses the title.
       for (const mode of ["phone", "explorer-about"] as const) {
         if (mode === "phone") {
@@ -749,7 +781,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
               expect(await clickWhen(p, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
             }
           }
-          expect(await p.until(`document.querySelector(".banner.failure")?.textContent?.includes("Couldn't find the apps that open this.") === true`)).toBe(true);
+          expect(await p.until(`document.querySelector(".banner.failure")?.textContent?.includes("Couldn’t find the apps that open this.") === true`)).toBe(true);
           // Let Inspector mount/settle a frame before counting banners.
           await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
           expect(await p.evaluate<number>(`document.querySelectorAll(".banner.failure").length`)).toBe(1);
@@ -793,9 +825,8 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
             await pressKey(p, "Escape", "Escape", 27);
           }
           expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
-          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          expect(await p.until(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
           expect(await p.evaluate<string>(`document.activeElement?.tagName ?? ""`)).not.toBe("BODY");
-          expect(await p.evaluate<boolean>(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
         }
       }
     } finally {

@@ -37,7 +37,7 @@ import {
   type OpenMode,
 } from "./state";
 import { asWords } from "./wording";
-import { appGone, said, VIEW_GONE } from "./words";
+import { appGone, APPS_LOOKUP_FAILED, said, VIEW_GONE } from "./words";
 
 const KEEP_ABORT_MS = 10_000;
 type FrameReply = { token: string; can_edit: boolean; builtin: boolean; draft: { at: string } | null };
@@ -188,7 +188,7 @@ export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[] | "gone"
       if (me.value?.id !== who) return [];
       if (!res.ok || res.data === null) {
         if (res.status === 404 || res.status === 403) return "gone";
-        return { failed: res.status === 0 ? said("network.failed") : "Couldn't find the apps that open this." };
+        return { failed: res.status === 0 ? said("network.failed") : APPS_LOOKUP_FAILED };
       }
       for (const app of res.data.apps) appById.set(app.id, app);
       appsByType.set(atom.type, res.data.apps);
@@ -237,7 +237,7 @@ function runLookupApps(seq: number, atomId: string, kind: "walk" | "explicit-mod
   const lookup = kind === "reopen"
     ? api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(res => {
         if (res.status === 404 || res.status === 403) return "gone" as const;
-        if (!res.ok || res.data === null) return { failed: res.status === 0 ? said("network.failed") : "Couldn't find the apps that open this." };
+        if (!res.ok || res.data === null) return { failed: res.status === 0 ? said("network.failed") : APPS_LOOKUP_FAILED };
         return res.data.apps;
       })
     : resolveAppsForAtom(atom);

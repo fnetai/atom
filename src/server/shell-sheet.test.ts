@@ -530,6 +530,36 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       }
       expect(doc.activeElement).toBe(titleEl);
 
+      // 3b) Opener inside [inert] on unmount: deferred microtask falls back to row, then title when opener disconnects.
+      let isInert = true;
+      (trigger as unknown as { closest: (sel: string) => unknown }).closest = (sel: string) => {
+        if (sel === "[inert]") return isInert ? {} : null;
+        if (sel === "[data-live-id]") return { getAttribute: (name: string) => (name === "data-live-id" ? "row-1" : null) };
+        return null;
+      };
+      trigger.isConnected = true;
+      hasRow = true;
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      render(null, root);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(doc.activeElement).toBe(row);
+
+      isInert = true;
+      hasRow = false;
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      render(null, root);
+      await Promise.resolve();
+      await Promise.resolve();
+      for (const end = Date.now() + 2000; Date.now() < end && doc.activeElement !== titleEl; ) {
+        await new Promise(r => setTimeout(r, 2));
+      }
+      expect(doc.activeElement).toBe(titleEl);
+
       // 4) Sign-out (`forget()`) clears any unconsumed remembered opener.
       trigger.isConnected = true;
       sheetOpener.current = trigger;
