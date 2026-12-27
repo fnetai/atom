@@ -22,6 +22,7 @@ import { actionDialog, openBinPlace } from "../atoms-actions";
 import { changingActionsWaiting, makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
+import { canApplyLateFocus } from "../late-focus";
 import { MY_ATOMS, nameOf } from "../names";
 import { keyScrolledThisVisit } from "../panes";
 import { atomsOrder, atomsView, setShowSystemAtoms, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "../prefs";
@@ -123,20 +124,20 @@ export function AtomsBanners({ waiting = true }: { waiting?: boolean } = {}) {
 }
 
 /**
- * Returns true if keyboard focus may move into the active Atoms view without stealing it from
- * somewhere the user deliberately placed focus in the meantime (⌘K search, consent/modal sheet,
- * embedded iframe, sidebar, inspector, or another explicit toolbar control).
+ * Shared late-focus check for Atoms views (PT7, UX4): delegates to `canApplyLateFocus` with
+ * Atoms' allowed resting controls (container, view switcher, back button, title, unconsented box).
  */
 function canMovePlaceFocus(container: HTMLElement | null): boolean {
-  if (finding.value || asking.value !== null || sheetOpen.value !== null) return false;
-  const active = document.activeElement as HTMLElement | null;
-  if (active === null || active === document.body || active === document.documentElement) return !keyScrolledThisVisit();
-  if (container !== null && active === container) return true;
-  if (active.classList.contains("view-switch-btn")) return true;
-  if (active.classList.contains("explorer-back")) return true;
-  if (active.classList.contains("top-bar-title")) return !keyScrolledThisVisit();
-  if (active.closest(".explorer-unconsented") !== null) return true;
-  return false;
+  return canApplyLateFocus({
+    scrolledByKeys: keyScrolledThisVisit,
+    allowed: active => {
+      if (container !== null && active === container) return true;
+      if (active.classList.contains("view-switch-btn")) return true;
+      if (active.classList.contains("explorer-back")) return true;
+      if (active.classList.contains("top-bar-title")) return !keyScrolledThisVisit();
+      return active.closest(".explorer-unconsented") !== null;
+    },
+  });
 }
 
 export interface PlaceFocusSpec {

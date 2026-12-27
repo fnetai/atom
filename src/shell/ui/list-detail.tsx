@@ -7,6 +7,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
+import { canApplyLateFocus, isEditableTarget } from "../late-focus";
 import { openFind, pendingFocusListDetail } from "../state";
 import { Banner, Chevron, LiveBanner, Pane, Section, TopBar, Waiting } from "./components";
 import { sideBar } from "./layout";
@@ -32,13 +33,6 @@ export interface ListDetailSection<K extends string> {
   id: string;
   title?: string;
   entries: readonly ListDetailEntry<K>[];
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
 export function ListDetail<K extends string>({
@@ -86,16 +80,16 @@ export function ListDetail<K extends string>({
 
   const activeId = active?.id ?? null;
 
-  // Reload & Back focus recovery matching Part 5a Atoms place-focus rule.
+  // Reload & Back focus recovery using the shared late-focus rule (PT7, UX4).
   const wantFocus = pendingFocusListDetail.value;
   useEffect(() => {
     if (!wide || !wantFocus || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
-    const focused = document.activeElement;
     if (
-      detailRef.current?.contains(focused) ||
-      (focused instanceof Element && focused.closest("dialog[open]") !== null) ||
-      isEditableTarget(focused)
+      !canApplyLateFocus({
+        allowed: active =>
+          (listRef.current?.contains(active) ?? false) || active.classList.contains("top-bar-title"),
+      })
     ) {
       return;
     }

@@ -39,5 +39,4 @@ and records what is **not yet** true.
   - `inert={modal}` (`src/shell/views/shell.tsx`) is applied in the same commit that mounts a `Sheet`, so `document.activeElement` is already `document.body` when `Sheet` captures it; closing a sheet can lose its opener.
   - Phone action menus do not yet restore focus to their `"…"` trigger after closing, renaming, or moving to Bin; desktop rename does not yet return focus to its row.
   - Forward into an app, failed Forward, and `Don’t allow` do not yet guarantee focus lands on a surviving row instead of `document.body`.
-  - Late focus after loading uses two separate signals (`pendingFocusChosen` and `pendingFocusListDetail`) instead of one shared helper with one list of exceptions.
   - Focus mode itself (showing one folder alone) is not yet built; see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`.

@@ -93,7 +93,11 @@ export const deletedWhileEditing = signal<string | null>(null);
 export const changedWhileReading = signal<string | null>(null);
 /** True while desktop/tablet Explorer is mounted (keeps embedded frame alive only when Explorer remains active). */
 export const embeddedExplorerActive = signal(false);
-/** Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered. */
+/**
+ * Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered (PT7).
+ * State rule: set by navigation/store when drawing a place; cleared when consumed or refused by
+ * `canApplyLateFocus`; cleared on route transitions (`address.ts`) and sign-out (`forget()`).
+ */
 export const pendingFocusChosen = signal(false);
 /** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
@@ -121,7 +125,11 @@ export const youEntry = signal<YouEntryId | null>(null);
 export const settingsEntry = signal<SettingsEntryId | null>(null);
 /** Part 6b: atom IDs currently named on Home (Carry on + Away samples, <= 16) watched for live rename/Bin updates. */
 export const homeWatchedAtomIds = signal<string[]>([]);
-/** Part 6a: requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (unless the person already moved into detail, a dialog, or a text field). */
+/**
+ * Requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (PT7).
+ * State rule: set by navigation (`address.ts`); cleared when consumed or refused by `canApplyLateFocus`;
+ * cleared on route transitions (`address.ts`) and sign-out (`forget()`).
+ */
 export const pendingFocusListDetail = signal(false);
 /** Part 6a: quiet update dot on Settings (administrators only while an update waits). */
 export const updateDot = signal(false);
