@@ -432,7 +432,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     }
   }, 30_000);
 
-  test("UX4: a list a person scrolled as soon as its rows were drawn stays where they put it", async () => {
+  test("UX5: a list a person scrolled as soon as its rows were drawn stays where they put it", async () => {
     const kernel = atom!.kernel;
     const gatewayId = (await kernel.byUrn("gateway"))!.id;
     const rootId = (await kernel.byUrn("user/root"))!.id;
@@ -476,6 +476,34 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       expect(await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)).toBe(put);
     } finally {
       if (script !== null) await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
+    }
+  }, 60_000);
+
+  test("UX5: on a wide screen Back shows the hosts where they were scrolled, also with the chosen one out of sight", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 40; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `back-${String(i).padStart(2, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    try {
+      await as("root");
+      for (const at of ["/sites", `/sites/${extra[39]!}`]) {
+        await page!.go(`${origin}${at}`);
+        expect(await page!.until(`document.querySelectorAll(".sites-list-pane .ld-entry").length >= 40 && document.querySelector(".sites-list-pane .ld-entry[aria-current]") !== null`)).toBe(true);
+        const put = await page!.evaluate<number>(`(() => { const pane = document.querySelector(".sites-list-pane"); pane.scrollTop = 180; return pane.scrollTop; })()`);
+        expect(put).toBe(180);
+        await page!.evaluate(`[...document.querySelectorAll(".side-bar button")].find(b => b.textContent.trim() === "Home").click()`);
+        expect(await page!.until(`location.pathname === "/" && document.querySelector(".sites-list-pane") === null`)).toBe(true);
+        await page!.evaluate(`history.back()`);
+        expect(await page!.until(`location.pathname === ${JSON.stringify(at)} && document.querySelector(".sites-list-pane .ld-entry[aria-current]") !== null`)).toBe(true);
+        expect([at, await page!.until(`document.querySelector(".sites-list-pane").scrollTop === 180`)]).toEqual([at, true]);
+      }
+    } finally {
       await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
     }
   }, 60_000);

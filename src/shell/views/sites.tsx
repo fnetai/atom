@@ -695,7 +695,7 @@ export function Sites() {
 
   const hostIds = state.status === "ready" ? state.hosts.map(h => h.id) : [];
   useListFocus(listRef, hostIds, focusViewTitle);
-  useScrollKept(!wide && openHost === null && state.status !== "loading", openHost?.id ?? null);
+  useScrollKept((wide || openHost === null) && state.status !== "loading", openHost?.id ?? null);
 
   const toHostEntry = (host: AtomSeen): ListDetailEntry<string> => ({
     id: host.id,
