@@ -6,13 +6,12 @@
 // way back takes the step the browser's back would, and never adds one.
 
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
-import { waitingTitle } from "./held-title";
 import { movedBanner, sheetOpen } from "./announce";
 import { focusedAtomOn, focusInside, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -29,21 +28,6 @@ export type View =
 
 const YOU_ENTRIES: readonly YouEntryId[] = ["account", "sessions", "agents", "shares"];
 const SETTINGS_ENTRIES: readonly SettingsEntryId[] = ["updates", "notifications", "apps", "storage", "advanced"];
-
-const YOU_ENTRY_TITLES: Record<YouEntryId, string> = {
-  account: "Who you are",
-  sessions: "Where you are signed in",
-  agents: "Who works for you",
-  shares: "What you share, and with whom",
-};
-
-const SETTINGS_ENTRY_TITLES: Record<SettingsEntryId, string> = {
-  updates: "Updates",
-  notifications: "Notifications",
-  apps: "Apps",
-  storage: "Storage",
-  advanced: "Advanced",
-};
 
 /** What a step of the history holds beside its address. */
 export interface Step {
@@ -589,61 +573,25 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   finish(first);
 }
 
-/** Truncates plain-text `say` cleanly for `document.title` (AS11). */
-function titleSay(say: string): string {
-  const clean = say.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").trim();
-  const chars = [...clean];
-  return chars.length <= 60 ? clean : `${chars.slice(0, 59).join("")}…`;
-}
-
-/** Updates `document.title` to match the currently displayed view or renamed atom/host (UX4, LV7, AS11). */
+/** Updates `document.title` for the current view (UX4, LV7, AS11); non-Home titles live in `address-routes.ts` (SH4). */
 export function syncDocumentTitle(): void {
-  const atomName = (a: AtomSeen) => nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name);
-  const last = way.value.at(-1);
-  const name =
-    place.value === "home"
-      ? "Home"
-      : place.value === "waiting"
-        ? activeAsk.value !== null
-          ? titleSay(waitingTitle(activeAsk.value, me.value?.directory))
-          : "Waiting"
-        : place.value === "activity"
-          ? activity.value.id !== null && activityTitle.value !== null
-            ? activityTitle.value
-            : activity.value.tab === "triggers"
-              ? "Triggers – Activity"
-              : activity.value.tab === "agents"
-                ? "Agents – Activity"
-                : activity.value.tab === "processes"
-                  ? "Processes – Activity"
-                  : "Activity"
-          : place.value === "vault"
-            ? vaultSecret.value !== null
-              ? `${titleSay(vaultSecret.value)} – Vault`
-              : "Vault"
-            : place.value === "you"
-              ? youAgent.value !== null && youAgentTitle.value !== null
-                ? `${titleSay(youAgentTitle.value)} – You`
-                : youEntry.value !== null
-                  ? `${YOU_ENTRY_TITLES[youEntry.value]} – You`
-                  : "You"
-              : place.value === "settings"
-                ? settingsEntry.value !== null
-                  ? `${SETTINGS_ENTRY_TITLES[settingsEntry.value]} – Settings`
-                  : "Settings"
-            : place.value === "sites"
-              ? (site.value?.name ?? "Sites")
-              : atomsBin.value
-                ? "Bin"
-                : atomsOpen.value && chosenAtom.value !== null
-                  ? atomName(chosenAtom.value)
-                  : last === undefined
-                    ? "Atoms"
-                    : atomName(last);
-  const fa = place.value === "atoms" && !atomsBin.value ? focusedAtomOn(way.value) : null;
-  const fn = fa ? atomName(fa) : null;
-  const full = fn && fa && ((atomsOpen.value && chosenAtom.value) || (last && last.id !== fa.id)) ? `${name} – ${fn}` : (fn ?? name);
-  document.title = `${full} – avioos`;
+  if (place.value === "home") {
+    document.title = "Home – avioos";
+    return;
+  }
+  if (cachedRoutes !== null) {
+    document.title = cachedRoutes.titleOf();
+    return;
+  }
+  const now = currentVisit();
+  const who = me.value?.id ?? null;
+  void import("./address-routes").then(
+    m => {
+      cachedRoutes = m;
+      if (_nav.isCurrent(now) && me.value?.id === who) document.title = m.titleOf();
+    },
+    () => undefined,
+  );
 }
 
 let pendingFocus = false;

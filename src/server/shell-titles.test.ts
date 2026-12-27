@@ -148,6 +148,14 @@ const flush = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 
+const waitTitle = async () => {
+  const deadline = Date.now() + 500;
+  while (Date.now() < deadline && titleLog.length === 0) {
+    await new Promise(r => setTimeout(r, 5));
+  }
+  await flush();
+};
+
 const resetHistory = (pathname: string) => {
   entries.length = 0;
   entries.push({ state: { pos: 0 }, pathname, search: "", hash: "" });
@@ -200,7 +208,7 @@ describe("document.title never flashes wrong or generic values", () => {
   test("cold load of /you/account writes the exact entry title immediately", async () => {
     resetHistory("/you/account");
     await address.showAddress();
-    await flush();
+    await waitTitle();
     expect(titleLog).toEqual(["Who you are – You – avioos"]);
   });
 
@@ -209,7 +217,7 @@ describe("document.title never flashes wrong or generic values", () => {
       titleLog.length = 0;
       resetHistory(p.path);
       await address.showAddress();
-      await flush();
+      await waitTitle();
       expect([p.path, "cold", titleLog]).toEqual([p.path, "cold", [p.title]]);
     }
 

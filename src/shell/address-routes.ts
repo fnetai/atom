@@ -6,12 +6,85 @@ import { addressOf, go, loadChunk, syncDocumentTitle, writeStep, _nav, type Step
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
-import { focusInside, focusOn, setFocus, type FocusPair } from "./focus";
+import { focusedAtomOn, focusInside, focusOn, setFocus, type FocusPair } from "./focus";
+import { waitingTitle } from "./held-title";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, place, seeking, settingsEntry, site, vaultSecret, way, youAgent, youAgentTitle, youEntry, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { ASK_LINK_GONE, FOCUS_GONE, LEFT_FOCUS, LINK_GONE, said } from "./words";
+
+const YOU_ENTRY_TITLES: Record<YouEntryId, string> = {
+  account: "Who you are",
+  sessions: "Where you are signed in",
+  agents: "Who works for you",
+  shares: "What you share, and with whom",
+};
+
+const SETTINGS_ENTRY_TITLES: Record<SettingsEntryId, string> = {
+  updates: "Updates",
+  notifications: "Notifications",
+  apps: "Apps",
+  storage: "Storage",
+  advanced: "Advanced",
+};
+
+/** Truncates plain-text `say` cleanly for `document.title` (AS11). */
+function titleSay(say: string): string {
+  const clean = say.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").trim();
+  const chars = [...clean];
+  return chars.length <= 60 ? clean : `${chars.slice(0, 59).join("")}…`;
+}
+
+/** Computes `document.title` for the current view (loaded lazily from `address.ts` so Home stays lean, SH4). */
+export function titleOf(): string {
+  const atomName = (a: AtomSeen) => nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name);
+  const last = way.value.at(-1);
+  const name =
+    place.value === "home"
+      ? "Home"
+      : place.value === "waiting"
+        ? activeAsk.value !== null
+          ? titleSay(waitingTitle(activeAsk.value, me.value?.directory))
+          : "Waiting"
+        : place.value === "activity"
+          ? activity.value.id !== null && activityTitle.value !== null
+            ? activityTitle.value
+            : activity.value.tab === "triggers"
+              ? "Triggers – Activity"
+              : activity.value.tab === "agents"
+                ? "Agents – Activity"
+                : activity.value.tab === "processes"
+                  ? "Processes – Activity"
+                  : "Activity"
+          : place.value === "vault"
+            ? vaultSecret.value !== null
+              ? `${titleSay(vaultSecret.value)} – Vault`
+              : "Vault"
+            : place.value === "you"
+              ? youAgent.value !== null && youAgentTitle.value !== null
+                ? `${titleSay(youAgentTitle.value)} – You`
+                : youEntry.value !== null
+                  ? `${YOU_ENTRY_TITLES[youEntry.value]} – You`
+                  : "You"
+              : place.value === "settings"
+                ? settingsEntry.value !== null
+                  ? `${SETTINGS_ENTRY_TITLES[settingsEntry.value]} – Settings`
+                  : "Settings"
+                : place.value === "sites"
+                  ? (site.value?.name ?? "Sites")
+                  : atomsBin.value
+                    ? "Bin"
+                    : atomsOpen.value && chosenAtom.value !== null
+                      ? atomName(chosenAtom.value)
+                      : last === undefined
+                        ? "Atoms"
+                        : atomName(last);
+  const fa = place.value === "atoms" && !atomsBin.value ? focusedAtomOn(way.value) : null;
+  const fn = fa ? atomName(fa) : null;
+  const full = fn && fa && ((atomsOpen.value && chosenAtom.value) || (last && last.id !== fa.id)) ? `${name} – ${fn}` : (fn ?? name);
+  return `${full} – avioos`;
+}
 
 /**
  * SC4, SC5: a host under `gateway` that the one who signed in may get; null where none is there,
