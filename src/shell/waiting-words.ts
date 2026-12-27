@@ -78,7 +78,7 @@ export const WAITING_WORDS = {
   queryLabel: "Query",
   copySourceUnreadable: "You can’t read what this agent wants to copy.",
   copyInsideCount: (n: number, more?: boolean) =>
-    more ? `More than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside` : n === 1 ? "1 atom inside" : `${n.toLocaleString("en")} atoms inside`,
+    more ? `More than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms` : n === 1 ? "1 atom" : `${n.toLocaleString("en")} atoms`,
   moveHiddenInsideNote: "There are also items inside that you can’t see.",
   moveUncountedNote: "Items inside this atom were not counted when this request was made.",
   fullLoadFailed: "Couldn’t load the full request.",
