@@ -505,6 +505,7 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       trigger.isConnected = false;
       hasRow = false;
       render(null, root);
+      // timer-wait: allow focusViewTitle's deferred timeout fallback to focus titleEl
       await Bun.sleep(20);
       expect(doc.activeElement).toBe(titleEl);
 

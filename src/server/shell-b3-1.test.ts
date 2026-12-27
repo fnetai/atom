@@ -1,4 +1,4 @@
-// PT7, UX4, UX5: deterministic Chrome checks for focus restoration across sheets, phone/desktop
+// PA7, UX4, UX5: deterministic Chrome checks for focus restoration across sheets, phone/desktop
 // action menus, Rename, Bin, Forward navigation, and Don't allow.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -151,7 +151,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.until(`document.activeElement === document.querySelector('[data-live-id="${alpha}"]').closest(".phone-row-wrap").querySelector(".phone-row-dots")`)).toBe(true);
 
       // Phone: Rename from "..." returns focus to the renamed row's "..." button.
-      await p.evaluate(`document.querySelector('[data-live-id="${alpha}"]').closest(".phone-row-wrap").querySelector(".phone-row-dots").click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${alpha}"]')?.closest(".phone-row-wrap")?.querySelector(".phone-row-dots")`)).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll("dialog.atom-phone-sheet [data-action='rename']")]?.[0]`)).toBe(true);
       expect(await p.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
       await setInput(p, "dialog[open] input", "Alpha-2.md");
@@ -160,7 +160,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.until(`document.activeElement === document.querySelector('[data-live-id="${alpha}"]').closest(".phone-row-wrap").querySelector(".phone-row-dots")`)).toBe(true);
 
       // Phone: Move to Bin from "..." focuses surviving neighbour's "..." button.
-      await p.evaluate(`document.querySelector('[data-live-id="${alpha}"]').closest(".phone-row-wrap").querySelector(".phone-row-dots").click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${alpha}"]')?.closest(".phone-row-wrap")?.querySelector(".phone-row-dots")`)).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll("dialog.atom-phone-sheet [data-action='bin']")]?.[0]`)).toBe(true);
       expect(await p.until(`document.querySelector('[data-live-id="${alpha}"]') === null`)).toBe(true);
       expect(await p.until(`document.activeElement === document.querySelector('[data-live-id="${beta}"]').closest(".phone-row-wrap").querySelector(".phone-row-dots")`)).toBe(true);
