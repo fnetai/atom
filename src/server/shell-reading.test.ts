@@ -453,7 +453,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       // Left-aligned values in the 120px grid layout on desktop Inspector.
       await size(1280, 800, false);
       await visit("root", `/atoms/${ids.place}`);
-      expect(await clickWhen(page!, `[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Summary")`)).toBe(true);
       const placed = await page!.evaluate<Record<string, { align: string }>>(`Object.fromEntries([...document.querySelectorAll(".inspector .field-row")].map(f => { const name = f.querySelector("dt"), value = f.querySelector("dd"); return [name.textContent, { align: getComputedStyle(value).textAlign }]; }))`);
       expect(placed.Summary).toEqual({ align: "start" });
@@ -475,7 +475,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     try {
       await language("en-GB");
       await visit("root", `/atoms/${ids.place}`);
-      expect(await clickWhen(page!, `[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields" && document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .segment, .inspector [role=tablist], .inspector select")`)).toBe(true);
       const toggle = `(() => { const b = document.querySelector(".inspector .source-part .button"); return b && [b.textContent, b.getAttribute("aria-expanded"), !!document.querySelector(".inspector pre.source")]; })()`;
@@ -531,8 +531,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         await atom!.kernel.remove(bidiAtom.id);
       }
       await page!.go(`${origin}/atoms/${ids.place}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "fields")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "fields").click()`);
+      expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "fields")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "fields").click()`);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields"`)).toBe(true);
       // The other apps: a sheet titled "Open with", two of one name told apart by scope and version; Cancel closes it.
       expect(await page!.until(`[...document.querySelectorAll(".inspector button")].some(b => b.textContent === "Open with…")`)).toBe(true);
@@ -593,8 +593,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.evaluate<string>(`document.querySelector(".inspector").innerText`)).not.toContain(ids.ada!);
       // FL1: admin inspecting another user's atom under user.directories resolves Owner and actor names (never raw user IDs or "Managed by avioos").
       await visit("root", `/atoms/${adaDir}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "agent-draft")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "agent-draft").click()`);
+      expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "agent-draft")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "agent-draft").click()`);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "agent-draft" && document.querySelector(".inspector").innerText.includes("ada@atom.test")`)).toBe(true);
       await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Created by")`)).toBe(true);

@@ -979,7 +979,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await checkRowHeightParity(".atoms-list-grid", ".vlist-item");
 
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
-    await checkRowHeightParity(".column:last-child .col-vlist", ".vlist-item");
+    await checkRowHeightParity(".column.last .col-vlist", ".vlist-item");
 
     // 3. Tablet (1112x834 touch): Explorer and List row-height parity.
     await setViewport(1112, 834, { touch: true });

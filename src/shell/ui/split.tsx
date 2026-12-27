@@ -11,6 +11,7 @@ import {
   measureLimits,
   releaseBodyDrag,
   restoreFocusAfterDrag,
+  restorePaneTarget,
   syncHandleAria,
 } from "./split-measure";
 import { readPaneWidth, type DebouncedWriter } from "./split-state";
@@ -18,13 +19,19 @@ import { readPaneWidth, type DebouncedWriter } from "./split-state";
 export { readPaneWidth };
 
 let splitDragPromise: Promise<typeof import("./split-drag")> | null = null;
+let loadedSplitDrag: typeof import("./split-drag") | null = null;
 
 function loadSplitDrag(): Promise<typeof import("./split-drag")> {
   if (splitDragPromise === null) {
-    splitDragPromise = import("./split-drag").catch(err => {
-      splitDragPromise = null;
-      throw err;
-    });
+    splitDragPromise = import("./split-drag")
+      .then(mod => {
+        loadedSplitDrag = mod;
+        return mod;
+      })
+      .catch(err => {
+        splitDragPromise = null;
+        throw err;
+      });
   }
   return splitDragPromise;
 }
@@ -34,8 +41,10 @@ interface PendingPress {
   startX: number;
   lastX: number;
   prevFocus: HTMLElement | null;
+  frozenTarget: string | undefined;
   ended: boolean;
   detach: () => void;
+  cancel: () => void;
 }
 
 export interface SplitHandleProps {
@@ -63,10 +72,14 @@ export interface SplitHandleProps {
   nameSelector?: string;
   /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  /** Optional class added to the separator element. */
+  class?: string;
   /** Roving tabIndex override. */
   tabIndex?: number;
   /** Optional callback when handle receives focus. */
   onFocus?: () => void;
+  /** Optional lifecycle callback while a divider is held, moved, released, or cancelled. */
+  onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }
 
 /** Accessible vertical pane divider with lazy drag, keyboard, auto-fit, and storage. */
@@ -83,8 +96,10 @@ export function SplitHandle({
   measureSelector,
   nameSelector,
   measureExtra,
+  class: className,
   tabIndex = 0,
   onFocus,
+  onHold,
 }: SplitHandleProps) {
   const handleRef = useRef<HTMLDivElement>(null);
   const ownerRef = useRef(Symbol("split-divider"));
@@ -121,15 +136,7 @@ export function SplitHandle({
       unmountedRef.current = true;
       const pending = pendingRef.current;
       if (pending !== null) {
-        pending.ended = true;
-        pending.detach();
-        pendingRef.current = null;
-        handleRef.current?.classList.remove("dragging");
-        releaseBodyDrag(ownerRef.current);
-        try {
-          const el = handleRef.current;
-          if (el?.hasPointerCapture?.(pending.pointerId)) el.releasePointerCapture(pending.pointerId);
-        } catch {}
+        pending.cancel();
       }
       if (activeDragRef.current !== null) {
         activeDragRef.current.end(false);
@@ -175,6 +182,8 @@ export function SplitHandle({
 
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ev.preventDefault();
+    const frozenTarget = loadedSplitDrag?.cancelPaneAnimation(paneEl, true);
+    onHold?.("start");
     acquireBodyDrag(ownerRef.current);
     handleEl.classList.add("dragging");
     handleEl.focus({ preventScroll: true });
@@ -187,7 +196,7 @@ export function SplitHandle({
     const onMove = (me: PointerEvent) => {
       if (me.pointerId === pending.pointerId) pending.lastX = me.clientX;
     };
-    const cancelPending = () => {
+    const endPending = (restoreFocus: boolean) => {
       if (pending.ended) return;
       pending.ended = true;
       pending.detach();
@@ -197,8 +206,14 @@ export function SplitHandle({
       try {
         if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
       } catch {}
-      restoreFocusAfterDrag(pending.prevFocus, handleEl);
+      if (pending.frozenTarget !== undefined) {
+        restorePaneTarget({ paneEl, handleEl, containerEl, min, restMin, targetInline: pending.frozenTarget, onHold });
+      } else {
+        onHold?.("cancel");
+      }
+      if (restoreFocus) restoreFocusAfterDrag(pending.prevFocus, handleEl);
     };
+    const cancelPending = () => endPending(true);
     const onUp = (ue: PointerEvent) => {
       if (ue.pointerId === pending.pointerId) cancelPending();
     };
@@ -222,8 +237,10 @@ export function SplitHandle({
       startX: ev.clientX,
       lastX: ev.clientX,
       prevFocus,
+      frozenTarget,
       ended: false,
       detach,
+      cancel: () => endPending(false),
     };
     pendingRef.current = pending;
     handleEl.addEventListener("pointermove", onMove);
@@ -236,17 +253,12 @@ export function SplitHandle({
     void loadSplitDrag().then(
       mod => {
         if (pending.ended || unmountedRef.current || pendingRef.current !== pending) return;
-        pending.detach();
-        pendingRef.current = null;
         if (!handleEl.isConnected || !paneEl.isConnected || !containerEl.isConnected) {
-          handleEl.classList.remove("dragging");
-          releaseBodyDrag(ownerRef.current);
-          try {
-            if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
-          } catch {}
-          restoreFocusAfterDrag(pending.prevFocus, handleEl);
+          endPending(true);
           return;
         }
+        pending.detach();
+        pendingRef.current = null;
         activeDragRef.current = mod.beginPointerDrag({
           owner: ownerRef.current,
           handleEl,
@@ -259,7 +271,9 @@ export function SplitHandle({
           prevFocus: pending.prevFocus,
           min,
           restMin,
+          frozenTarget: pending.frozenTarget,
           onCommitRem: rem => commitPersistNow(mod, rem),
+          onHold,
           onDone: () => {
             activeDragRef.current = null;
           },
@@ -293,6 +307,7 @@ export function SplitHandle({
           measureExtra,
           hasStoredWidth: hasStoredRef.current,
           onScheduleRem: rem => schedulePersist(mod, rem),
+          onHold,
         });
       },
       () => {},
@@ -328,6 +343,7 @@ export function SplitHandle({
           min,
           restMin,
           onScheduleRem: rem => schedulePersist(mod, rem),
+          onHold,
           onAutoFit: () => {
             mod.autoFitSplit({
               handleEl,
@@ -341,6 +357,7 @@ export function SplitHandle({
               measureExtra,
               hasStoredWidth: hasStoredRef.current,
               onScheduleRem: rem => schedulePersist(mod, rem),
+              onHold,
             });
           },
         });
@@ -352,7 +369,7 @@ export function SplitHandle({
   return (
     <div
       ref={handleRef}
-      class="split-handle"
+      class={className ? `split-handle ${className}` : "split-handle"}
       role="separator"
       aria-orientation="vertical"
       aria-label={label}

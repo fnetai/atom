@@ -25,6 +25,12 @@ import {
   typeInFrame,
   type Page,
 } from "./testing/chrome";
+import {
+  handlePoint,
+  pressAnimatedHandle,
+  releaseAnimatedHandle,
+  widenPaneAnimations,
+} from "./testing/panes";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX23: CI has no Chrome to check resizable panes with");
@@ -92,15 +98,6 @@ async function evalInAppFrame<T = unknown>(p: Page, expression: string): Promise
   } finally {
     await p.send("Target.detachFromTarget", { sessionId }).catch(() => {});
   }
-}
-
-async function handlePoint(p: Page, selector: string): Promise<{ x: number; y: number }> {
-  return await p.evaluate<{ x: number; y: number }>(`(() => {
-    const h = document.querySelector(${JSON.stringify(selector)});
-    if (!h) throw new Error("Missing handle " + ${JSON.stringify(selector)});
-    const r = h.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + Math.min(80, Math.max(24, r.height / 2)) };
-  })()`);
 }
 
 async function mouseMoveSteps(p: Page, fromX: number, toX: number, y: number, steps = 4): Promise<void> {
@@ -593,26 +590,32 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       ],
     });
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="tree"]').focus()`);
-    const animResult = await page!.evaluate<{ sawAnimating: boolean; frames: number; maxDiffL: number; maxDiffW: number }>(`(async () => {
+    const animResult = await page!.evaluate<{ sawAnimating: boolean; frames: number; maxDiffL: number; maxDiffW: number; boxLefts: number[] }>(`(async () => {
       const h = document.querySelector('.split-handle[data-split-name="tree"]');
       h.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       let sawAnimating = false;
       let maxDiffL = 0;
       let maxDiffW = 0;
+      const boxLefts = [];
       for (let i = 0; i < 12; i++) {
         // Sample after rAF + ResizeObserver flush so both animation sync and ResizeObserver have run for this frame.
         await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
         if (document.querySelector('.split-pane.split-animating')) sawAnimating = true;
         const b = document.querySelector('.app-frame-box')?.getBoundingClientRect();
         const f = document.querySelector('iframe.app-frame')?.getBoundingClientRect();
+        if (b) boxLefts.push(b.left);
         if (b && f) {
           maxDiffL = Math.max(maxDiffL, Math.abs(b.left - f.left));
           maxDiffW = Math.max(maxDiffW, Math.abs(b.width - f.width));
         }
       }
-      return { sawAnimating, frames: 12, maxDiffL, maxDiffW };
+      return { sawAnimating, frames: 12, maxDiffL, maxDiffW, boxLefts };
     })()`);
     expect(animResult.sawAnimating).toBe(true);
+    expect(animResult.boxLefts.length).toBeGreaterThan(1);
+    const minBoxL = Math.min(...animResult.boxLefts);
+    const maxBoxL = Math.max(...animResult.boxLefts);
+    expect(maxBoxL - minBoxL, `expected .app-frame-box to move during animated fit, got lefts=${animResult.boxLefts.map(n => Math.round(n)).join(",")}`).toBeGreaterThan(20);
     expect(animResult.maxDiffL).toBeLessThanOrEqual(1);
     expect(animResult.maxDiffW).toBeLessThanOrEqual(1);
     await page!.send("Emulation.setEmulatedMedia", {
@@ -841,23 +844,30 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
     await nextFrames(page!, 2);
 
-    // Non-draft tree row's "…" button is absolute, lies over the end of .tree-name, and carries a linear-gradient fade ::before.
-    const dotsGeo = await page!.evaluate<{ pos: string; dotsLeft: number; nameRight: number; hasDraft: boolean; fadeBg: string }>(`(() => {
+    // Non-draft tree row's "…" button is absolute, lies over the end of .tree-name, and carries a rendered linear-gradient fade ::before.
+    const dotsGeo = await page!.evaluate<{ pos: string; dotsLeft: number; nameRight: number; hasDraft: boolean; fadeBg: string; fadeDisplay: string; fadeContent: string; fadeVisibility: string }>(`(() => {
       const row = [...document.querySelectorAll('.tree-row')].find(r => !r.classList.contains('tree-bin-row') && !r.querySelector('.tree-draft') && r.querySelector('.row-dots-btn'));
       const btn = row.querySelector('.row-dots-btn');
       const dots = btn.getBoundingClientRect();
       const name = row.querySelector('.tree-name').getBoundingClientRect();
+      const before = getComputedStyle(btn, '::before');
       return {
         pos: getComputedStyle(btn).position,
         dotsLeft: dots.left,
         nameRight: name.right,
         hasDraft: Boolean(row.querySelector('.tree-draft')),
-        fadeBg: getComputedStyle(btn, '::before').backgroundImage,
+        fadeBg: before.backgroundImage,
+        fadeDisplay: before.display,
+        fadeContent: before.content,
+        fadeVisibility: before.visibility,
       };
     })()`);
     expect(dotsGeo.hasDraft).toBe(false);
     expect(dotsGeo.pos).toBe("absolute");
     expect(dotsGeo.dotsLeft).toBeLessThan(dotsGeo.nameRight + 1);
+    expect(dotsGeo.fadeDisplay).not.toBe("none");
+    expect(dotsGeo.fadeContent).not.toBe("none");
+    expect(dotsGeo.fadeVisibility).not.toBe("hidden");
     expect(dotsGeo.fadeBg).toContain("linear-gradient");
 
     // Narrow About (15 rem = 240 px) stacks label above value for every KeyValue row.
@@ -1124,6 +1134,116 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       });
     } finally {
       await touchPage.close();
+    }
+  }, 60_000);
+
+  test("UX23: interrupting tree fit/reset or About reset with a third click restores the target width and matching ARIA", async () => {
+    await setDesktop(page!, 1280, 800);
+    await page!.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "prefers-reduced-motion", value: "no-preference" },
+      ],
+    });
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
+    await openExplorerOnNote(page!, origin);
+    await page!.evaluate(`if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="About"]').click()`);
+    expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
+    await page!.evaluate(`(() => { for (const r of document.querySelectorAll('.tree-row[aria-expanded="true"]')) { if (r.textContent?.includes("ScrollList")) r.querySelector('.tree-toggle')?.click(); } })()`);
+    await page!.evaluate(`(() => { const n = [...document.querySelectorAll('.tree-row')].find(r => r.textContent?.includes("Very Long Quarterly Planning Note.md")); if (!n) { for (const r of document.querySelectorAll('.tree-row[aria-expanded="false"]')) r.click(); } })()`);
+    await nextFrames(page!, 2);
+
+    const readPane = (paneSel: string, handleSel: string, key: string) =>
+      page!.evaluate<{ shown: number; inlineW: string; ariaNow: number; stored: number | null }>(`(() => {
+        const pane = document.querySelector(${JSON.stringify(paneSel)});
+        const h = document.querySelector(${JSON.stringify(handleSel)});
+        const target = pane?.parentElement?.classList?.contains("split-pane") ? pane.parentElement : pane;
+        const panes = JSON.parse(localStorage.getItem("atom.panes") || "{}");
+        return {
+          shown: Math.round(pane.getBoundingClientRect().width),
+          inlineW: target.style.getPropertyValue("--split-w"),
+          ariaNow: Number(h.getAttribute("aria-valuenow")),
+          stored: typeof panes[${JSON.stringify(key)}] === "number" ? Math.round(panes[${JSON.stringify(key)}] * 16) : null,
+        };
+      })()`);
+
+    const restoreTreeAnim = await widenPaneAnimations(page!, 6);
+    try {
+      // 1. Tree fit interrupted by a third click restores the fit target.
+      const treePaneSel = ".split-pane:has(> .explorer-tree-pane)";
+      const treeFitStartW = await page!.evaluate<number>(`document.querySelector(${JSON.stringify(treePaneSel)}).getBoundingClientRect().width`);
+      const tFit = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tFit.x, y: tFit.y, button: "left", buttons: 1, clickCount: 2 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tFit.x, y: tFit.y, button: "left", buttons: 0, clickCount: 2 });
+      expect(
+        await page!.until(`(() => { const p = document.querySelector(${JSON.stringify(treePaneSel)}); return !!p && p.classList.contains("split-animating") && Math.abs(p.getBoundingClientRect().width - ${JSON.stringify(treeFitStartW)}) > 4; })()`),
+        "tree fit animation active",
+      ).toBe(true);
+      const t3Fit = await pressAnimatedHandle(page!, '.split-handle[data-split-name="tree"]', treePaneSel);
+      expect(t3Fit.wasAnimating, "tree fit animating before third click").toBe(true);
+      expect(t3Fit.dragging, "third click landed during tree fit").toBe(true);
+      expect(Math.abs(t3Fit.frozenPx - t3Fit.targetPx), `tree fit frozen ${t3Fit.frozenPx.toFixed(1)} vs target ${t3Fit.targetPx}`).toBeGreaterThan(4);
+      await releaseAnimatedHandle(page!, '.split-handle[data-split-name="tree"]', t3Fit.x, t3Fit.y);
+      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      const treeAfterFit = await readPane('.explorer-tree-pane', '.split-handle[data-split-name="tree"]', "tree");
+      expect(treeAfterFit.stored, "tree fit stored target").not.toBeNull();
+      expect(Math.abs(treeAfterFit.shown - treeAfterFit.stored!), `tree fit shown ${treeAfterFit.shown} vs kept ${treeAfterFit.stored}`).toBeLessThanOrEqual(2);
+      expect(Math.abs(treeAfterFit.ariaNow - treeAfterFit.shown), `tree fit aria ${treeAfterFit.ariaNow} vs shown ${treeAfterFit.shown}`).toBeLessThanOrEqual(2);
+
+      // 2. Tree reset interrupted by a third click restores default 260 px.
+      const treeResetStartW = await page!.evaluate<number>(`document.querySelector(${JSON.stringify(treePaneSel)}).getBoundingClientRect().width`);
+      const tReset = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tReset.x, y: tReset.y, button: "left", buttons: 1, clickCount: 2 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tReset.x, y: tReset.y, button: "left", buttons: 0, clickCount: 2 });
+      expect(
+        await page!.until(`(() => { const p = document.querySelector(${JSON.stringify(treePaneSel)}); return !!p && p.classList.contains("split-animating") && Math.abs(p.getBoundingClientRect().width - ${JSON.stringify(treeResetStartW)}) > 4; })()`),
+        "tree reset animation active",
+      ).toBe(true);
+      const t3Reset = await pressAnimatedHandle(page!, '.split-handle[data-split-name="tree"]', treePaneSel);
+      expect(t3Reset.wasAnimating, "tree reset animating before third click").toBe(true);
+      expect(t3Reset.dragging, "third click landed during tree reset").toBe(true);
+      expect(Math.abs(t3Reset.frozenPx - t3Reset.targetPx), `tree reset frozen ${t3Reset.frozenPx.toFixed(1)} vs target ${t3Reset.targetPx}`).toBeGreaterThan(4);
+      await releaseAnimatedHandle(page!, '.split-handle[data-split-name="tree"]', t3Reset.x, t3Reset.y);
+      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      const treeAfterReset = await readPane('.explorer-tree-pane', '.split-handle[data-split-name="tree"]', "tree");
+      expect(Math.abs(treeAfterReset.shown - 260), `tree reset shown ${treeAfterReset.shown}`).toBeLessThanOrEqual(2);
+      expect(treeAfterReset.inlineW).toBe("");
+      expect(treeAfterReset.stored).toBeNull();
+      expect(Math.abs(treeAfterReset.ariaNow - 260), `tree reset aria ${treeAfterReset.ariaNow}`).toBeLessThanOrEqual(2);
+    } finally {
+      await restoreTreeAnim();
+    }
+
+    // 3. About reset interrupted by a third click restores default 300 px.
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ info: 22 }));`);
+    await openExplorerOnNote(page!, origin);
+    await page!.evaluate(`if (!document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="About"]').click()`);
+    expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null && Math.abs(Math.round(document.querySelector('.atoms-info-pane').getBoundingClientRect().width) - 352) <= 2`)).toBe(true);
+    const restoreAboutAnim = await widenPaneAnimations(page!, 6);
+    try {
+      const infoPaneSel = ".split-pane:has(> .atoms-info-pane)";
+      const infoResetStartW = await page!.evaluate<number>(`document.querySelector(${JSON.stringify(infoPaneSel)}).getBoundingClientRect().width`);
+      const iReset = await handlePoint(page!, '.split-handle[data-split-name="info"]');
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: iReset.x, y: iReset.y, button: "left", buttons: 1, clickCount: 2 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: iReset.x, y: iReset.y, button: "left", buttons: 0, clickCount: 2 });
+      expect(
+        await page!.until(`(() => { const p = document.querySelector(${JSON.stringify(infoPaneSel)}); return !!p && p.classList.contains("split-animating") && Math.abs(p.getBoundingClientRect().width - ${JSON.stringify(infoResetStartW)}) > 4; })()`),
+        "About reset animation active",
+      ).toBe(true);
+      const i3Reset = await pressAnimatedHandle(page!, '.split-handle[data-split-name="info"]', infoPaneSel);
+      expect(i3Reset.wasAnimating, "About reset animating before third click").toBe(true);
+      expect(i3Reset.dragging, "third click landed during About reset").toBe(true);
+      expect(Math.abs(i3Reset.frozenPx - i3Reset.targetPx), `About reset frozen ${i3Reset.frozenPx.toFixed(1)} vs target ${i3Reset.targetPx}`).toBeGreaterThan(4);
+      await releaseAnimatedHandle(page!, '.split-handle[data-split-name="info"]', i3Reset.x, i3Reset.y);
+      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      const infoAfterReset = await readPane('.atoms-info-pane', '.split-handle[data-split-name="info"]', "info");
+      expect(Math.abs(infoAfterReset.shown - 300), `info reset shown ${infoAfterReset.shown}`).toBeLessThanOrEqual(2);
+      expect(infoAfterReset.inlineW).toBe("");
+      expect(infoAfterReset.stored).toBeNull();
+      expect(Math.abs(infoAfterReset.ariaNow - 300), `info reset aria ${infoAfterReset.ariaNow}`).toBeLessThanOrEqual(2);
+    } finally {
+      await restoreAboutAnim();
     }
   }, 60_000);
 });

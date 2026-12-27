@@ -159,8 +159,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       }
       // Ada's own atoms: all three actions in place (Rename and Move to… before the fields, Delete in danger style).
       await visit("ada", `/atoms/${ids.work}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "Report")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Report").click()`);
+      expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "Report")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Report").click()`);
       expect(await page!.until(inspected("Report"))).toBe(true);
       expect(await page!.until(`document.querySelectorAll(".inspector .row.action").length === 3`)).toBe(true);
       expect(await actions()).toEqual(["Rename", "Move to…", "Move to Bin"]);
@@ -264,7 +264,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(isolates((await sheet())!.under!)).toBe("In “Photos”");
       await enter();
       expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")?.textContent === "New folder"`)).toBe(true);
-      expect(await page!.until(`document.querySelector(".column:last-child .col-row.selected .col-row-name")?.textContent === "New folder"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".column.last .col-row.selected .col-row-name")?.textContent === "New folder"`)).toBe(true);
     } finally {
       await wide();
     }
@@ -273,8 +273,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
   test("MK5 MK13 a rename shown wherever the atom is; another's change kept, another's rename said", async () => {
     await wide();
     await visit("ada", `/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "Report")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Report").click()`);
+    expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "Report")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Report").click()`);
     expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
     expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Report"`)).toBe(true);
@@ -418,8 +418,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await wide();
     const doomed = await make(ids.work!, "Doomed", "atom");
     await visit("ada", `/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "Doomed")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Doomed").click()`);
+    expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "Doomed")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Doomed").click()`);
     expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
     expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);
@@ -479,8 +479,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await wide();
     try {
       await visit("dee", `/atoms/${ids.plans}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "Q3")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Q3").click()`);
+      expect(await page!.until(`[...document.querySelectorAll(".column.last .col-row-name")].some(t => t.textContent === "Q3")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Q3").click()`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
       expect(await page!.press("Move to…")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Locked"))`)).toBe(true);
