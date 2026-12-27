@@ -23,6 +23,8 @@ export interface ListDetailEntry<K extends string> {
   title: string;
   /** Optional rich/BiDi-isolated title rendered inside rows and detail headings. */
   titleContent?: ComponentChildren;
+  /** Optional unclamped title rendered inside detail headings when row clamping differs. */
+  detailTitleContent?: ComponentChildren;
   /** One state-now line (never what the entry is for). While `loading`, height is kept so nothing jumps. */
   stateLine?: ComponentChildren;
   loading?: boolean;
@@ -342,7 +344,7 @@ export function ListDetail<K extends string>({
               <div class="ld-detail-head">
                 <div class="ld-detail-title-row">
                   <h1 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
-                    {active.titleContent ?? active.title}
+                    {active.detailTitleContent ?? active.titleContent ?? active.title}
                   </h1>
                   {renderHead === undefined && active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
                 </div>
@@ -617,7 +619,7 @@ export function ListDetail<K extends string>({
               <div class="ld-detail-head">
                 <div class="ld-detail-title-row">
                   <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
-                    {active.titleContent ?? active.title}
+                    {active.detailTitleContent ?? active.titleContent ?? active.title}
                   </h2>
                   {renderHead === undefined && active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
                 </div>

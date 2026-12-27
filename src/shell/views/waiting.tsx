@@ -888,18 +888,33 @@ export default function WaitingView() {
       ) : (
         <bdi dir="auto">{plainShown((item as Exclude<WaitingItem, HeldCallItem>).say)}</bdi>
       ),
+      detailTitleContent: p ? (
+        <>
+          <bdi dir="auto">{shownWho}</bdi> {p.verb}{" "}
+          {p.target !== undefined ? (
+            <>
+              “<bdi dir="auto">{agentShown(p.target)}</bdi>”
+            </>
+          ) : (
+            p.fallback
+          )}
+          {p.suffix ? ` ${p.suffix}` : ""}
+        </>
+      ) : undefined,
       stateLine: (
         <span class="ask-row-meta">
           {sub ? <span class="ask-row-sub">{sub}</span> : null}
           {time ? <span class="ask-row-time">{time}</span> : null}
         </span>
       ),
-      renderDetail: () =>
-        isHeldCall(item) ? (
-          <LazyHeldDetail key={waitingKey(item)} item={item} split={wide} listRef={listRef} />
+      renderDetail: () => {
+        const detailItem = open !== null && waitingKey(open) === waitingKey(item) ? open : item;
+        return isHeldCall(detailItem) ? (
+          <LazyHeldDetail key={waitingKey(item)} item={detailItem} split={wide} listRef={listRef} />
         ) : (
-          <AskDetail key={waitingKey(item)} ask={item} split={wide} listRef={listRef} />
-        ),
+          <AskDetail key={waitingKey(item)} ask={detailItem} split={wide} listRef={listRef} />
+        );
+      },
     };
   };
 

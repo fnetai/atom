@@ -76,6 +76,8 @@ function heldCallCoreEqual(a: HeldCallItem, b: HeldCallItem): boolean {
     ta.urn === tb.urn &&
     ta.descendants === tb.descendants &&
     ta.descendants_more === tb.descendants_more &&
+    ta.descendants_hidden === tb.descendants_hidden &&
+    ta.descendants_uncounted === tb.descendants_uncounted &&
     ta.flow === tb.flow &&
     ta.version === tb.version &&
     ta.entry === tb.entry &&
@@ -298,15 +300,6 @@ export async function refreshAsksPassive(who: string): Promise<void> {
     const match = filtered.find(a => waitingKey(a) === openKey);
     if (match !== undefined) {
       if (!sameAsk(open, match)) {
-        if (isHeldCall(open) && open.touch.request !== undefined && isHeldCall(match) && match.touch.request === undefined) {
-          const full = await fetchAskById(openId, true);
-          if (_asks.gen() !== myGen || me.value?.id !== who) return;
-          if (full !== null && full !== "unreachable" && waitingKey(full) === openKey) {
-            activeAsk.value = full;
-            syncDocumentTitle();
-          }
-          return;
-        }
         activeAsk.value = match;
         syncDocumentTitle();
       }

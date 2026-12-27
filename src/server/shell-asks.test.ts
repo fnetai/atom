@@ -1754,7 +1754,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
       // 7) Zero horizontal overflow across phone/tablet/desktop light & dark on held update.
       await page!.go(`${origin}/waiting/${hcUpd}`);
-      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-detail .text-diff") !== null`)).toBe(true);
       for (const [w, h, mobile] of [[375, 812, true], [390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
         for (const scheme of ["light", "dark"] as const) {
           await resize(page!, w, h, mobile, scheme);
@@ -1936,9 +1936,9 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       })()`);
       expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
 
-      // Verify Must 4: open /waiting, intercept /me/asks/<hcTail>, open hcTail from list -> Update button MUST be disabled while full item is held!
-      await page!.go(`${origin}/waiting`);
-      expect(await page!.until(`document.querySelector('[data-live-id="${hcTail}"]') !== null`)).toBe(true);
+      // Verify Must 4: navigate from Home via SPA click with /me/asks/<hcTail> intercepted -> Update button MUST be disabled while full item is held!
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
       await page!.evaluate(`(() => {
         window.__origFetchHeld = window.fetch.bind(window);
         window.__releaseFull = null;
@@ -1956,7 +1956,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         };
       })()`);
       try {
-        expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`)).toBe(true);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcTail}"]') !== null`)).toBe(true);
+        if (await page!.evaluate<boolean>(`window.__releaseFull === null`)) {
+          expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
+        }
         expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__releaseFull !== null`)).toBe(true);
         const heldBtnState = await page!.evaluate<{ primaryDisabled: boolean; refuseDisabled: boolean }>(`(() => {
           const btns = [...document.querySelectorAll(".held-footer .ask-actions button")];
@@ -1977,8 +1981,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         expect(await page!.evaluate<boolean>(`document.querySelector(".held-more-body") !== null`)).toBe(true);
 
         // Verify failed full /me/asks/<id> load shows failure banner + "Try again" with primary button disabled, then recovers.
-        await page!.go(`${origin}/waiting`);
-        expect(await page!.until(`document.querySelector('[data-live-id="${hcTail}"]') !== null`)).toBe(true);
+        await page!.go(`${origin}/`);
+        expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
         await page!.evaluate(`(() => {
           const orig = window.fetch.bind(window);
           window.__origFetchHeld2 = orig;
@@ -1996,7 +2000,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
             return orig(input, init);
           };
         })()`);
-        expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`)).toBe(true);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcTail}"]') !== null`)).toBe(true);
+        if (await page!.evaluate<boolean>(`document.querySelector(".held-detail .banner.failure") === null`)) {
+          expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
+        }
         expect(await page!.until(`document.querySelector(".held-detail .banner.failure")?.textContent?.includes(${JSON.stringify(WAITING_WORDS.fullLoadFailed)}) === true`)).toBe(true);
         expect(await page!.evaluate<boolean>(`Boolean(document.querySelector(".held-footer .ask-actions button")?.disabled)`)).toBe(true);
         expect(await clickWhen(page!, `[...document.querySelectorAll(".held-detail .banner.failure button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
@@ -2170,7 +2178,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     const uPass = "held-cures-pass-long";
     const uRes = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: "cures@atom.test", type: "atom.user" } });
     expect(uRes.status).toBe(201);
-    const dirId = String(uRes.body.directory ?? (await atom!.kernel.byUrn(`dir/${uRes.body.id}`))?.id);
+    const dirId = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uRes.body.id))!.id;
     expect((await adminAsk("PUT", `/api/v1/users/${uRes.body.id}/password`, { password: uPass, current: ADMIN.password })).status).toBe(200);
     const sRes = await fetch(`${origin}/api/v1/sign-in/password`, {
       method: "POST",
@@ -2262,18 +2270,29 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       })()`);
       expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
 
-      // 1) Long agent name clamps to one line with full title while act/target remain visible.
+      // 1) Long agent name clamps to one line with full title in the row while act/target remain visible,
+      // and the detail heading shows the full name, act, and target without row clamping.
+      expect(await page!.until(`document.querySelector('[data-held-row="${hcHunks}"] .held-row-who') !== null`)).toBe(true);
+      const rowWhoCheck = await page!.evaluate<{ title: string; actText: string }>(`({
+        title: document.querySelector('[data-held-row="${hcHunks}"] .held-row-who')?.getAttribute("title") ?? "",
+        actText: document.querySelector('[data-held-row="${hcHunks}"] .held-row-act')?.textContent?.trim() ?? "",
+      })`);
+      expect(rowWhoCheck.title).toBe(longAgentName);
+      expect(rowWhoCheck.actText).toContain("wants to update");
+      expect(rowWhoCheck.actText).toContain("hunks.md");
+
       await page!.go(`${origin}/waiting/${hcHunks}`);
-      expect(await page!.until(`document.querySelector(".held-row-who") !== null && document.querySelectorAll(".text-diff-hunk").length === 2`)).toBe(true);
-      const whoCheck = await page!.evaluate<{ title: string; actText: string; hunks: number }>(`({
-        title: document.querySelector(".held-row-who")?.getAttribute("title") ?? "",
-        actText: document.querySelector(".held-row-act")?.textContent?.trim() ?? "",
+      expect(await page!.until(`document.querySelector(".ld-detail-title") !== null && document.querySelectorAll(".text-diff-hunk").length === 2`)).toBe(true);
+      const detailWhoCheck = await page!.evaluate<{ text: string; clamped: boolean; hunks: number }>(`({
+        text: document.querySelector(".ld-detail-title")?.textContent?.trim() ?? "",
+        clamped: document.querySelector(".ld-detail-title .held-row-who, .ld-detail-title .held-row-act") !== null,
         hunks: document.querySelectorAll(".text-diff-hunk").length,
       })`);
-      expect(whoCheck.title).toBe(longAgentName);
-      expect(whoCheck.actText).toContain("wants to update");
-      expect(whoCheck.actText).toContain("hunks.md");
-      expect(whoCheck.hunks).toBe(2);
+      expect(detailWhoCheck.text).toContain(longAgentName);
+      expect(detailWhoCheck.text).toContain("wants to update");
+      expect(detailWhoCheck.text).toContain("hunks.md");
+      expect(detailWhoCheck.clamped).toBe(false);
+      expect(detailWhoCheck.hunks).toBe(2);
 
       // 2) Decoy bytes + content_type: "image/png" do NOT hide plain text, and agent-set null field is shown!
       await page!.go(`${origin}/waiting/${hcDecoy}`);
@@ -2282,10 +2301,14 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(decoyText).toContain("Plain readable text");
       expect(decoyText).toContain("Content type");
       expect(decoyText).toContain("image/png");
-      expect(decoyText).toContain("Note");
-      expect(decoyText).toContain("null");
       expect(decoyText).toContain(WAITING_WORDS.notShownCreateOtherFields);
       expect(decoyText).not.toContain(WAITING_WORDS.notShownCreateBinary);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-more-body")?.textContent?.includes("Note") === true`)).toBe(true);
+      const decoyDetails = await page!.evaluate<string>(`document.querySelector(".held-more-body")?.textContent ?? ""`);
+      expect(decoyDetails).toContain("Note");
+      expect(decoyDetails).toContain("null");
+      expect(decoyDetails).toContain("Bytes");
 
       // 3) Both "too long" and "other fields" notices stand together when both are true!
       await page!.go(`${origin}/waiting/${hcBoth}`);
@@ -2306,8 +2329,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // 5) Footer button bounding rects stay identical before & after held /me/asks/:id load at 1280 and 390!
       for (const [w, h, mobile] of [[1280, 800, false], [390, 844, true]] as const) {
         await resize(page!, w, h, mobile, "light");
-        await page!.go(`${origin}/waiting`);
-        expect(await page!.until(`document.querySelector('[data-live-id="${hcHunks}"]') !== null`)).toBe(true);
+        await page!.go(`${origin}/`);
+        expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
         await page!.evaluate(`(() => {
           const orig = window.fetch.bind(window);
           window.__origRectFetch = orig;
@@ -2321,7 +2344,18 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           };
         })()`);
         try {
-          expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcHunks}"]')`)).toBe(true);
+          const navSel = mobile
+            ? `[...document.querySelectorAll(".tab")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().includes("Waiting"))`
+            : `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`;
+          expect(await clickWhen(page!, navSel)).toBe(true);
+          expect(await page!.until(`document.querySelector('[data-live-id="group:${ag.body.id}"]') !== null || document.querySelector('[data-live-id="${hcHunks}"]') !== null`)).toBe(true);
+          if (await page!.evaluate<boolean>(`document.querySelector('[data-live-id="${hcHunks}"]') === null`)) {
+            expect(await clickWhen(page!, `document.querySelector('[data-live-id="group:${ag.body.id}"]')`)).toBe(true);
+          }
+          expect(await page!.until(`document.querySelector('[data-live-id="${hcHunks}"]') !== null`)).toBe(true);
+          if (await page!.evaluate<boolean>(`window.__releaseRect === null`)) {
+            expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcHunks}"]')`)).toBe(true);
+          }
           expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__releaseRect !== null`)).toBe(true);
           const beforeRects = await page!.evaluate<Array<{ top: number; height: number }>>(`[...document.querySelectorAll(".held-footer .ask-actions button")].map(b => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), height: Math.round(r.height) }; })`);
           await page!.evaluate(`window.__releaseRect()`);
