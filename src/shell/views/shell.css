@@ -20,6 +20,15 @@
   --page-start: var(--rail-width);
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
+.shell.wide.focus,
+.shell.narrow.focus {
+  /* Sets --page-start at .shell so fixed toast and selection bar share the Focus inset. */
+  --page-start: var(--focus-room);
+  background: var(--desk);
+}
+.shell.wide.focus {
+  grid-template-columns: minmax(0, 1fr);
+}
 .shell.narrow {
   display: flex;
   flex-direction: column;
@@ -37,6 +46,11 @@
   inset: 0;
   pointer-events: none;
   z-index: 1;
+}
+.shell.focus .frame-host {
+  inset: calc(var(--focus-head) + var(--focus-room)) var(--focus-room) var(--focus-room);
+  border-radius: var(--focus-radius);
+  overflow: hidden;
 }
 .frame-host > iframe[data-frame-state="shown"] {
   position: absolute;
@@ -136,6 +150,14 @@ html:has(.shell.wide) {
   .shell.wide {
     display: block;
     height: auto;
+    overflow: visible;
+  }
+  .shell.focus {
+    background: transparent;
+  }
+  .shell.focus .frame-host {
+    inset: 0;
+    border-radius: 0;
     overflow: visible;
   }
   .shell.wide .side-bar,

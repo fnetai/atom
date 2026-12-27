@@ -10,6 +10,7 @@ import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { api } from "../api";
 import { askBadge } from "../asks";
+import { focusShown } from "../focus";
 import { signOut, start } from "../session";
 import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
@@ -28,6 +29,7 @@ import doorCss from "../ui/door.css" with { type: "file" };
 import draftBarCss from "../ui/draft-bar.css" with { type: "file" };
 import emptyViewCss from "../ui/empty-view.css" with { type: "file" };
 import fieldCss from "../ui/field.css" with { type: "file" };
+import focusCss from "../ui/focus.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
 import keyValueCss from "../ui/key-value.css" with { type: "file" };
 import listDetailCss from "../ui/list-detail.css" with { type: "file" };
@@ -82,7 +84,7 @@ const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() =>
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss, fieldCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, fieldCss, proofFieldsCss], "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, splitCss, waitingCss, askRowCss]);
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, focusCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, splitCss, sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, splitCss, activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, splitCss, vaultCss, proofFieldsCss]);
@@ -160,7 +162,7 @@ export function Shell() {
     if (!signedIn) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || !isS(event)) return;
-      if (!sideBar.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
+      if (!sideBar.value || focusShown.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
       event.preventDefault();
       toggleRail();
     };
@@ -237,6 +239,7 @@ export function Shell() {
     { id: "you", label: "You", icon: <PersonIcon />, current: (place.value === "you" || place.value === "settings") && opened.value === null, onClick: go("you") },
   ];
   const railed = rail.value;
+  const inFocus = focusShown.value;
   const standaloneApp = opened.value !== null && opened.value.embedded !== true;
   const view =
     standaloneApp ? (
@@ -269,9 +272,23 @@ export function Shell() {
   }
   return (
     <>
-      <div class={wide ? (railed ? "shell wide rail" : "shell wide") : "shell narrow"} inert={modal}>
-        {wide ? (
+      <div
+        class={
+          wide
+            ? inFocus
+              ? "shell wide focus"
+              : railed
+                ? "shell wide rail"
+                : "shell wide"
+            : inFocus
+              ? "shell narrow focus"
+              : "shell narrow"
+        }
+        inert={modal}
+      >
+        {wide && !inFocus ? (
           <SideBar
+            key="side"
             brand={
               <>
                 <img src={mark} alt="" />
@@ -294,9 +311,9 @@ export function Shell() {
             }
           />
         ) : null}
-        <main class="main">
+        <main key="main" class="main">
           {updateReloadNeeded.value ? (
-            <div class="shell-update-banner" data-update-reload="1">
+            <div key="update-banner" class="shell-update-banner" data-update-reload="1">
               <Banner
                 tone={updateReloadError.value !== null ? "failure" : "info"}
                 action={{ label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }}
@@ -306,9 +323,9 @@ export function Shell() {
             </div>
           ) : null}
           {view}
-          <div class="frame-host" data-frame-host="1" />
+          <div key="frame-host" class="frame-host" data-frame-host="1" />
         </main>
-        {wide || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar places={phonePlaces} />}
+        {wide || inFocus || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar key="tab" places={phonePlaces} />}
       </div>
       {ask !== null ? <Consent key={`${ask.app.id}:${ask.atom.id}`} {...ask} /> : null}
       {finding.value ? <Find /> : null}
