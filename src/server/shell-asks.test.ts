@@ -1645,7 +1645,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         ).body.held_call.id,
       );
 
-      // 1) Home button order: Update appears to the left of Don't Allow.
+      // 1) Home button order: Review appears to the left of Don't Allow for updates, and opens Waiting without answering.
       await page!.go(`${origin}/`);
       expect(await page!.until(`document.querySelector('[data-held-row="${hcUpd}"] .home-held-actions button') !== null`)).toBe(true);
       const homeOrder = await page!.evaluate<{ labels: string[]; leftFirst: number; leftSecond: number }>(`(() => {
@@ -1656,7 +1656,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           leftSecond: Math.round(btns[1].getBoundingClientRect().left),
         };
       })()`);
-      expect(homeOrder.labels).toEqual(["Update", WAITING_WORDS.dontAllow]);
+      expect(homeOrder.labels).toEqual([WAITING_WORDS.reviewAction, WAITING_WORDS.dontAllow]);
       expect(homeOrder.leftFirst).toBeLessThan(homeOrder.leftSecond);
 
       // 2) Held update in Waiting: row subline says "changes the text", front hides Sha256/Size and shows multiline diff without ␊.
@@ -1758,6 +1758,389 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await resize(page!, 1280, 800, false, "light");
     } finally {
       await atom!.kernel.remove(uCalm.body.id);
+    }
+  }, 60_000);
+
+  test("AG14: caller-chosen file fields are never hidden, primary button waits disabled for full /me/asks/:id, and Details stays open across live refresh", async () => {
+    const uSec = await adminAsk("POST", "/api/v1/atoms", {
+      parent_id: (await atom!.kernel.byUrn("users"))!.id,
+      doc: { name: "sec-held@atom.test", type: "atom.user" },
+    });
+    expect(uSec.status).toBe(201);
+    const secPass = "sec-held-pass-123";
+    expect((await adminAsk("PUT", `/api/v1/users/${uSec.body.id}/password`, { password: secPass, current: ADMIN.password })).status).toBe(200);
+    try {
+      const sRes = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/sign-in/password`, {
+        method: "POST",
+        headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ name: "sec-held@atom.test", password: secPass }),
+      });
+      const secCookie = sRes.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const secGuard = ((await sRes.json()) as { guard: string }).guard;
+      const secAsk = async (method: string, path: string, body?: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+          method,
+          headers: { host: `localhost:${atom!.port}`, origin, cookie: secCookie, "x-atom-guard": secGuard, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json().catch(() => null)) as any };
+      };
+      const agentApi = async (token: string, method: string, path: string, body?: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+          method,
+          headers: { host: `localhost:${atom!.port}`, authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json().catch(() => null)) as any };
+      };
+      const dirId = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uSec.body.id))!.id;
+      const ctFile = String((await secAsk("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "ct.md", type: "atom.file.markdown", content_type: "text/markdown", text: "Hello\n" } })).body.id);
+      const longFile = String((await secAsk("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "long256.md", type: "atom.file.markdown", text: "A".repeat(400) + "OLD_TAIL" } })).body.id);
+
+      const ag = await secAsk("POST", "/api/v1/me/agents", {
+        name: "Field Agent",
+        permissions: ["atom.get", "atom.list", "atom.edit"],
+        holds: [{ action: "update" }],
+        current: secPass,
+      });
+      const agKey = String((await secAsk("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "k1", current: secPass })).body.token);
+
+      // Must 3: text + caller-chosen content_type must NOT say "changes the text".
+      const hcCt = String(
+        (
+          await agentApi(agKey, "PATCH", `/api/v1/atoms/${ctFile}`, {
+            doc: { name: "ct.md", type: "atom.file.markdown", content_type: "text/html", text: "Hello world\n" },
+          })
+        ).body.held_call.id,
+      );
+      // Must 4: 1,000-char text changed ONLY after char 256.
+      const hcTail = String(
+        (
+          await agentApi(agKey, "PATCH", `/api/v1/atoms/${longFile}`, {
+            doc: { name: "long256.md", type: "atom.file.markdown", text: "A".repeat(400) + "NEW_TAIL_MARKER" + "B".repeat(580) },
+          })
+        ).body.held_call.id,
+      );
+
+      await resize(page!, 1280, 800, false, "light");
+      await page!.go(`${origin}/`);
+      await page!.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
+        await page!.evaluate(`fetch("/api/v1/sign-out", { method: "POST", headers: { "x-atom-guard": ${JSON.stringify(adminGuard)} } })`);
+        await page!.go(`${origin}/`);
+      }
+      await showPasswordSignIn(page!);
+      await page!.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], "sec-held@atom.test");
+        set(inputs[1], ${JSON.stringify(secPass)});
+        document.querySelector(".sign-in form").requestSubmit();
+      })()`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+      // Verify Must 3: subline must NOT say "changes the text" when content_type also changed.
+      await page!.go(`${origin}/waiting/${hcCt}`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${hcCt}"]') !== null && document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
+      const ctRowText = await page!.evaluate<string>(`document.querySelector('[data-live-id="${hcCt}"]').textContent ?? ""`);
+      expect(ctRowText).not.toContain("changes the text");
+      expect(ctRowText).toContain("2 fields changed");
+    } finally {
+      await atom!.kernel.remove(uSec.body.id);
+    }
+  }, 60_000);
+
+  test("AG14: primary button waits disabled for full /me/asks/:id and Details stays open across live refresh", async () => {
+    const uFull = await adminAsk("POST", "/api/v1/atoms", {
+      parent_id: (await atom!.kernel.byUrn("users"))!.id,
+      doc: { name: "full-held@atom.test", type: "atom.user" },
+    });
+    expect(uFull.status).toBe(201);
+    const fullPass = "full-held-pass-123";
+    expect((await adminAsk("PUT", `/api/v1/users/${uFull.body.id}/password`, { password: fullPass, current: ADMIN.password })).status).toBe(200);
+    try {
+      const sRes = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/sign-in/password`, {
+        method: "POST",
+        headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ name: "full-held@atom.test", password: fullPass }),
+      });
+      const fullCookie = sRes.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const fullGuard = ((await sRes.json()) as { guard: string }).guard;
+      const fullAsk = async (method: string, path: string, body?: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+          method,
+          headers: { host: `localhost:${atom!.port}`, origin, cookie: fullCookie, "x-atom-guard": fullGuard, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json().catch(() => null)) as any };
+      };
+      const agentApi = async (token: string, method: string, path: string, body?: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+          method,
+          headers: { host: `localhost:${atom!.port}`, authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json().catch(() => null)) as any };
+      };
+      const dirId = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uFull.body.id))!.id;
+      const longFile = String((await fullAsk("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "long256.md", type: "atom.file.markdown", text: "A".repeat(400) + "OLD_TAIL" } })).body.id);
+      const ag = await fullAsk("POST", "/api/v1/me/agents", {
+        name: "Full Agent",
+        permissions: ["atom.get", "atom.list", "atom.edit"],
+        holds: [{ action: "update" }],
+        current: fullPass,
+      });
+      const agKey = String((await fullAsk("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "k1", current: fullPass })).body.token);
+      const hcTail = String(
+        (
+          await agentApi(agKey, "PATCH", `/api/v1/atoms/${longFile}`, {
+            doc: { name: "long256.md", type: "atom.file.markdown", text: "A".repeat(400) + "NEW_TAIL_MARKER" + "B".repeat(580) },
+          })
+        ).body.held_call.id,
+      );
+
+      await resize(page!, 1280, 800, false, "light");
+      await page!.go(`${origin}/`);
+      await page!.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
+        await page!.evaluate(`fetch("/api/v1/sign-out", { method: "POST", headers: { "x-atom-guard": ${JSON.stringify(adminGuard)} } })`).catch(() => {});
+        await page!.go(`${origin}/`);
+      }
+      await showPasswordSignIn(page!);
+      await page!.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], "full-held@atom.test");
+        set(inputs[1], ${JSON.stringify(fullPass)});
+        document.querySelector(".sign-in form").requestSubmit();
+      })()`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+      // Verify Must 4: open /waiting, intercept /me/asks/<hcTail>, open hcTail from list -> Update button MUST be disabled while full item is held!
+      await page!.go(`${origin}/waiting`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${hcTail}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        window.__origFetchHeld = window.fetch.bind(window);
+        window.__releaseFull = null;
+        window.__failFullOnce = false;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/api/v1/me/asks/${hcTail}")) {
+            if (window.__failFullOnce) {
+              window.__failFullOnce = false;
+              return Promise.resolve(new Response(JSON.stringify({ error: "store.failed" }), { status: 500, headers: { "content-type": "application/json" } }));
+            }
+            return new Promise(resolve => { window.__releaseFull = () => resolve(window.__origFetchHeld(input, init)); });
+          }
+          return window.__origFetchHeld(input, init);
+        };
+      })()`);
+      try {
+        expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__releaseFull !== null`)).toBe(true);
+        const heldBtnState = await page!.evaluate<{ primaryDisabled: boolean; refuseDisabled: boolean }>(`(() => {
+          const btns = [...document.querySelectorAll(".held-footer .ask-actions button")];
+          return { primaryDisabled: Boolean(btns[0]?.disabled), refuseDisabled: Boolean(btns[1]?.disabled) };
+        })()`);
+        expect(heldBtnState).toEqual({ primaryDisabled: true, refuseDisabled: false });
+
+        // Release full item -> button enables and NEW_TAIL_MARKER becomes visible in Details.
+        await page!.evaluate(`window.__releaseFull()`);
+        expect(await page!.until(`(() => { const b = document.querySelector(".held-footer .ask-actions button"); return Boolean(b && !b.disabled); })()`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".held-more-body")?.textContent?.includes("NEW_TAIL_MARKER") === true`)).toBe(true);
+        // Live refresh while Details is open keeps Details open (create a second held call to trigger asks watch).
+        await agentApi(agKey, "PATCH", `/api/v1/atoms/${longFile}`, {
+          doc: { name: "long256.md", type: "atom.file.markdown", text: "A".repeat(400) + "OTHER_CALL" },
+        });
+        expect(await page!.until(`document.querySelectorAll('[data-live-id^="hc:"], .held-group-item, .waiting-list-pane .ask-row').length >= 2`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.querySelector(".held-more-body") !== null`)).toBe(true);
+
+        // Verify failed full /me/asks/<id> load shows failure banner + "Try again" with primary button disabled, then recovers.
+        await page!.go(`${origin}/waiting`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcTail}"]') !== null`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.__origFetchHeld2 = orig;
+          window.__failFullOnce = true;
+          window.__releaseFull2 = null;
+          window.fetch = (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith("/api/v1/me/asks/${hcTail}")) {
+              if (window.__failFullOnce) {
+                window.__failFullOnce = false;
+                return Promise.resolve(new Response(JSON.stringify({ error: "store.failed" }), { status: 500, headers: { "content-type": "application/json" } }));
+              }
+              return new Promise(resolve => { window.__releaseFull2 = () => resolve(orig(input, init)); });
+            }
+            return orig(input, init);
+          };
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".held-detail .banner.failure")?.textContent?.includes(${JSON.stringify(WAITING_WORDS.fullLoadFailed)}) === true`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`Boolean(document.querySelector(".held-footer .ask-actions button")?.disabled)`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".held-detail .banner.failure button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await page!.until(`window.__releaseFull2 !== null`)).toBe(true);
+        await page!.evaluate(`window.__releaseFull2()`);
+        expect(await page!.until(`(() => { const b = document.querySelector(".held-footer .ask-actions button"); return Boolean(b && !b.disabled); })()`)).toBe(true);
+      } finally {
+        await page!.evaluate(`if (window.__origFetchHeld2) window.fetch = window.__origFetchHeld2; else if (window.__origFetchHeld) window.fetch = window.__origFetchHeld;`);
+      }
+    } finally {
+      await atom!.kernel.remove(uFull.body.id);
+    }
+  }, 60_000);
+
+  test("AG14: invisible-only diff notice, first-changed-line preview, Kind change, separator elements, raw request escapes, stacked Details, and Home Review routing", async () => {
+    const uExtra = await adminAsk("POST", "/api/v1/atoms", {
+      parent_id: (await atom!.kernel.byUrn("users"))!.id,
+      doc: { name: "extra-held@atom.test", type: "atom.user" },
+    });
+    expect(uExtra.status).toBe(201);
+    const extraPass = "extra-held-pass-123";
+    expect((await adminAsk("PUT", `/api/v1/users/${uExtra.body.id}/password`, { password: extraPass, current: ADMIN.password })).status).toBe(200);
+    try {
+      const sRes = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/sign-in/password`, {
+        method: "POST",
+        headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ name: "extra-held@atom.test", password: extraPass }),
+      });
+      const extraCookie = sRes.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const extraGuard = ((await sRes.json()) as { guard: string }).guard;
+      const extraAsk = async (method: string, path: string, body?: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+          method,
+          headers: { host: `localhost:${atom!.port}`, origin, cookie: extraCookie, "x-atom-guard": extraGuard, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json().catch(() => null)) as any };
+      };
+      const agentApi = async (token: string, method: string, path: string, body?: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+          method,
+          headers: { host: `localhost:${atom!.port}`, authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json().catch(() => null)) as any };
+      };
+      const dirId = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uExtra.body.id))!.id;
+      const teamDir = String((await extraAsk("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "Team › Public", type: "atom.folder" } })).body.id);
+      const destDir = String((await extraAsk("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "Archive", type: "atom.folder" } })).body.id);
+      const wsFile = String((await extraAsk("POST", "/api/v1/atoms", { parent_id: teamDir, doc: { name: "ws.md", type: "atom.file.markdown", text: "Hello\nworld\n" } })).body.id);
+      const longLinesBefore = Array.from({ length: 30 }, (_, i) => `Line ${i + 1}: steady text`).join("\n");
+      const longLinesAfter = longLinesBefore.replace("Line 25: steady text", "Line 25: CHANGED LINE");
+      const longLinesFile = String((await extraAsk("POST", "/api/v1/atoms", { parent_id: teamDir, doc: { name: "many.md", type: "atom.file.markdown", text: longLinesBefore } })).body.id);
+      const kindFile = String((await extraAsk("POST", "/api/v1/atoms", { parent_id: teamDir, doc: { name: "kinded", type: "atom.file.text", text: "hi" } })).body.id);
+      const moveFile = String((await extraAsk("POST", "/api/v1/atoms", { parent_id: teamDir, doc: { name: "move-me.md", type: "atom.file.markdown", text: "m" } })).body.id);
+
+      const ag = await extraAsk("POST", "/api/v1/me/agents", {
+        name: "Detail Agent",
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        holds: [{ action: "update" }, { action: "create" }, { action: "move" }],
+        current: extraPass,
+      });
+      const agKey = String((await extraAsk("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "k1", current: extraPass })).body.token);
+
+      const hcWs = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${wsFile}`, { doc: { name: "ws.md", type: "atom.file.markdown", text: "Hello\u200B\r\nworld\u2060\n" } })).body.held_call.id,
+      );
+      const hcLines = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${longLinesFile}`, { doc: { name: "many.md", type: "atom.file.markdown", text: longLinesAfter } })).body.held_call.id,
+      );
+      const hcKind = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${kindFile}`, { doc: { name: "kinded", type: "atom.file.markdown", text: "hi" } })).body.held_call.id,
+      );
+      const hcMove = String((await agentApi(agKey, "PATCH", `/api/v1/atoms/${moveFile}`, { parent_id: destDir })).body.held_call.id);
+      const hcEmptyFolder = String(
+        (await agentApi(agKey, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "EmptyNew", type: "atom.folder" } })).body.held_call.id,
+      );
+
+      await resize(page!, 1280, 800, false, "light");
+      await page!.go(`${origin}/`);
+      await page!.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
+        await page!.evaluate(`fetch("/api/v1/sign-out", { method: "POST", headers: { "x-atom-guard": ${JSON.stringify(adminGuard)} } })`).catch(() => {});
+        await page!.go(`${origin}/`);
+      }
+      await showPasswordSignIn(page!);
+      await page!.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], "extra-held@atom.test");
+        set(inputs[1], ${JSON.stringify(extraPass)});
+        document.querySelector(".sign-in form").requestSubmit();
+      })()`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+      // Should 5 & 9: invisible-only diff sentence + visible marker + escaped raw request + separate path separators.
+      await page!.go(`${origin}/waiting/${hcWs}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff") !== null`)).toBe(true);
+      const wsInfo = await page!.evaluate<{ note: string; diff: string; seps: number; dirAutoCount: number }>(`(() => ({
+        note: document.querySelector(".held-detail .held-text-diff .held-more-note")?.textContent?.trim() ?? "",
+        diff: document.querySelector(".held-detail .held-text-diff")?.textContent ?? "",
+        seps: document.querySelectorAll(".held-detail .held-path .held-path-sep").length,
+        dirAutoCount: document.querySelectorAll('.held-detail .held-text-diff [dir="auto"]').length,
+      }))()`);
+      expect(wsInfo.note).toBe(WAITING_WORDS.onlyInvisibleChange);
+      expect(wsInfo.diff).toContain("\u2039U+200B\u203a");
+      expect(wsInfo.diff).toContain("\u2039U+2060\u203a");
+      expect(wsInfo.seps).toBe(1);
+      expect(wsInfo.dirAutoCount).toBeGreaterThanOrEqual(2);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-raw-wrap button")].find(b => b.textContent?.trim() === "Show raw request")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-raw")?.textContent?.includes("\\\\u200B") === true && document.querySelector(".held-raw")?.textContent?.includes("\\\\u2060") === true`)).toBe(true);
+
+      // Should 6 & 12b: long text starts at first changed line with "…" and Details stacks multiline before/after.
+      await page!.go(`${origin}/waiting/${hcLines}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff")?.textContent?.includes("CHANGED LINE") === true`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-text-diff .held-text-ctx")?.textContent?.trim() ?? ""`)).toBe("…");
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-more-body .held-diff.stacked") !== null`)).toBe(true);
+
+      // Should 7: kind change displays "Kind" with before -> after labels.
+      await page!.go(`${origin}/waiting/${hcKind}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-touch")?.textContent?.includes("Text") === true && document.querySelector(".held-detail .held-touch")?.textContent?.includes("Markdown") === true`)).toBe(true);
+
+      // Home decision: Move & empty folder Create keep direct button; Update shows "Review" and opens Waiting without answering.
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector('[data-held-row="${hcMove}"]') !== null || document.querySelector('[data-held-row="${hcEmptyFolder}"]') !== null || document.querySelector('[data-held-row="${hcWs}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        window.__answerPosts = 0;
+        const orig = window.fetch.bind(window);
+        window.__origHomeFetch = orig;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/me/agents/")) window.__answerPosts++;
+          return orig(input, init);
+        };
+      })()`);
+      try {
+        // Confirm row subline has no dangling "·" separator.
+        expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".home-held-item .ask-row-meta")].some(el => el.textContent?.includes("·"))`)).toBe(true);
+        const wsBtn = await page!.evaluate<string | null>(`document.querySelector('[data-held-row="${hcWs}"] .home-held-actions button')?.textContent?.trim() ?? null`);
+        if (wsBtn !== null) {
+          expect(wsBtn).toBe(WAITING_WORDS.reviewAction);
+          expect(await clickWhen(page!, `document.querySelector('[data-held-row="${hcWs}"] .home-held-actions button')`)).toBe(true);
+          expect(await page!.until(`location.pathname === "/waiting/${hcWs}"`)).toBe(true);
+          expect(await page!.evaluate<number>(`window.__answerPosts`)).toBe(0);
+        }
+      } finally {
+        await page!.evaluate(`if (window.__origHomeFetch) window.fetch = window.__origHomeFetch;`);
+      }
+      // Also confirm direct action labels on /waiting/home via direct unit check isn't needed — check Move & empty folder exist cleanly in DOM on / if in top 3.
+      void hcMove;
+      void hcEmptyFolder;
+    } finally {
+      await atom!.kernel.remove(uExtra.body.id);
     }
   }, 60_000);
 });

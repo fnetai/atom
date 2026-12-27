@@ -12,12 +12,13 @@ import { activeAsk, activeAskGone, answerError, asksList, isHeldCall, waitingId,
 import { fetchAskById, removeAgentCallsLocal } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { submitHeldCallAnswer } from "../held-answer";
-import { FILE_META_KEYS, heldAtomLabel, heldCallSentence, heldCallSentenceParts } from "../held-copy";
+import { escapeWireJson } from "../../shared/shown";
+import { FILE_META_KEYS, heldAtomLabel, heldCallSentence, heldCallSentenceParts, isDefaultCreateFileField } from "../held-copy";
 import { isFolder, kindLabelOf as atomKindLabel } from "../kinds";
 import { focusViewTitle, nextSurvivingId } from "../live";
 import { remoteSignOut } from "../session";
 import { me, openFind } from "../state";
-import { Banner, Button, DocumentIcon, FolderIcon, LiveBanner, Pane, TopBar } from "../ui/components";
+import { Banner, Button, DocumentIcon, FolderIcon, LiveBanner, Pane, TopBar, Waiting as Spinner } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
 import { Field } from "../ui/field";
 import { KeyValue } from "../ui/key-value";
@@ -59,9 +60,32 @@ const BINARY_KEYS = new Set(["bytes", "data_b64", "archive"]);
 const BINARY_CT_EXACT = new Set(["application/octet-stream", "application/pdf", "application/gzip", "application/zip", "application/wasm"]);
 const BINARY_CTRL_RE = /[\u0000-\u0008\u000e-\u001f]/;
 
+const INVISIBLE_RE = /[\u00ad\u200b-\u200d\u2060]|[\u{E0000}-\u{E007F}]/gu;
+const SPACE_OR_INVISIBLE_RE = /[\s\u00ad\u200b-\u200d\u2060]|[\u{E0000}-\u{E007F}]/gu;
+
+function markInvisibles(s: string): string {
+  return plainShown(s).replace(INVISIBLE_RE, ch => `\u2039U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
+}
+
+function stripSpaceAndInvisibles(s: string): string {
+  return s.replace(SPACE_OR_INVISIBLE_RE, "");
+}
+
+function sliceAroundDiff(a: string, b: string, max: number): { before: string; after: string } {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  const from = Math.max(0, start - 60);
+  const clip = (s: string) => {
+    const end = from + max;
+    const part = s.slice(from, end);
+    return `${from > 0 ? "…" : ""}${part}${end < s.length ? "…" : ""}`;
+  };
+  return { before: clip(a), after: clip(b) };
+}
+
 /** Preserves real line breaks while sanitizing control and BiDi characters on each line. */
 function multilineShown(s: string): string {
-  return s.split(/\r\n|\n/).map(plainShown).join("\n");
+  return s.split(/\r\n|\n/).map(markInvisibles).join("\n");
 }
 
 function splitLinesForDiff(s: string): string[] {
@@ -99,13 +123,21 @@ function isObjectValue(rawDoc: Record<string, unknown> | null, key: string): boo
   return typeof v === "object" && v !== null;
 }
 
-function PathLine({ steps, myDir }: { steps: readonly HeldTouchAtom[]; myDir?: string | null }) {
+function PathLine({ steps, truncated, myDir }: { steps: readonly HeldTouchAtom[]; truncated?: boolean; myDir?: string | null }) {
   return (
     <>
+      {truncated ? (
+        <>
+          <span class="held-path-step">…</span>
+          <span class="held-path-sep" aria-hidden="true">›</span>
+        </>
+      ) : null}
       {steps.map((step, i) => (
-        <span key={step.id}>
-          {i > 0 ? " › " : null}
-          <bdi dir="auto">{plainShown(heldAtomLabel(step, myDir))}</bdi>
+        <span class="held-path-item" key={step.id}>
+          {i > 0 ? <span class="held-path-sep" aria-hidden="true">›</span> : null}
+          <span class="held-path-step">
+            <bdi dir="auto">{plainShown(heldAtomLabel(step, myDir))}</bdi>
+          </span>
         </span>
       ))}
     </>
@@ -135,6 +167,7 @@ function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | nu
       ) : (
         p.fallback
       )}
+      {p.suffix ? ` ${p.suffix}` : ""}
     </>
   );
 }
@@ -166,9 +199,9 @@ function PairsBlock({ label, pairs, more }: { label: string; pairs: HeldTouchPai
 function TextDiffBlock({ before, after }: { before?: string; after?: string }): { node: ComponentChildren; tooLong: boolean } {
   const hasBefore = before !== undefined;
   const hasAfter = after !== undefined;
-  const rawTooLong = (hasBefore && before.length > FRONT_TEXT_MAX_CHARS) || (hasAfter && after.length > FRONT_TEXT_MAX_CHARS);
 
-  if (hasBefore && hasAfter && !rawTooLong) {
+  if (hasBefore && hasAfter) {
+    const onlyInvisible = before !== after && stripSpaceAndInvisibles(before) === stripSpaceAndInvisibles(after);
     const bLines = splitLinesForDiff(before);
     const aLines = splitLinesForDiff(after);
     let pre = 0;
@@ -177,71 +210,81 @@ function TextDiffBlock({ before, after }: { before?: string; after?: string }): 
     while (pre + suf < bLines.length && pre + suf < aLines.length && bLines[bLines.length - 1 - suf] === aLines[aLines.length - 1 - suf]) suf++;
     const bMid = bLines.slice(pre, bLines.length - suf);
     const aMid = aLines.slice(pre, aLines.length - suf);
-    if (bMid.length + aMid.length > FRONT_TEXT_MAX_LINES) {
-      return {
-        tooLong: true,
-        node: (
-          <div class="held-text-diff" dir="auto">
-            <div class="held-text-before">{multilineShown(boundTextPreview(before))}</div>
-            <div class="held-text-after">{multilineShown(boundTextPreview(after))}</div>
-          </div>
-        ),
-      };
-    }
+    const rawTooLong = before.length > FRONT_TEXT_MAX_CHARS || after.length > FRONT_TEXT_MAX_CHARS;
+
     if (bMid.length === 0 && aMid.length === 0) {
       return {
-        tooLong: false,
+        tooLong: rawTooLong,
         node: (
-          <div class="held-text-diff" dir="auto">
-            <div class="held-text-before">{multilineShown(before)}</div>
-            <div class="held-text-after">{multilineShown(after)}</div>
+          <div class="held-text-diff">
+            {onlyInvisible ? <p class="held-more-note">{WAITING_WORDS.onlyInvisibleChange}</p> : null}
+            <div class="held-text-before"><bdi dir="auto">{multilineShown(rawTooLong ? boundTextPreview(before) : before)}</bdi></div>
+            <div class="held-text-after" dir="auto">{multilineShown(rawTooLong ? boundTextPreview(after) : after)}</div>
           </div>
         ),
       };
     }
+
+    const leadTrunc = pre > 1;
     const leadCtx = pre > 0 ? bLines[pre - 1]! : null;
     const trailCtx = suf > 0 ? bLines[bLines.length - suf]! : null;
+    const trailTrunc = suf > 1;
+    const linesTooMany = bMid.length + aMid.length > FRONT_TEXT_MAX_LINES;
+    const bShown = linesTooMany ? bMid.slice(0, Math.ceil(FRONT_TEXT_MAX_LINES / 2)) : bMid;
+    const aShown = linesTooMany ? aMid.slice(0, Math.floor(FRONT_TEXT_MAX_LINES / 2)) : aMid;
+    const singleLong = bShown.length === 1 && aShown.length === 1 && (bShown[0]!.length > FRONT_PREVIEW_CHARS || aShown[0]!.length > FRONT_PREVIEW_CHARS);
+    const sliced = singleLong ? sliceAroundDiff(bShown[0]!, aShown[0]!, FRONT_PREVIEW_CHARS) : null;
+    const clippedMid = linesTooMany || singleLong || bShown.some(l => l.length > FRONT_PREVIEW_CHARS) || aShown.some(l => l.length > FRONT_PREVIEW_CHARS);
+
     return {
-      tooLong: false,
+      tooLong: rawTooLong || clippedMid,
       node: (
-        <div class="held-text-diff" dir="auto">
-          {leadCtx !== null ? <div class="held-text-ctx">{plainShown(leadCtx)}</div> : null}
-          {bMid.map((line, i) => (
-            <div class="held-text-before" key={`b${i}`}>
-              {"− "}
-              {plainShown(line)}
-            </div>
-          ))}
-          {aMid.map((line, i) => (
-            <div class="held-text-after" key={`a${i}`}>
-              {"+ "}
-              {plainShown(line)}
-            </div>
-          ))}
-          {trailCtx !== null ? <div class="held-text-ctx">{plainShown(trailCtx)}</div> : null}
+        <div class="held-text-diff">
+          {onlyInvisible ? <p class="held-more-note">{WAITING_WORDS.onlyInvisibleChange}</p> : null}
+          {leadTrunc ? <div class="held-text-ctx" aria-hidden="true">…</div> : null}
+          {leadCtx !== null ? <div class="held-text-ctx" dir="auto">{markInvisibles(leadCtx)}</div> : null}
+          {sliced !== null ? (
+            <>
+              <div class="held-text-before">
+                <span class="held-diff-sign" aria-hidden="true">−</span>
+                <bdi dir="auto">{markInvisibles(sliced.before)}</bdi>
+              </div>
+              <div class="held-text-after">
+                <span class="held-diff-sign" aria-hidden="true">+</span>
+                <bdi dir="auto">{markInvisibles(sliced.after)}</bdi>
+              </div>
+            </>
+          ) : (
+            <>
+              {bShown.map((line, i) => (
+                <div class="held-text-before" key={`b${i}`}>
+                  <span class="held-diff-sign" aria-hidden="true">−</span>
+                  <bdi dir="auto">{markInvisibles(line.length > FRONT_PREVIEW_CHARS ? `${line.slice(0, FRONT_PREVIEW_CHARS)}…` : line)}</bdi>
+                </div>
+              ))}
+              {aShown.map((line, i) => (
+                <div class="held-text-after" key={`a${i}`}>
+                  <span class="held-diff-sign" aria-hidden="true">+</span>
+                  <bdi dir="auto">{markInvisibles(line.length > FRONT_PREVIEW_CHARS ? `${line.slice(0, FRONT_PREVIEW_CHARS)}…` : line)}</bdi>
+                </div>
+              ))}
+            </>
+          )}
+          {linesTooMany ? <div class="held-text-ctx" aria-hidden="true">…</div> : null}
+          {trailCtx !== null ? <div class="held-text-ctx" dir="auto">{markInvisibles(trailCtx)}</div> : null}
+          {trailTrunc ? <div class="held-text-ctx" aria-hidden="true">…</div> : null}
         </div>
       ),
     };
   }
 
-  if (rawTooLong) {
-    return {
-      tooLong: true,
-      node: (
-        <div class="held-text-diff" dir="auto">
-          {hasBefore ? <div class="held-text-before">{multilineShown(boundTextPreview(before))}</div> : null}
-          {hasAfter ? <div class="held-text-after">{multilineShown(boundTextPreview(after))}</div> : null}
-        </div>
-      ),
-    };
-  }
-
+  const rawTooLong = (hasBefore && before.length > FRONT_TEXT_MAX_CHARS) || (hasAfter && after.length > FRONT_TEXT_MAX_CHARS);
   return {
-    tooLong: false,
+    tooLong: rawTooLong,
     node: (
-      <div class="held-text-diff" dir="auto">
-        {hasBefore ? <div class="held-text-before">{multilineShown(before)}</div> : null}
-        {hasAfter ? <div class="held-text-after">{multilineShown(after)}</div> : null}
+      <div class="held-text-diff">
+        {hasBefore ? <div class="held-text-before"><bdi dir="auto">{multilineShown(rawTooLong ? boundTextPreview(before) : before)}</bdi></div> : null}
+        {hasAfter ? <div class="held-text-after" dir="auto">{multilineShown(rawTooLong ? boundTextPreview(after) : after)}</div> : null}
       </div>
     ),
   };
@@ -261,7 +304,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
           {t.path && t.path.length > 0 ? (
             <p class="held-path">
-              <PathLine steps={t.path} myDir={myDir} />
+              <PathLine steps={t.path} truncated={t.path_more} myDir={myDir} />
             </p>
           ) : null}
         </div>
@@ -296,7 +339,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
           {t.path && t.path.length > 0 ? (
             <p class="held-path">
-              <PathLine steps={t.path} myDir={myDir} />
+              <PathLine steps={t.path} truncated={t.path_more} myDir={myDir} />
             </p>
           ) : null}
         </div>
@@ -306,15 +349,56 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
             {
               key: "from",
               label: WAITING_WORDS.fromPlace,
-              value: t.from_path && t.from_path.length > 0 ? <PathLine steps={t.from_path} myDir={myDir} /> : <AtomPill atom={t.from} fallback={WAITING_WORDS.unreadablePlace} />,
+              value: t.from_path && t.from_path.length > 0 ? <PathLine steps={t.from_path} truncated={t.from_path_more} myDir={myDir} /> : <AtomPill atom={t.from} fallback={WAITING_WORDS.unreadablePlace} />,
             },
             {
               key: "to",
               label: WAITING_WORDS.toPlace,
-              value: t.to_path && t.to_path.length > 0 ? <PathLine steps={t.to_path} myDir={myDir} /> : <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
+              value: t.to_path && t.to_path.length > 0 ? <PathLine steps={t.to_path} truncated={t.to_path_more} myDir={myDir} /> : <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
             },
           ]}
         />
+      </div>
+    );
+  }
+
+  if (item.action === "create" && t.copy) {
+    const desc = t.descendants ?? 0;
+    return (
+      <div class="held-touch">
+        <div class="held-touch-head">
+          <AtomPill atom={t.source} fallback={WAITING_WORDS.unreadableAtom} />
+        </div>
+        <KeyValue
+          look="compact"
+          entries={[
+            {
+              key: "from",
+              label: WAITING_WORDS.fromPlace,
+              value:
+                t.source_path && t.source_path.length > 0 ? (
+                  <PathLine steps={t.source_path} truncated={t.source_path_more} myDir={myDir} />
+                ) : (
+                  <AtomPill atom={undefined} fallback={WAITING_WORDS.unreadablePlace} />
+                ),
+            },
+            {
+              key: "to",
+              label: WAITING_WORDS.toPlace,
+              value:
+                t.path && t.path.length > 0 ? (
+                  <PathLine steps={t.path} truncated={t.path_more} myDir={myDir} />
+                ) : (
+                  <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />
+                ),
+            },
+            t.name ? { key: "name", label: WAITING_WORDS.newNameLabel, value: <bdi dir="auto">{plainShown(t.name)}</bdi> } : null,
+            t.source && (desc > 0 || t.descendants_more)
+              ? { key: "inside", label: WAITING_WORDS.insideLabel, value: <span>{WAITING_WORDS.copyInsideCount(desc, t.descendants_more)}</span> }
+              : null,
+          ]}
+        />
+        {!t.source ? <p class="held-more-note">{WAITING_WORDS.copySourceUnreadable}</p> : null}
       </div>
     );
   }
@@ -355,6 +439,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         continue;
       }
       if (isFile && FILE_META_KEYS.has(p.key)) continue;
+      if (isFile && isDefaultCreateFileField(t.type, p.key, p.value)) continue;
       if (
         PLAIN_FRONT_KEYS.has(p.key) &&
         !isBinaryText(p.value) &&
@@ -383,7 +468,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
             {
               key: "place",
               label: WAITING_WORDS.placeLabel,
-              value: t.path && t.path.length > 0 ? <PathLine steps={t.path} myDir={myDir} /> : <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />,
+              value: t.path && t.path.length > 0 ? <PathLine steps={t.path} truncated={t.path_more} myDir={myDir} /> : <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />,
             },
             t.type
               ? {
@@ -436,9 +521,10 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
     const plainFieldDiffs: HeldTouchDiff[] = [];
     const metaDiffs: HeldTouchDiff[] = [];
     const otherDiffs: HeldTouchDiff[] = [];
+    const typeDiff = diffs.find(d => d.key === "type") ?? null;
 
     for (const d of diffs) {
-      if (d.key === "text") continue;
+      if (d.key === "text" || d.key === "type") continue;
       if (isFile && FILE_META_KEYS.has(d.key)) {
         metaDiffs.push(d);
         continue;
@@ -457,7 +543,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
     }
 
     const renderedText = textDiff && !isBinary ? TextDiffBlock({ before: textDiff.before, after: textDiff.after }) : null;
-    const hasFrontContent = renderedText !== null || plainFieldDiffs.length > 0;
+    const hasFrontContent = renderedText !== null || plainFieldDiffs.length > 0 || typeDiff !== null;
     const flagTooLong = Boolean(renderedText?.tooLong || t.fields_more);
     const frontNote = isBinary
       ? hasFrontContent
@@ -479,10 +565,39 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
           {t.path && t.path.length > 0 ? (
             <p class="held-path">
-              <PathLine steps={t.path} myDir={myDir} />
+              <PathLine steps={t.path} truncated={t.path_more} myDir={myDir} />
             </p>
           ) : null}
         </div>
+        {typeDiff !== null ? (
+          <KeyValue
+            look="compact"
+            entries={[
+              {
+                key: "kind",
+                label: WAITING_WORDS.typeLabel,
+                valueClass: "held-diff",
+                value: (
+                  <>
+                    {typeDiff.before !== undefined ? (
+                      <span class="held-diff-before">
+                        <bdi dir="auto">{plainShown(kindLabelOf(typeDiff.before))}</bdi>
+                      </span>
+                    ) : null}
+                    {typeDiff.before !== undefined && typeDiff.after !== undefined ? (
+                      <span class="held-diff-arrow" aria-hidden="true">→</span>
+                    ) : null}
+                    {typeDiff.after !== undefined ? (
+                      <span class="held-diff-after">
+                        <bdi dir="auto">{plainShown(kindLabelOf(typeDiff.after))}</bdi>
+                      </span>
+                    ) : null}
+                  </>
+                ),
+              },
+            ]}
+          />
+        ) : null}
         {renderedText !== null ? (
           <div class="held-subblock">
             <p class="held-label">{WAITING_WORDS.changesLabel}</p>
@@ -524,18 +639,30 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
 
   if (item.action === "run") {
     const params = t.params ?? [];
+    const query = t.query ?? [];
+    const reqLine = [t.request_method, [t.request_host, t.request_pathname].filter(Boolean).join("")].filter(Boolean).join(" ");
     return (
       <div class="held-touch">
         <KeyValue
           look="compact"
           entries={[
+            reqLine ? { key: "request", label: WAITING_WORDS.requestLabel, value: <bdi dir="ltr">{plainShown(reqLine)}</bdi> } : null,
             t.flow ? { key: "flow", label: WAITING_WORDS.flowLabel, value: <bdi dir="auto">{plainShown(t.flow)}</bdi> } : null,
             t.entry ? { key: "entry", label: WAITING_WORDS.packageLabel, value: <bdi dir="auto">{plainShown(t.entry)}</bdi> } : null,
             t.version ? { key: "version", label: WAITING_WORDS.versionLabel, value: <bdi dir="auto">{plainShown(t.version)}</bdi> } : null,
           ]}
         />
+        <PairsBlock label={WAITING_WORDS.queryLabel} pairs={query} more={false} />
         <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={params} more={false} />
-        {t.params_more ? <p class="held-more-note">{WAITING_WORDS.notShownParamsMore}</p> : null}
+        {t.params_text !== undefined ? (
+          <div class="held-subblock">
+            <p class="held-label">{WAITING_WORDS.paramsLabel}</p>
+            <p class="held-muted">
+              <bdi dir="auto">{plainShown(t.params_text)}</bdi>
+            </p>
+          </div>
+        ) : null}
+        {t.query_more || t.params_more ? <p class="held-more-note">{WAITING_WORDS.notShownParamsMore}</p> : null}
       </div>
     );
   }
@@ -587,31 +714,34 @@ function HeldMore({
     t.request ? { key: "door", label: WAITING_WORDS.doorLabel, quiet: true, value: <bdi dir="auto">{plainShown(t.request.door)}</bdi> } : null,
     t.urn ? { key: "urn", label: "URN", quiet: true, value: <bdi dir="auto">{plainShown(t.urn)}</bdi> } : null,
     ...(item.action === "update"
-      ? ((t.fields ?? []) as HeldTouchDiff[]).map(d => ({
-          key: `diff:${d.key}`,
-          labelContent: <bdi dir="auto">{plainShown(asWords(d.key))}</bdi>,
-          quiet: true,
-          valueClass: "held-diff",
-          value: (
-            <>
-              {d.before !== undefined ? (
-                <span class="held-diff-before held-raw-val">
-                  <bdi dir="auto">{multilineShown(d.before)}</bdi>
-                </span>
-              ) : null}
-              {d.before !== undefined && d.after !== undefined ? (
-                <span class="held-diff-arrow" aria-hidden="true">
-                  →
-                </span>
-              ) : null}
-              {d.after !== undefined ? (
-                <span class="held-diff-after held-raw-val">
-                  <bdi dir="auto">{multilineShown(d.after)}</bdi>
-                </span>
-              ) : null}
-            </>
-          ),
-        }))
+      ? ((t.fields ?? []) as HeldTouchDiff[]).map(d => {
+          const stack = Boolean(d.before?.includes("\n") || d.after?.includes("\n") || (d.before?.length ?? 0) > 60 || (d.after?.length ?? 0) > 60);
+          return {
+            key: `diff:${d.key}`,
+            labelContent: <bdi dir="auto">{plainShown(asWords(d.key))}</bdi>,
+            quiet: true,
+            valueClass: stack ? "held-diff stacked" : "held-diff",
+            value: (
+              <>
+                {d.before !== undefined ? (
+                  <span class="held-diff-before held-raw-val">
+                    <bdi dir="auto">{multilineShown(d.before)}</bdi>
+                  </span>
+                ) : null}
+                {d.before !== undefined && d.after !== undefined ? (
+                  <span class="held-diff-arrow" aria-hidden="true">
+                    {stack ? "↓" : "→"}
+                  </span>
+                ) : null}
+                {d.after !== undefined ? (
+                  <span class="held-diff-after held-raw-val">
+                    <bdi dir="auto">{multilineShown(d.after)}</bdi>
+                  </span>
+                ) : null}
+              </>
+            ),
+          };
+        })
       : item.action === "create"
         ? ((t.fields ?? []) as HeldTouchPair[]).map(p => ({
             key: `pair:${p.key}`,
@@ -624,16 +754,56 @@ function HeldMore({
             ),
           }))
         : item.action === "run"
-          ? (t.params ?? []).map(p => ({
-              key: `param:${p.key}`,
-              labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
-              quiet: true,
-              value: (
-                <span class="held-raw-val">
-                  <bdi dir="auto">{multilineShown(p.value)}</bdi>
-                </span>
-              ),
-            }))
+          ? [
+              ...(t.request_method || t.request_host || t.request_pathname
+                ? [
+                    {
+                      key: "run-req",
+                      label: WAITING_WORDS.requestLabel,
+                      quiet: true,
+                      value: (
+                        <bdi dir="ltr">
+                          {plainShown([t.request_method, [t.request_host, t.request_pathname].filter(Boolean).join("")].filter(Boolean).join(" "))}
+                        </bdi>
+                      ),
+                    },
+                  ]
+                : []),
+              ...(t.query ?? []).map(p => ({
+                key: `query:${p.key}`,
+                labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+                quiet: true,
+                value: (
+                  <span class="held-raw-val">
+                    <bdi dir="auto">{multilineShown(p.value)}</bdi>
+                  </span>
+                ),
+              })),
+              ...(t.params ?? []).map(p => ({
+                key: `param:${p.key}`,
+                labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+                quiet: true,
+                value: (
+                  <span class="held-raw-val">
+                    <bdi dir="auto">{multilineShown(p.value)}</bdi>
+                  </span>
+                ),
+              })),
+              ...(t.params_text !== undefined
+                ? [
+                    {
+                      key: "param-text",
+                      label: WAITING_WORDS.paramsLabel,
+                      quiet: true,
+                      value: (
+                        <span class="held-raw-val">
+                          <bdi dir="auto">{multilineShown(t.params_text)}</bdi>
+                        </span>
+                      ),
+                    },
+                  ]
+                : []),
+            ]
           : item.action === "message"
             ? (t.data ?? []).map(p => ({
                 key: `data:${p.key}`,
@@ -663,7 +833,7 @@ function HeldMore({
               </Button>
               {rawOpen ? (
                 <pre class="held-raw" dir="ltr">
-                  {JSON.stringify(t.request, null, 2)}
+                  {escapeWireJson(JSON.stringify(t.request, null, 2))}
                 </pre>
               ) : null}
             </div>
@@ -688,6 +858,8 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
 
   // Full unshortened detail fetched lazily when opened from the bounded list.
   const [fullItem, setFullItem] = useState<HeldCallItem | null>(() => (item.touch.request !== undefined ? item : null));
+  const [fullState, setFullState] = useState<"ready" | "loading" | "failed">(() => (item.touch.request !== undefined ? "ready" : "loading"));
+  const [fetchAttempt, setFetchAttempt] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
 
@@ -754,23 +926,43 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   useEffect(() => {
     setMoreOpen(false);
     setRawOpen(false);
+    setFetchAttempt(0);
+  }, [item.id]);
+
+  useEffect(() => {
     if (item.touch.request !== undefined) {
       setFullItem(item);
+      setFullState("ready");
       return;
     }
-    setFullItem(null);
+    if (fullItem !== null && fullItem.id === item.id && fullItem.touch.request !== undefined && fetchAttempt === 0) {
+      setFullState("ready");
+      return;
+    }
+    setFullItem(prev => (prev?.id === item.id && prev.touch.request !== undefined ? prev : null));
+    setFullState("loading");
     const who = me.value?.id;
     let cancelled = false;
-    void fetchAskById(item.id, true).then(fetched => {
+    void fetchAskById(item.id, false).then(fetched => {
       if (cancelled || !mountedRef.current || !who || me.value?.id !== who) return;
-      if (fetched !== null && fetched !== "unreachable" && isHeldCall(fetched) && fetched.id === item.id) {
-        setFullItem(fetched);
+      if (fetched === null) {
+        activeAskGone.value = true;
+        return;
+      }
+      if (fetched === "unreachable" || !isHeldCall(fetched) || fetched.id !== item.id) {
+        setFullState("failed");
+        return;
+      }
+      setFullItem(fetched);
+      setFullState("ready");
+      if (activeAsk.value !== null && waitingId(activeAsk.value) === item.id) {
+        activeAsk.value = fetched;
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [item.id, item.touch.request !== undefined]);
+  }, [item.id, item.touch.request !== undefined, fetchAttempt]);
 
   // Clear password/TOTP/passkey state immediately if the open request ends or disappears live.
   useEffect(() => {
@@ -934,7 +1126,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   };
 
   const handlePrimaryClick = async () => {
-    if (busyRef.current || locked) return;
+    if (busyRef.current || locked || fullState !== "ready") return;
     setTopError(null);
     setProofError(null);
 
@@ -1190,15 +1382,25 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
             </Banner>
           ) : null}
 
-          <TouchSummary item={fullItem !== null && fullItem.id === item.id ? fullItem : item} />
+          {fullState === "loading" ? (
+            <Spinner />
+          ) : fullState === "failed" ? (
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => setFetchAttempt(n => n + 1) }}>
+              {WAITING_WORDS.fullLoadFailed}
+            </Banner>
+          ) : (
+            <>
+              <TouchSummary item={fullItem !== null && fullItem.id === item.id ? fullItem : item} />
 
-          <HeldMore
-            item={fullItem !== null && fullItem.id === item.id ? fullItem : item}
-            moreOpen={moreOpen}
-            setMoreOpen={setMoreOpen}
-            rawOpen={rawOpen}
-            setRawOpen={setRawOpen}
-          />
+              <HeldMore
+                item={fullItem !== null && fullItem.id === item.id ? fullItem : item}
+                moreOpen={moreOpen}
+                setMoreOpen={setMoreOpen}
+                rawOpen={rawOpen}
+                setRawOpen={setRawOpen}
+              />
+            </>
+          )}
 
           {cappedReason !== null ? (
             <section class="held-reason" aria-label={plainShown(WAITING_WORDS.agentSays(item.agent.name))}>
@@ -1262,7 +1464,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
                 <Button
                   kind={item.needs_proof ? "danger" : "primary"}
                   busy={submitting === "allow"}
-                  disabled={locked && submitting !== "allow"}
+                  disabled={(locked && submitting !== "allow") || fullState !== "ready"}
                   onClick={() => void handlePrimaryClick()}
                 >
                   {primaryLabel}

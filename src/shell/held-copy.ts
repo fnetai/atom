@@ -17,8 +17,37 @@ export {
   type HeldTouchPair,
 } from "./held-title";
 
-/** Auto-generated file metadata fields tucked behind More for file atoms. */
-export const FILE_META_KEYS = new Set(["sha256", "size", "encoding", "content_type", "line_endings", "bom", "frontmatter_error"]);
+/** Server-computed file metadata fields tucked behind Details for file atoms. */
+export const FILE_META_KEYS = new Set(["sha256", "size", "frontmatter_error", "encoding"]);
+
+const DEFAULT_CONTENT_TYPES: Record<string, readonly string[]> = {
+  "atom.file": ["text/plain"],
+  "atom.file.text": ["text/plain"],
+  "atom.file.markdown": ["text/markdown"],
+  "atom.file.json": ["application/json"],
+  "atom.file.yaml": ["application/yaml", "text/yaml"],
+};
+
+/** True when a caller-chosen file field on create matches the type's normal default. */
+export function isDefaultCreateFileField(type: string | undefined, key: string, value: string): boolean {
+  if (key === "line_endings") return value === "lf";
+  if (key === "bom") return value === "false";
+  if (key === "content_type") {
+    const allowed = type ? DEFAULT_CONTENT_TYPES[type] : undefined;
+    return allowed !== undefined && allowed.includes(value);
+  }
+  return false;
+}
+
+/** True only when Home's row words already say everything the request changes. */
+export function heldCallCanAllowOnHome(item: HeldCallItem): boolean {
+  if (item.action === "delete" || item.action === "move") return true;
+  if (item.action === "create") {
+    const t = item.touch;
+    return !t.copy && t.type === "atom.folder" && !(t.fields?.length) && !t.fields_more && !t.has_config && !t.urn;
+  }
+  return false;
+}
 
 const U_PLACE = "a place you can’t see";
 
@@ -32,7 +61,10 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
     return n === 1 ? "and 1 atom inside it" : n > 1 ? `and ${n.toLocaleString("en")} atoms inside it` : "";
   }
   if (a === "move") return t.to ? `to “${heldAtomLabel(t.to, d)}”` : `to ${U_PLACE}`;
-  if (a === "create") return t.parent ? `in “${heldAtomLabel(t.parent, d)}”` : `in ${U_PLACE}`;
+  if (a === "create") {
+    if (t.copy) return t.parent ? `to “${heldAtomLabel(t.parent, d)}”` : `to ${U_PLACE}`;
+    return t.parent ? `in “${heldAtomLabel(t.parent, d)}”` : `in ${U_PLACE}`;
+  }
   if (a === "update") {
     const fields = t.fields ?? [];
     if (!fields.length) return "";
@@ -57,7 +89,7 @@ export function heldDeleteConsequence(item: HeldCallItem): string {
   return item.touch.descendants_more || desc > 0 ? "They go to the Bin for 30 days." : "It goes to the Bin for 30 days.";
 }
 
-/** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Delete", "Move", etc.). */
+/** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Copy", "Move", etc.). */
 export function heldCallPrimaryLabel(item: HeldCallItem): string {
   switch (item.action) {
     case "delete": {
@@ -69,7 +101,7 @@ export function heldCallPrimaryLabel(item: HeldCallItem): string {
     case "move":
       return "Move";
     case "create":
-      return "Create";
+      return item.touch.copy ? "Copy" : "Create";
     case "update":
       return "Update";
     case "run":

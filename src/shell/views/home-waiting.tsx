@@ -12,6 +12,7 @@ import { submitHeldCallAnswer } from "../held-answer";
 import {
   HELD_DONT_ALLOW,
   heldAtomLabel,
+  heldCallCanAllowOnHome,
   heldCallPrimaryLabel,
   heldCallSentence,
   heldCallSentenceParts,
@@ -47,6 +48,9 @@ const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
 function heldSub(a: HeldCallItem, d?: string | null) {
   const t = a.touch;
   if (a.action === "move" && t.to) return <>to “{iso(heldAtomLabel(t.to, d))}”</>;
+  if (a.action === "create" && t.copy) {
+    return t.parent ? <>to “{iso(heldAtomLabel(t.parent, d))}”</> : <>to a place you can’t see</>;
+  }
   if (a.action === "create" && t.parent) return <>in “{iso(heldAtomLabel(t.parent, d))}”</>;
   const s = heldCallSubline(a, d);
   return s ? iso(s) : null;
@@ -340,7 +344,8 @@ export function HomeWaitingSection({
           }
           const p = heldCallSentenceParts(ask, directory);
           const sentence = plainShown(heldCallSentence(ask, directory));
-          const primaryText = heldCallPrimaryLabel(ask);
+          const directAllow = heldCallCanAllowOnHome(ask);
+          const primaryText = directAllow ? heldCallPrimaryLabel(ask) : "Review";
           const sub = heldSub(ask, directory);
           const time = askRowTime({ asked_at: ask.held_at, until: ask.until });
           const rowBusy = inlineBusy !== null && inlineBusy.id === ask.id;
@@ -356,10 +361,10 @@ export function HomeWaitingSection({
                 <span class="row-text">
                   <span class="ask-row-say">
                     {iso(p.who)} {p.verb} {p.target !== undefined ? <>“{iso(p.target)}”</> : p.fallback}
+                    {p.suffix ? ` ${p.suffix}` : ""}
                   </span>
-                  <span class="row-detail">
-                    {sub}
-                    {sub && time ? " · " : ""}
+                  <span class="row-detail ask-row-meta">
+                    {sub ? <span class="ask-row-sub">{sub}</span> : null}
                     {time ? <span class="ask-row-time">{time}</span> : null}
                   </span>
                 </span>
@@ -372,7 +377,13 @@ export function HomeWaitingSection({
                   label={`${primaryText}: ${sentence}`}
                   busy={rowBusy && inlineBusy?.choice === "allow"}
                   disabled={rowBusy && inlineBusy?.choice !== "allow"}
-                  onClick={() => void handleInlineHeldAction(ask, idx, "allow")}
+                  onClick={() => {
+                    if (!directAllow) {
+                      go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null);
+                      return;
+                    }
+                    void handleInlineHeldAction(ask, idx, "allow");
+                  }}
                 >
                   {primaryText}
                 </Button>

@@ -30,6 +30,7 @@ import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, remove
 import { announce, plainShown } from "../announce";
 import { waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
+import { lazyPart } from "../lazy-part";
 import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
 import { nameOf } from "../names";
 import { remoteSignOut } from "../session";
@@ -58,25 +59,19 @@ import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
 import { AskRow } from "./ask-row";
-import type { HeldDetail as HeldDetailType } from "./held-detail";
-
-let cachedHeldDetail: typeof HeldDetailType | null = null;
-
-function LazyHeldDetail(props: { item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }) {
-  const [Comp, setComp] = useState<typeof HeldDetailType | null>(() => cachedHeldDetail);
-  useEffect(() => {
-    if (Comp !== null) return;
-    let gone = false;
-    void import("./held-detail").then(m => {
-      cachedHeldDetail = m.HeldDetail;
-      if (!gone) setComp(() => m.HeldDetail);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [Comp === null]);
-  return Comp !== null ? <Comp {...props} /> : <Spinner />;
-}
+const LazyHeldDetail = lazyPart<{ item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }>({
+  load: () => import("./held-detail").then(m => m.HeldDetail),
+  waiting: <Spinner />,
+  frame: (content, props) =>
+    props.split ? (
+      content
+    ) : (
+      <>
+        <TopBar title="" quiet back={{ label: "Waiting", onClick: () => up({ place: "waiting", id: null }) }} />
+        {content}
+      </>
+    ),
+});
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const pad4 = (n: number) => String(n).padStart(4, "0");

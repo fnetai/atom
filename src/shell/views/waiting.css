@@ -146,10 +146,30 @@
   font-weight: 600;
 }
 .held-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   font-size: var(--text-caption);
   font-weight: 400;
   color: var(--soft);
   overflow-wrap: anywhere;
+}
+.held-path-item {
+  display: inline;
+}
+.held-path-sep {
+  display: inline-block;
+  padding-inline: var(--space-1);
+  color: var(--soft);
+  user-select: none;
+}
+.held-diff-sign {
+  display: inline-block;
+  flex: none;
+  width: 1rem;
+  color: var(--soft);
+  text-decoration: none;
+  user-select: none;
 }
 .held-text-diff,
 .held-text-block {
@@ -169,10 +189,19 @@
   color: var(--soft);
 }
 .held-text-before {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--space-1);
   color: var(--soft);
+  text-decoration: none;
+}
+.held-text-before > bdi {
   text-decoration: line-through;
 }
 .held-text-after {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--space-1);
   color: var(--ink);
   font-weight: 500;
 }
@@ -253,6 +282,7 @@
 .held-consequence { color: var(--soft); font-size: var(--text-small); }
 .held-diff,
 .held-confirm-actions { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
+.held-diff.stacked { flex-direction: column; align-items: stretch; gap: var(--space-1); }
 .held-diff-before { text-decoration: line-through; }
 .held-diff-after { font-weight: 500; }
 .held-reason { border-inline-start: 0.1875rem solid var(--accent-ink); border-radius: var(--radius-small); gap: var(--space-1); }

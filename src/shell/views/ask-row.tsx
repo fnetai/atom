@@ -15,6 +15,9 @@ const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
 function heldSub(a: HeldCallItem, d?: string | null) {
   const t = a.touch;
   if (a.action === "move" && t.to) return <>to “{iso(heldAtomLabel(t.to, d))}”</>;
+  if (a.action === "create" && t.copy) {
+    return t.parent ? <>to “{iso(heldAtomLabel(t.parent, d))}”</> : <>to a place you can’t see</>;
+  }
   if (a.action === "create" && t.parent) return <>in “{iso(heldAtomLabel(t.parent, d))}”</>;
   const s = heldCallSubline(a, d);
   return s ? iso(s) : null;
@@ -35,14 +38,14 @@ export function AskRow({ ask, state, onClick }: { ask: WaitingItem; state?: "on"
             {p ? (
               <>
                 {iso(p.who)} {p.verb} {p.target !== undefined ? <>“{iso(p.target)}”</> : p.fallback}
+                {p.suffix ? ` ${p.suffix}` : ""}
               </>
             ) : (
               iso((ask as Exclude<WaitingItem, HeldCallItem>).say)
             )}
           </span>
-          <span class="row-detail">
-            {sub}
-            {sub && time ? " · " : ""}
+          <span class="row-detail ask-row-meta">
+            {sub ? <span class="ask-row-sub">{sub}</span> : null}
             {time ? <span class="ask-row-time">{time}</span> : null}
           </span>
         </span>

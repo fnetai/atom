@@ -88,25 +88,31 @@ function atomRef(atom: Atom): { id: Id; name: string; type: string } {
   return { id: atom.id, name: atom.name, type: atom.type };
 }
 
-/** W3: walks ancestors up to (not including) `userdirs`, stopping immediately at any unreadable step. */
+/** W3: walks ancestors up to (not including) `userdirs`, flagging truncation when any ancestor is unreadable. */
 async function readablePath(
   kernel: KernelReader,
   asker: Asker,
   startId: Id | null,
-): Promise<Array<{ id: Id; name: string; type: string }>> {
+): Promise<{ steps: Array<{ id: Id; name: string; type: string }>; truncated: boolean }> {
   const steps: Array<{ id: Id; name: string; type: string }> = [];
   const seen = new Set<Id>();
   let cur = startId;
+  let truncated = false;
   for (let hop = 0; hop < 64 && cur !== null; hop++) {
     if (seen.has(cur)) break;
     seen.add(cur);
-    const atom = await readable(kernel, asker, await kernel.get(cur));
-    if (atom === null || atom.urn === "userdirs") break;
+    const raw = await kernel.get(cur);
+    if (raw === null || raw.urn === "userdirs") break;
+    const atom = await readable(kernel, asker, raw);
+    if (atom === null) {
+      truncated = true;
+      break;
+    }
     steps.push(atomRef(atom));
     cur = atom.parent_id;
   }
   steps.reverse();
-  return steps;
+  return { steps, truncated };
 }
 
 async function readableEntryName(kernel: KernelReader, asker: Asker, entryId: unknown): Promise<string | null> {
@@ -222,17 +228,69 @@ export async function formatHeldAskItem(
   const snap = doc.snapshot;
   const touch: JsonObject = {};
   let parentAtom: Atom | null = null;
+  let sourceAtom: Atom | null = null;
   let targetAtom: Atom | null = null;
   let fromAtom: Atom | null = null;
   let toAtom: Atom | null = null;
   let entry: string | null = null;
 
+  const countReadableSubtree = async (rootId: Id, collectItems: boolean) => {
+    const items: Array<{ id: Id; name: string; type: string }> = [];
+    let descendants = 0;
+    let more = false;
+    if (deleteBudget.pagesLeft > 0) {
+      const closed = cachedSecrets ?? (await secretFolderIds(kernel));
+      let after: string | undefined;
+      let itemPages = deleteBudget.perItemPages;
+      while (itemPages > 0 && deleteBudget.pagesLeft > 0) {
+        itemPages--;
+        deleteBudget.pagesLeft--;
+        const page = await kernel.subtreeAs(asker.user, "atom.get", rootId, { limit: 1000, ...(after ? { after } : {}) }, undefined, closed);
+        for (const a of page.atoms) {
+          if (a.id === rootId) continue;
+          if (descendants >= HELD_SUBTREE_COUNT_CAP) {
+            more = true;
+            break;
+          }
+          if (collectItems && items.length < DELETE_ITEMS_SHOWN) items.push(atomRef(a));
+          descendants++;
+        }
+        if (more) break;
+        if (page.next === null) break;
+        if (itemPages <= 0 || deleteBudget.pagesLeft <= 0) {
+          more = true;
+          break;
+        }
+        after = page.next;
+      }
+    } else {
+      more = true;
+    }
+    return { items, descendants, more };
+  };
+
   if (doc.action === "create") {
+    const isCopy = typeof args.copy_from === "string" || typeof snap.source_id === "string";
     parentAtom = await readableAtom(kernel, asker, snap.parent_id);
     if (parentAtom !== null) {
       touch.parent = atomRef(parentAtom);
       const anc = await readablePath(kernel, asker, parentAtom.parent_id);
-      touch.path = [...anc, atomRef(parentAtom)];
+      touch.path = [...anc.steps, atomRef(parentAtom)];
+      if (anc.truncated) touch.path_more = true;
+    }
+    if (isCopy) {
+      touch.copy = true;
+      if (typeof args.name === "string" && args.name.length > 0) touch.name = truncateCodePoints(args.name, 255);
+      sourceAtom = await readableAtom(kernel, asker, snap.source_id ?? args.copy_from);
+      if (sourceAtom !== null) {
+        touch.source = atomRef(sourceAtom);
+        const srcAnc = await readablePath(kernel, asker, sourceAtom.parent_id);
+        if (srcAnc.steps.length > 0) touch.source_path = srcAnc.steps;
+        if (srcAnc.truncated) touch.source_path_more = true;
+        const { descendants, more } = await countReadableSubtree(sourceAtom.id, false);
+        touch.descendants = descendants;
+        if (more) touch.descendants_more = true;
+      }
     }
     const argDoc = typeof args.doc === "object" && args.doc !== null && !Array.isArray(args.doc) ? (args.doc as JsonObject) : null;
     if (argDoc !== null) {
@@ -249,7 +307,8 @@ export async function formatHeldAskItem(
     if (targetAtom !== null) {
       touch.atom = atomRef(targetAtom);
       const path = await readablePath(kernel, asker, targetAtom.parent_id);
-      if (path.length > 0) touch.path = path;
+      if (path.steps.length > 0) touch.path = path.steps;
+      if (path.truncated) touch.path_more = true;
     }
     const fields: Array<JsonObject> = [];
     let more = false;
@@ -333,66 +392,57 @@ export async function formatHeldAskItem(
     if (targetAtom !== null) {
       touch.atom = atomRef(targetAtom);
       const path = await readablePath(kernel, asker, targetAtom.parent_id);
-      if (path.length > 0) touch.path = path;
+      if (path.steps.length > 0) touch.path = path.steps;
+      if (path.truncated) touch.path_more = true;
     }
     if (fromAtom !== null) {
       touch.from = atomRef(fromAtom);
-      touch.from_path = [...(await readablePath(kernel, asker, fromAtom.parent_id)), atomRef(fromAtom)];
+      const fromAnc = await readablePath(kernel, asker, fromAtom.parent_id);
+      touch.from_path = [...fromAnc.steps, atomRef(fromAtom)];
+      if (fromAnc.truncated) touch.from_path_more = true;
     }
     if (toAtom !== null) {
       touch.to = atomRef(toAtom);
-      touch.to_path = [...(await readablePath(kernel, asker, toAtom.parent_id)), atomRef(toAtom)];
+      const toAnc = await readablePath(kernel, asker, toAtom.parent_id);
+      touch.to_path = [...toAnc.steps, atomRef(toAtom)];
+      if (toAnc.truncated) touch.to_path_more = true;
     }
   } else if (doc.action === "delete") {
     targetAtom = await readableAtom(kernel, asker, snap.atom_id);
     if (targetAtom !== null) {
       touch.atom = atomRef(targetAtom);
       const path = await readablePath(kernel, asker, targetAtom.parent_id);
-      if (path.length > 0) touch.path = path;
+      if (path.steps.length > 0) touch.path = path.steps;
+      if (path.truncated) touch.path_more = true;
     }
     // AG14 W3: list up to 5 readable descendants and count ONLY what the owner may read.
-    const items: Array<{ id: Id; name: string; type: string }> = [];
-    let descendants = 0;
-    let more = false;
-    if (targetAtom !== null && deleteBudget.pagesLeft > 0) {
-      const closed = cachedSecrets ?? (await secretFolderIds(kernel));
-      let after: string | undefined;
-      let itemPages = deleteBudget.perItemPages;
-      while (itemPages > 0 && deleteBudget.pagesLeft > 0) {
-        itemPages--;
-        deleteBudget.pagesLeft--;
-        const page = await kernel.subtreeAs(asker.user, "atom.get", targetAtom.id, { limit: 1000, ...(after ? { after } : {}) }, undefined, closed);
-        for (const a of page.atoms) {
-          if (a.id === targetAtom.id) continue;
-          if (descendants >= HELD_SUBTREE_COUNT_CAP) {
-            more = true;
-            break;
-          }
-          if (items.length < DELETE_ITEMS_SHOWN) items.push(atomRef(a));
-          descendants++;
-        }
-        if (more) break;
-        if (page.next === null) break;
-        if (itemPages <= 0 || deleteBudget.pagesLeft <= 0) {
-          more = true;
-          break;
-        }
-        after = page.next;
-      }
-    } else if (targetAtom !== null && deleteBudget.pagesLeft <= 0) {
-      more = true;
+    if (targetAtom !== null) {
+      const { items, descendants, more } = await countReadableSubtree(targetAtom.id, true);
+      touch.items = items;
+      touch.descendants = descendants;
+      if (more) touch.descendants_more = true;
+    } else {
+      touch.items = [];
+      touch.descendants = 0;
     }
-    touch.items = items;
-    touch.descendants = descendants;
-    if (more) touch.descendants_more = true;
   } else if (doc.action === "run") {
     if (typeof snap.flow === "string") touch.flow = snap.flow;
     if (typeof snap.version === "string") touch.version = snap.version;
     entry = await readableEntryName(kernel, asker, snap.entry_id);
     if (entry !== null) touch.entry = entry;
-    const { items, more } = previewPairs(args.params, undefined, full);
-    if (items.length > 0) touch.params = items;
-    if (more) touch.params_more = true;
+    if (typeof args.method === "string") touch.request_method = truncateCodePoints(args.method, 32);
+    if (typeof args.host === "string") touch.request_host = truncateCodePoints(args.host, 255);
+    if (typeof args.pathname === "string") touch.request_pathname = truncateCodePoints(args.pathname, 512);
+    const q = previewPairs(args.query, undefined, full);
+    if (q.items.length > 0) touch.query = q.items;
+    if (q.more) touch.query_more = true;
+    if (args.params !== undefined && (typeof args.params !== "object" || args.params === null || Array.isArray(args.params))) {
+      touch.params_text = previewValue(args.params, full);
+    } else {
+      const { items, more } = previewPairs(args.params, undefined, full);
+      if (items.length > 0) touch.params = items;
+      if (more) touch.params_more = true;
+    }
   } else if (doc.action === "message") {
     if (typeof snap.run_id === "string") touch.run_id = snap.run_id;
     if (typeof snap.flow === "string") touch.flow = snap.flow;
@@ -417,6 +467,7 @@ export async function formatHeldAskItem(
     // SECURITY: never expose `key_digest` or unreadable atom/parent/entry IDs in the raw request.
     if (doc.action === "message") delete sanitizedArgs.key_digest;
     if (doc.action === "create" && parentAtom === null) delete sanitizedArgs.parent_id;
+    if (doc.action === "create" && sourceAtom === null) delete sanitizedArgs.copy_from;
     if ((doc.action === "update" || doc.action === "delete" || doc.action === "move") && targetAtom === null) {
       delete sanitizedArgs.id;
       delete sanitizedArgs.atom_id;

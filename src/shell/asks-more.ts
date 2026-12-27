@@ -17,6 +17,7 @@ import {
   waitingKey,
   _asks,
   type AskItem,
+  type HeldCallItem,
   type WaitingItem,
 } from "./asks";
 import { NETWORK_FAILED, SESSION_ENDED } from "./common-words";
@@ -60,17 +61,47 @@ function dropRemoved(items: WaitingItem[], readSeq: number): WaitingItem[] {
   });
 }
 
+function heldCallCoreEqual(a: HeldCallItem, b: HeldCallItem): boolean {
+  if (a.id !== b.id || a.until !== b.until || a.agent.name !== b.agent.name || a.reason !== b.reason) return false;
+  const aFull = a.touch.request !== undefined;
+  const bFull = b.touch.request !== undefined;
+  if (aFull === bFull) return JSON.stringify(a.touch) === JSON.stringify(b.touch);
+  const ta = a.touch;
+  const tb = b.touch;
+  return (
+    ta.copy === tb.copy &&
+    ta.name === tb.name &&
+    ta.type === tb.type &&
+    ta.has_config === tb.has_config &&
+    ta.urn === tb.urn &&
+    ta.descendants === tb.descendants &&
+    ta.descendants_more === tb.descendants_more &&
+    ta.flow === tb.flow &&
+    ta.version === tb.version &&
+    ta.entry === tb.entry &&
+    ta.request_method === tb.request_method &&
+    ta.request_host === tb.request_host &&
+    ta.request_pathname === tb.request_pathname &&
+    ta.run_id === tb.run_id &&
+    ta.path_more === tb.path_more &&
+    ta.from_path_more === tb.from_path_more &&
+    ta.to_path_more === tb.to_path_more &&
+    ta.source_path_more === tb.source_path_more &&
+    JSON.stringify(ta.atom) === JSON.stringify(tb.atom) &&
+    JSON.stringify(ta.parent) === JSON.stringify(tb.parent) &&
+    JSON.stringify(ta.source) === JSON.stringify(tb.source) &&
+    JSON.stringify(ta.from) === JSON.stringify(tb.from) &&
+    JSON.stringify(ta.to) === JSON.stringify(tb.to) &&
+    JSON.stringify(ta.path) === JSON.stringify(tb.path) &&
+    JSON.stringify(ta.from_path) === JSON.stringify(tb.from_path) &&
+    JSON.stringify(ta.to_path) === JSON.stringify(tb.to_path) &&
+    JSON.stringify(ta.source_path) === JSON.stringify(tb.source_path)
+  );
+}
+
 function sameAsk(a: WaitingItem, b: WaitingItem): boolean {
   if (isHeldCall(a) || isHeldCall(b)) {
-    return (
-      isHeldCall(a) &&
-      isHeldCall(b) &&
-      a.id === b.id &&
-      a.until === b.until &&
-      a.agent.name === b.agent.name &&
-      a.reason === b.reason &&
-      JSON.stringify(a.touch) === JSON.stringify(b.touch)
-    );
+    return isHeldCall(a) && isHeldCall(b) && heldCallCoreEqual(a, b);
   }
   return (
     a.run.id === b.run.id &&
@@ -83,7 +114,7 @@ function sameAsk(a: WaitingItem, b: WaitingItem): boolean {
   );
 }
 
-/** Preserves object identity for unchanged items so focus/selection never flickers on live refresh (LV6). */
+/** Preserves object identity for unchanged items (and never overwrites a full held call with a shortened list item). */
 function mergeAsks(prev: readonly WaitingItem[] | null, next: WaitingItem[]): WaitingItem[] {
   if (prev === null) return next;
   const byId = new Map(prev.map(a => [waitingId(a), a]));
@@ -91,6 +122,10 @@ function mergeAsks(prev: readonly WaitingItem[] | null, next: WaitingItem[]): Wa
   const merged = next.map((item, i) => {
     const old = byId.get(waitingId(item));
     if (old !== undefined && sameAsk(old, item)) {
+      if (prev[i] !== old) changed = true;
+      return old;
+    }
+    if (old !== undefined && isHeldCall(old) && isHeldCall(item) && old.touch.request !== undefined && item.touch.request === undefined) {
       if (prev[i] !== old) changed = true;
       return old;
     }
@@ -263,6 +298,15 @@ export async function refreshAsksPassive(who: string): Promise<void> {
     const match = filtered.find(a => waitingKey(a) === openKey);
     if (match !== undefined) {
       if (!sameAsk(open, match)) {
+        if (isHeldCall(open) && open.touch.request !== undefined && isHeldCall(match) && match.touch.request === undefined) {
+          const full = await fetchAskById(openId, true);
+          if (_asks.gen() !== myGen || me.value?.id !== who) return;
+          if (full !== null && full !== "unreachable" && waitingKey(full) === openKey) {
+            activeAsk.value = full;
+            syncDocumentTitle();
+          }
+          return;
+        }
         activeAsk.value = match;
         syncDocumentTitle();
       }

@@ -28,13 +28,20 @@ export interface HeldRequest {
 }
 
 export interface HeldTouch {
+  copy?: boolean;
   parent?: HeldTouchAtom;
+  source?: HeldTouchAtom;
   atom?: HeldTouchAtom;
   from?: HeldTouchAtom;
   to?: HeldTouchAtom;
   path?: HeldTouchAtom[];
+  path_more?: boolean;
+  source_path?: HeldTouchAtom[];
+  source_path_more?: boolean;
   from_path?: HeldTouchAtom[];
+  from_path_more?: boolean;
   to_path?: HeldTouchAtom[];
+  to_path_more?: boolean;
   name?: string;
   type?: string;
   has_config?: boolean;
@@ -47,8 +54,14 @@ export interface HeldTouch {
   flow?: string;
   version?: string;
   entry?: string;
+  request_method?: string;
+  request_host?: string;
+  request_pathname?: string;
+  query?: HeldTouchPair[];
+  query_more?: boolean;
   params?: HeldTouchPair[];
   params_more?: boolean;
+  params_text?: string;
   run_id?: string;
   data?: HeldTouchPair[];
   data_more?: boolean;
@@ -72,6 +85,7 @@ export interface HeldSentenceParts {
   who: string;
   verb: string;
   target?: string;
+  suffix?: string;
   fallback?: string;
 }
 
@@ -84,6 +98,19 @@ export function heldCallSentenceParts(i: HeldCallItem, d?: string | null): HeldS
   const who = i.agent.name;
   const t = i.touch;
   const a = i.action;
+  if (a === "create" && t.copy) {
+    const verb = "wants to copy";
+    if (!t.source) return { who, verb, fallback: "an atom you can’t see" };
+    const n = t.descendants ?? 0;
+    const suffix = t.descendants_more
+      ? `and more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`
+      : n === 1
+        ? "and 1 atom inside it"
+        : n > 1
+          ? `and ${n.toLocaleString("en")} atoms inside it`
+          : undefined;
+    return { who, verb, target: heldAtomLabel(t.source, d), ...(suffix ? { suffix } : {}) };
+  }
   const verb = `wants to ${a}`;
   if (a === "create") return t.name ? { who, verb, target: t.name } : { who, verb, fallback: "a new atom" };
   if (a === "run" || a === "message") return t.flow ? { who, verb, target: t.flow } : { who, verb, fallback: a === "run" ? "a flow" : "a run" };
@@ -93,7 +120,8 @@ export function heldCallSentenceParts(i: HeldCallItem, d?: string | null): HeldS
 /** AG14: Atom's own sentence for a waiting agent request (naming an atom only when W3-readable). */
 export function heldCallSentence(i: HeldCallItem, d?: string | null): string {
   const p = heldCallSentenceParts(i, d);
-  return p.target !== undefined ? `${p.who} ${p.verb} “${p.target}”` : `${p.who} ${p.verb} ${p.fallback}`;
+  const tail = p.suffix ? ` ${p.suffix}` : "";
+  return p.target !== undefined ? `${p.who} ${p.verb} “${p.target}”${tail}` : `${p.who} ${p.verb} ${p.fallback}${tail}`;
 }
 
 /** AG14: plain-text title for `document.title` and pane labels (never contains agent `reason`). */

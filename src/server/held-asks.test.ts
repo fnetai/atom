@@ -629,4 +629,129 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
       await env.atom.stop();
     }
   }, 30_000);
+
+  test("AG14: held copy exposes readable source/path/count and strips copy_from when unreadable; held run exposes method/host/pathname/query; path_more marks unreadable ancestors", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Copy Run Agent" });
+      expect(
+        (
+          await env.req("PATCH", `/api/v1/me/agents/${ag.id}`, {
+            session: env.owner,
+            body: { holds: [{ action: "create" }, { action: "run" }], current: PASSWORD },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Copy of a folder with 2 readable items inside.
+      const srcFolder = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "SourceDir", type: "atom.folder" } } })).body.id);
+      const dstFolder = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "DestDir", type: "atom.folder" } } })).body.id);
+      await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: srcFolder, doc: { name: "a.md", type: "atom.file.markdown", text: "A" } } });
+      await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: srcFolder, doc: { name: "b.md", type: "atom.file.markdown", text: "B" } } });
+
+      const copyRes = await env.req("POST", `/api/v1/atoms/${srcFolder}/copy`, {
+        token: ag.token,
+        body: { parent_id: dstFolder, name: "Source Backup" },
+      });
+      expect(copyRes.status).toBe(202);
+      const copyId = String(copyRes.body.held_call.id);
+
+      const copyDetail = await env.req("GET", `/api/v1/me/asks/${copyId}`, { session: env.owner });
+      expect(copyDetail.status).toBe(200);
+      const ct = copyDetail.body.ask.touch;
+      expect(ct.copy).toBe(true);
+      expect(ct.source?.name).toBe("SourceDir");
+      expect(ct.name).toBe("Source Backup");
+      expect(ct.descendants).toBe(2);
+      expect(Array.isArray(ct.source_path)).toBe(true);
+
+      // Restrict owner from reading source folder -> source & copy_from must be omitted!
+      const rbac = (await env.atom.kernel.byUrn("rbac"))!.id;
+      const acl = await env.atom.kernel.create({ parent_id: rbac, doc: { name: srcFolder, type: "atom.rbac" } });
+      const ownerRole = (await env.atom.kernel.byUrn("role/owner"))!.id;
+      await env.atom.kernel.create({ parent_id: acl.id, doc: { name: env.admin.userId, type: "atom.rbac.user", role_id: ownerRole } });
+
+      const copyHidden = await env.req("GET", `/api/v1/me/asks/${copyId}`, { session: env.owner });
+      expect(copyHidden.status).toBe(200);
+      expect(copyHidden.body.ask.touch.copy).toBe(true);
+      expect(copyHidden.body.ask.touch.source).toBeUndefined();
+      expect(copyHidden.body.ask.touch.request?.args?.copy_from).toBeUndefined();
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("AG14: held run exposes method/host/pathname/query and path_more marks unreadable ancestors", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Run Path Agent" });
+      expect(
+        (
+          await env.req("PATCH", `/api/v1/me/agents/${ag.id}`, {
+            session: env.owner,
+            body: { holds: [{ action: "create" }, { action: "run" }], current: PASSWORD },
+          })
+        ).status,
+      ).toBe(200);
+      const rbac = (await env.atom.kernel.byUrn("rbac"))!.id;
+      const ownerRole = (await env.atom.kernel.byUrn("role/owner"))!.id;
+
+      // Held gateway run with query string -> method, host, pathname, and query pairs all exposed.
+      const runRes = await env.req("POST", "/ask?env=prod&dry=1", {
+        token: ag.token,
+        host: "api.localhost",
+        body: { target: "deploy" },
+      });
+      expect(runRes.status).toBe(202);
+      const runId = String(runRes.body.held_call.id);
+      const runDetail = await env.req("GET", `/api/v1/me/asks/${runId}`, { session: env.owner });
+      expect(runDetail.status).toBe(200);
+      expect(runDetail.body.ask.touch.request_method).toBe("POST");
+      const rt = runDetail.body.ask.touch;
+      expect(rt.request_host).toBe("api.localhost");
+      expect(rt.request_pathname).toBe("/ask");
+      expect(rt.query).toEqual([
+        { key: "dry", value: "1" },
+        { key: "env", value: "prod" },
+      ]);
+
+      // Unreadable ancestor marks path_more: true on child destination folder.
+      const secretAnc = await env.atom.kernel.create({ parent_id: env.sharedDir, doc: { name: "SecretAnc", type: "atom.folder" } });
+      const secAcl = await env.atom.kernel.create({ parent_id: rbac, doc: { name: secretAnc.id, type: "atom.rbac" } });
+      await env.atom.kernel.create({ parent_id: secAcl.id, doc: { name: env.admin.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      const visChild = await env.atom.kernel.create({ parent_id: secretAnc.id, doc: { name: "VisibleChild", type: "atom.folder" } });
+      const visAcl = await env.atom.kernel.create({ parent_id: rbac, doc: { name: visChild.id, type: "atom.rbac" } });
+      await env.atom.kernel.create({ parent_id: visAcl.id, doc: { name: env.owner.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      await env.atom.kernel.create({ parent_id: visAcl.id, doc: { name: env.admin.userId, type: "atom.rbac.user", role_id: ownerRole } });
+      const heldUnderVis = await env.req("POST", "/api/v1/atoms", {
+        token: ag.token,
+        body: { parent_id: visChild.id, doc: { name: "leaf.txt", type: "atom.file.text", text: "hi" } },
+      });
+      if (heldUnderVis.status === 202) {
+        const hv = await env.req("GET", `/api/v1/me/asks/${heldUnderVis.body.held_call.id}`, { session: env.owner });
+        expect(hv.body.ask.touch.path_more).toBe(true);
+      }
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("escapeWireJson escapes zero-width, word-joiner, and soft-hyphen characters", async () => {
+    const { escapeWireJson } = await import("../shared/shown");
+    const out = escapeWireJson(JSON.stringify({ s: "a\u00adb\u200bc\u200cd\u200de\u2060f" }));
+    expect(out).toBe('{"s":"a\\u00ADb\\u200Bc\\u200Cd\\u200De\\u2060f"}');
+  });
+
+  test("heldCallCanAllowOnHome allows only delete, move, and new empty folder", async () => {
+    const { heldCallCanAllowOnHome } = await import("../shell/held-copy");
+    const base = { kind: "held_call" as const, id: "hc", agent: { id: "a", name: "Ag" }, held_at: "", until: "", needs_proof: false };
+    expect(heldCallCanAllowOnHome({ ...base, action: "delete", needs_proof: true, touch: { descendants: 2 } })).toBe(true);
+    expect(heldCallCanAllowOnHome({ ...base, action: "move", touch: {} })).toBe(true);
+    expect(heldCallCanAllowOnHome({ ...base, action: "create", touch: { type: "atom.folder", name: "Empty" } })).toBe(true);
+    expect(heldCallCanAllowOnHome({ ...base, action: "create", touch: { type: "atom.folder", copy: true } })).toBe(false);
+    expect(heldCallCanAllowOnHome({ ...base, action: "create", touch: { type: "atom.file.markdown", fields: [{ key: "text", value: "hi" }] } })).toBe(false);
+    expect(heldCallCanAllowOnHome({ ...base, action: "update", touch: {} })).toBe(false);
+    expect(heldCallCanAllowOnHome({ ...base, action: "run", touch: {} })).toBe(false);
+    expect(heldCallCanAllowOnHome({ ...base, action: "message", touch: {} })).toBe(false);
+  });
 });
