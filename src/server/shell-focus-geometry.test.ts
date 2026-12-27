@@ -173,7 +173,6 @@ function Harness() {
           }}
           onLeave={() => {}}
           leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
-          banners={showBanners ? <Banner tone="info">Moved to Archive.</Banner> : undefined}
         >
           <div ref={boxRef} class="app-frame-box" style={{ flex: "1", minHeight: "0", width: "100%" }} />
         </Focus>
@@ -285,7 +284,7 @@ function expectInside(g: GeomSnapshot, label: string): void {
 }
 
 describe.skipIf(chrome === null)("Focus frame-host geometry and phone empty-menu focus", () => {
-  test("shown iframe sits inside .focus-sheet and .frame-host across widths, two-line titles, and desk banners", async () => {
+  test("shown iframe sits inside .focus-sheet and .frame-host across widths, two-line titles, and update banner", async () => {
     const p = finePage!;
     await p.go(origin);
     expect(await p.until(`Boolean(window.__fg && document.querySelector('.frame-host > iframe[data-frame-state="shown"]'))`)).toBe(true);
@@ -322,22 +321,31 @@ describe.skipIf(chrome === null)("Focus frame-host geometry and phone empty-menu
         expect(wrapped.headHeight, "phone two-line title grows header").toBeGreaterThan(base.headHeight);
       }
 
+      await p.evaluate(`document.documentElement.style.setProperty("--focus-pad-top", "44px"); window.__fg.setTitle(${JSON.stringify(longTitle)}); window.__fg.setBanners(false);`);
+      await nextFrames(p, 2);
+      const padWithoutBanner = await p.evaluate<number>(`parseFloat(getComputedStyle(document.querySelector(".focus-desk.focus-on")).paddingTop) || 0`);
+      expect(padWithoutBanner, `${vp.width}x${vp.height} desk owns top inset without update banner`).toBe(44);
+
       await p.evaluate(`window.__fg.setTitle(${JSON.stringify(longTitle)}); window.__fg.setBanners(true);`);
       await nextFrames(p, 3);
       const withBanners = await measure(p);
       expectInside(withBanners, `${vp.width}x${vp.height} banners`);
       expect(withBanners.sheet.top, `${vp.width}x${vp.height} banners push sheet down`).toBeGreaterThan(wrapped.sheet.top);
-      const deskBanner = await p.evaluate<{ marginLeft: number; left: number; sheetLeft: number }>(`(() => {
-        const b = document.querySelector(".focus-banners .banner");
+      const updateBanner = await p.evaluate<{ marginLeft: number; left: number; sheetLeft: number; deskPadTop: number }>(`(() => {
+        const b = document.querySelector(".shell-update-banner .banner");
         const s = document.querySelector(".focus-sheet");
+        const d = document.querySelector(".focus-desk.focus-on");
         return {
           marginLeft: parseFloat(getComputedStyle(b).marginLeft) || 0,
           left: b.getBoundingClientRect().left,
           sheetLeft: s.getBoundingClientRect().left,
+          deskPadTop: parseFloat(getComputedStyle(d).paddingTop) || 0,
         };
       })()`);
-      expect(deskBanner.marginLeft, `${vp.width}x${vp.height} desk banner margin-left`).toBe(0);
-      expect(Math.abs(deskBanner.left - deskBanner.sheetLeft), `${vp.width}x${vp.height} desk banner flush with sheet`).toBeLessThanOrEqual(1);
+      await p.evaluate(`document.documentElement.style.removeProperty("--focus-pad-top");`);
+      expect(updateBanner.marginLeft, `${vp.width}x${vp.height} update banner margin-left`).toBe(0);
+      expect(Math.abs(updateBanner.left - updateBanner.sheetLeft), `${vp.width}x${vp.height} update banner flush with sheet`).toBeLessThanOrEqual(1);
+      expect(updateBanner.deskPadTop, `${vp.width}x${vp.height} desk drops top inset under update banner`).toBe(0);
       // Verify the sheet rect reference helper compiles/uses clean DOM queries.
       expect((await p.evaluate<Rect>(rectOfExpr(".focus-sheet"))).height).toBeGreaterThan(0);
     }

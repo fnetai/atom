@@ -1,4 +1,4 @@
-// Focus UI part: draws the calm desk, title (plain or neighbour menu), leave control, banners,
+// Focus UI part: draws the calm desk, title (plain or neighbour menu), leave control,
 // and raised sheet. Domain-agnostic: knows nothing about atoms or folders.
 
 import type { ComponentChildren } from "preact";
@@ -32,7 +32,6 @@ export interface FocusProps {
   onLeave?: () => void;
   leaveLabel?: string;
   leaveShortcut?: { shown: string; aria: string };
-  banners?: ComponentChildren;
   children: ComponentChildren;
 }
 
@@ -46,7 +45,6 @@ export function Focus({
   onLeave,
   leaveLabel = "Leave Focus",
   leaveShortcut,
-  banners,
   children,
 }: FocusProps) {
   const headRef = useRef<HTMLElement>(null);
@@ -260,11 +258,6 @@ export function Focus({
             />
           ) : null}
         </header>
-      ) : null}
-      {active && banners ? (
-        <div key="banners" class="focus-banners">
-          {banners}
-        </div>
       ) : null}
       <div key="sheet" class="focus-sheet" data-focus-sheet="">
         {children}

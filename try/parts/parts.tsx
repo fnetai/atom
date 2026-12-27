@@ -589,7 +589,7 @@ const FOCUS_CHAPTERS: readonly FocusNeighbour[] = [
 function FocusSpecimen({
   variant,
 }: {
-  variant: "active" | "no-neighbours" | "long-title" | "with-banner" | "loading-neighbours" | "failed-neighbours";
+  variant: "active" | "no-neighbours" | "long-title" | "loading-neighbours" | "failed-neighbours";
 }) {
   const [active, setActive] = useState(true);
   const [chapterId, setChapterId] = useState("ch4");
@@ -608,10 +608,9 @@ function FocusSpecimen({
             setActive(false);
             setLog("Left Focus");
           }}
-          banners={<Banner tone="info">Saved for reading offline.</Banner>}
         >
           <div class="parts-focus-body">
-            <p>A calm sheet for something that is not a folder — here, a single reading note with no sibling menu and a desk banner above it.</p>
+            <p>A calm sheet for something that is not a folder — here, a single reading note with no sibling menu.</p>
             {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
           </div>
         </Focus>
@@ -631,40 +630,6 @@ function FocusSpecimen({
         >
           <div class="parts-focus-body">
             <p>Single-line ellipsis on wide screens, two lines with ellipsis on phones.</p>
-          </div>
-        </Focus>
-      </div>
-    );
-  }
-
-  if (variant === "with-banner") {
-    return (
-      <div class="parts-focus-box">
-        <Focus
-          active={active}
-          name={current.name}
-          neighbours={() => FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId }))}
-          showAll={{
-            label: "Show all chapters",
-            onSelect: () => {
-              setActive(false);
-              setLog("Show all chapters");
-            },
-          }}
-          onChoose={id => {
-            setChapterId(id);
-            setLog(`Chose ${id}`);
-          }}
-          onLeave={() => {
-            setActive(false);
-            setLog("Left Focus");
-          }}
-          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
-          banners={<Banner tone="info">Moved to Archive.</Banner>}
-        >
-          <div class="parts-focus-body">
-            <p>A desk banner sits flush with the raised sheet. Last action: {log}.</p>
-            {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
           </div>
         </Focus>
       </div>
@@ -1348,7 +1313,6 @@ const SPECIMENS: readonly Specimen[] = [
   { id: "focus/active", part: "Focus", state: "active", render: () => <FocusSpecimen variant="active" /> },
   { id: "focus/no-neighbours", part: "Focus", state: "no-neighbours", render: () => <FocusSpecimen variant="no-neighbours" /> },
   { id: "focus/long-title", part: "Focus", state: "long-title", render: () => <FocusSpecimen variant="long-title" /> },
-  { id: "focus/with-banner", part: "Focus", state: "with-banner", render: () => <FocusSpecimen variant="with-banner" /> },
   { id: "focus/loading-neighbours", part: "Focus", state: "loading-neighbours", render: () => <FocusSpecimen variant="loading-neighbours" /> },
   { id: "focus/failed-neighbours", part: "Focus", state: "failed-neighbours", render: () => <FocusSpecimen variant="failed-neighbours" /> },
 ];

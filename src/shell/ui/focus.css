@@ -1,14 +1,16 @@
-/* Focus UI part: calm desk, title (plain or menu trigger), banners, and raised sheet. */
+/* Focus UI part: calm desk, title (plain or menu trigger), and raised sheet. */
 
-.focus-desk {
+.focus-desk:not(.focus-on),
+.focus-desk:not(.focus-on) > .focus-sheet {
+  display: contents;
+}
+
+.focus-desk.focus-on {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-.focus-desk.focus-on {
   --page-start: var(--focus-pad-left);
   background: var(--desk);
   padding: var(--focus-pad-top) var(--focus-pad-right) var(--focus-pad-bottom) var(--focus-pad-left);
@@ -103,27 +105,12 @@
   outline-offset: calc(-1 * var(--focus-ring));
 }
 
-.focus-banners {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  flex-shrink: 0;
-  padding-bottom: var(--space-2);
-}
-
-.focus-banners .banner {
-  margin: 0;
-}
-
-.focus-sheet {
+.focus-desk.focus-on > .focus-sheet {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-.focus-desk.focus-on > .focus-sheet {
   background: var(--pane);
   border: var(--hairline) solid var(--focus-edge);
   border-radius: var(--focus-radius);

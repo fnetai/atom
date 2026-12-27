@@ -143,6 +143,15 @@ html:has(.shell.wide) {
   position: relative;
   z-index: 2;
 }
+.shell.focus .shell-update-banner {
+  padding: max(var(--space-3), env(safe-area-inset-top)) var(--focus-pad-right) 0 var(--focus-pad-left);
+}
+.shell.focus .shell-update-banner .banner {
+  margin: 0;
+}
+.shell-update-banner + .focus-desk.focus-on {
+  padding-top: 0;
+}
 /* UX5: Atom out of reach before it said who is signed in: the sentence, with its way to try again. */
 .unreached {
   padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-2) 0;
