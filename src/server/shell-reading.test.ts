@@ -626,9 +626,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await motion();
       await page!.send("Page.resetNavigationHistory");
       await visit("root", `/atoms/${ids.place}`);
-      expect(await page!.until(list("sub"))).toBe(true);
+      expect(await page!.until(`${list("sub")} && document.querySelector(".phone-folder-title")?.textContent?.trim() === "bee@atom.test"`)).toBe(true);
       await page!.evaluate(WATCH_MOVES.replace(".main .top-bar-title", ".phone-folder-title"));
-      const placeTitle = await page!.evaluate<string>(`document.querySelector(".phone-folder-title").textContent.trim()`);
       expect(await page!.evaluate<number>(`(v => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000))(getComputedStyle(document.documentElement).getPropertyValue("--push").trim())`)).toBe(300);
       // Down: one slide, "down", the new view from the trailing edge; up: one, "up", from the leading edge.
       expect(await page!.press("sub")).toBe(true);
@@ -639,7 +638,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until(`window.__drawn.length === 2`)).toBe(true);
       expect(await moves()).toEqual(["down", "up"]);
       // Each slide began from the view before it: the list's title going down, sub's going up.
-      expect(await page!.evaluate<string[]>("window.__before")).toEqual([placeTitle, "sub"]);
+      expect(await page!.evaluate<string[]>("window.__before")).toEqual(["bee@atom.test", "sub"]);
       const drawn = await page!.evaluate<{ move: string; all: { on: string | null; name: string; ms: number; from: string | null }[] }[]>("window.__drawn");
       const of = (i: number, on: string) => drawn[i]!.all.find(a => a.on === on);
       expect([of(0, "::view-transition-new(root)")?.name, of(0, "::view-transition-old(root)")?.name, of(0, "::view-transition-new(root)")?.ms]).toEqual(["move-from-trailing", "move-to-leading", 300]);
