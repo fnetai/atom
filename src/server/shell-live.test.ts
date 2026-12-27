@@ -739,7 +739,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         doc: { name: "live.localhost", type: "gateway.host", serves: { files: { of: "@live/site", version: "^1.0.0", folder: "package/dist" } } },
       })
     ).body.id as Id;
-    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.sites-list-pane .row-title')].map(e => e.textContent)`), list => list.includes("live.localhost"), 5000, "live.localhost appeared");
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.sites-list-pane .ld-entry-title')].map(e => e.textContent)`), list => list.includes("live.localhost"), 5000, "live.localhost appeared");
 
     // Open live.localhost -> add a child address -> appears in tree; rename host -> document.title updates; delete host -> steps up to /sites with VIEW_GONE.
     await p.evaluate(`document.querySelector('[data-live-id="${hostId}"]')?.click()`);
