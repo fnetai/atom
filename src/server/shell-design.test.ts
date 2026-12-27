@@ -90,6 +90,8 @@ const PAIRS: [string, string, number][] = [
   ["on-accent", "control-off", 3],
   ["ink", "selected-row", 4.5],
   ["soft", "selected-row", 4.5],
+  ["accent-ink", "selected-row", 4.5],
+  ["focus", "selected-row", 3],
   ["ink", "tree-bg", 4.5],
   ["soft", "tree-bg", 4.5],
   ["ink", "tile-bg", 4.5],

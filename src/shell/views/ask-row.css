@@ -11,11 +11,6 @@
   color: var(--accent-ink);
   margin-top: 0.125rem;
 }
-.ask-row.focus .icon.kind,
-.ask-row.focus .chevron,
-.ask-row.focus .row-detail {
-  color: var(--on-accent);
-}
 .ask-row .chevron {
   align-self: center;
 }

@@ -656,19 +656,22 @@
   background: var(--selected);
 }
 .row.focus {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--selected-row);
+  color: var(--ink);
+}
+.row.focus .row-title {
+  font-weight: 600;
 }
 .row.focus .row-detail,
 .row.focus .chevron {
-  color: var(--on-accent);
+  color: var(--soft);
 }
 .row:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
 }
 .row.focus:focus-visible {
-  outline-color: var(--on-accent);
+  outline-color: var(--focus);
 }
 .row-text {
   flex: 1;
@@ -694,7 +697,7 @@
   color: var(--accent-ink);
 }
 .row.focus .kind {
-  color: var(--on-accent);
+  color: var(--accent-ink);
 }
 
 .check-icon {
