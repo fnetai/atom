@@ -40,13 +40,18 @@ function parseOrder(v: unknown): AtomsOrder {
 
 interface PrefsPayload {
   show_system_atoms?: boolean;
+  show_properties?: boolean;
   atoms_view?: AtomsViewMode;
   atoms_order?: AtomsOrder;
   error?: string;
 }
 
+type PrefsPatch = Partial<{ show_properties: boolean; atoms_view: AtomsViewMode; atoms_order: AtomsOrder }>;
+
 /** FL2: whether the `System` section is shown in Atoms (default false). */
 export const showSystemAtoms = signal(false);
+/** FL19: whether Markdown Properties start expanded in `@avioos/editor` read mode (default true). */
+export const showProperties = signal(true);
 /** UX1: persisted Atoms view on wide/tablet screens (default Explorer; never written from phone). */
 export const atomsView = signal<AtomsViewMode>(DEFAULT_ATOMS_VIEW);
 /** UX10: persisted Atoms sort order across folders (default Name ascending). */
@@ -59,16 +64,22 @@ export const prefsBusy = signal(false);
 export const prefsError = signal("");
 
 let gen = 0;
+let propSeq = 0;
+let propVer = 0;
+let serverShowProperties = true;
 let viewSeq = 0;
 let orderSeq = 0;
 let inFlight: Promise<boolean> | null = null;
 let prefsWriteInFlight: Promise<boolean> | null = null;
-let pendingPatch: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }> | null = null;
-let inFlightBody: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }> | null = null;
+let pendingPatch: PrefsPatch | null = null;
+let inFlightBody: PrefsPatch | null = null;
 let inFlightAbort: AbortController | null = null;
 
 onSignOutClean(() => {
   gen++;
+  propSeq = 0;
+  propVer = 0;
+  serverShowProperties = true;
   viewSeq = 0;
   orderSeq = 0;
   inFlight = null;
@@ -78,6 +89,7 @@ onSignOutClean(() => {
   inFlightAbort = null;
   inFlightBody = null;
   showSystemAtoms.value = false;
+  showProperties.value = true;
   atomsView.value = DEFAULT_ATOMS_VIEW;
   atomsOrder.value = { ...DEFAULT_ATOMS_ORDER };
   prefsLoaded.value = false;
@@ -95,8 +107,12 @@ export function isSeedRoot(atom: { urn?: string | null } | undefined): boolean {
   return atom?.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
 }
 
-function applyPrefsData(data: PrefsPayload): void {
+function applyPrefsData(data: PrefsPayload, startPropVer?: number): void {
   showSystemAtoms.value = data.show_system_atoms === true;
+  if (typeof data.show_properties === "boolean" && (startPropVer === undefined || propVer === startPropVer)) {
+    serverShowProperties = data.show_properties;
+    if (propSeq === 0) showProperties.value = data.show_properties;
+  }
   // A local view or order choice wins over server GET or show_system_atoms PUT answers until reload or sign-out.
   if (viewSeq === 0) atomsView.value = parseView(data.atoms_view);
   if (orderSeq === 0) atomsOrder.value = parseOrder(data.atoms_order);
@@ -110,11 +126,12 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
   if (!passive && prefsLoaded.value) return showSystemAtoms.value;
   if (inFlight !== null) return inFlight;
   const now = gen;
+  const startPropVer = propVer;
   const task = (async () => {
     const res = await api<PrefsPayload>("/api/v1/me/prefs", { passive: true });
     if (gen !== now) return false;
     if (res.ok && res.data !== null) {
-      applyPrefsData(res.data);
+      applyPrefsData(res.data, startPropVer);
     }
     return showSystemAtoms.value;
   })();
@@ -126,7 +143,7 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
   }
 }
 
-function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }>, now: number): Promise<boolean> {
+function enqueuePrefsPatch(patch: PrefsPatch, now: number): Promise<boolean> {
   pendingPatch = { ...pendingPatch, ...patch };
   if (prefsWriteInFlight !== null) return prefsWriteInFlight;
   let flush!: Promise<boolean>;
@@ -136,6 +153,7 @@ function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_ord
       while (pendingPatch !== null && gen === now) {
         const body = pendingPatch;
         pendingPatch = null;
+        const sentPropSeq = propSeq;
         const sentViewSeq = viewSeq;
         const sentOrderSeq = orderSeq;
         const ctrl = new AbortController();
@@ -151,12 +169,26 @@ function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_ord
           inFlightBody = null;
         }
         if (gen !== now) return false;
+        const queued = pendingPatch as PrefsPatch | null;
         if (res.ok && res.data !== null) {
+          if (body.show_properties !== undefined) {
+            if (typeof res.data.show_properties === "boolean") serverShowProperties = res.data.show_properties;
+            if (propSeq === sentPropSeq && queued?.show_properties === undefined) {
+              if (typeof res.data.show_properties === "boolean") showProperties.value = res.data.show_properties;
+              propSeq = 0;
+            }
+            propVer++;
+          }
           if (body.atoms_view !== undefined && viewSeq === sentViewSeq) atomsView.value = parseView(res.data.atoms_view);
           if (body.atoms_order !== undefined && orderSeq === sentOrderSeq) atomsOrder.value = parseOrder(res.data.atoms_order);
-          prefsLoaded.value = true;
+          if (!prefsLoaded.value) applyPrefsData(res.data);
         } else {
           ok = false;
+          if (body.show_properties !== undefined && propSeq === sentPropSeq && queued?.show_properties === undefined) {
+            showProperties.value = serverShowProperties;
+            propSeq = 0;
+            propVer++;
+          }
         }
       }
       return ok;
@@ -168,10 +200,14 @@ function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_ord
   return flush;
 }
 
-/** Aborts any in-flight prefs write and flushes merged view/order prefs with `keepalive` on unload (skipped after sign-out). */
+/** Aborts any in-flight prefs write and flushes merged view/order/show_properties prefs with `keepalive` on unload (skipped after sign-out). */
 function flushPendingPrefsOnUnload(): void {
   if (me.value === null || (inFlightBody === null && pendingPatch === null)) return;
   const body = { ...inFlightBody, ...pendingPatch };
+  if (body.show_properties !== undefined) {
+    propSeq = 0;
+    propVer++;
+  }
   inFlightAbort?.abort();
   inFlightAbort = null;
   inFlightBody = null;
@@ -181,6 +217,17 @@ function flushPendingPrefsOnUnload(): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushPendingPrefsOnUnload);
+}
+
+/** Persists `show_properties` silently (no announcement, no banner on failure; already-so writes nothing). */
+export function setShowProperties(next: boolean): void {
+  if (me.value === null) return;
+  if (showProperties.value === next) return;
+  const now = gen;
+  propSeq++;
+  propVer++;
+  showProperties.value = next;
+  void enqueuePrefsPatch({ show_properties: next }, now);
 }
 
 /** Persists `atoms_view` via serialized partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */
@@ -206,6 +253,7 @@ export async function setAtomsOrder(next: AtomsOrder): Promise<boolean> {
 export async function setShowSystemAtoms(next: boolean): Promise<boolean> {
   if (me.value === null || prefsBusy.value) return false;
   const now = gen;
+  const startPropVer = propVer;
   prefsBusy.value = true;
   prefsError.value = "";
   try {
@@ -225,7 +273,7 @@ export async function setShowSystemAtoms(next: boolean): Promise<boolean> {
       return false;
     }
     const saved = res.data.show_system_atoms === true;
-    applyPrefsData(res.data);
+    applyPrefsData(res.data, startPropVer);
     if (notice.value?.tone === "failure") notice.value = null;
     announce(saved ? "System atoms shown." : "System atoms hidden.");
     // FL2: toggling OFF while viewing a system atom navigates calmly to `/atoms` without stranding an orphan history entry or stale overlay step.

@@ -14,7 +14,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { shellOf } from "./shell/files";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "SH13: CI has no Chrome to check consent sheet rules with");
@@ -485,6 +485,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const consentBtn = (label: string) =>
       `([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === ${JSON.stringify(label)}))`;
 
+    // The 500 ms in which Allow cannot be pressed wait for the test, not for the clock.
+    const guard = await holdTimers(p, 500);
     await openSheet();
 
     // 1. (B5, B7) Folder note wording & computed styling (body size + ink colour, never caption/soft) + "and" before last grant.
@@ -519,12 +521,13 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect(rowTops.length).toBe(3);
     expect(Math.max(...rowTops) - Math.min(...rowTops)).toBeLessThanOrEqual(1);
 
-    // 2. (C) First draw guards Allow for 500 ms (still disabled at ~250 ms, catching a 150 ms regression), never Don't allow; refusing leaves no consent.
+    // 2. (C) First draw guards Allow for 500 ms, never Don't allow; refusing leaves no consent.
+    expect(await guard.waiting()).toBe(1);
     expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
     expect(await p.evaluate<boolean>(`${consentBtn("Don’t allow")}.disabled`)).toBe(false);
-    // timer-wait: confirm Allow does not unlock early at 250 ms during the 500 ms guard
-    await Bun.sleep(250);
-    expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
+    expect(await guard.runOut()).toBe(1);
+    await waitAllowEnabled();
+    await guard.release();
     await p.evaluate(`${consentBtn("Don’t allow")}.click()`);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 3000, "consent closed before POST");
     expect(await consentsOf(adminCookie, appId)).toEqual([]);
@@ -1916,7 +1919,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     }
   }, 60_000);
 
-  test("UX11: switching to another file hides the previous frame once Loading appears after 100 ms", async () => {
+  test("UX11: switching to another file hides the previous frame once Loading appears, not before", async () => {
     const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "HidePrev316", type: "atom.folder" } })).body.id as Id;
     const aurora = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Aurora.md", type: "atom.file.markdown", text: "# Aurora" } })).body.id as Id;
     const birch = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Birch.md", type: "atom.file.markdown", text: "# Birch" } })).body.id as Id;
@@ -1942,13 +1945,17 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
 
+      // The 250 ms before another file's waiting sign wait for the test, not for the clock.
+      const swap = await holdTimers(p, 250);
       await p.evaluate(`document.querySelector('[data-tree-id="${birch}"]')?.click()`);
-      // Before the 100 ms waiting sign is due, Aurora's frame stays visible (no flash on fast swaps).
+      expect(await p.until(`window.__held.waiting() === 1`)).toBe(true);
+      // Before the waiting sign is due, Aurora's frame stays visible (no flash on fast swaps).
       const immediate = await p.evaluate<{ exists: boolean; visibility: string }>(`(() => {
         const el = [...document.querySelectorAll('iframe')].find(f => f.src === ${JSON.stringify(auroraSrc)});
         return el ? { exists: true, visibility: getComputedStyle(el).visibility } : { exists: false, visibility: "" };
       })()`);
       expect(immediate).toEqual({ exists: true, visibility: "visible" });
+      await swap.release();
       await waitFor(
         () =>
           p.evaluate<boolean>(`(() => {
@@ -1957,7 +1964,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
           })()`),
         Boolean,
         5000,
-        "Aurora frame hidden and waiting sign shown after 100 ms",
+        "Aurora frame hidden and waiting sign shown after the wait",
       );
 
       await p.evaluate(`window.__releaseBirch()`);

@@ -38,5 +38,17 @@
   "editor@1.0.5": {
     "archive": "sha256-2cb5d64b154b6979ce1360c57f358e7021f3fb607f56cf0e974b2f2b600d99b8",
     "manifest": "sha256-5071a467acb02d1752b0f04096000cce48ac75232da7a3663fc4e3ce679fdb40"
+  },
+  "editor@1.0.6": {
+    "archive": "sha256-923fd21ba39b9872a0235122016d055dbfb9fcfc02fc76e5fb3d234df36c250a",
+    "manifest": "sha256-78e7b7bb30a2387ba584a1166abccb83e25eb396e80963798c30eb6dc967d73c"
+  },
+  "editor@1.0.7": {
+    "archive": "sha256-2c17bef5743152b04f8e972fe2d4965c47eadc08dcae0fd663005fd6b72e996f",
+    "manifest": "sha256-b311ea12f56ad46419b13b38725019c501ba470cc7f67a9363f2ef9c3c25c40c"
+  },
+  "editor@1.0.8": {
+    "archive": "sha256-b09928a3d200b9db3a6f03b496bc4e91bbfe0c4e087539d37557caa7e035e270",
+    "manifest": "sha256-9c830a0d6834a47895afbbbf2965d8d0a5d54ca7dd45028435a35d29eaf3c478"
   }
 }

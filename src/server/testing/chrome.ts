@@ -402,6 +402,63 @@ export async function clickWhen(
   return false;
 }
 
+export interface HeldTimers {
+  /** How many of these timers have been started since they are held, dropped ones too. */
+  begun(): Promise<number>;
+  /** How many wait now. */
+  waiting(): Promise<number>;
+  /** Lets the ones that wait run out now; says how many. */
+  runOut(): Promise<number>;
+  /** Gives the timers back to the clock; the ones that still wait run out. */
+  release(): Promise<void>;
+}
+
+/**
+ * Holds the page's timers of exactly `ms`: they wait for the test, not for the clock, so that "not yet" and "at once"
+ * can be looked at however slow the machine is. One hold at a time in a page; loading a page ends it.
+ */
+export async function holdTimers(page: Page, ms: number): Promise<HeldTimers> {
+  await page.evaluate(`(() => {
+    if (window.__held) throw new Error("holdTimers: this page's timers are held already");
+    const start = window.setTimeout, drop = window.clearTimeout, waiting = new Map();
+    // The numbers go on from one hold to the next: one kept from an earlier hold must not drop a timer of this one.
+    const before = window.__heldLast ?? 0;
+    window.__heldLast = before;
+    window.setTimeout = (run, after, ...rest) => {
+      if (after !== ${ms}) return start.call(window, run, after, ...rest);
+      waiting.set(-++window.__heldLast, () => run(...rest));
+      return -window.__heldLast;
+    };
+    window.clearTimeout = id => { if (!waiting.delete(id)) drop.call(window, id); };
+    const runOut = () => {
+      let ran = 0;
+      for (const id of [...waiting.keys()]) {
+        const run = waiting.get(id);
+        // One that ran before may have dropped it.
+        if (!waiting.delete(id)) continue;
+        ran++;
+        run();
+      }
+      return ran;
+    };
+    window.__held = {
+      begun: () => window.__heldLast - before,
+      waiting: () => waiting.size,
+      runOut,
+      // clearTimeout stays: it still knows the timers that were held.
+      release: () => { window.setTimeout = start; runOut(); delete window.__held; },
+    };
+  })()`);
+  return {
+    begun: () => page.evaluate<number>(`window.__held.begun()`),
+    waiting: () => page.evaluate<number>(`window.__held.waiting()`),
+    runOut: () => page.evaluate<number>(`window.__held.runOut()`),
+    release: async () => {
+      await page.evaluate(`window.__held?.release()`);
+    },
+  };
+}
+
 /**
  * Presses the element `findExpression` gives with a real mouse press. What a page still loads can move the element
  * between measuring it and the press, or between press and release: what lands elsewhere is kept from the page, and

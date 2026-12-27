@@ -4,6 +4,7 @@
 // (for example `<bdi dir="auto">{plainShown(s)}</bdi>`); `KeyValue` never sanitizes or wraps text silently.
 
 import type { VNode } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
 
 export type KeyValueContent = VNode<any> | readonly KeyValueContent[] | null | undefined | false;
 
@@ -34,18 +35,42 @@ export function KeyValue({
   labelledBy?: string;
 }) {
   const rows = look === "rows";
-  const baseClass = rows ? "fields" : "held-kv";
-  const rowBase = rows ? "field-row" : "held-kv-row";
+  const baseClass = rows ? "fields" : "kv-compact";
+  const rowBase = rows ? "field-row" : "kv-compact-row";
+  const listRef = useRef<HTMLDListElement>(null);
+
+  // UX14: a value that does not fit beside its name goes under it (single write-read-write pass).
+  useLayoutEffect(() => {
+    if (!rows) return;
+    const dl = listRef.current;
+    if (dl === null) return;
+    const place = () => {
+      const autoRows = [...dl.querySelectorAll<HTMLElement>(".field-row")].filter(r => r.dataset.underFixed !== "1");
+      for (const row of autoRows) row.classList.remove("under");
+      const under = autoRows.map(row => {
+        const name = row.querySelector("dt");
+        const value = row.querySelector("dd");
+        return name !== null && value !== null && value.offsetTop > name.offsetTop + 0.5;
+      });
+      autoRows.forEach((row, i) => under[i] && row.classList.add("under"));
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return;
+    const watching = new ResizeObserver(place);
+    watching.observe(dl);
+    return () => watching.disconnect();
+  });
+
   return (
-    <dl class={cls ? `${baseClass} ${cls}` : baseClass} aria-labelledby={labelledBy}>
+    <dl ref={listRef} class={cls ? `${baseClass} ${cls}` : baseClass} aria-labelledby={labelledBy}>
       {entries.map(e => {
         if (!e) return null;
         const rowClass = rows
           ? `${rowBase}${e.under ? " under" : ""}${e.inside ? " inside" : ""}`
           : rowBase;
-        const ddClass = [e.quiet ? "inspector-quiet" : "", e.valueClass ?? ""].filter(Boolean).join(" ") || undefined;
+        const ddClass = [e.quiet ? "kv-quiet" : "", e.valueClass ?? ""].filter(Boolean).join(" ") || undefined;
         return (
-          <div class={rowClass} key={e.key}>
+          <div class={rowClass} key={e.key} data-under-fixed={rows && e.under ? "1" : undefined}>
             <dt>{e.labelContent ?? e.label}</dt>
             <dd id={e.valueId} class={ddClass}>
               {e.value}

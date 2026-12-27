@@ -1,0 +1,134 @@
+/* Lazily loaded styles for Markdown Properties in the Inspector (UX7: tokens only). */
+
+.prop-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.prop-value-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.prop-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.prop-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.prop-tick {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.prop-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.prop-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.prop-chip[data-wrapped="1"] {
+  border-radius: var(--radius-small);
+}
+
+.inspector-pane .prop-chip,
+.atoms-info-pane .prop-chip,
+.explorer-info-wrap .prop-chip {
+  background: var(--tile-bg);
+}
+
+.prop-code {
+  margin: 0;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+  font: var(--text-small) / var(--line-height) var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inspector-pane .prop-code,
+.atoms-info-pane .prop-code,
+.explorer-info-wrap .prop-code {
+  background: var(--tile-bg);
+}
+
+.prop-link {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
+  overflow-wrap: anywhere;
+}
+
+.prop-more-row .button,
+.prop-list-more .button {
+  min-height: var(--touch);
+  padding: 0;
+  font-size: var(--text-small);
+}
+
+.prop-list-more {
+  padding: 0 var(--space-4);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prop-more-row .button,
+  .prop-list-more .button {
+    min-height: auto;
+  }
+}
+
+.prop-fault {
+  margin: 0 var(--space-4);
+  padding: var(--space-3);
+  border-radius: var(--radius-small);
+  background: var(--notice-warning);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.prop-fault-title {
+  margin: 0;
+  font-weight: 600;
+  font-size: var(--text-control);
+  color: var(--draft-ink);
+}
+
+.prop-fault-guidance {
+  margin: 0;
+  font-size: var(--text-small);
+}
+
+.prop-fault-reason {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}

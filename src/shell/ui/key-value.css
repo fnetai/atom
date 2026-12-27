@@ -1,6 +1,6 @@
 /* UX7: shared key/value definition lists (`rows` and `compact` looks). */
 .fields,
-.held-kv {
+.kv-compact {
   container: key-value / inline-size;
   width: 100%;
 }
@@ -24,7 +24,9 @@
   border-top: var(--hairline) solid var(--line);
 }
 .field-row dt {
+  min-width: 0;
   color: var(--soft);
+  overflow-wrap: anywhere;
 }
 .field-row dd {
   margin: 0;
@@ -56,28 +58,28 @@
   gap: var(--space-1);
   color: var(--soft);
 }
-.inspector-quiet {
+.kv-quiet {
   color: var(--soft);
 }
 
 /* Compact look (held-call details). */
-.held-kv {
+.kv-compact {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin: 0;
 }
-.held-kv dt,
-.held-kv dd {
+.kv-compact dt,
+.kv-compact dd {
   font-size: var(--text-small);
 }
-.held-kv dt {
+.kv-compact dt {
   color: var(--soft);
 }
-.held-kv dd {
+.kv-compact dd {
   margin: 0;
 }
-.held-kv-row {
+.kv-compact-row {
   display: grid;
   grid-template-columns: minmax(5rem, auto) 1fr;
   gap: var(--space-2) var(--space-3);
@@ -85,9 +87,14 @@
 }
 
 /* Narrow: a name stands above its value so no word is broken to keep two columns. */
-@container key-value (max-width: 15.5rem) {
-  .field-row,
-  .held-kv-row {
+@container key-value (max-width: 20rem) {
+  .field-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container key-value (max-width: 15.5rem) {
+  .kv-compact-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
   }
 }
