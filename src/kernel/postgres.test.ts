@@ -855,6 +855,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         await k.create({ parent_id: outsideDir.id, doc: { name: "pglargehit", type: "atom" } });
         const largeRes = await k.findAs(alice.id, "atom.get", "pglargehit", 20, undefined, undefined, "names", { under: thousand.id });
         expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
+        expect(largeRes.more).toBe(false);
 
         // `ID_NAMED_TYPES` and secret folders excluded on the small-folder road.
         const pgIdTarget = await k.create({ parent_id: null, doc: { name: "PgIdNamedTarget", type: "atom.folder" } });

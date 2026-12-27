@@ -317,10 +317,10 @@ export function agentTrailEntryBytes(entry: AgentTrailInput): number {
   return total;
 }
 
-/** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 /** SR13: internal candidate-path scope for `findAs` (`under` strictly below a folder; `outside` everything else including the folder itself). */
 export type FindPlace = { readonly under: Id } | { readonly outside: Id };
 
+/** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 export interface KernelReader {
   get(id: Id): Promise<Atom | null>;
   /** FL12, ST9: batched point lookup of up to `PAGE_LIMIT` atoms by ID, returned in requested order omitting missing IDs. */

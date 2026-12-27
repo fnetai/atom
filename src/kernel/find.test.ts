@@ -739,8 +739,13 @@ describe("the index of names in the store (SC12, SC13)", () => {
           const visSmall = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
           expect(visSmall.atoms.map(a => a.id)).toEqual([visHit.id]);
 
-          // Add 2 more visible atoms -> 1,001 visible descendants -> flips to index road (outside flood spends FIND_READS).
+          // Add 1 more visible atom -> exactly 1,000 visible descendants -> still small road (`<= FIND_READS`).
           await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-1", type: "atom" } });
+          const visExact1000 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(visExact1000.atoms.map(a => a.id)).toEqual([visHit.id]);
+          expect(visExact1000.more).toBe(false);
+
+          // Add 1 more visible atom -> 1,001 visible descendants -> flips to index road (outside flood spends FIND_READS).
           await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-2", type: "atom" } });
           const visLarge = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
           expect(visLarge.atoms).toEqual([]);
@@ -752,6 +757,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
           const largeRes = await kernel.findAs(someone.id, "atom.get", "uniquelargehit", 20, undefined, undefined, "names", { under: visDir.id });
           expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
           expect(largeRes.atoms.map(a => a.id)).not.toContain(largeOutside.id);
+          expect(largeRes.more).toBe(false);
         } finally {
           await kernel.remove(visDir.id);
         }

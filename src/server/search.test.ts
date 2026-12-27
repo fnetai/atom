@@ -142,6 +142,14 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     const plan = (await kernel.create({ parent_id: notes, doc: { name: "zebra plan", type: "atom" } })).id;
     const found = (await ask({ q: "zebra plan" }, as(alice))).body.atoms;
     expect(found).toEqual([{ id: plan, name: "zebra plan", type: "atom", path: [mine, notes, plan], names: [alice, "zebra notes", "zebra plan"], found: "name", matched: [[0, 10]] }]);
+    // SR13: `first_in` inside one's own directory resolves ancestors from `mine` down.
+    const inNotes = await ask({ q: "zebra", first_in: notes }, as(alice));
+    expect(inNotes.status).toBe(200);
+    expect(inNotes.body.inside).toBe(1);
+    expect(inNotes.body.atoms[0].path).toEqual([mine, notes, plan]);
+    const inMine = await ask({ q: "zebra", first_in: mine }, as(alice));
+    expect(inMine.status).toBe(200);
+    expect(inMine.body.inside).toBe(2);
     // A token of hers that names atom.get and no atoms finds it too, without system.get.
     expect((await ask({ q: "zebra plan" }, { as: alice, token: { permissions: ["atom.get"] } })).body.atoms.map((atom: { id: Id }) => atom.id)).toEqual([plan]);
     // A request cannot name where to start: anything else in the body is refused.
@@ -443,6 +451,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
     const privList = (await kernel.create({ parent_id: rbac, doc: { name: privFolder, type: "atom.rbac" } })).id;
     const sysFolder = (await kernel.byUrn("system"))!.id;
     const sessionsFolder = (await kernel.byUrn("sessions"))!.id;
+    const secretGrantList = (await kernel.create({ parent_id: rbac, doc: { name: sessionsFolder, type: "atom.rbac" } })).id;
     const signInFolder = (await kernel.byUrn("settings/sign-in"))!.id;
 
     // Spy on `tx.findAs` via a separate tiny server instance would need wrapping; instead verify zero search index
@@ -451,11 +460,13 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
     const nineWords = "one two three four five six seven eight nine";
     const missingRes = await ask({ q: nineWords, first_in: "no-such-id-0" }, as(alice));
     const privRes = await ask({ q: nineWords, first_in: privFolder }, as(alice));
+    const privListRes = await ask({ q: nineWords, first_in: privList }, as(alice));
     const secretRes = await ask({ q: nineWords, first_in: sessionsFolder }, as(root));
-    const govSecretRes = await ask({ q: nineWords, first_in: privList }, as(alice));
+    const govSecretRes = await ask({ q: nineWords, first_in: secretGrantList }, as(root));
     for (const [label, res] of [
       ["missing", missingRes],
       ["unreadable", privRes],
+      ["unreadable-list", privListRes],
       ["secret", secretRes],
       ["governed-secret", govSecretRes],
     ] as const) {
@@ -610,9 +621,26 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
         const largeRes = await ask({ q: "large5a-match", first_in: boundary, in: "names" }, as(alice));
         expect(largeRes.status).toBe(200);
         expect(largeRes.body.inside).toBe(1);
+        expect(largeRes.body.inside_more).toBe(false);
         expect(largeRes.body.atoms[0].id).toBe(largeIn);
         expect(largeRes.body.atoms.slice(0, largeRes.body.inside).map((a: { id: Id }) => a.id)).not.toContain(largeOut);
         expect(largeRes.body.atoms.slice(largeRes.body.inside).map((a: { id: Id }) => a.id)).toContain(largeOut);
+
+        // SR13: inside matches beyond `limit` set `inside_more: true` and never spill into the second part.
+        const ck6Folder = (await kernel.create({ parent_id: work, doc: { name: "ck6 folder", type: "atom.folder" } })).id;
+        try {
+          const ck6A = (await kernel.create({ parent_id: ck6Folder, doc: { name: "ck6 a", type: "atom" } })).id;
+          await kernel.create({ parent_id: ck6Folder, doc: { name: "ck6 bb", type: "atom" } });
+          await kernel.create({ parent_id: ck6Folder, doc: { name: "ck6 ccc", type: "atom" } });
+          const cutRes = await ask({ q: "ck6", first_in: ck6Folder, limit: 1 }, as(alice));
+          expect(cutRes.status).toBe(200);
+          expect(cutRes.body.atoms.map((a: { id: Id }) => a.id)).toEqual([ck6A, ck6Folder]);
+          expect(cutRes.body.inside).toBe(1);
+          expect(cutRes.body.inside_more).toBe(true);
+          expect(cutRes.body.more).toBe(false);
+        } finally {
+          await kernel.remove(ck6Folder);
+        }
       } finally {
         await kernel.remove(boundary);
         if (await kernel.get(bList)) await kernel.remove(bList);

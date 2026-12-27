@@ -1,5 +1,5 @@
-// SC8 to SC11, SR1 to SR8, SR11, SR12 (the-shell-screens.md, the-search.md):
-// `POST /api/v1/search` with `{ q, limit?, in? }` finds atoms by name, text, or both, best first,
+// SC8 to SC11, SR1 to SR8, SR11 to SR13 (the-shell-screens.md, the-search.md):
+// `POST /api/v1/search` with `{ q, limit?, in?, first_in? }` finds atoms by name, text, or both, best first,
 // among what the one who asks may see as Files shows it. A person's request: a session with its
 // guard, or a token of theirs that names `atom.get` and no atoms; never the guest, never an app's
 // token (SH18), which is told nothing above its place. Rate-limited per user per Atom (SR11).
