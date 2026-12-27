@@ -191,6 +191,19 @@ async function goAndWait(p: Page, path: string, selector: string): Promise<void>
   await nextFrames(p, 2);
 }
 
+/**
+ * Waits until every read a view makes by itself has ended, so that what is counted afterwards is only what the test's own
+ * act sends. `since` leaves out the reads before it.
+ */
+async function ownReadsEnded(p: Page, paths: readonly string[], since = 0): Promise<void> {
+  expect(
+    await p.until(
+      `(() => { const ended = performance.getEntriesByType("resource").slice(${JSON.stringify(since)}).map(e => new URL(e.name).pathname); return ${JSON.stringify(paths)}.every(path => ended.includes(path)); })()`,
+    ),
+    `reads ended: ${paths.join(", ")}`,
+  ).toBe(true);
+}
+
 beforeAll(async () => {
   if (chrome === null) return;
   atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
@@ -508,8 +521,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     })()`);
     expect(beforeScrollTop).toBeGreaterThan(0);
     await typeInPage(page!, "Draft half answer");
-    // Wait for Waiting's own passive notification check before snapshotting resource entries.
-    expect(await page!.until(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/system/notifications"))`)).toBe(true);
+    await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/system/notifications"]);
     const waitingBefore = await page!.evaluate<{ val: string; reqCount: number }>(`({
       val: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']").value,
       reqCount: performance.getEntriesByType("resource").length,
@@ -547,6 +559,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     // Vault (hidden): dragging resizes without remounting, selects no text, sends nothing, and keeps secret hidden.
     await goAndWait(page!, "/vault/service_key", ".vault-list-pane");
     expect(await page!.until(`document.querySelector(".vault-detail-pane")?.textContent?.includes("Outbound signing key")`)).toBe(true);
+    await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/vault"]);
     const vaultBeforeHidden = await page!.evaluate<{ w: number; reqCount: number; hasDialog: boolean; leaked: boolean }>(`(() => {
       window.__vaultListEl = document.querySelector(".vault-list-pane");
       window.__vaultDetailEl = document.querySelector(".vault-detail-pane");
@@ -594,24 +607,27 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       inp.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
     expect(await page!.until(`document.querySelector('dialog[open] button[type="submit"]:not([disabled])') !== null`)).toBe(true);
+    const reqBeforeShow = await page!.evaluate<number>(`performance.getEntriesByType("resource").length`);
     await page!.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await page!.until(`document.querySelector("dialog[open] #vault-revealed-value") !== null`)).toBe(true);
+    // Showing a value reads the list of secrets once more, and that read may end after the value is drawn.
+    await ownReadsEnded(page!, ["/api/v1/vault"], reqBeforeShow);
     const reqBeforeResize = await page!.evaluate<number>(`performance.getEntriesByType("resource").length`);
     await setDesktop(page!, 1400, 800);
     await setDesktop(page!, 1280, 800);
-    const vaultAfterRevealed = await page!.evaluate<{ sameList: boolean; sameDetail: boolean; val: string; selection: string; reqDelta: number }>(`({
+    const vaultAfterRevealed = await page!.evaluate<{ sameList: boolean; sameDetail: boolean; val: string; selection: string; nonChunkReqs: string[] }>(`({
       sameList: document.querySelector(".vault-list-pane") === window.__vaultListEl,
       sameDetail: document.querySelector(".vault-detail-pane") === window.__vaultDetailEl,
       val: document.querySelector("dialog[open] #vault-revealed-value")?.value ?? "",
       selection: String(window.getSelection() || ""),
-      reqDelta: performance.getEntriesByType("resource").length - ${JSON.stringify(reqBeforeResize)},
+      nonChunkReqs: performance.getEntriesByType("resource").slice(${JSON.stringify(reqBeforeResize)}).map(e => new URL(e.name).pathname).filter(p => !/^\\/chunk-[^/]+\\.js$/.test(p)),
     })`);
     expect(vaultAfterRevealed).toEqual({
       sameList: true,
       sameDetail: true,
       val: "dummy-list-split-secret-value",
       selection: "",
-      reqDelta: 0,
+      nonChunkReqs: [],
     });
   }, 60_000);
 
