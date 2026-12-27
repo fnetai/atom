@@ -39,7 +39,6 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     pendingOpenedApps = false;
     const cur = opened.value;
     if (me.value?.id !== who || cur === null) return;
-    const visit = currentVisit();
     const atomId = cur.atom.id;
     const appId = cur.app.id;
     const gonePath = addressOf({ place: "atoms", id: atomId });
@@ -50,7 +49,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     ]);
     // Re-check state after awaits.
     const still = opened.value;
-    if (me.value?.id !== who || currentVisit() !== visit || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
+    if (me.value?.id !== who || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
 
     const closeGoneAtom = async () => {
       // Embedded frame inside Explorer / Open / PhoneRead:
@@ -73,6 +72,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
       closeShownFrameImmediate();
       opened.value = null;
       notifyDrawnClosedIfLoaded();
+      const visit = currentVisit();
       const res = await nearestSurviving(prevAncestors, who);
       if (me.value?.id !== who || currentVisit() !== visit) return;
       if (res === "unreachable") {
