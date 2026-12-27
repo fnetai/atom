@@ -11,7 +11,7 @@ import { stepUpFromGone } from "../address-routes";
 import { plainShown } from "../announce";
 import { api, isRetryableStatus } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
-import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
+import { gatewayId, me, notice, openFind, scrollTo, seeking, site, tries, type AtomSeen } from "../state";
 import { AlertIcon, Banner, Button, Waiting } from "../ui/components";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { ExternalIcon } from "../ui/icons";
@@ -506,6 +506,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
 /** SC5: fetches the open host's address tree and live `served` answers. */
 function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; reload: () => void } {
   const [attempt, setAttempt] = useState(0);
+  const retryCount = tries.value;
   const [state, setState] = useState<TreeState>({ status: "loading" });
   const [collected, setCollected] = useState<SiteAtom[]>([]);
   const activeHost = useRef(host.id);
@@ -621,7 +622,7 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
       gone = true;
       unsub();
     };
-  }, [host.id, attempt]);
+  }, [host.id, attempt, retryCount]);
 
   const loadMore = useCallback(() => {
     if (state.status !== "ready" || state.next === null || state.loadingMore) return;

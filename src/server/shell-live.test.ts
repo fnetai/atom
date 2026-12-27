@@ -1505,7 +1505,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // 1. Return from Sites (flicker observer sits on `.main`, surviving unmount/remount).
       await page.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => page.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view opened");
+      await waitFor(() => page.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view opened");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: probeB, doc: { name: "AwaySites.md", type: "atom.file.markdown", text: "away\n" } });
       await page.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeB)}] = 0; [...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Atoms").click();`);
       await waitFor(
@@ -1698,7 +1698,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p4, 390, 844, true);
       await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(
-        () => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-stack, .sites-list-pane")) && document.querySelectorAll(".sites-stack .waiting, .sites-list-pane .waiting").length === 0 && (window.__inFlightFetches ?? 0) === 0`),
+        () => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-stack, .sites-list-pane")) && document.querySelectorAll(".sites .waiting, .sites-stack .waiting, .sites-list-pane .waiting").length === 0 && (window.__inFlightFetches ?? 0) === 0`),
         Boolean,
         5000,
         "Phone Sites loaded",
@@ -1775,7 +1775,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // Revisit in Columns after leaving to Sites.
       const watchBeforeColReturn = atom!.watch.watchCount;
       await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before Columns return");
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before Columns return");
       await waitFor(
         () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(colFresh)})`),
         Boolean,
@@ -1794,7 +1794,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".atoms-list-grid"))`), Boolean, 5000, "List view shown");
       const watchBeforeListReturn = atom!.watch.watchCount;
       await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before List return");
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before List return");
       await waitFor(
         () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(colFresh)})`),
         Boolean,
@@ -1928,7 +1928,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p5.evaluate(`document.querySelector('[data-tree-id="${openFile}"]').click()`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "embedded reading frame open");
       await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting StandBox");
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting StandBox");
       expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
       await p5.evaluate(`history.back();`);
       const afterGoneFolder = await waitFor(
@@ -1951,7 +1951,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await clickWhen(p5, `document.querySelector('[data-tree-id="${choiceA}"]')`)).toBe(true);
       await waitFor(() => p5.evaluate<boolean>(`document.querySelector('[data-tree-id="${choiceA}"]')?.classList.contains("selected") === true`), Boolean, 5000, "ChoiceA selected");
       await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting ChoiceA");
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting ChoiceA");
       expect((await adminAsk("DELETE", `/api/v1/atoms/${choiceA}`)).status).toBe(200);
       await p5.evaluate(`history.back();`);
       await waitFor(
@@ -2094,7 +2094,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await waitFor(() => p.evaluate<string | null>(`history.state?.chosen ?? null`), id => id === stayFile, 5000, "StayHere.md chosen (standing in caseTop)");
       expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${caseTop}`);
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 return");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 return");
       await p.evaluate(`window.__errRecStatus = 403; history.back();`);
       await waitFor(
         () => p.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === true`),
@@ -2105,7 +2105,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${caseTop}`);
       // Recover on return from Sites without collapsing/re-expanding (standing folder is still caseTop).
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before quiet recovery");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before quiet recovery");
       await p.evaluate(`window.__errRecStatus = 0; history.back();`);
       await waitFor(
         () =>
@@ -2151,7 +2151,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${errRecFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "ReadKeep reading frame open");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 with reading frame");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 with reading frame");
       await p.evaluate(`window.__errRecStatus = 403; history.back();`);
       await waitFor(
         () =>
@@ -2185,7 +2185,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${movedFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector('[data-tree-id="${movedFile}"]')?.classList.contains("selected") === true`), Boolean, 5000, "MoveMe.md selected");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before moving chosen file");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before moving chosen file");
       expect((await adminAsk("POST", `/api/v1/atoms/${movedFile}/move`, { parent_id: moveDst })).status).toBe(200);
       await p.evaluate(`history.back();`);
       await waitFor(
@@ -2232,7 +2232,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${stayFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector('[data-tree-id="${stayFile}"]')?.classList.contains("selected") === true`), Boolean, 5000, "StayHere.md selected");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 500 chosen-file check");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 500 chosen-file check");
       await p.evaluate(`window.__stripStayFromChildren = true; window.__checkStay500 = true; history.back();`);
       await Bun.sleep(450); // timer-wait: confirm stale refresh or 500 direct check does not drop choice
       expect(await p.evaluate<string | null>(`history.state?.chosen ?? null`)).toBe(stayFile);
@@ -2589,7 +2589,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("A1.md") === true`), Boolean, 5000, "A1.md shown on AA reopen");
       // Atoms -> Sites -> add A2.md -> Back -> A2.md must appear.
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites")?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites opened");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites opened");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: aa, doc: { name: "A2.md", type: "atom.file.markdown", text: "a2\n" } });
       await p.evaluate(`history.back()`);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("A2.md") === true`), Boolean, 5000, "A2.md shown on Back from Sites");
@@ -3184,7 +3184,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // Leave Atoms to Sites, mutate the folder, and return to Atoms.
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites")?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view shown");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view shown");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "AfterChunkFail.md", type: "atom.file.markdown", text: "after\n" } });
       await p.evaluate(`history.back()`);
 
@@ -3236,7 +3236,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // Leave Atoms to Sites, rename Parent while away, and return to Atoms.
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites")?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view shown");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view shown");
       const gotParent = await adminAsk("GET", `/api/v1/atoms/${parent}`);
       expect(gotParent.status).toBe(200);
       const renamed = await adminAsk("PATCH", `/api/v1/atoms/${parent}`, { doc: { ...gotParent.body.doc, name: "Parent Renamed" }, revision: gotParent.body.revision });

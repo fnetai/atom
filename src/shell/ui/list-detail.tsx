@@ -218,7 +218,8 @@ export function ListDetail<K extends string>({
     if (!wide || activeId === null) { scrolledForRef.current = null; return; }
     if (!activeInNav || scrolledForRef.current === activeId) return;
     scrolledForRef.current = activeId;
-    entryBtn(activeId)?.scrollIntoView?.({ block: "nearest" });
+    const p = listRef.current?.parentElement;
+    if (p && p.scrollHeight > p.clientHeight) entryBtn(activeId)?.scrollIntoView?.({ block: "nearest" });
   }, [wide, activeId, activeInNav]);
 
   // Phone detail Escape shortcut -> Back to list (when no dialog, modifier key, or text field is active).
@@ -244,35 +245,25 @@ export function ListDetail<K extends string>({
     detailTitleRef.current?.focus({ preventScroll: true });
   };
 
+  const selectEntry = (id: K, replace = false) => {
+    scrolledForRef.current = id;
+    onSelect(id, replace);
+  };
+
   const onListKeyDown = (ev: KeyboardEvent, index: number) => {
     if (navRows.length === 0) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-    if (ev.key === "ArrowDown") {
+    const navIdx =
+      ev.key === "ArrowDown" ? Math.min(navRows.length - 1, index + 1)
+      : ev.key === "ArrowUp" ? Math.max(0, index - 1)
+      : ev.key === "Home" ? 0
+      : ev.key === "End" ? navRows.length - 1
+      : -1;
+    if (navIdx >= 0) {
       ev.preventDefault();
-      const next = navRows[Math.min(navRows.length - 1, index + 1)]!;
-      if (wide && !next.isGroup && next.entry.id !== activeId) onSelect(next.entry.id, true);
-      focusEntry(next.entry.id);
-      return;
-    }
-    if (ev.key === "ArrowUp") {
-      ev.preventDefault();
-      const prev = navRows[Math.max(0, index - 1)]!;
-      if (wide && !prev.isGroup && prev.entry.id !== activeId) onSelect(prev.entry.id, true);
-      focusEntry(prev.entry.id);
-      return;
-    }
-    if (ev.key === "Home") {
-      ev.preventDefault();
-      const first = navRows[0]!;
-      if (wide && !first.isGroup && first.entry.id !== activeId) onSelect(first.entry.id, true);
-      focusEntry(first.entry.id);
-      return;
-    }
-    if (ev.key === "End") {
-      ev.preventDefault();
-      const last = navRows[navRows.length - 1]!;
-      if (wide && !last.isGroup && last.entry.id !== activeId) onSelect(last.entry.id, true);
-      focusEntry(last.entry.id);
+      const target = navRows[navIdx]!;
+      if (wide && !target.isGroup && target.entry.id !== activeId) selectEntry(target.entry.id, true);
+      focusEntry(target.entry.id);
       return;
     }
     if (ev.key === "ArrowRight" || ev.key === "Enter") {
@@ -283,10 +274,10 @@ export function ListDetail<K extends string>({
         return;
       }
       if (wide) {
-        if (chosen.entry.id !== activeId) onSelect(chosen.entry.id, false);
+        if (chosen.entry.id !== activeId) selectEntry(chosen.entry.id, false);
         setTimeout(() => focusDetail());
       } else {
-        onSelect(chosen.entry.id, false);
+        selectEntry(chosen.entry.id, false);
       }
     }
   };
@@ -462,7 +453,7 @@ export function ListDetail<K extends string>({
           class={rowCls}
           data-entry-id={entry.id}
           data-live-id={entry.liveId ?? entry.id}
-          onClick={() => onSelect(entry.id, false)}
+          onClick={() => selectEntry(entry.id, false)}
           onKeyDown={ev => onListKeyDown(ev, idx)}
         >
           {renderRowBody(entry)}
@@ -471,6 +462,39 @@ export function ListDetail<K extends string>({
       </li>
     );
   };
+
+  const renderListBody = (
+    ulClass: string,
+    renderEntry: (entry: ListDetailEntry<K>) => ComponentChildren,
+    footer?: ComponentChildren,
+  ) =>
+    flatEntries.length === 0 && listEmpty !== undefined ? (
+      listEmpty
+    ) : sections !== undefined ? (
+      <div class="ld-sections" ref={el => { listRef.current = el; }}>
+        {sections.map(section =>
+          section.title ? (
+            <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
+              <ul class={ulClass} aria-label={section.title}>
+                {section.entries.map(renderEntry)}
+              </ul>
+            </Section>
+          ) : (
+            <section class="ld-list-section" key={section.id}>
+              <ul class={ulClass} aria-label={placeTitle}>
+                {section.entries.map(renderEntry)}
+              </ul>
+            </section>
+          ),
+        )}
+        {footer ? <ul class={ulClass}>{footer}</ul> : null}
+      </div>
+    ) : (
+      <ul class={ulClass} aria-label={placeTitle} ref={el => { listRef.current = el; }}>
+        {flatEntries.map(renderEntry)}
+        {footer}
+      </ul>
+    );
 
   // Phone: entries list
   if (!wide) {
@@ -488,33 +512,7 @@ export function ListDetail<K extends string>({
         >
           {topBanner}
           {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
-          {flatEntries.length === 0 && listEmpty !== undefined ? (
-            listEmpty
-          ) : sections !== undefined ? (
-            <div class="ld-sections" ref={el => { listRef.current = el; }}>
-              {sections.map(section => (
-                section.title ? (
-                  <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
-                    <ul class="ld-phone-group" aria-label={section.title}>
-                      {section.entries.map(entry => renderPhoneEntry(entry))}
-                    </ul>
-                  </Section>
-                ) : (
-                  <section class="ld-list-section" key={section.id}>
-                    <ul class="ld-phone-group" aria-label={placeTitle}>
-                      {section.entries.map(entry => renderPhoneEntry(entry))}
-                    </ul>
-                  </section>
-                )
-              ))}
-              {phoneFooter ? <ul class="ld-phone-group">{phoneFooter}</ul> : null}
-            </div>
-          ) : (
-            <ul class="ld-phone-group" aria-label={placeTitle} ref={el => { listRef.current = el; }}>
-              {flatEntries.map(entry => renderPhoneEntry(entry))}
-              {phoneFooter}
-            </ul>
-          )}
+          {renderListBody("ld-phone-group", renderPhoneEntry, phoneFooter)}
           {listFooter !== undefined ? <div class="ld-list-footer">{listFooter}</div> : null}
         </Pane>
       </>
@@ -562,7 +560,7 @@ export function ListDetail<K extends string>({
           data-live-id={entry.liveId ?? entry.id}
           aria-current={isCurrent ? "page" : undefined}
           tabIndex={isTabStop ? 0 : -1}
-          onClick={() => onSelect(entry.id, false)}
+          onClick={() => selectEntry(entry.id, false)}
           onKeyDown={ev => onListKeyDown(ev, idx)}
         >
           {renderRowBody(entry)}
@@ -597,31 +595,7 @@ export function ListDetail<K extends string>({
             paneRef={listPaneRef}
           >
             {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
-            {flatEntries.length === 0 && listEmpty !== undefined ? (
-              listEmpty
-            ) : sections !== undefined ? (
-              <div class="ld-sections" ref={el => { listRef.current = el; }}>
-                {sections.map(section => (
-                  section.title ? (
-                    <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
-                      <ul class="ld-list" aria-label={section.title}>
-                        {section.entries.map(entry => renderDesktopEntry(entry))}
-                      </ul>
-                    </Section>
-                  ) : (
-                    <section class="ld-list-section" key={section.id}>
-                      <ul class="ld-list" aria-label={placeTitle}>
-                        {section.entries.map(entry => renderDesktopEntry(entry))}
-                      </ul>
-                    </section>
-                  )
-                ))}
-              </div>
-            ) : (
-              <ul class="ld-list" aria-label={placeTitle} ref={el => { listRef.current = el; }}>
-                {flatEntries.map(entry => renderDesktopEntry(entry))}
-              </ul>
-            )}
+            {renderListBody("ld-list", renderDesktopEntry)}
             {listFooter !== undefined ? <div class="ld-list-footer">{listFooter}</div> : null}
           </Pane>
         }
