@@ -70,18 +70,24 @@ export class SearchRate {
   }
 }
 
-/** SC8, SR6: the body, `{ q, limit?, in? }`; anything else is `input.invalid`. */
-function saidBy(body: JsonObject): { q: string; limit: number | undefined; in: SearchIn } {
+/** SC8, SR6, SR13: the body, `{ q, limit?, in?, first_in? }`; anything else is `input.invalid`. */
+function saidBy(body: JsonObject): { q: string; limit: number | undefined; in: SearchIn; first_in: Id | undefined } {
   const keys = Object.keys(body);
   if (
-    !keys.every(key => key === "q" || key === "limit" || key === "in") ||
+    !keys.every(key => key === "q" || key === "limit" || key === "in" || key === "first_in") ||
     typeof body.q !== "string" ||
     (body.limit !== undefined && typeof body.limit !== "number") ||
-    (body.in !== undefined && body.in !== "names" && body.in !== "text" && body.in !== "all")
+    (body.in !== undefined && body.in !== "names" && body.in !== "text" && body.in !== "all") ||
+    (body.first_in !== undefined && (typeof body.first_in !== "string" || body.first_in.length === 0 || /[\u0000-\u001f\u007f]/.test(body.first_in)))
   ) {
-    throw new AtomError("input.invalid", "{ q, limit?, in? }: the text looked for, how many at most, and where to look");
+    throw new AtomError("input.invalid", "{ q, limit?, in?, first_in? }: the text looked for, how many at most, where to look, and an optional folder to show first");
   }
-  return { q: body.q, limit: body.limit as number | undefined, in: (body.in as SearchIn | undefined) ?? "all" };
+  return {
+    q: body.q,
+    limit: body.limit as number | undefined,
+    in: (body.in as SearchIn | undefined) ?? "all",
+    first_in: body.first_in as Id | undefined,
+  };
 }
 
 /** SC8: who may search: a person, in a session or by a token of theirs that names atom.get and no atoms. */
@@ -174,9 +180,35 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () 
         (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
       // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
       const own = (await directoryOf(tx, asker.user))?.id;
-      const { atoms, more } = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
       const qWords = wordsOf(strip(said.q.trim()));
-      return { atoms: await seenOf(tx, atoms, own, qWords), more };
+      if (said.first_in === undefined) {
+        const { atoms, more } = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
+        return { atoms: await seenOf(tx, atoms, own, qWords), more };
+      }
+      // SR13, W3, W14: check `first_in` and every atom above it before any search index is read.
+      // Missing, unreadable, secret, governed-secret, and agent `settings/sign-in` share one 404.
+      const target = await tx.place(said.first_in);
+      if (target === null) {
+        const sys = await tx.placeByUrn("system");
+        if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
+        throw new AtomError("atom.not_found");
+      }
+      const ids = target.path.split("/");
+      const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      for (const id of ids.slice(start)) {
+        const at = id === target.id ? target : await tx.place(id);
+        if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
+          throw new AtomError("atom.not_found");
+        }
+      }
+      const insideRes = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in, { under: target.id });
+      const outsideRes = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in, { outside: target.id });
+      return {
+        atoms: await seenOf(tx, [...insideRes.atoms, ...outsideRes.atoms], own, qWords),
+        inside: insideRes.atoms.length,
+        inside_more: insideRes.more,
+        more: outsideRes.more,
+      };
     });
     agentReads?.record(asker);
     return answer(found);

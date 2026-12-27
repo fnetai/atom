@@ -56,6 +56,7 @@ import type {
   AgentTrailUsage,
   ExportMeta,
   ExportRow,
+  FindPlace,
   ImportOptions,
   Kernel,
   Place,
@@ -65,6 +66,15 @@ import type {
   SubtreeSummary,
   WriteTx,
 } from "./kernel";
+import {
+  classifyNameMatch,
+  compareNameHits,
+  compareTextHits,
+  matchInName,
+  matchNearInName,
+  NAME_TIERS,
+  type NameTier,
+} from "./search-rank";
 import {
   AGENT_TRAIL_MAX_BYTES,
   AGENT_TRAIL_MAX_COUNT,
@@ -79,8 +89,6 @@ import {
   FIND_TEXT_MOST,
   later,
   LOOK_AT_MOST,
-  matchInName,
-  matchNearInName,
   TYPE_READS_AT_MOST,
 } from "./kernel";
 import {
@@ -1623,8 +1631,9 @@ export class PostgresKernel implements Kernel {
     also?: (place: Place) => boolean | Promise<boolean>,
     from?: Id,
     within: SearchIn = "all",
+    place?: FindPlace,
   ): Promise<Found> {
-    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within);
+    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place);
   }
 
   async sweepPending(): Promise<string[]> {
@@ -2040,12 +2049,13 @@ export class PostgresKernel implements Kernel {
     also: ((place: Place) => boolean | Promise<boolean>) | undefined,
     from: Id | undefined,
     within: SearchIn,
+    place: FindPlace | undefined,
   ): Promise<Found> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await this.#findAsPg(ctx.pg, ctx.writeState, user_id, permission, sought, limit, also, from, within);
+        return await this.#findAsPg(ctx.pg, ctx.writeState, user_id, permission, sought, limit, also, from, within, place);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2053,7 +2063,7 @@ export class PostgresKernel implements Kernel {
     return await this.#runReading(async () => {
       const inner = this.#als.getStore()!;
       try {
-        return await this.#findAsPg(inner.pg, null, user_id, permission, sought, limit, also, from, within);
+        return await this.#findAsPg(inner.pg, null, user_id, permission, sought, limit, also, from, within, place);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2398,8 +2408,8 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -2462,8 +2472,8 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -4474,6 +4484,7 @@ export class PostgresKernel implements Kernel {
     also?: (place: Place) => boolean | Promise<boolean>,
     from?: Id,
     within: SearchIn = "all",
+    place?: FindPlace,
   ): Promise<Found> {
     const user = text(user_id, "user_id");
     if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
@@ -4491,6 +4502,28 @@ export class PostgresKernel implements Kernel {
     const who = await this.#whoPg(pg);
     if (!who) return { atoms: [], more: false };
     if (!said.isWellFormed()) return { atoms: [], more: false };
+
+    // SR13: resolve optional candidate path scope (checked only on candidate rows, never ancestors).
+    let scopeRange: { lower: string; upper: string; mode: "under" | "outside" } | null = null;
+    if (place !== undefined) {
+      if ("under" in place) {
+        const sp = await this.#placeRowPg(pg, text(place.under, "under"));
+        if (!sp) return { atoms: [], more: false };
+        const { lower, upper } = below(sp.path);
+        scopeRange = { lower, upper, mode: "under" };
+      } else {
+        const sp = await this.#placeRowPg(pg, text(place.outside, "outside"));
+        if (sp) {
+          const { lower, upper } = below(sp.path);
+          scopeRange = { lower, upper, mode: "outside" };
+        }
+      }
+    }
+    const matchesPlace = (path: string): boolean => {
+      if (scopeRange === null) return true;
+      const inside = path >= scopeRange.lower && path < scopeRange.upper;
+      return scopeRange.mode === "under" ? inside : !inside;
+    };
 
     // Inside a write transaction, flush pending text/body updates without clearing undo logs.
     if (ws !== null) {
@@ -4533,20 +4566,17 @@ export class PostgresKernel implements Kernel {
       return holds;
     };
 
-    const isOwn = (place: Place): boolean => own !== undefined && place.path.split(SEPARATOR).includes(own);
-    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
-      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
-      [...a.name].length - [...b.name].length ||
-      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
-      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
-      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) => compareNameHits(a, b, own);
+    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) => compareTextHits(a, b, own);
 
     const accented = hasAccents(said);
     const qComp = accented ? fold(said) : strippedQ;
     const qCompLen = [...qComp].length;
+    const nearEligible =
+      within !== "text" &&
+      qCompLen >= NEAR_QUERY_MIN &&
+      qCompLen <= NEAR_QUERY_MAX &&
+      ![...qComp].some(ch => WORD_BREAKS.has(ch));
 
     const seenRowOf = async (id: Id): Promise<(Place & { updated_at: string }) | null> => {
       const [row] = await pg<(Place & { updated_at: string })[]>`
@@ -4558,6 +4588,119 @@ export class PostgresKernel implements Kernel {
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
     const found: Hit[] = [];
     const taken = new Set<Id>();
+
+    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS descendants,
+    // score its descendants directly so > FIND_READS matches outside cannot hide them.
+    if (scopeRange !== null && scopeRange.mode === "under") {
+      const probed = await pg<(Place & { urn: string | null; updated_at: string })[]>`
+        SELECT id, parent_id, path, name, type, system, urn, updated_at
+        FROM atom
+        WHERE path >= ${scopeRange.lower} AND path < ${scopeRange.upper}
+        ORDER BY path ASC
+        LIMIT ${FIND_READS + 1}
+      `;
+      if (probed.length <= FIND_READS) {
+        const listed = await this.#listedPg(pg, ws ?? undefined);
+        const secretPaths: string[] = [];
+        for (const folder of listed) {
+          const p = await this.#placeByUrnRowPg(pg, folder);
+          if (p) secretPaths.push(p.path);
+        }
+        const isIndexed = (rowPath: string, urn: string | null): boolean => {
+          if (listed.length === 0) return true;
+          if (urn !== null && listed.includes(urn)) return false;
+          for (const sp of secretPaths) if (isAtOrUnder(rowPath, sp)) return false;
+          return true;
+        };
+
+        const candidates: (Place & { updated_at: string })[] = [];
+        const byId = new Map<Id, Place & { updated_at: string }>();
+        for (const raw of probed) {
+          if (!isIndexed(raw.path, raw.urn) || ID_NAMED_TYPES.has(raw.type)) continue;
+          const row: Place & { updated_at: string } = { ...normalizePlace(raw), updated_at: raw.updated_at };
+          candidates.push(row);
+          byId.set(row.id, row);
+        }
+
+        if (within !== "text") {
+          const buckets: Record<NameTier, { place: Place & { updated_at: string }; matched: MatchRange[] }[]> = {
+            equal: [],
+            begins: [],
+            word: [],
+            holds: [],
+          };
+          for (const row of candidates) {
+            const cls = classifyNameMatch(row.name, qComp, qCompLen, accented);
+            if (cls !== null) buckets[cls.tier].push({ place: row, matched: cls.matched });
+          }
+          for (const tier of NAME_TIERS) {
+            const bucket = buckets[tier];
+            if (bucket.length === 0) continue;
+            bucket.sort((a, b) => compareNameTier(a.place, b.place));
+            for (const item of bucket) {
+              if (taken.has(item.place.id)) continue;
+              taken.add(item.place.id);
+              if (await visible(item.place)) {
+                found.push({ place: item.place, found: "name", matched: item.matched });
+                if (found.length > most) break;
+              }
+            }
+            if (found.length > most) break;
+          }
+        }
+
+        if (within !== "names" && qWords.length > 0 && found.length <= most) {
+          const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
+          if (textIds.length > 0) {
+            const tsQuery = pgTsQueryOf(qWords);
+            const read = await pg<{ id: string }[]>`
+              SELECT id FROM atom_text
+              WHERE id = ANY(${pg.array(textIds, "TEXT")})
+                AND tsv @@ ${tsQuery}::tsquery
+              ORDER BY seq DESC
+              LIMIT ${FIND_READS + 1}
+            `;
+            const these: (Place & { updated_at: string })[] = [];
+            for (const { id } of read) {
+              if (taken.has(id)) continue;
+              taken.add(id);
+              const row = byId.get(id);
+              if (row && (await visible(row))) these.push(row);
+            }
+            these.sort(compareTextTier);
+            for (const row of these) found.push({ place: row, found: "text", matched: [] });
+          }
+        }
+
+        if (nearEligible && found.length <= most) {
+          const qNearChars = [...strippedQ];
+          if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+            const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+            for (const row of candidates) {
+              if (taken.has(row.id)) continue;
+              const matched = matchNearInName(row.name, qNearChars);
+              if (matched.length === 0) continue;
+              taken.add(row.id);
+              if (await visible(row)) these.push({ place: row, matched });
+            }
+            these.sort((a, b) => compareNameTier(a.place, b.place));
+            for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
+          }
+        }
+
+        const picked = found.slice(0, most);
+        const atoms: FoundAtom[] = [];
+        if (picked.length > 0) {
+          const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
+          const byWholeId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
+          for (const hit of picked) {
+            atoms.push({ ...toAtom(byWholeId.get(hit.place.id)!), found: hit.found, matched: hit.matched });
+          }
+        }
+        return { atoms, more: found.length > most };
+      }
+    }
+
     let left = FIND_READS;
     let stopped = false;
 
@@ -4616,7 +4759,7 @@ export class PostgresKernel implements Kernel {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = await seenRowOf(id);
-          if (row && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
+          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
         }
         these.sort(compareNameTier);
         for (const row of these) {
@@ -4648,7 +4791,7 @@ export class PostgresKernel implements Kernel {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = await seenRowOf(id);
-          if (row && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
+          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
         }
         these.sort(compareTextTier);
         for (const row of these) {
@@ -4658,14 +4801,7 @@ export class PostgresKernel implements Kernel {
     }
 
     // 3. SR2 + SR3 + CL4: near tier (one-edit Damerau-Levenshtein via `name_del`).
-    if (
-      within !== "text" &&
-      found.length <= most &&
-      !stopped &&
-      qCompLen >= NEAR_QUERY_MIN &&
-      qCompLen <= NEAR_QUERY_MAX &&
-      ![...qComp].some(ch => WORD_BREAKS.has(ch))
-    ) {
+    if (nearEligible && found.length <= most && !stopped) {
       const qNearChars = [...strippedQ];
       if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
         if (left <= 0) {
@@ -4688,7 +4824,7 @@ export class PostgresKernel implements Kernel {
             if (taken.has(id)) continue;
             taken.add(id);
             const row = await seenRowOf(id);
-            if (!row || ID_NAMED_TYPES.has(row.type)) continue;
+            if (!row || !matchesPlace(row.path) || ID_NAMED_TYPES.has(row.type)) continue;
             const matched = matchNearInName(row.name, qNearChars);
             if (matched.length === 0) continue;
             if (await visible(row)) these.push({ place: row, matched });

@@ -112,6 +112,16 @@ import {
   text,
   textOrNull,
 } from "./rules";
+import {
+  classifyNameMatch,
+  compareNameHits,
+  compareTextHits,
+  matchInName,
+  matchNearInName,
+  NAME_TIERS,
+  type NameTier,
+} from "./search-rank";
+export { matchInName, matchNearInName };
 import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
 import {
   extractText,
@@ -308,6 +318,9 @@ export function agentTrailEntryBytes(entry: AgentTrailInput): number {
 }
 
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
+/** SR13: internal candidate-path scope for `findAs` (`under` strictly below a folder; `outside` everything else including the folder itself). */
+export type FindPlace = { readonly under: Id } | { readonly outside: Id };
+
 export interface KernelReader {
   get(id: Id): Promise<Atom | null>;
   /** FL12, ST9: batched point lookup of up to `PAGE_LIMIT` atoms by ID, returned in requested order omitting missing IDs. */
@@ -348,6 +361,7 @@ export interface KernelReader {
     also?: (place: Place) => boolean | Promise<boolean>,
     from?: Id,
     within?: SearchIn,
+    place?: FindPlace,
   ): Promise<Found>;
   place(id: Id): Promise<Place | null>;
   /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
@@ -723,6 +737,11 @@ export const STATEMENTS = {
   findHolds: "select r.id as id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 limit ?2",
   findNear: "select id from name_del where del in (select value from json_each(?1)) limit ?2",
   findText: "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?1 order by t.rowid desc limit ?2",
+  // SR13: bounded subtree probe and point-lookup text filter for small-folder `first_in` searches.
+  findSubtreeProbe:
+    "select id, parent_id, path, name, type, system, urn, updated_at from atom indexed by atom_ix_path where path >= ?1 and path < ?2 order by path limit ?3",
+  findTextByIds:
+    "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?2 and +t.rowid in (select row from atom_text_row where id in (select value from json_each(?1))) order by t.rowid desc limit ?3",
   nameIndex: "select value from store where name = 'name_index'",
   // SC12: the ids below an atom whose names are in the full-text table, to take them out of it.
   textedBelow: `select id from name_row where id in (select id from atom where ${inSubtree(1)})`,
@@ -923,6 +942,8 @@ export class SqliteKernel implements Kernel {
   readonly #findHolds: Statement<{ id: string }, [string, number]>;
   readonly #findNear: Statement<{ id: string }, [string, number]>;
   readonly #findText: Statement<{ id: string }, [string, number]>;
+  readonly #findSubtreeProbe: Statement<Place & { urn: string | null; updated_at: string }, [string, string, number]>;
+  readonly #findTextByIds: Statement<{ id: string }, [string, string, number]>;
   readonly #nameIndexNow: Statement<{ value: string }, []>;
   readonly #textedBelow: Statement<{ id: string }, [string, string, string]>;
   readonly #nameOf: Statement<{ id: string; path: string; name: string; urn: string | null }, [string]>;
@@ -1038,6 +1059,8 @@ export class SqliteKernel implements Kernel {
     this.#findHolds = db.prepare(STATEMENTS.findHolds);
     this.#findNear = db.prepare(STATEMENTS.findNear);
     this.#findText = db.prepare(STATEMENTS.findText);
+    this.#findSubtreeProbe = db.prepare(STATEMENTS.findSubtreeProbe);
+    this.#findTextByIds = db.prepare(STATEMENTS.findTextByIds);
     this.#subtreeNames = db.prepare(STATEMENTS.subtreeNames);
     this.#textedBelow = db.prepare(STATEMENTS.textedBelow);
     this.#nameIndexNow = db.prepare(STATEMENTS.nameIndex);
@@ -1611,8 +1634,9 @@ export class SqliteKernel implements Kernel {
     also?: (place: Place) => boolean | Promise<boolean>,
     from?: Id,
     within: SearchIn = "all",
+    place?: FindPlace,
   ): Promise<Found> {
-    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within);
+    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place);
   }
 
   /**
@@ -3178,6 +3202,7 @@ export class SqliteKernel implements Kernel {
     also?: (place: Place) => boolean | Promise<boolean>,
     from?: Id,
     within: SearchIn = "all",
+    place?: FindPlace,
   ): Promise<Found> {
     const user = text(user_id, "user_id");
     if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
@@ -3198,6 +3223,28 @@ export class SqliteKernel implements Kernel {
     if (!who) return { atoms: [], more: false };
     // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
     if (!said.isWellFormed()) return { atoms: [], more: false };
+
+    // SR13: resolve optional candidate path scope (checked only on candidate rows, never ancestors).
+    let scopeRange: { lower: string; upper: string; mode: "under" | "outside" } | null = null;
+    if (place !== undefined) {
+      if ("under" in place) {
+        const sp = this.#place.get(text(place.under, "under"));
+        if (!sp) return { atoms: [], more: false };
+        const { lower, upper } = below(sp.path);
+        scopeRange = { lower, upper, mode: "under" };
+      } else {
+        const sp = this.#place.get(text(place.outside, "outside"));
+        if (sp) {
+          const { lower, upper } = below(sp.path);
+          scopeRange = { lower, upper, mode: "outside" };
+        }
+      }
+    }
+    const matchesPlace = (path: string): boolean => {
+      if (scopeRange === null) return true;
+      const inside = path >= scopeRange.lower && path < scopeRange.upper;
+      return scopeRange.mode === "under" ? inside : !inside;
+    };
 
     // Inside a transaction, what it wrote is in the full-text tables before they are read. The
     // marks stay: a part that is undone takes these rows with it, and they are written again at the end.
@@ -3243,24 +3290,112 @@ export class SqliteKernel implements Kernel {
       return holds;
     };
 
-    const isOwn = (place: Place): boolean => own !== undefined && place.path.split(SEPARATOR).includes(own);
-    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
-      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
-      [...a.name].length - [...b.name].length ||
-      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) =>
-      (isOwn(a) ? 0 : 1) - (isOwn(b) ? 0 : 1) ||
-      (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) => compareNameHits(a, b, own);
+    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) => compareTextHits(a, b, own);
 
     const accented = hasAccents(said);
     const qComp = accented ? fold(said) : strippedQ;
     const qCompLen = [...qComp].length;
+    const nearEligible =
+      within !== "text" &&
+      qCompLen >= NEAR_QUERY_MIN &&
+      qCompLen <= NEAR_QUERY_MAX &&
+      ![...qComp].some(ch => WORD_BREAKS.has(ch));
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
     const found: Hit[] = [];
     const taken = new Set<Id>();
+
+    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS descendants,
+    // score its descendants directly so > FIND_READS matches outside cannot hide them.
+    if (scopeRange !== null && scopeRange.mode === "under") {
+      const probed = this.#findSubtreeProbe.all(scopeRange.lower, scopeRange.upper, FIND_READS + 1);
+      if (probed.length <= FIND_READS) {
+        const candidates: (Place & { updated_at: string })[] = [];
+        const byId = new Map<Id, Place & { updated_at: string }>();
+        for (const raw of probed) {
+          if (!this.#indexed(raw.path, raw.urn) || ID_NAMED_TYPES.has(raw.type)) continue;
+          const row: Place & { updated_at: string } = {
+            id: raw.id,
+            parent_id: raw.parent_id,
+            path: raw.path,
+            name: raw.name,
+            type: raw.type,
+            system: raw.system,
+            updated_at: raw.updated_at,
+          };
+          candidates.push(row);
+          byId.set(row.id, row);
+        }
+
+        if (within !== "text") {
+          const buckets: Record<NameTier, { place: Place & { updated_at: string }; matched: MatchRange[] }[]> = {
+            equal: [],
+            begins: [],
+            word: [],
+            holds: [],
+          };
+          for (const row of candidates) {
+            const cls = classifyNameMatch(row.name, qComp, qCompLen, accented);
+            if (cls !== null) buckets[cls.tier].push({ place: row, matched: cls.matched });
+          }
+          for (const tier of NAME_TIERS) {
+            const bucket = buckets[tier];
+            if (bucket.length === 0) continue;
+            bucket.sort((a, b) => compareNameTier(a.place, b.place));
+            for (const item of bucket) {
+              if (taken.has(item.place.id)) continue;
+              taken.add(item.place.id);
+              if (await visible(item.place)) {
+                found.push({ place: item.place, found: "name", matched: item.matched });
+                if (found.length > most) break;
+              }
+            }
+            if (found.length > most) break;
+          }
+        }
+
+        if (within !== "names" && qWords.length > 0 && found.length <= most) {
+          const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
+          if (textIds.length > 0) {
+            const read = this.#findTextByIds.all(JSON.stringify(textIds), ftsQueryOfWords(qWords), FIND_READS + 1);
+            const these: (Place & { updated_at: string })[] = [];
+            for (const { id } of read) {
+              if (taken.has(id)) continue;
+              taken.add(id);
+              const row = byId.get(id);
+              if (row && (await visible(row))) these.push(row);
+            }
+            these.sort(compareTextTier);
+            for (const row of these) found.push({ place: row, found: "text", matched: [] });
+          }
+        }
+
+        if (nearEligible && found.length <= most) {
+          const qNearChars = [...strippedQ];
+          if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+            const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+            for (const row of candidates) {
+              if (taken.has(row.id)) continue;
+              const matched = matchNearInName(row.name, qNearChars);
+              if (matched.length === 0) continue;
+              taken.add(row.id);
+              if (await visible(row)) these.push({ place: row, matched });
+            }
+            these.sort((a, b) => compareNameTier(a.place, b.place));
+            for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
+          }
+        }
+
+        const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
+          ...toAtom(this.#get.get(hit.place.id)!),
+          found: hit.found,
+          matched: hit.matched,
+        }));
+        return { atoms, more: found.length > most };
+      }
+    }
+
     let left = FIND_READS;
     let stopped = false;
 
@@ -3294,7 +3429,7 @@ export class SqliteKernel implements Kernel {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = this.#seen.get(id);
-          if (row && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
+          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
         }
         these.sort(compareNameTier);
         for (const row of these) {
@@ -3321,7 +3456,7 @@ export class SqliteKernel implements Kernel {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = this.#seen.get(id);
-          if (row && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
+          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
         }
         these.sort(compareTextTier);
         for (const row of these) {
@@ -3331,14 +3466,7 @@ export class SqliteKernel implements Kernel {
     }
 
     // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
-    if (
-      within !== "text" &&
-      found.length <= most &&
-      !stopped &&
-      qCompLen >= NEAR_QUERY_MIN &&
-      qCompLen <= NEAR_QUERY_MAX &&
-      ![...qComp].some(ch => WORD_BREAKS.has(ch))
-    ) {
+    if (nearEligible && found.length <= most && !stopped) {
       const qNearChars = [...strippedQ];
       if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
         if (left <= 0) {
@@ -3356,7 +3484,7 @@ export class SqliteKernel implements Kernel {
             if (taken.has(id)) continue;
             taken.add(id);
             const row = this.#seen.get(id);
-            if (!row || ID_NAMED_TYPES.has(row.type)) continue;
+            if (!row || !matchesPlace(row.path) || ID_NAMED_TYPES.has(row.type)) continue;
             const matched = matchNearInName(row.name, qNearChars);
             if (matched.length === 0) continue;
             if (await visible(row)) these.push({ place: row, matched });
@@ -4371,12 +4499,13 @@ export class SqliteKernel implements Kernel {
     also: ((place: Place) => boolean | Promise<boolean>) | undefined,
     from: Id | undefined,
     within: SearchIn,
+    place: FindPlace | undefined,
   ): Promise<Found> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await this.#findAsInner(ctx.writeState, user_id, permission, sought, limit, also, from, within);
+        return await this.#findAsInner(ctx.writeState, user_id, permission, sought, limit, also, from, within, place);
       } catch (error) {
         throw nameOf(error);
       }
@@ -4384,7 +4513,7 @@ export class SqliteKernel implements Kernel {
     return await this.#runReading(
       async () => {
         try {
-          return await this.#findAsInner(null, user_id, permission, sought, limit, also, from, within);
+          return await this.#findAsInner(null, user_id, permission, sought, limit, also, from, within, place);
         } catch (error) {
           throw nameOf(error);
         }
@@ -4679,8 +4808,8 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
@@ -4743,8 +4872,8 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
+      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
@@ -5686,45 +5815,4 @@ export function asModel(kernel: Kernel): Model {
     async () => kernel.close(),
     async (after, limit) => kernel.changes(after, limit),
   );
-}
-
-/** SR6: maps a name-tier match (`needle` in folded or stripped form) back to UTF-16 ranges in `name`. */
-export function matchInName(name: string, needle: string, stripped: boolean, tier: "equal" | "begins" | "word" | "holds"): MatchRange[] {
-  if (tier === "equal") return name.length > 0 ? [[0, name.length]] : [];
-  const mapped = mapText(name, stripped);
-  if (tier === "begins") {
-    const r = mapRange(mapped, 0, needle.length);
-    return r === null ? [] : [r];
-  }
-  if (tier === "word") {
-    let prevBreak = false;
-    for (let i = 0; i < mapped.text.length; ) {
-      const cp = mapped.text.codePointAt(i)!;
-      const ch = String.fromCodePoint(cp);
-      const isBreak = WORD_BREAKS.has(ch);
-      if (i > 0 && prevBreak && !isBreak && mapped.text.startsWith(needle, i)) {
-        const r = mapRange(mapped, i, i + needle.length);
-        return r === null ? [] : [r];
-      }
-      prevBreak = isBreak;
-      i += cp > 0xffff ? 2 : 1;
-    }
-  }
-  const at = mapped.text.indexOf(needle);
-  if (at === -1) return [];
-  const r = mapRange(mapped, at, at + needle.length);
-  return r === null ? [] : [r];
-}
-
-/** SR2, SR6: verifies a candidate name has a word (3..25 chars) within 1 edit of `qNearChars`, returning its UTF-16 range in `name`. */
-export function matchNearInName(name: string, qNearChars: readonly string[]): MatchRange[] {
-  const mapped = mapText(name, true);
-  for (const span of nameWordSpans(mapped.text)) {
-    if (span.chars.length < NEAR_WORD_MIN || span.chars.length > NEAR_WORD_MAX) continue;
-    if (isOneEdit(span.chars, qNearChars)) {
-      const r = mapRange(mapped, span.start, span.end);
-      return r === null ? [] : [r];
-    }
-  }
-  return [];
 }

@@ -385,3 +385,222 @@ describe("an index made wrong answers no secret (SC10)", () => {
     }
   });
 });
+
+describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => {
+  test("SR13: inside first, second part equals unscoped minus subtree, folder itself in second part, non-folder valid, malformed refused", async () => {
+    clockMs += 5000;
+    const focusFolder = (await kernel.create({ parent_id: work, doc: { name: "Focus5aReport", type: "atom.folder" } })).id;
+    const focusChild = (await kernel.create({ parent_id: focusFolder, doc: { name: "Focus5aReport Inside", type: "atom" } })).id;
+    const focusDoc = (await kernel.create({ parent_id: focusFolder, doc: { name: "Inside Only Item", type: "atom" } })).id;
+    const outsideDoc = (await kernel.create({ parent_id: work, doc: { name: "Focus5aReport Outside", type: "atom" } })).id;
+    try {
+      // Unscoped search unchanged (no `inside` / `inside_more`).
+      const plain = await ask({ q: "Focus5aReport" }, as(alice));
+      expect(plain.status).toBe(200);
+      expect(Object.keys(plain.body).sort()).toEqual(["atoms", "more"]);
+
+      // Scoped search: inside first, then outside (including `focusFolder` itself).
+      const scoped = await ask({ q: "Focus5aReport", first_in: focusFolder }, as(alice));
+      expect(scoped.status).toBe(200);
+      expect(Object.keys(scoped.body).sort()).toEqual(["atoms", "inside", "inside_more", "more"]);
+      expect(scoped.body.inside).toBe(1);
+      expect(scoped.body.inside_more).toBe(false);
+      expect(scoped.body.atoms[0].id).toBe(focusChild);
+      const restIds = scoped.body.atoms.slice(scoped.body.inside).map((a: { id: Id }) => a.id);
+      const expectedRest = plain.body.atoms.map((a: { id: Id }) => a.id).filter((id: Id) => id !== focusChild);
+      expect(restIds).toEqual(expectedRest);
+      expect(restIds).toContain(focusFolder);
+      expect(restIds).toContain(outsideDoc);
+
+      // Independent `limit` applies to each part separately.
+      const limited = await ask({ q: "Focus5aReport", first_in: focusFolder, limit: 1 }, as(alice));
+      expect(limited.status).toBe(200);
+      expect(limited.body.inside).toBe(1);
+      expect(limited.body.atoms).toHaveLength(2);
+      expect(limited.body.more).toBe(true);
+
+      // Readable non-folder atom is valid -> inside: 0, inside_more: false.
+      const leaf = await ask({ q: "Focus5aReport", first_in: focusDoc }, as(alice));
+      expect(leaf.status).toBe(200);
+      expect(leaf.body.inside).toBe(0);
+      expect(leaf.body.inside_more).toBe(false);
+
+      // Malformed `first_in` -> 400 input.invalid.
+      for (const bad of ["", 123, null, ["x"], "bad\u0000id"]) {
+        const res = await ask({ q: "quart", first_in: bad }, as(alice));
+        expect([bad, res.status, res.body.error]).toEqual([bad, 400, "input.invalid"]);
+      }
+    } finally {
+      await kernel.remove(focusFolder);
+      await kernel.remove(outsideDoc);
+    }
+  });
+
+  test("SR13, W3, W14, A33, AG3: refusals are one 404 before any search runs; tokens and agents enforced; 11th request is 429", async () => {
+    clockMs += 5000;
+    const privFolder = (await kernel.create({ parent_id: null, doc: { name: "Priv5a", type: "atom.folder" } })).id;
+    const rbac = (await kernel.byUrn("rbac"))!.id;
+    const privList = (await kernel.create({ parent_id: rbac, doc: { name: privFolder, type: "atom.rbac" } })).id;
+    const sysFolder = (await kernel.byUrn("system"))!.id;
+    const sessionsFolder = (await kernel.byUrn("sessions"))!.id;
+    const signInFolder = (await kernel.byUrn("settings/sign-in"))!.id;
+
+    // Spy on `tx.findAs` via a separate tiny server instance would need wrapping; instead verify zero search index
+    // queries run on refusal by also passing a > 8-word `q`? No, `findAs` checks word count inside `findAs`!
+    // Passing a 9-word `q` returns 400 ONLY if `findAs` was called, whereas refusing `first_in` BEFORE `findAs` returns 404!
+    const nineWords = "one two three four five six seven eight nine";
+    const missingRes = await ask({ q: nineWords, first_in: "no-such-id-0" }, as(alice));
+    const privRes = await ask({ q: nineWords, first_in: privFolder }, as(alice));
+    const secretRes = await ask({ q: nineWords, first_in: sessionsFolder }, as(root));
+    const govSecretRes = await ask({ q: nineWords, first_in: privList }, as(alice));
+    for (const [label, res] of [
+      ["missing", missingRes],
+      ["unreadable", privRes],
+      ["secret", secretRes],
+      ["governed-secret", govSecretRes],
+    ] as const) {
+      expect([label, res.status, res.body]).toEqual([label, 404, { error: "atom.not_found" }]);
+    }
+
+    // Atom-bound token (including place-bound agent) -> 403 permission.denied.
+    const bound = await ask({ q: "quart", first_in: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [work] } });
+    expect([bound.status, bound.body]).toEqual([403, { error: "permission.denied", permission: "atom.get" }]);
+
+    // Unbound token without `system.get` -> 404 on `system`; with `system.get` -> 200.
+    const noSys = await ask({ q: "nested", first_in: sysFolder }, { as: root, token: { permissions: ["atom.get"] } });
+    expect([noSys.status, noSys.body]).toEqual([404, { error: "atom.not_found" }]);
+    const withSys = await ask({ q: "nested", first_in: sysFolder }, { as: root, token: { permissions: ["atom.get", "system.get"] } });
+    expect(withSys.status).toBe(200);
+
+    // Agent with `settings/sign-in` gets 404 before searching (proven via `nineWords`).
+    // Also verify an unreadable parent above a granted subfolder returns 404.
+    const parentUnreadable = (await kernel.create({ parent_id: null, doc: { name: "UnreadableParent5a", type: "atom.folder" } })).id;
+    const childGranted = (await kernel.create({ parent_id: parentUnreadable, doc: { name: "GrantedChild5a", type: "atom.folder" } })).id;
+    const pList = (await kernel.create({ parent_id: rbac, doc: { name: parentUnreadable, type: "atom.rbac" } })).id;
+    const cList = (await kernel.create({ parent_id: rbac, doc: { name: childGranted, type: "atom.rbac" } })).id;
+    const finderRole = (await kernel.child((await kernel.byUrn("roles"))!.id, "finder"))!;
+    const cGrant = (await kernel.create({ parent_id: cList, doc: { name: alice, type: "atom.rbac.user", role_id: finderRole.id } })).id;
+    try {
+      const childUnderHiddenParent = await ask({ q: nineWords, first_in: childGranted }, as(alice));
+      expect([childUnderHiddenParent.status, childUnderHiddenParent.body]).toEqual([404, { error: "atom.not_found" }]);
+    } finally {
+      if (await kernel.get(cGrant)) await kernel.remove(cGrant);
+      if (await kernel.get(parentUnreadable)) await kernel.remove(parentUnreadable);
+      if (await kernel.get(cList)) await kernel.remove(cList);
+      if (await kernel.get(pList)) await kernel.remove(pList);
+    }
+
+    let agRootId: Id = "";
+    const agentSignIn = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+      askedBy: () => ({
+        user: agRootId,
+        how: "token",
+        scope: { token: "ag-tok", permissions: ["atom.get", "system.get"], atoms: null },
+        agent: { id: "ag-1", owner: agRootId },
+      }),
+    });
+    try {
+      const k2 = agentSignIn.kernel;
+      agRootId = (await k2.byUrn("user/root"))!.id;
+      const agWork = (await k2.create({ parent_id: null, doc: { name: "AgWork", type: "atom.folder" } })).id;
+      const agRbac = (await k2.byUrn("rbac"))!.id;
+      const agOwner = (await k2.byUrn("role/owner"))!.id;
+      const agList = (await k2.create({ parent_id: agRbac, doc: { name: agWork, type: "atom.rbac" } })).id;
+      await k2.create({ parent_id: agList, doc: { name: agRootId, type: "atom.rbac.user", role_id: agOwner } });
+      const agSignIn = (await k2.byUrn("settings/sign-in"))!.id;
+      const rSignIn = await fetch(`http://127.0.0.1:${agentSignIn.port}${S}`, {
+        method: "POST",
+        headers: { host: `localhost:${agentSignIn.port}`, "content-type": "application/json" },
+        body: JSON.stringify({ q: nineWords, first_in: agSignIn }),
+      });
+      expect([rSignIn.status, await rSignIn.json()]).toEqual([404, { error: "atom.not_found" }]);
+      const rOk = await fetch(`http://127.0.0.1:${agentSignIn.port}${S}`, {
+        method: "POST",
+        headers: { host: `localhost:${agentSignIn.port}`, "content-type": "application/json" },
+        body: JSON.stringify({ q: "AgWork", first_in: agWork }),
+      });
+      expect(rOk.status).toBe(200);
+    } finally {
+      await agentSignIn.stop();
+    }
+
+    // One `first_in` search counts as 1 toward SR11's 10/s limit (10 pass, 11th is 429).
+    clockMs += 5000;
+    const rateUser = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "rate5a@atom.test", type: "atom.user" } })).id;
+    const list = (await kernel.child(rbac, work))!;
+    const role = (await kernel.child((await kernel.byUrn("roles"))!.id, "finder"))!;
+    const grant = (await kernel.create({ parent_id: list.id, doc: { name: rateUser, type: "atom.rbac.user", role_id: role.id } })).id;
+    try {
+      for (let i = 0; i < 10; i++) {
+        expect((await ask({ q: "quart", first_in: work }, as(rateUser))).status).toBe(200);
+      }
+      const eleventh = await ask({ q: "quart", first_in: work }, as(rateUser));
+      expect(eleventh.status).toBe(429);
+      expect(eleventh.body.error).toBe("search.too_many");
+    } finally {
+      if (await kernel.get(grant)) await kernel.remove(grant);
+      if (await kernel.get(rateUser)) await kernel.remove(rateUser);
+      if (await kernel.get(privFolder)) await kernel.remove(privFolder);
+      if (await kernel.get(privList)) await kernel.remove(privList);
+    }
+    void signInFolder;
+  });
+
+  test("SR13: > 1,000 matches outside + 1 inside found (name and text); 1,000/1,001 descendants and hidden subfolder match", async () => {
+    clockMs += 5000;
+    const insideDir = (await kernel.create({ parent_id: work, doc: { name: "InsideSmall", type: "atom.folder" } })).id;
+    const hiddenSub = (await kernel.create({ parent_id: insideDir, doc: { name: "HiddenInSmall", type: "atom.folder" } })).id;
+    const floodDir = (await kernel.create({ parent_id: work, doc: { name: "FloodOutside", type: "atom.folder" } })).id;
+    const rbac = (await kernel.byUrn("rbac"))!.id;
+    // Empty grant list on `hiddenSub` hides it from `alice`.
+    const hiddenList = (await kernel.create({ parent_id: rbac, doc: { name: hiddenSub, type: "atom.rbac" } })).id;
+    try {
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 1005; i++) {
+          await tx.create({ parent_id: floodDir, doc: { name: `flood5a-${i}.txt`, type: "atom.file.text", text: "floodneedle5a outside" } });
+        }
+      });
+      const hit = (await kernel.create({ parent_id: insideDir, doc: { name: "flood5a-inside.txt", type: "atom.file.text", text: "floodneedle5a inside" } })).id;
+      const hiddenHit = (await kernel.create({ parent_id: hiddenSub, doc: { name: "flood5a-hidden.txt", type: "atom.file.text", text: "floodneedle5a hidden" } })).id;
+
+      const byName = await ask({ q: "flood5a", first_in: insideDir, in: "names" }, as(alice));
+      expect(byName.status).toBe(200);
+      expect(byName.body.inside).toBe(1);
+      expect(byName.body.inside_more).toBe(false);
+      expect(byName.body.atoms[0].id).toBe(hit);
+      expect(byName.body.atoms.map((a: { id: Id }) => a.id)).not.toContain(hiddenHit);
+
+      const byText = await ask({ q: "floodneedle5a", first_in: insideDir, in: "text" }, as(alice));
+      expect(byText.status).toBe(200);
+      expect(byText.body.inside).toBe(1);
+      expect(byText.body.inside_more).toBe(false);
+      expect(byText.body.atoms[0].id).toBe(hit);
+      expect(byText.body.atoms.map((a: { id: Id }) => a.id)).not.toContain(hiddenHit);
+
+      // 1,000 and 1,001 descendants (including hidden atoms): `inside_more` stays false on miss.
+      const boundary = (await kernel.create({ parent_id: work, doc: { name: "Boundary1k", type: "atom.folder" } })).id;
+      const boundaryHidden = (await kernel.create({ parent_id: boundary, doc: { name: "BoundaryHidden", type: "atom.folder" } })).id;
+      const bList = (await kernel.create({ parent_id: rbac, doc: { name: boundaryHidden, type: "atom.rbac" } })).id;
+      try {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 999; i++) {
+            await tx.create({ parent_id: boundaryHidden, doc: { name: `bh-${i}`, type: "atom" } });
+          }
+        });
+        const at1000 = await ask({ q: "nohit5a", first_in: boundary }, as(alice));
+        expect([at1000.status, at1000.body.inside, at1000.body.inside_more]).toEqual([200, 0, false]);
+
+        await kernel.create({ parent_id: boundaryHidden, doc: { name: "bh-999", type: "atom" } });
+        const at1001 = await ask({ q: "nohit5a", first_in: boundary }, as(alice));
+        expect([at1001.status, at1001.body.inside, at1001.body.inside_more]).toEqual([200, 0, false]);
+      } finally {
+        await kernel.remove(boundary);
+        if (await kernel.get(bList)) await kernel.remove(bList);
+      }
+    } finally {
+      await kernel.remove(insideDir);
+      await kernel.remove(floodDir);
+      if (await kernel.get(hiddenList)) await kernel.remove(hiddenList);
+    }
+  });
+});
