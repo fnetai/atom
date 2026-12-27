@@ -22,10 +22,10 @@ import {
   parseFailedTests,
   parseIdleOutput,
   parseInnerArgs,
-  saveFailedShardLog,
   shardTestFiles,
   shortTmpRoot,
   topSlowestFiles,
+  trySaveFailedShardLog,
   type FailedShardLog,
   type FailedTestEntry,
   type FileTiming,
@@ -239,12 +239,16 @@ async function main(): Promise<void> {
         let failedLog: FailedShardLog | null = null;
         if (res.code !== 0) {
           failedTests = parseFailedTests(combined);
-          const logPath = saveFailedShardLog(tmpBase, os, `suite-shard-${idx + 1}`, combined);
-          failedLog = { label: `suite shard ${idx + 1}/${shards.length}`, logPath };
+          const shardLabel = `suite shard ${idx + 1}/${shards.length}`;
           note(
             os,
-            `suite shard ${idx + 1}/${shards.length} FAILED (exit ${res.code}, ${parsed.pass} pass, ${parsed.fail} fail, ${formatDuration(res.ms)}, log=${logPath})\n${combined}`,
+            `${shardLabel} FAILED (exit ${res.code}, ${parsed.pass} pass, ${parsed.fail} fail, ${formatDuration(res.ms)})\n${combined}`,
           );
+          const logPath = trySaveFailedShardLog(tmpBase, os, `suite-shard-${idx + 1}`, combined, msg => note(os, msg));
+          if (logPath !== null) {
+            failedLog = { label: shardLabel, logPath };
+            note(os, `${shardLabel} log=${logPath}`);
+          }
         } else {
           note(
             os,
@@ -393,9 +397,12 @@ async function main(): Promise<void> {
         let failedLog: FailedShardLog | null = null;
         if (res.code !== 0) {
           failedTests = parseFailedTests(combined);
-          const logPath = saveFailedShardLog(tmpBase, os, label, combined);
-          failedLog = { label, logPath };
-          note(os, `${label} FAILED (exit ${res.code}, ${formatDuration(res.ms)}, log=${logPath})\n${combined}`);
+          note(os, `${label} FAILED (exit ${res.code}, ${formatDuration(res.ms)})\n${combined}`);
+          const logPath = trySaveFailedShardLog(tmpBase, os, label, combined, msg => note(os, msg));
+          if (logPath !== null) {
+            failedLog = { label, logPath };
+            note(os, `${label} log=${logPath}`);
+          }
         } else {
           note(os, `${label} ok (${parsed.pass} pass, ${formatDuration(res.ms)})`);
         }

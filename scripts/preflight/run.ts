@@ -23,8 +23,8 @@ import {
   parseDockerFreeMb,
   parseLaunchServicesCheckOutput,
   parsePreflightArgs,
-  saveFailedShardLog,
   shortTmpRoot,
+  trySaveFailedShardLog,
   type GatedLegResult,
   type OsPreflightResult,
   type PreflightOptions,
@@ -193,21 +193,24 @@ async function runMacOsLeg(opts: PreflightOptions): Promise<OsPreflightResult> {
     { streamStderr: true, trackChild: true },
   );
   const parsed = extractPreflightJson(res.stdout);
+  const saveHostLog = (os: "macos" | "linux", content: string) =>
+    trySaveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), os, "leg", content, msg => process.stderr.write(`[${os}] ${msg}\n`));
   if (parsed !== null) {
     if (res.code !== 0) parsed.ok = false;
     if (!parsed.ok && (parsed.failedLogs?.some(l => !existsSync(l.logPath)) || !parsed.failedLogs?.length)) {
-      const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "macos", "leg", res.stderr || res.stdout);
-      parsed.failedLogs = [...(parsed.failedLogs ?? []).filter(l => existsSync(l.logPath)), { label: "macos leg", logPath: hostLog }];
+      const hostLog = saveHostLog("macos", res.stderr || res.stdout);
+      const kept = (parsed.failedLogs ?? []).filter(l => existsSync(l.logPath));
+      parsed.failedLogs = hostLog !== null ? [...kept, { label: "macos leg", logPath: hostLog }] : kept;
     }
     return parsed;
   }
-  const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "macos", "leg", res.stderr || res.stdout);
+  const hostLog = saveHostLog("macos", res.stderr || res.stdout);
   return {
     os: "macos",
     ok: false,
     ms: res.ms,
     slowestFiles: [],
-    failedLogs: [{ label: "macos leg", logPath: hostLog }],
+    failedLogs: hostLog !== null ? [{ label: "macos leg", logPath: hostLog }] : [],
     error: `inner runner exited ${res.code} without JSON report`,
   };
 }
@@ -242,22 +245,24 @@ async function runLinuxLeg(opts: PreflightOptions, activeContainers: Set<string>
       { streamStderr: true, trackChild: true },
     );
     const parsed = extractPreflightJson(res.stdout);
+    const saveLinuxHostLog = (content: string) =>
+      trySaveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "linux", "leg", content, msg => process.stderr.write(`[linux] ${msg}\n`));
     if (parsed !== null) {
       if (res.code !== 0) parsed.ok = false;
       if (!parsed.ok) {
         // Docker runs with `--rm`, so container temp paths vanish when the leg ends: persist full output on the host.
-        const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "linux", "leg", res.stderr || res.stdout);
-        parsed.failedLogs = [{ label: "linux leg", logPath: hostLog }];
+        const hostLog = saveLinuxHostLog(res.stderr || res.stdout);
+        parsed.failedLogs = hostLog !== null ? [{ label: "linux leg", logPath: hostLog }] : [];
       }
       return parsed;
     }
-    const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "linux", "leg", res.stderr || res.stdout);
+    const hostLog = saveLinuxHostLog(res.stderr || res.stdout);
     return {
       os: "linux",
       ok: false,
       ms: res.ms,
       slowestFiles: [],
-      failedLogs: [{ label: "linux leg", logPath: hostLog }],
+      failedLogs: hostLog !== null ? [{ label: "linux leg", logPath: hostLog }] : [],
       error: `docker leg exited ${res.code} without JSON report`,
     };
   } finally {

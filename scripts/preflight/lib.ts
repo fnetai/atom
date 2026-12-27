@@ -405,6 +405,7 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
   let currentFile = "(unknown)";
   let pendingError: string | null = null;
   let fallbackLine: string | null = null;
+  let lastFailed: FailedTestEntry | null = null;
   for (const rawLine of clean.split("\n")) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -415,21 +416,30 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
       currentFile = header[1]!;
       pendingError = null;
       fallbackLine = null;
+      lastFailed = null;
       continue;
     }
     const passLine = /^(?:\(pass\)|✓)\s+.*\[(\d+(?:\.\d+)?)ms\]$/.exec(line);
     if (passLine || /^\(skip\)\s+/.test(line)) {
       pendingError = null;
       fallbackLine = null;
+      lastFailed = null;
+      continue;
+    }
+    // Bun prints `^ this test timed out after ...` right after the `(fail)` line: attach it there.
+    if (lastFailed !== null && /^\^\s+.*timed out/i.test(line)) {
+      lastFailed.error = lastFailed.error === "(no error line captured)" ? line : `${lastFailed.error} (${line})`;
+      lastFailed = null;
       continue;
     }
     const failLine = /^(?:\(fail\)|✗)\s+(.+?)(?:\s+\[\d+(?:\.\d+)?ms\])?$/.exec(line);
     if (failLine) {
-      failed.push({
+      lastFailed = {
         file: currentFile,
         title: failLine[1]!.trim(),
         error: pendingError ?? fallbackLine ?? "(no error line captured)",
-      });
+      };
+      failed.push(lastFailed);
       pendingError = null;
       fallbackLine = null;
       continue;
@@ -437,8 +447,10 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
     if (/^\d+\s+pass$|\d+\s+fail$|\d+\s+skip$|^Ran\s+\d+\s+test|^bun test\s+v/.test(line)) {
       pendingError = null;
       fallbackLine = null;
+      lastFailed = null;
       continue;
     }
+    lastFailed = null;
     if (pendingError === null && /^(?:error:|(?:[A-Za-z]*Error):|Timed out|Killed)/i.test(line)) {
       pendingError = line;
     } else if (fallbackLine === null && !/^\^+$|^at\s+/.test(line)) {
@@ -455,6 +467,23 @@ export function saveFailedShardLog(tmpBase: string, os: PreflightOs, label: stri
   const logPath = join(dir, `${os}-${safeLabel}.log`);
   writeFileSync(logPath, content.endsWith("\n") ? content : `${content}\n`, "utf8");
   return logPath;
+}
+
+/** Best-effort wrapper around `saveFailedShardLog`: reports write failures in one line instead of throwing. */
+export function trySaveFailedShardLog(
+  tmpBase: string,
+  os: PreflightOs,
+  label: string,
+  content: string,
+  onWarn: (message: string) => void,
+): string | null {
+  try {
+    return saveFailedShardLog(tmpBase, os, label, content);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    onWarn(`failed to save ${label} log: ${msg}`);
+    return null;
+  }
 }
 
 /** Formats per-OS failed test details and temp log paths to print right above `Preflight FAIL`. */
