@@ -2229,6 +2229,17 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       const hcNoop = String(
         (await agentApi(agKey, "PATCH", `/api/v1/atoms/${noopFile}`, { doc: { name: "same.txt", type: "atom.file.text", text: "unchanged" } })).body.held_call.id,
       );
+      const mvFolder = String(
+        (await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "MoveBox", type: "atom.folder" } })).body.id,
+      );
+      const mvDest = String(
+        (await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "MoveDest", type: "atom.folder" } })).body.id,
+      );
+      await userApi("POST", "/api/v1/atoms", { parent_id: mvFolder, doc: { name: "Kid1", type: "atom" } });
+      await userApi("POST", "/api/v1/atoms", { parent_id: mvFolder, doc: { name: "Kid2", type: "atom" } });
+      const hcMvBox = String(
+        (await agentApi(agKey, "POST", `/api/v1/atoms/${mvFolder}/move`, { parent_id: mvDest })).body.held_call.id,
+      );
 
       await resize(page!, 1280, 800, false, "light");
       await page!.go(`${origin}/`);
@@ -2286,6 +2297,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // 4) No-op update is never silent.
       await page!.go(`${origin}/waiting/${hcNoop}`);
       expect(await page!.until(`document.querySelector(".held-detail .held-more-note")?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nothingWouldChange)}`)).toBe(true);
+
+      // 4b) Held folder move displays readable child count in both title and card Inside row.
+      await page!.go(`${origin}/waiting/${hcMvBox}`);
+      expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("and 2 atoms inside it") === true`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`)).toContain("2 atoms inside");
 
       // 5) Footer button bounding rects stay identical before & after held /me/asks/:id load at 1280 and 390!
       for (const [w, h, mobile] of [[1280, 800, false], [390, 844, true]] as const) {

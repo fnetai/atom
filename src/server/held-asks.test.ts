@@ -859,4 +859,67 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
       await env.atom.stop();
     }
   });
+
+  test("AG14: held move counts only readable descendants, flags hidden items without numbers, and marks uncounted holds", async () => {
+    const { formatHeldAskItem } = await import("./agents/held-asks");
+    const { recordAsker } = await import("./asker");
+    const env = await makeEnv();
+    try {
+      const folder = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "mv-root", type: "atom.folder" } } })).body.id as Id;
+      const dest = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "mv-dest", type: "atom.folder" } } })).body.id as Id;
+      const readableKid = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: folder, doc: { name: "open-kid", type: "atom" } } })).body.id as Id;
+      const secretFolder = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: folder, doc: { name: "owner-only", type: "atom.folder" } } })).body.id as Id;
+      // Grant owner alone on secretFolder under `rbac` so `env.other` cannot read secretFolder or its child.
+      const rbac = (await env.atom.kernel.byUrn("rbac"))!;
+      const ownerRole = (await env.atom.kernel.byUrn("role/owner"))!;
+      const adminGroup = (await env.atom.kernel.byUrn("group/administrators"))!;
+      await env.atom.kernel.transaction(async tx => {
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: secretFolder, type: "atom.rbac" } });
+        await tx.create({ parent_id: list.id, doc: { name: env.owner.userId, type: "atom.rbac.user", role_id: ownerRole.id } });
+        await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      });
+      await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: secretFolder, doc: { name: "hidden-kid", type: "atom" } } });
+      expect(readableKid).toBeTruthy();
+
+      const ag = await env.makeAgent(env.owner, { name: "mv-reader-ag" });
+      const mvHeld = await env.req("POST", `/api/v1/atoms/${folder}/move`, { token: ag.token, body: { parent_id: dest } });
+      expect(mvHeld.status).toBe(202);
+      const hcId = mvHeld.body.held_call.id as Id;
+      const hcAtom = (await env.atom.kernel.get(hcId))!;
+
+      // Owner reads all descendants (readableKid + secretFolder + hidden-kid = 3).
+      const ownerFull = (await env.req("GET", `/api/v1/me/asks/${hcId}`, { session: env.owner })).body as {
+        ask: { touch: { descendants?: number; descendants_hidden?: boolean; descendants_uncounted?: boolean } };
+      };
+      expect(ownerFull.ask.touch.descendants).toBe(3);
+      expect(ownerFull.ask.touch.descendants_hidden).toBeUndefined();
+      expect(ownerFull.ask.touch.descendants_uncounted).toBeUndefined();
+
+      // Second reader who cannot read secretFolder sees ONLY readable count + boolean hidden flag (no hidden number).
+      const otherAsker = recordAsker({ user: env.other.userId, how: "session", session: "s-other" });
+      const otherView = (await formatHeldAskItem(env.atom.kernel, otherAsker, hcAtom, hcAtom.doc as unknown as import("./agents/held").HeldCallDoc, "mv-reader-ag", { pagesLeft: 5, perItemPages: 5 })) as {
+        touch: { descendants?: number; descendants_hidden?: boolean; descendants_uncounted?: boolean };
+      };
+      expect(otherView.touch.descendants).toBe(1);
+      expect(otherView.touch.descendants_hidden).toBe(true);
+      expect(JSON.stringify(otherView)).not.toContain("hidden-kid");
+      expect(JSON.stringify(otherView)).not.toContain("owner-only");
+
+      // Older held move stored without snapshot count fields exposes descendants_uncounted and no descendants count.
+      const ownerAsker = recordAsker({ user: env.owner.userId, how: "session", session: "s-owner" });
+      const rawDoc = hcAtom.doc as unknown as import("./agents/held").HeldCallDoc;
+      const legacySnap = { ...rawDoc.snapshot };
+      delete legacySnap.descendants;
+      delete legacySnap.descendants_more;
+      delete legacySnap.newest_change;
+      const legacyView = (await formatHeldAskItem(env.atom.kernel, ownerAsker, hcAtom, { ...rawDoc, snapshot: legacySnap }, "mv-reader-ag", { pagesLeft: 5, perItemPages: 5 })) as {
+        touch: { descendants?: number; descendants_hidden?: boolean; descendants_uncounted?: boolean };
+      };
+      expect(legacyView.touch.descendants).toBeUndefined();
+      expect(legacyView.touch.descendants_hidden).toBeUndefined();
+      expect(legacyView.touch.descendants_uncounted).toBe(true);
+    } finally {
+      await env.atom.stop();
+    }
+  });
 });

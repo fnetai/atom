@@ -302,6 +302,8 @@ async function executeOneAnswer(
       const fromParent = snap.from_parent === null ? null : String(snap.from_parent);
       const atom = await tx.get(atomId);
       const to = await tx.get(toParent);
+      const checkSubtree = snap.descendants !== undefined && snap.newest_change !== undefined;
+      const summary = atom !== null && checkSubtree ? await tx.subtreeSummary(atomId, HELD_SUBTREE_COUNT_CAP) : null;
       if (
         atom === null ||
         to === null ||
@@ -309,7 +311,12 @@ async function executeOneAnswer(
         atom.parent_id !== fromParent ||
         (snap.from_path !== undefined && atom.path.join("/") !== String(snap.from_path)) ||
         to.revision !== Number(snap.to_revision) ||
-        (snap.to_path !== undefined && to.path.join("/") !== String(snap.to_path))
+        (snap.to_path !== undefined && to.path.join("/") !== String(snap.to_path)) ||
+        (checkSubtree &&
+          (summary === null ||
+            summary.count !== Number(snap.descendants) ||
+            summary.more !== Boolean(snap.descendants_more) ||
+            summary.newestChange !== Number(snap.newest_change)))
       ) {
         return { kind: "stale", body: await markEnd("stale") };
       }

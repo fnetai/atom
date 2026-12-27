@@ -392,11 +392,23 @@ export async function formatHeldAskItem(
     targetAtom = await readableAtom(kernel, asker, snap.atom_id);
     fromAtom = await readableAtom(kernel, asker, snap.from_parent);
     toAtom = await readableAtom(kernel, asker, snap.to_parent);
+    const hasMoveCount = snap.descendants !== undefined && snap.newest_change !== undefined;
     if (targetAtom !== null) {
       touch.atom = atomRef(targetAtom);
       const path = await readablePath(kernel, asker, targetAtom.parent_id);
       if (path.steps.length > 0) touch.path = path.steps;
       if (path.truncated) touch.path_more = true;
+      if (!hasMoveCount) {
+        touch.descendants_uncounted = true;
+      } else {
+        const { descendants, more } = await countReadableSubtree(targetAtom.id, false);
+        touch.descendants = descendants;
+        if (more) touch.descendants_more = true;
+        if (!more) {
+          const liveSummary = await kernel.subtreeSummary(targetAtom.id, HELD_SUBTREE_COUNT_CAP);
+          if (liveSummary !== null && (liveSummary.more || liveSummary.count - 1 > descendants)) touch.descendants_hidden = true;
+        }
+      }
     }
     if (fromAtom !== null) {
       touch.from = atomRef(fromAtom);

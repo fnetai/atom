@@ -52,6 +52,8 @@ export interface HeldTouch {
   items?: HeldTouchAtom[];
   descendants?: number;
   descendants_more?: boolean;
+  descendants_hidden?: boolean;
+  descendants_uncounted?: boolean;
   flow?: string;
   version?: string;
   entry?: string;
@@ -95,6 +97,12 @@ export function heldAtomLabel(a: HeldTouchAtom, d?: string | null): string {
   return d && a.id === d ? "My Atoms" : a.type === "atom.user.directory" ? "Someone else" : a.name;
 }
 
+function insideSuffix(t: HeldTouch): string | undefined {
+  const n = t.descendants ?? 0;
+  if (t.descendants_more) return `and more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`;
+  return n === 1 ? "and 1 atom inside it" : n > 1 ? `and ${n.toLocaleString("en")} atoms inside it` : undefined;
+}
+
 export function heldCallSentenceParts(i: HeldCallItem, d?: string | null): HeldSentenceParts {
   const who = i.agent.name;
   const t = i.touch;
@@ -102,19 +110,16 @@ export function heldCallSentenceParts(i: HeldCallItem, d?: string | null): HeldS
   if (a === "create" && t.copy) {
     const verb = "wants to copy";
     if (!t.source) return { who, verb, fallback: "an atom you can’t see" };
-    const n = t.descendants ?? 0;
-    const suffix = t.descendants_more
-      ? `and more than ${(n >= 10_000 ? 10_000 : n).toLocaleString("en")} atoms inside it`
-      : n === 1
-        ? "and 1 atom inside it"
-        : n > 1
-          ? `and ${n.toLocaleString("en")} atoms inside it`
-          : undefined;
+    const suffix = insideSuffix(t);
     return { who, verb, target: heldAtomLabel(t.source, d), ...(suffix ? { suffix } : {}) };
   }
   const verb = `wants to ${a}`;
   if (a === "create") return t.name ? { who, verb, target: t.name } : { who, verb, fallback: "a new atom" };
   if (a === "run" || a === "message") return t.flow ? { who, verb, target: t.flow } : { who, verb, fallback: a === "run" ? "a flow" : "a run" };
+  if (a === "move" && t.atom) {
+    const suffix = insideSuffix(t);
+    return { who, verb, target: heldAtomLabel(t.atom, d), ...(suffix ? { suffix } : {}) };
+  }
   return t.atom ? { who, verb, target: heldAtomLabel(t.atom, d) } : { who, verb, fallback: "an atom you can’t see" };
 }
 

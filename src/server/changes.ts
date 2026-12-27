@@ -580,6 +580,7 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined && to !== null) {
     if ((await matchesHold(kernel, asker, { action: "move", atom, to })) !== null) {
       const ctx = held ?? { door: "api", meta: parseHeldMeta(body, undefined, Date.now()), now: Date.now() };
+      const summary = await kernel.subtreeSummary(atom.id, HELD_SUBTREE_COUNT_CAP);
       return await keepHeldCall(
         kernel,
         asker,
@@ -595,6 +596,9 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
             to_parent: to.id,
             to_revision: to.revision,
             to_path: to.path.join("/"),
+            descendants: summary?.count ?? 0,
+            descendants_more: summary?.more ?? false,
+            newest_change: summary?.newestChange ?? 0,
           },
           meta: ctx.meta,
         },

@@ -293,6 +293,8 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
   }
 
   if (item.action === "move") {
+    const desc = t.descendants ?? 0;
+    const showInside = Boolean(t.atom && !t.descendants_uncounted && (desc > 0 || t.descendants_more));
     return (
       <div class="held-touch">
         <div class="held-touch-head">
@@ -316,8 +318,13 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
               label: WAITING_WORDS.toPlace,
               value: t.to_path && t.to_path.length > 0 ? <PathLine steps={t.to_path} truncated={t.to_path_more} myDir={myDir} /> : <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
             },
+            showInside
+              ? { key: "inside", label: WAITING_WORDS.insideLabel, value: <span>{WAITING_WORDS.copyInsideCount(desc, t.descendants_more)}</span> }
+              : null,
           ]}
         />
+        {t.descendants_hidden ? <p class="held-more-note">{WAITING_WORDS.moveHiddenInsideNote}</p> : null}
+        {t.descendants_uncounted ? <p class="held-more-note">{WAITING_WORDS.moveUncountedNote}</p> : null}
       </div>
     );
   }
