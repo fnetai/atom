@@ -2750,6 +2750,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       // 2. Take back ow-first 1.0.0; pressing the drawn button fails (404) and refreshes the pane to Ow second.
       await p6.go(`${origin}/atoms/${folder}`);
       expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
+      // The button is drawn from the page's own look at the apps: only then is its app taken back.
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") === true`), Boolean, 5000, "Ow first drawn again");
       expect((await adminAsk("PUT", "/api/v1/registry/@cs/ow-first/1.0.0/app", { app: false })).status).toBe(200);
       // Wait for stale button press to return 404 and re-ask for the file, updating to Ow second.
       expect(await clickWhen(p6, `document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") ? document.querySelector('.explorer-unconsented button') : null`, { timeoutMs: 5000 })).toBe(true);
