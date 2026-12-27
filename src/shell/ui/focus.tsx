@@ -38,12 +38,20 @@ export function Focus({
   banners,
   children,
 }: FocusProps) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const titleBtnRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [items, setItems] = useState<readonly FocusNeighbour[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [knownEmpty, setKnownEmpty] = useState(false);
   const loadSeqRef = useRef(0);
-  const hasNeighbours = neighbours !== undefined;
+  const staticEmpty = Array.isArray(neighbours) && neighbours.length === 0 && showAll === undefined;
+  const hasNeighbours = neighbours !== undefined && !staticEmpty && !(knownEmpty && showAll === undefined);
+
+  useEffect(() => {
+    setKnownEmpty(false);
+  }, [name, neighbours, showAll]);
 
   useEffect(() => {
     if (!active && menuOpen) {
@@ -61,46 +69,68 @@ export function Focus({
     }
   }, []);
 
+  const applyList = useCallback(
+    (list: readonly FocusNeighbour[], hadFocus: boolean) => {
+      if (list.length === 0 && showAll === undefined) {
+        setItems([]);
+        setFailed(false);
+        setLoading(false);
+        setMenuOpen(false);
+        setKnownEmpty(true);
+        if (hadFocus && titleRef.current?.isConnected) titleRef.current.focus();
+        return;
+      }
+      setItems(list);
+      setFailed(false);
+      setLoading(false);
+    },
+    [showAll],
+  );
+
   const openMenu = useCallback(() => {
-    if (!hasNeighbours) return;
+    if (!hasNeighbours || neighbours === undefined) return;
     if (menuOpen) {
       closeMenu(false);
       return;
     }
     setMenuOpen(true);
+    setFailed(false);
+    setItems(null);
     if (typeof neighbours !== "function") {
-      setItems(neighbours);
-      setLoading(false);
+      applyList(neighbours, false);
       return;
     }
     const seq = ++loadSeqRef.current;
     const result = neighbours();
     if (result instanceof Promise) {
       setLoading(true);
-      setItems(null);
       void result.then(
         list => {
           if (loadSeqRef.current !== seq) return;
-          setItems(list);
-          setLoading(false);
+          applyList(list, true);
         },
         () => {
           if (loadSeqRef.current !== seq) return;
-          setItems([]);
+          setItems(null);
+          setFailed(true);
           setLoading(false);
         },
       );
     } else {
-      setItems(result);
-      setLoading(false);
+      applyList(result, false);
     }
-  }, [closeMenu, hasNeighbours, menuOpen, neighbours]);
+  }, [applyList, closeMenu, hasNeighbours, menuOpen, neighbours]);
 
   const groups: ActionMenuGroup[] = [];
   if (loading) {
     groups.push({
       id: "loading",
       items: [{ id: "loading", label: "Loading…", disabled: true, onSelect: () => {} }],
+    });
+  } else if (failed) {
+    groups.push({
+      id: "failed",
+      items: [{ id: "failed", label: "Couldn’t load this list.", disabled: true, onSelect: () => {} }],
     });
   } else if (items !== null && items.length > 0) {
     groups.push({
@@ -136,7 +166,7 @@ export function Focus({
     <div class={active ? "focus-desk focus-on" : "focus-desk"} data-focus-active={active ? "1" : undefined}>
       {active ? (
         <header key="head" class="focus-head">
-          <h1 class="focus-title" tabIndex={hasNeighbours ? undefined : -1}>
+          <h1 ref={titleRef} class="focus-title" tabIndex={hasNeighbours ? undefined : -1}>
             {hasNeighbours ? (
               <button
                 ref={titleBtnRef}

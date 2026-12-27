@@ -389,6 +389,68 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     expect(mount.querySelector(el => el.getAttribute("class") === "inner")).toBe(innerBefore);
   });
 
+  test("neighbours failure shows a disabled line and retries; empty without showAll becomes plain heading; reopen clears stale items", async () => {
+    let calls = 0;
+    let mode: "fail" | "ok" | "pending" | "empty" = "fail";
+    let release!: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
+
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 4 — Optics",
+          neighbours: () => {
+            calls++;
+            if (mode === "fail") return Promise.reject(new Error("boom"));
+            if (mode === "pending") return new Promise(r => { release = r; });
+            if (mode === "empty") return Promise.resolve([]);
+            return Promise.resolve([{ id: "ch4", name: "Chapter 4 — Optics", current: true }]);
+          },
+          onLeave: () => {},
+        },
+        h("p", { class: "body" }, "Body"),
+      ),
+      mount as any,
+    );
+
+    const btn = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+
+    // First press fails: menu says so instead of pretending empty.
+    btn.dispatch("click");
+    await flush();
+    expect(calls).toBe(1);
+    const failItems = mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true);
+    expect(failItems.map(el => el.textContent.trim())).toEqual(["Couldn’t load this list."]);
+    expect(failItems[0]!.getAttribute("aria-disabled")).toBe("true");
+
+    // Close and retry: asks again and succeeds.
+    dispatchDocKey("Escape");
+    await flush();
+    mode = "ok";
+    btn.dispatch("click");
+    await flush();
+    expect(calls).toBe(2);
+    expect(mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true).map(el => el.textContent.trim())).toEqual(["Chapter 4 — Optics"]);
+
+    // Close and reopen with a pending promise: old items are cleared first (shows Loading…).
+    dispatchDocKey("Escape");
+    await flush();
+    mode = "pending";
+    btn.dispatch("click");
+    await flush();
+    expect(calls).toBe(3);
+    expect(mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true).map(el => el.textContent.trim())).toEqual(["Loading…"]);
+    release([]);
+    await flush();
+
+    // Empty list without showAll drops the menu button to a plain h1 and keeps focus on it.
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
+    const h1 = mount.querySelector(el => el.tagName === "H1")!;
+    expect(h1.textContent).toBe("Chapter 4 — Optics");
+    expect(fakeDoc.activeElement).toBe(h1);
+  });
+
   test("motion.ts allows 'focus' view transition even when columns is true", () => {
     expect(layout.columns.value).toBe(true);
     let ran = 0;
