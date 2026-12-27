@@ -1056,13 +1056,16 @@ export function HeldDetail({
   }, [showPassword]);
 
   useLayoutEffect(() => {
+    const tabBarEl = document.querySelector<HTMLElement>(".tab-bar");
     const check = () => {
       const footerEl = footerRef.current;
       if (!footerEl) return;
       const rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const pane = footerEl.closest<HTMLElement>(".ld-detail-pane");
       const topBarH = document.querySelector<HTMLElement>(".waiting-view .top-bar")?.offsetHeight ?? 0;
-      const tabBarH = document.querySelector<HTMLElement>(".tab-bar")?.offsetHeight ?? 0;
+      const tabBarH = tabBarEl?.getBoundingClientRect().height ?? 0;
+      if (!pane && tabBarH > 0) footerEl.style.setProperty("--held-over-tabs", `${tabBarH}px`);
+      else footerEl.style.removeProperty("--held-over-tabs");
       const availHeight = pane ? pane.clientHeight : Math.max(0, window.innerHeight - topBarH - tabBarH);
       setUnpinned(availHeight < rootFontSize * 28 || footerEl.offsetHeight > availHeight * 0.35);
     };
@@ -1072,6 +1075,7 @@ export function HeldDetail({
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(check) : null;
     if (ro && pane) ro.observe(pane);
     if (ro && footerRef.current) ro.observe(footerRef.current);
+    if (ro && tabBarEl) ro.observe(tabBarEl);
     return () => {
       window.removeEventListener("resize", check);
       ro?.disconnect();

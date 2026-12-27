@@ -711,8 +711,8 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
       expect(rt.request_host).toBe("api.localhost");
       expect(rt.request_pathname).toBe("/ask");
       expect(rt.query).toEqual([
-        { key: "dry", value: "1" },
         { key: "env", value: "prod" },
+        { key: "dry", value: "1" },
       ]);
 
       // Unreadable ancestor marks path_more: true on child destination folder.
@@ -921,5 +921,91 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     } finally {
       await env.atom.stop();
     }
+  });
+
+  test("create and update preserve sent field order and typed update diff metadata", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "order-ag" });
+      const created = await env.req("POST", "/api/v1/atoms", {
+        token: ag.token,
+        body: {
+          parent_id: env.sharedDir,
+          doc: { name: "ordered.md", type: "atom.file.markdown", z_field: "last", a_field: "first", m_field: "mid" },
+        },
+      });
+      expect(created.status).toBe(202);
+      const createDetail = await env.req("GET", `/api/v1/me/asks/${created.body.held_call.id}`, { session: env.owner });
+      expect(createDetail.status).toBe(200);
+      const createKeys = (createDetail.body.ask.touch.fields as Array<{ key: string }>)
+        .map(f => f.key)
+        .filter(k => k.endsWith("_field"));
+      expect(createKeys).toEqual(["z_field", "a_field", "m_field"]);
+
+      const target = await env.req("POST", "/api/v1/atoms", {
+        session: env.owner,
+        body: {
+          parent_id: env.sharedDir,
+          doc: { name: "typed.md", type: "atom.file.markdown", num: 5, empty: null, flag: true, plain: "before" },
+        },
+      });
+      const updated = await env.req("PATCH", `/api/v1/atoms/${target.body.id}`, {
+        token: ag.token,
+        body: {
+          doc: {
+            name: "typed.md",
+            type: "atom.file.markdown",
+            flag: "true",
+            num: "5",
+            empty: "",
+            plain: "after",
+          },
+        },
+      });
+      expect(updated.status).toBe(202);
+      const updDetail = await env.req("GET", `/api/v1/me/asks/${updated.body.held_call.id}`, { session: env.owner });
+      expect(updDetail.status).toBe(200);
+      const updFields = updDetail.body.ask.touch.fields as Array<{
+        key: string;
+        changed: string;
+        before?: string;
+        after?: string;
+        before_type?: string;
+        after_type?: string;
+      }>;
+      expect(updFields.map(f => f.key)).toEqual(["flag", "num", "empty", "plain"]);
+      expect(updFields.find(f => f.key === "num")).toEqual({ key: "num", changed: "changed", before: "5", before_type: "number", after: "5" });
+      expect(updFields.find(f => f.key === "empty")).toEqual({ key: "empty", changed: "changed", before: "null", before_type: "null", after: "" });
+      expect(updFields.find(f => f.key === "flag")).toEqual({ key: "flag", changed: "changed", before: "true", before_type: "boolean", after: "true" });
+      expect(updFields.find(f => f.key === "plain")).toEqual({ key: "plain", changed: "changed", before: "before", after: "after" });
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("agentShown preserves skin-tone ZWJ and keycaps while marking default-ignorable and braille blank invisibles", async () => {
+    const { agentShown, escapeAgentWireJson } = await import("../shared/agent-shown");
+    const { analyzeTextDiff } = await import("../shell/ui/text-diff-core");
+    expect(agentShown("👩🏽‍💻 👍🏽 1️⃣ #️⃣")).toBe("👩🏽‍💻 👍🏽 1️⃣ #️⃣");
+    expect(agentShown("a\u17b4b\u180ec\u206ad\u2800e")).toBe("a‹U+17B4›b‹U+180E›c‹U+206A›d‹U+2800›e");
+    expect(escapeAgentWireJson('{"t":"a\u180e\u2800b"}')).toBe('{"t":"a\\u180E\\u2800b"}');
+    const invBraille = analyzeTextDiff("hello", "hello\u2800");
+    expect(invBraille.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
+    const invMong = analyzeTextDiff("hello", "hello\u180e");
+    expect(invMong.notices).toEqual(["Only spaces, line ends or invisible characters change here."]);
+  });
+
+  test("analyzeTextDiff avoids false line-end notices on add/remove and clears tooLong when all changes fit", async () => {
+    const { analyzeTextDiff } = await import("../shell/ui/text-diff-core");
+    const added = analyzeTextDiff("a\nb\n", "a\nb\nc\n");
+    expect(added.notices).not.toContain("Line ends also change here.");
+    const removed = analyzeTextDiff("a\nb\nc\n", "a\nc\n");
+    expect(removed.notices).not.toContain("Line ends also change here.");
+    const eolSwapped = analyzeTextDiff("a\nb\nc\n", "a\r\nB\nc\n");
+    expect(eolSwapped.notices).toContain("Line ends also change here.");
+    const longPad = Array.from({ length: 120 }, (_, i) => `line ${i} padding text`).join("\n");
+    const shortEdit = analyzeTextDiff(`${longPad}\ntarget old\n`, `${longPad}\ntarget new\n`);
+    expect(shortEdit.tooLong).toBe(false);
+    expect(shortEdit.hunks.length).toBe(1);
   });
 });

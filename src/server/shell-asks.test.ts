@@ -521,9 +521,10 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(splitInfo.hasRunId).toBe(false);
     expect(splitInfo.inlineButtons).toBe(0);
     expect(splitInfo.chevrons).toBe(0);
-    expect(splitInfo.detailTitle).toBe("First deadline");
-    expect(splitInfo.detailName).toBe("First deadline");
+    expect(splitInfo.detailTitle).toBe("");
+    expect(splitInfo.detailName).toBe("Waiting");
     expect(splitInfo.topH1).toBe("Waiting");
+    expect(await page!.evaluate<string>(`document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() ?? ""`)).toBe(WAITING_WORDS.chooseTitle);
 
     // Selecting a row in desktop split renders h2.ld-detail-title and RETAINS focus on the chosen list row (AS12).
     await page!.evaluate(`(() => { const r = document.querySelectorAll(".waiting-list-pane .ask-row")[1]; r.focus(); r.click(); })()`);
@@ -749,7 +750,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/waiting/${formAskId}`);
     expect(await page!.evaluate<number>(`[...document.querySelectorAll(".field-error")].filter(e => e.textContent.trim() !== "").length`)).toBe(0);
 
-    // Click "Send decision" -> server returns 422 ask.invalid; inline UX6 errors render + focus moves to first invalid (#ask-field-note).
+    // Click "Send decision" (once the settle guard unlocks) -> server returns 422 ask.invalid; inline UX6 errors render + focus moves to first invalid (#ask-field-note).
+    expect(await page!.until(`(() => { const b = [...document.querySelectorAll(".ask-actions button")].find(e => e.textContent?.trim() === "Send decision"); return Boolean(b && !b.disabled); })()`)).toBe(true);
     expect(await page!.press("Send decision")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll(".field-error")].filter(e => e.textContent.trim() !== "").length === 3`)).toBe(true);
     await expectFocus(page!, `document.activeElement?.id === "ask-field-note"`, { label: "422 first invalid field" });
@@ -834,6 +836,9 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         }
         return orig(input, init);
       };
+      })()`);
+    expect(await page!.until(`(() => { const b = document.querySelector(".ask-actions .button.primary"); return Boolean(b && !b.disabled); })()`)).toBe(true);
+    await page!.evaluate(`(() => {
       const btn = document.querySelector(".ask-actions .button.primary");
       btn.click();
       btn.click(); // synchronous double-click must be ignored
@@ -854,7 +859,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // Test `form: false` answer ("Decline"): clears displayed errors and sends `{ name: "decline" }` with no `data`.
     await page!.go(`${origin}/waiting/${declineAskId}`);
-    expect(await page!.until(`document.querySelector("#ask-field-note")`)).toBe(true);
+    expect(await page!.until(`document.querySelector("#ask-field-note") && (() => { const b = [...document.querySelectorAll(".ask-actions button")].find(e => e.textContent?.trim() === "Send decision"); return Boolean(b && !b.disabled); })()`)).toBe(true);
     expect(await page!.press("Send decision")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll(".field-error")].filter(e => e.textContent.trim() !== "").length >= 1`)).toBe(true);
     expect(await page!.press("Decline")).toBe(true);
@@ -878,6 +883,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "REF-99");
       el.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
+    expect(await page!.until(`(() => { const b = document.querySelector(".ask-actions .button.primary"); return Boolean(b && !b.disabled); })()`)).toBe(true);
     await page!.evaluate(`document.querySelector(".ask-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))`);
     expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
 
@@ -957,14 +963,14 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Bob answers concurrently over HTTP.
     expect((await apiAs(bobCookie, bobGuard, "POST", `/api/v1/runs/${liveId}/answer`, { name: "confirm", data: { code: "BOB-1" } })).status).toBe(202);
 
-    // Alice's open view keeps her typed input intact, disables Submit, removes badge, and shows ASK_GONE_OPEN banner!
+    // Alice's open view keeps her typed input intact, hides answer buttons, removes badge, and shows ASK_GONE_OPEN banner!
     expect(await page!.until(`document.querySelector(".banner.info .banner-text")?.textContent?.trim() === ${JSON.stringify(ASK_GONE_OPEN)}`)).toBe(true);
-    const goneState = await page!.evaluate<{ val: string; disabled: boolean; hasBadge: boolean }>(`({
+    const goneState = await page!.evaluate<{ val: string; actionButtons: number; hasBadge: boolean }>(`({
       val: document.querySelector("#ask-field-code")?.value ?? "",
-      disabled: Boolean(document.querySelector(".ask-actions button")?.disabled),
+      actionButtons: document.querySelectorAll(".ask-actions button").length,
       hasBadge: !!document.querySelectorAll(".tab")[1]?.querySelector(".tab-badge"),
     })`);
-    expect(goneState).toEqual({ val: "MY-TYPED-CODE", disabled: true, hasBadge: false });
+    expect(goneState).toEqual({ val: "MY-TYPED-CODE", actionButtons: 0, hasBadge: false });
 
     // Click "Back to Waiting" -> replaces stale entry cleanly to /waiting.
     expect(await page!.press("Back to Waiting")).toBe(true);
@@ -990,10 +996,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       };
     })()`);
     expect((await apiAs(bobCookie, bobGuard, "POST", `/api/v1/runs/${raceId}/answer`, { name: "confirm", data: { code: "BOB-RACE" } })).status).toBe(202);
+    expect(await page!.until(`(() => { const b = [...document.querySelectorAll(".ask-actions button")].find(e => e.textContent?.trim() === "Submit"); return Boolean(b && !b.disabled); })()`)).toBe(true);
     expect(await page!.press("Submit")).toBe(true);
     expect(await page!.until(`document.querySelector(".banner.info .banner-text")?.textContent?.trim() === ${JSON.stringify(ASK_GONE_OPEN)}`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector("#ask-field-code")?.value ?? ""`)).toBe("RACE-DRAFT");
-    expect(await page!.evaluate<boolean>(`Boolean(document.querySelector(".ask-actions button")?.disabled)`)).toBe(true);
+    expect(await page!.evaluate<number>(`document.querySelectorAll(".ask-actions button").length`)).toBe(0);
     await page!.evaluate(`window.fetch = window.__origRaceFetch`);
 
     // Stale deep link /waiting/does-not-exist -> replaces URL with /waiting + ASK_LINK_GONE info banner (AS14, SC2).
@@ -1284,8 +1291,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     const hcPk = String(pkRes.body.held_call.id);
     // Wait for live arrival via `watch: { asks: true }`, then open via SPA (keeps fetch/WebAuthn hook intact)!
     expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcPk}"]')`)).toBe(true);
-    // Wait until passkey options were prefetched BEFORE any button click!
-    expect(await page!.until(`window.__pkLog.includes("prefetch-options")`)).toBe(true);
+    // Wait until passkey options were prefetched and settle window ended BEFORE pressing Delete!
+    expect(await page!.until(`window.__pkLog.includes("prefetch-options") && (() => { const b = [...document.querySelectorAll(".held-footer .ask-actions button")].find(e => e.textContent?.trim() === "Delete"); return Boolean(b && !b.disabled); })()`)).toBe(true);
     expect(await page!.press("Delete")).toBe(true);
     // Clicking Delete immediately called `navigator.credentials.get` and then showed password fallback!
     expect(await page!.until(`window.__pkLog.includes("credentials.get-cancelled") && document.querySelector('.held-confirm input[type="password"]')`)).toBe(true);
@@ -1293,12 +1300,13 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       window.fetch = window.__origFetchPk;
       navigator.credentials.get = window.__origCredGet;
     })()`);
+    expect(await page!.until(`(() => { const b = [...document.querySelectorAll(".held-detail button")].find(e => e.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)}); return Boolean(b && !b.disabled); })()`)).toBe(true);
     expect(await page!.press(WAITING_WORDS.dontAllow)).toBe(true);
     expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
 
     // 5) Move request: Don't Allow announces "You didn’t allow it." and leaves atom in place!
     await page!.go(`${origin}/waiting/${hcMove}`);
-    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Draft-Report")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Draft-Report") && (() => { const b = [...document.querySelectorAll(".held-footer .ask-actions button")].find(e => e.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)}); return Boolean(b && !b.disabled); })()`)).toBe(true);
     expect(await page!.press(WAITING_WORDS.dontAllow)).toBe(true);
     expect(await page!.until(`document.querySelector('.visually-hidden[role="status"]')?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.requestRefused)}`)).toBe(true);
     expect((await atom!.kernel.get(moveTarget))?.parent_id).toBe(aliceDir);
@@ -1516,14 +1524,16 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       const stillPending = await safeApi("GET", "/api/v1/me/asks");
       expect(stillPending.body.asks.map((a: any) => a.id).sort()).toEqual([hc1, hc2].sort());
 
-      // Refuse first request -> focus moves to the surviving second row (never to any detail button).
+      // Refuse first request -> shows outcome with no row marked and focus on outcome (never any answer button).
+      expect(await page!.until(`(() => { const b = [...document.querySelectorAll(".held-detail button")].find(e => e.textContent?.trim() === "Don’t Allow"); return Boolean(b && !b.disabled); })()`)).toBe(true);
       expect(await clickWhen(page!, `[...document.querySelectorAll(".held-detail button")].find(b => b.textContent?.trim() === "Don’t Allow")`)).toBe(true);
-      expect(await page!.until(`!document.querySelector('[data-live-id="${hc1}"]') && document.querySelector('[data-live-id="${hc2}"]') !== null`)).toBe(true);
-      await expectFocus(page!, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(hc2)}`, { label: "refusing first held call focuses second list row" });
+      expect(await page!.until(`!document.querySelector('[data-live-id="${hc1}"]') && document.querySelector('[data-live-id="${hc2}"]') !== null && document.querySelector(".waiting-outcome") !== null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.matches(".waiting-outcome") === true`, { label: "refusing first held call focuses outcome panel" });
+      expect(await page!.evaluate<number>(`document.querySelectorAll(".waiting-list-pane .ld-entry[aria-current='page']").length`)).toBe(0);
 
       // Open and refuse the second (last) request -> Waiting shows EmptyView and focuses .empty-title.
       expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hc2}"]')`)).toBe(true);
-      expect(await page!.until(`document.querySelector(".held-detail") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-detail") !== null && (() => { const b = [...document.querySelectorAll(".held-detail button")].find(e => e.textContent?.trim() === "Don’t Allow"); return Boolean(b && !b.disabled); })()`)).toBe(true);
       expect(await clickWhen(page!, `[...document.querySelectorAll(".held-detail button")].find(b => b.textContent?.trim() === "Don’t Allow")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".waiting-view .empty-title")?.textContent?.trim() === "Nothing is waiting for you"`)).toBe(true);
       await expectFocus(page!, `document.activeElement?.matches(".waiting-view .empty-title") === true`, { label: "refusing last held call focuses empty view title" });
@@ -1962,11 +1972,12 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcTail}"]')`)).toBe(true);
         }
         expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__releaseFull !== null`)).toBe(true);
-        const heldBtnState = await page!.evaluate<{ primaryDisabled: boolean; refuseDisabled: boolean }>(`(() => {
+        const initialBtnState = await page!.evaluate<{ primaryDisabled: boolean; refuseDisabled: boolean }>(`(() => {
           const btns = [...document.querySelectorAll(".held-footer .ask-actions button")];
           return { primaryDisabled: Boolean(btns[0]?.disabled), refuseDisabled: Boolean(btns[1]?.disabled) };
         })()`);
-        expect(heldBtnState).toEqual({ primaryDisabled: true, refuseDisabled: false });
+        expect(initialBtnState).toEqual({ primaryDisabled: true, refuseDisabled: true });
+        expect(await page!.until(`(() => { const btns = [...document.querySelectorAll(".held-footer .ask-actions button")]; return Boolean(btns[0]?.disabled && btns[1] && !btns[1].disabled); })()`)).toBe(true);
 
         // Release full item -> button enables and NEW_TAIL_MARKER becomes visible in Details.
         await page!.evaluate(`window.__releaseFull()`);
@@ -2228,7 +2239,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       const hcBoth = String(
         (await agentApi(agKey, "POST", "/api/v1/atoms", {
           parent_id: dirId,
-          doc: { name: "both.txt", type: "atom.file.text", text: "L".repeat(2200), extra_a: 1, extra_b: 2 },
+          doc: { name: "both.txt", type: "atom.file.text", text: "L".repeat(2200), extra_a: 1, extra_b: 2, extra_obj: { nested: true } },
         })).body.held_call.id,
       );
       const noopFile = String(
@@ -2321,10 +2332,17 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.go(`${origin}/waiting/${hcNoop}`);
       expect(await page!.until(`document.querySelector(".held-detail .held-more-note")?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nothingWouldChange)}`)).toBe(true);
 
-      // 4b) Held folder move displays readable child count in both title and card Inside row.
+      // 4b) Held folder move displays readable child count in title; card shows From/To without Inside or duplicate place line.
       await page!.go(`${origin}/waiting/${hcMvBox}`);
       expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("and 2 atoms inside it") === true && document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`)).toContain("Inside2 atoms");
+      const mvCardCheck = await page!.evaluate<{ text: string; hasPath: boolean }>(`({
+        text: document.querySelector(".held-detail .held-touch")?.textContent ?? "",
+        hasPath: document.querySelector(".held-detail .held-path") !== null,
+      })`);
+      expect(mvCardCheck.text).toContain("From");
+      expect(mvCardCheck.text).toContain("To");
+      expect(mvCardCheck.text).not.toContain("Inside");
+      expect(mvCardCheck.hasPath).toBe(false);
 
       // 5) Footer button bounding rects stay identical before & after held /me/asks/:id load at 1280 and 390!
       for (const [w, h, mobile] of [[1280, 800, false], [390, 844, true]] as const) {
@@ -2365,6 +2383,533 @@ run("Waiting in the shell (AS11 to AS14)", () => {
         } finally {
           await page!.evaluate(`if (window.__origRectFetch) window.fetch = window.__origRectFetch;`);
         }
+      }
+    } finally {
+      await page!.go(`${origin}/`);
+      await atom!.kernel.remove(uRes.body.id);
+    }
+  }, 60_000);
+
+  test("AG14: one press answers one request on desktop and phone, open item stays put on earlier arrival, and flow questions settle", async () => {
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const uPass = "one-press-pass-long";
+    const uRes = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: "onepress@atom.test", type: "atom.user" } });
+    expect(uRes.status).toBe(201);
+    const dirId = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uRes.body.id))!.id;
+    expect((await adminAsk("PUT", `/api/v1/users/${uRes.body.id}/password`, { password: uPass, current: ADMIN.password })).status).toBe(200);
+    const sRes = await fetch(`${origin}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "onepress@atom.test", password: uPass }),
+    });
+    const cookie = (sRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const guard = String(((await (await fetch(`${origin}/api/v1/me`, { headers: { cookie } })).json()) as { guard: string }).guard);
+    const userApi = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { cookie, "x-atom-guard": guard, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    const agA = await userApi("POST", "/api/v1/me/agents", {
+      name: "Agent Alpha",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+      holds: [{ action: "create" }, { action: "update" }],
+      current: uPass,
+    });
+    const agB = await userApi("POST", "/api/v1/me/agents", {
+      name: "Agent Beta",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+      holds: [{ action: "create" }, { action: "update" }],
+      current: uPass,
+    });
+    expect(agA.status).toBe(201);
+    expect(agB.status).toBe(201);
+    const keyA = String((await userApi("POST", `/api/v1/me/agents/${agA.body.id}/keys`, { name: "ka", current: uPass })).body.token);
+    const keyB = String((await userApi("POST", `/api/v1/me/agents/${agB.body.id}/keys`, { name: "kb", current: uPass })).body.token);
+    const agentApi = async (tok: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${tok}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    const realTapAt = async (x: number, y: number) => {
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    };
+    try {
+      const later = new Date(Date.now() + 3_600_000).toISOString();
+      const earlier = new Date(Date.now() + 1_200_000).toISOString();
+      const hc1 = String((await agentApi(keyA, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "one.txt", type: "atom.file.text", text: "1" }, until: later })).body.held_call.id);
+      const hc2 = String((await agentApi(keyA, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "two.txt", type: "atom.file.text", text: "2" }, until: later })).body.held_call.id);
+
+      // Desktop: two real presses 250 ms apart answer exactly one request; outcome shows with no yes live at the same place.
+      await resize(page!, 1280, 800, false, "light");
+      await browserSignIn(page!, { name: "onepress@atom.test", password: uPass });
+      await page!.go(`${origin}/waiting`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${hc1}"]') !== null && document.querySelector(".waiting-detail-pane .empty-title") !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hc1}"]')`)).toBe(true);
+      expect(await page!.until(`(() => { const b = document.querySelector(".held-footer .ask-actions button"); return Boolean(b && !b.disabled); })()`)).toBe(true);
+      const ptDesktop = await page!.evaluate<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector(".held-footer .ask-actions button").getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await realTapAt(ptDesktop.x, ptDesktop.y);
+      await new Promise(r => setTimeout(r, 250));
+      await realTapAt(ptDesktop.x, ptDesktop.y);
+      expect(await page!.until(`document.querySelector(".waiting-outcome") !== null && !document.querySelector('[data-live-id="${hc1}"]')`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll(".held-footer .ask-actions button").length`)).toBe(0);
+      const afterDouble = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>;
+      expect(afterDouble.map(a => a.id)).toEqual([hc2]);
+
+      // Earlier-deadline request arriving from another agent does NOT swap the open item!
+      expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hc2}"]')`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/waiting/${hc2}" && document.querySelector(".ld-detail-title")?.textContent?.includes("two.txt")`)).toBe(true);
+      const hcEarly = String((await agentApi(keyB, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "urgent.txt", type: "atom.file.text", text: "u" }, until: earlier })).body.held_call.id);
+      expect(await page!.until(`document.querySelector('[data-live-id="${hcEarly}"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<{ path: string; title: string; marked: string | null }>(`({
+        path: location.pathname,
+        title: document.querySelector(".ld-detail-title")?.textContent?.trim() ?? "",
+        marked: document.querySelector(".waiting-list-pane .ld-entry[aria-current='page']")?.getAttribute("data-live-id") ?? null,
+      })`)).toMatchObject({ path: `/waiting/${hc2}`, marked: hc2 });
+      expect(await page!.evaluate<string>(`document.querySelector(".ld-detail-title")?.textContent ?? ""`)).toContain("two.txt");
+
+      // Phone 390x844: two real taps 250 ms apart answer exactly one request; hc2 stays waiting.
+      await resize(page!, 390, 844, true, "light");
+      await page!.go(`${origin}/waiting/${hcEarly}`);
+      expect(await page!.until(`(() => { const b = document.querySelector(".held-footer .ask-actions button"); return Boolean(b && !b.disabled); })()`)).toBe(true);
+      const ptPhone = await page!.evaluate<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector(".held-footer .ask-actions button").getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await realTapAt(ptPhone.x, ptPhone.y);
+      await new Promise(r => setTimeout(r, 250));
+      await realTapAt(ptPhone.x, ptPhone.y);
+      expect(await page!.until(`location.pathname === "/waiting" && !document.querySelector('[data-live-id="${hcEarly}"]')`)).toBe(true);
+      const afterPhoneDouble = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>;
+      expect(afterPhoneDouble.map(a => a.id)).toEqual([hc2]);
+
+      // Flow ask (AskDetail): buttons start disabled during settle guard, and answering shows outcome without opening next ask.
+      await browserSignOut(page!);
+      await browserSignIn(page!, ALICE);
+      const ask1 = await triggerAsk("simple", { say: "Flow settle one" });
+      const ask2 = await triggerAsk("simple", { say: "Flow settle two" });
+      await resize(page!, 1280, 800, false, "light");
+      await page!.go(`${origin}/waiting/${ask1}`);
+      expect(await page!.until(`document.querySelector(".ask-actions button") !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".ask-actions button")].every(b => b.disabled)`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".ask-actions button")].every(b => !b.disabled)`)).toBe(true);
+      expect(await page!.press("Approve")).toBe(true);
+      expect(await page!.until(`document.querySelector(".waiting-outcome") !== null && !document.querySelector('[data-live-id="${ask1}"]')`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[data-live-id="${ask2}"]') !== null && document.querySelectorAll(".ask-actions button").length === 0`)).toBe(true);
+      await clearOpenAsks();
+    } finally {
+      await page!.go(`${origin}/`);
+      await atom!.kernel.remove(uRes.body.id);
+    }
+  }, 60_000);
+
+  test("AG14, UX2, UX3, UX4: card field order/typing, invisible names, unreadable update, sizes, null parse_error, IconButton, Home no chevron, context indent, footer pin/unpin/rects, reason order, and spoken labels", async () => {
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const uPass = "held-audit-pass-long";
+    const uRes = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: "audit@atom.test", type: "atom.user" } });
+    expect(uRes.status).toBe(201);
+    const dirId = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uRes.body.id))!.id;
+    expect((await adminAsk("PUT", `/api/v1/users/${uRes.body.id}/password`, { password: uPass, current: ADMIN.password })).status).toBe(200);
+    const sRes = await fetch(`${origin}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "audit@atom.test", password: uPass }),
+    });
+    const cookie = (sRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const guard = String(((await (await fetch(`${origin}/api/v1/me`, { headers: { cookie } })).json()) as { guard: string }).guard);
+    const userApi = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { cookie, "x-atom-guard": guard, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    const ag = await userApi("POST", "/api/v1/me/agents", {
+      name: "Agent\u200b\u2800Name",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      holds: [{ action: "create" }, { action: "update" }, { action: "move" }, { action: "delete" }],
+      current: uPass,
+    });
+    expect(ag.status).toBe(201);
+    const agKey = String((await userApi("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "ka", current: uPass })).body.token);
+    const agentApi = async (tok: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${tok}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    try {
+      // 1) Six short values in sent order + 7th triggers other-fields note; JSON/YAML parse_error: null hidden.
+      const hcSix = String(
+        (await agentApi(agKey, "POST", "/api/v1/atoms", {
+          parent_id: dirId,
+          doc: { name: "six.json", type: "atom.file.json", text: "{}", parse_error: null, z_val: "z", b_val: "b", c_val: "c", d_val: "d", e_val: "e", f_val: "f" },
+          reason: "Need this config file.",
+        })).body.held_call.id,
+      );
+      const hcSeven = String(
+        (await agentApi(agKey, "POST", "/api/v1/atoms", {
+          parent_id: dirId,
+          doc: { name: "seven.yaml", type: "atom.file.yaml", text: "a: 1\n", parse_error: null, v1: "1", v2: "2", v3: "3", v4: "4", v5: "5", v6: "6", v7: "7" },
+        })).body.held_call.id,
+      );
+      // 2) Update with typed diffs, decoy bytes + content_type image/png, long text + nested object.
+      const typedTarget = String((await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "typed.md", type: "atom.file.markdown", text: "alpha\nbeta\ngamma\ndelta", count: 5, empty: null } })).body.id);
+      const hcTyped = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${typedTarget}`, {
+          doc: { name: "typed.md", type: "atom.file.markdown", text: "alpha\nBETA\ngamma\ndelta", count: "5", empty: "", bytes: "not-binary", content_type: "image/png" },
+          reason: "Updated typed fields.",
+        })).body.held_call.id,
+      );
+      // 3) Long update with nested object -> BOTH exact notShownTooLong AND other-fields notes!
+      const longTarget = String((await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "long.txt", type: "atom.file.text", text: "base" } })).body.id);
+      const hcLong = String(
+        (await agentApi(agKey, "PATCH", `/api/v1/atoms/${longTarget}`, {
+          doc: { name: "long.txt", type: "atom.file.text", text: Array.from({ length: 60 }, (_, i) => `row ${i} ` + "x".repeat(40)).join("\n"), nested: { a: 1 } },
+        })).body.held_call.id,
+      );
+      // 4) Delete for password confirm loading gate while /me/asks/:id is held.
+      const delTarget = String((await userApi("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "DelMe", type: "atom.folder" } })).body.id);
+      const hcDel = String((await agentApi(agKey, "DELETE", `/api/v1/atoms/${delTarget}`)).body.held_call.id);
+
+      await resize(page!, 1280, 800, false, "light");
+      await browserSignIn(page!, { name: "audit@atom.test", password: uPass });
+
+      // Home: zero chevrons on held-call rows.
+      expect(await page!.until(`document.querySelector('[data-held-row="${hcSix}"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.home-held-item .chevron').length`)).toBe(0);
+
+      // Nothing open -> TopBar "..." IconButton absent.
+      await page!.go(`${origin}/waiting`);
+      expect(await page!.until(`document.querySelector('.waiting-list-pane .ask-row') !== null`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.top-bar .icon-button[aria-haspopup="menu"]').length`)).toBe(0);
+
+      // > 3 group row marks invisible chars in agent name.
+      expect(await page!.evaluate<string>(`document.querySelector('.ld-group-bar')?.textContent ?? ""`)).toContain("‹U+200B›");
+      expect(await page!.evaluate<string>(`document.querySelector('.ld-group-bar')?.textContent ?? ""`)).toContain("‹U+2800›");
+
+      // Six values in sent order, parse_error: null hidden, no other-fields note, reason before Details, IconButton menu, UX2 wide font size.
+      await page!.go(`${origin}/waiting/${hcSix}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-reason") !== null && document.querySelector(".held-more-part") !== null`)).toBe(true);
+      const sixCheck = await page!.evaluate<{
+        labels: string[];
+        touchText: string;
+        reasonBeforeMore: boolean;
+        reasonTop: number;
+        moreTop: number;
+        fromText: string;
+        menuIsIconBtn: boolean;
+        menuLabel: string;
+        bodyFont: number;
+      }>(`(() => {
+        const labels = [...document.querySelectorAll(".held-touch .kv-compact dt")].map(el => el.textContent.trim());
+        const reason = document.querySelector(".held-reason");
+        const more = document.querySelector(".held-more-part");
+        const menuBtn = document.querySelector('.top-bar .icon-button[aria-haspopup="menu"]');
+        const dd = document.querySelector(".held-touch .kv-compact dd");
+        return {
+          labels,
+          touchText: document.querySelector(".held-touch")?.textContent ?? "",
+          reasonBeforeMore: Boolean(reason.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING),
+          reasonTop: reason.getBoundingClientRect().top,
+          moreTop: more.getBoundingClientRect().top,
+          fromText: document.querySelector(".held-from")?.textContent ?? "",
+          menuIsIconBtn: menuBtn !== null,
+          menuLabel: menuBtn?.getAttribute("aria-label") ?? "",
+          bodyFont: parseFloat(getComputedStyle(dd).fontSize),
+        };
+      })()`);
+      expect(sixCheck.labels).toEqual(["Where", "Kind", "Z val", "B val", "C val", "D val", "E val", "F val"]);
+      expect(sixCheck.touchText).not.toContain("Parse error");
+      expect(sixCheck.touchText).not.toContain(WAITING_WORDS.notShownCreateOtherFields);
+      expect(sixCheck.reasonBeforeMore).toBe(true);
+      expect(sixCheck.reasonTop).toBeLessThan(sixCheck.moreTop);
+      expect(sixCheck.fromText).toContain("‹U+200B›");
+      expect(sixCheck.fromText).toContain("‹U+2800›");
+      expect(sixCheck.menuIsIconBtn).toBe(true);
+      expect(sixCheck.menuLabel).toContain("‹U+200B›");
+      expect(sixCheck.bodyFont).toBeGreaterThanOrEqual(15);
+
+      // Seven values triggers other-fields note while parse_error: null stays hidden on YAML create.
+      await page!.go(`${origin}/waiting/${hcSeven}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-touch") !== null`)).toBe(true);
+      const sevenText = await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`);
+      expect(sevenText).not.toContain("Parse error");
+      expect(sevenText).toContain(WAITING_WORDS.notShownCreateOtherFields);
+
+      // Typed update diffs (5 vs "5", null vs ""), decoy bytes/content_type don't hide diff, context line indent, and spoken labels.
+      await page!.go(`${origin}/waiting/${hcTyped}`);
+      expect(await page!.until(`document.querySelector(".held-detail .text-diff") !== null`)).toBe(true);
+      const typedCheck = await page!.evaluate<{
+        touchText: string;
+        ctxLeft: number;
+        chgLeft: number;
+        diffFont: number;
+        hasRemoved: boolean;
+        hasAdded: boolean;
+        hasTo: boolean;
+      }>(`(() => {
+        const ctx = document.querySelector(".text-diff-ctx");
+        const range = document.createRange();
+        range.selectNodeContents(ctx);
+        const chg = document.querySelector(".text-diff-before bdi");
+        const diff = document.querySelector(".text-diff");
+        const sr = [...document.querySelectorAll(".held-touch .visually-hidden")].map(e => e.textContent);
+        return {
+          touchText: document.querySelector(".held-touch")?.textContent ?? "",
+          ctxLeft: Math.round(range.getBoundingClientRect().left),
+          chgLeft: Math.round(chg.getBoundingClientRect().left),
+          diffFont: parseFloat(getComputedStyle(diff).fontSize),
+          hasRemoved: sr.some(s => s.includes("Removed:")),
+          hasAdded: sr.some(s => s.includes("Added:")),
+          hasTo: sr.some(s => s.includes("to")),
+        };
+      })()`);
+      expect(typedCheck.touchText).toContain("5");
+      expect(typedCheck.touchText).toContain('"5"');
+      expect(typedCheck.touchText).toContain("null");
+      expect(typedCheck.touchText).toContain('""');
+      expect(typedCheck.touchText).toContain("alpha");
+      expect(typedCheck.touchText).not.toContain(WAITING_WORDS.notShownOnlyBinary);
+      expect(Math.abs(typedCheck.ctxLeft - typedCheck.chgLeft)).toBeLessThanOrEqual(1);
+      expect(typedCheck.diffFont).toBeGreaterThanOrEqual(15);
+      expect([typedCheck.hasRemoved, typedCheck.hasAdded, typedCheck.hasTo]).toEqual([true, true, true]);
+
+      // Exact too-long wording + other-fields note together on update.
+      await page!.go(`${origin}/waiting/${hcLong}`);
+      expect(await page!.until(`document.querySelectorAll(".held-detail .held-more-note").length >= 2`)).toBe(true);
+      const longNotes = await page!.evaluate<string[]>(`[...document.querySelectorAll(".held-detail .held-more-note")].map(e => e.textContent.trim())`);
+      expect(longNotes).toContain(WAITING_WORDS.notShownTooLong);
+      expect(longNotes).toContain(WAITING_WORDS.notShownOtherFields);
+
+      // Short screen (1280x440) and large root text (200%) unpin the footer so it never covers content.
+      await resize(page!, 1280, 440, false, "light");
+      expect(await page!.until(`document.querySelector(".held-footer") !== null`)).toBe(true);
+      expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".held-footer")).position`)).toBe("static");
+      await resize(page!, 1280, 800, false, "light");
+      await page!.evaluate(`document.documentElement.style.fontSize = "200%"`);
+      expect(await page!.until(`getComputedStyle(document.querySelector(".held-footer")).position === "static"`)).toBe(true);
+      await page!.evaluate(`document.documentElement.style.fontSize = ""`);
+
+      // Phone 390x844 diff, value, and path computed font size === 17px.
+      await resize(page!, 390, 844, true, "light");
+      await page!.go(`${origin}/waiting/${hcTyped}`);
+      expect(await page!.until(`document.querySelector(".held-detail .text-diff") !== null`)).toBe(true);
+      const phoneSizes = await page!.evaluate<{ diff: string; dd: string; path: string; pathDisplay: string }>(`({
+        diff: getComputedStyle(document.querySelector(".text-diff")).fontSize,
+        dd: getComputedStyle(document.querySelector(".held-touch .kv-compact dd")).fontSize,
+        path: getComputedStyle(document.querySelector(".held-path")).fontSize,
+        pathDisplay: getComputedStyle(document.querySelector(".held-path")).display,
+      })`);
+      expect(phoneSizes).toEqual({ diff: "17px", dd: "17px", path: "17px", pathDisplay: "block" });
+
+      // Footer button { top, bottom, left, width } match before & after held load for create & long item at 1280 and 390.
+      for (const [hcId, w, h, mobile] of [
+        [hcSix, 1280, 800, false],
+        [hcLong, 1280, 800, false],
+        [hcSix, 390, 844, true],
+        [hcLong, 390, 844, true],
+      ] as const) {
+        await resize(page!, w, h, mobile, "light");
+        await page!.go(`${origin}/`);
+        expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.__origRect2 = orig;
+          window.__relRect2 = null;
+          window.fetch = (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes("/api/v1/me/asks/${hcId}")) {
+              return orig(input, init).then(res => new Promise(resolve => { window.__relRect2 = () => resolve(res); }));
+            }
+            return orig(input, init);
+          };
+        })()`);
+        try {
+          const navSel = mobile
+            ? `[...document.querySelectorAll(".tab")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().includes("Waiting"))`
+            : `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`;
+          expect(await clickWhen(page!, navSel)).toBe(true);
+          expect(await page!.until(`document.querySelector('[data-live-id="group:${ag.body.id}"]') !== null || document.querySelector('[data-live-id="${hcId}"]') !== null`)).toBe(true);
+          if (await page!.evaluate<boolean>(`document.querySelector('[data-live-id="${hcId}"]') === null`)) {
+            expect(await clickWhen(page!, `document.querySelector('[data-live-id="group:${ag.body.id}"]')`)).toBe(true);
+          }
+          expect(await page!.until(`document.querySelector('[data-live-id="${hcId}"]') !== null`)).toBe(true);
+          expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcId}"]')`)).toBe(true);
+          expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__relRect2 !== null`)).toBe(true);
+          const before = await page!.evaluate<Array<{ top: number; bottom: number; left: number; width: number }>>(`[...document.querySelectorAll(".held-footer .ask-actions button")].map(b => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), width: Math.round(r.width) }; })`);
+          await page!.evaluate(`window.__relRect2()`);
+          expect(await page!.until(`!document.querySelector(".held-footer .ask-actions button").disabled`)).toBe(true);
+          const after = await page!.evaluate<Array<{ top: number; bottom: number; left: number; width: number }>>(`[...document.querySelectorAll(".held-footer .ask-actions button")].map(b => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), width: Math.round(r.width) }; })`);
+          expect([hcId, w, after]).toEqual([hcId, w, before]);
+        } finally {
+          await page!.evaluate(`if (window.__origRect2) window.fetch = window.__origRect2;`);
+        }
+      }
+
+      // Update with args_unreadable: true and no fields never says "Nothing in this atom would change."
+      await resize(page!, 1280, 800, false, "light");
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origUnr = orig;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/api/v1/me/asks/${hcTyped}")) {
+            const res = await orig(input, init);
+            const data = await res.json();
+            data.ask.touch.fields = [];
+            data.ask.touch.fields_more = false;
+            data.ask.touch.args_unreadable = true;
+            return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      try {
+        await clickWhen(page!, `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`);
+        expect(await page!.until(`document.querySelector('[data-live-id="group:${ag.body.id}"]') !== null`)).toBe(true);
+        await clickWhen(page!, `document.querySelector('[data-live-id="group:${ag.body.id}"]')`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcTyped}"]') !== null`)).toBe(true);
+        await clickWhen(page!, `document.querySelector('[data-live-id="${hcTyped}"]')`);
+        expect(await page!.until(`document.querySelector(".held-detail .held-more-note") !== null`)).toBe(true);
+        const notes = await page!.evaluate<string[]>(`[...document.querySelectorAll(".held-detail .held-more-note")].map(e => e.textContent.trim())`);
+        expect(notes).toContain(WAITING_WORDS.unreadableArgsNote);
+        expect(notes).not.toContain(WAITING_WORDS.nothingWouldChange);
+      } finally {
+        await page!.evaluate(`if (window.__origUnr) window.fetch = window.__origUnr;`);
+      }
+
+      // Open Details persists across live refresh; live refresh keeps card drawn (no spinner flash) and disables password Confirm until fresh item arrives.
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origDelFetch = orig;
+        window.__relDel = null;
+        window.__holdDel = true;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (window.__holdDel && url.endsWith("/api/v1/me/asks/${hcDel}")) {
+            return orig(input, init).then(res => new Promise(resolve => { window.__relDel = () => resolve(res); }));
+          }
+          return orig(input, init);
+        };
+      })()`);
+      try {
+        await clickWhen(page!, `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`);
+        expect(await page!.until(`document.querySelector('[data-live-id="group:${ag.body.id}"]') !== null`)).toBe(true);
+        await clickWhen(page!, `document.querySelector('[data-live-id="group:${ag.body.id}"]')`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcDel}"]') !== null`)).toBe(true);
+        await clickWhen(page!, `document.querySelector('[data-live-id="${hcDel}"]')`);
+        expect(await page!.until(`document.querySelector(".held-footer .ask-actions button") !== null && window.__relDel !== null`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.querySelector(".held-footer .ask-actions button").disabled`)).toBe(true);
+        await page!.evaluate(`window.__relDel(); window.__relDel = null;`);
+        expect(await page!.until(`!document.querySelector(".held-footer .ask-actions button").disabled`)).toBe(true);
+        // Open Details, open password form, then trigger live refresh while re-fetch is held.
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".held-more-body") !== null`)).toBe(true);
+        expect(await page!.press("Delete")).toBe(true);
+        expect(await page!.until(`document.querySelector('.held-confirm button[type="submit"]') !== null`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`!document.querySelector('.held-confirm button[type="submit"]').disabled`)).toBe(true);
+        // Trigger a live refresh by renaming the agent while holding the re-fetch of /me/asks/:id.
+        expect((await userApi("PATCH", `/api/v1/me/agents/${ag.body.id}`, { name: "Renamed Live Agent" })).status).toBe(200);
+        expect(await page!.until(`window.__relDel !== null`)).toBe(true);
+        expect(await page!.evaluate<{ hasTouch: boolean; hasSpinner: boolean; detailsOpen: boolean; confirmDisabled: boolean }>(`({
+          hasTouch: document.querySelector(".held-detail .held-touch") !== null,
+          hasSpinner: document.querySelector(".held-detail .spinner") !== null,
+          detailsOpen: document.querySelector(".held-more-body") !== null,
+          confirmDisabled: Boolean(document.querySelector('.held-confirm button[type="submit"]')?.disabled),
+        })`)).toEqual({ hasTouch: true, hasSpinner: false, detailsOpen: true, confirmDisabled: true });
+        await page!.evaluate(`window.__holdDel = false; window.__relDel();`);
+        expect(await page!.until(`!document.querySelector('.held-confirm button[type="submit"]').disabled && document.querySelector(".ld-detail-title")?.textContent?.includes("Renamed Live Agent") && document.querySelector(".held-more-body") !== null`)).toBe(true);
+      } finally {
+        await page!.send("Fetch.disable").catch(() => {});
+        await page!.evaluate(`if (window.__origDelFetch) window.fetch = window.__origDelFetch;`);
+      }
+
+      // Held message card with unreadable package, exact keys, quoted literals, empty text, and Request last on run card.
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origMsgStub = orig;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/api/v1/me/asks/${hcSeven}")) {
+            const res = await orig(input, init);
+            const data = await res.json();
+            data.ask.action = "message";
+            data.ask.touch = {
+              run_id: "run-999",
+              flow: "Deploy",
+              name: "approve",
+              version: "1.2.3",
+              data: [
+                { key: "dry-run", value: "false" },
+                { key: "dry_run", value: "null" },
+                { key: "empty", value: "" },
+              ],
+              request: {
+                action: "message",
+                door: "run",
+                args: { data: { "dry-run": "false", dry_run: "null", empty: "" } },
+              },
+            };
+            return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (url.endsWith("/api/v1/me/asks/${hcSix}")) {
+            const res = await orig(input, init);
+            const data = await res.json();
+            data.ask.action = "run";
+            data.ask.touch = {
+              flow: "Sync",
+              version: "2.0.0",
+              request_method: "POST",
+              request_host: "api.localhost",
+              request_pathname: "/sync",
+              query: [{ key: "dry-run", value: "false" }],
+              params: [{ key: "dry_run", value: "null" }],
+              request: { action: "run", door: "gateway", args: { query: { "dry-run": "false" }, params: { dry_run: "null" } } },
+            };
+            return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      try {
+        await clickWhen(page!, `[...document.querySelectorAll(".side-places .side-place")].find(b => (b.getAttribute("aria-label") || b.textContent || "").trim().startsWith("Waiting"))`);
+        expect(await page!.until(`document.querySelector('[data-live-id="group:${ag.body.id}"]') !== null`)).toBe(true);
+        await clickWhen(page!, `document.querySelector('[data-live-id="group:${ag.body.id}"]')`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${hcSeven}"]') !== null`)).toBe(true);
+        await clickWhen(page!, `document.querySelector('[data-live-id="${hcSeven}"]')`);
+        expect(await page!.until(`document.querySelector(".held-touch")?.textContent?.includes("a package you can’t see") === true`)).toBe(true);
+        const msgText = await page!.evaluate<string>(`document.querySelector(".held-touch")?.textContent ?? ""`);
+        expect(msgText).toContain("Sent with it");
+        expect(msgText).toContain("dry-run");
+        expect(msgText).toContain("dry_run");
+        expect(msgText).toContain('"false"');
+        expect(msgText).toContain('"null"');
+        expect(msgText).toContain('""');
+        await clickWhen(page!, `document.querySelector('[data-live-id="${hcSix}"]')`);
+        expect(await page!.until(`document.querySelector(".held-touch")?.textContent?.includes("POST api.localhost/sync") === true`)).toBe(true);
+        const runLabels = await page!.evaluate<string[]>(`[...document.querySelectorAll(".held-touch .kv-compact dt")].map(e => e.textContent.trim())`);
+        expect(runLabels[runLabels.length - 1]).toBe("Request");
+      } finally {
+        await page!.evaluate(`if (window.__origMsgStub) window.fetch = window.__origMsgStub;`);
       }
     } finally {
       await page!.go(`${origin}/`);

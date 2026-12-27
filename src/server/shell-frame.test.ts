@@ -422,12 +422,12 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const waiting = await printedPanes();
     expect(waiting["waiting-list"]).toBe("none");
     expect(waiting["waiting-detail"]).not.toBe("none");
-    // On wide ListDetail, the first item is auto-selected so detail prints.
+    // On wide ListDetail, nothing opens by itself when no id is named so the list prints.
     await page!.go(`${origin}/waiting`);
-    expect(await page!.until(`document.querySelector('${pane("waiting-list")} .ld-entry') && document.querySelector('${pane("waiting-detail")} .ld-detail-title')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('${pane("waiting-list")} .ld-entry') && !document.querySelector('${pane("waiting-detail")} .ld-detail-title')`)).toBe(true);
     const autoDetail = await printedPanes();
-    expect(autoDetail["waiting-list"]).toBe("none");
-    expect(autoDetail["waiting-detail"]).not.toBe("none");
+    expect(autoDetail["waiting-list"]).not.toBe("none");
+    expect(autoDetail["waiting-detail"]).toBe("none");
     // A view of one pane prints it: Home, You, and Atoms as a list on a phone.
     await size(390, 844, { touch: true });
     for (const [path, id] of [["/", "home"], ["/you", "you"], [`/atoms/${ids.many}`, `phone:list:${ids.many}`]] as const) {

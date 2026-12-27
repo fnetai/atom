@@ -297,7 +297,7 @@
   margin-top: auto;
   padding: var(--space-3) 0;
 }
-.held-footer.over-tabs { bottom: calc(var(--touch) + 2 * var(--space-1) + env(safe-area-inset-bottom)); }
+.held-footer.over-tabs { bottom: var(--held-over-tabs, calc(var(--touch) + 2 * var(--space-1) + env(safe-area-inset-bottom))); }
 .held-footer.unpinned { position: static; }
 @media (max-height: 34em) {
   .held-footer { position: static; }
