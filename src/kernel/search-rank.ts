@@ -70,38 +70,29 @@ export function matchNearInName(name: string, qNearChars: readonly string[]): Ma
 
 /**
  * SC9, SR1, SR13: classifies one atom's name into its highest matching tier (`equal`, `begins`,
- * `word`, or `holds`) against an already folded/stripped `qComp`, returning its UTF-16 `matched`
- * ranges or `null` when it does not match.
+ * `word`, or `holds`) against an already folded/stripped `qComp`, or `null` when it does not match.
+ * Matched UTF-16 ranges are computed lazily only for answered hits (`matchInName`).
  */
 export function classifyNameMatch(
   name: string,
   qComp: string,
   qCompLen: number,
   accented: boolean,
-): { tier: NameTier; matched: MatchRange[] } | null {
+): NameTier | null {
   const key = accented ? fold(name) : strip(name);
-  let tier: NameTier | null = null;
-  if (key === qComp) {
-    tier = "equal";
-  } else if (key > qComp && key.startsWith(qComp)) {
-    tier = "begins";
-  } else {
-    const chars = [...key];
-    for (let i = 1; i < chars.length; i++) {
-      if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) {
-        const tail = chars.slice(i).join("");
-        if (tail.startsWith(qComp)) {
-          tier = "word";
-          break;
-        }
-      }
-    }
-    if (tier === null && qCompLen >= 3 && key.includes(qComp)) {
-      tier = "holds";
-    }
+  if (key === qComp) return "equal";
+  if (key > qComp && key.startsWith(qComp)) return "begins";
+  let prevBreak = false;
+  for (let i = 0; i < key.length; ) {
+    const cp = key.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const isBreak = WORD_BREAKS.has(ch);
+    if (i > 0 && prevBreak && !isBreak && key.startsWith(qComp, i)) return "word";
+    prevBreak = isBreak;
+    i += cp > 0xffff ? 2 : 1;
   }
-  if (tier === null) return null;
-  return { tier, matched: matchInName(name, qComp, !accented, tier) };
+  if (qCompLen >= 3 && key.includes(qComp)) return "holds";
+  return null;
 }
 
 /** SR3: true when `place` sits at or below the user's own directory `own`. */

@@ -830,18 +830,40 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         expect(outName.atoms.map(a => a.id)).not.toContain(hiddenHit.id);
         expect((await k.findAs(alice.id, "atom.get", "PgFocus", 20, undefined, undefined, "names", { outside: scopeDir.id })).atoms.map(a => a.id)).toContain(scopeDir.id);
 
-        // 1,000 vs 1,001 descendants -> `more: false` on miss (never leaks size).
+        // 1,000 vs 1,001 boundary with > 1,000 matching atoms outside:
+        // closed subfolder (998 -> 999 hidden) keeps the same answer; visible 1,001+ flips to index road.
+        const leakHid = await k.create({ parent_id: scopeDir.id, doc: { name: "PgLeakHid", type: "atom.folder" } });
+        await grant(leakHid, [root]);
+        await k.transaction(async tx => {
+          for (let i = 0; i < FIND_READS - 2; i++) await tx.create({ parent_id: leakHid.id, doc: { name: `lh-${i}`, type: "atom" } });
+        });
+        expect((await k.findAs(alice.id, "atom.get", "pgflood", 20, undefined, undefined, "names", { under: scopeDir.id })).atoms.map(a => a.id)).toEqual([insideName.id]);
+        await k.create({ parent_id: leakHid.id, doc: { name: "lh-extra", type: "atom" } });
+        expect((await k.findAs(alice.id, "atom.get", "pgflood", 20, undefined, undefined, "names", { under: scopeDir.id })).atoms.map(a => a.id)).toEqual([insideName.id]);
+
         const thousand = await k.create({ parent_id: null, doc: { name: "PgThousand", type: "atom.folder" } });
         await grant(thousand, [alice]);
         await k.transaction(async tx => {
           for (let i = 0; i < FIND_READS; i++) await tx.create({ parent_id: thousand.id, doc: { name: `f-${i}`, type: "atom" } });
         });
-        expect(await k.findAs(alice.id, "atom.get", "zzznomatch", 20, undefined, undefined, "all", { under: thousand.id })).toEqual({ atoms: [], more: false });
-        await k.create({ parent_id: thousand.id, doc: { name: "f-1000", type: "atom" } });
-        expect(await k.findAs(alice.id, "atom.get", "zzznomatch", 20, undefined, undefined, "all", { under: thousand.id })).toEqual({ atoms: [], more: false });
+        const largeInside = await k.create({ parent_id: thousand.id, doc: { name: "pglargehit", type: "atom" } });
+        await k.create({ parent_id: outsideDir.id, doc: { name: "pglargehit", type: "atom" } });
+        const largeRes = await k.findAs(alice.id, "atom.get", "pglargehit", 20, undefined, undefined, "names", { under: thousand.id });
+        expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
+
+        // Small-folder `more: true` when > limit matches exist, and `ID_NAMED_TYPES` excluded.
+        const smallMore = await k.findAs(alice.id, "atom.get", "f-", 2, undefined, undefined, "names", { under: thousand.id });
+        expect(smallMore.atoms).toHaveLength(2);
+        expect(smallMore.more).toBe(true);
+        const pgIdTarget = await k.create({ parent_id: null, doc: { name: "PgIdNamedTarget", type: "atom.folder" } });
+        const pgIdNamed = await k.create({ parent_id: rbac.id, doc: { name: pgIdTarget.id, type: "atom.rbac" } });
+        expect((await k.findAs(root.id, "atom.get", pgIdTarget.id, 20, undefined, undefined, "names", { under: rbac.id })).atoms.map(a => a.id)).not.toContain(pgIdNamed.id);
 
         // Seeded equivalence proof: small-folder `{ under }` === unscoped `findAs` filtered strictly to `eqScope` descendants.
-        const noteType = await k.create({ parent_id: (await k.byUrn("types"))!.id, doc: { name: "pgsr13.note", type: "atom.type" } });
+        const noteType = await k.create({
+          parent_id: (await k.byUrn("types"))!.id,
+          doc: { name: "pgsr13.note", type: "atom.type", paths: [{ name: "body", type: "string", optional: true, search: true }] },
+        });
         const eqScope = await k.create({ parent_id: null, doc: { name: "PgEqScope", type: "atom.folder" } });
         const eqInner = await k.create({ parent_id: eqScope.id, doc: { name: "PgEqInner", type: "atom.folder" } });
         const eqOwn = await k.create({ parent_id: eqScope.id, doc: { name: "PgEqOwn", type: "atom.folder" } });
@@ -887,6 +909,10 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
             .filter(a => a.path.join("/").startsWith(eqPrefix))
             .map(a => ({ id: a.id, found: a.found, matched: a.matched }));
           const actual = under.atoms.map(a => ({ id: a.id, found: a.found, matched: a.matched }));
+          expect([q, expected.length > 0]).toEqual([q, true]);
+          if (q === "sr13bodyword") {
+            expect(under.atoms.some(a => a.found === "text")).toBe(true);
+          }
           expect([q, actual]).toEqual([q, expected]);
         }
         void noteType;

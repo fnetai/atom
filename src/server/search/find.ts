@@ -193,10 +193,13 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () 
         if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
         throw new AtomError("atom.not_found");
       }
+      if (!(await tx.can(asker.user, "atom.get", target.id)) || !(await also(target))) {
+        throw new AtomError("atom.not_found");
+      }
       const ids = target.path.split("/");
       const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
-      for (const id of ids.slice(start)) {
-        const at = id === target.id ? target : await tx.place(id);
+      for (const id of ids.slice(start, -1)) {
+        const at = await tx.place(id);
         if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
           throw new AtomError("atom.not_found");
         }

@@ -577,7 +577,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
       expect(byText.body.atoms[0].id).toBe(hit);
       expect(byText.body.atoms.map((a: { id: Id }) => a.id)).not.toContain(hiddenHit);
 
-      // 1,000 and 1,001 descendants (including hidden atoms): `inside_more` stays false on miss.
+      // Closed subfolder crossing 999 -> 1,000 hidden atoms still finds `hit` on both sides (name and text).
       const boundary = (await kernel.create({ parent_id: work, doc: { name: "Boundary1k", type: "atom.folder" } })).id;
       const boundaryHidden = (await kernel.create({ parent_id: boundary, doc: { name: "BoundaryHidden", type: "atom.folder" } })).id;
       const bList = (await kernel.create({ parent_id: rbac, doc: { name: boundaryHidden, type: "atom.rbac" } })).id;
@@ -587,12 +587,32 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
             await tx.create({ parent_id: boundaryHidden, doc: { name: `bh-${i}`, type: "atom" } });
           }
         });
-        const at1000 = await ask({ q: "nohit5a", first_in: boundary }, as(alice));
-        expect([at1000.status, at1000.body.inside, at1000.body.inside_more]).toEqual([200, 0, false]);
+        const bHit = (await kernel.create({ parent_id: boundary, doc: { name: "flood5a-boundary.txt", type: "atom.file.text", text: "floodneedle5a boundary" } })).id;
+        for (const [q, within] of [["flood5a", "names"], ["floodneedle5a", "text"]] as const) {
+          const at1000 = await ask({ q, first_in: boundary, in: within }, as(alice));
+          expect([at1000.status, at1000.body.inside, at1000.body.inside_more, at1000.body.atoms[0]?.id]).toEqual([200, 1, false, bHit]);
+        }
 
         await kernel.create({ parent_id: boundaryHidden, doc: { name: "bh-999", type: "atom" } });
-        const at1001 = await ask({ q: "nohit5a", first_in: boundary }, as(alice));
-        expect([at1001.status, at1001.body.inside, at1001.body.inside_more]).toEqual([200, 0, false]);
+        for (const [q, within] of [["flood5a", "names"], ["floodneedle5a", "text"]] as const) {
+          const at1001 = await ask({ q, first_in: boundary, in: within }, as(alice));
+          expect([at1001.status, at1001.body.inside, at1001.body.inside_more, at1001.body.atoms[0]?.id]).toEqual([200, 1, false, bHit]);
+        }
+
+        // Large visible folder (1,001+ visible atoms) with a match inside and outside finds inside in slice 1.
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 1001; i++) {
+            await tx.create({ parent_id: boundary, doc: { name: `bv-${i}`, type: "atom" } });
+          }
+        });
+        const largeIn = (await kernel.create({ parent_id: boundary, doc: { name: "large5a-match", type: "atom" } })).id;
+        const largeOut = (await kernel.create({ parent_id: floodDir, doc: { name: "large5a-match", type: "atom" } })).id;
+        const largeRes = await ask({ q: "large5a-match", first_in: boundary, in: "names" }, as(alice));
+        expect(largeRes.status).toBe(200);
+        expect(largeRes.body.inside).toBe(1);
+        expect(largeRes.body.atoms[0].id).toBe(largeIn);
+        expect(largeRes.body.atoms.slice(0, largeRes.body.inside).map((a: { id: Id }) => a.id)).not.toContain(largeOut);
+        expect(largeRes.body.atoms.slice(largeRes.body.inside).map((a: { id: Id }) => a.id)).toContain(largeOut);
       } finally {
         await kernel.remove(boundary);
         if (await kernel.get(bList)) await kernel.remove(bList);

@@ -737,9 +737,7 @@ export const STATEMENTS = {
   findHolds: "select r.id as id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 limit ?2",
   findNear: "select id from name_del where del in (select value from json_each(?1)) limit ?2",
   findText: "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?1 order by t.rowid desc limit ?2",
-  // SR13: bounded subtree probe and point-lookup text filter for small-folder `first_in` searches.
-  findSubtreeProbe:
-    "select id, parent_id, path, name, type, system, urn, updated_at from atom indexed by atom_ix_path where path >= ?1 and path < ?2 order by path limit ?3",
+  // SR13: point-lookup text filter for small-folder `first_in` searches.
   findTextByIds:
     "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?2 and +t.rowid in (select row from atom_text_row where id in (select value from json_each(?1))) order by t.rowid desc limit ?3",
   nameIndex: "select value from store where name = 'name_index'",
@@ -942,7 +940,6 @@ export class SqliteKernel implements Kernel {
   readonly #findHolds: Statement<{ id: string }, [string, number]>;
   readonly #findNear: Statement<{ id: string }, [string, number]>;
   readonly #findText: Statement<{ id: string }, [string, number]>;
-  readonly #findSubtreeProbe: Statement<Place & { urn: string | null; updated_at: string }, [string, string, number]>;
   readonly #findTextByIds: Statement<{ id: string }, [string, string, number]>;
   readonly #nameIndexNow: Statement<{ value: string }, []>;
   readonly #textedBelow: Statement<{ id: string }, [string, string, string]>;
@@ -1059,7 +1056,6 @@ export class SqliteKernel implements Kernel {
     this.#findHolds = db.prepare(STATEMENTS.findHolds);
     this.#findNear = db.prepare(STATEMENTS.findNear);
     this.#findText = db.prepare(STATEMENTS.findText);
-    this.#findSubtreeProbe = db.prepare(STATEMENTS.findSubtreeProbe);
     this.#findTextByIds = db.prepare(STATEMENTS.findTextByIds);
     this.#subtreeNames = db.prepare(STATEMENTS.subtreeNames);
     this.#textedBelow = db.prepare(STATEMENTS.textedBelow);
@@ -3302,52 +3298,58 @@ export class SqliteKernel implements Kernel {
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
 
-    type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
+    type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
     const taken = new Set<Id>();
 
-    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS descendants,
-    // score its descendants directly so > FIND_READS matches outside cannot hide them.
+    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS visible descendants
+    // (bounded by scanPlacesAs, skipping closed subtrees and secret folders), score them directly
+    // so > FIND_READS matches outside cannot hide them.
     if (scopeRange !== null && scopeRange.mode === "under") {
-      const probed = this.#findSubtreeProbe.all(scopeRange.lower, scopeRange.upper, FIND_READS + 1);
-      if (probed.length <= FIND_READS) {
+      const secretIds: Id[] = [];
+      for (const urn of this.#listed()) {
+        const sp = this.#placeByUrn.get(urn);
+        if (sp) secretIds.push(sp.id);
+      }
+      const underId = (place as { under: Id }).under;
+      const scan = this.#scanPlacesAsSync(user, underId, {
+        permission,
+        limit: FIND_READS + 1,
+        maxVisited: 4 * (FIND_READS + 1),
+        order: "path",
+        ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
+      });
+      if (!scan.truncated && scan.places.length <= FIND_READS) {
         const candidates: (Place & { updated_at: string })[] = [];
         const byId = new Map<Id, Place & { updated_at: string }>();
-        for (const raw of probed) {
-          if (!this.#indexed(raw.path, raw.urn) || ID_NAMED_TYPES.has(raw.type)) continue;
-          const row: Place & { updated_at: string } = {
-            id: raw.id,
-            parent_id: raw.parent_id,
-            path: raw.path,
-            name: raw.name,
-            type: raw.type,
-            system: raw.system,
-            updated_at: raw.updated_at,
-          };
+        for (const raw of scan.places) {
+          if (raw.id === underId || ID_NAMED_TYPES.has(raw.type)) continue;
+          const row = this.#seen.get(raw.id);
+          if (!row) continue;
           candidates.push(row);
           byId.set(row.id, row);
         }
 
         if (within !== "text") {
-          const buckets: Record<NameTier, { place: Place & { updated_at: string }; matched: MatchRange[] }[]> = {
+          const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
             equal: [],
             begins: [],
             word: [],
             holds: [],
           };
           for (const row of candidates) {
-            const cls = classifyNameMatch(row.name, qComp, qCompLen, accented);
-            if (cls !== null) buckets[cls.tier].push({ place: row, matched: cls.matched });
+            const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
+            if (tier !== null) buckets[tier].push(row);
           }
           for (const tier of NAME_TIERS) {
             const bucket = buckets[tier];
             if (bucket.length === 0) continue;
-            bucket.sort((a, b) => compareNameTier(a.place, b.place));
-            for (const item of bucket) {
-              if (taken.has(item.place.id)) continue;
-              taken.add(item.place.id);
-              if (await visible(item.place)) {
-                found.push({ place: item.place, found: "name", matched: item.matched });
+            bucket.sort(compareNameTier);
+            for (const row of bucket) {
+              if (taken.has(row.id)) continue;
+              taken.add(row.id);
+              if (await visible(row)) {
+                found.push({ place: row, found: "name", tier });
                 if (found.length > most) break;
               }
             }
@@ -3390,7 +3392,7 @@ export class SqliteKernel implements Kernel {
         const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
           ...toAtom(this.#get.get(hit.place.id)!),
           found: hit.found,
-          matched: hit.matched,
+          matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
         }));
         return { atoms, more: found.length > most };
       }
@@ -3433,7 +3435,7 @@ export class SqliteKernel implements Kernel {
         }
         these.sort(compareNameTier);
         for (const row of these) {
-          found.push({ place: row, found: "name", matched: matchInName(row.name, qComp, !accented, tier.kind) });
+          found.push({ place: row, found: "name", tier: tier.kind });
         }
         if (found.length > most || stopped) break;
       }
@@ -3500,7 +3502,7 @@ export class SqliteKernel implements Kernel {
     const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
       ...toAtom(this.#get.get(hit.place.id)!),
       found: hit.found,
-      matched: hit.matched,
+      matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
     }));
     return { atoms, more: found.length > most || stopped };
   }

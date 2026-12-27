@@ -4585,63 +4585,68 @@ export class PostgresKernel implements Kernel {
       return row ? { ...normalizePlace(row), updated_at: row.updated_at } : null;
     };
 
-    type Hit = { place: Place & { updated_at: string }; found: FoundHow; matched: MatchRange[] };
+    type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
     const taken = new Set<Id>();
 
-    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS descendants,
-    // score its descendants directly so > FIND_READS matches outside cannot hide them.
+    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS visible descendants
+    // (bounded by scanPlacesAs, skipping closed subtrees and secret folders), score them directly
+    // so > FIND_READS matches outside cannot hide them.
     if (scopeRange !== null && scopeRange.mode === "under") {
-      const probed = await pg<(Place & { urn: string | null; updated_at: string })[]>`
-        SELECT id, parent_id, path, name, type, system, urn, updated_at
-        FROM atom
-        WHERE path >= ${scopeRange.lower} AND path < ${scopeRange.upper}
-        ORDER BY path ASC
-        LIMIT ${FIND_READS + 1}
-      `;
-      if (probed.length <= FIND_READS) {
-        const listed = await this.#listedPg(pg, ws ?? undefined);
-        const secretPaths: string[] = [];
-        for (const folder of listed) {
-          const p = await this.#placeByUrnRowPg(pg, folder);
-          if (p) secretPaths.push(p.path);
+      const listed = await this.#listedPg(pg, ws ?? undefined);
+      const secretIds: Id[] = [];
+      for (const folder of listed) {
+        const sp = await this.#placeByUrnRowPg(pg, folder);
+        if (sp) secretIds.push(sp.id);
+      }
+      const underId = (place as { under: Id }).under;
+      const scan = await this.#scanPlacesAsPg(pg, user, underId, {
+        permission,
+        limit: FIND_READS + 1,
+        maxVisited: 4 * (FIND_READS + 1),
+        order: "path",
+        ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
+      });
+      if (!scan.truncated && scan.places.length <= FIND_READS) {
+        const kept = scan.places.filter(p => p.id !== underId && !ID_NAMED_TYPES.has(p.type));
+        const updatedMap = new Map<Id, string>();
+        if (kept.length > 0) {
+          const rows = await pg<{ id: Id; updated_at: string }[]>`
+            SELECT id, updated_at FROM atom WHERE id = ANY(${pg.array(kept.map(p => p.id), "TEXT")})
+          `;
+          for (const r of rows) updatedMap.set(r.id, r.updated_at);
         }
-        const isIndexed = (rowPath: string, urn: string | null): boolean => {
-          if (listed.length === 0) return true;
-          if (urn !== null && listed.includes(urn)) return false;
-          for (const sp of secretPaths) if (isAtOrUnder(rowPath, sp)) return false;
-          return true;
-        };
 
         const candidates: (Place & { updated_at: string })[] = [];
         const byId = new Map<Id, Place & { updated_at: string }>();
-        for (const raw of probed) {
-          if (!isIndexed(raw.path, raw.urn) || ID_NAMED_TYPES.has(raw.type)) continue;
-          const row: Place & { updated_at: string } = { ...normalizePlace(raw), updated_at: raw.updated_at };
+        for (const p of kept) {
+          const updated_at = updatedMap.get(p.id);
+          if (updated_at === undefined) continue;
+          const row: Place & { updated_at: string } = { ...p, updated_at };
           candidates.push(row);
           byId.set(row.id, row);
         }
 
         if (within !== "text") {
-          const buckets: Record<NameTier, { place: Place & { updated_at: string }; matched: MatchRange[] }[]> = {
+          const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
             equal: [],
             begins: [],
             word: [],
             holds: [],
           };
           for (const row of candidates) {
-            const cls = classifyNameMatch(row.name, qComp, qCompLen, accented);
-            if (cls !== null) buckets[cls.tier].push({ place: row, matched: cls.matched });
+            const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
+            if (tier !== null) buckets[tier].push(row);
           }
           for (const tier of NAME_TIERS) {
             const bucket = buckets[tier];
             if (bucket.length === 0) continue;
-            bucket.sort((a, b) => compareNameTier(a.place, b.place));
-            for (const item of bucket) {
-              if (taken.has(item.place.id)) continue;
-              taken.add(item.place.id);
-              if (await visible(item.place)) {
-                found.push({ place: item.place, found: "name", matched: item.matched });
+            bucket.sort(compareNameTier);
+            for (const row of bucket) {
+              if (taken.has(row.id)) continue;
+              taken.add(row.id);
+              if (await visible(row)) {
+                found.push({ place: row, found: "name", tier });
                 if (found.length > most) break;
               }
             }
@@ -4694,7 +4699,11 @@ export class PostgresKernel implements Kernel {
           const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
           const byWholeId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
           for (const hit of picked) {
-            atoms.push({ ...toAtom(byWholeId.get(hit.place.id)!), found: hit.found, matched: hit.matched });
+            atoms.push({
+              ...toAtom(byWholeId.get(hit.place.id)!),
+              found: hit.found,
+              matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
+            });
           }
         }
         return { atoms, more: found.length > most };
@@ -4763,7 +4772,7 @@ export class PostgresKernel implements Kernel {
         }
         these.sort(compareNameTier);
         for (const row of these) {
-          found.push({ place: row, found: "name", matched: matchInName(row.name, qComp, !accented, tier.kind) });
+          found.push({ place: row, found: "name", tier: tier.kind });
         }
         if (found.length > most || stopped) break;
       }
@@ -4843,7 +4852,11 @@ export class PostgresKernel implements Kernel {
       const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
       const byId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
       for (const hit of picked) {
-        atoms.push({ ...toAtom(byId.get(hit.place.id)!), found: hit.found, matched: hit.matched });
+        atoms.push({
+          ...toAtom(byId.get(hit.place.id)!),
+          found: hit.found,
+          matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
+        });
       }
     }
     return { atoms, more: found.length > most || stopped };

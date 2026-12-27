@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { AtomError, type Atom } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { existsSync } from "node:fs";
-import { asModel, FIND_READS, Kernel } from "./kernel";
+import { asModel, FIND_READS, Kernel, STATEMENTS } from "./kernel";
 import { fullTextFound } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-find-"));
@@ -620,6 +620,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
       });
 
       // 1) Seeded equivalence proof: small-folder `{ under }` === unscoped `findAs` filtered strictly to `scopeDir` descendants.
+      // Note: the two roads intentionally differ only on U+10FFFF (a Unicode noncharacter).
       const queries = ["cafe", "café", "ogrenci", "ışık", "isik", "istanbul", "a", "ab", "🚀", "note", "noet", "sr13bodyword", "alpha-very-long"];
       const scopePrefix = scopeDir.path.join("/") + "/";
       for (const q of queries) {
@@ -644,21 +645,17 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect(cafeUnder.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
       expect(cafeOutside.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
 
-      // 3) Pinned SQLite EXPLAIN QUERY PLAN for `findSubtreeProbe` and `findTextByIds`.
+      // 3) Pinned SQLite EXPLAIN QUERY PLAN using `STATEMENTS.findTextByIds` and `STATEMENTS.subtreeBelow` directly.
       const db = new Database(join(folder, "store.sqlite"), { readonly: true });
       try {
         const probePlan = db
-          .query(
-            "EXPLAIN QUERY PLAN select id, parent_id, path, name, type, system, urn, updated_at from atom indexed by atom_ix_path where path >= ?1 and path < ?2 order by path limit ?3",
-          )
-          .all(scopePrefix, scopeDir.path.join("/") + "0", FIND_READS + 1) as Array<{ detail: string }>;
+          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.subtreeBelow}`)
+          .all(scopeDir.path.join("/"), scopePrefix, scopeDir.path.join("/") + "0") as Array<{ detail: string }>;
         expect(probePlan.map(r => r.detail).some(d => d.includes("atom_ix_path"))).toBe(true);
         expect(probePlan.map(r => r.detail).some(d => d.includes("TEMP B-TREE"))).toBe(false);
 
         const textPlan = db
-          .query(
-            "EXPLAIN QUERY PLAN select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?2 and +t.rowid in (select row from atom_text_row where id in (select value from json_each(?1))) order by t.rowid desc limit ?3",
-          )
+          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.findTextByIds}`)
           .all(JSON.stringify([createdInScope[0]!.id]), '"sr13bodyword"*', FIND_READS + 1) as Array<{ detail: string }>;
         const details = textPlan.map(r => r.detail).join(" | ");
         expect(details).toContain("VIRTUAL TABLE INDEX");
@@ -669,23 +666,95 @@ describe("the index of names in the store (SC12, SC13)", () => {
         db.close();
       }
 
-      // 4) Exact 1,000 vs 1,001 descendants boundary: `more` (`inside_more`) never leaks folder size > 1,000.
-      const thousand = await kernel.create({ parent_id: null, doc: { name: "ThousandDir", type: "atom.folder" } });
-      await viewer(thousand, someone);
+      // 3b) Small-folder road enforces `more: true` (> limit matches), excludes secret/unindexed folders and `ID_NAMED_TYPES`.
+      const smallMore = await kernel.findAs(someone.id, "atom.get", "cafe", 2, undefined, ownDir.id, "names", { under: scopeDir.id });
+      expect(smallMore.atoms).toHaveLength(2);
+      expect(smallMore.more).toBe(true);
+
+      const idNamedTarget = await kernel.create({ parent_id: null, doc: { name: "IdNamedTarget", type: "atom.folder" } });
+      const rbacDir = (await kernel.byUrn("rbac"))!;
+      const idNamedChild = await kernel.create({ parent_id: rbacDir.id, doc: { name: idNamedTarget.id, type: "atom.rbac" } });
+      const sessionsDir = (await kernel.byUrn("sessions"))!;
+      const keptChild = await kernel.create({ parent_id: sessionsDir.id, doc: { name: "keptsecretneedle", type: "atom" } });
+      const sysDir = (await kernel.byUrn("system"))!;
+      try {
+        const idNamedRes = await kernel.findAs(root.id, "atom.get", idNamedTarget.id, 20, undefined, undefined, "names", { under: rbacDir.id });
+        expect(idNamedRes.atoms.map(a => a.id)).not.toContain(idNamedChild.id);
+
+        const secRes = await kernel.findAs(root.id, "atom.get", "keptsecretneedle", 20, undefined, undefined, "names", { under: sysDir.id });
+        expect(secRes.atoms.map(a => a.id)).not.toContain(keptChild.id);
+      } finally {
+        await kernel.remove(idNamedChild.id);
+        await kernel.remove(idNamedTarget.id);
+        await kernel.remove(keptChild.id);
+      }
+
+      // 4) Flip boundary with > 1,000 matching atoms outside (`probe`):
+      //    (a) one large closed subfolder (998 -> 999 hidden atoms): identical answer on both sides (name & text).
+      //    (b) visible descendants crossing 1,000 -> 1,001 (with and without 438 hidden sibling atoms).
+      const leakOutside = await kernel.create({ parent_id: null, doc: { name: "LeakOutside", type: "atom.folder" } });
+      const leakFolder = await kernel.create({ parent_id: null, doc: { name: "LeakFolder", type: "atom.folder" } });
+      const leakHid = await kernel.create({ parent_id: leakFolder.id, doc: { name: "hid", type: "atom.folder" } });
+      await viewer(leakOutside, someone);
+      await viewer(leakFolder, someone);
+      await viewer(leakHid, root);
       try {
         await kernel.transaction(async tx => {
-          for (let i = 0; i < FIND_READS; i++) {
-            await tx.create({ parent_id: thousand.id, doc: { name: `filler-${i}`, type: "atom" } });
+          for (let i = 0; i <= FIND_READS; i++) {
+            await tx.create({ parent_id: leakOutside.id, doc: { name: `probe ${i}`, type: "atom.file.text", text: "probe" } });
+          }
+          for (let i = 0; i < FIND_READS - 2; i++) {
+            await tx.create({ parent_id: leakHid.id, doc: { name: `x-${i}`, type: "atom" } });
           }
         });
-        const at1000 = await kernel.findAs(someone.id, "atom.get", "zzznomatch", 20, undefined, undefined, "all", { under: thousand.id });
-        expect(at1000).toEqual({ atoms: [], more: false });
+        const insideHit = await kernel.create({ parent_id: leakFolder.id, doc: { name: "zz probe", type: "atom.file.text", text: "probe" } });
+        for (const w of ["names", "text"] as const) {
+          const r1000 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, w, { under: leakFolder.id });
+          expect(r1000.atoms.map(a => a.id)).toEqual([insideHit.id]);
+          expect(r1000.more).toBe(false);
+        }
+        // Adding one more hidden atom under the closed subfolder must NOT change either answer.
+        await kernel.create({ parent_id: leakHid.id, doc: { name: "one more hidden", type: "atom" } });
+        for (const w of ["names", "text"] as const) {
+          const r1001 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, w, { under: leakFolder.id });
+          expect(r1001.atoms.map(a => a.id)).toEqual([insideHit.id]);
+          expect(r1001.more).toBe(false);
+        }
 
-        await kernel.create({ parent_id: thousand.id, doc: { name: "filler-1000", type: "atom" } });
-        const at1001 = await kernel.findAs(someone.id, "atom.get", "zzznomatch", 20, undefined, undefined, "all", { under: thousand.id });
-        expect(at1001).toEqual({ atoms: [], more: false });
+        // Visible-count boundary: 1,000 visible (with 438 hidden siblings) stays on small road; 1,001 visible flips to index road.
+        const visDir = await kernel.create({ parent_id: null, doc: { name: "VisBoundary", type: "atom.folder" } });
+        const visHid = await kernel.create({ parent_id: visDir.id, doc: { name: "VisHid", type: "atom.folder" } });
+        await viewer(visDir, someone);
+        await viewer(visHid, root);
+        try {
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < 438; i++) await tx.create({ parent_id: visHid.id, doc: { name: `vh-${i}`, type: "atom" } });
+            for (let i = 0; i < FIND_READS - 2; i++) await tx.create({ parent_id: visDir.id, doc: { name: `vf-${i}`, type: "atom" } });
+          });
+          const visHit = await kernel.create({ parent_id: visDir.id, doc: { name: "zz probe", type: "atom.file.text", text: "probe" } });
+          // Visible count under visDir = 1 (visHid is hidden, so 0) + 998 + 1 = 999 <= 1000 -> small road finds visHit.
+          const visSmall = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(visSmall.atoms.map(a => a.id)).toEqual([visHit.id]);
+
+          // Add 2 more visible atoms -> 1,001 visible descendants -> flips to index road (outside flood spends FIND_READS).
+          await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-1", type: "atom" } });
+          await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-2", type: "atom" } });
+          const visLarge = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(visLarge.atoms).toEqual([]);
+          expect(visLarge.more).toBe(true);
+
+          // 4b) Large-folder road (1,001+ visible atoms) with a unique match inside and a match outside returns ONLY inside.
+          const largeInside = await kernel.create({ parent_id: visDir.id, doc: { name: "uniquelargehit", type: "atom" } });
+          const largeOutside = await kernel.create({ parent_id: leakOutside.id, doc: { name: "uniquelargehit", type: "atom" } });
+          const largeRes = await kernel.findAs(someone.id, "atom.get", "uniquelargehit", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
+          expect(largeRes.atoms.map(a => a.id)).not.toContain(largeOutside.id);
+        } finally {
+          await kernel.remove(visDir.id);
+        }
       } finally {
-        await kernel.remove(thousand.id);
+        await kernel.remove(leakOutside.id);
+        await kernel.remove(leakFolder.id);
       }
 
       // 5) `{ outside }` counts skipped inside rows against `FIND_READS` (bound remains capped at 1,000).
