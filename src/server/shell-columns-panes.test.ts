@@ -519,6 +519,8 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await setDesktop(page!, 1280, 800);
       await page!.go(`${origin}/atoms/${deepest}`);
       expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+      // The page brings the last column into view once, in an effect after the columns are drawn: wait for it, or it undoes ours.
+      expect(await page!.until(`document.querySelector('.columns').scrollLeft > 448`)).toBe(true);
       await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = 448; })()`);
       await nextFrames(page!, 2);
       const midBase = await handlePoint(page!, '.split-handle[data-split-name="column-1"]');
