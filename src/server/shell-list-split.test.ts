@@ -11,6 +11,7 @@ import { start, type Started } from "./start";
 import {
   chromeOf,
   clickWhen,
+  expectFocus,
   nextFrames,
   openChrome,
   requireChromeInCi,
@@ -715,7 +716,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     const waitingFit = await measureMaxLines(page!, ".waiting-list-pane", ".ask-row-say");
     expect(waitingFit.maxLines).toBeLessThanOrEqual(2);
     expect(waitingFit.paneW).toBeLessThan(waitingFit.maxW);
-    expect(await page!.evaluate<boolean>(`document.activeElement?.matches('.split-handle[data-split-name="list"]') === true`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches('.split-handle[data-split-name="list"]') === true`);
     await dispatchKey(page!, "Enter", "Enter", 13);
     expect(await page!.until(`Math.abs(Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) - 352) <= 1`)).toBe(true);
     const waitingEnterState = await page!.evaluate<{ posts: number; val: string; hasInput: boolean; focusedOnHandle: boolean }>(`({
@@ -998,7 +999,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       holdState.release?.();
       expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
       await nextFrames(p2, 2);
-      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "held nav finishes on trigger title").toBe(true);
+      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "held nav finishes on trigger title" });
 
       // 2) Block TriggerDetail chunk on plain load: Back stands, Try again shown, focus stays on body; pressing Try again ends on title.
       chunkMode = "fail";
@@ -1015,7 +1016,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       expect(await clickWhen(p2, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
       expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
       await nextFrames(p2, 2);
-      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "Try again ends on trigger title").toBe(true);
+      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "Try again ends on trigger title" });
 
       // 3) Block TriggerDetail chunk + spoof updated entry HTML: one Reload banner shown with Back standing and focus staying on body.
       chunkMode = "fail";

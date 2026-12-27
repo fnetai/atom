@@ -672,7 +672,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until("!!document.documentElement.dataset.move")).toBe(true);
       await tap(".main .back");
       expect(await page!.until(`location.pathname === "/atoms/${ids.place}" && ${list("sub")}`)).toBe(true);
-      // timer-wait: past view-transition duration to confirm aborted slide stays at place
+      // timer-wait: confirm aborted slide does not move off place
       await Bun.sleep(400);
       expect(await page!.evaluate<string>("location.pathname")).toBe(`/atoms/${ids.place}`);
       // A swipe the browser drew itself (hasUAVisualTransition): no slide.

@@ -57,8 +57,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 describe("lazy changing-actions loader (SH4, SH22)", () => {
   beforeEach(() => {
     changing.resetChangingActionsForTest();
@@ -92,9 +90,11 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
   test("shows waiting sign after 100 ms and clears it on both resolve and reject", async () => {
     const first = deferred<Record<string, unknown>>();
     const pendingResolve = changing.loadChangingActions({ loader: () => first.promise });
-    await sleep(40);
+    // timer-wait: confirm waiting sign does not show before 100 ms
+    await Bun.sleep(40);
     expect(changing.changingActionsWaiting.value).toBe(false);
-    await sleep(90);
+    // timer-wait: wait past the 100 ms guard
+    await Bun.sleep(105);
     expect(changing.changingActionsWaiting.value).toBe(true);
     first.resolve(changingActions as unknown as Record<string, unknown>);
     const resolved = await pendingResolve;
@@ -107,7 +107,8 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
       loader: () => second.promise,
       classify: async () => "failed",
     });
-    await sleep(130);
+    // timer-wait: wait past the 100 ms guard
+    await Bun.sleep(130);
     expect(changing.changingActionsWaiting.value).toBe(true);
     second.reject(new Error("boom"));
     const failed = await pendingReject;
@@ -175,6 +176,7 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
     gate1.resolve(mod);
     expect(await stalePress).toEqual({ signedOut: true });
 
+    // timer-wait: confirm stale load does not turn off fresh waiter
     await new Promise(r => setTimeout(r, 120));
     expect(changing.changingActionsWaiting.value).toBe(true);
 

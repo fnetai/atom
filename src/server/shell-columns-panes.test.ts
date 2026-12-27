@@ -9,6 +9,7 @@ import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import {
   chromeOf,
+  expectFocus,
   nextFrames,
   openChrome,
   requireChromeInCi,
@@ -626,7 +627,8 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
             Math.abs(afterPress.frozenPx - beforePress.targetPx),
             `press froze fit mid-flight (${afterPress.frozenPx.toFixed(1)} vs target ${beforePress.targetPx})`,
           ).toBeGreaterThan(4);
-          await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 1800))`);
+          // timer-wait: confirm .columns.held does not drop while dragging past the fit animation
+          await Bun.sleep(1800);
           const stillHeld = await page!.evaluate<boolean>(`document.querySelector('.columns').classList.contains("held")`);
           const animBefore = await page!.evaluate<{ hX: number; scrollL: number }>(`(() => {
             const h = document.querySelector('.split-handle.last').getBoundingClientRect();
@@ -957,10 +959,10 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     await page!.evaluate(`document.querySelector('#atoms-col-0 .col-row').focus()`);
     await dispatchKey(page!, "ArrowRight", "ArrowRight", 39);
     await nextFrames(page!, 2);
-    expect(await page!.evaluate<string | null>(`document.activeElement?.closest('.column')?.id ?? null`)).toBe("atoms-col-1");
+    await expectFocus(page!, `document.activeElement?.closest('.column')?.id === "atoms-col-1"`);
     await dispatchKey(page!, "ArrowLeft", "ArrowLeft", 37);
     await nextFrames(page!, 2);
-    expect(await page!.evaluate<string | null>(`document.activeElement?.closest('.column')?.id ?? null`)).toBe("atoms-col-0");
+    await expectFocus(page!, `document.activeElement?.closest('.column')?.id === "atoms-col-0"`);
 
     // Closing and reopening About keeps the exact same .columns node mounted.
     await page!.evaluate(`window.__origCols = document.querySelector('.columns');`);
@@ -1139,7 +1141,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(p3Fit.dragging, "third click landed during column fit").toBe(true);
       expect(Math.abs(p3Fit.frozenPx - p3Fit.targetPx), `column fit frozen ${p3Fit.frozenPx.toFixed(1)} vs target ${p3Fit.targetPx}`).toBeGreaterThan(4);
       await releaseAnimatedHandle(page!, '.split-handle[data-split-name="column-2"]', p3Fit.x, p3Fit.y);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      expect(await page!.until(`(() => { const col = document.querySelector('#atoms-col-2'); return !!col && !col.classList.contains("split-animating") && Math.abs(col.getBoundingClientRect().width - ${JSON.stringify(p3Fit.targetPx)}) <= 2 && localStorage.getItem("atom.panes") !== null; })()`)).toBe(true);
       const afterFitClick = await readCol2();
       expect(afterFitClick.stored, "column fit stored target").not.toBeNull();
       expect(Math.abs(afterFitClick.shown - afterFitClick.stored!), `column fit shown ${afterFitClick.shown} vs kept ${afterFitClick.stored}`).toBeLessThanOrEqual(2);
@@ -1165,7 +1167,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(p3Reset.dragging, "third click landed during column reset").toBe(true);
       expect(Math.abs(p3Reset.frozenPx - p3Reset.targetPx), `column reset frozen ${p3Reset.frozenPx.toFixed(1)} vs target ${p3Reset.targetPx}`).toBeGreaterThan(4);
       await releaseAnimatedHandle(page!, '.split-handle[data-split-name="column-2"]', p3Reset.x, p3Reset.y);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      expect(await page!.until(`(() => { const col = document.querySelector('#atoms-col-2'); const panes = JSON.parse(localStorage.getItem("atom.panes") || "{}"); return !!col && !col.classList.contains("split-animating") && Math.abs(col.getBoundingClientRect().width - 224) <= 2 && col.style.getPropertyValue("--split-w") === "" && typeof panes["column-2"] !== "number"; })()`)).toBe(true);
       const afterResetClick = await readCol2();
       expect(Math.abs(afterResetClick.shown - 224), `column reset shown ${afterResetClick.shown}`).toBeLessThanOrEqual(2);
       expect(afterResetClick.inlineW).toBe("");
@@ -1187,7 +1189,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(Math.abs(pEsc.frozenPx - pEsc.targetPx), `column Escape fit frozen ${pEsc.frozenPx.toFixed(1)} vs target ${pEsc.targetPx}`).toBeGreaterThan(4);
       await moveSameFrame('.split-handle[data-split-name="column-2"]', pEsc.x, pEsc.x - 40, pEsc.y);
       await dispatchKey(page!, "Escape", "Escape", 27);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      expect(await page!.until(`(() => { const col = document.querySelector('#atoms-col-2'); return !!col && !col.classList.contains("split-animating") && Math.abs(col.getBoundingClientRect().width - ${JSON.stringify(pEsc.targetPx)}) <= 2 && localStorage.getItem("atom.panes") !== null; })()`)).toBe(true);
       const afterEsc = await readCol2();
       expect(afterEsc.stored, "column Escape stored target").not.toBeNull();
       expect(Math.abs(afterEsc.shown - afterEsc.stored!), `column Escape shown ${afterEsc.shown} vs kept ${afterEsc.stored}`).toBeLessThanOrEqual(2);

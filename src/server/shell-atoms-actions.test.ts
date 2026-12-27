@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -318,7 +318,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.activeElement?.textContent?.trim() === "New folder"`)).toBe(true);
       expect((await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "from-other.md", type: "atom.file.markdown", text: "hi" } })).status).toBe(201);
       expect(await page!.until(`document.body.textContent?.includes("from-other.md") === true`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "New folder"`);
       expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file")`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
 
@@ -396,12 +396,15 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.evaluate(`(() => {
         const orig = window.fetch;
         window.__delayedOpenModes = [];
+        window.__releaseDelayedOpen = [];
         window.__restoreOpenDelay = () => { window.fetch = orig; };
         window.fetch = (input, init) => {
           const url = typeof input === "string" ? input : input.url;
           if ((init?.method || "GET").toUpperCase() === "POST" && url.includes("/api/v1/apps/") && url.endsWith("/open")) {
             try { window.__delayedOpenModes.push(JSON.parse(init.body).mode); } catch {}
-            return new Promise(resolve => setTimeout(() => resolve(orig(input, init)), 180));
+            return new Promise(resolve => {
+              window.__releaseDelayedOpen.push(() => resolve(orig(input, init)));
+            });
           }
           return orig(input, init);
         };
@@ -416,6 +419,10 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
           i.dispatchEvent(new Event("input", { bubbles: true }));
         })()`);
         expect(await page!.press("Create")).toBe(true);
+        expect(await page!.until(`window.__releaseDelayedOpen.length > 0`)).toBe(true);
+        // Wait for AtomsOpenSurface to mount while /open is held, then release so late /open settles after mount.
+        expect(await page!.until(`document.querySelector('.open-surface') !== null`)).toBe(true);
+        await page!.evaluate(`window.__releaseDelayedOpen.splice(0).forEach(r => r())`);
         const editReady = await page!.until(
           `!document.querySelector('dialog[open]') && [...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Done") && document.querySelector('iframe.app-frame') !== null && document.activeElement === document.querySelector('iframe.app-frame')`,
         );
@@ -491,14 +498,14 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md")`)).toBe(true);
       await page!.evaluate(`(() => {
+        window.__lpStart = performance.now();
         const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
         const r = row.getBoundingClientRect();
         const t = new Touch({ identifier: 1, target: row, clientX: r.left + 40, clientY: r.top + 14 });
         row.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
       })()`);
-      // timer-wait: wait for 500 ms touch long-press threshold to fire on tablet
-      await Bun.sleep(560);
       expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<number>(`performance.now() - window.__lpStart`)).toBeGreaterThanOrEqual(450);
       // Simulate finger lift + trailing browser synthetic click hitting backdrop immediately after long press.
       await page!.evaluate(`(() => {
         const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
@@ -537,14 +544,14 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       // Door 2 on Phone: touch long press + touchend + trailing dialog backdrop click keeps bottom sheet open!
       await page!.evaluate(`(() => {
+        window.__lpPhoneStart = performance.now();
         const btn = [...document.querySelectorAll('.phone-atom-row')].find(b => b.textContent?.includes("Plan.md"));
         const r = btn.getBoundingClientRect();
         const t = new Touch({ identifier: 1, target: btn, clientX: r.left + 40, clientY: r.top + 20 });
         btn.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
       })()`);
-      // timer-wait: wait for 500 ms touch long-press threshold to fire on phone
-      await Bun.sleep(560);
       expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<number>(`performance.now() - window.__lpPhoneStart`)).toBeGreaterThanOrEqual(450);
       await page!.evaluate(`(() => {
         const btn = [...document.querySelectorAll('.phone-atom-row')].find(b => b.textContent?.includes("Plan.md"));
         btn.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [] }));
@@ -816,7 +823,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         row.focus();
       })()`);
       await sendBinShortcut(false);
-      // timer-wait: confirm platform Bin shortcut inside 500 ms guard did NOT delete the atom
+      // timer-wait: confirm platform Bin shortcut inside 500 ms guard does not delete the atom
       await Bun.sleep(120);
       expect(await atom!.kernel.get(victim1)).not.toBeNull();
 
@@ -832,17 +839,17 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
         row.focus();
       })()`);
-      // timer-wait: wait past the 500 ms focus-return guard
+      // timer-wait: past the 500 ms guard
       await Bun.sleep(560);
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
-      // timer-wait: confirm plain Backspace is a no-op even after 500 ms
+      // timer-wait: confirm plain Backspace does not delete even after 500 ms
       await Bun.sleep(120);
       expect(await atom!.kernel.get(victim1)).not.toBeNull();
 
       // Auto-repeated platform shortcut is ignored!
       await sendBinShortcut(true);
-      // timer-wait: confirm auto-repeat event is ignored
+      // timer-wait: confirm auto-repeat event does not delete
       await Bun.sleep(120);
       expect(await atom!.kernel.get(victim1)).not.toBeNull();
 
@@ -1193,13 +1200,13 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(newFocus1).toEqual({ role: "menuitem", text: "New file" });
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "New folder"`);
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
-      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New file");
+      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "New file"`);
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
-      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "New folder"`);
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
       expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
@@ -1218,7 +1225,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "New folder"`);
 
       // Resize narrower: menu stays open, clamps inside viewport, and keeps focus on "New folder".
       await setEnv(820, 800, false);
@@ -1410,8 +1417,14 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       await setEnv(1280, 800, false);
       expect(await page!.until(`document.querySelector('.side-bar')?.getBoundingClientRect().width === 240`)).toBe(true);
-      // timer-wait: allow ResizeObserver one frame after sidebar width transition finishes
-      await Bun.sleep(100);
+      expect(
+        await page!.until(`(() => {
+          const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+          const btn = row?.querySelector('.row-dots-btn')?.getBoundingClientRect();
+          const menu = document.querySelector('[role="menu"]')?.getBoundingClientRect();
+          return !!btn && !!menu && Math.abs(Math.round(menu.right - btn.right)) <= 4;
+        })()`),
+      ).toBe(true);
       const align = await page!.evaluate<{ menuRight: number; btnRight: number; diff: number }>(`(() => {
         const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
         const btn = row.querySelector('.row-dots-btn').getBoundingClientRect();
@@ -1757,7 +1770,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
       expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${rcFile}?bin=required`)).status).toBe(200);
       expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.activeElement?.tagName ?? ""`)).not.toBe("BODY");
+      await expectFocus(page!, `document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`);
 
       // 4. Phone bottom action sheet closes on remote delete.
       const phFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "PhoneSheetGone.txt", type: "atom.file.text", text: "x" } })).body!.id as Id;
@@ -1972,7 +1985,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(renamed.status).toBe(200);
       // Confirm live refresh dropped Item 000.txt off page 1 (or updated list) while menu stays open because entry.next !== null.
       expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') === null`)).toBe(true);
-      // timer-wait: confirm menu remains open after settle frames when entry.next !== null
+      // timer-wait: confirm menu does not close after settle frames when entry.next !== null
       await Bun.sleep(200);
       expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
     });
@@ -2001,8 +2014,11 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       // Load all 6 pages to the end (entry.next === null -> aria-rowcount === 521).
       for (let step = 0; step < 12; step++) {
-        const count = await page!.evaluate<string | null>(`document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") ?? null`);
-        if (count === "521") break;
+        const before = await page!.evaluate<{ count: string | null; h: number }>(`({
+          count: document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") ?? null,
+          h: document.querySelector('.vlist')?.scrollHeight ?? 0,
+        })`);
+        if (before.count === "521") break;
         const clicked = await page!.evaluate<boolean>(`(() => {
           const btn = document.querySelector('.atoms-more button');
           if (btn) { btn.click(); return true; }
@@ -2011,8 +2027,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
           return false;
         })()`);
         if (!clicked) await nextFrames(page!, 3);
-        // timer-wait: wait for paginated light page load to finish
-        await Bun.sleep(150);
+        await page!.until(`(document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") ?? null) !== ${JSON.stringify(before.count)} || (document.querySelector('.vlist')?.scrollHeight ?? 0) > ${before.h}`);
       }
       expect(await page!.until(`document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") === "521"`)).toBe(true);
 
@@ -2038,7 +2053,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       // Wait for live refresh to rename Item 000.txt (VirtualList keeps the focused row mounted at its new position).
       expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]')?.textContent?.includes("ZZZ-moved-past-5.txt") === true`)).toBe(true);
       await nextFrames(page!, 4);
-      // timer-wait: allow live refresh and menu effect to settle
+      // timer-wait: confirm menu does not close after live refresh settles
       await Bun.sleep(200);
 
       // The open menu must stay open and total row count must stay 520 (+ 1 header = 521).
@@ -2096,7 +2111,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(renamed.status).toBe(200);
 
       expect(await page!.until(`document.querySelector('[data-list-id="${root0Id}"]') === null`)).toBe(true);
-      // timer-wait: confirm menu remains open after settle frames when roots are paginated
+      // timer-wait: confirm menu does not close after settle frames when roots are paginated
       await Bun.sleep(200);
       expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
     } finally {

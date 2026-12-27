@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -815,13 +815,16 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.until(`document.querySelector(".ask-actions .button.primary")`)).toBe(true);
     await page!.evaluate(`(() => {
       window.__answerPosts = 0;
+      window.__releaseAnswer = null;
       const orig = window.fetch;
       window.__origSlowFetch = orig;
       window.fetch = (input, init) => {
         const u = typeof input === "string" ? input : input.url;
         if (u.includes("/answer") && init?.method === "POST") {
           window.__answerPosts++;
-          return new Promise(resolve => setTimeout(() => resolve(orig(input, init)), 260));
+          return new Promise(resolve => {
+            window.__releaseAnswer = () => resolve(orig(input, init));
+          });
         }
         return orig(input, init);
       };
@@ -834,8 +837,9 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       posts: window.__answerPosts,
       spinnerNow: !!document.querySelector(".ask-actions .button.primary .spinner"),
     })`)).toEqual({ posts: 1, spinnerNow: false });
-    // After > 100 ms: inline .spinner appears inside .button.primary.
+    // After > 100 ms: inline .spinner appears inside .button.primary while /answer is held.
     expect(await page!.until(`!!document.querySelector(".ask-actions .button.primary .spinner")`)).toBe(true);
+    await page!.evaluate(`window.__releaseAnswer()`);
     expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
     expect(await page!.evaluate<number>(`window.__answerPosts`)).toBe(1);
     await page!.evaluate(`window.fetch = window.__origSlowFetch`);
@@ -1316,7 +1320,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await clickWhen(page!, `document.querySelector(".held-foot-stop button")`)).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector("dialog[open]")?.getAttribute("aria-label") ?? ""`)).toContain("Burst Agent");
-    expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel") ?? false`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.classList.contains("sheet-cancel") ?? false`);
     // Pressing Enter while Cancel is focused closes the sheet and does NOT stop the agent!
     await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });

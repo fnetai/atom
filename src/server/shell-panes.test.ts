@@ -16,6 +16,7 @@ import { start, type Started } from "./start";
 import {
   chromeOf,
   clickWhen,
+  expectFocus,
   nextFrames,
   openChrome,
   requireChromeInCi,
@@ -267,7 +268,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     // Zero-movement click leaves focus on the divider and writes nothing; 2 px jitter also writes nothing.
     await page!.evaluate(`document.querySelector('button[aria-label="About"]')?.focus()`);
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 0, { mode: "up" });
-    expect(await page!.evaluate<boolean>(`document.activeElement?.matches('.split-handle[data-split-name="tree"]') === true`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.matches('.split-handle[data-split-name="tree"]') === true`);
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 2, { mode: "up", steps: 1 });
     expect(await page!.evaluate<string | null>(`localStorage.getItem("atom.panes")`)).toBeNull();
     expect(await page!.evaluate<string>(`document.querySelector('.explorer-tree-pane').parentElement.style.getPropertyValue("--split-w")`)).toBe("");
@@ -357,7 +358,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: stuckPt.x, y: stuckPt.y, button: "left", buttons: 1, clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: stuckPt.x, y: stuckPt.y, button: "left", buttons: 0, clickCount: 1 });
     await nextFrames(page!, 2);
-    expect(await page!.evaluate<string | null>(`document.activeElement?.tagName ?? null`)).toBe("IFRAME");
+    await expectFocus(page!, `document.activeElement?.tagName === "IFRAME"`);
     await dispatchChar(page!, "_");
     await dispatchChar(page!, "o");
     await dispatchChar(page!, "k");
@@ -991,7 +992,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       await p2.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp.x + 80, y: hp.y, button: "left", buttons: 0, clickCount: 1 });
       holdSplitChunk = false;
       releaseSplitChunk();
-      // timer-wait: allow released chunk promise to settle and prove no stuck drag begins
+      // timer-wait: confirm released chunk promise does not begin a stuck drag
       await Bun.sleep(150);
       const afterPending = await p2.evaluate<{ bodyDrag: boolean; handleDrag: boolean }>(`({
         bodyDrag: document.body.classList.contains("split-dragging"),
@@ -1138,7 +1139,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       expect(t3Fit.dragging, "third click landed during tree fit").toBe(true);
       expect(Math.abs(t3Fit.frozenPx - t3Fit.targetPx), `tree fit frozen ${t3Fit.frozenPx.toFixed(1)} vs target ${t3Fit.targetPx}`).toBeGreaterThan(4);
       await releaseAnimatedHandle(page!, '.split-handle[data-split-name="tree"]', t3Fit.x, t3Fit.y);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      expect(await page!.until(`(() => { const p = document.querySelector(${JSON.stringify(treePaneSel)}); return !!p && !p.classList.contains("split-animating") && Math.abs(p.getBoundingClientRect().width - ${JSON.stringify(t3Fit.targetPx)}) <= 2 && localStorage.getItem("atom.panes") !== null; })()`)).toBe(true);
       const treeAfterFit = await readPane('.explorer-tree-pane', '.split-handle[data-split-name="tree"]', "tree");
       expect(treeAfterFit.stored, "tree fit stored target").not.toBeNull();
       expect(Math.abs(treeAfterFit.shown - treeAfterFit.stored!), `tree fit shown ${treeAfterFit.shown} vs kept ${treeAfterFit.stored}`).toBeLessThanOrEqual(2);
@@ -1158,7 +1159,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       expect(t3Reset.dragging, "third click landed during tree reset").toBe(true);
       expect(Math.abs(t3Reset.frozenPx - t3Reset.targetPx), `tree reset frozen ${t3Reset.frozenPx.toFixed(1)} vs target ${t3Reset.targetPx}`).toBeGreaterThan(4);
       await releaseAnimatedHandle(page!, '.split-handle[data-split-name="tree"]', t3Reset.x, t3Reset.y);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      expect(await page!.until(`(() => { const p = document.querySelector(${JSON.stringify(treePaneSel)}); const panes = JSON.parse(localStorage.getItem("atom.panes") || "{}"); return !!p && !p.classList.contains("split-animating") && Math.abs(p.getBoundingClientRect().width - 260) <= 2 && p.style.getPropertyValue("--split-w") === "" && typeof panes["tree"] !== "number"; })()`)).toBe(true);
       const treeAfterReset = await readPane('.explorer-tree-pane', '.split-handle[data-split-name="tree"]', "tree");
       expect(Math.abs(treeAfterReset.shown - 260), `tree reset shown ${treeAfterReset.shown}`).toBeLessThanOrEqual(2);
       expect(treeAfterReset.inlineW).toBe("");
@@ -1189,7 +1190,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       expect(i3Reset.dragging, "third click landed during About reset").toBe(true);
       expect(Math.abs(i3Reset.frozenPx - i3Reset.targetPx), `About reset frozen ${i3Reset.frozenPx.toFixed(1)} vs target ${i3Reset.targetPx}`).toBeGreaterThan(4);
       await releaseAnimatedHandle(page!, '.split-handle[data-split-name="info"]', i3Reset.x, i3Reset.y);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+      expect(await page!.until(`(() => { const p = document.querySelector(${JSON.stringify(infoPaneSel)}); const panes = JSON.parse(localStorage.getItem("atom.panes") || "{}"); return !!p && !p.classList.contains("split-animating") && Math.abs(p.getBoundingClientRect().width - 300) <= 2 && p.style.getPropertyValue("--split-w") === "" && typeof panes["info"] !== "number"; })()`)).toBe(true);
       const infoAfterReset = await readPane('.atoms-info-pane', '.split-handle[data-split-name="info"]', "info");
       expect(Math.abs(infoAfterReset.shown - 300), `info reset shown ${infoAfterReset.shown}`).toBeLessThanOrEqual(2);
       expect(infoAfterReset.inlineW).toBe("");

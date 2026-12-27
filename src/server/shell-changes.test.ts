@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -220,7 +220,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await clickWhen(page!, `[...document.querySelectorAll("dialog.atom-phone-sheet[open] button")].find(b => b.textContent?.trim() === "New folder")`)).toBe(true);
       // A modal form, saying where, its field the first free name, selected and focused.
       expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder 2"`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open]").matches(":modal") && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open]").matches(":modal")`)).toBe(true);
+      await expectFocus(page!, `document.activeElement === document.querySelector("dialog[open] input")`);
       expect(isolates((await sheet())!.under!)).toBe("In “Work”");
       // MK4: empty on Enter, too long, taken: said under the field, the text kept.
       await type("   ");

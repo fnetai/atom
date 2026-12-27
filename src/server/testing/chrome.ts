@@ -521,6 +521,47 @@ export async function untilFrameLaidOut(
   return false;
 }
 
+/**
+ * Waits until `document.activeElement` satisfies `predicate` (a JS expression evaluated in `page`).
+ * On timeout, throws naming where focus actually was.
+ */
+export async function expectFocus(
+  page: Page,
+  predicate: string,
+  opts: { timeoutMs?: number; label?: string } = {},
+): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
+  for (;;) {
+    try {
+      if (await page.evaluate<boolean>(`Boolean(${predicate})`)) return;
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+    }
+    if (Date.now() >= deadline) break;
+    // timer-wait: polling interval inside expectFocus waiting for a focus effect to run
+    await Bun.sleep(25);
+  }
+  const actual = await page
+    .evaluate<string>(
+      `(() => {
+        const el = document.activeElement;
+        if (!el) return "null";
+        const id = el.id ? "#" + el.id : "";
+        const cls = typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\\s+/).join(".") : "";
+        const live = el.getAttribute?.("data-live-id");
+        const tree = el.getAttribute?.("data-tree-id");
+        const attrs = (live ? \`[data-live-id="\${live}"]\` : "") + (tree ? \`[data-tree-id="\${tree}"]\` : "");
+        const txt = (el.textContent ?? "").trim().slice(0, 60);
+        return \`\${el.tagName.toLowerCase()}\${id}\${cls}\${attrs}\${txt ? " " + JSON.stringify(txt) : ""}\`;
+      })()`,
+    )
+    .catch(() => "unavailable");
+  const label = opts.label ? ` (${opts.label})` : "";
+  throw new Error(`expectFocus${label} timed out after ${Date.now() - started}ms waiting for ${predicate}; activeElement was ${actual}`);
+}
+
 const SHELL_SIDEBAR_MEDIA = "(min-width: 43.75em) and ((min-height: 31.25em) or ((hover: hover) and (pointer: fine)))";
 
 /** Ready predicate for `resize()` matching `sideBar` in `src/shell/ui/layout.ts`. */

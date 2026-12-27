@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, expectFocus, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 const silent: Log = { info: () => {}, error: () => {} };
@@ -168,7 +168,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
       row?.querySelector("button")?.click();
     })()`);
     expect(await page.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “Agent Helper”?"`)).toBe(true);
-    expect(await page.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
+    await expectFocus(page, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await page.evaluate(`document.querySelector("dialog[open] button.danger").click()`);
     expect(await page.until(`document.querySelector("dialog[open]") === null && !document.body.textContent.includes("Agent Helper")`)).toBe(true);
 

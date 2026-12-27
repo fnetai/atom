@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -661,15 +661,14 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       const secondRowText = await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`);
       expect(secondRowText).not.toBe(firstRowText);
       await sendKey("ArrowUp");
-      expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe(firstRowText);
+      await expectFocus(page!, `document.activeElement?.querySelector(".row-title")?.textContent === ${JSON.stringify(firstRowText)}`);
       // ArrowRight on a locked item stays inside Atoms (never navigates away to /activity/agents/...).
       await sendKey("ArrowRight");
       await nextFrames(page!, 2);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/atoms/${agentsId}`);
       // ArrowLeft returns focus to the `agents` row in the `system` column.
       await sendKey("ArrowLeft");
-      expect(await page!.evaluate<string | null>(`document.activeElement?.closest('[data-pane]')?.dataset.pane ?? null`)).toBe(`column:${sysId}`);
-      expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector(".col-row-name")?.textContent ?? null`)).toBe("agents");
+      await expectFocus(page!, `document.activeElement?.closest('[data-pane]')?.dataset.pane === ${JSON.stringify(`column:${sysId}`)} && document.activeElement?.querySelector(".col-row-name")?.textContent === "agents"`);
       expect(await page!.press("Protected Test Agent")).toBe(true);
       expect(await page!.until(`location.pathname === "/activity/agents/${agentId}"`)).toBe(true);
 

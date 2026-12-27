@@ -12,7 +12,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "VT11: CI has no Chrome to check Vault in the shell");
@@ -569,7 +569,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // 8. Attempt Remove version 1 while pinned -> Cancel focused (MK7), submitting shows exact SAID["vault.bound"] text and keeps v1!
     await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("sheet-cancel")`);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.bound"])}) ?? false`)).toBe(true);
@@ -579,7 +579,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // Attempt Delete secret while bound -> Cancel focused (MK7), submitting shows exact SAID["vault.bound"] text!
     expect(await p.press("Delete secret")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("sheet-cancel")`);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.bound"])}) ?? false`)).toBe(true);
@@ -594,7 +594,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // (a) Show v1: opens proof sheet with Cancel focused, reveals exact multiline PEM with Hide focused (NEVER textarea!), updates in-dialog aria-live & audit line, and wipes DOM on Hide!
     await p.evaluate(`document.querySelector('button[aria-label="Show version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("sheet-cancel")`);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-revealed-value") !== null`)).toBe(true);
@@ -734,7 +734,8 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.gone"])}) ?? false`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null && document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.classList.contains("sheet-cancel")`);
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
     await atom!.kernel.update(v2Atom.id, { doc: { ...v2Atom.doc, sealed: origV2Sealed } });
@@ -776,7 +777,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.body.textContent.includes("Stop running…")`)).toBe(true);
     expect(await p.press("Stop running…")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Stop running this version?") ?? false`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`)).toBe(true);
+    await expectFocus(p, `document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("Not allowed to run.")`)).toBe(true);
 
@@ -972,7 +973,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // 5. Unbind via the row's `Unbind` destructive sheet (Cancel focused, Enter ignored, A27 proof).
     await p.evaluate(`document.querySelector('button[aria-label^="Unbind "]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Unbind “api_key”?") ?? false`)).toBe(true);
-    expect(await p.evaluate<boolean>(`document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`)).toBe(true);
+    await expectFocus(p, `document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`);
     expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);

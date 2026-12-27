@@ -176,39 +176,318 @@ function checkBundleTestHygiene(rel: string, rawText: string): string[] {
   return issues;
 }
 
+const ALLOWED_TIMER_WAIT_RE = /\/\/\s*timer-wait:\s*(?:confirm\b.*\b(?:does|did)\s+not\b|(?:wait\s+)?past\s+the\s+(\d+(?:_\d+)*)\s*(ms|s)\s+guard\b)/i;
+
+function getAllowedTimerWaitComment(lines: string[], idx: number): { ok: boolean; guardMs: number | null } {
+  const check = (text: string): { ok: boolean; guardMs: number | null } | null => {
+    const m = text.match(ALLOWED_TIMER_WAIT_RE);
+    if (!m) return null;
+    if (m[1] !== undefined) {
+      const raw = Number(m[1].replaceAll("_", ""));
+      const guardMs = m[2]!.toLowerCase() === "s" ? raw * 1000 : raw;
+      return { ok: true, guardMs };
+    }
+    return { ok: true, guardMs: null };
+  };
+  const own = check(lines[idx] ?? "");
+  if (own) return own;
+  for (let j = idx - 1; j >= 0; j--) {
+    const candidate = lines[j]!.trim();
+    if (candidate === "") continue;
+    return check(candidate) ?? { ok: false, guardMs: null };
+  }
+  return { ok: false, guardMs: null };
+}
+
+function parseLiteralMs(expr: string): number | null {
+  const trimmed = expr.trim();
+  return /^\d+(?:_\d+)*$/.test(trimmed) ? Number(trimmed.replaceAll("_", "")) : null;
+}
+
+/** Extracts the 2nd top-level argument of a `setTimeout(...)` call starting at `startIdx` in `raw`. */
+function extractSecondArg(raw: string, openParenIdx: number): string | null {
+  let depth = 1;
+  let commaCount = 0;
+  let argStart = -1;
+  let i = openParenIdx + 1;
+  while (i < raw.length && depth > 0) {
+    const c = raw[i]!;
+    if (c === "'" || c === '"' || c === "`") {
+      const q = c;
+      i++;
+      while (i < raw.length) {
+        if (raw[i] === "\\" && i + 1 < raw.length) {
+          i += 2;
+          continue;
+        }
+        if (raw[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      depth--;
+      if (depth === 0) {
+        return commaCount === 1 ? raw.slice(argStart, i) : null;
+      }
+    } else if (c === "," && depth === 1) {
+      commaCount++;
+      if (commaCount === 1) argStart = i + 1;
+      else if (commaCount === 2) return raw.slice(argStart, i);
+    }
+    i++;
+  }
+  return null;
+}
+
+function isShortPollingLoop(lines: string[], idx: number, sleepMs: number): boolean {
+  if (sleepMs > 150) return false;
+  const line = lines[idx] ?? "";
+  if (/\bfor\s*\([^)]*(?:Date\.now\s*\(|performance\.now\s*\(|deadline)/.test(line)) return true;
+  // Walk backwards tracking brace depth to inspect only truly enclosing loop headers.
+  let depth = 0;
+  for (let j = idx - 1; j >= Math.max(0, idx - 20); j--) {
+    const code = (lines[j] ?? "").replace(/\/\/.*$/, "");
+    const opens = (code.match(/\{/g) ?? []).length;
+    const closes = (code.match(/\}/g) ?? []).length;
+    if (opens > closes && depth === 0) {
+      const header = (j > 0 ? `${lines[j - 1]}\n` : "") + code;
+      const before = lines.slice(Math.max(0, j - 3), j + 1).join("\n");
+      if (/\b(?:while|for)\s*\([^)]*(?:Date\.now\s*\(|performance\.now\s*\(|!\s*[A-Za-z_$][\w$]*)/.test(header)) {
+        return true;
+      }
+      const deadlineVarMatch = before.match(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:Date|performance)\.now\s*\(/);
+      if (deadlineVarMatch && new RegExp(`\\b(?:while|for)\\s*\\([^)]*\\b${deadlineVarMatch[1]}\\b`).test(header)) {
+        return true;
+      }
+      if (/\b(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*[^;\n]*\b(?:deadline|started)\s*\+/.test(before) && /\b(?:while|for)\s*\(/.test(header)) {
+        return true;
+      }
+    }
+    depth += closes - opens;
+    if (depth < 0) depth = 0;
+  }
+  return false;
+}
+
+/**
+ * Checks a shell test file for blind Bun.sleep / Bun.sleepSync / bun `sleep` calls and `setTimeout(`.
+ * Note: one look after a fixed number of animation frames (`requestAnimationFrame`) is intentionally not caught.
+ */
+function checkTimerWaits(rel: string, rawText: string): string[] {
+  const issues: string[] = [];
+  const lines = rawText.split(/\r?\n/);
+  const bunSleepNames = new Set<string>();
+  for (const m of rawText.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']bun["']/g)) {
+    for (const part of m[1]!.split(",")) {
+      const sm = part.trim().match(/^sleep(?:\s+as\s+([A-Za-z_$][\w$]*))?$/);
+      if (sm) bunSleepNames.add(sm[1] ?? "sleep");
+    }
+  }
+  const bunSleepCallRe = bunSleepNames.size > 0 ? new RegExp(`(?<!\\.)\\b(?:${[...bunSleepNames].join("|")})\\s*\\(\\s*([^,)]*)`) : null;
+
+  let inWaitFor = false;
+  let waitForDepth = 0;
+  let waitForSawDeadline = false;
+
+  const lineStarts: number[] = [];
+  let offset = 0;
+  for (const l of lines) {
+    lineStarts.push(offset);
+    offset += l.length + 1;
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    const code = trimmed.startsWith("//") ? "" : line.replace(/\/\/.*$/, "");
+
+    if (!inWaitFor && /^(?:export\s+)?(?:async\s+)?function\s+(?:waitFor|waitUntil)\b/.test(trimmed)) {
+      const opens = (code.match(/\{/g) ?? []).length;
+      const closes = (code.match(/\}/g) ?? []).length;
+      if (opens > closes) {
+        inWaitFor = true;
+        waitForDepth = opens - closes;
+        waitForSawDeadline = code.includes("deadline") || code.includes("Date.now()");
+      }
+    } else if (inWaitFor && code !== "") {
+      if (code.includes("deadline") || code.includes("Date.now()")) waitForSawDeadline = true;
+      waitForDepth += (code.match(/\{/g) ?? []).length - (code.match(/\}/g) ?? []).length;
+      if (waitForDepth <= 0) {
+        inWaitFor = false;
+        waitForDepth = 0;
+        waitForSawDeadline = false;
+      }
+    }
+
+    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
+
+    const reason = getAllowedTimerWaitComment(lines, i);
+    const checkDelayReason = (sleepMs: number | null, label: string): void => {
+      if (!reason.ok) {
+        issues.push(`${rel}:${i + 1}: ${label}: ${trimmed}`);
+      } else if (reason.guardMs !== null && (sleepMs === null || reason.guardMs > sleepMs)) {
+        issues.push(`${rel}:${i + 1}: timer-wait guard (${reason.guardMs} ms) exceeds sleep (${sleepMs ?? "non-literal"} ms): ${trimmed}`);
+      }
+    };
+
+    // Flag every `setTimeout(` without an allowed reason unless its 2nd argument is a literal integer <= 50.
+    for (const tm of code.matchAll(/\bsetTimeout\s*\(/g)) {
+      const openIdx = lineStarts[i]! + tm.index! + tm[0].length - 1;
+      const secondArg = extractSecondArg(rawText, openIdx);
+      const ms = secondArg !== null ? parseLiteralMs(secondArg) : null;
+      if (ms !== null && ms <= 50) continue;
+      checkDelayReason(ms, `setTimeout(${secondArg?.trim() ?? "?"}) without allowed timer-wait reason`);
+    }
+
+    // Flag `Bun.sleepSync(` unconditionally unless it carries an allowed reason (never excused by poll loops).
+    const syncMatch = code.match(/\bBun\.sleepSync\s*\(\s*([^,)]*)/);
+    if (syncMatch) {
+      checkDelayReason(parseLiteralMs(syncMatch[1] ?? ""), "unmarked or loose Bun.sleepSync reason");
+    }
+
+    // Flag `Bun.sleep(` and `sleep` imported from `"bun"`.
+    const bunMatch = code.match(/\bBun\.sleep\s*\(\s*([^,)]*)/);
+    const impMatch = bunSleepCallRe ? code.match(bunSleepCallRe) : null;
+    for (const m of [bunMatch, impMatch]) {
+      if (!m) continue;
+      const ms = parseLiteralMs(m[1] ?? "");
+      if (inWaitFor && waitForSawDeadline) continue;
+      if (ms !== null && isShortPollingLoop(lines, i, ms)) continue;
+      checkDelayReason(ms, "unmarked or loose Bun.sleep reason");
+    }
+  }
+  return issues;
+}
+
+/** Finds positive one-time `expect(await <page>.evaluate(... document.activeElement ...))` checks (should use `expectFocus`). */
+function findOneTimeActiveElementChecks(rel: string, rawText: string): string[] {
+  const issues: string[] = [];
+  const lines = rawText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
+    if (!line.includes("document.activeElement")) continue;
+    if (!/\bexpect\s*\(\s*await\s+[A-Za-z_$][\w$]*!?\s*\.evaluate\b/.test(line)) continue;
+    const prev = i > 0 ? lines[i - 1]!.trim() : "";
+    if (/\/\/\s*focus-stayed:/.test(line) || /\/\/\s*focus-stayed:/.test(prev)) continue;
+    // Allow negative checks: asserting focus is on body, or asserting focus is NOT on a non-body target.
+    if (/document\.activeElement\s*===\s*document\.body\b/.test(line)) continue;
+    if (/\.not\.toBe\(\s*["'`]BODY["'`]\s*\)/.test(line)) {
+      issues.push(`${rel}:${i + 1}: one-time document.activeElement check in evaluate() — use expectFocus(): ${trimmed}`);
+      continue;
+    }
+    if (/document\.activeElement(?:\?\.)?tagName\s*!==\s*["'`]IFRAME["'`]/.test(line)) continue;
+    if (/\.not\.toBe\(/.test(line)) continue;
+    issues.push(`${rel}:${i + 1}: one-time document.activeElement check in evaluate() — use expectFocus(): ${trimmed}`);
+  }
+  return issues;
+}
+
 describe("P3 determinism and hygiene guards", () => {
-  test("Chrome shell tests have no unmarked blind Bun.sleep calls", () => {
-    const shellTests = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/shell-.*\.test\.ts$/.test(rel));
+  test("timer-wait guard enforces allowed reasons, guard bounds, Bun.sleepSync, imported sleep, and all setTimeout forms", () => {
+    const sample = [
+      `import { sleep } from "bun";`,
+      `async function waitFor(fn) {`,
+      `  const deadline = Date.now() + 5000;`,
+      `  while (Date.now() < deadline) {`,
+      `    await Bun.sleep(40);`,
+      `  }`,
+      `}`,
+      `await Bun.sleep(100);`,
+      `// timer-wait: settle effects`,
+      `await Bun.sleep(150);`,
+      `// timer-wait: confirm late answer does not steal focus`,
+      `await Bun.sleep(200);`,
+      `// timer-wait: confirm it is not broken`,
+      `await Bun.sleep(200);`,
+      `// timer-wait: confirm do not drop`,
+      `await Bun.sleep(200);`,
+      `// timer-wait: wait past the 500 ms guard`,
+      `await Bun.sleep(560);`,
+      `// timer-wait: past the 200 ms guard`,
+      `await Bun.sleep(150);`,
+      `await p.evaluate(\`new Promise<void>(r => setTimeout(r, 250))\`);`,
+      `await new Promise(r => setTimeout(r, 0));`,
+      `await new Promise(r => setTimeout(r,`,
+      `  50));`,
+      `await new Promise(r => setTimeout(r, delayMs));`,
+      `window.fetch = async (input, init) => {`,
+      `  await new Promise(r => setTimeout(r, 200));`,
+      `  return orig(input, init);`,
+      `};`,
+      `Bun.sleepSync(10);`,
+      `await sleep(100);`,
+      `for (let i = 0; i < 10; i++) {`,
+      `  await Bun.sleep(50);`,
+      `}`,
+      `for (let step = 0; step < 5; step++) {`,
+      `  await Bun.sleep(50);`,
+      `}`,
+      `let ready = false;`,
+      `while (!ready) {`,
+      `  await Bun.sleep(50);`,
+      `}`,
+      `const perfEnd = performance.now() + 1000;`,
+      `while (performance.now() < perfEnd) {`,
+      `  await Bun.sleep(25);`,
+      `}`,
+    ].join("\n");
+    expect(checkTimerWaits("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:8: unmarked or loose Bun.sleep reason: await Bun.sleep(100);`,
+      `sample.test.ts:10: unmarked or loose Bun.sleep reason: await Bun.sleep(150);`,
+      `sample.test.ts:14: unmarked or loose Bun.sleep reason: await Bun.sleep(200);`,
+      `sample.test.ts:16: unmarked or loose Bun.sleep reason: await Bun.sleep(200);`,
+      `sample.test.ts:20: timer-wait guard (200 ms) exceeds sleep (150 ms): await Bun.sleep(150);`,
+      `sample.test.ts:21: setTimeout(250) without allowed timer-wait reason: await p.evaluate(\`new Promise<void>(r => setTimeout(r, 250))\`);`,
+      `sample.test.ts:25: setTimeout(delayMs) without allowed timer-wait reason: await new Promise(r => setTimeout(r, delayMs));`,
+      `sample.test.ts:27: setTimeout(200) without allowed timer-wait reason: await new Promise(r => setTimeout(r, 200));`,
+      `sample.test.ts:30: unmarked or loose Bun.sleepSync reason: Bun.sleepSync(10);`,
+      `sample.test.ts:31: unmarked or loose Bun.sleep reason: await sleep(100);`,
+      `sample.test.ts:33: unmarked or loose Bun.sleep reason: await Bun.sleep(50);`,
+      `sample.test.ts:36: unmarked or loose Bun.sleep reason: await Bun.sleep(50);`,
+    ]);
+  });
+
+  test("Chrome shell tests have no unmarked blind Bun.sleep calls or setTimeout > 50 ms", () => {
+    const shellTests = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/(?:shell|part6b)-.*\.test\.ts$/.test(rel));
     expect(shellTests.length).toBeGreaterThan(0);
 
     const unmarked: string[] = [];
     for (const rel of shellTests) {
-      const lines = readFileSync(join(REPO_ROOT, rel), "utf8").split(/\r?\n/);
-      let waitForLine = -100;
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        const trimmed = line.trim();
-        if (/^(?:export\s+)?(?:async\s+)?function\s+waitFor\b/.test(trimmed)) {
-          waitForLine = i;
-        }
-        if (trimmed.startsWith("//")) continue;
-        if (!line.includes("Bun.sleep(")) continue;
-        // Polling helpers (`function waitFor`) sleep inside their short retry loop.
-        if (i - waitForLine <= 15 && lines.slice(waitForLine, i + 1).some(l => l.includes("deadline"))) continue;
-        // Require explicit `// timer-wait: <reason>` on the same line or immediately preceding non-blank line.
-        let prev = "";
-        for (let j = i - 1; j >= 0; j--) {
-          const candidate = lines[j]!.trim();
-          if (candidate !== "") {
-            prev = candidate;
-            break;
-          }
-        }
-        if (/\/\/\s*timer-wait:\s*\S/.test(line) || /\/\/\s*timer-wait:\s*\S/.test(prev)) continue;
-        unmarked.push(`${rel}:${i + 1}: ${trimmed}`);
-      }
+      unmarked.push(...checkTimerWaits(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
     }
     expect(unmarked).toEqual([]);
+  });
+
+  test("activeElement guard flags positive one-time checks and allows body / negative / focus-stayed checks", () => {
+    const sample = [
+      `expect(await p.evaluate<boolean>(\`document.activeElement === document.querySelector(".a")\`)).toBe(true);`,
+      `expect(await p.evaluate<boolean>(\`document.activeElement === document.body\`)).toBe(true);`,
+      `expect(await p.evaluate<boolean>(\`document.activeElement?.tagName !== "IFRAME"\`)).toBe(true);`,
+      `expect(await p.evaluate<string>(\`document.activeElement?.tagName ?? ""\`)).not.toBe("BODY");`,
+      `// focus-stayed: stayed on title after resize`,
+      `expect(await p.evaluate<boolean>(\`document.activeElement?.classList.contains("title")\`)).toBe(true);`,
+      `await expectFocus(p, \`document.activeElement === document.querySelector(".a")\`);`,
+    ].join("\n");
+    expect(findOneTimeActiveElementChecks("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:1: one-time document.activeElement check in evaluate() — use expectFocus(): expect(await p.evaluate<boolean>(\`document.activeElement === document.querySelector(".a")\`)).toBe(true);`,
+      `sample.test.ts:4: one-time document.activeElement check in evaluate() — use expectFocus(): expect(await p.evaluate<string>(\`document.activeElement?.tagName ?? ""\`)).not.toBe("BODY");`,
+    ]);
+  });
+
+  test("Chrome shell tests use expectFocus for positive document.activeElement checks", () => {
+    const shellTests = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/(?:shell|part6b)-.*\.test\.ts$/.test(rel));
+    const offenders: string[] = [];
+    for (const rel of shellTests) {
+      offenders.push(...findOneTimeActiveElementChecks(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
   });
 
   test("test files avoid OS-locale-dependent toLocale* or Intl.*Format(undefined) assertions", () => {
@@ -224,7 +503,7 @@ describe("P3 determinism and hygiene guards", () => {
       const lines = readFileSync(join(REPO_ROOT, rel), "utf8").split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         const trimmed = lines[i]!.trim();
-        if (trimmed.startsWith("//")) continue;
+        if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
         if (localePattern.test(lines[i]!)) {
           offenders.push(`${rel}:${i + 1}: ${trimmed}`);
         }
@@ -244,7 +523,7 @@ describe("P3 determinism and hygiene guards", () => {
       const lines = readFileSync(join(REPO_ROOT, rel), "utf8").split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         const trimmed = lines[i]!.trim();
-        if (trimmed.startsWith("//")) continue;
+        if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
         if (/\bcompileNotifyHelper\s*\(/.test(lines[i]!)) {
           offenders.push(`${rel}:${i + 1}: ${trimmed}`);
         }
@@ -831,7 +1110,7 @@ function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): str
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const trimmed = raw.trim();
-    if (trimmed.startsWith("//")) continue;
+    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
 
     if (blockKind === null || depth <= blockDepth) {
       if (
@@ -903,7 +1182,7 @@ function findWaitThenClickPairs(rel: string, rawText: string): string[] {
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const trimmed = raw.trim();
-    if (trimmed.startsWith("//")) continue;
+    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
     if (!/\.(?:until)\s*\(|\bwaitFor\s*\(/.test(raw)) continue;
 
     let end = i;

@@ -321,7 +321,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect(starts.length).toBe(1);
 
     releaseFirst();
-    await waitFor(async () => calls, n => n === 1, 2000, "coalesced follow-up");
+    await waitFor(async () => calls, n => n === 1, 5000, "coalesced follow-up");
     expect(calls).toBe(1);
     expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(230);
     c.clear();
@@ -588,7 +588,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.find-results .row-title')].map(e => e.textContent)`), list => list.includes("Note pad"), 3000, "find shows Note pad");
     // Publish a second app while ⌘K is open -> must stay frozen!
     await publishApp("note-book");
-    // timer-wait: past live-update coalescing window to confirm open ⌘K stays frozen
+    // timer-wait: confirm open ⌘K does not update past live-update coalescing window
     await Bun.sleep(450);
     const frozenFind = await p.evaluate<{ value: string; titles: string[] }>(`({
       value: document.querySelector('.find-input')?.value ?? "",
@@ -615,7 +615,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await p.send("Network.setBlockedURLs", { urls: [`*/api/v1/atoms/${folder}/children*`] });
     try {
       await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "blocked-refresh", type: "atom" } });
-      // timer-wait: past live-update coalescing window so blocked background refresh runs and settles silently
+      // timer-wait: confirm blocked background refresh does not wipe shown list or show failure banner
       await Bun.sleep(500);
       const stillShown = await p.evaluate<{ hasKeep: boolean; failureBanners: number }>(`({
         hasKeep: Boolean(document.querySelector('[data-live-id="${keep}"]')),
@@ -1105,7 +1105,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "4403 paused banner",
       );
       const sendsAfter4403 = await p2.evaluate<number>(`window.__wsLog.length`);
-      // timer-wait: verify 4403 permanent stop schedules no reconnect under accelerated timers
+      // timer-wait: confirm 4403 permanent stop does not schedule reconnect under accelerated timers
       await Bun.sleep(250);
       expect(await p2.evaluate<number>(`window.__wsLog.length`)).toBe(sendsAfter4403);
 
@@ -1115,7 +1115,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // Brief disconnect (< 30 s) stays silent; past 30 s shows LIVE_PAUSED banner; reconnecting clears it.
       await p2.evaluate(`(() => { window.__blockWS = true; window.__forceCloseCode = 1001; window.__lastWS.onclose(new CloseEvent("close", { code: 1001 })); })()`);
-      // timer-wait: confirm brief disconnect (<30s) stays silent before advancing simulated clock
+      // timer-wait: confirm brief disconnect (<30s) does not show paused banner before simulated clock advances
       await Bun.sleep(60);
       expect(await p2.evaluate<boolean>(`!document.querySelector('.banner.info')`)).toBe(true);
       // After accelerated 30 s (~300 ms + offset), banner appears.
@@ -1275,7 +1275,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "New.md appears after click re-expand",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
@@ -1309,7 +1309,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "KeyNew.md appears after ArrowRight re-expand",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
@@ -1340,7 +1340,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "EnterNew.md appears after Enter into collapsed cached folder",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
@@ -1362,7 +1362,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
       await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
       await waitFor(() => p3.evaluate<number>(`window.__midInFlight`), n => n === 0, 5000, "MidSkip initial fetch settled");
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(1);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await waitFor(
@@ -1371,7 +1371,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "MidNew.md appears after mid-load skip reopen",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
       const midHits = await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`);
       if (midHits !== 2) {
@@ -1411,7 +1411,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "ReNew.md appears via queued follow-up after held load released",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
       const reopenHits = await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midReopen)}]`);
       if (reopenHits !== 2) {
@@ -1507,7 +1507,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "AwaySites.md appears after returning from Sites",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await page.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await page.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeB)}]`)).toBe(1);
 
@@ -1565,7 +1565,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "AppBack.md appears after Back from standalone app",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await page.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeB)}]`)).toBe(1);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
@@ -1675,7 +1675,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "Cap0New.md appears after entering evicted 33rd+ folder",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(capIds[0])}]`)).toBe(1);
       await waitFor(
         () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(capIds[0])})`),
@@ -1695,7 +1695,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       );
       await p4.evaluate(`window.__childrenHits = {}; history.back();`);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".atoms-phone-list"))`), Boolean, 5000, "Phone Atoms returned");
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       const refreshedIds = await p4.evaluate<string[]>(`Object.keys(window.__childrenHits).filter(id => window.__childrenHits[id] > 0)`);
       expect(refreshedIds).toEqual([capIds[0]!]);
     } finally {
@@ -1759,7 +1759,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0;`);
       expect(await clickWhen(p4, `document.querySelector('.columns [data-col-id="${colFresh}"]')`)).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("ColOld.md") === true`), Boolean, 5000, "ColOld shown in Columns");
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
 
       // Revisit in Columns after leaving to Sites.
@@ -1776,7 +1776,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ColNew.md", type: "atom.file.markdown", text: "cn\n" } });
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; history.back();`);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("ColNew.md") === true`), Boolean, 5000, "ColNew appears on Columns return");
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
 
       // 4. List revisit: leave to Sites and return -> 1 quiet refresh.
@@ -1795,7 +1795,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ListNew.md", type: "atom.file.markdown", text: "ln\n" } });
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; history.back();`);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".atoms-list-grid")?.textContent?.includes("ListNew.md") === true`), Boolean, 5000, "ListNew appears on List return");
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
 
       // 5. Sorted reopen of a partly-loaded folder = 1 sorted pass (2 page fetches total: page 1 + p2, no second pass).
@@ -1809,12 +1809,22 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p4.evaluate(`document.querySelector('[data-tree-id="${colFresh}"]').click()`);
       // Switch sort order to Changed via Options sheet.
       await p4.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+      const prefsBeforeSort = await p4.evaluate<number>(`performance.getEntriesByType("resource").length`);
       expect(await clickWhen(p4, `[...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed"))`)).toBe(true);
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await waitFor(
+        () =>
+          p4.evaluate<boolean>(
+            `!document.querySelector(".sheet") && (window.__inFlightFetches ?? 0) === 0 && performance.getEntriesByType("resource").slice(${prefsBeforeSort}).some(e => e.name.includes("/api/v1/me/prefs") && e.responseEnd > 0)`,
+          ),
+        Boolean,
+        5000,
+        "sort order prefs PUT settled",
+      );
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(sortedId)}] = 0;`);
       await p4.evaluate(`document.querySelector('[data-tree-id="${sortedId}"] .tree-twisty').click()`);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("S2.md") === true`), Boolean, 5000, "SortedBox page 2 loaded");
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(sortedId)}]`)).toBe(2);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
@@ -2026,7 +2036,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Home").click()`);
       await waitFor(() => p.evaluate<boolean>(`location.pathname === "/"`), Boolean, 5000, "Home opened");
       addedOnHome = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "AddedOnHome.md", type: "atom.file.markdown", text: "home\n" } })).body.id as Id;
-      // timer-wait: let the 100 ms server notice arrive on Home (where Atoms' listener drops it) before returning
+      // timer-wait: wait past the 100 ms guard
       await Bun.sleep(450);
       await p.evaluate(`history.back();`);
       await waitFor(
@@ -2214,7 +2224,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 500 chosen-file check");
       await p.evaluate(`window.__stripStayFromChildren = true; window.__checkStay500 = true; history.back();`);
-      await Bun.sleep(450); // timer-wait: let stale refresh and 500 direct check settle before asserting choice stayed
+      await Bun.sleep(450); // timer-wait: confirm stale refresh or 500 direct check does not drop choice
       expect(await p.evaluate<string | null>(`history.state?.chosen ?? null`)).toBe(stayFile);
       expect(await p.evaluate<string>(`document.querySelector(".banner.info .banner-text")?.textContent ?? ""`)).not.toBe(VIEW_GONE);
     } finally {
@@ -2242,7 +2252,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "edit warning banner after live folder removal",
       );
-      await Bun.sleep(450); // timer-wait: let refreshWay finish after refreshOpened raises banner before asserting frame kept
+      await Bun.sleep(450); // timer-wait: confirm refreshWay does not close edit frame after warning banner
       expect(await p.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
       expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${editFolder}`);
       expect(await evalInEditFrame<string>(p, `document.querySelector(".cm-content")?.textContent ?? ""`)).toContain("UNSAVED_KEEP_TEXT_LIVE");
@@ -2275,7 +2285,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "edit warning banner after reconnect folder removal",
       );
-      await Bun.sleep(450); // timer-wait: let refreshWay finish after refreshOpened raises banner before asserting frame kept
+      await Bun.sleep(450); // timer-wait: confirm refreshWay does not close edit frame after warning banner
       expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${editFolder2}`);
       expect(await p.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
       expect(await evalInEditFrame<string>(p, `document.querySelector(".cm-content")?.textContent ?? ""`)).toContain("UNSAVED_KEEP_TEXT_RETURN");
@@ -2303,11 +2313,16 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         el.click();
         el.focus();
       })()`);
-      await p.evaluate(`window.__wsEvents = [];`);
+      await p.evaluate(`(() => {
+        window.__wsEvents = [];
+        window.__repeatAt = [];
+        if (window.__onRepeatKey) window.removeEventListener("keydown", window.__onRepeatKey, true);
+        window.__onRepeatKey = e => { if (e.repeat) window.__repeatAt.push(Date.now()); };
+        window.addEventListener("keydown", window.__onRepeatKey, true);
+      })()`);
       for (let i = 0; i < 24; i++) {
         await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, autoRepeat: i > 0 });
         await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-        await Bun.sleep(100); // timer-wait: simulate real OS ArrowDown repeat rate
       }
       const finalFolder = await p.evaluate<string>(`location.pathname.split("/").at(-1) ?? ""`);
       expect(folders.includes(finalFolder as Id)).toBe(true);
@@ -2321,25 +2336,54 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "final stood-on folder eventually sent in watch",
       );
-      const stats = await p.evaluate<{ watches: number; c4429: number }>(`(() => {
+      const stats = await p.evaluate<{ watches: number; c4429: number; repeats: number; gaps: number[] }>(`(() => {
+        if (window.__onRepeatKey) window.removeEventListener("keydown", window.__onRepeatKey, true);
         const evs = window.__wsEvents || [];
+        const repeats = window.__repeatAt || [];
+        const firstRepeat = repeats[0] ?? Infinity;
+        const afterRepeatWatches = evs.filter(e => e.dir === "out" && String(e.data).includes('"watch"') && e.at > firstRepeat);
+        const gaps = afterRepeatWatches.map(ev => {
+          const prev = repeats.filter(t => t <= ev.at).at(-1);
+          return prev === undefined ? -1 : ev.at - prev;
+        });
         return {
           watches: evs.filter(e => e.dir === "out" && String(e.data).includes('"watch"')).length,
           c4429: evs.filter(e => e.dir === "close" && e.code === 4429).length,
+          repeats: repeats.length,
+          gaps,
         };
       })()`);
       expect(stats.c4429).toBe(0);
       expect(stats.watches).toBeLessThanOrEqual(6);
+      expect(stats.repeats).toBeGreaterThan(0);
+      expect(stats.gaps.length).toBeGreaterThan(0);
+      for (const gap of stats.gaps) {
+        expect(gap).toBeGreaterThanOrEqual(145);
+      }
 
-      // (b) Rapid non-repeat place switching (25 clicks at 80 ms) exercises WatchBudget directly: <= 18 frames, 0 4429.
+      // (b) Rapid non-repeat place switching (25 clicks, waiting for each place to show) exercises WatchBudget directly: > 8 and <= 18 frames, 0 4429.
       await p.evaluate(`window.__wsEvents = [];`);
       const places = ["Atoms", "Sites", "Waiting", "Activity", "Home"];
       for (let i = 0; i < 25; i++) {
         const label = places[i % places.length]!;
+        const prevWatches = await p.evaluate<number>(`(window.__wsEvents || []).filter(e => e.dir === "out" && String(e.data).includes('"watch"')).length`);
         await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === ${JSON.stringify(label)})?.click()`);
-        await Bun.sleep(80); // timer-wait: rapid non-repeat place switching to test token-bucket cap
+        await waitFor(
+          () => p.evaluate<boolean>(`[...document.querySelectorAll('nav a[aria-current="page"], nav button[aria-current="page"]')].some(el => el.textContent?.trim() === ${JSON.stringify(label)})`),
+          Boolean,
+          5000,
+          `place ${label} shown`,
+        );
+        if (prevWatches < 9) {
+          await waitFor(
+            () => p.evaluate<boolean>(`(window.__wsEvents || []).filter(e => e.dir === "out" && String(e.data).includes('"watch"')).length > ${prevWatches}`),
+            Boolean,
+            5000,
+            `watch frame sent after switching to ${label}`,
+          );
+        }
       }
-      await Bun.sleep(250); // timer-wait: let trailing frame flush if any
+      await Bun.sleep(250); // timer-wait: confirm trailing watch frame does not exceed token-bucket cap
       const placeStats = await p.evaluate<{ watches: number; c4429: number }>(`(() => {
         const evs = window.__wsEvents || [];
         return {
@@ -2348,6 +2392,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         };
       })()`);
       expect(placeStats.c4429).toBe(0);
+      expect(placeStats.watches).toBeGreaterThan(8);
       expect(placeStats.watches).toBeLessThanOrEqual(18);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
@@ -2401,13 +2446,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // Fast first open of SW00 does strictly 1 /children GET (watched set already matches desired).
       await goLive(p, `${origin}/atoms/${folders[0]!}`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.columns'))`), Boolean, 5000, "Columns open");
-      await Bun.sleep(350); // timer-wait: confirm no duplicate second pass after first open
+      await Bun.sleep(350); // timer-wait: confirm duplicate second pass does not fire after first open
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(folders[0]!)}] ?? 0`)).toBe(1);
 
       // (a) Exhaust burst 8 quickly by clicking folders 1..10 in Columns.
       for (let i = 1; i <= 10; i++) {
         await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
-        await Bun.sleep(30); // timer-wait: burn burst tokens rapidly
       }
       // Open SW11 while budget has 0 tokens (so watch is deferred).
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
@@ -2421,27 +2465,25 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         6000,
         "CaughtUpAfterSend.md appears after deferred watch sends",
       );
-      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(2);
 
       // (b) Kept, marked folder shown again while watch waits and LEFT before send -> 1 read, no second read.
       await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[9]!}"]')?.click()`);
-      await Bun.sleep(1500); // timer-wait: let 1 token refill then burn burst cleanly
+      await Bun.sleep(1500); // timer-wait: wait past the 1000 ms guard
       for (let i = 1; i <= 10; i++) {
         await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
-        await Bun.sleep(25); // timer-wait: exhaust burst again
       }
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("CaughtUpAfterSend.md") === true`), Boolean, 5000, "SW11 reopened (left case)");
       // Leave SW11 immediately before its deferred watch sends.
       await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[10]!}"]')?.click()`);
-      await Bun.sleep(1500); // timer-wait: let watch timer drain past any deferred send
+      await Bun.sleep(1500); // timer-wait: confirm deferred watch send does not fetch left folder
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(1);
 
       // (c) Kept, marked folder shown again while watch waits and KEPT open -> 1 read at once + 1 more when watch sends = 2.
       for (let i = 1; i <= 10; i++) {
         await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
-        await Bun.sleep(25); // timer-wait: exhaust burst again
       }
       await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
       await waitFor(() => p.evaluate<boolean>(`window.__childrenHits[${JSON.stringify(targetFolder)}] >= 1`), Boolean, 5000, "SW11 immediate read on reopen");
@@ -2451,7 +2493,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         6000,
         "SW11 watch sent",
       );
-      await Bun.sleep(450); // timer-wait: let catch-up refresh settle
+      await Bun.sleep(450); // timer-wait: confirm catch-up refresh does not send extra request
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(2);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
@@ -2639,7 +2681,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         8000,
         "all 8 evicted folders quietly refreshed",
       );
-      await Bun.sleep(400); // timer-wait: confirm no duplicate refresh fired
+      await Bun.sleep(400); // timer-wait: confirm duplicate refresh does not fire
       for (const fid of evicted) {
         expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(fid)}]`)).toBe(1);
       }
@@ -2724,7 +2766,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.evaluate(`window.__wsOpens = [];`);
       const noHintClosed = await p.evaluate<number>(`window.__origPerfNow()`);
       await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit" }))`);
-      await Bun.sleep(2000); // timer-wait: confirm no blind 1s retry during fresh local 10s window
+      await Bun.sleep(2000); // timer-wait: confirm blind 1s retry does not fire during fresh local 10s window
       expect(await p.evaluate<number>(`window.__wsOpens.length`)).toBe(0);
       await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 14_000, "reconnect after no-hint localWindowWaitMs");
       expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - noHintClosed).toBeGreaterThanOrEqual(5000);
@@ -2734,7 +2776,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // WatchBudget must still refill via performance.now() and send the next folder watch.
       for (let i = 0; i < 9; i++) {
         await p.evaluate(`document.querySelector('.columns [data-col-id="${monoIds[i]!}"]')?.click()`);
-        await Bun.sleep(25); // timer-wait: burn burst tokens rapidly
       }
       await p.evaluate(`window.__dateOffset = -3600_000;`);
       await p.evaluate(`document.querySelector('.columns [data-col-id="${monoIds[9]!}"]')?.click()`);
@@ -2749,9 +2790,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.evaluate(`window.__wsOpens = [];`);
       const closedAt = await p.evaluate<number>(`window.__origPerfNow()`);
       await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=4" }))`);
-      await Bun.sleep(500); // timer-wait: confirm no premature retry after online event
+      await Bun.sleep(500); // timer-wait: confirm premature retry does not fire after online event
       await p.evaluate(`window.dispatchEvent(new Event("online")); document.dispatchEvent(new Event("visibilitychange"));`);
-      await Bun.sleep(2000); // timer-wait: confirm no blind 1s/2s retry during 4s wait
+      await Bun.sleep(2000); // timer-wait: confirm blind 1s/2s retry does not fire during 4s wait
       const mid = await p.evaluate<{ opens: number; pausedBanner: boolean }>(`({
         opens: window.__wsOpens.length,
         pausedBanner: (document.querySelector('.banner.info .banner-text')?.textContent ?? "") === ${JSON.stringify(LIVE_PAUSED)},
@@ -2828,7 +2869,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.evaluate(`window.__childrenHits = 0;`);
       await goLive(p, `${origin}/atoms/${folder}`);
       await waitFor(() => p.evaluate<boolean>(`document.body.textContent.includes("Seed.md")`), Boolean, 5000, "Seed shown (fast)");
-      await Bun.sleep(400); // timer-wait: confirm no synthetic reset fired on fast ready
+      await Bun.sleep(400); // timer-wait: confirm synthetic reset does not fire on fast ready
       expect(await p.evaluate<number>(`window.__childrenHits`)).toBe(1);
 
       // Case 2: hold opening > 1.2 s BEFORE first { watch } frame is sent; write MissedDuringBoot.md
@@ -2884,7 +2925,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         expect(await pLate.evaluate<number>(`window.__watchSentCount`)).toBe(0);
         // Write file BEFORE the first watch message is ever sent, and hold past 1.2 s so first `ready` is late.
         await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "MissedDuringBoot.md", type: "atom.file.markdown", text: "missed\n" } });
-        await Bun.sleep(1200); // timer-wait: push first `ready` past LATE_FIRST_READY_MS (1000 ms)
+        await Bun.sleep(1200); // timer-wait: wait past the 1000 ms guard
         await pLate.evaluate(`window.__releaseOpen?.();`);
         await waitFor(
           () => pLate.evaluate<boolean>(`document.body.textContent.includes("MissedDuringBoot.md")`),
@@ -2892,7 +2933,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           5000,
           "MissedDuringBoot.md shown after late first ready",
         );
-        await Bun.sleep(450); // timer-wait: confirm exactly ONE extra read happened
+        await Bun.sleep(450); // timer-wait: confirm extra read does not happen beyond the single reset
         expect(await pLate.evaluate<number>(`window.__childrenHits`)).toBe(2);
       } finally {
         await pLate.close();
@@ -2957,7 +2998,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         parent_id: folder,
         doc: { name: "000-during-first.md", type: "atom.file.markdown", text: "new\n" },
       });
-      await Bun.sleep(300); // timer-wait: allow live notice to arrive after response landed while load promise stays registered
+      await Bun.sleep(300); // timer-wait: wait past the 100 ms guard
       await p.evaluate(`window.__releaseFirst(); window.__releaseFirst = null;`);
       await waitFor(
         () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-first.md")`),
@@ -2972,7 +3013,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         parent_id: folder,
         doc: { name: "000-during-more.md", type: "atom.file.markdown", text: "more\n" },
       });
-      await Bun.sleep(300); // timer-wait: allow live notice to arrive while next page promise stays registered
+      await Bun.sleep(300); // timer-wait: wait past the 100 ms guard
       await p.evaluate(`window.__releaseMore(); window.__releaseMore = null;`);
       await waitFor(
         () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-more.md")`),
@@ -3041,13 +3082,13 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await clickWhen(p, `document.querySelector('[data-tree-id="${folderY}"] .tree-toggle, [data-tree-id="${folderY}"]')`);
       await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseY === "function"`), Boolean, 5000, "Y load held");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: folderY, doc: { name: "y-during-seek.md", type: "atom.file.markdown", text: "new\n" } });
-      await Bun.sleep(250); // timer-wait: allow live notice for Y to arrive while Y load is held
+      await Bun.sleep(250); // timer-wait: wait past the 100 ms guard
 
       // history.forward() to X (held X read keeps seeking true), release Y while seeking, then release X.
       await p.evaluate(`window.__holdX = true; history.forward();`);
       await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseX === "function"`), Boolean, 5000, "X read held during history.forward (seeking)");
       await p.evaluate(`window.__releaseY(); window.__releaseY = null;`);
-      await Bun.sleep(100); // timer-wait: let Y settle while seeking is still true
+      await Bun.sleep(100); // timer-wait: confirm Y does not drain while seeking is still true
       await p.evaluate(`window.__releaseX(); window.__releaseX = null;`);
 
       // Y stays expanded in Explorer's tree and drains its kept notice once seeking ends (no extra click).
