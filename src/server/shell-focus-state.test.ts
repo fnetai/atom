@@ -105,6 +105,7 @@ let atomStatusOverrides = new Map<string, number>();
 let wayToGate: (() => Promise<void>) | null = null;
 const atomGates = new Map<string, () => Promise<void>>();
 let leaveCalls: string[] = [];
+let childrenFetchIds: string[] = [];
 const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
   const u = new URL(raw, "http://localhost:4280");
@@ -134,7 +135,12 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
     return gatewayIdResp ? jsonResp(200, { id: gatewayIdResp, name: "gateway", type: "folder", parent_id: null, path: [gatewayIdResp] }) : jsonResp(404, { error: "not_found" });
   }
   if (path.startsWith("/api/v1/atoms/")) {
-    const id = decodeURIComponent(path.slice("/api/v1/atoms/".length).split("/")[0]!);
+    const rest = path.slice("/api/v1/atoms/".length).split("/");
+    const id = decodeURIComponent(rest[0]!);
+    if (rest[1] === "children") {
+      childrenFetchIds.push(id);
+      return jsonResp(200, { atoms: [], next: null });
+    }
     const perGate = atomGates.get(id);
     if (perGate) await perGate();
     if (wayToGate !== null && id !== "DirUser00001") await wayToGate();
@@ -257,6 +263,7 @@ const liveSync = (await import(LIVE_SYNC_MOD)) as {
 
 const live = (await import(LIVE_MOD)) as {
   stopLive: () => void;
+  sentWatchedAtoms: Sig<Set<string> | null>;
 };
 
 const firstLevel = (await import(FIRST_LEVEL_MOD)) as {
@@ -1292,6 +1299,107 @@ describe("Focus state and navigation traps", () => {
       expect(state.notice.value?.text).toBe(VIEW_GONE);
     } finally {
       atomStatusOverrides.clear();
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("way refresh overtaken by same-folder Back re-checks and steps up on 404", async () => {
+    atomGates.clear();
+    liveSync.startLiveSync();
+    try {
+      resetHistory("/atoms/Folder000001", { pos: 0, chosen: "DocFile00001" });
+      await address.showAddress();
+      await flush();
+      address.go({ place: "atoms", id: "Folder000001" }, { open: true, chosen: "DocFile00002" });
+      await flush();
+      expect(histIndex).toBe(1);
+
+      live.stopLive();
+      let releaseFolder!: () => void;
+      atomGates.set("Folder000001", () => new Promise<void>(r => { releaseFolder = r; }));
+      atomsDb.delete("Folder000001");
+      liveSync.refreshWay("User00000001");
+      await flush();
+
+      // Press Back between two choices in the same folder while wayTo(Folder000001) is in flight.
+      historyMock.back();
+      await flush();
+      expect(histIndex).toBe(0);
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001", "Folder000001"]);
+
+      releaseFolder();
+      atomGates.delete("Folder000001");
+      await flush();
+      // Give any queued follow-up refresh a moment to complete.
+      const deadline = Date.now() + 400;
+      while (Date.now() < deadline && state.way.value.some(a => a.id === "Folder000001")) {
+        await new Promise(r => setTimeout(r, 15));
+      }
+      await flush();
+      expect(state.way.value.map(a => a.id)).toEqual(["DirUser00001"]);
+      expect(state.notice.value?.text).toBe(VIEW_GONE);
+    } finally {
+      atomGates.clear();
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("known-way Back in Explorer with 40 open folders triggers zero listing requests", async () => {
+    const atomsStore = (await import(ATOMS_STORE_MOD)) as {
+      expandedIds: Sig<Set<string>>;
+      ensureFolderLoaded: (id: string) => Promise<unknown>;
+    };
+    const SIGNALS_MOD = "@preact/signals";
+    const PREFS_MOD = "../shell/prefs";
+    const LAYOUT_MOD = "../shell/ui/layout";
+    const { atomsView } = (await import(PREFS_MOD)) as { atomsView: Sig<string> };
+    const { atomsWide } = (await import(LAYOUT_MOD)) as { atomsWide: Sig<boolean> };
+    const prevView = atomsView.value;
+    const prevWide = atomsWide.value;
+    atomsView.value = "explorer";
+    atomsWide.value = true;
+    liveSync.startLiveSync();
+    try {
+      resetHistory("/atoms/Folder000001", { pos: 0, chosen: "DocFile00001" });
+      await address.showAddress();
+      await flush();
+
+      const ids: string[] = [];
+      for (let i = 0; i < 40; i++) {
+        const fid = `OpenFold${String(i).padStart(4, "0")}`;
+        ids.push(fid);
+        atomsDb.set(fid, { id: fid, name: `F${i}`, type: "atom.folder", parent_id: "Folder000001", path: ["DirUser00001", "Folder000001", fid] });
+      }
+      // Put only the last 32 folders in the real watched set; the first 8 lie past the 32-atom cap.
+      live.sentWatchedAtoms.value = new Set(ids.slice(8));
+      for (const fid of ids) {
+        await atomsStore.ensureFolderLoaded(fid);
+      }
+      atomsStore.expandedIds.value = new Set(ids);
+      await flush();
+
+      // Forward then Back between two steps in the same folder in Explorer (way is already known, atomsOpen stays false).
+      const SIGNALS_MOD = "@preact/signals";
+      const { effect } = (await import(SIGNALS_MOD)) as { effect: (fn: () => void) => () => void };
+      address.go({ place: "atoms", id: "Folder000001" }, { about: true, chosen: "DocFile00002" });
+      await flush();
+      const seekingSeen: boolean[] = [];
+      const stopWatch = effect(() => {
+        seekingSeen.push(state.seeking.value);
+      });
+      childrenFetchIds = [];
+      historyMock.back();
+      await flush();
+      await new Promise(r => setTimeout(r, 20));
+      await flush();
+      stopWatch();
+      expect(seekingSeen).not.toContain(true);
+      expect(childrenFetchIds).toEqual([]);
+    } finally {
+      live.sentWatchedAtoms.value = null;
+      atomsStore.expandedIds.value = new Set();
+      atomsView.value = prevView;
+      atomsWide.value = prevWide;
       liveSync.stopLiveSync();
     }
   });

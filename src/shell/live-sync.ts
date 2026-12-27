@@ -116,7 +116,14 @@ async function runWayRefreshOnce(who: string): Promise<void> {
   if (target === undefined) return;
   const targetId = target.id;
   const visit = currentVisit();
-  const stale = () => off() || seeking.value || currentVisit() !== visit || way.value.at(-1)?.id !== targetId;
+  const stale = () => {
+    if (off()) return true;
+    if (seeking.value || currentVisit() !== visit) {
+      pendingWayWhileSeeking.value = true;
+      return true;
+    }
+    return way.value.at(-1)?.id !== targetId;
+  };
   const keepEdit = () => {
     const o = opened.value;
     const editingShown = o?.embedded === true && o.mode === "edit";

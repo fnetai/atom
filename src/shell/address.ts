@@ -444,8 +444,12 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   if (movedBanner.value !== null && movedBanner.value.at !== addressOf(view)) movedBanner.value = null;
   const carriedNotice = pendingLiveNotice;
   pendingLiveNotice = null;
+  const needSeek =
+    view.place === "atoms" &&
+    view.bin !== true &&
+    !(cachedRoutes !== null && view.id !== null && step.app === undefined && way.value.some(a => a.id === view.id));
   batch(() => {
-    seeking.value = view.place === "atoms" && view.bin !== true;
+    seeking.value = needSeek;
     place.value = view.place;
     inspecting.value = step.about === true;
     looking.value = step.inside === true;
