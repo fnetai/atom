@@ -28,6 +28,7 @@ import {
 } from "../agent-words";
 import { bumpAgentsChanged, putBackAgentChange, signOutIfSessionEnded, stopAnyAgentAsAdmin, stopMyAgent } from "../agents-data";
 import { loadAsks } from "../asks";
+import { personLabelOf } from "../changed-by";
 import { scheduleRefresh } from "../live";
 import { me, notice } from "../state";
 import { Badge } from "../ui/badge";
@@ -50,7 +51,7 @@ function formatDate(iso: string): string {
 
 function agentListDetail(agent: ActivityAgentSummary): string {
   const parts: string[] = [];
-  if (!agent.is_owner && agent.owner.name) parts.push(asShown(agent.owner.name));
+  if (!agent.is_owner && agent.owner.name) parts.push(asShown(personLabelOf(agent.owner.name)));
   if (agent.stopped !== null) parts.push(AGENT_WORDS.statusStopped);
   else if (agent.waiting_count > 0) parts.push(`${agent.waiting_count} waiting`);
   else if (agent.used) parts.push(saidWhen(agent.used));
@@ -452,7 +453,7 @@ export function ActivityAgentsPanel({
         {" "}
         {showOwner ? (
           <>
-            Owner: <bdi dir="auto">{plainShown(agent.owner.name!)}</bdi>
+            Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
             {" · "}
           </>
         ) : null}

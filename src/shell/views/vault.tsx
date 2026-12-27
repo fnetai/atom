@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { compareNames } from "../../shared/sort-key";
 import { again, canGoBackTo, go, replacePath, replaceView, syncDocumentTitle, up } from "../address";
 import { asShown, plainShown } from "../announce";
+import { personLabelOf } from "../changed-by";
 import { focusViewTitle, useListFocus } from "../live";
 import { putBack } from "../panes-back";
 import { scrollTo, tries, vaultSecret } from "../state";
@@ -134,7 +135,7 @@ function SecretInspector({
                       {v.revealed_at !== null ? (
                         <span class="vault-sub vault-ver-audit">
                           {v.reveal_count > 1 ? `Revealed ${v.reveal_count} times · last by ` : "Revealed by "}
-                          <bdi dir="auto">{plainShown(v.revealed_by?.name ?? "Removed user")}</bdi> · {saidWhenFully(v.revealed_at)}
+                          <bdi dir="auto">{plainShown(v.revealed_by?.name ? personLabelOf(v.revealed_by.name) : "Removed user")}</bdi> · {saidWhenFully(v.revealed_at)}
                         </span>
                       ) : null}
                     </div>
