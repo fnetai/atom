@@ -2,7 +2,7 @@
 // and raised sheet. Domain-agnostic: knows nothing about atoms or folders.
 
 import type { ComponentChildren } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canApplyLateFocus } from "../late-focus";
 import { ActionMenu, type ActionMenuGroup } from "./action-menu";
 import { ChevronDownIcon } from "./icons";
@@ -17,7 +17,11 @@ export interface FocusNeighbour {
 export interface FocusProps {
   active?: boolean;
   name: string;
-  /** Explicit identity key for resetting cached empty-menu state (defaults to `name`). */
+  /**
+   * Explicit identity key for resetting cached empty-menu state and closing an open menu
+   * (defaults to `name`). Callers whose neighbour list can grow while staying on the same
+   * item should include a list or revision token in `menuKey` so the menu button returns.
+   */
   menuKey?: string;
   neighbours?: readonly FocusNeighbour[] | (() => Promise<readonly FocusNeighbour[]> | readonly FocusNeighbour[]);
   showAll?: { label: string; onSelect: () => void };
@@ -42,6 +46,7 @@ export function Focus({
   banners,
   children,
 }: FocusProps) {
+  const headRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const titleBtnRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -53,18 +58,50 @@ export function Focus({
   const emptyKey = menuKey ?? name;
   const emptyKeyRef = useRef(emptyKey);
   emptyKeyRef.current = emptyKey;
+  const prevEmptyKeyRef = useRef(emptyKey);
+  const pendingTitleFocusRef = useRef(false);
   const staticEmpty = Array.isArray(neighbours) && neighbours.length === 0 && showAll === undefined;
   const hasNeighbours = neighbours !== undefined && !staticEmpty && !(knownEmptyFor === emptyKey && showAll === undefined);
 
+  useLayoutEffect(() => {
+    if (prevEmptyKeyRef.current === emptyKey) return;
+    prevEmptyKeyRef.current = emptyKey;
+    loadSeqRef.current++;
+    pendingTitleFocusRef.current = false;
+    setMenuOpen(false);
+    setLoading(false);
+    setFailed(false);
+    setItems(null);
+  }, [emptyKey]);
+
   useEffect(() => {
-    if (!active && menuOpen) {
-      setMenuOpen(false);
-      loadSeqRef.current++;
+    if (!active) {
+      pendingTitleFocusRef.current = false;
+      if (menuOpen) {
+        setMenuOpen(false);
+        setLoading(false);
+        loadSeqRef.current++;
+      }
     }
   }, [active, menuOpen]);
 
+  useLayoutEffect(() => {
+    if (!pendingTitleFocusRef.current || menuOpen || hasNeighbours) return;
+    pendingTitleFocusRef.current = false;
+    if (
+      titleRef.current?.isConnected &&
+      canApplyLateFocus({
+        fromStart: false,
+        allowed: el => el === titleBtnRef.current || el === titleRef.current,
+      })
+    ) {
+      titleRef.current.focus();
+    }
+  }, [menuOpen, hasNeighbours]);
+
   const closeMenu = useCallback((restoreFocus: boolean) => {
     loadSeqRef.current++;
+    pendingTitleFocusRef.current = false;
     setMenuOpen(false);
     setLoading(false);
     if (restoreFocus && titleBtnRef.current?.isConnected) {
@@ -73,23 +110,24 @@ export function Focus({
   }, []);
 
   const applyList = useCallback(
-    (list: readonly FocusNeighbour[], hadFocus: boolean) => {
+    (list: readonly FocusNeighbour[], hadFocus: boolean, forKey: string) => {
+      if (forKey !== emptyKeyRef.current) return;
       if (list.length === 0 && showAll === undefined) {
+        const cur = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+        const ownDialog = headRef.current?.querySelector("dialog[open]") ?? null;
+        const focusIsOurs =
+          cur === null ||
+          cur === document.body ||
+          cur === document.documentElement ||
+          cur === titleBtnRef.current ||
+          cur.closest?.('[role="menu"]') != null ||
+          (ownDialog !== null && ownDialog.contains(cur));
+        pendingTitleFocusRef.current = hadFocus && focusIsOurs;
         setItems([]);
         setFailed(false);
         setLoading(false);
         setMenuOpen(false);
-        setKnownEmptyFor(emptyKeyRef.current);
-        if (
-          hadFocus &&
-          titleRef.current?.isConnected &&
-          canApplyLateFocus({
-            fromStart: false,
-            allowed: el => el === titleBtnRef.current || el.closest?.('[role="menu"]') != null,
-          })
-        ) {
-          titleRef.current.focus();
-        }
+        setKnownEmptyFor(forKey);
         return;
       }
       setItems(list);
@@ -105,11 +143,12 @@ export function Focus({
       closeMenu(false);
       return;
     }
+    const forKey = emptyKey;
     setMenuOpen(true);
     setFailed(false);
     setItems(null);
     if (typeof neighbours !== "function") {
-      applyList(neighbours, false);
+      applyList(neighbours, false, forKey);
       return;
     }
     const seq = ++loadSeqRef.current;
@@ -118,20 +157,20 @@ export function Focus({
       setLoading(true);
       void result.then(
         list => {
-          if (loadSeqRef.current !== seq) return;
-          applyList(list, true);
+          if (loadSeqRef.current !== seq || forKey !== emptyKeyRef.current) return;
+          applyList(list, true, forKey);
         },
         () => {
-          if (loadSeqRef.current !== seq) return;
+          if (loadSeqRef.current !== seq || forKey !== emptyKeyRef.current) return;
           setItems(null);
           setFailed(true);
           setLoading(false);
         },
       );
     } else {
-      applyList(result, false);
+      applyList(result, true, forKey);
     }
-  }, [applyList, closeMenu, hasNeighbours, menuOpen, neighbours]);
+  }, [applyList, closeMenu, emptyKey, hasNeighbours, menuOpen, neighbours]);
 
   const groups: ActionMenuGroup[] = [];
   if (loading) {
@@ -177,7 +216,7 @@ export function Focus({
   return (
     <div class={active ? "focus-desk focus-on" : "focus-desk"} data-focus-active={active ? "1" : undefined}>
       {active ? (
-        <header key="head" class="focus-head">
+        <header key="head" ref={headRef} class="focus-head">
           <h1 ref={titleRef} class="focus-title" tabIndex={hasNeighbours ? undefined : -1}>
             {hasNeighbours ? (
               <button

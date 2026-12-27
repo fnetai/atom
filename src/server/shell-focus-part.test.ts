@@ -46,6 +46,9 @@ class FakeNode {
   removeChild(child: FakeNode): FakeNode {
     const i = this.childNodes.indexOf(child);
     if (i !== -1) {
+      if (fakeDoc.activeElement !== null && child.contains(fakeDoc.activeElement)) {
+        fakeDoc.activeElement = fakeBody;
+      }
       this.childNodes.splice(i, 1);
       child.parentNode = null;
     }
@@ -70,6 +73,21 @@ class FakeText extends FakeNode {
     super(3);
     this.data = data;
   }
+}
+
+function matchesCss(el: FakeElement, selector: string): boolean {
+  const s = selector.trim();
+  const tagAttr = s.match(/^([a-z0-9-]+)\[([a-z-]+)(?:="([^"]*)")?\]$/i);
+  if (tagAttr) {
+    if (el.tagName !== tagAttr[1]!.toUpperCase()) return false;
+    return tagAttr[3] !== undefined ? el.getAttribute(tagAttr[2]!) === tagAttr[3] : el.attrs.has(tagAttr[2]!);
+  }
+  if (s.startsWith(".")) return (el.getAttribute("class") ?? "").split(/\s+/).includes(s.slice(1));
+  if (s.startsWith("[")) {
+    const m = s.match(/^\[([a-z-]+)(?:="([^"]*)")?\]$/);
+    if (m) return m[2] !== undefined ? el.getAttribute(m[1]!) === m[2] : el.attrs.has(m[1]!);
+  }
+  return el.tagName === s.toUpperCase();
 }
 
 type Listener = (ev: Record<string, unknown>) => void;
@@ -123,7 +141,26 @@ class FakeElement extends FakeNode {
   getBoundingClientRect() {
     return { left: 20, top: 20, right: 220, bottom: 64, width: 200, height: 44, x: 20, y: 20 };
   }
+  get open(): boolean {
+    return this.attrs.has("open");
+  }
+  showModal(): void {
+    this.setAttribute("open", "");
+    const target =
+      this.querySelector(el => (el.getAttribute("class") ?? "").split(/\s+/).includes("atom-phone-sheet-close")) ??
+      this.querySelector(el => el.tagName === "BUTTON") ??
+      this;
+    target.focus();
+  }
+  close(): void {
+    this.removeAttribute("open");
+  }
   focus(): void {
+    if (this.tagName === "H1") {
+      const prop = (this as unknown as { tabIndex?: number }).tabIndex;
+      const attr = this.getAttribute("tabindex") ?? this.getAttribute("tabIndex");
+      if (prop !== -1 && attr !== "-1") return;
+    }
     fakeDoc.activeElement = this;
   }
   closest(selector: string): FakeElement | null {
@@ -168,15 +205,12 @@ class FakeElement extends FakeNode {
     return out;
   }
   querySelector(pred: ((el: FakeElement) => boolean) | string): FakeElement | null {
+    if (typeof pred === "string") return this.querySelectorByCss(pred);
     return this.querySelectorAll(pred)[0] ?? null;
   }
   querySelectorByCss(selector: string): FakeElement | null {
-    if (selector.startsWith(".")) return this.querySelector(el => (el.getAttribute("class") ?? "").split(/\s+/).includes(selector.slice(1)));
-    if (selector.startsWith("[")) {
-      const m = selector.match(/^\[([a-z-]+)(?:="([^"]*)")?\]$/);
-      if (m) return this.querySelector(el => (m[2] !== undefined ? el.getAttribute(m[1]!) === m[2] : el.attrs.has(m[1]!)));
-    }
-    return this.querySelector(el => el.tagName === selector.toUpperCase());
+    const parts = selector.split(",");
+    return this.querySelector(el => parts.some(part => matchesCss(el, part)));
   }
 }
 
@@ -220,17 +254,37 @@ for (const key of ["HTMLElement", "requestAnimationFrame", "cancelAnimationFrame
   savedExtra.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
 }
 
+let viewportWide = true;
+const widthMediaEntries: Array<{ mql: { matches: boolean }; listeners: Set<Listener> }> = [];
+function setViewportWide(wide: boolean): void {
+  viewportWide = wide;
+  for (const entry of widthMediaEntries) {
+    entry.mql.matches = wide;
+    for (const fn of [...entry.listeners]) fn({ matches: wide });
+  }
+}
+
 const defaults = defaultShellGlobals();
 const restoreGlobals = installShellGlobals({
   window: {
     ...(defaults.window as Record<string, unknown>),
     innerWidth: 1280,
     innerHeight: 800,
-    matchMedia: (q: string) => ({
-      matches: q.includes("min-width") && !q.includes("print"),
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }),
+    matchMedia: (q: string) => {
+      const isWidth = q.includes("min-width") && !q.includes("print");
+      const listeners = new Set<Listener>();
+      const mql = {
+        matches: isWidth ? viewportWide : false,
+        addEventListener: (_type: string, fn: Listener) => {
+          listeners.add(fn);
+        },
+        removeEventListener: (_type: string, fn: Listener) => {
+          listeners.delete(fn);
+        },
+      };
+      if (isWidth) widthMediaEntries.push({ mql, listeners });
+      return mql;
+    },
     addEventListener: (type: string, fn: Listener) => {
       let set = winListeners.get(type);
       if (!set) {
@@ -291,6 +345,7 @@ const dispatchDocKey = (key: string) => {
 let mount!: FakeElement;
 
 beforeEach(() => {
+  setViewportWide(true);
   fakeBody.childNodes.length = 0;
   mount = new FakeElement("div");
   fakeBody.appendChild(mount);
@@ -505,6 +560,119 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     await flush();
     expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
     expect(fakeDoc.activeElement).toBe(leaveBtn);
+  });
+
+  test("changing menuKey closes an open menu and ignores stale empty neighbour results", async () => {
+    let releaseA!: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
+    const renderChapter = (name: string, menuKey: string, neighbours: () => Promise<Array<{ id: string; name: string; current?: boolean }>>) =>
+      render(
+        h(
+          Focus as any,
+          { active: true, name, menuKey, neighbours, onLeave: () => {} },
+          h("p", { class: "body" }, "Body"),
+        ),
+        mount as any,
+      );
+
+    renderChapter("Chapter 4 — Optics", "ch4", () => new Promise(r => { releaseA = r; }));
+    const btnA = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    btnA.focus();
+    btnA.dispatch("click");
+    await flush();
+    expect(mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true).map(el => el.textContent.trim())).toEqual(["Loading…"]);
+
+    // Switching to Chapter 5 while Chapter 4's request is in flight closes the menu immediately.
+    renderChapter("Chapter 5 — Quantum", "ch5", () => Promise.resolve([{ id: "ch5", name: "Chapter 5 — Quantum", current: true }]));
+    await flush();
+    expect(mount.querySelector('[role="menu"]')).toBeNull();
+    expect(mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true).length).toBe(0);
+
+    // Chapter 4's late empty list must NOT stamp Chapter 5 as empty.
+    releaseA([]);
+    await flush();
+    const btnB = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    expect(btnB).not.toBeNull();
+    expect(btnB.getAttribute("aria-expanded")).toBe("false");
+
+    // Chapter 5's own menu still opens normally.
+    btnB.dispatch("click");
+    await flush();
+    expect(mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true).map(el => el.textContent.trim())).toEqual(["Chapter 5 — Quantum"]);
+  });
+
+  test("phone dialog empty list moves focus to h1 after unmount, while an unrelated open dialog still blocks", async () => {
+    setViewportWide(false);
+    await flush();
+
+    let releasePhone!: (list: Array<{ id: string; name: string }>) => void;
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 4 — Optics",
+          menuKey: "phone-ch4",
+          neighbours: () => new Promise(r => { releasePhone = r; }),
+          onLeave: () => {},
+        },
+        h("p", { class: "body" }, "Body"),
+      ),
+      mount as any,
+    );
+
+    const btn = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    btn.focus();
+    btn.dispatch("click");
+    await flush();
+
+    const phoneDlg = fakeDoc.querySelector("dialog[open]")!;
+    expect(phoneDlg).not.toBeNull();
+    expect(phoneDlg.getAttribute("class")).toBe("atom-phone-sheet");
+    expect(phoneDlg.contains(fakeDoc.activeElement)).toBe(true);
+
+    // When the empty list resolves, the phone dialog unmounts and focus moves onto the plain h1.
+    releasePhone([]);
+    await flush();
+    expect(fakeDoc.querySelector("dialog[open]")).toBeNull();
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
+    const h1 = mount.querySelector(el => el.tagName === "H1")!;
+    expect(h1.textContent).toBe("Chapter 4 — Optics");
+    expect(fakeDoc.activeElement).toBe(h1);
+
+    // With an unrelated open dialog present when the empty list arrives, focus is not stolen from it.
+    let releaseBlocked!: (list: Array<{ id: string; name: string }>) => void;
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 5 — Quantum",
+          menuKey: "phone-ch5",
+          neighbours: () => new Promise(r => { releaseBlocked = r; }),
+          onLeave: () => {},
+        },
+        h("p", { class: "body" }, "Body"),
+      ),
+      mount as any,
+    );
+    await flush();
+    const btn2 = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    btn2.focus();
+    btn2.dispatch("click");
+    await flush();
+
+    const otherDlg = new FakeElement("dialog");
+    const otherBtn = new FakeElement("button");
+    otherDlg.appendChild(otherBtn);
+    fakeBody.appendChild(otherDlg);
+    otherDlg.showModal();
+    expect(fakeDoc.activeElement).toBe(otherBtn);
+
+    releaseBlocked([]);
+    await flush();
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
+    expect(mount.querySelector("dialog[open]")).toBeNull();
+    expect(fakeDoc.activeElement).toBe(otherBtn);
   });
 
   test("motion.ts allows 'focus' view transition even when columns is true", () => {
