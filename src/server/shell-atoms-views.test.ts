@@ -2476,6 +2476,13 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
           expect([at, await page!.evaluate<boolean>(`document.querySelector(".main .atoms-view-waiting") !== null`)]).toEqual([at, true]);
           await page!.send("Fetch.disable");
           expect([at, await page!.until(`document.querySelector(".atoms-view-waiting") === null && document.querySelector(${JSON.stringify(opens)}) !== null && ${barButton(name)}?.getAttribute("aria-expanded") === "true"`)]).toEqual([at, true]);
+          // The focus is in what is open, stays there once the new view has drawn itself, and goes back to the button.
+          await nextFrames(page!, 3);
+          await expectFocus(page!, `document.activeElement?.closest(".atom-menu, dialog[open]")`, { label: `${at}: in what is open` });
+          await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+          await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+          expect([at, await page!.until(`document.querySelector(${JSON.stringify(opens)}) === null`)]).toEqual([at, true]);
+          await expectFocus(page!, `document.activeElement === ${barButton(name)}`, { label: `${at}: closed again` });
         }
       }
     } finally {

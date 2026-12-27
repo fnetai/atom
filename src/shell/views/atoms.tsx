@@ -27,7 +27,7 @@ import { ensureFocusReady, runFocusAction } from "../focus-load";
 import { isFolder, resolveShortcutFocusTarget } from "../kinds";
 import { closeOpened, noteSeekingLoading } from "../opening";
 import { atomsView } from "../prefs";
-import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, finding, inspecting, openFind, opened, seeking, way } from "../state";
+import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, finding, inspecting, openFind, opened, pendingFocusViewBtn, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
@@ -105,7 +105,14 @@ function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
 function keepBarOpen(): void {
   const name = document.querySelector('.main:has(.atoms-view-waiting) .top-bar button[aria-expanded="true"]')?.getAttribute("aria-label");
   if (!name) return;
-  setTimeout(() => document.querySelector<HTMLElement>(`.main .top-bar button[aria-label="${CSS.escape(name)}"][aria-expanded="false"]`)?.click());
+  // The focus is in what is open, so a view chosen by key no longer takes it to its own button.
+  pendingFocusViewBtn.value = null;
+  setTimeout(() => {
+    const button = document.querySelector<HTMLElement>(`.main .top-bar button[aria-label="${CSS.escape(name)}"][aria-expanded="false"]`);
+    // The focus comes back to the button that has it when a menu or sheet opens.
+    button?.focus({ preventScroll: true });
+    button?.click();
+  });
 }
 
 function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType & { prepare: () => Promise<ComponentType> } {
