@@ -6,7 +6,7 @@
 
 import { columns } from "./ui/layout";
 
-export type Move = "down" | "up";
+export type Move = "down" | "up" | "focus";
 
 let moving: ViewTransition | null = null;
 /** The change a slide is to draw, until it is made: the browser calls for it a frame later. */
@@ -24,16 +24,17 @@ export function drop(): void {
   pending = null;
 }
 
-/** Whether a move is to be seen: the browser draws it, more than no time is given to it, and Atoms is a stack. */
-function seen(): boolean {
-  if (typeof document.startViewTransition !== "function" || columns.value) return false;
+/** Whether a move is to be seen: the browser draws it, more than no time is given to it, and stacks only slide below columns. */
+function seen(direction: Move): boolean {
+  if (typeof document.startViewTransition !== "function") return false;
+  if (direction !== "focus" && columns.value) return false;
   return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--push")) > 0;
 }
 
-/** Changes the view, `change` drawing it, as a move down or up the stack; with no move, at once. */
+/** Changes the view, `change` drawing it, as a move down or up the stack, or into/out of Focus; with no move, at once. */
 export function move(direction: Move | null, change: () => unknown): void {
   moving?.skipTransition();
-  if (direction === null || !seen()) {
+  if (direction === null || !seen(direction)) {
     void change();
     return;
   }

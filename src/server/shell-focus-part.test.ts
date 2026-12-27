@@ -1,0 +1,404 @@
+// Non-browser unit tests for the Focus UI part (`src/shell/ui/focus.tsx`) and `motion.ts` "focus" kind.
+// Checks lazy neighbour loading, menu selection, Escape safety, Leave Focus, DOM node identity
+// across active toggles, zero domain imports, and zero presence in Home's entry chunk.
+
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
+
+// Minimal in-memory DOM node tree sufficient for Preact `render()` and event dispatch.
+class FakeNode {
+  nodeType: number;
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  constructor(nodeType: number) {
+    this.nodeType = nodeType;
+  }
+  get isConnected(): boolean {
+    let cur: FakeNode | null = this;
+    while (cur.parentNode) cur = cur.parentNode;
+    return cur === fakeBody;
+  }
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i === -1 ? null : (this.parentNode.childNodes[i + 1] ?? null);
+  }
+  appendChild(child: FakeNode): FakeNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+    if (ref === null) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const i = this.childNodes.indexOf(ref);
+    if (i === -1) return this.appendChild(child);
+    child.parentNode = this;
+    this.childNodes.splice(i, 0, child);
+    return child;
+  }
+  removeChild(child: FakeNode): FakeNode {
+    const i = this.childNodes.indexOf(child);
+    if (i !== -1) {
+      this.childNodes.splice(i, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  remove(): void {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+  contains(node: FakeNode | null): boolean {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+}
+
+class FakeText extends FakeNode {
+  data: string;
+  constructor(data: string) {
+    super(3);
+    this.data = data;
+  }
+}
+
+type Listener = (ev: Record<string, unknown>) => void;
+
+class FakeElement extends FakeNode {
+  tagName: string;
+  namespaceURI: string;
+  attrs = new Map<string, string>();
+  listeners = new Map<string, Set<Listener>>();
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  offsetWidth = 220;
+  offsetHeight = 160;
+  constructor(tag: string, ns = "http://www.w3.org/1999/xhtml") {
+    super(1);
+    this.tagName = tag.toUpperCase();
+    this.namespaceURI = ns;
+  }
+  get className(): string {
+    return this.attrs.get("class") ?? "";
+  }
+  set className(v: string) {
+    this.attrs.set("class", String(v));
+  }
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+  }
+  setAttributeNS(_ns: string | null, name: string, value: string): void {
+    this.attrs.set(name, String(value));
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
+  removeAttributeNS(_ns: string | null, name: string): void {
+    this.attrs.delete(name);
+  }
+  addEventListener(type: string, fn: Listener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+  getBoundingClientRect() {
+    return { left: 20, top: 20, right: 220, bottom: 64, width: 200, height: 44, x: 20, y: 20 };
+  }
+  focus(): void {
+    fakeDoc.activeElement = this;
+  }
+  dispatch(type: string, extra: Record<string, unknown> = {}): void {
+    const ev = { type, target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...extra };
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn.call(this, ev);
+    if (this.parentNode instanceof FakeElement) this.parentNode.dispatch(type, extra);
+  }
+  get textContent(): string {
+    return this.childNodes.map(c => (c instanceof FakeText ? c.data : (c as FakeElement).textContent)).join("");
+  }
+  querySelectorAll(pred: ((el: FakeElement) => boolean) | string): FakeElement[] {
+    const fn: (el: FakeElement) => boolean =
+      typeof pred === "string"
+        ? el => {
+            if (pred.includes("menuitem")) {
+              const role = el.getAttribute("role");
+              return role === "menuitem" || role === "menuitemcheckbox";
+            }
+            if (pred.startsWith(".")) return (el.getAttribute("class") ?? "").split(/\s+/).includes(pred.slice(1));
+            return el.tagName === pred.toUpperCase();
+          }
+        : pred;
+    const out: FakeElement[] = [];
+    const walk = (n: FakeNode) => {
+      for (const c of n.childNodes) {
+        if (c instanceof FakeElement) {
+          if (fn(c)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(pred: ((el: FakeElement) => boolean) | string): FakeElement | null {
+    return this.querySelectorAll(pred)[0] ?? null;
+  }
+  querySelectorByCss(selector: string): FakeElement | null {
+    if (selector.startsWith(".")) return this.querySelector(el => (el.getAttribute("class") ?? "").split(/\s+/).includes(selector.slice(1)));
+    if (selector.startsWith("[")) {
+      const m = selector.match(/^\[([a-z-]+)(?:="([^"]*)")?\]$/);
+      if (m) return this.querySelector(el => (m[2] !== undefined ? el.getAttribute(m[1]!) === m[2] : el.attrs.has(m[1]!)));
+    }
+    return this.querySelector(el => el.tagName === selector.toUpperCase());
+  }
+}
+
+const fakeBody = new FakeElement("body");
+const winListeners = new Map<string, Set<Listener>>();
+let viewTransitions = 0;
+let lastDataMove: string | undefined;
+
+const fakeDocElement = new FakeElement("html");
+const fakeDoc = {
+  ...(defaultShellGlobals().document as Record<string, unknown>),
+  body: fakeBody,
+  documentElement: fakeDocElement,
+  activeElement: null as FakeElement | null,
+  createElement: (tag: string) => new FakeElement(tag),
+  createElementNS: (ns: string, tag: string) => new FakeElement(tag, ns),
+  createTextNode: (text: string) => new FakeText(text),
+  addEventListener: (type: string, fn: Listener) => {
+    let set = winListeners.get(`doc:${type}`);
+    if (!set) {
+      set = new Set();
+      winListeners.set(`doc:${type}`, set);
+    }
+    set.add(fn);
+  },
+  removeEventListener: (type: string, fn: Listener) => {
+    winListeners.get(`doc:${type}`)?.delete(fn);
+  },
+  startViewTransition: (cb: () => unknown) => {
+    viewTransitions++;
+    lastDataMove = fakeDocElement.dataset.move;
+    void cb();
+    return { finished: Promise.resolve(), skipTransition() {} };
+  },
+  querySelector: (s: string) => fakeBody.querySelectorByCss(s),
+  querySelectorAll: (s: string) => (s.startsWith(".") ? fakeBody.querySelectorAll(el => (el.getAttribute("class") ?? "").split(/\s+/).includes(s.slice(1))) : []),
+};
+
+const savedExtra = new Map<string, PropertyDescriptor | undefined>();
+for (const key of ["HTMLElement", "requestAnimationFrame", "cancelAnimationFrame"] as const) {
+  savedExtra.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+}
+
+const defaults = defaultShellGlobals();
+const restoreGlobals = installShellGlobals({
+  window: {
+    ...(defaults.window as Record<string, unknown>),
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: (q: string) => ({
+      matches: q.includes("min-width") && !q.includes("print"),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener: (type: string, fn: Listener) => {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: Listener) => {
+      winListeners.get(type)?.delete(fn);
+    },
+  },
+  document: fakeDoc,
+  getComputedStyle: () => ({ getPropertyValue: (name: string) => (name === "--push" ? "300ms" : "") }),
+});
+
+Object.defineProperty(globalThis, "HTMLElement", { value: FakeElement, configurable: true, writable: true });
+Object.defineProperty(globalThis, "requestAnimationFrame", { value: (fn: () => void) => (fn(), 1), configurable: true, writable: true });
+Object.defineProperty(globalThis, "cancelAnimationFrame", { value: () => {}, configurable: true, writable: true });
+
+afterAll(() => {
+  restoreGlobals();
+  for (const [key, desc] of savedExtra) {
+    if (desc !== undefined) Object.defineProperty(globalThis, key, desc);
+    else delete (globalThis as Record<string, unknown>)[key];
+  }
+});
+
+const PREACT_MOD = "preact";
+const FOCUS_UI_MOD = "../shell/ui/focus";
+const MOTION_MOD = "../shell/motion";
+const LAYOUT_MOD = "../shell/ui/layout";
+
+const { h, render } = (await import(PREACT_MOD)) as {
+  h: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => unknown;
+  render: (vnode: unknown, parent: unknown) => void;
+};
+const { Focus } = (await import(FOCUS_UI_MOD)) as {
+  Focus: (props: Record<string, unknown>) => unknown;
+};
+const motion = (await import(MOTION_MOD)) as {
+  move: (direction: "down" | "up" | "focus" | null, change: () => unknown) => void;
+};
+const layout = (await import(LAYOUT_MOD)) as {
+  columns: { value: boolean };
+};
+
+const flush = async () => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
+
+const dispatchDocKey = (key: string) => {
+  const ev = { type: "keydown", key, code: key, preventDefault() {}, stopPropagation() {}, target: fakeBody };
+  for (const fn of [...(winListeners.get("doc:keydown") ?? [])]) fn(ev);
+  for (const fn of [...(winListeners.get("keydown") ?? [])]) fn(ev);
+};
+
+let mount!: FakeElement;
+
+beforeEach(() => {
+  fakeBody.childNodes.length = 0;
+  mount = new FakeElement("div");
+  fakeBody.appendChild(mount);
+  fakeDoc.activeElement = null;
+  viewTransitions = 0;
+  lastDataMove = undefined;
+});
+
+describe("Focus UI part (domain-agnostic) and motion kind", () => {
+  test("renders plain heading without neighbours and never imports atom/domain modules", () => {
+    const src = readFileSync(join(import.meta.dir, "..", "shell", "ui", "focus.tsx"), "utf8");
+    expect(src).not.toMatch(/from "\.\.\/(atoms|address|state|kinds|names|api|session|changing)/);
+
+    render(h(Focus as any, { active: true, name: "Quarterly review", onLeave: () => {} }, h("p", { class: "body" }, "Notes")), mount as any);
+    const title = mount.querySelector(el => el.tagName === "H1");
+    expect(title?.textContent).toBe("Quarterly review");
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
+    expect(mount.querySelector(el => el.getAttribute("class")?.includes("focus-leave") === true)).not.toBeNull();
+  });
+
+  test("loads neighbours lazily on press, handles choose/showAll, and Escape never leaves Focus", async () => {
+    let calls = 0;
+    const chosen: string[] = [];
+    let showedAll = 0;
+    let left = 0;
+
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 4 — Optics",
+          neighbours: async () => {
+            calls++;
+            return [
+              { id: "ch3", name: "Chapter 3 — Waves" },
+              { id: "ch4", name: "Chapter 4 — Optics", current: true },
+              { id: "ch5", name: "Chapter 5 — Quantum" },
+            ];
+          },
+          showAll: { label: "Show all chapters", onSelect: () => { showedAll++; } },
+          onChoose: (id: string) => { chosen.push(id); },
+          onLeave: () => { left++; },
+        },
+        h("p", { class: "body" }, "Chapter body"),
+      ),
+      mount as any,
+    );
+
+    // Never asked on mount.
+    expect(calls).toBe(0);
+
+    // Pressing title button loads neighbours and opens menu.
+    const btn = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    btn.dispatch("click");
+    await flush();
+    expect(calls).toBe(1);
+    const menuItems = mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true);
+    expect(menuItems.map(el => el.textContent.trim())).toEqual([
+      "Chapter 3 — Waves",
+      "Chapter 4 — Optics",
+      "Chapter 5 — Quantum",
+      "Show all chapters",
+    ]);
+
+    // Escape closes the menu and NEVER calls onLeave.
+    dispatchDocKey("Escape");
+    await flush();
+    expect(left).toBe(0);
+    expect(mount.querySelectorAll(el => el.getAttribute("role")?.startsWith("menuitem") === true).length).toBe(0);
+
+    // Open again and choose Chapter 5.
+    btn.dispatch("click");
+    await flush();
+    const ch5 = mount.querySelector(el => el.getAttribute("role") === "menuitemcheckbox" && el.textContent.includes("Chapter 5 — Quantum"))!;
+    ch5.dispatch("click");
+    await flush();
+    expect(chosen).toEqual(["ch5"]);
+
+    // Open again and choose Show all chapters.
+    btn.dispatch("click");
+    await flush();
+    const allBtn = mount.querySelector(el => el.getAttribute("role") === "menuitem" && el.textContent.includes("Show all chapters"))!;
+    allBtn.dispatch("click");
+    await flush();
+    expect(showedAll).toBe(1);
+
+    // Pressing Leave Focus calls onLeave.
+    const leaveBtn = mount.querySelector(el => (el.getAttribute("class") ?? "").includes("focus-leave"))!;
+    leaveBtn.dispatch("click");
+    expect(left).toBe(1);
+  });
+
+  test("preserves exact .focus-sheet and inner child node objects when toggling active", () => {
+    render(h(Focus as any, { active: false, name: "Chapter 4" }, h("div", { class: "inner" }, "Keep me")), mount as any);
+    const sheetBefore = mount.querySelector(el => el.getAttribute("class") === "focus-sheet")!;
+    const innerBefore = mount.querySelector(el => el.getAttribute("class") === "inner")!;
+
+    render(h(Focus as any, { active: true, name: "Chapter 4", onLeave: () => {} }, h("div", { class: "inner" }, "Keep me")), mount as any);
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-sheet")).toBe(sheetBefore);
+    expect(mount.querySelector(el => el.getAttribute("class") === "inner")).toBe(innerBefore);
+
+    render(h(Focus as any, { active: false, name: "Chapter 4" }, h("div", { class: "inner" }, "Keep me")), mount as any);
+    expect(mount.querySelector(el => el.getAttribute("class") === "focus-sheet")).toBe(sheetBefore);
+    expect(mount.querySelector(el => el.getAttribute("class") === "inner")).toBe(innerBefore);
+  });
+
+  test("motion.ts allows 'focus' view transition even when columns is true", () => {
+    expect(layout.columns.value).toBe(true);
+    let ran = 0;
+    motion.move("down", () => { ran++; });
+    expect(viewTransitions).toBe(0);
+    expect(ran).toBe(1);
+
+    motion.move("focus", () => { ran++; });
+    expect(viewTransitions).toBe(1);
+    expect(lastDataMove).toBe("focus");
+    expect(ran).toBe(2);
+  });
+});

@@ -43,6 +43,7 @@ import { Command, Door } from "../../src/shell/ui/door";
 import { DraftBar } from "../../src/shell/ui/draft-bar";
 import { Empty, EmptyView } from "../../src/shell/ui/empty-view";
 import { Field } from "../../src/shell/ui/field";
+import { Focus, type FocusNeighbour } from "../../src/shell/ui/focus";
 import { PickerField, RadioGroup, Toggle } from "../../src/shell/ui/form-controls";
 import {
   AppIcon,
@@ -96,7 +97,7 @@ const PART_GROUPS = [
     parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
   },
   { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
-  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle"] },
+  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle", "Focus"] },
 ] as const;
 
 type PartName = (typeof PART_GROUPS)[number]["parts"][number];
@@ -147,6 +148,7 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   Split: "not yet",
   ListSplit: "not yet",
   SplitHandle: "not yet",
+  Focus: "yes",
 };
 
 const noop = () => {};
@@ -577,6 +579,90 @@ const SAMPLE_PLACES = [
   { id: "sites", label: "Sites", current: false, icon: <SitesIcon />, onClick: noop },
   { id: "activity", label: "Activity", current: false, icon: <ActivityIcon />, onClick: noop },
 ];
+
+const FOCUS_CHAPTERS: readonly FocusNeighbour[] = [
+  { id: "ch3", name: "Chapter 3 — Waves" },
+  { id: "ch4", name: "Chapter 4 — Optics" },
+  { id: "ch5", name: "Chapter 5 — Quantum" },
+];
+
+function FocusSpecimen({ variant }: { variant: "active" | "no-neighbours" | "long-title" }) {
+  const [active, setActive] = useState(true);
+  const [chapterId, setChapterId] = useState("ch4");
+  const [log, setLog] = useState("None yet");
+  const current = FOCUS_CHAPTERS.find(c => c.id === chapterId) ?? FOCUS_CHAPTERS[1]!;
+
+  if (variant === "no-neighbours") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name="Quarterly review"
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+          banners={<Banner tone="info">Saved for reading offline.</Banner>}
+        >
+          <div class="parts-focus-body">
+            <p>A calm sheet for something that is not a folder — here, a single reading note with no sibling menu and a desk banner above it.</p>
+            {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  if (variant === "long-title") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active
+          name="Chapter 12 — Notes on long-baseline interferometry and atmospheric phase correction across mountain observatories"
+          neighbours={() => FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId }))}
+          onChoose={id => setChapterId(id)}
+          onLeave={noop}
+        >
+          <div class="parts-focus-body">
+            <p>Single-line ellipsis on wide screens, two lines with ellipsis on phones.</p>
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  return (
+    <div class="parts-focus-box">
+      <Focus
+        active={active}
+        name={current.name}
+        neighbours={() => FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId }))}
+        showAll={{
+          label: "Show all chapters",
+          onSelect: () => {
+            setActive(false);
+            setLog("Show all chapters");
+          },
+        }}
+        onChoose={id => {
+          setChapterId(id);
+          setLog(`Chose ${id}`);
+        }}
+        onLeave={() => {
+          setActive(false);
+          setLog("Left Focus");
+        }}
+      >
+        <div class="parts-focus-body">
+          <p>
+            <strong>{current.name}</strong> — reading notes and figures inside the raised sheet. Last action: {log}.
+          </p>
+          {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
+        </div>
+      </Focus>
+    </div>
+  );
+}
 
 const SPECIMENS: readonly Specimen[] = [
   // Press
@@ -1141,6 +1227,9 @@ const SPECIMENS: readonly Specimen[] = [
   },
   { id: "split-handle/standalone", part: "SplitHandle", state: "standalone", render: () => <SplitHandleSpecimen /> },
   { id: "split-handle/stuck", part: "SplitHandle", state: "stuck", render: () => <SplitHandleSpecimen stuck /> },
+  { id: "focus/active", part: "Focus", state: "active", render: () => <FocusSpecimen variant="active" /> },
+  { id: "focus/no-neighbours", part: "Focus", state: "no-neighbours", render: () => <FocusSpecimen variant="no-neighbours" /> },
+  { id: "focus/long-title", part: "Focus", state: "long-title", render: () => <FocusSpecimen variant="long-title" /> },
 ];
 
 const SPECIMENS_BY_PART = new Map<string, Specimen[]>();

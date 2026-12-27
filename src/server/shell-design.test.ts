@@ -86,6 +86,10 @@ const PAIRS: [string, string, number][] = [
   ["draft-ink", "selected-row", 4.5],
   ["icon-folder", "pane", 3],
   ["icon-data", "pane", 3],
+  ["ink", "desk", 4.5],
+  ["soft", "desk", 4.5],
+  ["accent-ink", "desk", 4.5],
+  ["focus", "desk", 3],
 ];
 
 /** Every file of a view and of the design system but the tokens. */
