@@ -2192,25 +2192,34 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
 
-      await p.evaluate(`document.querySelector('[data-tree-id="${second}"]')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`window.__releaseApps316 !== null`), Boolean, 4000, "/apps?for=cs.slowapps316 intercepted");
-      // timer-wait: check ~100 ms into the 250 ms swap delay — old frame must still be visible with no waiting sign.
-      await Bun.sleep(100);
-      const early = await p.evaluate<{ visible: boolean; waiting: boolean }>(`(() => {
-        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
-        return {
-          visible: f !== null && getComputedStyle(f).visibility !== "hidden",
-          waiting: document.querySelector('.explorer-body .waiting') !== null,
+      // The page itself keeps when the old frame went and when the waiting sign came: a slow machine looks too late from outside.
+      await p.evaluate(`(() => {
+        window.__swap316 = { hiddenAt: 0, waitingAt: 0 };
+        const look = () => {
+          const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+          const kept = window.__swap316;
+          if (kept.hiddenAt === 0 && (f === null || getComputedStyle(f).visibility === "hidden")) kept.hiddenAt = performance.now();
+          if (kept.waitingAt === 0 && document.querySelector('.explorer-body .waiting') !== null) kept.waitingAt = performance.now();
+          if (kept.hiddenAt === 0 || kept.waitingAt === 0) requestAnimationFrame(look);
         };
+        look();
+        document.querySelector('[data-tree-id="${second}"]')?.click();
       })()`);
-      expect(early).toEqual({ visible: true, waiting: false });
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseApps316 !== null`), Boolean, 4000, "/apps?for=cs.slowapps316 intercepted");
 
       // After 250 ms, old frame is hidden and waiting sign is shown immediately (no extra 100 ms delay).
       await waitFor(() => p.evaluate<boolean>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
         const w = document.querySelector('.explorer-body .waiting');
         return f !== null && getComputedStyle(f).visibility === "hidden" && w !== null && w.textContent.trim().length > 0;
-      })()`), Boolean, 1000, "old frame hidden and waiting shown after 250 ms");
+      })()`), Boolean, 5000, "old frame hidden and waiting shown after 250 ms");
+      await waitFor(() => p.evaluate<boolean>(`window.__swap316.hiddenAt > 0 && window.__swap316.waitingAt > 0`), Boolean, 5000, "the page kept both times");
+      const swap = await p.evaluate<{ keptFor: number; signAfter: number }>(`({
+        keptFor: window.__swap316.hiddenAt - window.__appsHitAt316,
+        signAfter: window.__swap316.waitingAt - window.__swap316.hiddenAt,
+      })`);
+      expect(swap.keptFor).toBeGreaterThan(200);
+      expect(Math.abs(swap.signAfter)).toBeLessThan(100);
 
       await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
       await waitFor(() => p.evaluate<boolean>(`(() => {
@@ -2680,13 +2689,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") === true`), Boolean, 5000, "Ow first notice visible");
 
-      // 1. Delay second app's /open past 100 ms; Open with -> Ow second shows waiting sign (not Ow first's notice).
+      // 1. Hold second app's /open; Open with -> Ow second shows waiting sign (not Ow first's notice).
       await p6.evaluate(`(() => {
+        window.__releaseOwOpen = null;
         window.__origOwFetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (init?.method === "POST" && url.includes("/api/v1/apps/${secondApp}/open")) {
-            await new Promise(resolve => setTimeout(resolve, 260));
+            await new Promise(resolve => { window.__releaseOwOpen = resolve; });
           }
           return window.__origOwFetch(input, init);
         };
@@ -2697,14 +2707,17 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
       expect(await clickWhen(p6, `[...document.querySelectorAll('[role="menu"] [data-action="open-with"]')].find(b => b.textContent?.includes("Ow second"))`)).toBe(true);
-      // timer-wait: allow 100 ms walkWaitTimer to fire while Ow second's /open (260 ms) is still in flight
-      await Bun.sleep(150);
-      const midOw = await p6.evaluate<{ waiting: boolean; firstBtn: boolean }>(`({
-        waiting: Boolean(document.querySelector('.explorer-body .waiting, .open-surface .waiting, [aria-busy="true"]')),
-        firstBtn: Boolean(document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first")),
-      })`);
-      expect(midOw).toEqual({ waiting: true, firstBtn: false });
-      await p6.evaluate(`if (window.__origOwFetch) window.fetch = window.__origOwFetch;`);
+      await waitFor(() => p6.evaluate<boolean>(`window.__releaseOwOpen !== null`), Boolean, 5000, "Ow second's /open held");
+      await waitFor(
+        () => p6.evaluate<{ waiting: boolean; firstBtn: boolean }>(`({
+          waiting: Boolean(document.querySelector('.explorer-body .waiting, .open-surface .waiting, [aria-busy="true"]')),
+          firstBtn: Boolean(document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first")),
+        })`),
+        mid => mid.waiting && !mid.firstBtn,
+        5000,
+        "waiting sign in place of Ow first's notice while Ow second's /open is held",
+      );
+      await p6.evaluate(`window.fetch = window.__origOwFetch; window.__releaseOwOpen();`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice settled again");
 
       // 2. Take back ow-first 1.0.0; pressing the drawn button fails (404) and refreshes the pane to Ow second.
