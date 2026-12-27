@@ -1412,4 +1412,111 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.evaluate<number>(`document.querySelectorAll(".banner.failure").length`)).toBe(0);
     await page!.evaluate(`window.fetch = window.__origFetch404`);
   }, 60_000);
+
+  test("Waiting safe ground: opening with a chosen row or pressing Enter twice sends no answer; after refusing, focus goes to next row then empty title", async () => {
+    await clearOpenAsks();
+    const SAFE = { name: "safe-waiting", password: "safe-waiting-password-42" };
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const uSafe = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: SAFE.name, type: "atom.user" } });
+    expect(uSafe.status).toBe(201);
+    const safeId = String(uSafe.body.id);
+    expect((await adminAsk("PUT", `/api/v1/users/${safeId}/password`, { password: SAFE.password, current: ADMIN.password })).status).toBe(200);
+
+    await resize(page!, 1280, 800, false, "light");
+    await browserSignIn(page!, SAFE);
+    const safeSign = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+      body: JSON.stringify({ name: SAFE.name, password: SAFE.password }),
+    });
+    expect(safeSign.status).toBe(200);
+    const safeCookie = safeSign.headers.getSetCookie().map(s => s.split(";")[0]!).join("; ");
+    const safeGuard = ((await safeSign.json()) as { guard: string }).guard;
+    const safeApi = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers: {
+          host: `localhost:${atom!.port}`,
+          origin,
+          cookie: safeCookie,
+          "x-atom-guard": safeGuard,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json().catch(() => null)) as any };
+    };
+    const agentApi = async (token: string, method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers: {
+          host: `localhost:${atom!.port}`,
+          authorization: `Bearer ${token}`,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json().catch(() => null)) as any };
+    };
+
+    const safeDir = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, safeId))!.id;
+    const note1 = String((await safeApi("POST", "/api/v1/atoms", { parent_id: safeDir, doc: { name: "note-one.md", type: "atom.file.markdown", text: "One" } })).body.id);
+    const note2 = String((await safeApi("POST", "/api/v1/atoms", { parent_id: safeDir, doc: { name: "note-two.md", type: "atom.file.markdown", text: "Two" } })).body.id);
+    const ag = await safeApi("POST", "/api/v1/me/agents", {
+      name: "Careful Agent",
+      permissions: ["atom.get", "atom.list", "atom.edit"],
+      holds: [{ action: "update" }],
+      current: SAFE.password,
+    });
+    expect(ag.status).toBe(201);
+    const agKey = String((await safeApi("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "k1", current: SAFE.password })).body.token);
+
+    const hc1 = String((await agentApi(agKey, "PATCH", `/api/v1/atoms/${note1}`, { doc: { name: "note-one.md", type: "atom.file.markdown", text: "One updated" } })).body.held_call.id);
+    const hc2 = String((await agentApi(agKey, "PATCH", `/api/v1/atoms/${note2}`, { doc: { name: "note-two.md", type: "atom.file.markdown", text: "Two updated" } })).body.held_call.id);
+
+    // Track any POST answer/allow/refuse calls across arrival and Enter, Enter.
+    await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        window.__answerPosts = [];
+        const orig = window.fetch;
+        window.fetch = function(input, init) {
+          const url = typeof input === "string" ? input : (input && input.url) || "";
+          const method = ((init && init.method) || "GET").toUpperCase();
+          if (method === "POST" && (url.includes("/allow") || url.includes("/refuse") || url.includes("/answer"))) {
+            window.__answerPosts.push(url);
+          }
+          return orig.apply(this, arguments);
+        };
+      })()`,
+    });
+    try {
+      await page!.go(`${origin}/waiting/${hc1}`);
+      expect(await page!.until(`document.querySelector(".held-detail") !== null && document.querySelector('[data-live-id="${hc1}"]') !== null && document.querySelector('[data-live-id="${hc2}"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<string[]>(`window.__answerPosts`)).toEqual([]);
+
+      // Focus the first row and press Enter twice: sends no answer request.
+      await page!.evaluate(`document.querySelector('[data-live-id="${hc1}"]').focus()`);
+      for (let i = 0; i < 2; i++) {
+        await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      }
+      expect(await page!.evaluate<string[]>(`window.__answerPosts`)).toEqual([]);
+      const stillPending = await safeApi("GET", "/api/v1/me/asks");
+      expect(stillPending.body.asks.map((a: any) => a.id).sort()).toEqual([hc1, hc2].sort());
+
+      // Refuse first request -> focus moves to the surviving second row (never to any detail button).
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-detail button")].find(b => b.textContent?.trim() === "Don’t Allow")`)).toBe(true);
+      expect(await page!.until(`!document.querySelector('[data-live-id="${hc1}"]') && document.querySelector('[data-live-id="${hc2}"]') !== null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(hc2)}`, { label: "refusing first held call focuses second list row" });
+
+      // Open and refuse the second (last) request -> Waiting shows EmptyView and focuses .empty-title.
+      expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hc2}"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-detail") !== null`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-detail button")].find(b => b.textContent?.trim() === "Don’t Allow")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".waiting-view .empty-title")?.textContent?.trim() === "Nothing is waiting for you"`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.matches(".waiting-view .empty-title") === true`, { label: "refusing last held call focuses empty view title" });
+    } finally {
+      await atom!.kernel.remove(uSafe.body.id);
+    }
+  }, 60_000);
 });

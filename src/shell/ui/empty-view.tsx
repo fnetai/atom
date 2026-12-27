@@ -24,7 +24,7 @@ export function EmptyView({
     <div class="empty-view">
       <div class="empty-said" role="status">
         <span class="empty-sign">{sign === "sites" ? <SitesIcon /> : sign === "atoms" ? <AtomsIcon /> : sign === "waiting" ? <WaitingIcon /> : sign === "activity" ? <ActivityIcon /> : sign === "vault" ? <VaultIcon /> : <FolderIcon />}</span>
-        <h2 class="empty-title">{title}</h2>
+        <h2 class="empty-title" tabIndex={-1}>{title}</h2>
         {children ? <p class="empty-sentence">{children}</p> : null}
       </div>
       {action ? (

@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "ListDetail: CI has no Chrome to check shared UI behavior with");
@@ -33,7 +33,7 @@ function Harness() {
       id: "alpha",
       title: "First group",
       entries: [
-        { id: "a1", icon: <span>A</span>, title: "Alpha One", stateLine: "Ready", renderDetail: () => <p class="custom-body">Body A1</p> },
+        { id: "a1", icon: <span>A</span>, title: "Alpha One", stateLine: "Ready", renderDetail: () => <button type="button" class="demo-allow-btn" onClick={() => { (window as any).__allowClicks = ((window as any).__allowClicks ?? 0) + 1; }}>Allow</button> },
         { id: "a2", icon: <span>B</span>, title: "Alpha Two", stateLine: "Idle", renderDetail: () => <p class="custom-body">Body A2</p> },
       ],
     },
@@ -131,8 +131,24 @@ render(<Harness />, document.getElementById("root")!);
       barText: "Filter bar",
       headings: ["First group", "Second group"],
       headText: "Custom: Alpha One",
-      defaultHeadPresent: false,
+      defaultHeadPresent: true,
     });
+    expect(await page!.evaluate<string>(`document.querySelector(".ld-detail-title")?.textContent?.trim() ?? ""`)).toBe("Alpha One");
+
+    // Pressing Enter twice from a list row focuses the detail title and never activates the first detail button (with or without renderHead).
+    for (const mode of ["custom", "default"]) {
+      await page!.go(`${origin}/?mode=${mode}`);
+      expect(await page!.until(`document.querySelector('[data-entry-id="a1"]') !== null`)).toBe(true);
+      await page!.evaluate(`window.__allowClicks = 0; document.querySelector('[data-entry-id="a1"]').focus()`);
+      for (let i = 0; i < 2; i++) {
+        await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      }
+      await expectFocus(page!, `document.activeElement?.matches("h2.ld-detail-title") === true`, { label: `Enter, Enter (${mode}) focuses detail title` });
+      expect(await page!.evaluate<number>(`window.__allowClicks ?? 0`)).toBe(0);
+    }
+    await page!.go(`${origin}/?mode=custom`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="a1"]') !== null`)).toBe(true);
 
     // Dispatch keys strictly to document.activeElement and assert focus moves via listRef across section boundaries.
     const sendToFocused = (key: string) =>

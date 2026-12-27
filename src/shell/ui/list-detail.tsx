@@ -24,7 +24,7 @@ export interface ListDetailEntry<K extends string> {
   onRetry?: () => void;
   /** Settings scope label ("For you" or "For this avioos"). */
   scope?: "For you" | "For this avioos";
-  /** One sentence explaining the idea to somebody new to avioos (shown at top of detail when `renderHead` is not used). */
+  /** One sentence explaining the idea to somebody new to avioos (shown below the title when `renderHead` is not used). */
   sentence?: string;
   renderDetail: () => ComponentChildren;
 }
@@ -121,15 +121,7 @@ export function ListDetail<K extends string>({
   };
 
   const focusDetail = () => {
-    const title = detailTitleRef.current;
-    if (title !== null) {
-      title.focus({ preventScroll: true });
-      return;
-    }
-    const first = detailRef.current?.querySelector<HTMLElement>(
-      "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
-    );
-    first?.focus();
+    detailTitleRef.current?.focus({ preventScroll: true });
   };
 
   const onListKeyDown = (ev: KeyboardEvent, index: number) => {
@@ -373,19 +365,19 @@ export function ListDetail<K extends string>({
           {active !== null ? (
             <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
-              {renderHead !== undefined ? (
-                renderHead(active)
-              ) : (
-                <div class="ld-detail-head">
-                  <div class="ld-detail-title-row">
-                    <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
-                      {active.title}
-                    </h2>
-                    {active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
-                  </div>
-                  {active.sentence !== undefined ? <p class="ld-detail-sentence">{active.sentence}</p> : null}
+              <div class="ld-detail-head">
+                <div class="ld-detail-title-row">
+                  <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
+                    {active.title}
+                  </h2>
+                  {renderHead === undefined && active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
                 </div>
-              )}
+                {renderHead !== undefined ? (
+                  renderHead(active)
+                ) : active.sentence !== undefined ? (
+                  <p class="ld-detail-sentence">{active.sentence}</p>
+                ) : null}
+              </div>
               {active.failed ? (
                 <Banner tone="failure" action={active.onRetry ? { label: "Try again", onClick: active.onRetry } : undefined}>
                   Could not load.

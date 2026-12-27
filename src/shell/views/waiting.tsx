@@ -252,6 +252,11 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
             return;
           }
         }
+        const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
+        if (emptyTitle) {
+          emptyTitle.focus({ preventScroll: true });
+          return;
+        }
         focusViewTitle();
       });
       return;

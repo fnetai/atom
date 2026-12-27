@@ -400,6 +400,11 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
             return;
           }
         }
+        const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
+        if (emptyTitle) {
+          emptyTitle.focus({ preventScroll: true });
+          return;
+        }
         focusViewTitle();
       });
       return;

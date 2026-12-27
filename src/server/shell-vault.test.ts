@@ -986,4 +986,34 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(afterUnbind.body.version.runs.direct).toBe(true);
     expect(afterUnbind.body.version.runs.secrets).toBeUndefined();
   }, 60_000);
+
+  test("arriving at Vault or a secret detail never fetches a secret value", async () => {
+    const sentinel = "VAULT_SENTINEL_NO_AUTO_REVEAL_9876";
+    const name = "no_auto_reveal_key";
+    const put = await apiReq("PUT", `/api/v1/vault/${name}`, {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: { value: sentinel, description: "Must stay sealed on arrival", current: ADMIN.password },
+    });
+    expect(put.status).toBe(201);
+    const p = await openChrome(chrome!);
+    try {
+      await setViewport(p, 1280, 800, "light");
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/vault`);
+      expect(await p.until(`document.body.textContent?.includes(${JSON.stringify(name)}) === true`)).toBe(true);
+      const vaultReqs = await p.evaluate<string[]>(`performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes("/reveal"))`);
+      expect(vaultReqs).toEqual([]);
+      expect(await p.evaluate<boolean>(`document.body.textContent?.includes(${JSON.stringify(sentinel)}) === true`)).toBe(false);
+
+      await p.go(`${origin}/vault/${name}`);
+      expect(await p.until(`document.querySelector(".vault-detail-pane")?.textContent?.includes(${JSON.stringify(name)}) === true`)).toBe(true);
+      const detailReqs = await p.evaluate<string[]>(`performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes("/reveal"))`);
+      expect(detailReqs).toEqual([]);
+      expect(await p.evaluate<boolean>(`document.body.textContent?.includes(${JSON.stringify(sentinel)}) === true`)).toBe(false);
+    } finally {
+      await p.close();
+      await apiReq("DELETE", `/api/v1/vault/${name}`, { cookie: adminCookie, guard: adminGuard, body: { current: ADMIN.password } });
+    }
+  }, 45_000);
 });
