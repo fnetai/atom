@@ -2303,7 +2303,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "LongPick", type: "atom.folder" } })).id;
     const made: string[] = [];
     for (let i = 0; i < 90; i++) made.push((await atom!.kernel.create({ parent_id: dir, doc: { name: `pick-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "p" } })).id);
-    const [chosen, far] = [made[2]!, made[70]!];
+    const [chosen, near, far] = [made[2]!, made[4]!, made[70]!];
     const scrollerOf = (row: string) => `(() => { let el = ${row}; while (el && el.scrollHeight <= el.clientHeight + 1) el = el.parentElement; return el; })()`;
     try {
       await setViewport(1280, 800, { touch: false });
@@ -2331,6 +2331,33 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         await nextFrames(page!, 6);
         expect([view, await page!.evaluate<number>(`window.__long.scrollTop`)]).toEqual([view, before]);
         await expectFocus(page!, `document.activeElement === ${row(far)}`, { label: `${view}: the focus stays on the row one is at` });
+
+        // By its button (Clear in Info, Cancel in the bar), which goes away: the chosen row where it is in sight, else the title.
+        const add = (id: string) => page!.evaluate(`(() => { const r = ${row(id)}; r.focus({ preventScroll: true }); r.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true })); })()`);
+        const button = `[...document.querySelectorAll("button")].find(b => ["Clear", "Cancel"].includes(b.textContent?.trim() ?? ""))`;
+        await add(far);
+        await pressMouse(page!, button);
+        await expectFocus(page!, `document.activeElement?.matches(".main h1.top-bar-title") === true`, { label: `${view}: the title takes the focus` });
+        await nextFrames(page!, 6);
+        expect([view, await page!.evaluate<number>(`window.__long.scrollTop`)]).toEqual([view, before]);
+        await page!.evaluate(`window.__long.scrollTop = 0`);
+        expect([view, await page!.until(`${row(near)} !== null && ${row(chosen)} !== null`)]).toEqual([view, true]);
+        await nextFrames(page!, 4);
+        await add(near);
+        await pressMouse(page!, button);
+        await expectFocus(page!, `document.activeElement === ${row(chosen)}`, { label: `${view}: the chosen row in sight takes the focus` });
+        if (view !== "list") continue;
+        // Under the header the chosen row is not in sight: Escape leaves the focus on the row one is at.
+        const middle = (el: string) => `(() => { const b = ${el}.getBoundingClientRect(); return (b.top + b.bottom) / 2; })()`;
+        const header = `document.querySelector(".atoms-list-header")`;
+        await page!.evaluate(`window.__long.scrollTop += ${middle(row(chosen))} - ${middle(header)}`);
+        await nextFrames(page!, 4);
+        expect(Math.abs((await page!.evaluate<number>(middle(row(chosen)))) - (await page!.evaluate<number>(middle(header))))).toBeLessThan(2);
+        await add(near);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect(await page!.until(`${row(near)}?.getAttribute("aria-selected") !== "true"`)).toBe(true);
+        await expectFocus(page!, `document.activeElement === ${row(near)}`, { label: "a chosen row under the header is not in sight" });
       }
     } finally {
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});

@@ -481,8 +481,14 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector(".top-bar .back")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".phone-read") === null && location.pathname === "/atoms/${listFolderId}"`)).toBe(true);
-    await atom!.kernel.remove(treeFile);
+    // Opened from the phone's list it is a step of its own: wide, it stays in the Open surface, and Back leads to its folder.
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.textContent?.includes("a-across.md"))`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
     await setDesktop(page!, 1280, 800);
+    expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector(".explorer-tree-pane") === null`)).toBe(true);
+    await page!.evaluate(`history.back()`);
+    expect(await page!.until(`document.querySelector(".open-surface") === null && document.querySelector(".explorer-tree-pane") !== null && location.pathname === "/atoms/${listFolderId}"`)).toBe(true);
+    await atom!.kernel.remove(treeFile);
 
     // List view: scrollTop and focused row survive About open -> closed.
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);

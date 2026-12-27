@@ -136,17 +136,10 @@ export function clearSelection(): void {
   selectionTargets.value = null;
 }
 
-/** Whether the middle of `el` is in sight in every pane it scrolls in. */
+/** Whether the middle of `el` is what one sees there: not scrolled away, and not under a list's header or a toast. */
 function inSight(el: HTMLElement): boolean {
-  const { top, bottom, left, right } = el.getBoundingClientRect();
-  const y = (top + bottom) / 2;
-  for (let pane = el.parentElement; pane !== null; pane = pane.parentElement) {
-    const { overflowX, overflowY } = getComputedStyle(pane);
-    const box = pane.getBoundingClientRect();
-    if (overflowY !== "visible" && (y < box.top || y > box.bottom)) return false;
-    if (overflowX !== "visible" && (right <= box.left || left >= box.right)) return false;
-  }
-  return bottom > top;
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return el.contains(document.elementFromPoint(left + width / 2, top + height / 2));
 }
 
 /**
@@ -159,7 +152,7 @@ export function endSelection(): void {
   clearSelection();
   const id = chosenId.value;
   if (!atomsWide.value) return;
-  const at = document.activeElement?.closest<HTMLElement>(".main [data-live-id]") ?? null;
+  const at = document.activeElement?.closest<HTMLElement>(".main :is([data-live-id], [data-list-id])") ?? null;
   const chosen = id === null ? null : document.querySelector<HTMLElement>(`.main [data-live-id="${CSS.escape(id)}"]`);
   if (chosen !== null && inSight(chosen)) chosen.focus({ preventScroll: true });
   else if (at === null) findViewTitle()?.focus({ preventScroll: true });

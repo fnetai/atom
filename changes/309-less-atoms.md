@@ -9,4 +9,4 @@
 - With several items chosen, Info shows how many and what you can do with them all.
 - In Explorer with its tree folded away, the keyboard keeps its place after a reload and when you enter or leave Focus.
 - In Explorer, making the window as narrow as a phone keeps the file you read or edit, with your text. Before, it went back to the folder.
-- The key that moves to the Bin acts only on the row you see chosen or focused.
+- The key that moves to the Bin acts only on what you see chosen or focused.
