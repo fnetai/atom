@@ -5,7 +5,6 @@
 }
 .sites-columns {
   flex: 1;
-  display: flex;
   min-height: 0;
 }
 .sites-list-pane {

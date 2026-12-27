@@ -26,7 +26,9 @@ import {
   type Page,
 } from "./testing/chrome";
 import {
+  dragSplitHandle as dragHandle,
   handlePoint,
+  mouseMoveSteps,
   pressAnimatedHandle,
   releaseAnimatedHandle,
   widenPaneAnimations,
@@ -98,57 +100,6 @@ async function evalInAppFrame<T = unknown>(p: Page, expression: string): Promise
   } finally {
     await p.send("Target.detachFromTarget", { sessionId }).catch(() => {});
   }
-}
-
-async function mouseMoveSteps(p: Page, fromX: number, toX: number, y: number, steps = 4): Promise<void> {
-  for (let i = 1; i <= steps; i++) {
-    const x = fromX + ((toX - fromX) * i) / steps;
-    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
-  }
-}
-
-async function dragHandle(
-  p: Page,
-  selector: string,
-  deltaX: number,
-  opts: {
-    mode?: "up" | "cancel" | "escape" | "blur";
-    roundTrip?: boolean;
-    midCheck?: () => Promise<void>;
-    steps?: number;
-  } = {},
-): Promise<void> {
-  const mode = opts.mode ?? "up";
-  const { x: startX, y } = await handlePoint(p, selector);
-  await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: startX, y, button: "left", buttons: 1, clickCount: 1 });
-  await nextFrames(p, 2);
-  if (Math.abs(deltaX) > 0) {
-    await mouseMoveSteps(p, startX, startX + deltaX, y, opts.steps ?? 5);
-    await nextFrames(p, 2);
-  }
-  if (opts.midCheck) await opts.midCheck();
-  if (opts.roundTrip && Math.abs(deltaX) > 0) {
-    await mouseMoveSteps(p, startX + deltaX, startX, y, opts.steps ?? 5);
-    await nextFrames(p, 2);
-  }
-  const endX = opts.roundTrip ? startX : startX + deltaX;
-  if (mode === "up") {
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  } else if (mode === "cancel") {
-    await p.evaluate(`(() => {
-      const h = document.querySelector(${JSON.stringify(selector)});
-      h.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse" }));
-    })()`);
-    // Release Chrome's internal pressed button state cleanly.
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  } else if (mode === "blur") {
-    await p.evaluate(`window.dispatchEvent(new Event("blur"))`);
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  } else {
-    await dispatchKey(p, "Escape", "Escape", 27);
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  }
-  await nextFrames(p, 2);
 }
 
 async function assertFrameAligned(p: Page, label: string): Promise<void> {

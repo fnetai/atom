@@ -1126,7 +1126,11 @@ const SPECIMENS: readonly Specimen[] = [
           controlsId="parts-list-split"
           pane={
             <Pane id="parts-list-split" label="Entries">
-              <Empty>List pane</Empty>
+              <List label="Entries">
+                <Row title="Quarterly budget" detail="Updated today" chevron onClick={noop} />
+                <Row title="Very long quarterly operations planning checklist" detail="Chosen item" state="focus" chevron onClick={noop} />
+                <Row title="Release notes" detail="Updated yesterday" chevron onClick={noop} />
+              </List>
             </Pane>
           }
         >

@@ -1,6 +1,7 @@
-// UX1, UX4, UX7, UX20, UX23: end-to-end Chrome tests for shared `ListSplit` (`localStorage["atom.panes"].list`)
-// across You, Settings, Sites, Waiting, Activity (Runs, Triggers, Agents), and Vault.
-// Every drag uses real mouse input via `handlePoint` from `src/server/testing/panes.ts`.
+// UX1, UX4, UX5, UX7, UX20, UX23, SH22: end-to-end Chrome tests for shared `ListSplit`
+// (`localStorage["atom.panes"].list`) across You, Settings, Sites, Waiting, Activity (Runs,
+// Triggers, Agents), and Vault, plus late Activity chunk framing on phones.
+// Every drag uses real mouse input via `dragSplitHandle` from `src/server/testing/panes.ts`.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { archive } from "./registry/files/testing";
@@ -19,7 +20,7 @@ import {
   typeInPage,
   type Page,
 } from "./testing/chrome";
-import { handlePoint } from "./testing/panes";
+import { dragSplitHandle, handlePoint } from "./testing/panes";
 import { testSettings } from "./testing/settings";
 import { triggersOf } from "./triggers/places";
 
@@ -35,6 +36,7 @@ let page: Page | undefined;
 let origin = "";
 let adminCookie = "";
 let adminGuard = "";
+let adminId = "";
 let askRunId = "";
 let triggerId = "";
 let agentId = "";
@@ -72,32 +74,91 @@ async function dispatchKey(p: Page, key: string, code: string, keyCode: number):
   await p.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
 }
 
-async function mouseMoveSteps(p: Page, fromX: number, toX: number, y: number, steps = 5): Promise<void> {
-  for (let i = 1; i <= steps; i++) {
-    const x = fromX + ((toX - fromX) * i) / steps;
-    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
-  }
-}
-
 async function dragListHandle(
   p: Page,
   deltaX: number,
   opts: { mode?: "up" | "escape"; steps?: number } = {},
 ): Promise<void> {
-  const mode = opts.mode ?? "up";
-  const { x: startX, y } = await handlePoint(p, '.split-handle[data-split-name="list"]');
-  await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: startX, y, button: "left", buttons: 1, clickCount: 1 });
-  await nextFrames(p, 2);
-  if (Math.abs(deltaX) > 0) {
-    await mouseMoveSteps(p, startX, startX + deltaX, y, opts.steps ?? 5);
+  await dragSplitHandle(p, '.split-handle[data-split-name="list"]', deltaX, opts);
+}
+
+async function doubleClickHandle(p: Page): Promise<void> {
+  const hp = await handlePoint(p, '.split-handle[data-split-name="list"]');
+  await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", clickCount: 1 });
+  await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp.x, y: hp.y, button: "left", clickCount: 1 });
+  await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
+  await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
+}
+
+async function measureMaxLines(
+  p: Page,
+  paneSel: string,
+  nameSel: string,
+): Promise<{ maxLines: number; overflowCount: number; paneW: number; minW: number; maxW: number; longestText: string }> {
+  return await p.evaluate(`(() => {
+    const pane = document.querySelector(${JSON.stringify(paneSel)});
+    const h = document.querySelector('.split-handle[data-split-name="list"]');
+    let maxLines = 0;
+    let overflowCount = 0;
+    let longestText = "";
+    for (const el of pane.querySelectorAll(${JSON.stringify(nameSel)})) {
+      const t = el.textContent?.trim() ?? "";
+      if (!t) continue;
+      if (t.length > longestText.length) longestText = t;
+      if (el.scrollWidth > el.clientWidth + 1) overflowCount++;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const tops = new Set();
+      for (const r of range.getClientRects()) {
+        if (r.width > 0.5 && r.height > 0.5) tops.add(Math.round(r.top / 4));
+      }
+      if (tops.size > maxLines) maxLines = tops.size;
+    }
+    return {
+      maxLines,
+      overflowCount,
+      paneW: Math.round(pane.getBoundingClientRect().width),
+      minW: Number(h.getAttribute("aria-valuemin")),
+      maxW: Number(h.getAttribute("aria-valuemax")),
+      longestText,
+    };
+  })()`);
+}
+
+async function assertTightFit(
+  p: Page,
+  paneSel: string,
+  nameSel: string,
+  maxAllowedLines: number,
+  label: string,
+): Promise<{ maxLines: number; overflowCount: number; paneW: number; minW: number; maxW: number; longestText: string }> {
+  const fit = await measureMaxLines(p, paneSel, nameSel);
+  expect(fit.maxLines, `${label} maxLines`).toBeLessThanOrEqual(maxAllowedLines);
+  expect(fit.overflowCount, `${label} overflowCount`).toBe(0);
+  expect(fit.paneW, `${label} paneW < maxW`).toBeLessThan(fit.maxW);
+  if (fit.paneW > fit.minW + 32) {
+    await p.evaluate(`document.querySelector('.split-handle[data-split-name="list"]').focus()`);
+    let narrower = fit;
+    for (let step = 1; step <= 2; step++) {
+      const prevW = narrower.paneW;
+      await dispatchKey(p, "ArrowLeft", "ArrowLeft", 37);
+      expect(await p.until(`Math.round(document.querySelector(${JSON.stringify(paneSel)}).getBoundingClientRect().width) !== ${prevW}`)).toBe(true);
+      await nextFrames(p, 2);
+      narrower = await measureMaxLines(p, paneSel, nameSel);
+      if (narrower.maxLines > maxAllowedLines || narrower.overflowCount > 0) break;
+    }
+    expect(
+      narrower.maxLines > maxAllowedLines || narrower.overflowCount > 0,
+      `${label} narrower=${narrower.paneW}px (fit=${fit.paneW}px) should wrap or clip (lines=${narrower.maxLines}, overflow=${narrower.overflowCount})`,
+    ).toBe(true);
+    // Restore fitted width.
+    const stepsTaken = Math.max(1, Math.round((fit.paneW - narrower.paneW) / 16));
+    for (let i = 0; i < stepsTaken; i++) {
+      await dispatchKey(p, "ArrowRight", "ArrowRight", 39);
+    }
     await nextFrames(p, 2);
   }
-  const endX = startX + deltaX;
-  if (mode === "escape") {
-    await dispatchKey(p, "Escape", "Escape", 27);
-  }
-  await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  await nextFrames(p, 2);
+  return fit;
 }
 
 async function signInPage(p: Page): Promise<void> {
@@ -139,7 +200,7 @@ beforeAll(async () => {
   adminCookie = setup.headers.getSetCookie().map(l => l.split(";")[0]!).join("; ");
   adminGuard = ((await setup.json()) as { guard: string }).guard;
   const k = atom.kernel;
-  const adminId = (await adminAsk("GET", "/api/v1/me")).body.user.id as string;
+  adminId = (await adminAsk("GET", "/api/v1/me")).body.user.id as string;
 
   // Sites: one short host and one long host for single-line auto-fit verification.
   const gw = (await k.byUrn("gateway"))!.id;
@@ -177,7 +238,7 @@ beforeAll(async () => {
       {
         parent_id: triggersRoot.id,
         doc: {
-          name: "Morning digest",
+          name: "Morning quarterly digest release readiness checklist trigger",
           type: "trigger",
           on: { every: "day", at: "08:00" },
           runs: { of: "@test/digest", version: "1.0.0", flow: "digest" },
@@ -216,7 +277,7 @@ beforeAll(async () => {
         asked_at: now - 60_000,
         ask: {
           of: ["approver"],
-          say: "Review quarterly budget summary",
+          say: "Review quarterly budget summary and release readiness notes for product operations",
           form: {
             type: "object",
             additionalProperties: false,
@@ -281,8 +342,9 @@ beforeAll(async () => {
   expect(agRes.status).toBe(201);
   agentId = String(agRes.body.id);
 
-  // Vault secret.
+  // Vault secrets (including a long name for fit testing).
   expect((await adminAsk("PUT", "/api/v1/vault/service_key", { value: "dummy-list-split-secret-value", description: "Outbound signing key", current: ADMIN.password })).status).toBe(201);
+  expect((await adminAsk("PUT", "/api/v1/vault/very_long_outbound_signing_secret_name_for_fit_check", { value: "dummy-long-secret-value", description: "Fit check secret", current: ADMIN.password })).status).toBe(201);
 
   page = await openChrome(chrome, { finePointer: true });
   await signInPage(page);
@@ -419,7 +481,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     expect(backSites).toEqual({ w: 232, min: 224, stored: 14.5 });
   }, 45_000);
 
-  test("UX23: dragging in Waiting keeps a half-typed answer, focus, and scroll; dragging in Vault keeps an open sheet, sends nothing, and selects no text", async () => {
+  test("UX23: dragging in Waiting keeps a half-typed answer, focus, and scroll; dragging in Vault with secret hidden keeps panes mounted, sends nothing, and selects no text; revealed value survives resize", async () => {
     await setDesktop(page!, 1280, 800);
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
 
@@ -583,23 +645,184 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     await dispatchKey(page!, "End", "End", 35);
     expect(await page!.until(`Math.round(document.querySelector(".ld-list-pane").getBoundingClientRect().width) === 620`)).toBe(true);
 
-    // Single-line double-click and Enter auto-fit on Sites fits the long hostname and resets back to 224 px on second press.
+    // Single-line double-click and Enter auto-fit on Sites fits the long hostname without jumping to max, and resets back to 224 px.
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
     await goAndWait(page!, "/sites", ".sites-list-pane");
-    const hp1 = await handlePoint(page!, '.split-handle[data-split-name="list"]');
-    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp1.x, y: hp1.y, button: "left", clickCount: 2 });
-    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp1.x, y: hp1.y, button: "left", clickCount: 2 });
+    await setDesktop(page!, 1600, 800);
+    await doubleClickHandle(page!);
     expect(await page!.until(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) > 300`)).toBe(true);
-    const hp2 = await handlePoint(page!, '.split-handle[data-split-name="list"]');
-    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp2.x, y: hp2.y, button: "left", clickCount: 2 });
-    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp2.x, y: hp2.y, button: "left", clickCount: 2 });
+    const sitesFit = await assertTightFit(page!, ".sites-list-pane", ".row-title", 1, "Sites dblclick");
+    expect(sitesFit.paneW).toBeGreaterThan(300);
+    await doubleClickHandle(page!);
     expect(await page!.until(`Math.abs(Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) - 224) <= 1`)).toBe(true);
 
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="list"]').focus()`);
     await dispatchKey(page!, "Enter", "Enter", 13);
     expect(await page!.until(`Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) > 300`)).toBe(true);
+    await assertTightFit(page!, ".sites-list-pane", ".row-title", 1, "Sites Enter");
     await dispatchKey(page!, "Enter", "Enter", 13);
     expect(await page!.until(`Math.abs(Math.round(document.querySelector(".sites-list-pane").getBoundingClientRect().width) - 224) <= 1`)).toBe(true);
+
+    // Waiting: double-click fits longest ask on <= 2 lines (strictly narrower than max), and Enter after double-click does NOT submit the half-typed answer.
+    await setDesktop(page!, 1280, 800);
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    await goAndWait(page!, `/waiting/${askRunId}`, ".waiting-list-pane");
+    expect(await page!.until(`document.querySelector(".ask-detail textarea, .ask-detail input[type='text']") !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const inp = document.querySelector(".ask-detail textarea, .ask-detail input[type='text']");
+      inp.focus();
+      window.__answerPosts = 0;
+      const origFetch = window.fetch.bind(window);
+      window.__origFetchForWaitingEnter = origFetch;
+      window.fetch = (...args) => {
+        const url = typeof args[0] === "string" ? args[0] : args[0]?.url ?? "";
+        const method = (args[1]?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url.includes("/answer")) window.__answerPosts++;
+        return origFetch(...args);
+      };
+    })()`);
+    await typeInPage(page!, "half an ans");
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
+    const waitingFit = await measureMaxLines(page!, ".waiting-list-pane", ".ask-row-say");
+    expect(waitingFit.maxLines).toBeLessThanOrEqual(2);
+    expect(waitingFit.paneW).toBeLessThan(waitingFit.maxW);
+    expect(await page!.evaluate<boolean>(`document.activeElement?.matches('.split-handle[data-split-name="list"]') === true`)).toBe(true);
+    await dispatchKey(page!, "Enter", "Enter", 13);
+    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) - 352) <= 1`)).toBe(true);
+    const waitingEnterState = await page!.evaluate<{ posts: number; val: string; hasInput: boolean; focusedOnHandle: boolean }>(`({
+      posts: window.__answerPosts,
+      val: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']")?.value ?? "",
+      hasInput: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']") !== null,
+      focusedOnHandle: document.activeElement?.matches('.split-handle[data-split-name="list"]') === true,
+    })`);
+    await page!.evaluate(`if (window.__origFetchForWaitingEnter) { window.fetch = window.__origFetchForWaitingEnter; delete window.__origFetchForWaitingEnter; }`);
+    expect(waitingEnterState).toEqual({ posts: 0, val: "half an ans", hasInput: true, focusedOnHandle: true });
+    // Verify Waiting auto-fit is tight after restoring handle state.
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.round(document.querySelector(".waiting-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
+    await assertTightFit(page!, ".waiting-list-pane", ".ask-row-say", 2, "Waiting dblclick");
+
+    // You: wrapped `.ld-entry-title` at 16 rem fits to 1 line on double-click and resets back to 400 px.
+    await setDesktop(page!, 1280, 800);
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ list: 16 }));`);
+    await goAndWait(page!, "/you", ".ld-list-pane");
+    const youBefore = await measureMaxLines(page!, ".ld-list-pane", ".ld-entry-title");
+    expect(youBefore.paneW).toBe(256);
+    expect(youBefore.maxLines, "You at 16 rem wraps an entry title").toBeGreaterThanOrEqual(2);
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.round(document.querySelector(".ld-list-pane").getBoundingClientRect().width) > 256`)).toBe(true);
+    const youFit = await assertTightFit(page!, ".ld-list-pane", ".ld-entry-title", 1, "You wrapped title fit");
+    expect(youFit.paneW).toBeGreaterThan(youBefore.paneW);
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.abs(Math.round(document.querySelector(".ld-list-pane").getBoundingClientRect().width) - 400) <= 1`)).toBe(true);
+
+    // Activity Triggers, Vault, and Settings: fit puts longest name on 1 line, no overflow, strictly < maxW, and tight.
+    await setDesktop(page!, 1600, 800);
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    await goAndWait(page!, "/activity/triggers", ".activity-list-pane");
+    expect(await page!.until(`document.querySelectorAll(".activity-list-pane .row-title").length > 0`)).toBe(true);
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.round(document.querySelector(".activity-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
+    await assertTightFit(page!, ".activity-list-pane", ".row-title", 1, "Activity Triggers fit");
+
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    await goAndWait(page!, "/vault", ".vault-list-pane");
+    expect(await page!.until(`document.querySelectorAll(".vault-list-pane .row-title").length >= 2`)).toBe(true);
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.round(document.querySelector(".vault-list-pane").getBoundingClientRect().width) !== 352`)).toBe(true);
+    await assertTightFit(page!, ".vault-list-pane", ".row-title", 1, "Vault fit");
+
+    await setDesktop(page!, 1280, 800);
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    await goAndWait(page!, "/settings", ".ld-list-pane");
+    await doubleClickHandle(page!);
+    expect(await page!.until(`Math.round(document.querySelector(".ld-list-pane").getBoundingClientRect().width) !== 400`)).toBe(true);
+    await assertTightFit(page!, ".ld-list-pane", ".ld-entry-title", 1, "Settings fit");
+
+    // UX23: Opening and closing a detail never remounts the list pane in Waiting or Vault.
+    await setDesktop(page!, 1280, 800);
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    await goAndWait(page!, "/waiting", ".waiting-list-pane");
+    await page!.evaluate(`window.__waitingPaneRef = document.querySelector(".waiting-list-pane");`);
+    await page!.evaluate(`document.querySelector('.waiting-list-pane [data-live-id]')?.click()`);
+    expect(await page!.until(`location.pathname.startsWith("/waiting/") && document.querySelector(".ask-detail") !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".waiting-list-pane") === window.__waitingPaneRef`)).toBe(true);
+    await page!.evaluate(`history.back()`);
+    expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".waiting-list-pane") === window.__waitingPaneRef`)).toBe(true);
+
+    await goAndWait(page!, "/vault", ".vault-list-pane");
+    await page!.evaluate(`window.__vaultPaneRef = document.querySelector(".vault-list-pane");`);
+    await page!.evaluate(`document.querySelector('.vault-list-pane .row')?.click()`);
+    expect(await page!.until(`location.pathname.startsWith("/vault/") && document.querySelector(".vault-detail-pane") !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef`)).toBe(true);
+    await page!.evaluate(`history.back()`);
+    expect(await page!.until(`location.pathname === "/vault"`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef`)).toBe(true);
+
+    // Print mode with a 200-char name never widens panes off a 718 px page.
+    const k = atom!.kernel;
+    const gw = (await k.byUrn("gateway"))!.id;
+    await k.create({
+      parent_id: gw,
+      doc: { name: `${"long-print-host-".repeat(13)}end.localhost`, type: "gateway.host", serves: { redirect: { to: "/ok", status: 302 } } },
+    });
+    const triggersRoot = (await triggersOf(k))!;
+    await k.create(
+      {
+        parent_id: triggersRoot.id,
+        doc: {
+          name: `${"long-print-trigger-".repeat(11)}end`,
+          type: "trigger",
+          on: { every: "day", at: "09:00" },
+          runs: { of: "@test/digest", version: "1.0.0", flow: "digest" },
+        },
+      },
+      adminId,
+    );
+    await adminAsk("PUT", `/api/v1/vault/${"long_print_secret_".repeat(11)}end`, {
+      value: "dummy-print-secret-value",
+      description: "Print width check secret",
+      current: ADMIN.password,
+    });
+    await setDesktop(page!, 718, 800);
+    await page!.send("Emulation.setEmulatedMedia", {
+      media: "print",
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "prefers-reduced-motion", value: "reduce" },
+      ],
+    });
+    for (const [path, sel] of [
+      ["/sites", ".sites-list-pane"],
+      ["/waiting", ".waiting-list-pane"],
+      ["/activity/triggers", ".activity-list-pane"],
+      ["/vault", ".vault-list-pane"],
+    ] as const) {
+      await setDesktop(page!, 1280, 800);
+      await page!.send("Emulation.setEmulatedMedia", {
+        media: "print",
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await goAndWait(page!, path, sel);
+      await resize(page!, { width: 718, height: 800, mobile: false }, `innerWidth === 718`);
+      await nextFrames(page!, 2);
+      const printW = await page!.evaluate<number>(`Math.round(document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().width)`);
+      expect(printW, `print ${path} width=${printW} <= 718`).toBeLessThanOrEqual(718);
+    }
+    await page!.send("Emulation.setEmulatedMedia", {
+      media: "screen",
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "prefers-reduced-motion", value: "reduce" },
+      ],
+    });
+    await setDesktop(page!, 1280, 800);
+    await goAndWait(page!, "/settings", ".ld-list-pane");
 
     // Touch hides divider; phone has no split/divider.
     await page!.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -615,6 +838,135 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     await resize(page!, { width: 390, height: 844, mobile: true }, shellReady(844));
     await goAndWait(page!, "/settings", ".ld-phone-list-pane");
     expect(await page!.evaluate<number>(`document.querySelectorAll('.split-handle[data-split-name="list"]').length`)).toBe(0);
+  }, 90_000);
+
+  test("UX5, SH22: late TriggerDetail chunk at 390 px keeps TopBar and Back while waiting, when blocked, and after update", async () => {
+    let chunkMode: "pass" | "hold" | "fail" = "pass";
+    let spoofUpdatedHtml = false;
+    const holdState: { release: (() => void) | null } = { release: null };
+    let heldChunkSeen = false;
+    let triggerChunkPath: string | null = null;
+
+    const noCacheHeaders = (h: Headers) => {
+      const out = new Headers(h);
+      out.set("cache-control", "no-store");
+      out.delete("etag");
+      out.delete("content-encoding");
+      out.delete("content-length");
+      return out;
+    };
+
+    const proxy = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      idleTimeout: 30,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const upstream = `http://127.0.0.1:${atom!.port}${u.pathname}${u.search}`;
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom!.port}`);
+        if (headers.has("origin")) headers.set("origin", `http://localhost:${atom!.port}`);
+        const res = await fetch(upstream, { method: req.method, headers, body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body });
+        if (u.pathname === "/" && spoofUpdatedHtml && req.headers.get("sec-fetch-mode") !== "navigate") {
+          const html = (await res.text()).replace(/src="\/[^"]+\.js"/, 'src="/chunk-updated0.js"');
+          return new Response(html, { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        if (u.pathname.endsWith(".js") && triggerChunkPath === null) {
+          const body = await res.text();
+          if (body.includes("Remove trigger") && body.includes("TriggerDetail")) {
+            triggerChunkPath = u.pathname;
+          }
+          if (triggerChunkPath === u.pathname && chunkMode !== "pass") {
+            if (chunkMode === "hold") {
+              heldChunkSeen = true;
+              await new Promise<void>(r => { holdState.release = r; });
+              return new Response(body, { status: 200, headers: noCacheHeaders(res.headers) });
+            }
+            return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+          }
+          return new Response(body, { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        if (triggerChunkPath !== null && u.pathname === triggerChunkPath) {
+          if (chunkMode === "hold") {
+            heldChunkSeen = true;
+            await new Promise<void>(r => { holdState.release = r; });
+            return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
+          }
+          if (chunkMode === "fail") {
+            return new Response("chunk unavailable", { status: 503, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+          }
+          return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        if (u.pathname.endsWith(".js")) {
+          return new Response(await res.text(), { status: res.status, headers: noCacheHeaders(res.headers) });
+        }
+        return res;
+      },
+    });
+
+    const proxyOrigin = `http://localhost:${proxy.port}`;
+    const p2 = await openChrome(chrome!);
+    try {
+      await p2.send("Network.enable");
+      await p2.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p2.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await p2.go(`${proxyOrigin}/`);
+      await resize(p2, { width: 390, height: 844, mobile: true }, shellReady(844));
+      expect(await p2.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
+      if (!(await p2.evaluate<boolean>(`!!document.querySelector(".home-title")`))) {
+        await showPasswordSignIn(p2);
+        await p2.evaluate(`(() => {
+          const inputs = [...document.querySelectorAll(".sign-in input")];
+          const set = (el, v) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          set(inputs[0], ${JSON.stringify(ADMIN.name)});
+          set(inputs[1], ${JSON.stringify(ADMIN.password)});
+          document.querySelector(".sign-in form").requestSubmit();
+        })()`);
+        expect(await p2.until(`document.querySelector(".home-title")`)).toBe(true);
+      }
+
+      // 1) Hold TriggerDetail chunk while navigating from Triggers list to Trigger detail: TopBar + Back stand while waiting.
+      chunkMode = "hold";
+      await p2.go(`${proxyOrigin}/activity/triggers`);
+      expect(await clickWhen(p2, `document.querySelector(".activity-view .row")`)).toBe(true);
+      // Wait for LazyTriggerDetail's framed loading state (TopBar heading=true + Back + Waiting).
+      expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && document.querySelector(".main h1.top-bar-title") !== null && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(heldChunkSeen).toBe(true);
+      expect(await p2.evaluate<boolean>(`document.activeElement !== document.body`)).toBe(true);
+      holdState.release?.();
+      expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+
+      // 2) Block TriggerDetail chunk on fresh reload: Back stands, Try again banner shown, focus not on body.
+      chunkMode = "fail";
+      if ((await p2.evaluate<string>(`location.pathname`)) === `/activity/triggers/${triggerId}`) {
+        await p2.reload();
+      } else {
+        await p2.go(`${proxyOrigin}/activity/triggers/${triggerId}`);
+      }
+      expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement !== document.body`)).toBe(true);
+
+      // 3) Block TriggerDetail chunk + spoof updated entry HTML: one Reload banner shown with Back standing and focus off body.
+      spoofUpdatedHtml = true;
+      await p2.reload();
+      expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && [...document.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Reload").length === 1`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement !== document.body`)).toBe(true);
+    } finally {
+      holdState.release?.();
+      await p2.close();
+      proxy.stop(true);
+    }
   }, 60_000);
 });
 

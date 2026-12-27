@@ -2,7 +2,7 @@
 // `/activity/triggers`, `/activity/triggers/<id>`, `/activity/processes`).
 // Lazily loaded so Home stays within SH4's 150 KiB budget.
 
-import type { ComponentChildren, ComponentType, RefObject } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
   activeAgentActivity,
@@ -72,7 +72,7 @@ import { escapeWireJson } from "../../shared/shown";
 import { canGoBackTo, go, refocusPending, replacePath, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
-import { NETWORK_FAILED } from "../common-words";
+import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { putBack } from "../panes-back";
 import { activity, activityTitle, me, notice, openFind, scrollTo, tries, type ActivityTab } from "../state";
@@ -723,6 +723,7 @@ export default function ActivityView() {
       activeRunError.value = null;
       activeRunLoading.value = false;
     }
+    if (tab === "triggers") void LazyTriggerDetail.preload();
     if (tab === "triggers" && openId !== null) {
       if (activeTrigger.value?.trigger.id !== openId) activeTrigger.value = null;
       void loadTriggerDetail(openId);
@@ -1439,54 +1440,37 @@ export default function ActivityView() {
   );
 }
 
-function lazyActivityPart<P extends object>(load: () => Promise<ComponentType<P>>, wrapFail?: (el: ComponentChildren) => ComponentChildren) {
-  let cached: ComponentType<P> | null = null;
-  return function LazyPart(props: P) {
-    const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
-    const [failed, setFailed] = useState(false);
-    const [attempt, setAttempt] = useState(0);
-    useEffect(() => {
-      if (cached !== null) {
-        if (Comp === null) setComp(() => cached);
-        return;
-      }
-      setFailed(false);
-      let gone = false;
-      void load().then(
-        loaded => {
-          cached = loaded;
-          if (!gone) setComp(() => cached);
-        },
-        () => {
-          if (!gone) setFailed(true);
-        },
-      );
-      return () => {
-        gone = true;
-      };
-    }, [attempt]);
-    if (Comp !== null) return <Comp {...props} />;
-    if (failed) {
-      const banner = (
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
-          {NETWORK_FAILED}
-        </Banner>
-      );
-      return wrapFail ? wrapFail(banner) : banner;
-    }
-    return <Spinner />;
-  };
-}
-
 type AgentsPanelProps = { split: boolean; openId: string | null; listRef: RefObject<HTMLDivElement | null> };
-const LazyActivityAgents = lazyActivityPart<AgentsPanelProps>(
-  () => import("./activity-agents").then(m => m.ActivityAgentsPanel),
-  el => (
-    <Pane id="activity:agents" label="Agents" main print>
-      {el}
-    </Pane>
-  ),
-);
+const LazyActivityAgents = lazyPart<AgentsPanelProps>({
+  load: () => import("./activity-agents").then(m => m.ActivityAgentsPanel),
+  waiting: <Spinner />,
+  frame: (content, { split }) =>
+    split ? (
+      content
+    ) : (
+      <Pane id="activity:agents" label="Agents" main print>
+        {content}
+      </Pane>
+    ),
+});
 
 type TriggerDetailProps = { item: ActivityTriggerItem; split: boolean };
-const LazyTriggerDetail = lazyActivityPart<TriggerDetailProps>(() => import("./activity-trigger-detail").then(m => m.TriggerDetail));
+const LazyTriggerDetail = lazyPart<TriggerDetailProps>({
+  load: () => import("./activity-trigger-detail").then(m => m.TriggerDetail),
+  waiting: <Spinner />,
+  frame: (content, { item, split }) =>
+    split ? (
+      content
+    ) : (
+      <>
+        <TopBar
+          title="Triggers"
+          back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
+          search={!sideBar.value ? openFind : undefined}
+        />
+        <Pane id={`activity:trigger:${item.trigger.id}`} label="Triggers" main print>
+          {content}
+        </Pane>
+      </>
+    ),
+});

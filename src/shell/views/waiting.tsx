@@ -988,6 +988,8 @@ export default function WaitingView() {
             controlsId="waiting:list"
             class="waiting-split"
             print={open === null}
+            nameSelector=".ask-row-say"
+            nameLines={2}
             pane={
               <Pane id="waiting:list" label="Waiting" main print={open === null} class="waiting-list-pane" paneRef={listRef}>
                 {list === null && err === null ? (

@@ -28,7 +28,6 @@
 /* The split (its pane 62.5 rem or wider, UX1): master list pane + readable detail pane, each scrolling on its own (UX20) */
 .waiting-split {
   flex: 1;
-  display: flex;
   min-height: 0;
 }
 
