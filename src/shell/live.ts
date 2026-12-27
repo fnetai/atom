@@ -656,9 +656,10 @@ export function retryLive(): void {
   if (currentWs === null) connect();
 }
 
-/** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7). */
-export function focusViewTitle(): void {
+/** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7), except where `unless` says no at that moment. */
+export function focusViewTitle(unless?: () => boolean): void {
   setTimeout(() => {
+    if (unless?.()) return;
     const target = findViewTitle();
     if (hasPendingEditFocus()) {
       const cur = document.activeElement;

@@ -40,10 +40,8 @@ export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: strin
       }
     }
     // What closed the sheet may give the focus to a control of its own (Rename, the made folder): the
-    // title takes it only where nothing else has it. Asked after that, as both come in a later task.
-    setTimeout(() => {
-      if (!focusIsTaken(dialog)) focusViewTitle();
-    });
+    // title takes it only where nothing else has it then.
+    focusViewTitle(() => focusIsTaken(dialog));
   };
   const focusTarget = (el: HTMLElement | null): boolean => {
     if (el === null || !el.isConnected) return false;
