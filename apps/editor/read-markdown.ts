@@ -1,15 +1,47 @@
-// FL16, #297: lightweight read-only Markdown view for `@avioos/editor`.
-// Renders ONLY the DOMPurify-sanitized rendered text (no toolbar, no Write/Save/LF/BOM chrome,
-// no CodeMirror loaded; works identically on phone, tablet, and desktop).
+// FL16: lightweight read-only Markdown view for `@avioos/editor`.
+// Renders server-parsed Markdown properties (via shared pure `properties.ts`) and ONLY the
+// DOMPurify-sanitized rendered text (no toolbar, no Write/Save/LF/BOM chrome, no CodeMirror).
 
 import { splitFrontmatter } from "./frontmatter";
 import type { AtomRecord } from "./io";
+import {
+  extractFrontmatterBlock,
+  extractProperties,
+  plainPropertyMultiline,
+  plainPropertyText,
+  PROPERTIES_PREVIEW_COUNT,
+  PROPERTIES_WHOLE_MAX,
+  PROPERTY_CHIP_CHAR_CAP,
+  PROPERTY_FAULT_LINE_CAP,
+  PROPERTY_LIST_CHIP_CAP,
+  PROPERTY_LIST_CHIP_STEP,
+  PROPERTY_NAME_CHAR_CAP,
+  PROPERTY_VALUE_CHAR_CAP,
+  type PropertyEntry,
+  type PropertyScalarItem,
+} from "./properties";
 import { createMarkdownRenderer, formatDisplayLinkUrl, HEADING_ID_PREFIX, slugifyHeading } from "./sanitize";
 import { ensureMarkdownStyles } from "./styles";
 
-export function mountReadMarkdown(container: HTMLElement, atom: AtomRecord): { dispose(): void } {
+function sliceChars(text: string, max: number): { text: string; truncated: boolean } {
+  if (text.length <= max) return { text, truncated: false };
+  return { text: `${text.slice(0, max)}…`, truncated: true };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function mountReadMarkdown(
+  container: HTMLElement,
+  atom: AtomRecord,
+  opts?: { showProperties?: boolean; parentOrigin?: string | null; canEdit?: boolean },
+): { dispose(): void } {
   const doc = container.ownerDocument;
   const win = doc.defaultView;
+  const parentOrigin = opts?.parentOrigin ?? null;
+  const canEdit = opts?.canEdit === true;
+  const initialExpanded = opts?.showProperties !== false;
   ensureMarkdownStyles(doc);
 
   const renderer = win !== null ? createMarkdownRenderer(win) : null;
@@ -56,12 +88,517 @@ export function mountReadMarkdown(container: HTMLElement, atom: AtomRecord): { d
   linkActions.append(linkCopyBtn, linkCloseBtn);
   linkBar.append(linkPrompt, linkUrlInput, linkActions);
 
+  const raw = typeof atom.doc.text === "string" ? atom.doc.text : "";
+  const normalized = (raw.startsWith("\uFEFF") ? raw.slice(1) : raw).replace(/\r\n/g, "\n");
+  const { body } = splitFrontmatter(normalized);
+
+  const frontmatterError =
+    typeof atom.doc.frontmatter_error === "string" && atom.doc.frontmatter_error.trim() !== ""
+      ? atom.doc.frontmatter_error
+      : null;
+  const serverFields = isPlainRecord(atom.doc.fields) ? atom.doc.fields : null;
+  const entries = frontmatterError === null ? extractProperties(raw, serverFields) : [];
+
+  const clampTargets: Array<{ el: HTMLElement; btn: HTMLButtonElement; expanded: boolean }> = [];
+  let resizeObserver: ResizeObserver | null = null;
+  let rafId: number | null = null;
+
+  function makeBdi(text: string): HTMLElement {
+    const bdi = doc.createElement("bdi");
+    bdi.setAttribute("dir", "auto");
+    bdi.textContent = text;
+    return bdi;
+  }
+
+  function makeMoreButton(label: string, role = "property-more"): HTMLButtonElement {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "md-prop-more";
+    btn.dataset.role = role;
+    btn.textContent = label;
+    return btn;
+  }
+
+  function renderScalarNode(item: PropertyScalarItem, capChars: boolean): HTMLElement {
+    if (item.kind === "none") {
+      const span = doc.createElement("span");
+      span.className = "md-prop-quiet";
+      span.append(makeBdi("—"));
+      return span;
+    }
+    if (item.kind === "tick") {
+      if (item.checked) {
+        const span = doc.createElement("span");
+        span.className = "md-prop-tick";
+        const mark = doc.createElement("span");
+        mark.setAttribute("aria-hidden", "true");
+        mark.textContent = "✓";
+        const sr = doc.createElement("span");
+        sr.className = "md-sr-only";
+        sr.textContent = "Yes";
+        span.append(mark, sr);
+        return span;
+      }
+      const span = doc.createElement("span");
+      span.className = "md-prop-quiet";
+      span.textContent = "No";
+      return span;
+    }
+    if (item.kind === "link") {
+      const formatted = formatDisplayLinkUrl(item.href);
+      if (formatted.ok) {
+        const a = doc.createElement("a");
+        a.className = "md-prop-link";
+        a.setAttribute("href", formatted.href);
+        a.setAttribute("rel", "noopener noreferrer");
+        const shown = capChars ? sliceChars(item.text, PROPERTY_CHIP_CHAR_CAP).text : item.text;
+        a.append(makeBdi(shown));
+        return a;
+      }
+    }
+    const shown = capChars ? sliceChars(item.text, PROPERTY_CHIP_CHAR_CAP).text : item.text;
+    return makeBdi(shown);
+  }
+
+  function renderEntryRow(entry: PropertyEntry): HTMLElement {
+    const row = doc.createElement("div");
+    row.className = "md-prop-row";
+
+    const dt = doc.createElement("dt");
+    if (entry.labelQuiet) {
+      const quiet = doc.createElement("span");
+      quiet.className = "md-prop-quiet";
+      quiet.append(makeBdi(entry.label));
+      dt.append(quiet);
+    } else {
+      const nameWrap = doc.createElement("div");
+      nameWrap.className = "md-prop-name";
+      nameWrap.title = entry.label;
+      nameWrap.append(makeBdi(sliceChars(entry.label, PROPERTY_NAME_CHAR_CAP).text));
+      dt.append(nameWrap);
+    }
+
+    const dd = doc.createElement("dd");
+    const val = entry.value;
+
+    if (val.kind === "none" || val.kind === "tick") {
+      dd.append(renderScalarNode(val, false));
+    } else if (val.kind === "link") {
+      const formatted = formatDisplayLinkUrl(val.href);
+      if (formatted.ok) {
+        const clipped = sliceChars(val.text, PROPERTY_VALUE_CHAR_CAP);
+        const wrap = doc.createElement("div");
+        wrap.className = "md-prop-text md-prop-clamped";
+        const a = doc.createElement("a");
+        a.className = "md-prop-link";
+        a.setAttribute("href", formatted.href);
+        a.setAttribute("rel", "noopener noreferrer");
+        const bdi = makeBdi(clipped.text);
+        a.append(bdi);
+        wrap.append(a);
+        dd.append(wrap);
+        const moreBtn = makeMoreButton("Show more");
+        moreBtn.hidden = !clipped.truncated;
+        const entryClamp = { el: wrap, btn: moreBtn, expanded: false };
+        clampTargets.push(entryClamp);
+        moreBtn.addEventListener("click", () => {
+          entryClamp.expanded = true;
+          bdi.textContent = val.text;
+          wrap.classList.remove("md-prop-clamped");
+          moreBtn.hidden = true;
+          a.focus?.();
+        });
+        dd.append(moreBtn);
+      } else {
+        const clipped = sliceChars(val.text, PROPERTY_VALUE_CHAR_CAP);
+        const wrap = doc.createElement("div");
+        wrap.className = "md-prop-text md-prop-clamped";
+        const bdi = makeBdi(clipped.text);
+        wrap.append(bdi);
+        dd.append(wrap);
+        const moreBtn = makeMoreButton("Show more");
+        moreBtn.hidden = !clipped.truncated;
+        const entryClamp = { el: wrap, btn: moreBtn, expanded: false };
+        clampTargets.push(entryClamp);
+        moreBtn.addEventListener("click", () => {
+          entryClamp.expanded = true;
+          bdi.textContent = val.text;
+          wrap.classList.remove("md-prop-clamped");
+          moreBtn.hidden = true;
+          wrap.tabIndex = -1;
+          wrap.focus?.();
+        });
+        dd.append(moreBtn);
+      }
+    } else if (val.kind === "list") {
+      const chips = doc.createElement("div");
+      chips.className = "md-prop-chips";
+      chips.tabIndex = -1;
+      let shownCount = 0;
+      let expandedChars = false;
+      const chipNodes: Array<{ item: PropertyScalarItem; el: HTMLElement }> = [];
+
+      const appendChip = (item: PropertyScalarItem) => {
+        const chip = doc.createElement("span");
+        chip.className = "md-prop-chip";
+        chip.tabIndex = -1;
+        chip.append(renderScalarNode(item, !expandedChars));
+        chips.append(chip);
+        chipNodes.push({ item, el: chip });
+      };
+
+      const initial = Math.min(val.items.length, PROPERTY_LIST_CHIP_CAP);
+      for (let i = 0; i < initial; i++) appendChip(val.items[i]!);
+      shownCount = initial;
+      dd.append(chips);
+
+      const hasTruncatedChip = val.items
+        .slice(0, shownCount)
+        .some(it => it.kind !== "none" && it.kind !== "tick" && it.text.length > PROPERTY_CHIP_CHAR_CAP);
+      if (val.items.length > shownCount || hasTruncatedChip) {
+        const remaining = val.items.length - shownCount;
+        const moreBtn = makeMoreButton(remaining > 0 ? `${remaining} more` : "Show more");
+        moreBtn.addEventListener("click", () => {
+          if (!expandedChars) {
+            expandedChars = true;
+            for (const entryNode of chipNodes) {
+              if (entryNode.item.kind !== "none" && entryNode.item.kind !== "tick" && entryNode.item.text.length > PROPERTY_CHIP_CHAR_CAP) {
+                entryNode.el.textContent = "";
+                entryNode.el.append(renderScalarNode(entryNode.item, false));
+              }
+            }
+          }
+          const firstNewIdx = shownCount;
+          const nextEnd = Math.min(val.items.length, shownCount + PROPERTY_LIST_CHIP_STEP);
+          for (let i = shownCount; i < nextEnd; i++) appendChip(val.items[i]!);
+          shownCount = nextEnd;
+          scheduleMeasureClamps();
+          const left = val.items.length - shownCount;
+          if (left <= 0) {
+            moreBtn.hidden = true;
+          } else {
+            moreBtn.textContent = `${left} more`;
+          }
+          const firstNewChip = chipNodes[firstNewIdx]?.el;
+          const focusTarget = firstNewChip?.querySelector<HTMLElement>("a.md-prop-link") ?? firstNewChip ?? chips;
+          focusTarget.focus?.();
+        });
+        dd.append(moreBtn);
+      }
+    } else if (val.kind === "nested") {
+      const clipped = sliceChars(val.text, PROPERTY_VALUE_CHAR_CAP);
+      const pre = doc.createElement("pre");
+      pre.className = "md-prop-code";
+      const code = doc.createElement("code");
+      code.className = "md-prop-clamped";
+      const bdi = makeBdi(clipped.text);
+      code.append(bdi);
+      pre.append(code);
+      dd.append(pre);
+
+      const moreBtn = makeMoreButton("Show more");
+      moreBtn.hidden = !clipped.truncated;
+      const entryClamp = { el: code, btn: moreBtn, expanded: false };
+      clampTargets.push(entryClamp);
+      moreBtn.addEventListener("click", () => {
+        entryClamp.expanded = true;
+        bdi.textContent = val.text;
+        code.classList.remove("md-prop-clamped");
+        moreBtn.hidden = true;
+        code.tabIndex = -1;
+        code.focus?.();
+      });
+      dd.append(moreBtn);
+    } else {
+      const clipped = sliceChars(val.text, PROPERTY_VALUE_CHAR_CAP);
+      const wrap = doc.createElement("div");
+      wrap.className = "md-prop-text md-prop-clamped";
+      const bdi = makeBdi(clipped.text);
+      wrap.append(bdi);
+      dd.append(wrap);
+
+      const moreBtn = makeMoreButton("Show more");
+      moreBtn.hidden = !clipped.truncated;
+      const entryClamp = { el: wrap, btn: moreBtn, expanded: false };
+      clampTargets.push(entryClamp);
+      moreBtn.addEventListener("click", () => {
+        entryClamp.expanded = true;
+        bdi.textContent = val.text;
+        wrap.classList.remove("md-prop-clamped");
+        moreBtn.hidden = true;
+        wrap.tabIndex = -1;
+        wrap.focus?.();
+      });
+      dd.append(moreBtn);
+    }
+
+    row.append(dt, dd);
+    return row;
+  }
+
+  function measureClamps(): void {
+    for (const item of clampTargets) {
+      if (item.expanded || !item.el.isConnected) continue;
+      if (item.el.clientHeight === 0) continue;
+      if (item.el.scrollHeight > item.el.clientHeight + 1) {
+        item.btn.hidden = false;
+      }
+    }
+    const canRange = typeof doc.createRange === "function";
+    for (const chip of root.querySelectorAll<HTMLElement>(".md-prop-chip")) {
+      const bdi = chip.querySelector("bdi");
+      if (bdi === null) continue;
+      let rects = bdi.getClientRects();
+      if (canRange) {
+        const range = doc.createRange();
+        range.selectNodeContents(bdi);
+        rects = range.getClientRects();
+      }
+      let firstTop: number | null = null;
+      let wrapped = false;
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i]!;
+        if (r.width === 0 && r.height === 0) continue;
+        const top = Math.round(r.top);
+        if (firstTop === null) firstTop = top;
+        else if (Math.abs(top - firstTop) > 1) {
+          wrapped = true;
+          break;
+        }
+      }
+      chip.dataset.wrapped = wrapped ? "1" : "";
+    }
+  }
+
+  function scheduleMeasureClamps(): void {
+    if (win === null || typeof win.requestAnimationFrame !== "function") {
+      measureClamps();
+      return;
+    }
+    if (rafId !== null) return;
+    rafId = win.requestAnimationFrame(() => {
+      rafId = null;
+      measureClamps();
+    });
+  }
+
+  let propsSection: HTMLElement | null = null;
+
+  if (frontmatterError !== null) {
+    const section = doc.createElement("section");
+    section.className = "md-props md-props-fault";
+    section.dataset.role = "properties";
+    section.dataset.fault = "true";
+
+    const toggle = doc.createElement("button");
+    toggle.type = "button";
+    toggle.className = "md-props-toggle";
+    toggle.dataset.role = "properties-toggle";
+    toggle.setAttribute("aria-expanded", "true");
+    const toggleLabel = doc.createElement("span");
+    toggleLabel.textContent = "Properties";
+    const toggleChev = doc.createElement("span");
+    toggleChev.className = "md-props-chevron";
+    toggleChev.setAttribute("aria-hidden", "true");
+    toggleChev.textContent = "▾";
+    toggle.append(toggleLabel, toggleChev);
+
+    const faultBody = doc.createElement("div");
+    faultBody.className = "md-props-body";
+
+    const title = doc.createElement("p");
+    title.className = "md-props-fault-title";
+    title.textContent = "These properties could not be read.";
+
+    const guidance = doc.createElement("p");
+    guidance.className = "md-props-fault-guidance";
+    guidance.textContent = canEdit
+      ? "There is a mistake in the lines at the top of this note. Edit the note to correct it."
+      : "There is a mistake in the lines at the top of this note.";
+
+    const reason = doc.createElement("p");
+    reason.className = "md-props-fault-reason";
+    reason.append(makeBdi(plainPropertyText(frontmatterError)));
+
+    faultBody.append(title, guidance, reason);
+
+    const rawBlock = extractFrontmatterBlock(raw) ?? "";
+    if (rawBlock !== "") {
+      const lines = rawBlock.split("\n");
+      const lineCapped = lines.length > PROPERTY_FAULT_LINE_CAP;
+      const lineCut = lineCapped ? lines.slice(0, PROPERTY_FAULT_LINE_CAP).join("\n") : rawBlock;
+      const charCut = sliceChars(lineCut, PROPERTY_VALUE_CHAR_CAP);
+      const escapedCut = sliceChars(plainPropertyMultiline(charCut.text), PROPERTY_VALUE_CHAR_CAP);
+      const capped = lineCapped || charCut.truncated || escapedCut.truncated;
+      const shownRaw = capped ? escapedCut.text : plainPropertyMultiline(rawBlock);
+      const fullRaw = plainPropertyMultiline(rawBlock);
+      const pre = doc.createElement("pre");
+      pre.className = "md-prop-code";
+      const code = doc.createElement("code");
+      const bdi = makeBdi(shownRaw);
+      code.append(bdi);
+      pre.append(code);
+      faultBody.append(pre);
+
+      if (capped) {
+        const moreBtn = makeMoreButton("Show more");
+        moreBtn.addEventListener("click", () => {
+          bdi.textContent = fullRaw;
+          moreBtn.hidden = true;
+          pre.tabIndex = -1;
+          pre.focus?.();
+        });
+        faultBody.append(moreBtn);
+      }
+    }
+
+    let expanded = initialExpanded;
+    const applyFaultFold = () => {
+      toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      faultBody.hidden = !expanded;
+      toggleChev.textContent = expanded ? "▾" : "▸";
+    };
+    applyFaultFold();
+    toggle.addEventListener("click", () => {
+      expanded = !expanded;
+      applyFaultFold();
+      if (parentOrigin !== null) {
+        try {
+          win?.parent?.postMessage({ atom: "show-properties", on: expanded }, parentOrigin);
+        } catch {
+          // ignore cross-frame post failure
+        }
+      }
+    });
+
+    section.append(toggle, faultBody);
+    propsSection = section;
+  } else if (entries.length > 0) {
+    const section = doc.createElement("section");
+    section.className = "md-props";
+    section.dataset.role = "properties";
+
+    const toggle = doc.createElement("button");
+    toggle.type = "button";
+    toggle.className = "md-props-toggle";
+    toggle.dataset.role = "properties-toggle";
+    toggle.setAttribute("aria-expanded", "true");
+    const toggleLabel = doc.createElement("span");
+    toggleLabel.textContent = "Properties";
+    const toggleChev = doc.createElement("span");
+    toggleChev.className = "md-props-chevron";
+    toggleChev.setAttribute("aria-hidden", "true");
+    toggleChev.textContent = "▾";
+    toggle.append(toggleLabel, toggleChev);
+
+    const bodyWrap = doc.createElement("div");
+    bodyWrap.className = "md-props-body";
+
+    const dl = doc.createElement("dl");
+    dl.className = "md-props-list";
+    dl.dataset.role = "properties-list";
+
+    const showAllInitially = entries.length <= PROPERTIES_WHOLE_MAX;
+    const initialCount = showAllInitially ? entries.length : PROPERTIES_PREVIEW_COUNT;
+    for (let i = 0; i < initialCount; i++) {
+      dl.append(renderEntryRow(entries[i]!));
+    }
+    bodyWrap.append(dl);
+
+    if (!showAllInitially) {
+      const moreCount = entries.length - PROPERTIES_PREVIEW_COUNT;
+      const morePropsBtn = doc.createElement("button");
+      morePropsBtn.type = "button";
+      morePropsBtn.className = "md-props-more";
+      morePropsBtn.dataset.role = "properties-more";
+      morePropsBtn.textContent = `${moreCount} more`;
+      morePropsBtn.addEventListener("click", () => {
+        let firstNewRow: HTMLElement | null = null;
+        for (let i = PROPERTIES_PREVIEW_COUNT; i < entries.length; i++) {
+          const row = renderEntryRow(entries[i]!);
+          if (firstNewRow === null) firstNewRow = row;
+          dl.append(row);
+        }
+        morePropsBtn.hidden = true;
+        scheduleMeasureClamps();
+        if (firstNewRow !== null) {
+          const dd = firstNewRow.querySelector("dd");
+          const link = dd?.querySelector<HTMLElement>("a.md-prop-link, button:not([hidden])");
+          const target = link ?? dd;
+          if (target !== null && target !== undefined) {
+            if (target === dd) target.tabIndex = -1;
+            target.focus?.();
+          }
+        }
+      });
+      bodyWrap.append(morePropsBtn);
+    }
+
+    let expanded = initialExpanded;
+    const applyPropsFold = () => {
+      toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      bodyWrap.hidden = !expanded;
+      toggleLabel.textContent = expanded ? "Properties" : `Properties (${entries.length})`;
+      toggleChev.textContent = expanded ? "▾" : "▸";
+    };
+    applyPropsFold();
+    toggle.addEventListener("click", () => {
+      expanded = !expanded;
+      applyPropsFold();
+      if (expanded) scheduleMeasureClamps();
+      if (parentOrigin !== null) {
+        try {
+          win?.parent?.postMessage({ atom: "show-properties", on: expanded }, parentOrigin);
+        } catch {
+          // ignore cross-frame post failure
+        }
+      }
+    });
+
+    section.append(toggle, bodyWrap);
+    propsSection = section;
+  }
+
   const article = doc.createElement("article");
   article.className = "md-preview";
   article.dataset.role = "preview-content";
 
-  root.append(linkBar, article);
+  if (body.trim() === "") {
+    if (entries.length === 0 && frontmatterError === null) {
+      const empty = doc.createElement("p");
+      empty.className = "md-empty";
+      empty.textContent = "Empty note.";
+      article.append(empty);
+    }
+  } else if (renderer === null) {
+    article.textContent = body;
+  } else {
+    article.innerHTML = renderer.render(body);
+    const taken = new Set<string>();
+    for (const heading of article.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+      const base = slugifyHeading(heading.textContent ?? "");
+      let slug = base;
+      let n = 2;
+      while (taken.has(slug)) slug = `${base}-${n++}`;
+      taken.add(slug);
+      heading.id = `${HEADING_ID_PREFIX}${slug}`;
+    }
+  }
+
+  if (propsSection !== null) {
+    root.append(linkBar, propsSection, article);
+  } else {
+    root.append(linkBar, article);
+  }
   container.append(root);
+
+  if (propsSection !== null) {
+    scheduleMeasureClamps();
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => scheduleMeasureClamps());
+      resizeObserver.observe(propsSection);
+    }
+  }
 
   let lastClickedLink: HTMLAnchorElement | null = null;
   let currentLinkUrl = "";
@@ -141,30 +678,6 @@ export function mountReadMarkdown(container: HTMLElement, atom: AtomRecord): { d
     }
   }
 
-  const raw = typeof atom.doc.text === "string" ? atom.doc.text : "";
-  const normalized = (raw.startsWith("\uFEFF") ? raw.slice(1) : raw).replace(/\r\n/g, "\n");
-  const { body } = splitFrontmatter(normalized);
-
-  if (body.trim() === "") {
-    const empty = doc.createElement("p");
-    empty.className = "md-empty";
-    empty.textContent = "Empty note.";
-    article.append(empty);
-  } else if (renderer === null) {
-    article.textContent = body;
-  } else {
-    article.innerHTML = renderer.render(body);
-    const taken = new Set<string>();
-    for (const heading of article.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
-      const base = slugifyHeading(heading.textContent ?? "");
-      let slug = base;
-      let n = 2;
-      while (taken.has(slug)) slug = `${base}-${n++}`;
-      taken.add(slug);
-      heading.id = `${HEADING_ID_PREFIX}${slug}`;
-    }
-  }
-
   linkCopyBtn.addEventListener("click", () => void copyCurrentLink());
   linkCloseBtn.addEventListener("click", () => closeLinkBar(true));
   linkUrlInput.addEventListener("focus", () => linkUrlInput.select());
@@ -175,13 +688,15 @@ export function mountReadMarkdown(container: HTMLElement, atom: AtomRecord): { d
     }
   });
 
-  article.addEventListener("click", event => {
+  // Single root handler refusing navigation for every `<a>` inside the reader (including middle-click and ⌘-click).
+  function handleRootLinkEvent(event: MouseEvent): void {
     const targetEl = event.target instanceof Element ? event.target : null;
-    const link = targetEl?.closest("a[href]") as HTMLAnchorElement | null;
-    if (link === null || !article.contains(link)) return;
+    const link = targetEl?.closest("a") as HTMLAnchorElement | null;
+    if (link === null || !root.contains(link)) return;
     event.preventDefault();
     const href = link.getAttribute("href") ?? "";
-    if (href.startsWith("#")) {
+    if (href === "") return;
+    if (article.contains(link) && href.startsWith("#")) {
       let rawFrag = href.slice(1);
       try {
         rawFrag = decodeURIComponent(rawFrag);
@@ -205,8 +720,24 @@ export function mountReadMarkdown(container: HTMLElement, atom: AtomRecord): { d
       headingTarget.focus({ preventScroll: true });
       return;
     }
-    showExternalLinkBar(href, link);
-  });
+    if (article.contains(link) || (link.classList.contains("md-prop-link") && !href.startsWith("#"))) {
+      showExternalLinkBar(href, link);
+    }
+  }
 
-  return { dispose() {} };
+  root.addEventListener("click", handleRootLinkEvent);
+  root.addEventListener("auxclick", handleRootLinkEvent);
+
+  return {
+    dispose() {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (rafId !== null && win !== null && typeof win.cancelAnimationFrame === "function") {
+        win.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      root.removeEventListener("click", handleRootLinkEvent);
+      root.removeEventListener("auxclick", handleRootLinkEvent);
+    },
+  };
 }

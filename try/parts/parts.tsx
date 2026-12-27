@@ -913,6 +913,41 @@ const SPECIMENS: readonly Specimen[] = [
       />
     ),
   },
+  {
+    id: "key-value/label-content",
+    part: "KeyValue",
+    state: "label-content",
+   
+    render: () => (
+      <KeyValue
+        look="rows"
+        entries={[
+          { key: "custom", labelContent: <bdi dir="auto">status_note</bdi>, value: <>Ready for review</> },
+          { key: "blank", labelContent: <span class="kv-quiet"><bdi dir="auto">(no name)</bdi></span>, value: <>Untitled entry</> },
+        ]}
+      />
+    ),
+  },
+  {
+    id: "key-value/long-value-under",
+    part: "KeyValue",
+    state: "long-value-under",
+   
+    render: () => (
+      <KeyValue
+        look="rows"
+        entries={[
+          {
+            key: "summary",
+            label: "Summary",
+            under: true,
+            value: <bdi dir="auto">A long value placed beneath its name in a wide container so multi-line text starts cleanly at the leading edge.</bdi>,
+          },
+          { key: "short", label: "Kind", value: <>Markdown document</> },
+        ]}
+      />
+    ),
+  },
 
   {
     id: "virtual-list/default",

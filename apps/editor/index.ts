@@ -131,7 +131,7 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
           if (kind === "markdown") {
             const mod = readerMod && "mountReadMarkdown" in readerMod ? readerMod : await loadChunk(() => import("./read-markdown"));
             if (disposed) return;
-            activeHandle = mod.mountReadMarkdown(container, atom);
+            activeHandle = mod.mountReadMarkdown(container, atom, { showProperties: props.show?.properties, parentOrigin, canEdit: props.canEdit === true });
           } else if (kind === "json" || kind === "yaml") {
             const mod = readerMod && "mountReadStructured" in readerMod ? readerMod : await loadChunk(() => import("./read-structured"));
             if (disposed) return;

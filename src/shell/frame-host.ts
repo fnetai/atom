@@ -7,12 +7,15 @@
 
 import { api, currentGuard } from "./api";
 import { onPanesChanged } from "./panes";
+import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
 import { asking, editFrameActive, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
 /** Hidden retiring grace window for editing frames so a last blur draft can flush. */
 export const RETIRE_MS = 1_000;
+/** Maximum `show-properties` messages accepted from a single opening (FL19). */
+export const SHOW_PROPERTIES_CAP = 20;
 
 interface FrameEntry {
   frame: string;
@@ -20,6 +23,7 @@ interface FrameEntry {
   appVersion: string;
   entryId?: string;
   atomId?: string;
+  atomType?: string;
   builtin: boolean;
   mode?: OpenMode;
   state: "spare" | "shown" | "retiring";
@@ -29,6 +33,7 @@ interface FrameEntry {
   delivered: boolean;
   pendingProps: Record<string, unknown> | null;
   retireTimer: ReturnType<typeof setTimeout> | null;
+  showPropCount: number;
 }
 
 let shown: FrameEntry | null = null;
@@ -332,6 +337,22 @@ function onWindowMessage(event: MessageEvent): void {
     }
     return;
   }
+  if (event.data?.atom === "show-properties") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.delivered &&
+      entry.loads === 1 &&
+      entry.mode === "read" &&
+      entry.atomType === "atom.file.markdown" &&
+      (event.data.on === true || event.data.on === false) &&
+      entry.showPropCount < SHOW_PROPERTIES_CAP
+    ) {
+      entry.showPropCount++;
+      setShowProperties(event.data.on);
+    }
+    return;
+  }
   if (event.data?.atom !== "frame" || event.ports.length !== 1) return;
   const port = event.ports[0]!;
   if (entry.state === "retiring") {
@@ -374,6 +395,7 @@ function createIframeEntry(
     appVersion: string;
     entryId?: string;
     atomId?: string;
+    atomType?: string;
     builtin: boolean;
     mode?: OpenMode;
     state: "spare" | "shown";
@@ -391,6 +413,7 @@ function createIframeEntry(
     appVersion: init.appVersion,
     entryId: init.entryId,
     atomId: init.atomId,
+    atomType: init.atomType,
     builtin: init.builtin,
     mode: init.mode,
     state: init.state,
@@ -400,6 +423,7 @@ function createIframeEntry(
     delivered: false,
     pendingProps: init.pendingProps,
     retireTimer: null,
+    showPropCount: 0,
   };
   applyState(entry);
   // SH8: attach load listener, set src, THEN appendChild (no spurious about:blank load).
@@ -536,10 +560,13 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
   everMounted.add(open.frame);
 
   const isBuiltin = open.builtin === true;
+  const passShowProps = isBuiltin && open.mode === "read" && open.atom.type === "atom.file.markdown" && prefsLoaded.value;
   const props: Record<string, unknown> = {
     atom: { id: open.atom.id, type: open.atom.type },
     ...(open.mode !== undefined ? { mode: open.mode } : {}),
     ...(isBuiltin && open.initialCaret !== undefined ? { initialCaret: open.initialCaret } : {}),
+    ...(passShowProps ? { show: { properties: showProperties.value } } : {}),
+    ...(isBuiltin && open.mode === "read" && open.can_edit === true ? { canEdit: true } : {}),
     token: open.token,
     api: location.origin,
   };
@@ -550,8 +577,10 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     setSpare(null);
     adopted.state = "shown";
     adopted.atomId = open.atom.id;
+    adopted.atomType = open.atom.type;
     adopted.builtin = isBuiltin;
     adopted.mode = open.mode;
+    adopted.showPropCount = 0;
     adopted.el.title = title;
     setShown(adopted);
     applyState(adopted);
@@ -572,6 +601,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
         appVersion: open.app.version,
         entryId: open.app.entry,
         atomId: open.atom.id,
+        atomType: open.atom.type,
         builtin: isBuiltin,
         mode: open.mode,
         state: "shown",

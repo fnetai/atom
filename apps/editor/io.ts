@@ -8,6 +8,10 @@ export interface EditorRunProps {
   mode?: "read" | "edit";
   /** UX12, SH11: optional initial caret placement (`"end"` when resuming a draft from Home Carry on). */
   initialCaret?: "end";
+  /** FL19, SH11: optional host-controlled display preferences (built-in editor read mode only). */
+  show?: { properties?: boolean };
+  /** UX6, FL19: whether the signed-in viewer may edit this atom (shows edit guidance on property errors). */
+  canEdit?: boolean;
   token: string;
   api: string;
 }

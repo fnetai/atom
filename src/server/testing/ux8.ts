@@ -35,7 +35,7 @@ export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
     if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
     const size = parseFloat(getComputedStyle(el).fontSize);
     if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
-    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
+    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .kv-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
   }
   const controls = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")].filter(shown);
   // Roving-tabindex controls (Activity role=tab and Atoms list rows with tabindex=-1) are reached by Arrow keys, not Tab (AC9, UX4).

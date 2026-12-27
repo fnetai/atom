@@ -71,6 +71,10 @@ const PAIRS: [string, string, number][] = [
   ["focus", "ground", 3],
   ["accent", "pane", 3],
   ["ink", "notice", 4.5],
+  ["ink", "notice-warning", 4.5],
+  ["soft", "notice-warning", 4.5],
+  ["accent-ink", "notice-warning", 4.5],
+  ["draft-ink", "notice-warning", 4.5],
   ["ink", "notice-failure", 4.5],
   ["accent-ink", "notice", 4.5],
   ["danger", "notice", 4.5],
@@ -145,6 +149,19 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       }
     }
     expect(short).toEqual([]);
+    const edTheme = readFileSync(join(ROOT, "apps", "editor", "theme.ts"), "utf8");
+    const edRead = (block: string) =>
+      Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name!, value!.trim()]));
+    const edLight = edRead(edTheme.slice(edTheme.indexOf(":root {"), edTheme.indexOf("@media (prefers-color-scheme: dark)")));
+    const edDarkStart = edTheme.indexOf("@media (prefers-color-scheme: dark)");
+    const edDark = { ...edLight, ...edRead(edTheme.slice(edDarkStart, edTheme.indexOf("}\n}", edDarkStart))) };
+    for (const [scheme, shellVals, edVals] of [
+      ["light", light, edLight],
+      ["dark", dark, edDark],
+    ] as const) {
+      expect([scheme, edVals["warn-ink"]]).toEqual([scheme, shellVals["draft-ink"]]);
+      expect(contrast(edVals["warn-ink"]!, edVals["warn-bg"]!)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   test("UX6 every failure of the contract has a sentence of the shell's", () => {

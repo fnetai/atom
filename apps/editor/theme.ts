@@ -20,7 +20,7 @@ export const BASE_CSS = `
   --danger-ink: #991b1b;
   --warn-bg: #fffbeb;
   --warn-border: #b45309;
-  --warn-ink: #78350f;
+  --warn-ink: #8a5200;
   --ok-ink: #166534;
   --sel: rgba(0, 85, 204, 0.22);
   --tok-key: #0b5394;
@@ -50,7 +50,7 @@ export const BASE_CSS = `
     --danger-ink: #fecaca;
     --warn-bg: #36270a;
     --warn-border: #fbbf24;
-    --warn-ink: #fde68a;
+    --warn-ink: #f0b44c;
     --ok-ink: #86efac;
     --sel: rgba(93, 160, 255, 0.28);
     --tok-key: #7cc4fa;

@@ -39,6 +39,7 @@
   --danger: #c4261b;
   /* A banner: something said about the view, or something that failed */
   --notice: #e6f0fc;
+  --notice-warning: #fffbeb;
   --notice-failure: #fdecea;
   /* An app's tile with no icon: its letter on a tint (UX12) */
   --tile: #e6f0fc;
@@ -156,6 +157,7 @@
     --control-off: #6e6e73;
     --danger: #ff6b5e;
     --notice: #10253f;
+    --notice-warning: #36270a;
     --notice-failure: #3a1715;
     --tile: #10253f;
     --on-tile: #5aa9ff;

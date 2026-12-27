@@ -507,7 +507,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       const infoOrder = (await info()).map(([k]) => k);
       expect(infoOrder.slice(-3)).toEqual(["ID", "Type", "Revision"]);
       const quietTech = await page!.evaluate<boolean>(
-        `[...document.querySelectorAll(".inspector .fields.info-more .field-row")].slice(-3).every(r => r.querySelector("dd")?.classList.contains("inspector-quiet"))`,
+        `[...document.querySelectorAll(".inspector .fields.info-more .field-row")].slice(-3).every(r => r.querySelector("dd")?.classList.contains("kv-quiet"))`,
       );
       expect(quietTech).toBe(true);
       // MK13: BiDi overrides and C0 controls in name, doc keys/values, and Show source are sanitized/escaped.

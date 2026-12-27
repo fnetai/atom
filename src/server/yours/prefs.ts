@@ -1,7 +1,7 @@
 // FL2: per-user shell preferences (`GET` / `PUT /api/v1/me/prefs`), stored at fixed child name
 // `prefs` of type `user.prefs` under the user's own `sign-in` folder (`W14`, `A35`), session-only.
 
-import { AtomError, type Id } from "../../../contract/model";
+import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import type { AskerOf } from "../atoms";
@@ -31,6 +31,7 @@ export interface AtomsOrder {
 
 export interface UserPrefs {
   show_system_atoms: boolean;
+  show_properties: boolean;
   atoms_view: AtomsViewMode;
   atoms_order: AtomsOrder;
 }
@@ -39,9 +40,12 @@ export const DEFAULT_ATOMS_VIEW: AtomsViewMode = "explorer";
 export const DEFAULT_ATOMS_ORDER: AtomsOrder = { by: "name", dir: "asc" };
 export const DEFAULT_USER_PREFS: UserPrefs = {
   show_system_atoms: false,
+  show_properties: true,
   atoms_view: DEFAULT_ATOMS_VIEW,
   atoms_order: { ...DEFAULT_ATOMS_ORDER },
 };
+
+const DANGEROUS_PREF_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isAtomsView(value: unknown): value is AtomsViewMode {
   return typeof value === "string" && (ATOMS_VIEWS as readonly string[]).includes(value);
@@ -62,9 +66,10 @@ function isAtomsOrder(value: unknown): value is AtomsOrder {
 
 function readPrefsDoc(doc: Record<string, unknown> | undefined): UserPrefs {
   const show_system_atoms = doc?.show_system_atoms === true;
+  const show_properties = doc?.show_properties !== false;
   const atoms_view = isAtomsView(doc?.atoms_view) ? doc.atoms_view : DEFAULT_ATOMS_VIEW;
   const atoms_order = isAtomsOrder(doc?.atoms_order) ? { by: doc.atoms_order.by, dir: doc.atoms_order.dir } : { ...DEFAULT_ATOMS_ORDER };
-  return { show_system_atoms, atoms_view, atoms_order };
+  return { show_system_atoms, show_properties, atoms_view, atoms_order };
 }
 
 /** Reads a user's persisted preferences from `sign-in/<user>/prefs`, defaulting cleanly when absent or unknown. */
@@ -86,16 +91,24 @@ export async function keepPrefs(kernel: KernelWriter, user: Id, patch: Partial<U
   const current = existing !== null ? readPrefsDoc(existing.doc) : { ...DEFAULT_USER_PREFS, atoms_order: { ...DEFAULT_ATOMS_ORDER } };
   const next: UserPrefs = {
     show_system_atoms: patch.show_system_atoms ?? current.show_system_atoms,
+    show_properties: patch.show_properties ?? current.show_properties,
     atoms_view: patch.atoms_view ?? current.atoms_view,
     atoms_order: patch.atoms_order ? { by: patch.atoms_order.by, dir: patch.atoms_order.dir } : current.atoms_order,
   };
-  const doc = {
-    name: PREFS_NAME,
-    type: PREFS,
-    show_system_atoms: next.show_system_atoms,
-    atoms_view: next.atoms_view,
-    atoms_order: { by: next.atoms_order.by, dir: next.atoms_order.dir },
-  };
+  // Preserve unknown keys written by newer versions so partial writes never drop them.
+  const doc: JsonObject = {};
+  if (existing !== null && existing.doc !== null && typeof existing.doc === "object") {
+    for (const key of Object.keys(existing.doc)) {
+      const val = existing.doc[key];
+      if (!DANGEROUS_PREF_KEYS.has(key) && val !== undefined) doc[key] = val;
+    }
+  }
+  doc.name = PREFS_NAME;
+  doc.type = PREFS;
+  doc.show_system_atoms = next.show_system_atoms;
+  doc.show_properties = next.show_properties;
+  doc.atoms_view = next.atoms_view;
+  doc.atoms_order = { by: next.atoms_order.by, dir: next.atoms_order.dir };
   if (existing === null) {
     await kernel.create({ parent_id: folder.id, doc });
   } else {
@@ -121,7 +134,7 @@ export const getPrefs = (gate: Gate, resolve: AskerOf = req => realAskerOf(gate,
 export const putPrefs = (gate: Gate, resolve: AskerOf = req => realAskerOf(gate, req)): Handler => async req => {
   const asker = await prefsSession(gate, resolve, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  onlyKeys(body, ["show_system_atoms", "atoms_view", "atoms_order"]);
+  onlyKeys(body, ["show_system_atoms", "show_properties", "atoms_view", "atoms_order"]);
   const keys = Object.keys(body);
   if (keys.length === 0) {
     throw new AtomError("input.invalid", "at least one preference is required");
@@ -132,6 +145,12 @@ export const putPrefs = (gate: Gate, resolve: AskerOf = req => realAskerOf(gate,
       throw new AtomError("input.invalid", "show_system_atoms must be a boolean");
     }
     patch.show_system_atoms = body.show_system_atoms;
+  }
+  if ("show_properties" in body) {
+    if (typeof body.show_properties !== "boolean") {
+      throw new AtomError("input.invalid", "show_properties must be a boolean");
+    }
+    patch.show_properties = body.show_properties;
   }
   if ("atoms_view" in body) {
     if (!isAtomsView(body.atoms_view)) {

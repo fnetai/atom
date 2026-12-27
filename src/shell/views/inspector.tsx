@@ -7,7 +7,9 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeWireJson } from "../../shared/shown";
+import { plainList, shownValue } from "../../../apps/editor/properties";
 import { api } from "../api";
+import { formatBytes } from "../bytes";
 import { changeable, plainShown, useHeld } from "../changing";
 import { VIEW_GONE } from "../common-words";
 import { DIRECTORY, iconKindOf, isFolder, kindLabelOf, protectedAppOf, protectedUrnOf, readable } from "../kinds";
@@ -21,11 +23,14 @@ import { Banner, Button, Chevron, List, Section } from "../ui/components";
 import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
+import keyValueCss from "../ui/key-value.css" with { type: "file" };
 import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { useActions } from "./changes";
+import type { InspectorPropertiesProps } from "./inspector-properties";
+import inspectorPropertiesCss from "./inspector-properties.css" with { type: "file" };
 import vaultCss from "./vault.css" with { type: "file" };
 
 /** UX13: where Atoms is a stack, what is inside a document, in words ("3 items"), and the way to its list. */
@@ -79,7 +84,15 @@ function ownerOf(path: readonly AtomSeen[]): string | null {
   return null;
 }
 
+/** Lazily loaded Markdown Properties section for Info (keeps `inspector.tsx` and Home lean). */
+const LazyInspectorProperties = lazyPart<InspectorPropertiesProps>({
+  load: () => import("./inspector-properties").then(m => m.InspectorProperties),
+  styles: [keyValueCss, inspectorPropertiesCss],
+  waiting: null,
+});
+
 const KERNEL_DOC_KEYS = new Set(["name", "type", "system"]);
+const FILE_META_KEYS = new Set(["text", "size", "encoding", "content_type", "sha256", "parse_error", "frontmatter_error", "fields"]);
 
 /** Optional preview header shown in Columns view beside the column strip. */
 export interface InspectorPreview {
@@ -249,26 +262,6 @@ export function Inspector({
     watching.observe(title);
     return () => watching.disconnect();
   }, [stacked, shown.id, displayName]);
-  // UX14: a value that does not fit beside its name goes under it.
-  useLayoutEffect(() => {
-    const all = article.current;
-    if (all === null) return;
-    // Written, then read, then written: one layout however many fields an atom holds.
-    const place = () => {
-      const rows = [...all.querySelectorAll<HTMLElement>(".field-row")];
-      for (const row of rows) row.classList.remove("under");
-      const under = rows.map(row => {
-        const name = row.querySelector("dt");
-        const value = row.querySelector("dd");
-        return name !== null && value !== null && value.offsetTop > name.offsetTop + 0.5;
-      });
-      rows.forEach((row, i) => under[i] && row.classList.add("under"));
-    };
-    place();
-    const watching = new ResizeObserver(place);
-    watching.observe(all);
-    return () => watching.disconnect();
-  });
   const open = async (app: App) => {
     const res = await openIn(app, shown);
     setFailure(res.kind === "failed" ? res.message : "");
@@ -282,8 +275,27 @@ export function Inspector({
   ];
   useListFocus(article, controlIds, focusViewTitle);
   const isFileAtom = shown.type === "atom.file" || shown.type.startsWith("atom.file.");
-  // Omit kernel keys and raw file `text` body from Content fields so the info panel stays crisp.
-  const fields = Object.entries(shown.doc ?? {}).filter(([key]) => !KERNEL_DOC_KEYS.has(key) && !(isFileAtom && key === "text"));
+  const isMarkdownFile = shown.type === "atom.file.markdown";
+  const rawDoc = shown.doc ?? {};
+  const fileSize = isFileAtom && typeof rawDoc.size === "number" ? formatBytes(rawDoc.size) : null;
+  const fileEncoding = isFileAtom && typeof rawDoc.encoding === "string" && rawDoc.encoding !== "" ? rawDoc.encoding : null;
+  const fileContentType = isFileAtom && typeof rawDoc.content_type === "string" && rawDoc.content_type !== "" ? rawDoc.content_type : null;
+  const fileSha256 = isFileAtom && typeof rawDoc.sha256 === "string" && rawDoc.sha256 !== "" ? rawDoc.sha256 : null;
+  const fileParseError = isFileAtom && typeof rawDoc.parse_error === "string" && rawDoc.parse_error !== "" ? rawDoc.parse_error : null;
+  const mdFrontmatterError =
+    isMarkdownFile && typeof rawDoc.frontmatter_error === "string" && rawDoc.frontmatter_error.trim() !== ""
+      ? rawDoc.frontmatter_error
+      : null;
+  const mdFields =
+    isMarkdownFile && rawDoc.fields !== null && typeof rawDoc.fields === "object" && !Array.isArray(rawDoc.fields)
+      ? (rawDoc.fields as Record<string, unknown>)
+      : null;
+  const showMdProperties =
+    got && shown.doc !== undefined && isMarkdownFile && (mdFrontmatterError !== null || (mdFields !== null && Object.keys(mdFields).length > 0));
+  // Omit kernel keys and file metadata/derived keys from Content so files show Properties/Info cleanly.
+  const fields = Object.entries(rawDoc).filter(
+    ([key]) => !KERNEL_DOC_KEYS.has(key) && !(isFileAtom && FILE_META_KEYS.has(key)),
+  );
   const configEntries = shown.config && typeof shown.config === "object" ? Object.entries(shown.config) : [];
   // LV6, MK13: keep source string stable when `doc` did not change, escaping BiDi/controls/Unicode-Tags/line-separators for safe rendering.
   const sourceText = useMemo(
@@ -423,6 +435,15 @@ export function Inspector({
       {protectedNote}
       {actions.group}
       {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={shown} /> : null}
+      {showMdProperties ? (
+        <LazyInspectorProperties
+          atomId={shown.id}
+          rawText={typeof rawDoc.text === "string" ? rawDoc.text : ""}
+          fields={mdFields}
+          frontmatterError={mdFrontmatterError}
+          canEdit={canChange && heldPerms["atom.edit"] === true}
+        />
+      ) : null}
       {/* FL1, UX17: Content section only when user doc/config fields exist (never raw file text or bare Show source). */}
       {got && shown.doc !== undefined && (fields.length > 0 || configEntries.length > 0) ? (
         <Section id={contentHeadingId} title="Content">
@@ -435,9 +456,9 @@ export function Inspector({
                 key: `f:${key}`,
                 labelContent: <bdi dir="auto">{plainShown(asWords(key))}</bdi>,
                 quiet: typeof value === "object" && value !== null && !plainList(value),
-                value: <bdi dir="auto">{shownValue(value)}</bdi>,
+                value: <bdi dir="auto">{shownValue(value, { formatDate: saidDate, formatDateTime: saidWhenFully })}</bdi>,
               })),
-              configEntries.length > 0 ? { key: "s:config", label: "Config", quiet: true, value: <>{shownValue(shown.config)}</> } : null,
+              configEntries.length > 0 ? { key: "s:config", label: "Config", quiet: true, value: <>{shownValue(shown.config, { formatDate: saidDate, formatDateTime: saidWhenFully })}</> } : null,
             ]}
           />
         </Section>
@@ -450,6 +471,10 @@ export function Inspector({
           labelledBy={infoHeadingId}
           entries={[
             { key: "kind", label: "Kind", value: <>{kindLabelOf(shown, path.at(-2))}</> },
+            fileSize !== null ? { key: "size", label: "Size", value: <>{fileSize}</> } : null,
+            fileParseError !== null
+              ? { key: "parseError", label: "Parse error", value: <bdi dir="auto">{plainShown(fileParseError)}</bdi> }
+              : null,
             {
               key: "path",
               label: "Path",
@@ -509,6 +534,11 @@ export function Inspector({
               // UX10, MK13: raw type name in quieter colour, sanitized and BiDi-isolated.
               { key: "type", label: "Type", quiet: true, value: <bdi dir="auto">{plainShown(shown.type)}</bdi> },
               got && shown.revision !== undefined ? { key: "revision", label: "Revision", quiet: true, value: <>{String(shown.revision)}</> } : null,
+              fileEncoding !== null ? { key: "encoding", label: "Encoding", quiet: true, value: <bdi dir="auto">{plainShown(fileEncoding)}</bdi> } : null,
+              fileContentType !== null
+                ? { key: "contentType", label: "Content type", quiet: true, value: <bdi dir="auto">{plainShown(fileContentType)}</bdi> }
+                : null,
+              fileSha256 !== null ? { key: "sha256", label: "SHA-256", quiet: true, value: <bdi dir="auto">{plainShown(fileSha256)}</bdi> } : null,
             ]}
           />
         ) : null}
@@ -560,32 +590,4 @@ export function Inspector({
       ) : null}
     </article>
   );
-}
-
-/** A list of plain values, shown as they are, one after another. */
-const plainList = (value: unknown): value is (string | number | boolean | null)[] => Array.isArray(value) && value.every(each => each === null || typeof each !== "object");
-
-/** A date, and a date and time, as ISO 8601 writes them. */
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
-
-/** One plain value as a person reads it (UX17): Yes and No, a date or a time as UX14 says one, other text as it is. */
-function plain(value: string | number | boolean | null): string {
-  if (value === null) return "—";
-  if (value === true) return "Yes";
-  if (value === false) return "No";
-  if (typeof value === "string" && DATE.test(value) && !Number.isNaN(Date.parse(value))) return saidDate(value);
-  if (typeof value === "string" && TIME.test(value) && !Number.isNaN(Date.parse(value))) return saidWhenFully(value);
-  return plainShown(String(value));
-}
-
-/** A field's value as a person reads it: a list of plain values joined, what holds more said by its size (its source says it whole). */
-function shownValue(value: unknown): string {
-  if (plainList(value)) return value.map(plain).join(", ");
-  if (Array.isArray(value)) return value.length === 1 ? "1 item" : `${value.length} items`;
-  if (value !== null && typeof value === "object") {
-    const size = Object.keys(value).length;
-    return size === 1 ? "1 field" : `${size} fields`;
-  }
-  return plain(value as string | number | boolean | null);
 }

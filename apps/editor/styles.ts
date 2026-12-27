@@ -214,6 +214,223 @@ const MARKDOWN_CSS = `
   border-radius: 0.25rem;
 }
 
+/* Read-mode Markdown properties (server-parsed; stacked by container width, not pointer). */
+.md-props {
+  container-type: inline-size;
+  flex-shrink: 0;
+  padding: 0.75rem 1.25rem 0.5rem;
+  background: var(--bg);
+  color: var(--ink);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-ui);
+}
+
+.md-props > * {
+  max-width: 42.5rem;
+}
+
+.md-props-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.md-props-toggle:focus-visible,
+.md-props-more:focus-visible,
+.md-prop-more:focus-visible,
+.md-prop-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+.md-props-chevron {
+  font-size: 0.8125rem;
+  line-height: 1;
+}
+
+.md-props-body[hidden] {
+  display: none;
+}
+
+.md-props-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.md-prop-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+  row-gap: 0.25rem;
+  align-items: baseline;
+  padding: 0.375rem 0;
+  border-top: 1px solid var(--border);
+  font-size: 1.0625rem;
+  line-height: 1.45;
+}
+
+.md-prop-row dt {
+  min-width: 0;
+  color: var(--muted);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.md-prop-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.md-prop-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.md-prop-quiet {
+  color: var(--muted);
+}
+
+.md-prop-tick {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.md-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.md-prop-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.md-prop-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.md-prop-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.md-prop-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.md-prop-chip[data-wrapped="1"] {
+  border-radius: 0.5rem;
+}
+
+.md-prop-code {
+  margin: 0;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.375rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-prop-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.md-props-more,
+.md-prop-more {
+  margin-top: 0.25rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.md-props-more[hidden],
+.md-prop-more[hidden] {
+  display: none;
+}
+
+.md-props-fault {
+  background: var(--warn-bg);
+  color: var(--ink);
+  border-bottom-color: var(--warn-border);
+}
+
+.md-props-fault .md-props-toggle {
+  color: var(--warn-ink);
+}
+
+.md-props-fault-title {
+  margin: 0.125rem 0 0.25rem;
+  font-weight: 600;
+  font-size: 1.0625rem;
+  color: var(--warn-ink);
+}
+
+.md-props-fault-guidance {
+  margin: 0 0 0.25rem;
+  font-size: 0.9375rem;
+}
+
+.md-props-fault-reason {
+  margin: 0 0 0.5rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 26rem) {
+  .md-prop-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Structured frontmatter fields pane */
 .md-fields {
   flex: 1 1 auto;
@@ -382,6 +599,8 @@ const MARKDOWN_CSS = `
   .md-preview,
   .md-empty,
   .md-link-prompt,
+  .md-prop-row,
+  .md-props-fault-title,
   .md-fields-error-title,
   .md-fields-error-msg,
   .md-field-input,
@@ -390,6 +609,9 @@ const MARKDOWN_CSS = `
     font-size: 0.9375rem;
   }
 
+  .md-props-toggle,
+  .md-props-more,
+  .md-prop-more,
   .md-field-input,
   .md-field-select,
   .md-field-check-label {

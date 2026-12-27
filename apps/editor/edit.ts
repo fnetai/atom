@@ -447,7 +447,7 @@ export async function mountEditor(opts: {
 
     writeTab = makeTab("write", "Write", "md-pane-write", "md-tab-write");
     previewTab = makeTab("preview", "Preview", "md-pane-preview");
-    fieldsTab = makeTab("fields", "Fields", "md-pane-fields");
+    fieldsTab = makeTab("fields", "Properties", "md-pane-fields");
     modeTabs.append(writeTab, previewTab, fieldsTab);
     modeTabsHost.append(modeTabs);
 
@@ -715,7 +715,7 @@ export async function mountEditor(opts: {
       diagBanner.hidden = true;
       diagMsg.textContent = "";
     } else {
-      const prefix = kind === "markdown" ? "Frontmatter note: " : "Parse note: ";
+      const prefix = kind === "markdown" ? "Properties note: " : "Parse note: ";
       diagMsg.textContent = `${prefix}${message}`;
       diagBanner.hidden = false;
     }
@@ -1089,11 +1089,11 @@ export async function mountEditor(opts: {
 
       const title = doc.createElement("p");
       title.className = "md-fields-error-title";
-      title.textContent = "Frontmatter could not be parsed";
+      title.textContent = "These properties could not be read.";
 
       const msg = doc.createElement("p");
       msg.className = "md-fields-error-msg";
-      msg.textContent = `${parsed.error} Your raw text draft is intact — fix the YAML block in Write.`;
+      msg.textContent = `${parsed.error} Your raw text draft is intact — fix the block in Write.`;
 
       const actions = doc.createElement("div");
       actions.className = "banner-actions";
@@ -1116,7 +1116,7 @@ export async function mountEditor(opts: {
     if (parsed.fields.length === 0) {
       const empty = doc.createElement("p");
       empty.className = "md-empty";
-      empty.textContent = canEdit ? "No frontmatter fields yet. Add one below or write YAML between --- markers." : "No frontmatter fields.";
+      empty.textContent = canEdit ? "No properties yet. Add one below." : "No properties yet.";
       list.append(empty);
     }
 

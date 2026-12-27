@@ -1182,7 +1182,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     await page!.go(`${origin}/waiting/${hcMove}`);
     expect(await page!.until(`document.querySelector(".held-detail .held-reason-text")?.textContent?.includes("هذا سبب")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.title`)).not.toContain("هذا سبب");
-    for (const [w, h, mobile] of [[390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
+    for (const [w, h, mobile] of [[375, 812, true], [390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
       for (const scheme of ["light", "dark"] as const) {
         await resize(page!, w, h, mobile, scheme);
         const expectSplit = w >= 1200;
@@ -1202,6 +1202,19 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           };
         })()`);
         expect([w, h, scheme, overflow]).toEqual([w, h, scheme, { docOverflow: false, reasonOverflow: false, detailOverflow: false }]);
+        if (w === 375) {
+          const compactCheck = await page!.evaluate<{ count: number; allTwoCols: boolean }>(`(() => {
+            const rows = [...document.querySelectorAll(".held-detail .kv-compact-row")];
+            const allTwoCols = rows.every(row => {
+              const cols = getComputedStyle(row).gridTemplateColumns.trim().split(/\\s+/).length;
+              const dt = row.querySelector("dt");
+              const dd = row.querySelector("dd");
+              return cols === 2 && dt !== null && dd !== null && dd.getBoundingClientRect().left > dt.getBoundingClientRect().right - 1;
+            });
+            return { count: rows.length, allTwoCols };
+          })()`);
+          expect([w, scheme, compactCheck.count > 0, compactCheck.allTwoCols]).toEqual([w, scheme, true, true]);
+        }
       }
     }
     await resize(page!, 1280, 800, false, "light");
