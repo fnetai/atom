@@ -117,6 +117,12 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   if (path === "/api/v1/prefs") {
     return jsonResp(200, {});
   }
+  if (path === "/api/v1/me/drafts") {
+    return jsonResp(200, { drafts: [] });
+  }
+  if (path.endsWith("/apps")) {
+    return jsonResp(200, { apps: [] });
+  }
   if (path === "/api/v1/urn/gateway") {
     return gatewayIdResp ? jsonResp(200, { id: gatewayIdResp, name: "gateway", type: "folder", parent_id: null, path: [gatewayIdResp] }) : jsonResp(404, { error: "not_found" });
   }
@@ -182,6 +188,7 @@ const SESSION_MOD = "../shell/session";
 const LIVE_SYNC_MOD = "../shell/live-sync";
 const LIVE_MOD = "../shell/live";
 const FIRST_LEVEL_MOD = "../shell/first-level";
+const ATOMS_STORE_MOD = "../shell/atoms-store";
 const STATE_MOD = "../shell/state";
 const ANNOUNCE_MOD = "../shell/announce";
 
@@ -651,10 +658,10 @@ describe("Focus state and navigation traps", () => {
 
   test("LV7 refreshWay: move keeps Focus; child gone stays inside Focus; focused folder gone ends Focus (unless editing)", async () => {
     // Move f1 under p2: Focus stays and way updates.
-    live.stopLive();
     resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
     await address.showAddress();
     await flush();
+    live.stopLive();
     atomsDb.set("f1", { id: "f1", name: "Renovation", type: "atom.folder", parent_id: "p2", path: ["dir-u1", "p2", "f1"] });
     liveSync.refreshWay("u1");
     await flush();
@@ -662,12 +669,12 @@ describe("Focus state and navigation traps", () => {
     expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "p2", "f1"]);
 
     // Child sub1 deleted: steps up to f1, Focus stays.
-    live.stopLive();
     resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
     await address.showAddress();
     await flush();
     address.go({ place: "atoms", id: "sub1" });
     await flush();
+    live.stopLive();
     atomsDb.delete("sub1");
     liveSync.refreshWay("u1");
     await flush();
@@ -675,10 +682,10 @@ describe("Focus state and navigation traps", () => {
     expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
 
     // Focused folder deleted while embedded edit is active: keeps edit and Focus until edit closes.
-    live.stopLive();
     resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
     await address.showAddress();
     await flush();
+    live.stopLive();
     state.opened.value = { embedded: true, mode: "edit", atom: { id: "doc1", name: "Plan", type: "note" } };
     atomsDb.delete("f1");
     liveSync.refreshWay("u1");
@@ -765,47 +772,82 @@ describe("Focus state and navigation traps", () => {
     expect(state.notice.value?.text).not.toContain("Renovation");
   });
 
-  test("MUST 4: selection changed in place via replaceStepState is remembered when leaving Atoms", async () => {
+  test("MUST 4: real selectAtom (including cross-folder) is remembered when leaving Atoms", async () => {
+    const atomsStore = (await import(ATOMS_STORE_MOD)) as {
+      selectAtom: (atom: { id: string; name: string; type: string }, opts?: { parentPath?: Array<{ id: string; name: string; type: string }> }) => void;
+    };
+    const doc2 = { id: "doc2", name: "Notes", type: "atom.file.markdown", parent_id: "sub1", path: ["dir-u1", "f1", "sub1", "doc2"] };
+    const docInSub2 = { id: "docSub2", name: "Tile", type: "atom.file.markdown", parent_id: "sub2", path: ["dir-u1", "f1", "sub1", "sub2", "docSub2"] };
+    atomsDb.set(doc2.id, doc2);
+    atomsDb.set(docInSub2.id, docInSub2);
+
     resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"], chosen: "doc1" });
     await address.showAddress();
     await flush();
 
-    // Simulate selectAtom changing choice without calling showAtoms.
-    state.chosenId.value = "doc2";
-    address.replaceStepState({ chosen: "doc2" });
-
+    // Real selectAtom updates chosenId + history step without calling showAtoms.
+    atomsStore.selectAtom(doc2);
     address.go({ place: "home" });
     await flush();
     expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
-
     address.go({ place: "atoms", id: null });
     await flush();
     expect(locationMock.pathname).toBe("/atoms/sub1");
     expect(state.chosenId.value).toBe("doc2");
+
+    // Cross-folder selectAtom updates way + replaces path without calling showAtoms.
+    atomsStore.selectAtom(docInSub2, { parentPath: [atomsDb.get("dir-u1")!, atomsDb.get("f1")!, atomsDb.get("sub1")!, atomsDb.get("sub2")!] });
+    address.go({ place: "home" });
+    await flush();
+    address.go({ place: "atoms", id: null });
+    await flush();
+    expect(locationMock.pathname).toBe("/atoms/sub2");
+    expect(state.chosenId.value).toBe("docSub2");
   });
 
-  test("MUST 5: ending an edit automatically runs refreshWay and ends Focus without manual refreshWay call", async () => {
+  test("MUST 5: ending an edit automatically runs refreshWay (with and without Focus)", async () => {
     liveSync.startLiveSync();
     try {
-      live.stopLive();
+      // With Focus: ending the edit ends Focus immediately without manual refreshWay call.
       resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
       await address.showAddress();
       await flush();
 
+      live.stopLive();
       state.opened.value = { embedded: true, mode: "edit", atom: { id: "doc1", name: "Plan", type: "atom.file.markdown" } };
       atomsDb.delete("f1");
       liveSync.refreshWay("u1");
       await flush();
-      expect(state.deletedWhileEditing.value).toBe("doc1");
+      expect(state.deletedWhileEditing.value as string | null).toBe("doc1");
       expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
 
-      // Closing the edit frame alone (no manual refreshWay call) must trigger way check and end Focus.
       state.opened.value = null;
       await flush();
       expect(focus.focusOn.value).toBeNull();
       expect(sessionMap.has(focus.FOCUS_KEY)).toBe(false);
       expect((historyMock.state as { focus?: unknown }).focus).toBeUndefined();
       expect(state.notice.value?.text).toBe("Focus ended because that folder is no longer available.");
+      expect(((globalThis as Record<string, unknown>).document as { title: string }).title).toBe("My Atoms – avioos");
+
+      // Without Focus: same edit-end gap is cured so way steps up with VIEW_GONE automatically.
+      seedDefaultTree();
+      state.deletedWhileEditing.value = null;
+      resetHistory("/atoms/f1", { pos: 0 });
+      await address.showAddress();
+      await flush();
+
+      live.stopLive();
+      state.opened.value = { embedded: true, mode: "edit", atom: { id: "doc1", name: "Plan", type: "atom.file.markdown" } };
+      atomsDb.delete("f1");
+      liveSync.refreshWay("u1");
+      await flush();
+      expect(state.deletedWhileEditing.value as string | null).toBe("doc1");
+      expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "f1"]);
+
+      state.opened.value = null;
+      await flush();
+      expect(state.way.value.map(a => a.id)).toEqual(["dir-u1"]);
+      expect(state.notice.value?.text).toBe(VIEW_GONE);
       expect(((globalThis as Record<string, unknown>).document as { title: string }).title).toBe("My Atoms – avioos");
     } finally {
       liveSync.stopLiveSync();
