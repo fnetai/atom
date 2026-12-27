@@ -293,6 +293,17 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     // Shown wherever it is: its row in the column and inspector; the focus back on Rename.
     expect(await page!.until(`[...document.querySelectorAll(".column .col-row-name")].some(t => t.textContent === "Annual report")`)).toBe(true);
     expect(await page!.until(`document.activeElement?.dataset.liveId === "inspector:rename"`)).toBe(true);
+    // So also where nothing had the focus when the sheet opened, as after a click in Safari: the title does not take it.
+    await page!.evaluate(`document.activeElement.blur()`);
+    await page!.evaluate(`window.__got = []; document.addEventListener("focusin", e => window.__got.push(e.target.dataset?.liveId ?? e.target.tagName))`);
+    expect(await page!.press("Rename")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Annual report"`)).toBe(true);
+    await type("Yearly report");
+    await enter();
+    expect(await gone()).toBe(true);
+    expect(await page!.until(`window.__got.includes("inspector:rename")`)).toBe(true);
+    await nextFrames(page!, 2);
+    await expectFocus(page!, `document.activeElement?.dataset.liveId === "inspector:rename"`);
     // Another renames it while the sheet is open: said, what was typed kept, the next press renames it.
     expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);

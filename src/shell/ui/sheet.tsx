@@ -17,16 +17,19 @@ export function captureSheetOpener(): { el: HTMLElement | null; rowId: string | 
   return { el, rowId };
 }
 
+/** Whether something other than the page itself and the closing `dialog` has the focus. */
+const focusIsTaken = (dialog: HTMLElement | null): boolean => {
+  const active = document.activeElement;
+  return (
+    active !== null &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !(dialog !== null && dialog.contains(active))
+  );
+};
+
 export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: string | null }, dialog: HTMLElement | null): void {
-  const afterActive = document.activeElement;
-  if (
-    afterActive !== null &&
-    afterActive !== document.body &&
-    afterActive !== document.documentElement &&
-    !(dialog !== null && dialog.contains(afterActive))
-  ) {
-    return;
-  }
+  if (focusIsTaken(dialog)) return;
   if (document.querySelector("dialog[open]") !== null) return;
   const fallback = (): void => {
     if (saved.rowId !== null) {
@@ -36,7 +39,11 @@ export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: strin
         if (document.activeElement === row) return;
       }
     }
-    focusViewTitle();
+    // What closed the sheet may give the focus to a control of its own (Rename, the made folder): the
+    // title takes it only where nothing else has it. Asked after that, as both come in a later task.
+    setTimeout(() => {
+      if (!focusIsTaken(dialog)) focusViewTitle();
+    });
   };
   const focusTarget = (el: HTMLElement | null): boolean => {
     if (el === null || !el.isConnected) return false;
