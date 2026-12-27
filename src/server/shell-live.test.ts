@@ -2348,14 +2348,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           for (let j = 0; j < repeats.length; j++) {
             if (repeats[j] <= ev.at) k = j;
           }
-          if (k === -1) {
-            gaps.push(-1);
-          } else if (k > 0 && repeats[k] - repeats[k - 1] >= 145) {
-            // A slow repeat gap (>= 145 ms) legitimately lets the 150 ms rest timer fire just after the next repeat.
-            continue;
-          } else {
-            gaps.push(ev.at - repeats[k]);
-          }
+          const gap = k === -1 ? -1 : ev.at - repeats[k];
+          // A slow repeat gap (>= 145 ms) legitimately lets the 150 ms rest timer fire just after the next repeat:
+          // only such an early watch is left out, never one that rested its full time after a slow repeat.
+          if (k > 0 && gap < 145 && repeats[k] - repeats[k - 1] >= 145) continue;
+          gaps.push(gap);
         }
         return {
           watches: evs.filter(e => e.dir === "out" && String(e.data).includes('"watch"')).length,
