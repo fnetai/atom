@@ -34,30 +34,35 @@ export function resetAnswerGuard(): void {
   guardTick.value++;
 }
 
-function useGuardTimer(until: number, dep: number): boolean {
-  const [, bump] = useState(0);
+/** A timer drops the fraction of a millisecond, so it is asked for the whole one after the pause. */
+const wakeAfter = (rem: number): number => Math.ceil(rem) + 1;
+
+function useGuardTimer(until: number): boolean {
+  // `woken` stands in the effect's dependencies: a timer that comes too early sets the next one,
+  // so a pause that is over is always drawn as over.
+  const [woken, bump] = useState(0);
   const now = performance.now();
   const rem = Number.isFinite(until) && until > now ? until - now : 0;
   useLayoutEffect(() => {
     if (rem <= 0) return;
-    const t = setTimeout(() => bump(n => n + 1), rem);
+    const t = setTimeout(() => bump(n => n + 1), wakeAfter(rem));
     return () => clearTimeout(t);
-  }, [dep, rem > 0 ? until : 0]);
+  }, [woken, rem > 0 ? until : 0]);
   return rem > 0;
 }
 
 /** Reactive hook: true while inside the shared post-answer pause, clearing automatically when it expires. */
 export function useGlobalAnswerGuard(): boolean {
   const tick = guardTick.value;
-  const [, bump] = useState(0);
+  const [woken, bump] = useState(0);
   const until = answeredUntil;
   const now = performance.now();
   const rem = until > now ? until - now : 0;
   useEffect(() => {
     if (rem <= 0) return;
-    const t = setTimeout(() => bump(n => n + 1), rem);
+    const t = setTimeout(() => bump(n => n + 1), wakeAfter(rem));
     return () => clearTimeout(t);
-  }, [tick, rem > 0 ? until : 0]);
+  }, [tick, woken, rem > 0 ? until : 0]);
   return rem > 0;
 }
 
@@ -76,7 +81,7 @@ export function useListShiftGuard(orderSig: string, initialized: boolean): { shi
     }
   }
   return {
-    shifted: useGuardTimer(until.current, until.current),
+    shifted: useGuardTimer(until.current),
     isShifted: () => performance.now() < until.current,
   };
 }
@@ -104,8 +109,8 @@ export function useCardGuard(
     wasReady.current = ready;
     readyUntil.current = ready ? now + ANSWER_SETTLE_MS : Infinity;
   }
-  const mountGuarded = useGuardTimer(mountUntil.current, mountUntil.current);
-  const readyGuarded = useGuardTimer(readyUntil.current, readyUntil.current);
+  const mountGuarded = useGuardTimer(mountUntil.current);
+  const readyGuarded = useGuardTimer(readyUntil.current);
   return {
     cardGuarded: ready ? readyGuarded : true,
     mountGuarded,

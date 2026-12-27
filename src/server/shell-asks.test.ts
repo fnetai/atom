@@ -2528,7 +2528,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       expect(await page!.until(`document.querySelector(".waiting-detail-pane .empty-title")?.textContent?.trim() === "You answered “Approve”." && !document.querySelector('[data-live-id="${ask1}"]')`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent ?? ""`)).toContain("Flow settle one");
+      expect(await page!.evaluate<string>(`document.querySelector(".waiting-detail-pane .empty-sentence")?.textContent ?? ""`)).toContain("“Flow settle one”");
       expect(await page!.evaluate<boolean>(`document.querySelector('[data-live-id="${ask2}"]') !== null && document.querySelectorAll(".ask-actions button").length === 0`)).toBe(true);
       expect(await page!.until(`document.activeElement?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.nextRequest)}`)).toBe(true);
       // Held repeated Enter must NOT open the next request.

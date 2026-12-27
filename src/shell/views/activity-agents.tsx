@@ -281,8 +281,6 @@ function AgentActivityDetailBody({
       {trail_usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
       {putBackNotice ? <Banner tone={putBackNotice.tone}>{putBackNotice.text}</Banner> : null}
 
-      <p class="agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
-
       <div class="agent-actions-row">
         {agent.is_owner ? (
           <Button kind="plain" onClick={() => go({ place: "you", agent: agent.id })}>
@@ -446,20 +444,23 @@ export function ActivityAgentsPanel({
     const showOwner = !agent.is_owner && agent.owner.name;
     const isStopped = agent.stopped !== null;
     return (
-      <p class="activity-timing">
-        <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
-          {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
-        </Badge>
-        {" "}
-        {showOwner ? (
-          <>
-            Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
-            {" · "}
-          </>
-        ) : null}
-        {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
-        {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
-      </p>
+      <>
+        <p class="activity-timing">
+          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
+            {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
+          </Badge>
+          {" "}
+          {showOwner ? (
+            <>
+              Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
+              {" · "}
+            </>
+          ) : null}
+          {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
+          {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
+        </p>
+        <p class="activity-timing agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
+      </>
     );
   };
 

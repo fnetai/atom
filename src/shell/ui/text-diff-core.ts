@@ -268,6 +268,9 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
       }
       if (interiorEolChanged) break;
     }
+    // Whatever the pairs say, a kind of line end the text did not have before is never silent.
+    const had = new Set([...bInfo.interiorEols, bInfo.trailingEol].filter(eol => eol !== ""));
+    if (had.size > 0 && aInfo.interiorEols.some(eol => !had.has(eol))) interiorEolChanged = true;
   }
 
   const strip = (s: string) => s.replace(SPACE_OR_INVISIBLE_RE, "");

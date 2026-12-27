@@ -1068,6 +1068,9 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     expect(analyzeTextDiff("a\nb", "a\nb\nc").notices).not.toContain(eolMsg);
     expect(analyzeTextDiff("a\nb", "a\nb\r\nc").notices).toContain(eolMsg);
     expect(analyzeTextDiff("b\nc", "c\r\na\r\na").notices).toContain(eolMsg);
+    // The only line end becomes another kind while the kept line loses its own.
+    expect(analyzeTextDiff("a\nb", "c\r\na").notices).toContain(eolMsg);
+    expect(analyzeTextDiff("a", "a\r\nb").notices).not.toContain(eolMsg);
 
     const longPad = Array.from({ length: 120 }, (_, i) => `line ${i} padding text`).join("\n");
     const shortEdit = analyzeTextDiff(`${longPad}\ntarget old\n`, `${longPad}\ntarget new\n`);

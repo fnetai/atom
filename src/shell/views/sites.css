@@ -18,7 +18,7 @@
   padding: 0;
 }
 .address-tree {
-  background: var(--pane);
+  background: var(--ground);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;

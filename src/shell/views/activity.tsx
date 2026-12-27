@@ -81,7 +81,7 @@ import { Row } from "../ui/row";
 import { SegmentedControl, type SegmentOption } from "../ui/segmented";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
-import { saidUntilFully, saidWhenFully } from "../when-fully";
+import { saidUntilFully, saidWhenInSentence } from "../when-fully";
 import { BoltIcon, ClockIcon, StatusIcon, triggerBackFromState } from "./activity-shared";
 
 function FilterIcon() {
@@ -573,8 +573,8 @@ export default function ActivityView() {
                   <span>{info.label}</span>
                 </p>
                 <p class="activity-timing">
-                  Started {saidWhenFully(runItem.began)}
-                  {runItem.over ? ` · Ended ${saidWhenFully(runItem.over)}` : ` · Updated ${saidWhenFully(runItem.updated)}`}
+                  Started {saidWhenInSentence(runItem.began)}
+                  {runItem.over ? ` · Ended ${saidWhenInSentence(runItem.over)}` : ` · Updated ${saidWhenInSentence(runItem.updated)}`}
                 </p>
               </>
             );

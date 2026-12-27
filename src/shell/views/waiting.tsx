@@ -60,7 +60,7 @@ import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-c
 import { sideBar } from "../ui/layout";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { WAITING_WORDS } from "../waiting-words";
-import { askRowTime, saidUntilFully, saidWhenFully } from "../when-fully";
+import { askRowTime, saidUntilFully, saidWhenInSentence } from "../when-fully";
 import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
@@ -288,7 +288,8 @@ function AskDetail({
     const label = plainShown(answerLabel(ans, ask.answers.length, ask.form !== undefined));
     const title = `You answered “${label}”.`;
     const say = ask.say.trim();
-    const detail = say ? plainShown(say) : undefined;
+    // The flow's own words stand in quotes: this line is said in Atom's voice.
+    const detail = say ? `“${plainShown(say)}”` : undefined;
     if (split) {
       activeAsk.value = null;
       activeAskGone.value = false;
@@ -1010,7 +1011,6 @@ export default function WaitingView() {
   const selectedKey = open !== null ? waitingKey(open) : null;
   const activeEntry = open !== null && !(list?.some(a => waitingKey(a) === selectedKey)) ? toEntry(open) : null;
 
-  const lowerWhen = (raw: string) => (raw.startsWith("Today ") || raw.startsWith("Yesterday ") ? `${raw[0]!.toLowerCase()}${raw.slice(1)}` : raw);
   const renderWaitingHead = (entry: ListDetailEntry<string>) => {
     const item = itemByKey.get(entry.id);
     if (!item) return null;
@@ -1022,7 +1022,7 @@ export default function WaitingView() {
             <bdi dir="auto">{agentShown(item.agent.name)}</bdi>
           </p>
           <p class="ask-timing">
-            Asked {lowerWhen(saidWhenFully(item.held_at))} · Ends {saidUntilFully(item.until)}
+            Asked {saidWhenInSentence(item.held_at)} · Ends {saidUntilFully(item.until)}
           </p>
         </>
       );
@@ -1034,7 +1034,7 @@ export default function WaitingView() {
           <bdi dir="auto">{plainShown(askAttribution(item.from))}</bdi>
         </p>
         <p class="ask-timing">
-          Asked {lowerWhen(saidWhenFully(item.asked_at))}
+          Asked {saidWhenInSentence(item.asked_at)}
           {untilText ? ` · Ends ${untilText}` : ""}
         </p>
       </>

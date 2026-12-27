@@ -396,7 +396,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`location.pathname === "/activity/agents/${helperId}" && document.querySelector(".agent-reads-line") !== null`)).toBe(true);
 
     const detailText = await p.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
-    expect(detailText).toContain("About 2 reads in the last 30 days");
+    // The head says it, with what it says of the agent's use.
+    expect(await p.evaluate<string>(`document.querySelector(".ld-detail-head .agent-reads-line")?.textContent ?? ""`)).toBe("About 2 reads in the last 30 days");
     expect(detailText).toContain("Original summary");
     expect(detailText).toContain("Agent edited summary");
     expect(detailText).toContain("You didn’t allow it");
