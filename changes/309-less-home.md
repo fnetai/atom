@@ -4,3 +4,4 @@
 - In Activity, Agents and Processes come back where you had scrolled them. On a phone, *You* stays lit while you are in Activity.
 - In Search (`⌘K`), atom results now stand under *In Atoms* so *Atoms* appears only once in **Places**.
 - In the Bin, the 30-day note appears once at the top, and each row shows its countdown only during its last 7 days. With only your own Bin shown, *Empty Bin* stands beside the note.
+- On a computer whose scroll bars take room, every place now begins at the same distance from the side bar.

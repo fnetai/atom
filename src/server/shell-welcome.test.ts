@@ -228,7 +228,9 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
   }, 30_000);
 
   test("OW9: Recovery door lists old passkey in 'These can still sign in', removes it within 60s without proof, and shows recovery Banner on Home", async () => {
-    // Sign out first so `/welcome#<token>` opens the recovery door.
+    // Sign out first so `/welcome#<token>` opens the recovery door. The page is still the closed approval, without the shell's bars.
+    await page.go(`${atom.origin}/you`);
+    expect(await page.until(`document.querySelector(".side-you") !== null`)).toBe(true);
     expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
 

@@ -260,8 +260,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // With no top bar beside it, the side bar's head draws no line.
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).overflowY`)).toBe("auto");
-    // The view's only pane keeps its gutter on both edges, so that what is centred stays in the middle.
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable both-edges");
+    // The view's only pane keeps its gutter on the trailing edge too: Home begins where the other places do.
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable");
     await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
     const side = await box(".side-bar");
     await page!.evaluate(`document.activeElement.blur()`);

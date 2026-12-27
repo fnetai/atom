@@ -70,16 +70,12 @@ html:has(.shell.wide) {
   min-width: 0;
 }
 /* A gutter kept for a pane's scroll bar, so that its rows do not move as it grows long (Safari
-   from 18.2); on both edges where the pane is the view's only one, so that what is centred in it
-   stays in the middle. */
+   from 18.2); on the trailing edge alone, so that every place begins at the same leading edge. */
 .shell.wide .pane {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-}
-.shell.wide .focus-sheet > .pane {
-  scrollbar-gutter: stable both-edges;
 }
 /* The side bar's head draws the top bar's line only beside a view that has a top bar (not Home). */
 .shell.wide:not(:has(.main .top-bar)) .side-head {

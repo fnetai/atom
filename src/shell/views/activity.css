@@ -11,10 +11,6 @@
   flex: 1;
   min-width: 0;
 }
-.shell.wide .activity-view > .pane,
-.shell.wide .activity-panel > .pane {
-  scrollbar-gutter: stable both-edges;
-}
 .activity-stack {
   width: 100%;
   max-width: var(--readable);
