@@ -3,7 +3,64 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { focusViewTitle } from "../live";
+import { consumeSheetOpener } from "../state";
 import { Button } from "./components";
+
+function inNode(parent: HTMLElement | null, child: Element): boolean {
+  if (parent === null) return false;
+  if (typeof parent.contains === "function") return parent.contains(child);
+  let cur: Node | null = child;
+  while (cur !== null) {
+    if (cur === parent) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+export function captureSheetOpener(): { el: HTMLElement | null; rowId: string | null } {
+  const active = document.activeElement as HTMLElement | null;
+  const remembered = consumeSheetOpener();
+  const el =
+    active !== null && active !== document.body && active !== document.documentElement
+      ? active
+      : (remembered?.el ?? null);
+  const rowId =
+    remembered?.rowId ??
+    (typeof el?.closest === "function" ? (el.closest("[data-live-id]")?.getAttribute?.("data-live-id") ?? null) : null);
+  return { el, rowId };
+}
+
+export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: string | null }, dialog: HTMLElement | null): void {
+  const afterActive = document.activeElement;
+  if (
+    afterActive !== null &&
+    afterActive !== document.body &&
+    afterActive !== document.documentElement &&
+    !inNode(dialog, afterActive)
+  ) {
+    return;
+  }
+  if (typeof document.querySelector === "function" && document.querySelector("dialog[open]") !== null) return;
+  const focusTarget = (el: HTMLElement | null): boolean => {
+    if (el === null || !el.isConnected) return false;
+    if (typeof el.closest === "function" && el.closest("[inert]") !== null) {
+      queueMicrotask(() => {
+        if (!el.isConnected) return;
+        if (typeof document.querySelector === "function" && document.querySelector("dialog[open]") !== null) return;
+        el.focus();
+      });
+      return true;
+    }
+    el.focus();
+    return true;
+  };
+  if (focusTarget(saved.el)) return;
+  if (saved.rowId !== null && typeof document.querySelector === "function") {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(saved.rowId) : saved.rowId;
+    if (focusTarget(document.querySelector<HTMLElement>(`[data-live-id="${escaped}"]`))) return;
+  }
+  focusViewTitle();
+}
 
 /** What a sheet's action is: its word, whether it may be pressed, whether it deletes, whether its answer is on its way (MK11). */
 export interface SheetAction {
@@ -78,7 +135,7 @@ export function Sheet({
     else shown.focus();
   };
   useLayoutEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
+    const saved = captureSheetOpener();
     const shown = dialog.current;
     if (shown === null) return;
     if (!shown.open) shown.showModal();
@@ -110,8 +167,7 @@ export function Sheet({
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
       if (shown.open) shown.close();
-      if (before !== null && before.isConnected) before.focus();
-      else focusViewTitle();
+      restoreSheetOpener(saved, shown);
     };
   }, []);
   useLayoutEffect(() => {

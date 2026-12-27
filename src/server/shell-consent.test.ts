@@ -3157,7 +3157,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`, { focus: true })).toBe(true);
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]')`), Boolean, 3000, "consent closed");
@@ -3274,7 +3274,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`, { focus: true })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-content iframe.app-frame[data-frame-state="shown"], iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md embedded frame drawn");
 
       // Push a history step for Beta.md in appB, go Back to Explorer on Alpha.md.
@@ -3531,7 +3531,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
           return orig(input, init);
         };
       })()`);
-      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`, { focus: true })).toBe(true);
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "consent shown");
       await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
@@ -3779,7 +3779,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
             return orig(input, init);
           };
         })()`);
-        expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`, { focus: true })).toBe(true);
         expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, `${label} read consent shown`);
         await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");

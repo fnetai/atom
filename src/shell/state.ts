@@ -316,8 +316,34 @@ export function bumpVisit(): number {
   return next;
 }
 
+/**
+ * PT7, UX4: remembers the opener of a sheet across `inert={modal}` commits (e.g. `Consent`,
+ * `StopAllAgents`) and menu-to-sheet handoffs (`Rename`, `Move`, `Delete`).
+ * State rule: set by `Shell` synchronously before `inert={modal}` commits (or when a menu opens
+ * a sheet); consumed and cleared by `Sheet` on mount (or cleared when `modal` closes unconsumed);
+ * always cleared on sign-out in `forget()` so a DOM reference never outlives a session.
+ */
+let rememberedSheetOpener: { el: HTMLElement | null; rowId: string | null } | null = null;
+
+export function rememberSheetOpener(el: Element | null | undefined): void {
+  const htmlEl = el instanceof HTMLElement && el !== document.body && el !== document.documentElement ? el : null;
+  const rowId = htmlEl?.closest?.("[data-live-id]")?.getAttribute?.("data-live-id") ?? null;
+  rememberedSheetOpener = htmlEl !== null || rowId !== null ? { el: htmlEl, rowId } : null;
+}
+
+export function consumeSheetOpener(): { el: HTMLElement | null; rowId: string | null } | null {
+  const hit = rememberedSheetOpener;
+  rememberedSheetOpener = null;
+  return hit;
+}
+
+export function clearSheetOpener(): void {
+  rememberedSheetOpener = null;
+}
+
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
+  clearSheetOpener();
   frameHooks.cancelOpenings?.();
   frameHooks.teardown?.();
   nameHooks.forget?.();

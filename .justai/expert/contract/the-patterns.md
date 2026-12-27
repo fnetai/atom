@@ -36,7 +36,4 @@ and records what is **not yet** true.
 - **PT4 (Failing):** `resolveAppsForAtom` (`src/shell/opening.ts`) returns `[]` on `500` or offline failures, causing views to show `"No app opens this type."` instead of a retryable failure.
 - **PT6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.
 - **PT7 (Focus):**
-  - `inert={modal}` (`src/shell/views/shell.tsx`) is applied in the same commit that mounts a `Sheet`, so `document.activeElement` is already `document.body` when `Sheet` captures it; closing a sheet can lose its opener.
-  - Phone action menus do not yet restore focus to their `"…"` trigger after closing, renaming, or moving to Bin; desktop rename does not yet return focus to its row.
-  - Forward into an app, failed Forward, and `Don’t allow` do not yet guarantee focus lands on a surviving row instead of `document.body`.
   - Focus mode itself (showing one folder alone) is not yet built; see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`.

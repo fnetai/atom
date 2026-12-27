@@ -14,6 +14,7 @@ import {
   captureActionPress,
   changeable,
   focusRow,
+  listedOf,
   loadChangingActions,
   selectionTargets,
   tell,
@@ -25,6 +26,7 @@ import {
 } from "./changing";
 export { actionDialog, atomMenu, type ActionDialogState, type AtomActionTarget, type AtomMenuState };
 import { isFolder, isProtectedFolder, readable } from "./kinds";
+import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
 import { atomsOpen, chosenAtom, chosenId, me, notice, way, type App, type AtomSeen } from "./state";
@@ -160,7 +162,17 @@ export function closeAtomMenu(restoreFocus = false, recoverFocus = false): void 
   const prev = atomMenu.value;
   atomMenu.value = null;
   if (restoreFocus && prev?.returnFocus && prev.returnFocus.isConnected) {
-    prev.returnFocus.focus({ preventScroll: true });
+    const target = prev.returnFocus;
+    const focusNow = () => {
+      if (target.isConnected && document.querySelector("dialog[open]") === null) {
+        target.focus({ preventScroll: true });
+      }
+    };
+    if (document.querySelector("dialog[open]") !== null) {
+      setTimeout(focusNow);
+    } else {
+      focusNow();
+    }
     return;
   }
   if (recoverFocus) {
@@ -532,6 +544,10 @@ export async function executeMoveToBin(
       const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
       const failures: string[] = [];
       let steppedUpTarget: AtomActionTarget | null = null;
+      const firstParentId = targets[0]?.path.at(-2)?.id ?? targets[0]?.atom.parent_id ?? null;
+      const beforeIds = firstParentId !== null ? (listedOf.get(firstParentId) ?? []).map(a => a.id) : [];
+      const removedIds = new Set<string>();
+      let phoneFallbackId: string | null = null;
 
       for (const target of targets) {
         if (!active.still()) return;
@@ -540,6 +556,11 @@ export async function executeMoveToBin(
         if (!active.still()) return;
         if ("bin" in res) {
           binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
+          removedIds.add(target.atom.id);
+          if (phoneFallbackId === null && parentId !== null && parentId === firstParentId && beforeIds.length > 0) {
+            const remaining = (listedOf.get(parentId) ?? []).filter(a => !removedIds.has(a.id)).map(a => a.id);
+            phoneFallbackId = nextSurvivingId(target.atom.id, beforeIds, remaining);
+          }
           tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
           if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
             steppedUpTarget = target;
@@ -570,8 +591,19 @@ export async function executeMoveToBin(
           steppedUpTarget.path.slice(0, -1) as AtomSeen[],
         );
       } else if (binned.length > 0) {
-        // MK9: keep keyboard focus on the surviving neighbour row (or the pane when the folder is now empty), never body.
-        focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+        // MK9, PT7: keep keyboard focus on the surviving neighbour (phone "…" button, desktop row), or pane/title when empty.
+        if (!atomsWide.value && phoneFallbackId !== null) {
+          const targetId = phoneFallbackId;
+          setTimeout(() => {
+            const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
+            const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
+            if (dots) dots.focus({ preventScroll: false });
+            else if (row) row.focus({ preventScroll: false });
+            else focusRow(null);
+          });
+        } else {
+          focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+        }
       }
       if (binned.length > 0) {
         showBinToast(binned);

@@ -1339,8 +1339,19 @@ function clearReopenNotice(onlyFailure = false): void {
 }
 
 function focusAtomsFallback(): void {
-  if (atomsWide.value && !atomsOpen.value && !atomsBin.value && opened.value?.embedded !== false) requestFocusChosenRow();
-  else if (typeof document !== "undefined") {
+  if (atomsWide.value && !atomsOpen.value && !atomsBin.value && opened.value?.embedded !== false) {
+    requestFocusChosenRow();
+    if (typeof document !== "undefined") {
+      setTimeout(() => {
+        const cur = document.activeElement;
+        if (cur !== null && cur !== document.body && cur !== document.documentElement) return;
+        const cid = chosenId.value;
+        const row = cid !== null ? document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(cid)}"]`) : null;
+        if (row !== null) row.focus({ preventScroll: true });
+        else focusViewTitle();
+      });
+    }
+  } else if (typeof document !== "undefined") {
     setTimeout(() => {
       const cur = document.activeElement;
       if (!cur || cur === document.body || cur === document.documentElement) focusViewTitle();

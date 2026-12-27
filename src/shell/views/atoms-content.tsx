@@ -23,7 +23,7 @@ import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { isFolder } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
-import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
+import { chosenAtom, currentVisit, frameLeft, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Pane, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { DraftBar } from "../ui/draft-bar";
@@ -323,6 +323,15 @@ export function AtomsOpenSurface() {
 
   useEffect(() => {
     if (target !== null) scheduleExplorerContent(target, true);
+  }, [target?.id]);
+
+  // PT7, UX4: Forward or interactive open into the Open surface ends focus on a real control, never document.body.
+  useEffect(() => {
+    if (currentVisit() <= 1) return;
+    const cur = document.activeElement;
+    if (cur === null || cur === document.body || cur === document.documentElement) {
+      document.querySelector<HTMLElement>(".open-surface .explorer-back")?.focus({ preventScroll: true });
+    }
   }, [target?.id]);
 
   const { atoms } = currentFolderAtoms();

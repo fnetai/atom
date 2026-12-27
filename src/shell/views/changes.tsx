@@ -95,7 +95,7 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
 }
 
 /** MK5: `atom` renamed. */
-export function RenameSheet({ atom, path, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void }) {
+export function RenameSheet({ atom, path, onClose, afterRename }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void; afterRename?: (renamedId: string) => void }) {
   const shown = nameOf(atom);
   const [base, setBase] = useState(atom);
   const [name, setName] = useState(atom.name);
@@ -137,7 +137,8 @@ export function RenameSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
     syncDocumentTitle();
     announce(`Renamed to “${asShown(nameOf(renamed.atom))}”.`);
     onClose();
-    focusRow("inspector:rename");
+    if (afterRename !== undefined) afterRename(renamed.atom.id);
+    else focusRow("inspector:rename");
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (

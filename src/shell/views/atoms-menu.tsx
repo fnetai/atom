@@ -22,7 +22,7 @@ import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
 import { nameOf, rowByOf } from "../names";
-import { atomsOpen, way, type AtomSeen } from "../state";
+import { atomsOpen, rememberSheetOpener, way, type AtomSeen } from "../state";
 import { ActionMenu, type ActionMenuGroup } from "../ui/action-menu";
 import { Chevron, List, Waiting } from "../ui/components";
 import { Row } from "../ui/row";
@@ -234,6 +234,7 @@ function toMenuGroups(
   targets: readonly AtomActionTarget[],
   groups: readonly ResolvedActionGroup[],
   onAbout?: (target: AtomActionTarget) => void,
+  opener?: HTMLElement | null,
 ): ActionMenuGroup[] {
   return groups.map(group => ({
     id: group.id,
@@ -244,6 +245,7 @@ function toMenuGroups(
       danger: item.danger,
       dataAction: item.id,
       onSelect: () => {
+        if (item.id === "rename" || item.id === "move") rememberSheetOpener(opener);
         void runAtomAction(item.id, targets, { onAbout });
       },
       ...(item.openWith !== undefined && item.openWith.length >= 2
@@ -284,7 +286,7 @@ function DesktopAtomMenu({
     <ActionMenu
       label={targets.length === 1 ? `Actions for ${plainShown(nameOf(targets[0]!.atom))}` : `Actions for ${targets.length} items`}
       anchor={anchor}
-      groups={toMenuGroups(targets, groups, onAbout)}
+      groups={toMenuGroups(targets, groups, onAbout, atomMenu.value?.returnFocus ?? null)}
       onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
@@ -319,11 +321,30 @@ function PhoneAtomMenu({
         title,
         subtitle: sub || undefined,
       }}
-      groups={toMenuGroups(targets, groups, onAbout)}
+      groups={toMenuGroups(targets, groups, onAbout, atomMenu.value?.returnFocus ?? null)}
       onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
   );
+}
+
+function focusPhoneRowDots(id: string): void {
+  let tries = 0;
+  const look = () => {
+    const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
+    const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
+    if (dots) {
+      dots.focus({ preventScroll: false });
+      return;
+    }
+    if (row) {
+      row.focus({ preventScroll: false });
+      return;
+    }
+    if (++tries < 20) setTimeout(look, 25);
+    else focusRow(null);
+  };
+  setTimeout(look);
 }
 
 /**
@@ -407,7 +428,12 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
       ) : null}
 
       {dlg?.kind === "rename" ? (
-        <RenameSheet atom={dlg.target.atom} path={dlg.target.path} onClose={closeOwn(dlg)} />
+        <RenameSheet
+          atom={dlg.target.atom}
+          path={dlg.target.path}
+          onClose={closeOwn(dlg)}
+          afterRename={id => (atomsWide.value ? focusRow(id) : focusPhoneRowDots(id))}
+        />
       ) : null}
       {dlg?.kind === "move" ? (
         <MoveSheet atom={dlg.target.atom} path={dlg.target.path} onClose={closeOwn(dlg)} />
