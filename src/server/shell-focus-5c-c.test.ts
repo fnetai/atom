@@ -303,11 +303,11 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
       expect(grouped.insideHead).toBe("Renovation");
       expect(grouped.insideText).toContain("Budget Plan.md");
       expect(grouped.insideText).not.toContain("Budget Shed.md");
-      expect(grouped.everyHead).toBe("Everywhere");
+      expect(grouped.everyHead).toBe("Everywhere else");
       expect(grouped.everyText).toContain("Budget Shed.md");
       expect(grouped.bodies.at(-1)).toEqual({ q: "Budget", first_in: renovationId });
 
-      // Simulate inside: 0, inside_more: true -> shows "More matches may exist in this folder" and never "Nothing matches".
+      // Simulate inside: 0, inside_more: true -> single status hint beside listbox, never inside it, and never "Nothing matches".
       await p.evaluate(`(() => {
         window.__searchBodies = [];
         window.fetch = (...args) => {
@@ -316,14 +316,16 @@ describe.skipIf(chrome === null)("Focus 5c (c) views, Phone, AppView, + New, and
             const parsed = JSON.parse(args[1].body);
             window.__searchBodies.push(parsed);
             if (parsed.first_in) {
-              return Promise.resolve(new Response(JSON.stringify({ atoms: [], inside: 0, inside_more: true, more: false }), { status: 200, headers: { "content-type": "application/json" } }));
+              return Promise.resolve(new Response(JSON.stringify({ atoms: [], inside: 0, inside_more: true, more: true }), { status: 200, headers: { "content-type": "application/json" } }));
             }
           }
           return window.__origFetch5cc(...args);
         };
       })()`);
       await setInput(p, ".find-input", "UnseenMatch");
-      expect(await p.until(`document.querySelector('[aria-labelledby="find-group-inside"]')?.textContent.includes("More matches may exist in this folder") === true`)).toBe(true);
+      expect(await p.until(`document.querySelector(".find-box > .find-hint[role='status']")?.textContent.trim() === "There may be more. Type more of the name."`)).toBe(true);
+      expect(await p.evaluate<number>(`document.querySelectorAll(".find-box > .find-hint[role='status']").length`)).toBe(1);
+      expect(await p.evaluate<number>(`document.querySelectorAll("#find-listbox [role='status']").length`)).toBe(0);
       expect(await p.evaluate<boolean>(`document.querySelector(".find-body .empty") === null`)).toBe(true);
 
       // Simulate 404 on first_in -> ends Focus and retries once without first_in.

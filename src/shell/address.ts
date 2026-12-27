@@ -650,10 +650,6 @@ export function refocusPending(): void {
   }
   if (target) {
     pendingFocus = false;
-    const cur = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
-    if (cur !== null && cur.closest?.('[data-list-id], [role="treeitem"], [data-col-id], [data-tile-id], [role="menu"], dialog[open]') !== null) {
-      return;
-    }
     target.focus({ preventScroll: true });
   }
 }

@@ -263,28 +263,11 @@ export function Find() {
       }).then(async answer => {
         if (gone || activeController.signal.aborted || answer.aborted || me.value === null || me.value.id !== who) return;
         if (searchFirstIn !== null && answer.status === 404) {
-          // SR11: the focused folder is gone or unreadable; end Focus calmly and retry once without `first_in`.
-          endFocusGone();
-          const retry = await api<{ atoms: SearchAtom[]; more: boolean }>("/api/v1/search", {
-            method: "POST",
-            body: { q: trimmed },
-            signal: activeController.signal,
-          });
-          if (gone || activeController.signal.aborted || retry.aborted || me.value === null || me.value.id !== who) return;
-          setBusy(false);
-          setFoundFor(trimmed);
+          // SR11: the focused folder is gone or unreadable; ending Focus clears `firstInId` so the effect searches once without it.
           setFoundInside(null);
           setFoundFolderName(null);
           setInsideMore(false);
-          if (retry.ok && retry.data !== null) {
-            setFoundAtoms(retry.data.atoms);
-            setMore(retry.data.more);
-            setError(null);
-          } else {
-            setFoundAtoms([]);
-            setMore(false);
-            setError({ text: said((retry.data as { error?: string } | null)?.error), retryable: retry.status === 0 || retry.status === 429 || retry.status >= 500 });
-          }
+          endFocusGone();
           return;
         }
         setBusy(false);
@@ -475,7 +458,7 @@ export function Find() {
     }
   };
 
-  const groups: Array<{ id: FindItem["group"]; label: string; entries: Array<{ item: FindItem; index: number }>; insideMoreNote?: boolean }> = [];
+  const groups: Array<{ id: FindItem["group"]; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
   const groupDefs: ReadonlyArray<readonly [FindItem["group"], string]> =
     foundInside !== null
       ? [
@@ -483,7 +466,7 @@ export function Find() {
           ["actions", "Actions"],
           ["apps", "Apps"],
           ["inside", foundFolderName ?? (focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : "This folder")],
-          ["everywhere", "Everywhere"],
+          ["everywhere", "Everywhere else"],
         ]
       : [
           ["places", "Places"],
@@ -493,9 +476,7 @@ export function Find() {
         ];
   for (const [id, label] of groupDefs) {
     const entries = items.map((item, index) => ({ item, index })).filter(({ item }) => item.group === id);
-    if (entries.length > 0 || (id === "inside" && insideMore)) {
-      groups.push({ id, label, entries, insideMoreNote: id === "inside" && insideMore });
-    }
+    if (entries.length > 0) groups.push({ id, label, entries });
   }
 
   return (
@@ -557,29 +538,22 @@ export function Find() {
           <div id={LISTBOX_ID} role="listbox" aria-label="Search results" class="find-results">
             {groups.map(group => (
               <Section key={group.id} id={`find-group-${group.id}`} title={group.label} options>
-                {group.entries.length > 0 ? (
-                  <ul class="list" role="presentation">
-                    {group.entries.map(({ item, index }) => (
-                      <Row
-                        key={item.key}
-                        id={optionId(item)}
-                        option
-                        title={item.title}
-                        detail={item.detail}
-                        below={item.below}
-                        kind={item.kind}
-                        icon={item.icon}
-                        state={index === safeActive ? "focus" : undefined}
-                        onClick={() => choose(item)}
-                      />
-                    ))}
-                  </ul>
-                ) : null}
-                {group.insideMoreNote ? (
-                  <p class="find-hint" role="status">
-                    More matches may exist in this folder — type a longer name to narrow it down.
-                  </p>
-                ) : null}
+                <ul class="list" role="presentation">
+                  {group.entries.map(({ item, index }) => (
+                    <Row
+                      key={item.key}
+                      id={optionId(item)}
+                      option
+                      title={item.title}
+                      detail={item.detail}
+                      below={item.below}
+                      kind={item.kind}
+                      icon={item.icon}
+                      state={index === safeActive ? "focus" : undefined}
+                      onClick={() => choose(item)}
+                    />
+                  ))}
+                </ul>
               </Section>
             ))}
           </div>
@@ -591,9 +565,9 @@ export function Find() {
           ) : null}
         </div>
         {!busy && trimmed === "" ? <p class="find-hint">Type a name to search your atoms.</p> : null}
-        {!busy && more ? (
+        {!busy && (more || insideMore) ? (
           <p class="find-hint" role="status">
-            More matches exist — type a longer name to narrow it down.
+            {insideMore ? "There may be more. Type more of the name." : "More matches exist — type a longer name to narrow it down."}
           </p>
         ) : null}
       </div>
