@@ -768,7 +768,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // "…" menu opens in top layer aligned to its button, non-bold, hit-testable, closes on outside press.
     await size(900, 800);
     await page!.go(`${origin}/atoms/${ids.deep}`);
-    expect(await page!.until(`document.querySelector(".main .crumbs .crumb-more") !== null`)).toBe(true);
+    // Measured in the view's own bar, not in the one that waits for it.
+    expect(await page!.until(`document.querySelector(".atoms-view-waiting") === null && document.querySelector(".main .crumbs .crumb-more") !== null`)).toBe(true);
     const moreBtnBox = (await box(".main .crumbs .crumb-more"))!;
     expect(await clickWhen(page!, `document.querySelector(".main .crumbs .crumb-more")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atom-menu") !== null && document.querySelector(".atom-menu-item") !== null`)).toBe(true);

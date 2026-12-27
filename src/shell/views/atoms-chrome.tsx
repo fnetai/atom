@@ -703,6 +703,8 @@ export function AtomsBar({
               class="atoms-tool-btn"
               aria-label="More"
               title="More"
+              aria-haspopup="dialog"
+              aria-expanded={optionsOpen ? "true" : "false"}
               onClick={() => setOptionsOpen(true)}
             >
               <DotsIcon />

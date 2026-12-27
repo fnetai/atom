@@ -97,6 +97,17 @@ function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
   );
 }
 
+/**
+ * UX5: a view that has come brings its own bar in the place of the waiting view's. A menu or sheet
+ * open from that one closes with it, so it is opened again from the same button. Nothing is kept
+ * after that: where the new bar has no such button, it stays closed.
+ */
+function keepBarOpen(): void {
+  const name = document.querySelector('.main:has(.atoms-view-waiting) .top-bar button[aria-expanded="true"]')?.getAttribute("aria-label");
+  if (!name) return;
+  setTimeout(() => document.querySelector<HTMLElement>(`.main .top-bar button[aria-label="${CSS.escape(name)}"][aria-expanded="false"]`)?.click());
+}
+
 function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType & { prepare: () => Promise<ComponentType> } {
   let cached: ComponentType | null = null;
   let pending: Promise<ComponentType> | null = null;
@@ -124,7 +135,9 @@ function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => Comp
       let gone = false;
       void prepare().then(
         c => {
-          if (!gone) setComp(() => c);
+          if (gone) return;
+          keepBarOpen();
+          setComp(() => c);
         },
         () => {
           if (gone) return;

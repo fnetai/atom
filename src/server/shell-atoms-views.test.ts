@@ -2450,6 +2450,43 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     }
   }, 60_000);
 
+  test("UX5: a menu or sheet opened from the bar while its view still comes is open when the view is there", async () => {
+    const top = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "A folder with a long name to fold", type: "atom.folder" } })).id;
+    const inner = (await atom!.kernel.create({ parent_id: top, doc: { name: "Another folder with a long name", type: "atom.folder" } })).id;
+    const deep = (await atom!.kernel.create({ parent_id: inner, doc: { name: "The last folder with a long name", type: "atom.folder" } })).id;
+    const barButton = (name: string) => `document.querySelector('.main .top-bar button[aria-label="${name}"]')`;
+    const viewButton = (view: string) => `document.querySelector('.view-switch-btn[data-view="${view}"]')`;
+    try {
+      await setViewport(900, 800, { touch: false });
+      // A script Chrome still has in its memory is not held below.
+      await page!.send("Network.enable");
+      await page!.send("Network.setCacheDisabled", { cacheDisabled: true });
+      for (const [from, view] of [["tiles", "explorer"], ["tiles", "columns"], ["tiles", "list"], ["list", "tiles"]] as const) {
+        for (const [name, opens] of [["Earlier steps", ".atom-menu .atom-menu-item"], ["New", ".atom-menu .atom-menu-item"], ["More", "dialog[open]"]] as const) {
+          const at = `${from} to ${view}, ${name}`;
+          expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: from, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+          await page!.go(`${origin}/atoms/${deep}`);
+          expect([at, await page!.until(`document.querySelector(".atoms-view-waiting") === null && ${viewButton(from)}?.getAttribute("aria-pressed") === "true" && ${barButton("New")} !== null`)]).toEqual([at, true]);
+          // The view's own script is held, so what is pressed is pressed in the bar that waits for it.
+          await page!.send("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Script" }] });
+          expect([at, await clickWhen(page!, viewButton(view))]).toEqual([at, true]);
+          expect([at, await page!.until(`document.querySelector(".main .atoms-view-waiting") !== null && ${barButton(name)} !== null`)]).toEqual([at, true]);
+          expect([at, await clickWhen(page!, barButton(name))]).toEqual([at, true]);
+          expect([at, await page!.until(`${barButton(name)}?.getAttribute("aria-expanded") === "true"`)]).toEqual([at, true]);
+          expect([at, await page!.evaluate<boolean>(`document.querySelector(".main .atoms-view-waiting") !== null`)]).toEqual([at, true]);
+          await page!.send("Fetch.disable");
+          expect([at, await page!.until(`document.querySelector(".atoms-view-waiting") === null && document.querySelector(${JSON.stringify(opens)}) !== null && ${barButton(name)}?.getAttribute("aria-expanded") === "true"`)]).toEqual([at, true]);
+        }
+      }
+    } finally {
+      await page!.send("Fetch.disable").catch(() => {});
+      await page!.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+      await leaveAndRemove(top);
+    }
+  }, 60_000);
+
   test("UX4: a file far down its folder, opened from Home or Search, has its row in sight and the focus on the title, and the bar keeps still while it opens", async () => {
     const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "FarDown", type: "atom.folder" } })).id;
     let far = "";
