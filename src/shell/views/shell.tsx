@@ -11,7 +11,7 @@ import { go as goTo, refocusPending } from "../address";
 import { api } from "../api";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, atomsOpen, chosenApp, clearSheetOpener, closeFind, doorRoute, finding, me, notice, opened, openFind, place, rememberSheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
+import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
 import { lazyPart } from "../lazy-part";
@@ -261,14 +261,12 @@ export function Shell() {
   const ask = asking.value;
   const modal = ask !== null || finding.value;
   const sheetModal = modal || stopAllOpen.value;
-  const prevSheetModalRef = useRef(false);
+  const prevModal = useRef(false);
   // Capture the opener synchronously during render BEFORE Preact commits `inert={true}` to `.shell`.
-  if (sheetModal && !prevSheetModalRef.current && typeof document !== "undefined") {
-    rememberSheetOpener(document.activeElement);
-  } else if (!sheetModal && prevSheetModalRef.current) {
-    clearSheetOpener();
+  if (sheetModal !== prevModal.current) {
+    prevModal.current = sheetModal;
+    sheetOpener.current = sheetModal && typeof document !== "undefined" ? document.activeElement : null;
   }
-  prevSheetModalRef.current = sheetModal;
   return (
     <>
       <div class={wide ? (railed ? "shell wide rail" : "shell wide") : "shell narrow"} inert={modal}>

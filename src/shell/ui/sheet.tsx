@@ -3,7 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { focusViewTitle } from "../live";
-import { consumeSheetOpener } from "../state";
+import { sheetOpener } from "../state";
 import { Button } from "./components";
 
 function inNode(parent: HTMLElement | null, child: Element): boolean {
@@ -18,15 +18,17 @@ function inNode(parent: HTMLElement | null, child: Element): boolean {
 }
 
 export function captureSheetOpener(): { el: HTMLElement | null; rowId: string | null } {
-  const active = document.activeElement as HTMLElement | null;
-  const remembered = consumeSheetOpener();
-  const el =
-    active !== null && active !== document.body && active !== document.documentElement
-      ? active
-      : (remembered?.el ?? null);
+  const remembered = sheetOpener.current;
+  sheetOpener.current = null;
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const isEl = (x: Element | null): x is HTMLElement =>
+    x !== null &&
+    x !== document.body &&
+    x !== document.documentElement &&
+    (typeof HTMLElement === "undefined" || x instanceof HTMLElement);
+  const el = isEl(active) ? active : isEl(remembered) ? remembered : null;
   const rowId =
-    remembered?.rowId ??
-    (typeof el?.closest === "function" ? (el.closest("[data-live-id]")?.getAttribute?.("data-live-id") ?? null) : null);
+    typeof el?.closest === "function" ? (el.closest("[data-live-id]")?.getAttribute?.("data-live-id") ?? null) : null;
   return { el, rowId };
 }
 

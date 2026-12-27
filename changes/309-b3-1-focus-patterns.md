@@ -1,0 +1,4 @@
+- Dialog sheets now show their title by default, and destructive confirmations always display a clear heading.
+- Closing a sheet or menu now returns keyboard focus to the control that opened it (or the nearest surviving row), moving to Bin or renaming keeps focus on a surviving neighbour, and going back to Settings or You restores focus to the shown entry even when the sidebar held focus beforehand.
+- Sites keeps its host list mounted while loading another host on wide screens, preserving scroll position and focus.
+- Failed app lookups now report the failure with a Try again action instead of claiming no app opens the file, and are never cached; choosing Open with from a row menu keeps Back history to the list, focuses the permission notice button, and falls back cleanly on Don't allow.

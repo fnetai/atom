@@ -458,11 +458,9 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
   test("Sheet restores a remembered opener across inert={modal}, falls back to its row, then view title, and forget() clears it on sign-out", async () => {
     const { doc, root, trigger } = installDom();
     const STATE_MOD = "../shell/state.ts";
-    const { clearSheetOpener, consumeSheetOpener, forget, rememberSheetOpener } = (await import(STATE_MOD)) as {
-      clearSheetOpener: () => void;
-      consumeSheetOpener: () => { el: unknown; rowId: string | null } | null;
+    const { forget, sheetOpener } = (await import(STATE_MOD)) as {
       forget: () => void;
-      rememberSheetOpener: (el: unknown) => void;
+      sheetOpener: { current: unknown };
     };
     const prevHtml = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
     const prevQuerySelector = (doc as unknown as { querySelector?: unknown }).querySelector;
@@ -485,14 +483,14 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
     };
     try {
       // 1) Opener connected: restored even though activeElement fell to body before mount.
-      rememberSheetOpener(trigger);
+      sheetOpener.current = trigger;
       doc.body.focus();
       render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
       render(null, root);
       expect(doc.activeElement).toBe(trigger);
 
       // 2) Opener disconnected: falls back to its `[data-live-id]` row.
-      rememberSheetOpener(trigger);
+      sheetOpener.current = trigger;
       doc.body.focus();
       render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
       trigger.isConnected = false;
@@ -501,7 +499,7 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
 
       // 3) Both opener and row disconnected: falls back to view title.
       trigger.isConnected = true;
-      rememberSheetOpener(trigger);
+      sheetOpener.current = trigger;
       doc.body.focus();
       render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
       trigger.isConnected = false;
@@ -512,11 +510,11 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
 
       // 4) Sign-out (`forget()`) clears any unconsumed remembered opener.
       trigger.isConnected = true;
-      rememberSheetOpener(trigger);
+      sheetOpener.current = trigger;
       forget();
-      expect(consumeSheetOpener()).toBeNull();
+      expect(sheetOpener.current).toBeNull();
     } finally {
-      clearSheetOpener();
+      sheetOpener.current = null;
       if (prevQuerySelector !== undefined) (doc as unknown as { querySelector: unknown }).querySelector = prevQuerySelector;
       else delete (doc as unknown as { querySelector?: unknown }).querySelector;
       if (prevClosest !== undefined) (trigger as unknown as { closest: unknown }).closest = prevClosest;

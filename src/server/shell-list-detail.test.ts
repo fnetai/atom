@@ -224,11 +224,11 @@ describe("shared late focus rule (PA7, UX4)", () => {
       }) => boolean;
     };
     const { sheetOpen } = (await import(ANNOUNCE_MOD)) as { sheetOpen: { value: unknown } };
-    const { asking, finding, forget, noteLateFocusOrigin, pendingFocusChosen, pendingFocusListDetail } = (await import(STATE_MOD)) as {
+    const { asking, finding, forget, lateFocusOrigin, pendingFocusChosen, pendingFocusListDetail } = (await import(STATE_MOD)) as {
       asking: { value: unknown };
       finding: { value: boolean };
       forget: () => void;
-      noteLateFocusOrigin: (el: unknown) => void;
+      lateFocusOrigin: { current: unknown };
       pendingFocusChosen: { value: boolean };
       pendingFocusListDetail: { value: boolean };
     };
@@ -265,22 +265,22 @@ describe("shared late focus rule (PA7, UX4)", () => {
       active = sidebarBtn;
       expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(false);
       // Still on the element focused before navigation began -> allowed (UX4 Back to Settings/You).
-      noteLateFocusOrigin(sidebarBtn);
+      lateFocusOrigin.current = sidebarBtn;
       expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(true);
       expect(canApplyLateFocus({ fromStart: false, allowed: el => el === allowedBtn })).toBe(false);
       // User moved focus to another control during wait -> refused.
       active = new FakeEl("BUTTON");
       expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(false);
       // Detail pane is always blocked even if focus started there.
-      noteLateFocusOrigin(detailBtn);
+      lateFocusOrigin.current = detailBtn;
       active = detailBtn;
       expect(canApplyLateFocus({ blocked: el => el === detailBtn })).toBe(false);
-      noteLateFocusOrigin(null);
+      lateFocusOrigin.current = null;
       active = allowedBtn;
       expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(true);
 
       // Sign-out clears pending late-focus flags and origin.
-      noteLateFocusOrigin(sidebarBtn);
+      lateFocusOrigin.current = sidebarBtn;
       pendingFocusChosen.value = true;
       pendingFocusListDetail.value = true;
       forget();

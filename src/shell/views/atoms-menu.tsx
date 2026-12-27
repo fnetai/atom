@@ -22,7 +22,7 @@ import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
 import { nameOf, rowByOf } from "../names";
-import { atomsOpen, rememberSheetOpener, way, type AtomSeen } from "../state";
+import { atomsOpen, sheetOpener, way, type AtomSeen } from "../state";
 import { ActionMenu, type ActionMenuGroup } from "../ui/action-menu";
 import { Chevron, List, Waiting } from "../ui/components";
 import { Row } from "../ui/row";
@@ -245,7 +245,7 @@ function toMenuGroups(
       danger: item.danger,
       dataAction: item.id,
       onSelect: () => {
-        if (item.id === "rename" || item.id === "move") rememberSheetOpener(opener);
+        if (item.id === "rename" || item.id === "move") sheetOpener.current = opener ?? null;
         void runAtomAction(item.id, targets, { onAbout });
       },
       ...(item.openWith !== undefined && item.openWith.length >= 2

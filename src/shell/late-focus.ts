@@ -3,7 +3,7 @@
 // focus from a dialog, an editable field, or a control the person moved to after navigation began.
 
 import { sheetOpen } from "./announce";
-import { asking, finding, getLateFocusOrigin } from "./state";
+import { asking, finding, lateFocusOrigin } from "./state";
 
 /** True when `target` is an editable control (`<input>`, `<textarea>`, `<select>`, or contenteditable). */
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -43,7 +43,7 @@ export function canApplyLateFocus(opts: LateFocusOptions = {}): boolean {
   if (opts.blocked?.(active) === true) return false;
   if (opts.allowed?.(active) === true) return true;
   if (opts.fromStart !== false) {
-    const origin = getLateFocusOrigin();
+    const origin = lateFocusOrigin.current;
     if (origin !== null && active === origin) return true;
   }
   return false;

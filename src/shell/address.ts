@@ -11,7 +11,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, looking, me, nameHooks, noteLateFocusOrigin, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -344,7 +344,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   const now = bumpVisit();
   const who = me.value?.id ?? null;
   const first = now === 1 || !focus;
-  noteLateFocusOrigin(typeof document !== "undefined" ? document.activeElement : null);
+  lateFocusOrigin.current = typeof document !== "undefined" ? document.activeElement : null;
   pendingFocus = false;
   seeking.value = false;
   if (asking.value !== null) {
