@@ -283,6 +283,15 @@ describe.skipIf(chrome === null)("Focus frame-host geometry and phone empty-menu
       const base = await measure(p);
       expectInside(base, `${vp.width}x${vp.height} base`);
 
+      if (vp.width >= 820) {
+        await p.evaluate(`window.__fg.setTitle("Chapter 4 — Optics"); window.__fg.setBanners(false);`);
+        await nextFrames(p, 3);
+        const titled = await p.evaluate<{ scrollWidth: number; clientWidth: number }>(
+          `(() => { const el = document.querySelector(".focus-title-text"); return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }; })()`,
+        );
+        expect(titled.scrollWidth, `${vp.width}x${vp.height} Chapter 4 — Optics not truncated`).toBeLessThanOrEqual(titled.clientWidth + 1);
+      }
+
       await p.evaluate(`window.__fg.setTitle(${JSON.stringify(longTitle)}); window.__fg.setBanners(false);`);
       await nextFrames(p, 3);
       const wrapped = await measure(p);

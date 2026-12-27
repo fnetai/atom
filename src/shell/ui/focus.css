@@ -42,13 +42,18 @@
   border-radius: var(--radius-small);
 }
 
+.focus-title:has(.focus-title-btn) {
+  margin-inline-start: calc(-1 * var(--space-2));
+  overflow: visible;
+}
+
 .focus-title-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   max-width: 100%;
+  min-width: 0;
   min-height: var(--touch);
-  margin-inline-start: calc(-1 * var(--space-2));
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-small);
@@ -60,6 +65,10 @@
   line-height: var(--line-height);
   text-align: start;
   cursor: pointer;
+}
+
+.focus-title-btn > svg {
+  flex-shrink: 0;
 }
 
 .focus-title-btn:hover {
@@ -107,7 +116,7 @@
 }
 
 @media (max-width: 43.74em) {
-  .focus-title,
+  .focus-title:not(:has(.focus-title-btn)),
   .focus-title-text {
     white-space: normal;
     display: -webkit-box;
