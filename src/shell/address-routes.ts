@@ -1,17 +1,17 @@
 // SC2, LV7, SH4: non-Home route loaders (Waiting detail, Sites, Atoms) and live step-up helpers,
 // loaded lazily on demand so Home's entry chunk stays well under SH4's 150 KiB budget.
 
+import { batch } from "@preact/signals";
 import { addressOf, go, loadChunk, syncDocumentTitle, writeStep, _nav, type Step, type View } from "./address";
-import { announce } from "./announce";
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
-import { focusInside, focusOn, setFocus } from "./focus";
+import { focusInside, focusOn, setFocus, type FocusPair } from "./focus";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
 import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, seeking, site, way, type AtomSeen } from "./state";
-import { ASK_LINK_GONE, LEFT_FOCUS, LINK_GONE, said } from "./words";
+import { ASK_LINK_GONE, FOCUS_GONE, LEFT_FOCUS, LINK_GONE, said } from "./words";
 
 /**
  * SC4, SC5: a host under `gateway` that the one who signed in may get; null where none is there,
@@ -127,29 +127,32 @@ function closeStaleFrame(): void {
 }
 
 /** Single ending rule for Focus when an Atoms way is known: hold if the focused folder is on it, else end Focus. */
-function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { silentNotice?: boolean }): void {
-  const active = focusOn.value;
-  if (active === null) return;
-  if (atomsWay.some(a => a.id === active.id)) {
+export function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { silentNotice?: boolean; targetFocus?: FocusPair | null }): void {
+  const target = opts?.targetFocus !== undefined ? (opts.targetFocus ? { id: opts.targetFocus[0], who: opts.targetFocus[1] } : null) : focusOn.value;
+  if (target === null) {
+    setFocus(null);
+    return;
+  }
+  if (atomsWay.some(a => a.id === target.id)) {
+    setFocus([target.id, target.who]);
     focusInside.current = {
-      id: active.id,
+      id: target.id,
       place: {
-        id: way.value.at(-1)?.id ?? active.id,
+        id: way.value.at(-1)?.id ?? target.id,
         chosen: chosenId.value,
         open: atomsOpen.value,
       },
     };
     return;
   }
-  const endedId = active.id;
-  const endedWho = active.who;
+  const endedId = target.id;
+  const endedWho = target.who;
   const returnTo = focusInside.current?.id === endedId ? focusInside.current.place : null;
   const prev = _nav.trail.get(_nav.nowPos() - 1);
   const canBack = prev !== undefined && prev.focus === endedId && prev.path.startsWith("/atoms") && prev.path !== "/atoms/bin";
   setFocus(null);
   writeStep("replace", location.pathname, { ..._nav.stepOf(history.state), focus: null }, location.pathname + location.search + location.hash);
   if (!opts?.silentNotice) {
-    announce("Left Focus");
     notice.value = {
       text: LEFT_FOCUS,
       tone: "info",
@@ -175,7 +178,7 @@ function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { silentNoti
 }
 
 /** UX9, SC1, SC2: loads Atoms' first level and/or the way to an atom for `/atoms`, `/atoms/bin`, and `/atoms/<id>`. */
-export async function showAtoms(view: { place: "atoms"; id: string | null; bin?: boolean }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
+export async function showAtoms(view: { place: "atoms"; id: string | null; bin?: boolean }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void, targetFocus?: FocusPair | null): Promise<void> {
   const alive = () => isCurrentNav(now, who);
   if (view.bin === true) {
     atomsBin.value = true;
@@ -218,12 +221,14 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
   if (canonical !== location.pathname) writeStep("replace", canonical, _nav.stepOf(history.state));
   if (view.id === null) {
     // My Atoms alone: `/atoms` is what is in it.
-    way.value = mineOnly.value ? [levels.value!.mine!] : [];
-    const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
-    chosenId.value = nextChosen;
-    if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
-    atomsOpen.value = step.open === true;
-    reconcileFocusForWay(way.value);
+    batch(() => {
+      way.value = mineOnly.value ? [levels.value!.mine!] : [];
+      const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
+      chosenId.value = nextChosen;
+      if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
+      atomsOpen.value = step.open === true;
+      reconcileFocusForWay(way.value, { targetFocus });
+    });
     finish(first);
     return;
   }
@@ -240,21 +245,59 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     if (!alive()) return;
     _nav.clearPendingFocus();
     if (loaded === "unreachable" || loaded === null) {
+      if (loaded === null) {
+        const active = targetFocus !== undefined ? (targetFocus ? { id: targetFocus[0], who: targetFocus[1] } : null) : focusOn.value;
+        if (active !== null && view.id !== active.id) {
+          const fallback = await wayTo(active.id);
+          if (!alive()) return;
+          if (fallback === "unreachable") {
+            seeking.value = false;
+            notice.value = { text: said("network.failed"), tone: "failure" };
+            finish(first);
+            return;
+          }
+          if (fallback !== null) {
+            batch(() => {
+              way.value = fallback;
+              chosenId.value = null;
+              chosenAtom.value = null;
+              atomsOpen.value = false;
+              inspecting.value = false;
+              looking.value = false;
+              writeStep("replace", addressOf({ place: "atoms", id: active.id }), { pos: _nav.position() });
+              reconcileFocusForWay(fallback, { targetFocus: [active.id, active.who], silentNotice: true });
+              notice.value = { text: LINK_GONE, tone: "info" };
+            });
+            seeking.value = false;
+            finish(first);
+            return;
+          }
+        }
+      }
       seeking.value = false;
       pendingOpenMode.value = null;
       if (loaded === null || (opened.value !== null && opened.value.atom.id !== id)) closeStaleFrame();
       // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
-      way.value = loaded === null && mineOnly.value ? [levels.value!.mine!] : [];
-      chosenId.value = null;
-      chosenAtom.value = null;
-      atomsOpen.value = false;
-      inspecting.value = false;
-      looking.value = false;
-      if (loaded === null) {
-        writeStep("replace", "/atoms", { pos: _nav.position() });
-        reconcileFocusForWay(way.value, { silentNotice: true });
-      }
-      notice.value = loaded === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
+      batch(() => {
+        way.value = loaded === null && mineOnly.value ? [levels.value!.mine!] : [];
+        chosenId.value = null;
+        chosenAtom.value = null;
+        atomsOpen.value = false;
+        inspecting.value = false;
+        looking.value = false;
+        if (loaded === null) {
+          const active = targetFocus !== undefined ? (targetFocus ? { id: targetFocus[0], who: targetFocus[1] } : null) : focusOn.value;
+          if (active !== null && !way.value.some(a => a.id === active.id)) {
+            setFocus(null);
+            writeStep("replace", "/atoms", { pos: _nav.position(), focus: null });
+            notice.value = { text: FOCUS_GONE, tone: "info" };
+            return;
+          }
+          writeStep("replace", "/atoms", { pos: _nav.position() });
+          reconcileFocusForWay(way.value, { targetFocus, silentNotice: true });
+        }
+        notice.value = loaded === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
+      });
       finish(first);
       return;
     }
@@ -279,32 +322,35 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     !isFolder(target) &&
     !isProtectedFolder(target, targetParent) &&
     step.app !== undefined;
-  if (directFileLink) {
-    // SC1: a direct link to a file opens it for reading with its parent folder as the place, so Back leads to the folder.
-    way.value = found.length > 1 ? found.slice(0, -1) : found;
-    chosenId.value = target.id;
-    chosenAtom.value = target;
-    atomsOpen.value = true;
-  } else if (desktopFileAbout) {
-    // Part 6a: opening a file's Info on desktop/tablet selects it in its parent folder with Info panel open.
-    way.value = found.length > 1 ? found.slice(0, -1) : found;
-    chosenId.value = target.id;
-    chosenAtom.value = target;
-    atomsOpen.value = false;
-  } else if (desktopFileReopen) {
-    // UX11: keep the file chosen in its parent folder while reopening its app step so the
-    // drawn frame and pane remain intact until the new frame actually opens.
-    way.value = found.length > 1 ? found.slice(0, -1) : found;
-    chosenId.value = target.id;
-    chosenAtom.value = target;
-    atomsOpen.value = step.open === true || !atomsWide.value;
-  } else {
-    way.value = found;
-    const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
-    chosenId.value = nextChosen;
-    if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
-    atomsOpen.value = step.open === true;
-  }
+  batch(() => {
+    if (directFileLink) {
+      // SC1: a direct link to a file opens it for reading with its parent folder as the place, so Back leads to the folder.
+      way.value = found.length > 1 ? found.slice(0, -1) : found;
+      chosenId.value = target.id;
+      chosenAtom.value = target;
+      atomsOpen.value = true;
+    } else if (desktopFileAbout) {
+      // Part 6a: opening a file's Info on desktop/tablet selects it in its parent folder with Info panel open.
+      way.value = found.length > 1 ? found.slice(0, -1) : found;
+      chosenId.value = target.id;
+      chosenAtom.value = target;
+      atomsOpen.value = false;
+    } else if (desktopFileReopen) {
+      // UX11: keep the file chosen in its parent folder while reopening its app step so the
+      // drawn frame and pane remain intact until the new frame actually opens.
+      way.value = found.length > 1 ? found.slice(0, -1) : found;
+      chosenId.value = target.id;
+      chosenAtom.value = target;
+      atomsOpen.value = step.open === true || !atomsWide.value;
+    } else {
+      way.value = found;
+      const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
+      chosenId.value = nextChosen;
+      if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
+      atomsOpen.value = step.open === true;
+    }
+    reconcileFocusForWay(found, { targetFocus });
+  });
   if (step.app !== undefined) {
     try {
       const m = await import("./opening");
@@ -314,7 +360,6 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     }
     if (!alive()) return;
   }
-  reconcileFocusForWay(found);
   seeking.value = false;
   finish(first);
 }
@@ -369,7 +414,6 @@ export function stepUpFromGone(
   if (delta > 0) {
     _nav.setPendingLiveNotice(message);
     _nav.setSuppressNextMove(true);
-    if (clearFocus) syncDocumentTitle();
     history.go(-delta);
     return;
   }
@@ -378,7 +422,6 @@ export function stepUpFromGone(
     // so neither the gone atom/ancestor nor any overlay over it remains one step behind in Back history.
     _nav.setPendingReplace({ target, message, nextWay, ...(clearFocus ? { focus: null } : {}) });
     _nav.setSuppressNextMove(true);
-    if (clearFocus) syncDocumentTitle();
     history.go(-goneSteps);
     return;
   }

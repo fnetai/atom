@@ -174,7 +174,7 @@ export function here(): View {
 }
 
 const hereUrl = () => location.pathname + location.search + location.hash;
-const curPair = (): FocusPair | null => (focusOn.value ? [focusOn.value.id, focusOn.value.who] : null);
+const stepFocus = (step: StepInput, now: Step): FocusPair | null => (step.focus !== undefined ? step.focus : (now.focus ?? null));
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
 const same = (a: StepInput, b: StepInput) =>
   (a.about === true) === (b.about === true) &&
@@ -207,7 +207,7 @@ function recordTrail(pos: number, path: string, step: Step): void {
 /** Single history step-writer: carries `focus` unless explicitly set or cleared (`null`). */
 export function writeStep(mode: "replace" | "push", path: string, step: StepInput, url = path, scroll?: Scrolls): Step {
   const now = stepOf(history.state);
-  const carry = step.focus !== undefined ? step.focus : (now.focus ?? curPair());
+  const carry = stepFocus(step, now);
   const next: Step = { ...step } as Step;
   if (carry) next.focus = carry;
   else delete next.focus;
@@ -252,7 +252,7 @@ export function go(view: View, step: StepInput = {}, focus = true, direction: Mo
   // A change not drawn yet is made at the address it was for, before the address changes.
   settle();
   const now = stepOf(history.state);
-  const f = step.focus !== undefined ? step.focus : (curPair() ?? now.focus ?? null);
+  const f = stepFocus(step, now);
   const next: StepInput = { ...step, focus: f };
   if (view.place === "atoms" && view.id === null && view.bin !== true && f !== null) {
     const last = focusInside.current?.id === f[0] ? focusInside.current.place : null;
@@ -263,16 +263,15 @@ export function go(view: View, step: StepInput = {}, focus = true, direction: Mo
     }
   }
   const address = addressOf(view);
-  const written =
-    address === location.pathname && same(now, next)
-      ? writeStep("replace", address, { ...now, ...next })
-      : writeStep("push", address, { ...next, from: location.pathname, pos: ++position, ...(direction === "down" ? { down: true } : {}) }, address, scroll);
-  const shownStep = next as Step;
-  if (written.focus) shownStep.focus = written.focus;
-  else delete shownStep.focus;
+  if (address === location.pathname && same(now, next)) {
+    writeStep("replace", address, { ...now, ...next });
+  } else {
+    const sameF = (now.focus?.[0] ?? null) === (f?.[0] ?? null);
+    writeStep("push", address, { ...next, ...(sameF ? { from: location.pathname } : {}), pos: ++position, ...(direction === "down" ? { down: true } : {}) }, address, scroll);
+  }
   move(direction, () => {
     before?.();
-    return show(view, shownStep, focus);
+    return show(view, next as Step, focus);
   });
 }
 
@@ -280,11 +279,8 @@ export function go(view: View, step: StepInput = {}, focus = true, direction: Mo
 export function replaceView(view: View, step: StepInput = {}, focus = false): void {
   settle();
   const address = addressOf(view);
-  const written = writeStep("replace", address, { ...stepOf(history.state), ...step });
-  const shownStep: Step = { ...step } as Step;
-  if (written.focus) shownStep.focus = written.focus;
-  else delete shownStep.focus;
-  void show(view, shownStep, focus);
+  writeStep("replace", address, { ...stepOf(history.state), ...step });
+  void show(view, step as Step, focus);
 }
 
 /**
@@ -295,14 +291,13 @@ export function up(view: View, slide?: boolean): void {
   settle();
   const address = addressOf(view);
   const now = stepOf(history.state);
-  const prev = trail.get((now.pos ?? position) - 1);
-  if (now.from === address && !stepped(now) && (prev ? prev.focus === (now.focus?.[0] ?? null) : !now.focus)) {
+  if (now.from === address && !stepped(now)) {
     history.back();
     return;
   }
-  const written = writeStep("replace", address, { pos: position });
+  writeStep("replace", address, { pos: position });
   const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity" || view.place === "vault" || view.place === "you" || view.place === "settings");
-  move(upSlide ? "up" : null, () => show(view, written.focus ? { focus: written.focus } : {}));
+  move(upSlide ? "up" : null, () => show(view, {}));
 }
 
 /** Goes back a step where this one is of the history, else to the view with no such step. */
@@ -362,30 +357,36 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
   return cachedRoutes;
 }
 
+function syncPath(view: View): void {
+  const a = addressOf(view);
+  if (a !== location.pathname) writeStep("replace", a, stepOf(history.state));
+}
+
+function resolveStepFocus(who: string | null, fromPop: boolean, fromLoad: boolean): FocusPair | null {
+  const st = stepOf(history.state);
+  const has = "focus" in st && st.focus !== undefined;
+  const next = has ? validFocus(st.focus, who) : !fromPop && fromLoad ? readStoredFocus(who) : null;
+  if ((has && next === null) || (!has && next !== null)) {
+    writeStep("replace", location.pathname, { ...st, focus: next }, hereUrl());
+  }
+  return next;
+}
+
 /**
  * Shows the view an address says, with what its step holds. What it shows is asked anew (SC2):
  * an atom and each atom above it; one that is not there, or that the one who signed in may not
  * see, or under one they may not see, shows Atoms' first level, saying so, with the same words.
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
-function syncPath(view: View): void {
-  const a = addressOf(view);
-  if (a !== location.pathname) writeStep("replace", a, stepOf(history.state));
-}
-
-function syncStepFocus(step: Step, who: string | null, fromPop: boolean, fromLoad: boolean): void {
-  const has = "focus" in step && step.focus !== undefined;
-  const next = has ? validFocus(step.focus, who) : !fromPop && fromLoad ? readStoredFocus(who) : null;
-  setFocus(next);
-  if ((has && next === null) || (!has && next !== null)) {
-    writeStep("replace", location.pathname, { ...stepOf(history.state), focus: next }, hereUrl());
-  }
-}
-
 export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false, fromLoad = false): Promise<void> {
+  const af = focusOn.value;
+  if (af !== null && place.value === "atoms" && !atomsBin.value && way.value.some(a => a.id === af.id)) {
+    focusInside.current = { id: af.id, place: { id: way.value.at(-1)!.id, chosen: chosenId.value, open: atomsOpen.value } };
+  }
   const now = bumpVisit();
   const who = me.value?.id ?? null;
-  syncStepFocus(step, who, fromPop, fromLoad);
+  const nextFocus = resolveStepFocus(who, fromPop, fromLoad);
+  if (view?.place !== "atoms" || view.bin === true) setFocus(nextFocus);
   const first = now === 1 || !focus;
   lateFocusOrigin.current = typeof document !== "undefined" ? document.activeElement : null;
   pendingFocus = false;
@@ -581,7 +582,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   if (view.place === "atoms") {
     const routes = cachedRoutes ?? (await loadRoutes(now, who, first, finish, () => { way.value = []; }));
     if (routes === null) return;
-    await routes.showAtoms(view, step, now, who, first, finish);
+    await routes.showAtoms(view, step, now, who, first, finish, nextFocus);
     return;
   }
   syncPath(view);
@@ -753,7 +754,7 @@ export function follow(): void {
     pendingReplace = null;
     if (replace !== null) {
       const targetAddress = addressOf(replace.target);
-      const written = writeStep("replace", targetAddress, { pos: position, ...(replace.focus !== undefined ? { focus: replace.focus } : {}) });
+      writeStep("replace", targetAddress, { pos: position, ...(replace.focus !== undefined ? { focus: replace.focus } : {}) });
       if (me.value === null) return;
       if (replace.target.place === "sites") site.value = null;
       else if (replace.target.place === "activity") {
@@ -761,7 +762,7 @@ export function follow(): void {
         activityTitle.value = null;
       } else if (replace.target.place === "atoms" && replace.nextWay !== undefined) way.value = replace.nextWay;
       pendingLiveNotice = replace.message;
-      move(null, () => show(replace.target, written.focus ? { focus: written.focus } : {}));
+      move(null, () => show(replace.target, {}));
       return;
     }
     // A way back the browser drew itself (a swipe) is not drawn again (UX18).

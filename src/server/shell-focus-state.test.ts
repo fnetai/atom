@@ -101,6 +101,7 @@ let siteDetailResp: { status: number; body: unknown } = { status: 404, body: { e
 const jsonResp = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+let wayToGate: (() => Promise<void>) | null = null;
 const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
   const u = new URL(raw, "http://localhost:4280");
@@ -121,6 +122,7 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   }
   if (path.startsWith("/api/v1/atoms/")) {
     const id = decodeURIComponent(path.slice("/api/v1/atoms/".length).split("/")[0]!);
+    if (wayToGate !== null && id !== "dir-u1") await wayToGate();
     const hit = atomsDb.get(id);
     if (!hit) return jsonResp(404, { error: "atom.unknown" });
     return jsonResp(200, hit);
@@ -196,9 +198,12 @@ const address = (await import(ADDRESS_MOD)) as {
   forgetTrail: () => void;
   go: (view: Record<string, unknown>, step?: Record<string, unknown>, focus?: boolean) => void;
   up: (view: Record<string, unknown>, slide?: boolean) => void;
+  closeStep: () => void;
+  here: () => Record<string, unknown>;
   show: (view: Record<string, unknown> | null, step?: Record<string, unknown>, focus?: boolean, fromPop?: boolean, fromLoad?: boolean) => Promise<void>;
   showAddress: () => Promise<void>;
   replacePath: (pathname: string, cleanStep?: boolean) => void;
+  replaceStepState: (patch: Record<string, unknown>) => void;
   canGoBackTo: (pathname: string) => boolean;
   syncDocumentTitle: () => void;
   _nav: {
@@ -225,6 +230,8 @@ const session = (await import(SESSION_MOD)) as {
 };
 
 const liveSync = (await import(LIVE_SYNC_MOD)) as {
+  startLiveSync: () => void;
+  stopLiveSync: () => void;
   refreshWay: (who: string) => void;
 };
 
@@ -284,6 +291,8 @@ const seedDefaultTree = () => {
 };
 
 beforeEach(() => {
+  wayToGate = null;
+  liveSync.stopLiveSync();
   sessionMap.clear();
   state.forget();
   focus.setFocus(null);
@@ -689,5 +698,192 @@ describe("Focus state and navigation traps", () => {
     expect(state.notice.value?.text).not.toContain("Renovation");
     // f1 was moved under Archive (p2), so stepping up lands on Archive immediately.
     expect(((globalThis as Record<string, unknown>).document as { title: string }).title).toBe("Archive – avioos");
+  });
+
+  test("MUST 1: show() given {} reads history.state so closeStep and Waiting dismissal keep Focus", async () => {
+    resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"], chosen: "doc1" });
+    await address.showAddress();
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+
+    // closeStep() calls show(here(), {}) without passing focus explicitly.
+    address.closeStep();
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+    expect((historyMock.state as { focus?: unknown }).focus).toEqual(["f1", "u1"]);
+
+    // Waiting gone dismissal: replacePath("/waiting", true) then show({ place: "waiting", id: null }, {}).
+    address.go({ place: "waiting", id: "gone-ask" });
+    await flush();
+    address.replacePath("/waiting", true);
+    await address.show({ place: "waiting", id: null }, {}, true);
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+    expect((historyMock.state as { focus?: unknown }).focus).toEqual(["f1", "u1"]);
+  });
+
+  test("MUST 2: moving the open subfolder out of Focus ends Focus via reconcileFocusForWay", async () => {
+    resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"] });
+    await address.showAddress();
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+
+    // Someone else moves sub1 from f1 under Archive (p2).
+    live.stopLive();
+    atomsDb.set("sub1", { id: "sub1", name: "Kitchen", type: "atom.folder", parent_id: "p2", path: ["dir-u1", "p2", "sub1"] });
+    liveSync.refreshWay("u1");
+    await flush();
+    expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "p2", "sub1"]);
+    expect(focus.focusOn.value).toBeNull();
+    expect(sessionMap.has(focus.FOCUS_KEY)).toBe(false);
+    expect((historyMock.state as { focus?: unknown }).focus).toBeUndefined();
+    expect(state.notice.value?.text).toBe("You left Focus.");
+    expect(state.notice.value?.action?.label).toBe("Go back");
+  });
+
+  test("MUST 3: 404 on last place inside Focus steps up to focused folder; only ends Focus when focused folder is gone too", async () => {
+    // sub1 gone, f1 still exists: must land on /atoms/f1 and keep Focus.
+    atomsDb.delete("sub1");
+    resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"] });
+    await address.showAddress();
+    await flush();
+    expect(locationMock.pathname).toBe("/atoms/f1");
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+    expect((historyMock.state as { focus?: unknown }).focus).toEqual(["f1", "u1"]);
+    expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "f1"]);
+
+    // f1 also gone: falls to /atoms and ends Focus with FOCUS_GONE (no folder name).
+    atomsDb.delete("f1");
+    resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"] });
+    await address.showAddress();
+    await flush();
+    expect(locationMock.pathname).toBe("/atoms");
+    expect(focus.focusOn.value).toBeNull();
+    expect(sessionMap.has(focus.FOCUS_KEY)).toBe(false);
+    expect((historyMock.state as { focus?: unknown }).focus).toBeUndefined();
+    expect(state.notice.value?.text).toBe("Focus ended because that folder is no longer available.");
+    expect(state.notice.value?.text).not.toContain("Renovation");
+  });
+
+  test("MUST 4: selection changed in place via replaceStepState is remembered when leaving Atoms", async () => {
+    resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"], chosen: "doc1" });
+    await address.showAddress();
+    await flush();
+
+    // Simulate selectAtom changing choice without calling showAtoms.
+    state.chosenId.value = "doc2";
+    address.replaceStepState({ chosen: "doc2" });
+
+    address.go({ place: "home" });
+    await flush();
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+
+    address.go({ place: "atoms", id: null });
+    await flush();
+    expect(locationMock.pathname).toBe("/atoms/sub1");
+    expect(state.chosenId.value).toBe("doc2");
+  });
+
+  test("MUST 5: ending an edit automatically runs refreshWay and ends Focus without manual refreshWay call", async () => {
+    liveSync.startLiveSync();
+    try {
+      live.stopLive();
+      resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
+      await address.showAddress();
+      await flush();
+
+      state.opened.value = { embedded: true, mode: "edit", atom: { id: "doc1", name: "Plan", type: "atom.file.markdown" } };
+      atomsDb.delete("f1");
+      liveSync.refreshWay("u1");
+      await flush();
+      expect(state.deletedWhileEditing.value).toBe("doc1");
+      expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+
+      // Closing the edit frame alone (no manual refreshWay call) must trigger way check and end Focus.
+      state.opened.value = null;
+      await flush();
+      expect(focus.focusOn.value).toBeNull();
+      expect(sessionMap.has(focus.FOCUS_KEY)).toBe(false);
+      expect((historyMock.state as { focus?: unknown }).focus).toBeUndefined();
+      expect(state.notice.value?.text).toBe("Focus ended because that folder is no longer available.");
+      expect(((globalThis as Record<string, unknown>).document as { title: string }).title).toBe("My Atoms – avioos");
+    } finally {
+      liveSync.stopLiveSync();
+    }
+  });
+
+  test("SHOULD 6: go follows history.state (step wins) over stale focusOn signal", async () => {
+    resetHistory("/atoms/f1", { pos: 0 });
+    await address.showAddress();
+    await flush();
+    // Simulate a stale focusOn signal when the current step itself has no focus.
+    focus.setFocus(["f1", "u1"]);
+    address.go({ place: "atoms", id: "sub1" });
+    await flush();
+    expect((historyMock.state as { focus?: unknown }).focus).toBeUndefined();
+    expect(focus.focusOn.value).toBeNull();
+  });
+
+  test("SHOULD 7: focusOn and way switch together when wayTo resolves (not before)", async () => {
+    resetHistory("/atoms/outside", { pos: 0 });
+    await address.showAddress();
+    await flush();
+    expect(focus.focusOn.value).toBeNull();
+    expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "outside"]);
+
+    // Hold wayTo back while navigating into focused f1.
+    let release!: () => void;
+    wayToGate = () => new Promise<void>(r => { release = r; });
+    address.go({ place: "atoms", id: "f1" }, { focus: ["f1", "u1"] });
+    await flush();
+    // While wayTo is pending, focusOn must NOT flip ahead of way.
+    expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "outside"]);
+    expect(focus.focusOn.value).toBeNull();
+
+    release();
+    wayToGate = null;
+    await flush();
+    expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "f1"]);
+    expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
+  });
+
+  test("SHOULD 8: up() works after reload using from; go() omits from across a Focus boundary", async () => {
+    // Cold reload in Focus with empty in-memory trail: up() still steps back using from.
+    resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
+    historyMock.pushState({ pos: 1, from: "/atoms/f1", focus: ["f1", "u1"] }, "", "/atoms/sub1");
+    address.forgetTrail();
+    address.follow();
+    await address.showAddress();
+    await flush();
+    address.up({ place: "atoms", id: "f1" });
+    await flush();
+    expect(histIndex).toBe(0);
+    expect(locationMock.pathname).toBe("/atoms/f1");
+
+    // Crossing from unfocused to focused omits `from`, so up() replaces instead of stepping back.
+    focus.setFocus(null);
+    resetHistory("/atoms/f1", { pos: 0 });
+    await address.showAddress();
+    await flush();
+    address.go({ place: "atoms", id: "sub1" }, { focus: ["f1", "u1"] });
+    await flush();
+    expect((historyMock.state as { from?: unknown }).from).toBeUndefined();
+    address.up({ place: "atoms", id: "f1" });
+    await flush();
+    expect(histIndex).toBe(1);
+    expect(locationMock.pathname).toBe("/atoms/f1");
+    expect((historyMock.state as { focus?: unknown }).focus).toEqual(["f1", "u1"]);
+  });
+
+  test("SHOULD 9: automatic Focus end sets notice Banner only (does not double-announce)", async () => {
+    resetHistory("/atoms/f1", { pos: 0, focus: ["f1", "u1"] });
+    await address.showAddress();
+    await flush();
+    announce.announced.value = null;
+
+    address.go({ place: "atoms", id: "outside" });
+    await flush();
+    expect(state.notice.value?.text).toBe("You left Focus.");
+    expect(announce.announced.value).toBeNull();
   });
 });
