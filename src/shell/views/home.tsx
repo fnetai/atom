@@ -103,7 +103,8 @@ export function Home() {
   const carryRef = useRef<HTMLDivElement>(null);
   const awayRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const prevWaitingHeight = useRef<number | null>(null);
+  const prevWait = useRef<{ raw: number; total: number } | null>(null);
+  const lastScrollRef = useRef<number | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const everReadyRef = useRef(false);
@@ -115,7 +116,7 @@ export function Home() {
   const [waitingPart, setWaitingPart] = useState<HomeWaitingPart>({ asks: [], more: false });
   const [carryOnPart, setCarryOnPart] = useState<CarryOnPartState>({ items: [], more: false });
   const [awayPart, setAwayPart] = useState<HomeAwayPart>({ groups: [], more: false });
-  const [startInfo, setStartInfo] = useState<{ can_create: boolean; has_agent: boolean }>({ can_create: false, has_agent: false });
+  const [startInfo, setStartInfo] = useState<{ can_create: boolean; has_agent: boolean }>({ can_create: false, has_agent: true });
   const [firstDay, setFirstDay] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [loadedOnce, setLoadedOnce] = useState(false);
@@ -359,21 +360,50 @@ export function Home() {
   useListFocus(awayRef, awayPart.groups.map((g, idx) => `away:${g.agent.id}:${idx}`));
 
   const waitingSig = waitingPart.asks.map(a => itemKey(a)).join("\0");
-  // AS14: anchor scroll across height changes of "Waiting for you" while scrolled down on Home.
-  useLayoutEffect(() => {
+  // Track the person's scroll position so a browser clamp on shrink is not applied a second time.
+  // Cleared on unmount, wide/narrow switch, or while `!ready`; zero timers or pending state.
+  useEffect(() => {
     if (!ready) {
-      prevWaitingHeight.current = null;
+      lastScrollRef.current = null;
       return;
     }
-    const h = waitingRef.current?.offsetHeight ?? 0;
-    const prev = prevWaitingHeight.current;
-    prevWaitingHeight.current = h;
-    const pane = sideBar.value ? paneRef.current : null;
-    if (prev !== null && prev !== h && (pane ? pane.scrollTop : window.scrollY) > 0) {
-      if (pane) pane.scrollBy(0, h - prev);
-      else window.scrollBy(0, h - prev);
+    const pane = wide ? paneRef.current : null;
+    const target: EventTarget = pane ?? window;
+    const read = () => (pane ? pane.scrollTop : window.scrollY);
+    lastScrollRef.current = read();
+    const onScroll = () => {
+      lastScrollRef.current = read();
+    };
+    target.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      target.removeEventListener("scroll", onScroll);
+      lastScrollRef.current = null;
+    };
+  }, [ready, wide]);
+  const hasNext = showCarryOn || showEmptyDay || !showAway;
+  // AS14: anchor scroll only when Waiting above the viewport changes height, never double-pulling after browser clamp.
+  useLayoutEffect(() => {
+    if (!ready) {
+      prevWait.current = null;
+      return;
     }
-  }, [ready, waitingSig, waitingPart.more, WaitingView !== null, waitingFailed]);
+    const el = waitingRef.current;
+    const raw = el?.offsetHeight ?? 0;
+    const total = raw > 0 && hasNext && el?.parentElement ? raw + (parseFloat(getComputedStyle(el.parentElement).rowGap) || 0) : raw;
+    const prev = prevWait.current;
+    prevWait.current = { raw, total };
+    if (prev === null || prev.raw === raw || prev.total === total || el === null) return;
+    const pane = sideBar.value ? paneRef.current : null;
+    const cur = pane ? pane.scrollTop : window.scrollY;
+    const maxNow = pane ? pane.scrollHeight - pane.clientHeight : document.documentElement.scrollHeight - window.innerHeight;
+    const last = lastScrollRef.current;
+    const base = last !== null && cur >= maxNow - 1 && last > maxNow ? last : cur;
+    if (base <= 0) return;
+    const next = Math.max(0, Math.min(maxNow, base + (total - prev.total)));
+    if (pane) pane.scrollTop = next;
+    else window.scrollTo(0, next);
+    lastScrollRef.current = pane ? pane.scrollTop : window.scrollY;
+  }, [ready, waitingSig, waitingPart.more, WaitingView !== null, waitingFailed, hasNext]);
 
   const dropWaitingLocal = useCallback((id: string) => {
     setWaitingPart(prev => ({ ...prev, asks: prev.asks.filter(a => waitingId(a) !== id) }));
@@ -408,16 +438,18 @@ export function Home() {
                 </IconButton>
               ) : null}
             </div>
-            {ready && homeError === null && !showFirstDay ? (
+            {ready && homeError === null && !showFirstDay && ((startInfo.can_create && directory !== null) || !startInfo.has_agent) ? (
               <div class="home-actions">
                 {startInfo.can_create && directory !== null ? (
                   <Button kind="primary" onClick={() => openSheet("note")}>
                     New note
                   </Button>
                 ) : null}
-                <Button kind="plain" onClick={() => openSheet("agent")}>
-                  Connect an agent
-                </Button>
+                {!startInfo.has_agent ? (
+                  <Button kind="plain" onClick={() => openSheet("agent")}>
+                    Connect an agent
+                  </Button>
+                ) : null}
               </div>
             ) : null}
           </header>

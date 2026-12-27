@@ -49,10 +49,6 @@
   min-height: 0;
 }
 
-.waiting-list-pane {
-  padding: var(--space-3) var(--space-2);
-}
-
 /* Ask detail & form (AS13) */
 .ask-detail {
   width: 100%;

@@ -26,7 +26,7 @@ import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6a: CI has no Chrome to check You & Settings views");
@@ -316,7 +316,7 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     // 2. Open You via sidebar -> person row gets filled active state.
     await p.evaluate(`document.querySelector(".side-you").click()`);
     expect(await p.until(`location.pathname === "/you" && document.querySelector('[data-ld-detail="account"]') !== null`)).toBe(true);
-    expect(await p.evaluate<string>(`document.querySelector(".side-foot").getAttribute("data-current")`)).toBe("page");
+    expect(await p.evaluate<string>(`document.querySelector(".side-you").getAttribute("aria-current")`)).toBe("page");
 
     // 3. Measure identical left edge across all 4 You entries + keyboard navigation:
     //    ArrowDown/Up replace history (never growing history.length); Cmd+Left/Alt+Left are NOT swallowed.
@@ -394,6 +394,8 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     const settingsEntries = await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-list .ld-entry-title")].map(el => el.textContent.trim())`);
     expect(settingsEntries).toEqual(["Updates", "Apps", "Storage", "Advanced"]);
     expect(await p.evaluate<string>(`document.querySelector('[data-ld-detail="updates"] .ld-detail-scope').textContent.trim()`)).toBe("For this avioos");
+    expect(await p.evaluate<boolean>(`document.body.innerText.includes("For you")`)).toBe(false);
+    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-entry-scope")].map(el => el.textContent.trim())`)).toEqual(["For this avioos"]);
 
     // Direct navigation to `/settings/notifications` on unsupported Linux replaces URL & title cleanly to `/settings/updates`.
     await p.go(`${origin}/settings/notifications`);
@@ -403,6 +405,9 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     for (const id of ["updates", "apps", "storage", "advanced"] as const) {
       await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="${id}"]').click()`);
       expect(await p.until(`document.querySelector('[data-ld-detail="${id}"]') !== null`)).toBe(true);
+      if (id !== "updates") {
+        expect(await p.evaluate<boolean>(`document.querySelector('[data-ld-detail="${id}"] .ld-detail-scope') === null`)).toBe(true);
+      }
       expect(await untilLaidOut(p, ".ld-detail-inner", { frames: 2 })).toBe(true);
       settingsLeftEdges.push(await p.evaluate<number>(`Math.round(document.querySelector(".ld-detail-inner").getBoundingClientRect().left)`));
     }
@@ -457,6 +462,51 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     expect(bobUpdatesText).toContain("Updates are installed by whoever looks after this avioos.");
     expect(bobUpdatesText).not.toContain("0.5.0");
     expect(await p.evaluate<boolean>(`document.querySelector('[data-ld-detail="updates"] button') === null`)).toBe(true);
+
+    // Bob has no program keys: Advanced omits the empty section heading and shows the sentence directly.
+    await p.go(`${origin}/settings/advanced`);
+    expect(await p.until(`document.querySelector('[data-ld-detail="advanced"] .empty')?.textContent?.trim() === "No keys for programs."`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector("#settings-program-keys") === null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('[data-ld-detail="advanced"] .ld-detail-scope') === null`)).toBe(true);
+
+    // UX15: navigate via SPA so window.fetch stays installed; test built-in-only Apps and empty Apps ("No apps.").
+    await p.evaluate(`(() => {
+      const orig = window.fetch.bind(window);
+      window.__appsMockHits = 0;
+      window.__appsMockList = [{ id: "builtin-editor", entry: "builtin-editor", name: "editor", scope: "@builtin", version: "1.0.0", opens: ["atom.file.markdown"], grants: [], builtin: true, icon: null }];
+      window.__restoreAppsMock = () => { window.fetch = orig; delete window.__appsMockHits; delete window.__appsMockList; };
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.endsWith("/api/v1/apps")) {
+          window.__appsMockHits++;
+          return Promise.resolve(new Response(JSON.stringify({ apps: window.__appsMockList, chosen: [], consents: [] }), { status: 200, headers: { "content-type": "application/json" } }));
+        }
+        return orig(input, init);
+      };
+    })()`);
+    try {
+      expect(await clickWhen(p, `document.querySelector(".side-you")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you"`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".side-settings")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/settings"`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.ld-entry[data-entry-id="apps"]')`)).toBe(true);
+      expect(await p.until(`window.__appsMockHits >= 1 && document.querySelector("#settings-apps-builtin") !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector("#settings-apps-outside") === null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector('[data-ld-detail="apps"] .ld-detail-scope') === null`)).toBe(true);
+
+      // UX15: with zero apps, neither heading renders and Apps shows "No apps.".
+      await p.evaluate(`window.__appsMockList = []`);
+      expect(await clickWhen(p, `document.querySelector(".side-you")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you"`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".side-settings")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/settings"`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.ld-entry[data-entry-id="apps"]')`)).toBe(true);
+      expect(await p.until(`window.__appsMockHits >= 2 && document.querySelector('[data-ld-detail="apps"] .empty')?.textContent?.trim() === "No apps."`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector("#settings-apps-builtin") === null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector("#settings-apps-outside") === null`)).toBe(true);
+    } finally {
+      await p.evaluate(`window.__restoreAppsMock?.()`);
+    }
 
     // Failed state + Try again recovery on You -> Shared (block /api/v1/me/shares, visit, see "Could not load" + Try again, unblock, recover to empty state).
     await p.send("Network.enable");
@@ -541,6 +591,122 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
         const overflowSettings = await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`);
         expect([w, "settings", overflowSettings]).toEqual([w, "settings", false]);
       }
+    }
+  }, 60_000);
+
+  test("UX21: Sign out stays reachable and working in You when ways, sessions, or agents fail (500) or hang pending", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false, "light");
+    await browserSignIn(p, ADA);
+    const cases: Array<{ path: string; entry: string; mode: "500" | "held" }> = [
+      { path: "/api/v1/me/ways", entry: "account", mode: "500" },
+      { path: "/api/v1/me/ways", entry: "account", mode: "held" },
+      { path: "/api/v1/me/sessions", entry: "sessions", mode: "500" },
+      { path: "/api/v1/me/sessions", entry: "sessions", mode: "held" },
+      { path: "/api/v1/me/agents", entry: "agents", mode: "500" },
+      { path: "/api/v1/me/agents", entry: "agents", mode: "held" },
+    ];
+    for (const c of cases) {
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelector(".side-you") !== null`)).toBe(true);
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origFetch = orig;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes(${JSON.stringify(c.path)})) {
+            ${
+              c.mode === "500"
+                ? `return Promise.resolve(new Response(JSON.stringify({ error: "store.failed" }), { status: 500, headers: { "content-type": "application/json" } }));`
+                : `return new Promise(() => {});`
+            }
+          }
+          return orig(input, init);
+        };
+      })()`);
+      await p.evaluate(`document.querySelector(".side-you").click()`);
+      expect(await p.until(`location.pathname === "/you"`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.ld-entry[data-entry-id="${c.entry}"]')`)).toBe(true);
+      expect(await p.until(`document.querySelectorAll(".you-sign-out button").length === 1`)).toBe(true);
+      if (c.mode === "500") {
+        expect(await p.until(`document.querySelector(".banner.failure") !== null`)).toBe(true);
+      } else {
+        expect(await p.until(`document.querySelector(".ld-entry[data-entry-id='${c.entry}']") !== null && document.querySelector(".you-sign-out button") !== null`)).toBe(true);
+      }
+      expect(await signOut(p)).toBe(true);
+      expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+      await p.evaluate(`if (window.__origFetch) { window.fetch = window.__origFetch; delete window.__origFetch; }`);
+      await browserSignIn(p, ADA);
+    }
+    // Phone: two taps (You tab -> Sign out).
+    await resize(p, 390, 844, true, "light");
+    expect(await signOut(p)).toBe(true);
+    expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+  }, 60_000);
+
+  test("UX21: Sign out fallback works when You's own script fails to load", async () => {
+    let blockYouChunk = false;
+    let youChunkBlocked = 0;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 30,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom.port}`);
+        if (headers.has("origin")) headers.set("origin", origin);
+        const res = await fetch(`http://127.0.0.1:${atom.port}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (!blockYouChunk || !u.pathname.endsWith(".js")) return res;
+        const body = await res.text();
+        if (body.includes("you-sign-out") && !body.includes("you-sign-out-fallback")) {
+          youChunkBlocked++;
+          return new Response("chunk unavailable", { status: 500, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+        }
+        const next = new Headers(res.headers);
+        next.set("cache-control", "no-store");
+        next.delete("etag");
+        next.delete("content-encoding");
+        next.delete("content-length");
+        return new Response(body, { status: res.status, headers: next });
+      },
+    });
+    const proxyOrigin = `http://localhost:${proxy.port}`;
+    const p2 = await openChrome(chrome!);
+    try {
+      await p2.send("Network.enable");
+      await p2.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await resize(p2, 1280, 800, false, "light");
+      await p2.go(`${proxyOrigin}/`);
+      expect(await p2.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (!(await p2.evaluate<boolean>(`document.querySelector(".home-title") !== null`))) {
+        await showPasswordSignIn(p2);
+        await p2.evaluate(`(() => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+          const n = document.querySelector('.sign-in input[name="name"]');
+          const pw = document.querySelector('.sign-in input[name="password"]');
+          setter.call(n, ${JSON.stringify(ADA.name)});
+          n.dispatchEvent(new Event("input", { bubbles: true }));
+          setter.call(pw, ${JSON.stringify(ADA.password)});
+          pw.dispatchEvent(new Event("input", { bubbles: true }));
+          document.querySelector('.sign-in button[type="submit"]').click();
+        })()`);
+        expect(await p2.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      }
+      blockYouChunk = true;
+      expect(await clickWhen(p2, `document.querySelector(".side-you")`)).toBe(true);
+      expect(await p2.until(`document.querySelector(".banner.failure") !== null && document.querySelector(".you-sign-out-fallback button") !== null`)).toBe(true);
+      expect(youChunkBlocked).toBeGreaterThanOrEqual(1);
+      expect(await clickWhen(p2, `document.querySelector(".you-sign-out-fallback button")`)).toBe(true);
+      expect(await p2.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+    } finally {
+      await p2.close();
+      proxy.stop(true);
     }
   }, 60_000);
 });

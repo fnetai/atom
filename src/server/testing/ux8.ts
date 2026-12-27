@@ -263,18 +263,24 @@ export async function tabbingOnPage(page: Page, count: number): Promise<{ reache
   for (let i = 0; i < count + panes + 2; i++) {
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-    const focused = await page.evaluate<{ key: string; outline: string } | null>(`(() => {
+    const focused = await page.evaluate<{ key: string; ringShown: boolean } | null>(`(() => {
       const el = document.activeElement;
       if (!el || el === document.body) return null;
       const all = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
       const idx = all.indexOf(el);
       if (idx === -1) return null;
-      return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
+      const hasOutline = node => {
+        const cs = getComputedStyle(node);
+        return cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0;
+      };
+      const isTextField = el.matches("input, textarea");
+      const ringShown = hasOutline(el) || (isTextField && el.parentElement !== null && el.parentElement.matches(":focus-within") && hasOutline(el.parentElement));
+      return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), ringShown };
     })()`);
     if (focused === null) continue;
     // A pane that takes the focus itself (UX20) is no control to count, but its focus is to be seen (UX4).
     if (!focused.key.startsWith("-1:")) seen.add(focused.key);
-    if (focused.outline === "none" && !unshown.includes(focused.key)) unshown.push(focused.key);
+    if (!focused.ringShown && !unshown.includes(focused.key)) unshown.push(focused.key);
   }
   const missed = expected.filter(key => !seen.has(key));
   return { reached: seen.size, missed, unshown };

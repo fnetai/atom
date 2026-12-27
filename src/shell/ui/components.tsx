@@ -17,6 +17,7 @@ type Kind = "primary" | "plain" | "quiet" | "danger";
  */
 export function Button({
   kind = "primary",
+  size,
   onClick,
   onPointerDown,
   onPointerCancel,
@@ -34,6 +35,7 @@ export function Button({
   children,
 }: {
   kind?: Kind;
+  size?: "small";
   onClick?: (event?: MouseEvent) => void;
   onPointerDown?: () => void;
   onPointerCancel?: () => void;
@@ -64,7 +66,7 @@ export function Button({
   return (
     <button
       ref={buttonRef}
-      class={`button ${kind}${cancel ? " sheet-cancel" : ""}${showSpinner ? " busy-shown" : ""}`}
+      class={`button ${kind}${size === "small" ? " small" : ""}${cancel ? " sheet-cancel" : ""}${showSpinner ? " busy-shown" : ""}`}
       type={type}
       data-live-id={liveId}
       onClick={onPress}
@@ -317,7 +319,6 @@ export function SideBar({
   places,
   settings,
   you,
-  foot,
   rail,
   toggle,
 }: {
@@ -326,10 +327,8 @@ export function SideBar({
   places: Place[];
   /** Part 6a: Settings sits in the side bar above the person's name, with a quiet dot when an update waits. */
   settings?: { current: boolean; dot?: boolean; onClick: () => void };
-  /** Who signed in: their avatar opens You (SC1), and says so where You is open. */
+  /** Who signed in: their row opens You (SC1), and says so where You is open. */
   you: { name: string; current: boolean; onClick: () => void };
-  /** What follows the avatar where the side bar is whole: the name and the way out. */
-  foot: ComponentChildren;
   rail: boolean;
   toggle: SideToggle;
 }) {
@@ -392,13 +391,13 @@ export function SideBar({
           </div>
         ) : null}
       </div>
-      <div class="side-foot" data-current={you.current ? "page" : undefined}>
+      <div class="side-foot">
         <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
           <Avatar name={you.name} />
+          <span class="who side-words" aria-hidden={rail ? "true" : undefined}>
+            {you.name}
+          </span>
         </button>
-        <div class="side-foot-rest side-words" inert={rail} aria-hidden={rail ? "true" : undefined}>
-          {foot}
-        </div>
       </div>
       <Hint rail={rail} />
     </nav>
@@ -501,7 +500,7 @@ export function Waiting({ label = "Loading", immediate = false }: { label?: stri
  * UX16: a group of rows under a heading, one style for all. Inside a listbox (⌘K, SC6) it is a
  * group of options labelled by its heading, never a second list.
  */
-export function Section({ id, title, options, action, children }: { id: string; title: string; options?: boolean; action?: { label: string; onClick: () => void }; children: ComponentChildren }) {
+export function Section({ id, title, options, action, children }: { id: string; title: string; options?: boolean; action?: { label: string; onClick: () => void; danger?: boolean }; children: ComponentChildren }) {
   if (options)
     return (
       <div class="section" role="group" aria-labelledby={id}>
@@ -518,7 +517,7 @@ export function Section({ id, title, options, action, children }: { id: string; 
           {title}
         </h2>
         {action ? (
-          <button type="button" class="section-action" onClick={action.onClick}>
+          <button type="button" class={action.danger ? "section-action danger" : "section-action"} onClick={action.onClick}>
             {action.label}
           </button>
         ) : null}
@@ -622,137 +621,141 @@ export function Avatar({ name, compact }: { name: string | undefined; compact?: 
 
 // Icons: drawn in the colour of their text, sized by the design system.
 
-export function Chevron({ left }: { left?: boolean }) {
+function iconSvg(body: ComponentChildren, cls = "icon", sw?: string | number, cap?: "round", join?: "round") {
   return (
-    <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={left ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
+    <svg class={cls} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width={sw} stroke-linecap={cap} stroke-linejoin={join}>
+      {body}
     </svg>
   );
+}
+
+export function Chevron({ left }: { left?: boolean }) {
+  return iconSvg(<path d={left ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} />, "icon chevron", 2.25, "round", "round");
 }
 
 export function HomeIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
-    </svg>
-  );
+  return iconSvg(<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" />, "icon", 1.75, undefined, "round");
 }
 
 export function AtomsIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-      <ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.6" />
-      <ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(60 12 12)" />
-      <ellipse cx="12" cy="12" rx="9" ry="3.6" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(120 12 12)" />
-    </svg>
+  return iconSvg(
+    <>
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.6" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(60 12 12)" />
+      <ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(120 12 12)" />
+    </>,
+    "icon",
+    1.6,
   );
 }
 
 export function FolderIcon({ plain }: { plain?: boolean } = {}) {
-  return (
-    <svg class={plain ? "icon" : "icon kind"} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-    </svg>
-  );
+  return iconSvg(<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" />, plain ? "icon" : "icon kind", 1.6, undefined, "round");
 }
 
 export function DocumentIcon() {
-  return (
-    <svg class="icon kind" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M7 3.5h6.5L18 8v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z M13.5 3.5V8H18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-    </svg>
-  );
+  return iconSvg(<path d="M7 3.5h6.5L18 8v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z M13.5 3.5V8H18" />, "icon kind", 1.6, undefined, "round");
 }
 
 export function AlertIcon({ small }: { small?: boolean } = {}) {
-  return (
-    <svg class={small ? "icon small" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 3.5 21.5 20h-19z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
-      <path d="M12 10v4.5M12 17.25v.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-    </svg>
+  return iconSvg(
+    <>
+      <path d="M12 3.5 21.5 20h-19z" stroke-linejoin="round" />
+      <path d="M12 10v4.5M12 17.25v.25" stroke-width="2" stroke-linecap="round" />
+    </>,
+    small ? "icon small" : "icon",
+    1.75,
   );
 }
 
 export function InfoIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M12 11v6M12 7.5v.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-    </svg>
+  return iconSvg(
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6M12 7.5v.5" stroke-width="2" stroke-linecap="round" />
+    </>,
+    "icon",
+    1.75,
   );
 }
 
 export function SitesIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <ellipse cx="12" cy="12" rx="4" ry="9" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M3.5 12h17" fill="none" stroke="currentColor" stroke-width="1.75" />
-    </svg>
+  return iconSvg(
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <ellipse cx="12" cy="12" rx="4" ry="9" />
+      <path d="M3.5 12h17" />
+    </>,
+    "icon",
+    1.75,
   );
 }
 
 export function SearchIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-    </svg>
+  return iconSvg(
+    <>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M16 16l4.5 4.5" stroke-linecap="round" />
+    </>,
+    "icon",
+    1.75,
   );
 }
 
 /** UX21: the side bar's button: a window with its side bar. */
 export function SideBarIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-      <path d="M9.5 5v14" fill="none" stroke="currentColor" stroke-width="1.6" />
-    </svg>
+  return iconSvg(
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+      <path d="M9.5 5v14" />
+    </>,
+    "icon",
+    1.6,
   );
 }
 
 /** AS11, AS12, AS14: inbox tray icon for Waiting place, rows, and EmptyView. */
 export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
-  return (
-    <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
+  return iconSvg(
+    <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" />,
+    kind ? "icon kind" : "icon",
+    1.75,
+    "round",
+    "round",
   );
 }
 
 /** AC8, AC9: pulse waveform icon for Activity place and EmptyView. */
 export function ActivityIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
+  return iconSvg(<path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21" />, "icon", 1.75, "round", "round");
 }
 
 /** Part 6a: gear icon for Settings in the side bar and Phone You. */
 export function SettingsIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.75" />
+  return iconSvg(
+    <>
+      <circle cx="12" cy="12" r="3" />
       <path
         d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-        fill="none"
-        stroke="currentColor"
         stroke-width="1.6"
         stroke-linecap="round"
         stroke-linejoin="round"
       />
-    </svg>
+    </>,
+    "icon",
+    1.75,
   );
 }
 
 /** Part 6b: person sign for Phone's You tab and You's account entry (shared so Phone TabBar stays in Home's chunk). */
 export function PersonIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M4.5 20a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-    </svg>
+  return iconSvg(
+    <>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4.5 20a7.5 7.5 0 0 1 15 0" stroke-linecap="round" />
+    </>,
+    "icon",
+    1.75,
   );
 }

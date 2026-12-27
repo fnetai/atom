@@ -85,13 +85,8 @@ html:has(.shell.wide) {
 .shell.wide:not(:has(.main .top-bar)) .side-head {
   border-bottom-color: transparent;
 }
-.who {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
+.you-sign-out-fallback {
+  padding: 0 var(--space-4) var(--space-4);
 }
 /* MK9: what the shell says to a reader of the screen takes no room below the frame (UX20). */
 .shell-said {

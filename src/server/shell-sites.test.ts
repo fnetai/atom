@@ -12,7 +12,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -336,7 +336,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // SC3: signing out from `/sites/<alpha>` forgets `site` for the next user in the same tab.
     await page!.go(`${origin}/sites/${ids.alpha}`);
     expect(await page!.until(`document.querySelector(".address-tree")`)).toBe(true);
-    expect(await page!.press("Sign out")).toBe(true);
+    expect(await signOut(page!)).toBe(true);
     expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
     await as("nobody");
     await showPasswordSignIn(page!);

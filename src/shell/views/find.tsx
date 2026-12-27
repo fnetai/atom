@@ -472,7 +472,7 @@ export function Find() {
           ["places", "Places"],
           ["actions", "Actions"],
           ["apps", "Apps"],
-          ["atoms", "Atoms"],
+          ["atoms", "In Atoms"],
         ];
   for (const [id, label] of groupDefs) {
     const entries = items.map((item, index) => ({ item, index })).filter(({ item }) => item.group === id);

@@ -34,7 +34,7 @@
 }
 
 .you-sign-out {
-  padding-top: var(--space-2);
+  align-self: stretch;
 }
 
 .you-agent-item {

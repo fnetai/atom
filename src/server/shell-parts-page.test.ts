@@ -691,7 +691,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
                 const r = el.getBoundingClientRect();
                 let minDim = 43.5;
                 if (el.matches(".atom-menu-item, .row-dots-btn")) minDim = 29.5;
-                else if (el.matches(".atoms-bin-dots, .atoms-sel-btn, .bin-toast-undo") || el.closest(".atoms-selection-bar, .bin-toast")) minDim = 31.5;
+                else if (el.matches(".atoms-bin-dots, .atoms-sel-btn, .bin-toast-undo, .button.small") || el.closest(".atoms-selection-bar, .bin-toast")) minDim = 31.5;
                 else if (el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar")) minDim = 29.5;
                 if (r.width < minDim || r.height < minDim) {
                   out.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height) + " (min " + minDim + ")");

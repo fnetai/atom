@@ -5,7 +5,7 @@
 
 import { announced } from "../announce";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import type { ComponentProps, ComponentType } from "preact";
+import type { ComponentChildren, ComponentProps, ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { api } from "../api";
@@ -13,7 +13,7 @@ import { askBadge } from "../asks";
 import { focusHead, focusLoading, focusShown } from "../focus";
 import { signOut, start } from "../session";
 import { asking, atomsBin, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
-import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
+import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, Pane, PersonIcon, SideBar, SitesIcon, TabBar, TopBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
 import { lazyPart } from "../lazy-part";
 import { chunkFailureMessage, classifyChunkFailure, reloadAfterUpdate, UPDATED_MESSAGE, updateReloadBusy, updateReloadError, updateReloadNeeded } from "../stale-build";
@@ -62,12 +62,14 @@ function lazyView<P extends object = Record<string, never>>(
   styles: readonly string[],
   mode?: "quiet" | "unreached",
   onFail?: () => void,
+  frame?: (content: ComponentChildren, props: P, state: "waiting" | "slow" | "failed") => ComponentChildren,
 ): ComponentType<P> {
   return lazyPart({
     load,
     styles,
     mode,
     onFail,
+    frame,
     onQuietFail: () => {
       closeFind();
       const before = takeBeforeFind();
@@ -90,7 +92,27 @@ const Atoms = lazyView(
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, actionMenuCss, emptyViewCss, splitCss, listDetailCss, sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, splitCss, listDetailCss, activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, actionMenuCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, vaultCss, proofFieldsCss]);
-const You = lazyView(() => import("./you").then(m => m.You), [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, youCss, proofFieldsCss, agentsCss]);
+const You = lazyView(
+  () => import("./you").then(m => m.You),
+  [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, youCss, proofFieldsCss, agentsCss],
+  undefined,
+  undefined,
+  (content, _props, state) => (
+    <>
+      <TopBar title="You" lead={sideBar.value} search={sideBar.value ? undefined : openFind} />
+      <Pane id="you-loading" label="You" main>
+        {content}
+        {state !== "waiting" ? (
+          <div class="you-sign-out-fallback">
+            <Button kind="plain" onClick={() => void signOut()}>
+              Sign out
+            </Button>
+          </div>
+        ) : null}
+      </Pane>
+    </>
+  ),
+);
 const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, settingsCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, findCss], "quiet");
@@ -238,7 +260,7 @@ export function Shell() {
   ];
   const phonePlaces: Place[] = [
     ...places.slice(0, 4),
-    { id: "you", label: "You", icon: <PersonIcon />, current: (place.value === "you" || place.value === "settings") && opened.value === null, onClick: go("you") },
+    { id: "you", label: "You", icon: <PersonIcon />, current: (place.value === "you" || place.value === "settings" || place.value === "activity") && opened.value === null, onClick: go("you") },
   ];
   const railed = rail.value;
   const standaloneApp = opened.value !== null && opened.value.embedded !== true;
@@ -309,14 +331,6 @@ export function Shell() {
             toggle={{ label: railed ? "Show side bar" : "Hide side bar", key: isMac() ? { shown: "⌃⌘S", aria: "Control+Meta+S" } : undefined, onClick: toggleRail }}
             settings={{ current: place.value === "settings" && opened.value === null, dot: updateDot.value, onClick: go("settings") }}
             you={{ name: me.value.name, current: place.value === "you" && opened.value === null, onClick: go("you") }}
-            foot={
-              <>
-                <span class="who">{me.value.name}</span>
-                <Button kind="quiet" onClick={() => void signOut()}>
-                  Sign out
-                </Button>
-              </>
-            }
           />
         ) : null}
         <main key="main" class="main">

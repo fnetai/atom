@@ -21,6 +21,7 @@ import {
   requireChromeInCi,
   resize,
   showPasswordSignIn,
+  signOut,
   type Page,
 } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
@@ -1050,8 +1051,8 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
     await setScheme(p, "light");
 
-    // Sign out Ada via UI button and sign in as read-only viewer Bea.
-    expect(await clickWhen(p, `[...document.querySelectorAll(".side-bar button")].find(b => b.textContent.trim() === "Sign out")`)).toBe(true);
+    // Sign out Ada via You and sign in as read-only viewer Bea.
+    expect(await signOut(p)).toBe(true);
     expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
     await showPasswordSignIn(p);
     await setInput(p, '.sign-in input[name="name"]', BEA.name);

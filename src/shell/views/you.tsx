@@ -25,7 +25,7 @@ import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
 import { me, notice, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
 import { Badge } from "../ui/badge";
-import { ActivityIcon, Avatar, Banner, Button, Chevron, Pane, SettingsIcon, Waiting } from "../ui/components";
+import { ActivityIcon, Avatar, Banner, Button, Chevron, Pane, Section, SettingsIcon, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { AgentIcon } from "../ui/agent-icon";
@@ -698,17 +698,11 @@ function YouPlaces() {
             </div>
           </div>
 
-          <section class="ld-section" aria-labelledby="you-signing-in">
-            <div class="ld-section-head">
-              <h3 id="you-signing-in" class="ld-section-title">
-                Ways to sign in
-              </h3>
-              {webAuthnSupported() ? (
-                <Button kind="plain" onClick={() => setAddingPasskey(true)}>
-                  Add a passkey
-                </Button>
-              ) : null}
-            </div>
+          <Section
+            id="you-signing-in"
+            title="Ways to sign in"
+            action={webAuthnSupported() ? { label: "Add a passkey", onClick: () => setAddingPasskey(true) } : undefined}
+          >
             {waysState.status === "failed" ? (
               <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadWays() }}>
                 Could not load ways to sign in.
@@ -748,13 +742,7 @@ function YouPlaces() {
                 })}
               </ul>
             )}
-          </section>
-
-          <div class="you-sign-out">
-            <Button kind="plain" onClick={() => void signOut()}>
-              Sign out
-            </Button>
-          </div>
+          </Section>
         </>
       ),
     },
@@ -1010,6 +998,13 @@ function YouPlaces() {
         }
         onBackToList={() => up({ place: "you", entry: null, agent: null }, true)}
         phoneFooter={phoneFooter}
+        listFooter={
+          <div class="you-sign-out">
+            <Button kind="plain" onClick={() => void signOut()}>
+              Sign out
+            </Button>
+          </div>
+        }
         topBanner={noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
       />
       {removingWay ? (

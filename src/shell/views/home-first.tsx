@@ -40,11 +40,12 @@ export function HomeFirstDay({
       <div class="home-first-cards">
         {canCreate ? (
           <div class="home-first-card">
-            <div class="home-first-card-head">
-              <DocumentIcon />
-              <h3 class="home-first-card-title">Write a note</h3>
+            <div class="home-first-card-row">
+              <span class="home-first-card-icon">
+                <DocumentIcon />
+              </span>
+              <p class="home-first-card-body">Start with a note in My Atoms. You can write in plain text or Markdown and keep everything organised in folders.</p>
             </div>
-            <p class="home-first-card-body">Start with a note in My Atoms. You can write in plain text or Markdown and keep everything organised in folders.</p>
             <div class="home-first-card-action">
               <Button kind="primary" onClick={onWriteNote}>
                 Write a note
@@ -53,11 +54,12 @@ export function HomeFirstDay({
           </div>
         ) : null}
         <div class="home-first-card">
-          <div class="home-first-card-head">
-            <AgentIcon />
-            <h3 class="home-first-card-title">Connect an agent</h3>
+          <div class="home-first-card-row">
+            <span class="home-first-card-icon">
+              <AgentIcon />
+            </span>
+            <p class="home-first-card-body">Give an agent a place to read or work, with rules for what it can do and what waits for your answer.</p>
           </div>
-          <p class="home-first-card-body">Give an agent a place to read or work, with rules for what it can do and what waits for your answer.</p>
           <div class="home-first-card-action">
             <Button kind="plain" onClick={onConnectAgent}>
               Connect an agent

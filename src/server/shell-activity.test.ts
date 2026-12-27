@@ -24,7 +24,7 @@ import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -148,9 +148,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
   await p.go(`${origin}/`);
   expect(await p.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
   if (await p.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
-    await p.go(`${origin}/you/account`);
-    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
-    await p.press("Sign out");
+    expect(await signOut(p)).toBe(true);
     expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
   }
   await showPasswordSignIn(p);
@@ -827,8 +825,8 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.press("Active")).toBe(true);
     expect(await page.until(`document.querySelector(".activity-filter-bar")?.textContent.includes("Showing active runs")`)).toBe(true);
 
-    // Sign out from SideBar, open /activity/triggers, sign back in -> lands on /activity/triggers, and /activity has filter reset to All runs!
-    expect(await page.press("Sign out")).toBe(true);
+    // Sign out through You, open /activity/triggers, sign back in -> lands on /activity/triggers, and /activity has filter reset to All runs!
+    expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
     await page.go(`${origin}/activity/triggers`);
     expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
@@ -1330,6 +1328,293 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       proxy.stop(true);
       if ((await k.get(lateAdminMember.id)) !== null) await k.remove(lateAdminMember.id);
       if ((await k.get(lateAdminId)) !== null) await k.remove(lateAdminId);
+    }
+  }, 60_000);
+
+  test("UX5: wide Activity Agents and Processes keep scrolled place on Back (including when the lazy Agents chunk arrives after its list)", async () => {
+    if (chrome === null) return;
+    let holdAgentsApi = false;
+    let holdProcessesApi = false;
+    let holdAgentsChunk = false;
+    let releaseAgentsApi: (() => void) | null = null;
+    let releaseProcessesApi: (() => void) | null = null;
+    let releaseAgentsChunk: (() => void) | null = null;
+    let agentsApiHits = 0;
+    let processesApiHits = 0;
+    let agentsChunkHeld = false;
+
+    const fakeAgents = Array.from({ length: 40 }, (_, i) => ({
+      id: `agent-scroll-${String(i).padStart(2, "0")}`,
+      name: `Scroll Agent ${i}`,
+      is_owner: true,
+      owner: { id: adminId, name: ADMIN.name },
+      stopped: null,
+      waiting_count: 0,
+      used: new Date(Date.now() - i * 60_000).toISOString(),
+      changes_30d: i,
+      reads_30d: i * 2,
+    }));
+    const fakeProcesses = {
+      processes: Array.from({ length: 40 }, (_, i) => ({
+        file: `proc-${i}.js`,
+        state: "ready",
+        running: 0,
+        waiting: 0,
+        idle_ends: null,
+        sources: [{ entry: `@acme/proc-${i}`, version: "1.0.0" }],
+      })),
+      held: [],
+      limits: { runs_per_process: 4 },
+    };
+
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 30,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/api/v1/activity/agents") {
+          agentsApiHits++;
+          if (holdAgentsApi) {
+            holdAgentsApi = false;
+            await new Promise<void>(r => { releaseAgentsApi = r; });
+          }
+          return new Response(
+            JSON.stringify({ agents: fakeAgents, trail_usage: null, can_see_processes: true }),
+            { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+          );
+        }
+        if (u.pathname === "/api/v1/activity/processes") {
+          processesApiHits++;
+          if (holdProcessesApi) {
+            holdProcessesApi = false;
+            await new Promise<void>(r => { releaseProcessesApi = r; });
+          }
+          return new Response(
+            JSON.stringify(fakeProcesses),
+            { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+          );
+        }
+        if (u.pathname.startsWith("/api/v1/activity/agents/")) {
+          const id = u.pathname.split("/").at(-1)!;
+          const ag = fakeAgents.find(a => a.id === id) ?? fakeAgents[0]!;
+          const changes = Array.from({ length: 30 }, (_, i) => ({
+            id: `chg-${i}`,
+            kind: "changed",
+            at: new Date(Date.now() - i * 60_000).toISOString(),
+            atom: { id: `atom-${i}`, name: `Document ${i}.md`, openable: false },
+            allowed_by_owner: false,
+            can_put_back: false,
+          }));
+          return new Response(
+            JSON.stringify({ agent: { ...ag, until: null }, changes, changes_next: null, held_calls: [], trail_usage: null }),
+            { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+          );
+        }
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom!.port}`);
+        if (headers.has("origin")) headers.set("origin", origin);
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (!u.pathname.endsWith(".js")) return res;
+        const body = await res.text();
+        if (holdAgentsChunk && body.includes("agent-change-item") && !body.includes("activity-tab-processes")) {
+          holdAgentsChunk = false;
+          agentsChunkHeld = true;
+          await new Promise<void>(r => { releaseAgentsChunk = r; });
+        }
+        const next = new Headers(res.headers);
+        next.set("cache-control", "no-store");
+        next.delete("etag");
+        next.delete("content-encoding");
+        next.delete("content-length");
+        return new Response(body, { status: res.status, headers: next });
+      },
+    });
+    const proxyOrigin = `http://localhost:${proxy.port}`;
+    const p2 = await openChrome(chrome!);
+    try {
+      await p2.send("Network.enable");
+      await p2.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await chromeResize(p2, { width: 1280, height: 800, mobile: false }, shellReady(800));
+      await p2.go(`${proxyOrigin}/`);
+      expect(await p2.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (!(await p2.evaluate<boolean>(`document.querySelector(".home-title") !== null`))) {
+        await showPasswordSignIn(p2);
+        await p2.evaluate(`(() => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+          const n = document.querySelector('.sign-in input[name="name"]');
+          const pw = document.querySelector('.sign-in input[name="password"]');
+          setter.call(n, ${JSON.stringify(ADMIN.name)});
+          n.dispatchEvent(new Event("input", { bubbles: true }));
+          setter.call(pw, ${JSON.stringify(ADMIN.password)});
+          pw.dispatchEvent(new Event("input", { bubbles: true }));
+          document.querySelector('.sign-in button[type="submit"]').click();
+        })()`);
+        expect(await p2.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      }
+
+      // 1) Agents (pane `activity:agents-list`): scroll down, go to Home, press Back while fresh /api/v1/activity/agents is held, release, check scrollTop.
+      await p2.go(`${proxyOrigin}/activity/agents`);
+      expect(await p2.until(`document.querySelectorAll('.activity-list-pane [data-live-id]').length === 40`)).toBe(true);
+      const agentsSetTop = await p2.evaluate<number>(`(() => {
+        const pane = document.querySelector('[data-pane="activity:agents-list"]');
+        pane.scrollTop = 420;
+        pane.dispatchEvent(new Event("scroll"));
+        return Math.round(pane.scrollTop);
+      })()`);
+      expect(agentsSetTop).toBe(420);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/"`)).toBe(true);
+      const hitsBeforeAgentsBack = agentsApiHits;
+      holdAgentsApi = true;
+      await p2.evaluate(`history.back()`);
+      expect(await p2.until(`location.pathname === "/activity/agents"`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && releaseAgentsApi === null; ) {
+        // timer-wait: wait for proxy to capture the fresh /api/v1/activity/agents request
+        await Bun.sleep(15);
+      }
+      expect(releaseAgentsApi).not.toBeNull();
+      await nextFrames(p2, 2);
+      const relAg = releaseAgentsApi as (() => void) | null;
+      releaseAgentsApi = null;
+      relAg!();
+      expect(agentsApiHits).toBeGreaterThan(hitsBeforeAgentsBack);
+      expect(await p2.until(`document.querySelectorAll('.activity-list-pane [data-live-id]').length === 40`)).toBe(true);
+      await nextFrames(p2, 3);
+      const agentsAfterTop = await p2.evaluate<number>(`Math.round(document.querySelector('.activity-list-pane')?.scrollTop ?? -1)`);
+
+      // 2) Processes: scroll down, go to Home, press Back while fresh /api/v1/activity/processes is held, release, check scrollTop.
+      expect(await clickWhen(p2, `document.querySelector('#activity-tab-processes')`)).toBe(true);
+      expect(await p2.until(`document.querySelectorAll('[data-pane="activity:processes"] .process-row').length === 40`)).toBe(true);
+      const procsSetTop = await p2.evaluate<number>(`(() => {
+        const pane = document.querySelector('[data-pane="activity:processes"]');
+        pane.scrollTop = 420;
+        pane.dispatchEvent(new Event("scroll"));
+        return Math.round(pane.scrollTop);
+      })()`);
+      expect(procsSetTop).toBe(420);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/"`)).toBe(true);
+      const hitsBeforeProcsBack = processesApiHits;
+      holdProcessesApi = true;
+      await p2.evaluate(`history.back()`);
+      expect(await p2.until(`location.pathname === "/activity/processes"`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && releaseProcessesApi === null; ) {
+        // timer-wait: wait for proxy to capture the fresh /api/v1/activity/processes request
+        await Bun.sleep(15);
+      }
+      expect(releaseProcessesApi).not.toBeNull();
+      await nextFrames(p2, 2);
+      const relPr = releaseProcessesApi as (() => void) | null;
+      releaseProcessesApi = null;
+      relPr!();
+      expect(processesApiHits).toBeGreaterThan(hitsBeforeProcsBack);
+      expect(await p2.until(`document.querySelectorAll('[data-pane="activity:processes"] .process-row').length === 40`)).toBe(true);
+      await nextFrames(p2, 3);
+      const procsAfterTop = await p2.evaluate<number>(`Math.round(document.querySelector('[data-pane="activity:processes"]')?.scrollTop ?? -1)`);
+
+      // 3) Agents lazy JS chunk arriving AFTER /api/v1/activity/agents response still restores scrollTop.
+      expect(await clickWhen(p2, `document.querySelector('#activity-tab-agents')`)).toBe(true);
+      expect(await p2.until(`document.querySelectorAll('.activity-list-pane [data-live-id]').length === 40`)).toBe(true);
+      await p2.evaluate(`(() => {
+        const pane = document.querySelector('.activity-list-pane');
+        pane.scrollTop = 420;
+        pane.dispatchEvent(new Event("scroll"));
+      })()`);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/"`)).toBe(true);
+      // Reload Home so the lazy activity-agents JS chunk is evicted while step history keeps the `activity:agents-list` scroll offset.
+      await p2.reload();
+      expect(await p2.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      const doneBeforeLazyBack = await p2.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/activity/agents") && e.responseEnd > 0).length`);
+      holdAgentsChunk = true;
+      await p2.evaluate(`history.back()`);
+      expect(await p2.until(`location.pathname === "/activity/agents"`)).toBe(true);
+      // Wait for the list API response to finish inside Chrome AND for the lazy chunk to be held before releasing it.
+      expect(
+        await p2.until(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/activity/agents") && e.responseEnd > 0).length > ${doneBeforeLazyBack}`),
+      ).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && !agentsChunkHeld; ) {
+        // timer-wait: wait for proxy to hold the lazy activity-agents chunk
+        await Bun.sleep(15);
+      }
+      expect(agentsChunkHeld).toBe(true);
+      // Let a few frames pass with list data already received while lazy chunk is still held.
+      await nextFrames(p2, 3);
+      const relChunk = releaseAgentsChunk as (() => void) | null;
+      releaseAgentsChunk = null;
+      relChunk!();
+      expect(await p2.until(`document.querySelectorAll('.activity-list-pane [data-live-id]').length === 40`)).toBe(true);
+      await nextFrames(p2, 3);
+      const lazyAfterTop = await p2.evaluate<number>(`Math.round(document.querySelector('[data-pane="activity:agents-list"]')?.scrollTop ?? -1)`);
+
+      // 4) Wide, first agent A: scroll list to 180, click A (/activity/agents/A), scroll to 400, Back -> returns to 180 (not 400).
+      await p2.evaluate(`(() => {
+        const pane = document.querySelector('[data-pane="activity:agents-list"]');
+        pane.scrollTop = 180;
+        pane.dispatchEvent(new Event("scroll"));
+      })()`);
+      expect(await clickWhen(p2, `document.querySelector('.activity-list-pane [data-live-id="agent:${fakeAgents[0]!.id}"]')`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/activity/agents/${fakeAgents[0]!.id}"`)).toBe(true);
+      await nextFrames(p2, 2);
+      await p2.evaluate(`(() => {
+        const pane = document.querySelector('[data-pane="activity:agents-list"]');
+        pane.scrollTop = 400;
+        pane.dispatchEvent(new Event("scroll"));
+      })()`);
+      await p2.evaluate(`history.back()`);
+      expect(await p2.until(`location.pathname === "/activity/agents"`)).toBe(true);
+      await nextFrames(p2, 3);
+      const firstAgentBackTop = await p2.evaluate<number>(`Math.round(document.querySelector('[data-pane="activity:agents-list"]')?.scrollTop ?? -1)`);
+
+      // 5) Phone (390x844): opening an agent from a scrolled list goes to top (0); scrolling detail, going Home, Back restores detail scroll.
+      await chromeResize(p2, { width: 390, height: 844, mobile: true }, shellReady(844));
+      await p2.go(`${proxyOrigin}/activity/agents`);
+      expect(await p2.until(`document.querySelectorAll('.ld-phone-row').length === 40`)).toBe(true);
+      await p2.evaluate(`window.scrollTo(0, 300)`);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<number>(`Math.round(window.scrollY)`)).toBeGreaterThan(200);
+      expect(await clickWhen(p2, `document.querySelectorAll('.ld-phone-row')[5]`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/activity/agents/${fakeAgents[5]!.id}" && document.querySelectorAll('.agent-change-item').length === 30`)).toBe(true);
+      await nextFrames(p2, 3);
+      const phoneOpenTop = await p2.evaluate<number>(`Math.round(window.scrollY)`);
+      await p2.evaluate(`window.scrollTo(0, 300)`);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<number>(`Math.round(window.scrollY)`)).toBeGreaterThan(200);
+      const phoneDetailBefore = await p2.evaluate<number>(`Math.round(window.scrollY)`);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('.tab-bar .tab')].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      expect(await p2.until(`location.pathname === "/"`)).toBe(true);
+      await p2.evaluate(`history.back()`);
+      expect(await p2.until(`location.pathname === "/activity/agents/${fakeAgents[5]!.id}" && document.querySelectorAll('.agent-change-item').length === 30`)).toBe(true);
+      await nextFrames(p2, 3);
+      const phoneDetailAfter = await p2.evaluate<number>(`Math.round(window.scrollY)`);
+
+      expect({
+        agents: agentsAfterTop,
+        processes: procsAfterTop,
+        lazyAgents: lazyAfterTop,
+        firstAgentBack: firstAgentBackTop,
+        phoneOpenTop,
+        phoneDetailBack: phoneDetailAfter,
+      }).toEqual({
+        agents: 420,
+        processes: 420,
+        lazyAgents: 420,
+        firstAgentBack: 180,
+        phoneOpenTop: 0,
+        phoneDetailBack: phoneDetailBefore,
+      });
+    } finally {
+      (releaseAgentsApi as (() => void) | null)?.();
+      (releaseProcessesApi as (() => void) | null)?.();
+      (releaseAgentsChunk as (() => void) | null)?.();
+      await p2.close();
+      proxy.stop(true);
     }
   }, 60_000);
 });

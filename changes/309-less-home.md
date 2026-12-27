@@ -1,0 +1,6 @@
+- *Sign out* now lives once inside **You** instead of the foot of the side bar, keeping the side bar's foot as a single row with your picture and name. You's top bar stays while it loads.
+- On Home, *Connect an agent* appears only until an agent is connected, returning if the last agent is removed; first-day cards say each action once, on one button (as wide as the card on a phone); names wrap to two lines before cutting; and shrinking *Waiting for you* near the bottom no longer pulls the scroll position back twice.
+- In Settings, only **Updates** shows *For this avioos* (*For you* is no longer repeated on personal entries), and headings with nothing under them are gone from **Apps** and **Advanced**.
+- In Activity, Agents and Processes come back where you had scrolled them. On a phone, *You* stays lit while you are in Activity.
+- In Search (`⌘K`), atom results now stand under *In Atoms* so *Atoms* appears only once in **Places**.
+- In the Bin, the 30-day note appears once at the top, and each row shows its countdown only during its last 7 days. With only your own Bin shown, *Empty Bin* stands beside the note.

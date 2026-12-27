@@ -45,9 +45,6 @@
   flex: 1;
   min-height: 0;
 }
-.activity-list-pane {
-  padding: var(--space-3) var(--space-2);
-}
 .activity-title {
   margin: 0;
   font-size: var(--text-title);

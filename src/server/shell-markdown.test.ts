@@ -26,7 +26,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, untilFrameLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "pass-fl16-markdown-1";
 const USER_PASS = "pass-fl16-reader-1";
@@ -412,8 +412,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     await page.go(`${atom.origin}/`);
     expect(await page.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
     if (await page.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
-      await page.go(`${atom.origin}/you`);
-      expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out")`)).toBe(true);
+      expect(await signOut(page)).toBe(true);
       expect(await page.until(`document.querySelector(".sign-in")`)).toBe(true);
     }
     await showPasswordSignIn(page);

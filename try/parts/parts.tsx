@@ -197,7 +197,6 @@ function HintSpecimen({ isolated }: { isolated: boolean }) {
         places={SAMPLE_PLACES}
         settings={{ current: false, dot: false, onClick: noop }}
         you={{ name: "Alex", current: false, onClick: noop }}
-        foot={null}
         rail
         toggle={{ label: "Show side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
       />
@@ -754,6 +753,7 @@ const SPECIMENS: readonly Specimen[] = [
   { id: "button/plain", part: "Button", state: "plain", render: () => <Button kind="plain" onClick={noop}>Cancel</Button> },
   { id: "button/quiet", part: "Button", state: "quiet", render: () => <Button kind="quiet" onClick={noop}>Learn more</Button> },
   { id: "button/danger", part: "Button", state: "danger", render: () => <Button kind="danger" onClick={noop}>Move to Bin</Button> },
+  { id: "button/small", part: "Button", state: "small", render: () => <Button kind="plain" size="small" onClick={noop}>Restore</Button> },
   { id: "button/disabled", part: "Button", state: "disabled", render: () => <Button kind="primary" disabled onClick={noop}>Unavailable</Button> },
   { id: "button/busy", part: "Button", state: "busy", render: () => <Button kind="primary" busy onClick={noop}>Saving</Button> },
 
@@ -1193,6 +1193,7 @@ const SPECIMENS: readonly Specimen[] = [
 
   { id: "section/default", part: "Section", state: "default", render: () => <Section id="parts-sec-1" title="Recent"><Empty>Section body.</Empty></Section> },
   { id: "section/action", part: "Section", state: "action", render: () => <Section id="parts-sec-2" title="Shared" action={{ label: "See all", onClick: noop }}><Empty>Section with action.</Empty></Section> },
+  { id: "section/danger", part: "Section", state: "danger", render: () => <Section id="parts-sec-3" title="Your Bin" action={{ label: "Empty Bin", onClick: noop, danger: true }}><Empty>Section with danger action.</Empty></Section> },
 
   // Sheets and menus
   { id: "action-menu/desktop", part: "ActionMenu", state: "desktop", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks /> },
@@ -1253,7 +1254,6 @@ const SPECIMENS: readonly Specimen[] = [
           places={SAMPLE_PLACES}
           settings={{ current: false, dot: true, onClick: noop }}
           you={{ name: "Alex", current: false, onClick: noop }}
-          foot={<span>Alex</span>}
           rail={false}
           toggle={{ label: "Hide side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
         />
@@ -1273,7 +1273,6 @@ const SPECIMENS: readonly Specimen[] = [
           places={SAMPLE_PLACES}
           settings={{ current: false, dot: false, onClick: noop }}
           you={{ name: "Alex", current: true, onClick: noop }}
-          foot={null}
           rail
           toggle={{ label: "Show side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
         />

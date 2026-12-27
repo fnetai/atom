@@ -78,6 +78,18 @@
   background: transparent;
   color: var(--accent-ink);
 }
+.button.small {
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-small);
+  font-size: var(--text-control);
+  font-weight: 500;
+}
+@media (hover: none), (pointer: coarse) {
+  .button.small {
+    min-height: var(--touch);
+  }
+}
 .icon-button {
   min-width: var(--touch);
   min-height: var(--touch);
@@ -267,8 +279,7 @@
   padding: max(var(--space-2), env(safe-area-inset-top)) var(--space-3) var(--space-2);
   border-bottom: var(--hairline) solid var(--line);
 }
-.side-toggle,
-.side-you {
+.side-toggle {
   flex: none;
   width: var(--touch);
   height: var(--touch);
@@ -282,7 +293,33 @@
   justify-content: center;
 }
 .side-you {
-  border-radius: 50%;
+  width: 100%;
+  height: var(--touch);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: left;
+}
+.side-you[aria-current="page"] {
+  background: var(--selected);
+  font-weight: 600;
+}
+.side-you .avatar {
+  flex: none;
+}
+.who {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  padding-inline-end: var(--space-2);
 }
 .brand {
   display: flex;
@@ -416,44 +453,13 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  margin: var(--space-2) var(--space-3) var(--space-3);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
-  border-radius: var(--radius-small);
-  overflow: hidden;
-}
-.side-foot[data-current="page"] {
-  background: var(--selected);
-  font-weight: 600;
-}
-.rail .side-foot {
   margin: var(--space-2) var(--space-2) var(--space-3);
   padding: var(--space-1);
-  background: transparent;
-}
-.rail .side-you[aria-current="page"] {
-  background: var(--selected);
-  border-radius: var(--radius-small);
-}
-.side-foot-rest {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-/* The way out is never cut nor wrapped, whole or in the move; the name before it shortens */
-.side-foot-rest .button {
-  flex: none;
-  white-space: nowrap;
+  overflow: hidden;
 }
 /* UX21: a rail: the signs alone, each with its count as on the tab bar (AS11) */
 .rail .side-words {
   opacity: 0;
-}
-.rail .side-foot-rest {
-  visibility: hidden;
-  transition: opacity var(--quick) var(--ease), visibility 0s var(--quick);
 }
 /* As a rail, the place one is in is told by its sign in the accent's ink, as on the tab bar, beside its ground */
 .rail .side-place[aria-current="page"] {
@@ -502,8 +508,7 @@
 @media (hover: none), (pointer: coarse) {
   .side-bar.rail .brand,
   .side-bar.rail .side-search-label,
-  .side-bar.rail .shortcut,
-  .side-bar.rail .side-foot-rest {
+  .side-bar.rail .shortcut {
     display: none;
   }
   .side-bar.rail .side-body {
@@ -542,9 +547,14 @@
     right: var(--space-3);
   }
   .side-bar.rail .side-foot {
-    justify-content: center;
-    margin: var(--space-2) var(--space-1) var(--space-3);
+    margin: var(--space-2) var(--space-2) var(--space-3);
     padding: var(--space-1);
+  }
+  .side-bar.rail .side-you {
+    justify-content: center;
+  }
+  .side-bar.rail .who {
+    display: none;
   }
 }
 /* UX21: a control's name beside it, on hover and on focus: over the view, never opening the rail */
@@ -593,6 +603,7 @@
 /* UX12, UX17: an inset group: on a view's ground */
 .list.inset {
   border-radius: var(--radius);
+  border: var(--hairline) solid var(--line);
   overflow: hidden;
 }
 .row-item {
@@ -658,12 +669,13 @@
   flex-direction: column;
 }
 .row-title {
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .row-detail {
-  font-size: var(--text-caption);
+  font-size: var(--text-small);
   color: var(--soft);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -826,6 +838,9 @@
   font-size: var(--text-small);
   color: var(--accent-ink);
   cursor: pointer;
+}
+.section-action.danger {
+  color: var(--danger);
 }
 /* A top bar with nothing scrolled under it: no edge, the ground's colour */
 .top-bar.quiet {

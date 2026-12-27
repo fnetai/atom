@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -198,9 +198,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
   expect(await p.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`)).toBe(true);
   if (await p.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
     await p.evaluate(`fetch("/api/v1/sessions", { method: "DELETE", headers: { "X-Atom-Guard": document.cookie } })`);
-    await p.go(`${origin}/you`);
-    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
-    await p.press("Sign out");
+    expect(await signOut(p)).toBe(true);
     expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
   }
   await showPasswordSignIn(p);
@@ -218,9 +216,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
 }
 
 async function browserSignOut(p: Page): Promise<void> {
-  await p.go(`${origin}/you/account`);
-  expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
-  expect(await p.press("Sign out")).toBe(true);
+  expect(await signOut(p)).toBe(true);
   expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
 }
 
@@ -937,9 +933,14 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Trigger an ask while Alice is on Home: badge and Home "Waiting for you" appear quietly in place via watch: { asks: true }!
     const liveId = await triggerAsk("single_answer", { say: "Live arrival ask" });
     expect(await page!.until(`document.querySelector("#waiting-heading") && document.querySelectorAll(".side-place")[1]?.querySelector(".side-badge")?.textContent?.trim() === "1"`)).toBe(true);
-    // Scroll anchored downward by the height of the newly inserted "Waiting for you" section!
-    // By the section's height and no more: neither left unanchored nor anchored twice (the browser's and the shell's).
-    const grew = await page!.evaluate<number>(`document.querySelector('[data-home-part="waiting"]').offsetHeight`);
+    // Scroll anchored downward by the height of the newly inserted "Waiting for you" section plus its flex gap
+    // (empty `[data-home-part]` is `display: none`, so appearing adds `.home-main`'s rowGap too):
+    // neither left unanchored nor anchored twice (the browser's and the shell's).
+    const grew = await page!.evaluate<number>(`(() => {
+      const el = document.querySelector('[data-home-part="waiting"]');
+      const gap = el.nextElementSibling && el.parentElement ? parseFloat(getComputedStyle(el.parentElement).rowGap) || 0 : 0;
+      return el.offsetHeight + gap;
+    })()`);
     expect(grew).toBeGreaterThan(40);
     const moved = (await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)) - scrollBefore;
     expect(Math.abs(moved - grew)).toBeLessThanOrEqual(2);
@@ -2271,8 +2272,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.go(`${origin}/`);
       await page!.until(`document.querySelector(".sign-in") || document.querySelector(".home-title")`);
       if (await page!.evaluate<boolean>(`!!document.querySelector(".home-title")`)) {
-        await page!.go(`${origin}/you/account`);
-        expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out")`)).toBe(true);
+        expect(await signOut(page!)).toBe(true);
         expect(await page!.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
       }
       await showPasswordSignIn(page!);

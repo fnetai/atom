@@ -2,7 +2,7 @@
 // Lazily loaded by `activity.tsx` only when the Agents segment is opened (SH4).
 
 import type { ComponentChildren, RefObject } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
   activeAgentActivity,
   activeAgentActivityError,
@@ -30,7 +30,8 @@ import { bumpAgentsChanged, putBackAgentChange, signOutIfSessionEnded, stopAnyAg
 import { loadAsks } from "../asks";
 import { personLabelOf } from "../changed-by";
 import { scheduleRefresh } from "../live";
-import { me, notice } from "../state";
+import { putBack } from "../panes-back";
+import { activity, me, notice, scrollTo } from "../state";
 import { Badge } from "../ui/badge";
 import { Banner, Button, List, Section, Waiting as Spinner } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
@@ -391,6 +392,18 @@ export function ActivityAgentsPanel({
   const openLoading = activeAgentActivityLoading.value;
   const openErr = activeAgentActivityError.value;
   const noticeVal = notice.value;
+
+  // UX5, UX20: restore Agents scroll once both this lazy panel and its shown content are mounted.
+  // Depend on the raw route id (`activity.value.id`), not `openId`, because wide `/activity/agents`
+  // already selects the first agent as `openId` before clicking it.
+  const routeId = activity.value.id;
+  const listSettled = split || openId === null ? list !== null : open?.agent.id === openId;
+  useLayoutEffect(() => {
+    const saved = scrollTo.value;
+    if (saved === null || !listSettled) return;
+    putBack(saved);
+    scrollTo.value = null;
+  }, [split, routeId, listSettled]);
 
   const topBannerNode = (
     <>

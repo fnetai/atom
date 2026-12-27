@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
 
@@ -320,7 +320,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await as("root");
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
-    expect(await page!.press("Sign out")).toBe(true);
+    expect(await signOut(page!)).toBe(true);
     expect(await page!.until(`document.querySelector(".sign-in") && location.pathname === "/"`)).toBe(true);
     // The reader signs in next, in the same tab: the way to notes, which they may not get, is not theirs.
     await as("reader");

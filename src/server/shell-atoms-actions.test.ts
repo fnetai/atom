@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -680,12 +680,15 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
           return orig(input, init);
         };
       })()`);
+      const binTimers = await holdTimers(page!, 1000);
       try {
         // Navigate to /atoms/bin via ⌘K Places (SPA navigation keeps our window.fetch hook active).
         await page!.evaluate(`document.querySelector(".side-search").click()`);
         expect(await page!.until(`document.querySelector(".find-box") !== null`)).toBe(true);
         await page!.evaluate(`[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.querySelector(".row-title")?.textContent?.trim() === "Bin").click()`);
         expect(await page!.until(`location.pathname === "/atoms/bin" && window.__binRace?.parentRequested === true && typeof window.__binRace?.releaseShared === "function"`)).toBe(true);
+        // Wait for both Bin lists before first draw: zero rows while `/api/v1/bin` is held within the 1 s cap.
+        expect(await page!.evaluate<number>(`document.querySelectorAll(".atoms-bin-row").length`)).toBe(0);
         // Release `/api/v1/bin` WHILE `GET /api/v1/atoms/<work>` is still in flight.
         await page!.evaluate(`window.__binRace.releaseShared()`);
         await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))`);
@@ -694,21 +697,33 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 3`)).toBe(true);
         expect(await page!.until(`[...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"))?.textContent?.includes("From Work") === true`)).toBe(true);
       } finally {
+        await binTimers.release();
         await page!.evaluate(`window.__restoreBinRace?.()`);
       }
 
       const binChecks = await page!.evaluate<{
         crumbCurrent: string | null;
         note: string;
+        noteCount: number;
+        yourBinHeading: boolean;
+        emptyInNoteRow: boolean;
+        freshHasDaysLeft: boolean;
         orphanHasFrom: boolean;
         hasInlineDeleteBtn: boolean;
       }>(`(() => {
         const crumb = [...document.querySelectorAll('.crumbs .crumb')].find(c => c.textContent?.trim() === "Bin");
         const orphanRow = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Orphan.txt"));
-        const inlineDelete = [...document.querySelectorAll('.atoms-bin-row .atoms-bin-btn')].some(b => b.textContent?.trim() === "Delete for good");
+        const freshRow = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"));
+        const inlineDelete = [...document.querySelectorAll('.atoms-bin-row button')].some(b => b.textContent?.trim() === "Delete for good");
+        const headings = [...document.querySelectorAll('.atoms-bin-pane .section-heading')].map(h => h.textContent?.trim());
+        const emptyInNoteRow = [...document.querySelectorAll('.atoms-bin-note-row button')].some(b => b.textContent?.trim() === "Empty Bin");
         return {
           crumbCurrent: crumb?.getAttribute("aria-current") ?? null,
           note: document.querySelector('.atoms-bin-note')?.textContent?.trim() ?? "",
+          noteCount: document.querySelectorAll('.atoms-bin-note').length,
+          yourBinHeading: headings.includes("Your Bin"),
+          emptyInNoteRow,
+          freshHasDaysLeft: (freshRow?.textContent ?? "").includes("days left") || (freshRow?.textContent ?? "").includes("day left"),
           orphanHasFrom: (orphanRow?.textContent ?? "").includes("From "),
           hasInlineDeleteBtn: inlineDelete,
         };
@@ -716,9 +731,103 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(binChecks).toEqual({
         crumbCurrent: "location",
         note: "What you delete stays here for 30 days.",
+        noteCount: 1,
+        yourBinHeading: false,
+        emptyInNoteRow: true,
+        freshHasDaysLeft: false,
         orphanHasFrom: false,
         hasInlineDeleteBtn: false,
       });
+
+      // 7 days left is shown; 8 days left is hidden; admin empty own Bin + non-empty shared Bin shows the 30-day note once.
+      await page!.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__binMockMode = "expiry";
+        window.__binExpiryNames = { shown: null, hidden: null };
+        window.__restoreBinExpiry = () => { window.fetch = orig; delete window.__binMockMode; delete window.__binExpiryNames; };
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const res = await orig(input, init);
+          if (url.endsWith("/api/v1/me/bin")) {
+            const data = await res.json();
+            if (window.__binMockMode === "empty-own") {
+              return new Response(JSON.stringify({ ...data, entries: [], next: null }), { status: res.status, headers: { "content-type": "application/json" } });
+            }
+            if (Array.isArray(data.entries) && data.entries.length >= 2) {
+              window.__binExpiryNames.shown = data.entries[0].name;
+              window.__binExpiryNames.hidden = data.entries[1].name;
+              data.entries[0] = { ...data.entries[0], expires_at: new Date(Date.now() + 7 * 86_400_000 - 60_000).toISOString() };
+              data.entries[1] = { ...data.entries[1], expires_at: new Date(Date.now() + 8 * 86_400_000 - 60_000).toISOString() };
+            }
+            return new Response(JSON.stringify(data), { status: res.status, headers: { "content-type": "application/json" } });
+          }
+          if (url.endsWith("/api/v1/bin") && window.__binMockMode === "empty-own") {
+            return new Response(
+              JSON.stringify({
+                entries: [
+                  {
+                    id: "shared-bin-01",
+                    owner_id: null,
+                    was_owner: null,
+                    by: null,
+                    from_parent: null,
+                    name: "SharedOld.txt",
+                    root_id: "SharedRoot01",
+                    root_type: "atom.file.text",
+                    deleted_at: new Date(Date.now() - 86_400_000).toISOString(),
+                    expires_at: new Date(Date.now() + 29 * 86_400_000).toISOString(),
+                    atoms: 1,
+                    bytes: 10,
+                    share_count: 0,
+                  },
+                ],
+                next: null,
+                usage: { entries: 1, bytes: 10, max_entries: 1000, max_bytes: 1000000 },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return res;
+        };
+      })()`);
+      const openBinViaFind = async () => {
+        expect(await clickWhen(page!, `document.querySelector(".side-search")`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+        await page!.evaluate(`(() => { const i = document.querySelector(".find-input"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "Bin"); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.find-box [role="option"]')].find(o => o.textContent?.trim().startsWith("Bin"))`)).toBe(true);
+      };
+      try {
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".crumbs .crumb")].find(c => c.textContent?.trim() === "Atoms")`)).toBe(true);
+        expect(await page!.until(`location.pathname !== "/atoms/bin"`)).toBe(true);
+        await openBinViaFind();
+        expect(await page!.until(`location.pathname === "/atoms/bin" && document.body.innerText.includes("7 days left") && document.querySelectorAll(".atoms-bin-note").length === 1`)).toBe(true);
+        const expiryCheck = await page!.evaluate<{ shownText: string; hiddenText: string }>(`(() => {
+          const rows = [...document.querySelectorAll('.atoms-bin-row')];
+          const s = rows.find(r => r.textContent?.includes(window.__binExpiryNames.shown));
+          const h = rows.find(r => r.textContent?.includes(window.__binExpiryNames.hidden));
+          return { shownText: s?.textContent ?? "", hiddenText: h?.textContent ?? "" };
+        })()`);
+        expect(expiryCheck.shownText).toContain("7 days left");
+        expect(expiryCheck.hiddenText).not.toContain("days left");
+        expect(expiryCheck.hiddenText).not.toContain("day left");
+
+        // Admin with empty own Bin and non-empty shared Bin renders the 30-day sentence exactly once.
+        await page!.evaluate(`window.__binMockMode = "empty-own"`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll(".crumbs .crumb")].find(c => c.textContent?.trim() === "Atoms")`)).toBe(true);
+        expect(await page!.until(`location.pathname !== "/atoms/bin"`)).toBe(true);
+        await openBinViaFind();
+        expect(await page!.until(`location.pathname === "/atoms/bin" && document.body.innerText.includes("SharedOld.txt") && document.body.innerText.includes("Your Bin is empty")`)).toBe(true);
+        const thirtyCount = await page!.evaluate<number>(`document.body.innerText.split("What you delete stays here for 30 days.").length - 1`);
+        expect(thirtyCount).toBe(1);
+        const sharedHeadings = await page!.evaluate<string[]>(`[...document.querySelectorAll('.atoms-bin-pane .section-heading')].map(h => h.textContent?.trim() ?? "")`);
+        expect(sharedHeadings).toEqual(["Your Bin", "From shared places"]);
+      } finally {
+        await page!.evaluate(`window.__restoreBinExpiry?.()`);
+      }
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".crumbs .crumb")].find(c => c.textContent?.trim() === "Atoms")`)).toBe(true);
+      expect(await page!.until(`location.pathname !== "/atoms/bin"`)).toBe(true);
+      await openBinViaFind();
+      expect(await page!.until(`location.pathname === "/atoms/bin" && document.querySelectorAll('.atoms-bin-row').length >= 3 && !document.body.innerText.includes("7 days left")`)).toBe(true);
 
       // Delete Throwaway1.txt for good via its row "…" menu -> confirmation sheet.
       expect(await page!.evaluate<string | null>(`document.querySelector('.atoms-bin-dots')?.getAttribute('aria-haspopup') ?? null`)).toBe("menu");
@@ -744,10 +853,12 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       ).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${w.sharedFolder!}"`)).toBe(true);
 
-      // Return to /atoms/bin: check phone Bin "…" sheet & popup before emptying Bin.
+      // Return to /atoms/bin: check phone Bin "…" sheet & popup and "Deleted …" fallback before emptying Bin.
       await setEnv(390, 844, true);
       await page!.go(`${origin}/atoms/bin`);
       expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 1`)).toBe(true);
+      const orphanPhoneMeta = await page!.evaluate<string>(`([...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Orphan.txt"))?.querySelector('.atoms-bin-row-meta')?.textContent ?? "")`);
+      expect(orphanPhoneMeta).toContain("Deleted ");
       const binPhone = await page!.evaluate<{ popup: string | null }>(`(() => {
         const dots = document.querySelector('.atoms-bin-dots');
         const popup = dots?.getAttribute("aria-haspopup") ?? null;
@@ -765,7 +876,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await setEnv(1280, 800, false);
       await page!.go(`${origin}/atoms/bin`);
       expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 1`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll('.atoms-bin-section-head button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
+      await page!.evaluate(`[...document.querySelectorAll('.atoms-bin-pane button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
       expect(await page!.until(`document.querySelector('dialog[open]') !== null`)).toBe(true);
       await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
       expect(await page!.until(`!document.querySelector('dialog[open]') && document.querySelector('.empty-title')?.textContent === "Your Bin is empty" && (document.querySelector('.empty-view')?.textContent ?? "").includes("What you delete stays here for 30 days.")`)).toBe(true);
@@ -1204,13 +1315,13 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.go(`${origin}/atoms/bin`);
       expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 2`)).toBe(true);
       await page!.evaluate(`(() => {
-        const btn = document.querySelector('.atoms-bin-row .atoms-bin-btn');
+        const btn = [...document.querySelectorAll('.atoms-bin-row button')].find(b => b.textContent?.trim() === "Restore");
         btn.focus();
         btn.click();
       })()`);
       expect(
         await page!.until(
-          `document.activeElement !== document.body && document.activeElement?.classList?.contains("atoms-bin-btn") && document.activeElement?.textContent?.trim() === "Restore"`,
+          `document.activeElement !== document.body && document.activeElement?.classList?.contains("button") && document.activeElement?.textContent?.trim() === "Restore"`,
         ),
       ).toBe(true);
 

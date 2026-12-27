@@ -4,9 +4,6 @@
   flex: 1;
   min-height: 0;
 }
-.sites-list-pane {
-  padding: var(--space-3) var(--space-2);
-}
 
 .site-tree {
   max-width: 100%;
@@ -61,7 +58,7 @@
 }
 .address-name {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
   overflow-wrap: anywhere;
 }

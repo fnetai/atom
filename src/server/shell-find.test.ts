@@ -661,7 +661,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         headings: [...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim()),
       };
     })()`);
-    expect(nameCheck).toEqual({ markText: "Quart", bdiDir: "auto", srText: "in the name", headings: ["Atoms"] });
+    expect(nameCheck).toEqual({ markText: "Quart", bdiDir: "auto", srText: "in the name", headings: ["In Atoms"] });
 
     // 2. Text match: passage under the way, RTL override (\u202e) shown as ‹U+202E› in BOTH ancestor way and passage, marks STILL on "lantern", <b> never parsed as HTML, "in the text" before passage
     await typeInFind("lantern");
@@ -706,7 +706,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(textCheck.bdiDir).toBe("auto");
     expect(textCheck.srText).toBe("in the text");
     expect(textCheck.srBeforePassage).toBe(true);
-    expect(textCheck.headings).toEqual(["Atoms"]);
+    expect(textCheck.headings).toEqual(["In Atoms"]);
     expect(textCheck.underWay).toBe(true);
 
     // 3. Combined name + text + near under single "Atoms" heading: verify order and WCAG AA (>= 4.5:1) contrast on BOTH focused (.row.focus) and unfocused rows in light & dark mode!
@@ -720,7 +720,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         marks: opts.map(o => o.querySelector("mark.mark")?.textContent ?? ""),
       };
     })()`);
-    expect(combined).toEqual({ reasons: ["in the name", "in the text", "near"], headings: ["Atoms"], marks: ["beacon", "beacon", "baecon"] });
+    expect(combined).toEqual({ reasons: ["in the name", "in the text", "near"], headings: ["In Atoms"], marks: ["beacon", "beacon", "baecon"] });
 
     // Compute real WCAG AA contrast ratio (>= 4.5) in Chrome for BOTH focused row (opt 0) and unfocused row (opt 1) in light and dark mode
     const markContrasts = async () =>
@@ -769,9 +769,15 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         headings: [...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim()),
       };
     })()`);
-    expect(nearCheck).toEqual({ markText: "compass", srText: "near", headings: ["Atoms"] });
+    expect(nearCheck).toEqual({ markText: "compass", srText: "near", headings: ["In Atoms"] });
 
-    // 5. SC10 UX9 (#261): admin searching a raw ID or single-letter prefix never sees ID-named internal atoms (role permissions, grants, group members, user directories), while notes inside another user's directory remain searchable.
+    // Searching "atoms" keeps Place "Atoms" separate from the "In Atoms" results heading (no duplicate "Atoms" heading).
+    await typeInFind("atoms");
+    expect(await page!.until(`document.querySelectorAll(".find-results .section-heading").length >= 1`)).toBe(true);
+    const atomsHeadings = await page!.evaluate<string[]>(`[...document.querySelectorAll(".find-results .section-heading")].map(e => e.textContent.trim())`);
+    expect(atomsHeadings).not.toContain("Atoms");
+    const placeAtomTitles = await page!.evaluate<string[]>(`[...document.querySelectorAll('[aria-labelledby="find-group-places"] .row-title')].map(e => e.textContent.trim())`);
+    expect(placeAtomTitles).toContain("Atoms");
     const rolesId = (await atom!.kernel.byUrn("roles"))!.id;
     const tempRole = await atom!.kernel.create({ parent_id: rolesId, doc: { name: "sc7-id-role", type: "atom.role" } });
     await atom!.kernel.create({ parent_id: tempRole.id, doc: { name: "OMbjBvXRRtys", type: "atom.role.permission" } });
