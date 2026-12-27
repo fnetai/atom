@@ -154,6 +154,9 @@ afterAll(async () => {
   }
 });
 
+/** Two drawings and what they put off until after them. */
+const DRAWN_TWICE = `new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`;
+
 describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () => {
   test("SC4 an administrator sees all hosts by name; a user with no access sees the empty message with Sites still in the navigation; a user who may get only one host sees only that one", async () => {
     await as("root");
@@ -472,7 +475,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       expect(put).toBeGreaterThan(0);
       await page!.evaluate(`window.__letGo()`);
       expect(await page!.until(`document.querySelector('.sites-list-pane .ld-entry[aria-current]') !== null`)).toBe(true);
-      await page!.evaluate(`new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`);
+      await page!.evaluate(DRAWN_TWICE);
       expect(await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)).toBe(put);
     } finally {
       if (script !== null) await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
@@ -499,10 +502,56 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
         expect(put).toBe(180);
         await page!.evaluate(`[...document.querySelectorAll(".side-bar button")].find(b => b.textContent.trim() === "Home").click()`);
         expect(await page!.until(`location.pathname === "/" && document.querySelector(".sites-list-pane") === null`)).toBe(true);
-        await page!.evaluate(`history.back()`);
-        expect(await page!.until(`location.pathname === ${JSON.stringify(at)} && document.querySelector(".sites-list-pane .ld-entry[aria-current]") !== null`)).toBe(true);
-        expect([at, await page!.until(`document.querySelector(".sites-list-pane").scrollTop === 180`)]).toEqual([at, true]);
+        // The chosen host's own answer comes after the list, the order that would bring its row into view last.
+        await page!.evaluate(`(() => {
+          const real = window.fetch.bind(window);
+          window.__realFetch = real;
+          window.__letHostCome = null;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith("/api/v1/atoms/${extra[39]!}")) await new Promise(come => { window.__letHostCome = come; });
+            return real(input, init);
+          };
+          history.back();
+        })()`);
+        const chosen = at === "/sites" ? null : extra[39]!;
+        expect(await page!.until(`location.pathname === ${JSON.stringify(at)} && document.querySelectorAll(".sites-list-pane .ld-entry").length >= 40`)).toBe(true);
+        if (chosen !== null) {
+          expect(await page!.until(`window.__letHostCome !== null`)).toBe(true);
+          await page!.evaluate(`window.__letHostCome()`);
+        }
+        await page!.evaluate(`window.fetch = window.__realFetch`);
+        expect(await page!.until(`document.querySelector('.sites-list-pane ${chosen === null ? ".ld-entry" : `[data-entry-id="${chosen}"]`}[aria-current]') !== null`)).toBe(true);
+        await page!.evaluate(DRAWN_TWICE);
+        expect([at, await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)]).toEqual([at, 180]);
       }
+    } finally {
+      await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
+    }
+  }, 60_000);
+
+  test("UX5: a chosen host whose row comes with Load more does not move the list a person scrolled", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 140; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `more-${String(i).padStart(3, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    try {
+      await as("root");
+      const chosen = `.sites-list-pane .ld-entry[data-entry-id="${extra[139]!}"]`;
+      await page!.go(`${origin}/sites/${extra[139]!}`);
+      expect(await page!.until(`document.querySelector(".sites-more button") !== null && document.querySelector(".sites-detail-pane")?.textContent.includes("more-140") === true`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector('${chosen}') === null`)).toBe(true);
+      const put = await page!.evaluate<number>(`(() => { const pane = document.querySelector(".sites-list-pane"); pane.scrollTop = pane.scrollHeight; return pane.scrollTop; })()`);
+      expect(put).toBeGreaterThan(0);
+      await page!.evaluate(`document.querySelector(".sites-more button").click()`);
+      expect(await page!.until(`document.querySelector('${chosen}') !== null`)).toBe(true);
+      await page!.evaluate(DRAWN_TWICE);
+      expect(await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)).toBe(put);
     } finally {
       await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
     }

@@ -214,13 +214,18 @@ export function ListDetail<K extends string>({
 
   // Keep the chosen row scrolled into view once when opened by address on wide screens.
   // Before the drawing, not after it: on a slow machine a person scrolls first, and it would undo that.
+  // A row that comes later (Load more) leaves a list alone that was scrolled meanwhile.
   const scrolledForRef = useRef<K | null>(null);
+  const lateRef = useRef<K | null>(null);
   useLayoutEffect(() => {
     if (!wide || activeId === null) { scrolledForRef.current = null; return; }
-    if (!activeInNav || scrolledForRef.current === activeId) return;
+    if (scrolledForRef.current === activeId) return;
+    if (!activeInNav) { lateRef.current = activeId; return; }
     scrolledForRef.current = activeId;
+    const late = lateRef.current === activeId;
+    lateRef.current = null;
     const p = listRef.current?.parentElement;
-    if (p && p.scrollHeight > p.clientHeight) entryBtn(activeId)?.scrollIntoView?.({ block: "nearest" });
+    if (p && p.scrollHeight > p.clientHeight && !(late && p.scrollTop > 0)) entryBtn(activeId)?.scrollIntoView?.({ block: "nearest" });
   }, [wide, activeId, activeInNav]);
 
   // Phone detail Escape shortcut -> Back to list (when no dialog, modifier key, or text field is active).
