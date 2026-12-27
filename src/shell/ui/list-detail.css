@@ -345,3 +345,11 @@
 .ld-phone-detail-pane .ld-detail-inner {
   padding: var(--space-4) var(--space-4) var(--space-6);
 }
+@media print {
+  .shell.wide .ld-split {
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+}

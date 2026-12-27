@@ -7,7 +7,8 @@ import { plainShown } from "../announce";
 import { heldAtomLabel, heldCallSentenceParts, heldCallSubline } from "../held-copy";
 import { nameOf } from "../names";
 import { me } from "../state";
-import { AgentIcon, Chevron, WaitingIcon } from "../ui/components";
+import { Chevron, WaitingIcon } from "../ui/components";
+import { AgentIcon } from "../ui/agent-icon";
 
 const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
 

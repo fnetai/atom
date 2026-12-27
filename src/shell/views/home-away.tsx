@@ -4,7 +4,8 @@
 import { Fragment, type RefObject } from "preact";
 import { go } from "../address";
 import { plainShown } from "../announce";
-import { AgentIcon, Chevron, List, Section } from "../ui/components";
+import { Chevron, List, Section } from "../ui/components";
+import { AgentIcon } from "../ui/agent-icon";
 import { sideBar } from "../ui/layout";
 import { saidWhen } from "../when";
 

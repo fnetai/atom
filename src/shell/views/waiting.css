@@ -6,6 +6,13 @@
   flex-direction: column;
   min-height: 0;
 }
+.waiting-view > .pane {
+  flex: 1;
+  min-width: 0;
+}
+.shell.wide .waiting-view > .pane {
+  scrollbar-gutter: stable both-edges;
+}
 
 .waiting-stack-list {
   width: 100%;

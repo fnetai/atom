@@ -38,6 +38,9 @@
 .sheet .field-input {
   background: var(--sheet-group);
 }
+.sheet .list.inset {
+  background: var(--sheet-group);
+}
 /* What is between a sheet's title and its actions scrolls as one, and nothing in it is cut; they stay whole (MK12) */
 .sheet > :not(.sheet-body) {
   flex: none;

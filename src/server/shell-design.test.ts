@@ -10,13 +10,20 @@ import { SAID } from "../shell/words";
 const SHELL = join(import.meta.dir, "..", "shell");
 const ROOT = join(import.meta.dir, "..", "..");
 
-/** The tokens of tokens.css: the light ones, and the dark ones laid over them. */
+/** The tokens of tokens.css and focus.css: the light ones, and the dark ones laid over them. */
 function tokens(): { light: Record<string, string>; dark: Record<string, string> } {
-  const css = readFileSync(join(SHELL, "ui", "tokens.css"), "utf8");
   const read = (block: string) => Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name!, value!.trim()]));
-  const light = read(css.slice(0, css.indexOf("@media")));
-  const darkBlock = css.slice(css.indexOf("prefers-color-scheme: dark"));
-  const dark = { ...light, ...read(darkBlock.slice(0, darkBlock.indexOf("}\n}"))) };
+  const parse = (css: string) => {
+    const light = read(css.slice(0, css.indexOf("@media")));
+    const darkAt = css.indexOf("prefers-color-scheme: dark");
+    const darkSlice = darkAt >= 0 ? css.slice(darkAt) : "";
+    const dark = darkSlice ? read(darkSlice.slice(0, darkSlice.indexOf("}\n}"))) : {};
+    return { light, dark };
+  };
+  const base = parse(readFileSync(join(SHELL, "ui", "tokens.css"), "utf8"));
+  const focus = parse(readFileSync(join(SHELL, "ui", "focus.css"), "utf8"));
+  const light = { ...base.light, ...focus.light };
+  const dark = { ...light, ...base.dark, ...focus.dark };
   return { light, dark };
 }
 
@@ -153,7 +160,8 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
   test("UX7 no view's file holds a colour or a length in pixels: those are the tokens'", () => {
     const found: string[] = [];
     for (const file of viewFiles()) {
-      const text = readFileSync(file, "utf8");
+      const raw = readFileSync(file, "utf8");
+      const text = file.endsWith(`${sep}focus.css`) ? raw.replace(/:root\s*\{[^}]*\}/g, "") : raw;
       for (const [n, line] of text.split("\n").entries()) {
         if (/#[0-9a-fA-F]{3,8}\b(?![\w-])/.test(line.replace(/aria-[a-z]+|#atom|href="#/g, "")) || /\b(rgb|rgba|hsl|hsla)\(/.test(line) || /\b(?![01]px)\d+(\.\d+)?px\b/.test(line)) {
           found.push(`${file.slice(SHELL.length + 1)}:${n + 1}: ${line.trim()}`);

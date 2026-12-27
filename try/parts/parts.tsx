@@ -8,7 +8,6 @@ import { ActionMenu, MoreButton } from "../../src/shell/ui/action-menu";
 import { Badge } from "../../src/shell/ui/badge";
 import {
   ActivityIcon,
-  AgentIcon,
   AlertIcon,
   AtomsIcon,
   Avatar,
@@ -69,6 +68,7 @@ import {
   TreeToggleIcon,
   UpdateIcon,
 } from "../../src/shell/ui/icons";
+import { AgentIcon } from "../../src/shell/ui/agent-icon";
 import { KeyValue } from "../../src/shell/ui/key-value";
 import { sideBar } from "../../src/shell/ui/layout";
 import { ListDetail } from "../../src/shell/ui/list-detail";

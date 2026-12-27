@@ -53,7 +53,7 @@ import {
 } from "../atoms-actions";
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
-import { explorerCanSplit, finePointer } from "../ui/layout";
+import { explorerCanSplit, finePointer } from "../ui/atoms-layout";
 import { focusRow } from "../ui/row-focus";
 import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";

@@ -50,7 +50,8 @@ import {
   TilesViewIcon,
   VaultIcon,
 } from "../ui/icons";
-import { atomsWide, columns, finePointer, listPanelDefault } from "../ui/layout";
+import { finePointer, listPanelDefault } from "../ui/atoms-layout";
+import { atomsWide, columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { said } from "../words";

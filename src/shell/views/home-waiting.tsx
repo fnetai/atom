@@ -20,7 +20,8 @@ import {
 } from "../held-copy";
 import { focusViewTitle } from "../live";
 import { remoteSignOut } from "../session";
-import { AgentIcon, Banner, Button, Chevron, List, Section } from "../ui/components";
+import { Banner, Button, Chevron, List, Section } from "../ui/components";
+import { AgentIcon } from "../ui/agent-icon";
 import { columns } from "../ui/layout";
 import { AskRow } from "./ask-row";
 
