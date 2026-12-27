@@ -59,11 +59,16 @@ const PATIENCE = 15_000;
 /** How long a Chrome may take to start, less than the 60 seconds its tests give the whole beginning. */
 export const START_PATIENCE = 45_000;
 
-/** Waits for `promise`, or fails with `what` after PATIENCE. */
-function within<T>(promise: Promise<T>, what: string): Promise<T> {
+/** Remaining startup patience in ms since Chrome was spawned, never less than PATIENCE. */
+export function patienceAt(sinceStart: number): number {
+  return Math.max(PATIENCE, START_PATIENCE - sinceStart);
+}
+
+/** Waits for `promise`, or fails with `what` after `waitMs`. */
+export function within<T>(promise: Promise<T>, what: string, waitMs = PATIENCE): Promise<T> {
   let timer: Timer | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} took more than ${PATIENCE} ms`)), PATIENCE);
+    timer = setTimeout(() => reject(new Error(`${what} took more than ${waitMs} ms`)), waitMs);
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
@@ -131,6 +136,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
   // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell
   // test never reaps headless Chrome before `process_.exited` settles.
+  const began = Date.now();
   const process_ = spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
   // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
   let said = "";
@@ -182,7 +188,6 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
       return lines.length > 1 && /^\d+$/.test(lines[0]!) ? lines[0]! : "";
     };
     // A runner that starts many at once can take its time.
-    const began = Date.now();
     let port = "";
     while ((port = portOf()) === "" && process_.exitCode === null && Date.now() - began < START_PATIENCE) await Bun.sleep(50);
     if (port === "") {
@@ -191,7 +196,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
       await hearing;
       throw new Error(`Chrome did not start (${why}): ${said.trim().slice(-2000)}`);
     }
-    const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages")).json()) as { type: string; webSocketDebuggerUrl: string }[];
+    const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages", patienceAt(Date.now() - began))).json()) as { type: string; webSocketDebuggerUrl: string }[];
     const target = targets.find(target => target.type === "page");
     if (target === undefined) throw new Error("Chrome has no page");
     const open = new WebSocket(target.webSocketDebuggerUrl);
@@ -202,6 +207,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
         open.onerror = () => reject(new Error("Chrome's debugging socket failed"));
       }),
       "opening Chrome's debugging socket",
+      patienceAt(Date.now() - began),
     );
     let id = 0;
     const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
@@ -232,6 +238,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
         }),
         // A call that hangs is named with what it asked, so the log alone says where a test stood.
         typeof params.expression === "string" ? `${method} (${params.expression.replace(/\s+/g, " ").slice(0, 160)})` : method,
+        patienceAt(Date.now() - began),
       );
     await send("Page.enable");
     await send("Runtime.enable");
@@ -262,12 +269,12 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
       async go(url: string): Promise<void> {
         const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
         await send("Page.navigate", { url });
-        await within(done, `loading ${url}`);
+        await within(done, `loading ${url}`, patienceAt(Date.now() - began));
       },
       async reload(): Promise<void> {
         const done = new Promise<void>((resolve, reject) => loaded.push({ resolve, reject }));
         await send("Page.reload");
-        await within(done, "loading the page again");
+        await within(done, "loading the page again", patienceAt(Date.now() - began));
       },
       async close(): Promise<void> {
         open.close();
