@@ -77,6 +77,7 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 
 ## Not yet
 
+- **The focus with the tree folded away:** in Explorer with its tree folded, entering or leaving Focus with a file chosen gives the focus to nothing: a row is wished for, and no list shows one. The title should take it, also after Back and a reload (`useAtomsPlaceFocus` in `src/shell/views/atoms-chrome.tsx`).
 - **Lazy loaders:** `openSheet` in `src/shell/views/home.tsx` still loads Home's sheets directly by hand rather than through a shared loader.
 - **PA2 (Undo):** Only Atoms Bin moves use `UndoToast`; other views do not yet offer timed undo.
 - **PA3 (Waiting):** **+ New** in the bar of Atoms appears when its permission answer comes, and moves the view switch beside it.
