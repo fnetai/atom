@@ -729,8 +729,10 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       }
     };
     await clearWaiting();
+    // The place is kept as far as the page can scroll. Beside a taller "While you were away" the page grows by less than
+    // "Waiting for you" does, so the window is low enough to leave room below, and the room is asserted.
     for (const [w, h, mobile] of [
-      [1280, 520, false],
+      [1280, 400, false],
       [390, 844, true],
     ] as const) {
       await resize(p, w, h, mobile, "light");
@@ -759,6 +761,13 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       const liveId = String((liveMove.data.held_call as { id: string }).id);
       expect(await p.until(`document.querySelector('[data-held-row="${liveId}"]') !== null`)).toBe(true);
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const roomBelow = await p.evaluate<number>(`(() => {
+        const pane = document.querySelector(".main > .pane");
+        return pane.scrollHeight > pane.clientHeight + 2
+          ? Math.round(pane.scrollHeight - pane.clientHeight - pane.scrollTop)
+          : Math.round(document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+      })()`);
+      expect(roomBelow, `room left below at ${w}x${h}: the page could scroll as far as it had to`).toBeGreaterThan(0);
       const afterTop = await p.evaluate<number>(`Math.round(document.querySelector('[data-carry-id="${anchor.id}"]').getBoundingClientRect().top)`);
       expect(Math.abs(afterTop - anchor.top), `Carry on jump at ${w}x${h}: ${anchor.top} -> ${afterTop}`).toBeLessThanOrEqual(1);
 
