@@ -181,9 +181,12 @@ export async function dragSplitHandle(
 ): Promise<void> {
   const mode = opts.mode ?? "up";
   const { x: startX, y } = await handlePoint(p, handleSelector);
+  const paneExpr = opts.paneSelector
+    ? `document.querySelector(${JSON.stringify(opts.paneSelector)})`
+    : `(() => { const h = document.querySelector(${JSON.stringify(handleSelector)}); if (!h) return null; const sp = h.closest(".split")?.querySelector(".split-pane"); if (sp) return sp; const ctrl = h.getAttribute("aria-controls"); return (ctrl ? document.getElementById(ctrl) : null) ?? h.previousElementSibling; })()`;
   const startInfo = await p.evaluate<{ w: number; canMove: boolean }>(`(() => {
     const h = document.querySelector(${JSON.stringify(handleSelector)});
-    const pane = ${opts.paneSelector ? `document.querySelector(${JSON.stringify(opts.paneSelector)})` : `h?.closest(".split")?.querySelector(".split-pane")`};
+    const pane = ${paneExpr};
     if (!h || !pane) return { w: 0, canMove: false };
     const min = Number(h.getAttribute("aria-valuemin"));
     const max = Number(h.getAttribute("aria-valuemax"));
@@ -197,10 +200,10 @@ export async function dragSplitHandle(
     await mouseMoveSteps(p, startX, startX + deltaX, y, opts.steps ?? 5);
     const shouldWait = (opts.waitForMove ?? true) && Math.abs(deltaX) > 2 && startInfo.canMove;
     if (shouldWait) {
-      const paneExpr = opts.paneSelector
-        ? `document.querySelector(${JSON.stringify(opts.paneSelector)})`
-        : `document.querySelector(${JSON.stringify(handleSelector)})?.closest(".split")?.querySelector(".split-pane")`;
-      await p.until(`(() => { const pane = ${paneExpr}; return pane !== null && Math.abs(pane.getBoundingClientRect().width - ${JSON.stringify(startInfo.w)}) >= 1; })()`);
+      const moved = await p.until(`(() => { const pane = ${paneExpr}; return pane !== null && Math.abs(pane.getBoundingClientRect().width - ${JSON.stringify(startInfo.w)}) >= 1; })()`);
+      if (!moved) {
+        throw new Error(`dragSplitHandle timed out waiting for ${handleSelector} pane width to move from ${startInfo.w} px`);
+      }
     } else {
       await nextFrames(p, 2);
     }

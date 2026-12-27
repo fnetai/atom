@@ -3,7 +3,7 @@
 // view's top bar and way back while waiting and when failing.
 
 import type { ComponentChildren, ComponentType } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Banner, Waiting } from "./ui/components";
 import { ensureCss } from "./ui/css";
 import {
@@ -60,6 +60,8 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
     const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
     const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
     const [attempt, setAttempt] = useState(0);
+    const prevRef = useRef<Element | null>(null);
+    const retryRef = useRef(false);
 
     useEffect(() => {
       if (cached !== null) {
@@ -70,7 +72,10 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
       let gone = false;
       void ensureLoaded().then(
         loaded => {
-          if (!gone) setComp(() => loaded);
+          if (!gone) {
+            prevRef.current = document.activeElement;
+            setComp(() => loaded);
+          }
         },
         () => {
           if (gone) return;
@@ -92,16 +97,23 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
     }, [attempt]);
 
     useEffect(() => {
-      if (Comp !== null && !quiet && frame === undefined) onReady?.();
-    }, [Comp]);
-
-    useEffect(() => {
-      if (Comp !== null || quiet || frame === undefined) return;
-      const cur = document.activeElement;
-      if (cur === null || cur === document.body || cur === document.documentElement) {
-        document.querySelector<HTMLElement>(".main h1.top-bar-title, .main .top-bar .back")?.focus({ preventScroll: true });
+      if (Comp === null || quiet) return;
+      onReady?.();
+      const prev = prevRef.current;
+      const retry = retryRef.current;
+      prevRef.current = null;
+      retryRef.current = false;
+      const doc = document;
+      const cur = doc.activeElement;
+      const lost = prev !== null && prev !== doc.body && prev !== doc.documentElement && !prev.isConnected;
+      if ((retry || lost) && (cur === null || cur === doc.body || cur === doc.documentElement)) {
+        const t =
+          doc.querySelector<HTMLElement>(".main .home-title,.main .ask-title,.main .activity-title,.main .vault-title,.main .agent-title,.main .phone-folder-title") ??
+          doc.querySelector<HTMLElement>(".main h1.top-bar-title") ??
+          doc.querySelector<HTMLElement>(".main .top-bar .back");
+        t?.focus({ preventScroll: true });
       }
-    }, [Comp, failKind]);
+    }, [Comp]);
 
     if (Comp !== null) return <Comp {...props} />;
     if (quiet) return null;
@@ -114,7 +126,7 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
           action={
             failKind === "updated"
               ? { label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }
-              : { label: "Try again", onClick: () => setAttempt(a => a + 1) }
+              : { label: "Try again", onClick: () => { retryRef.current = true; setAttempt(a => a + 1); } }
           }
         >
           {chunkFailureMessage(failKind)}

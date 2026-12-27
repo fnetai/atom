@@ -264,8 +264,10 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
     await openExplorerOnNote(page!, origin);
 
-    // Zero-movement click and 2 px jitter leave localStorage absent and --split-w empty.
+    // Zero-movement click leaves focus on the divider and writes nothing; 2 px jitter also writes nothing.
+    await page!.evaluate(`document.querySelector('button[aria-label="About"]')?.focus()`);
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 0, { mode: "up" });
+    expect(await page!.evaluate<boolean>(`document.activeElement?.matches('.split-handle[data-split-name="tree"]') === true`)).toBe(true);
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 2, { mode: "up", steps: 1 });
     expect(await page!.evaluate<string | null>(`localStorage.getItem("atom.panes")`)).toBeNull();
     expect(await page!.evaluate<string>(`document.querySelector('.explorer-tree-pane').parentElement.style.getPropertyValue("--split-w")`)).toBe("");

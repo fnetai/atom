@@ -498,6 +498,8 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     })()`);
     expect(beforeScrollTop).toBeGreaterThan(0);
     await typeInPage(page!, "Draft half answer");
+    // Wait for Waiting's own passive notification check before snapshotting resource entries.
+    expect(await page!.until(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/system/notifications"))`)).toBe(true);
     const waitingBefore = await page!.evaluate<{ val: string; reqCount: number }>(`({
       val: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']").value,
       reqCount: performance.getEntriesByType("resource").length,
@@ -740,26 +742,26 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     expect(await page!.until(`Math.round(document.querySelector(".ld-list-pane").getBoundingClientRect().width) !== 400`)).toBe(true);
     await assertTightFit(page!, ".ld-list-pane", ".ld-entry-title", 1, "Settings fit");
 
-    // UX23: Opening and closing a detail never remounts the list pane in Waiting or Vault.
+    // UX23: Opening and closing a detail never remounts either pane in Waiting or Vault.
     await setDesktop(page!, 1280, 800);
     await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
     await goAndWait(page!, "/waiting", ".waiting-list-pane");
-    await page!.evaluate(`window.__waitingPaneRef = document.querySelector(".waiting-list-pane");`);
+    await page!.evaluate(`window.__waitingPaneRef = document.querySelector(".waiting-list-pane"); window.__waitingDetailRef = document.querySelector(".waiting-detail-pane");`);
     await page!.evaluate(`document.querySelector('.waiting-list-pane [data-live-id]')?.click()`);
     expect(await page!.until(`location.pathname.startsWith("/waiting/") && document.querySelector(".ask-detail") !== null`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`document.querySelector(".waiting-list-pane") === window.__waitingPaneRef`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".waiting-list-pane") === window.__waitingPaneRef && document.querySelector(".waiting-detail-pane") === window.__waitingDetailRef`)).toBe(true);
     await page!.evaluate(`history.back()`);
     expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`document.querySelector(".waiting-list-pane") === window.__waitingPaneRef`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".waiting-list-pane") === window.__waitingPaneRef && document.querySelector(".waiting-detail-pane") === window.__waitingDetailRef`)).toBe(true);
 
     await goAndWait(page!, "/vault", ".vault-list-pane");
-    await page!.evaluate(`window.__vaultPaneRef = document.querySelector(".vault-list-pane");`);
+    await page!.evaluate(`window.__vaultPaneRef = document.querySelector(".vault-list-pane"); window.__vaultDetailRef = document.querySelector(".vault-detail-pane");`);
     await page!.evaluate(`document.querySelector('.vault-list-pane .row')?.click()`);
     expect(await page!.until(`location.pathname.startsWith("/vault/") && document.querySelector(".vault-detail-pane") !== null`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef && document.querySelector(".vault-detail-pane") === window.__vaultDetailRef`)).toBe(true);
     await page!.evaluate(`history.back()`);
     expect(await page!.until(`location.pathname === "/vault"`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".vault-list-pane") === window.__vaultPaneRef && document.querySelector(".vault-detail-pane") === window.__vaultDetailRef`)).toBe(true);
 
     // Print mode with a 200-char name never widens panes off a 718 px page.
     const k = atom!.kernel;
@@ -933,7 +935,25 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
         expect(await p2.until(`document.querySelector(".home-title")`)).toBe(true);
       }
 
-      // 1) Hold TriggerDetail chunk while navigating from Triggers list to Trigger detail: TopBar + Back stand while waiting.
+      // 0) Plain loads never move focus off document.body (desktop Agents, desktop Trigger detail, phone Agents).
+      await resize(p2, { width: 1280, height: 800, mobile: false }, shellReady(800));
+      await p2.go(`${proxyOrigin}/activity/agents`);
+      expect(await p2.until(`document.querySelector(".activity-view") !== null && !document.querySelector(".waiting")`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load /activity/agents @ 1280").toBe(true);
+
+      await p2.go(`${proxyOrigin}/activity/triggers/${triggerId}`);
+      expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load /activity/triggers/<id> @ 1280").toBe(true);
+
+      await resize(p2, { width: 390, height: 844, mobile: true }, shellReady(844));
+      await p2.go(`${proxyOrigin}/activity/agents`);
+      expect(await p2.until(`document.querySelector(".activity-view") !== null && !document.querySelector(".waiting")`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load /activity/agents @ 390").toBe(true);
+
+      // 1) Hold TriggerDetail chunk while navigating from Triggers list to Trigger detail: TopBar + Back stand while waiting, then focus ends on title.
       chunkMode = "hold";
       await p2.go(`${proxyOrigin}/activity/triggers`);
       expect(await clickWhen(p2, `document.querySelector(".activity-view .row")`)).toBe(true);
@@ -941,11 +961,12 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && document.querySelector(".main h1.top-bar-title") !== null && document.querySelector(".activity-view .waiting") !== null`)).toBe(true);
       await nextFrames(p2, 2);
       expect(heldChunkSeen).toBe(true);
-      expect(await p2.evaluate<boolean>(`document.activeElement !== document.body`)).toBe(true);
       holdState.release?.();
       expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "held nav finishes on trigger title").toBe(true);
 
-      // 2) Block TriggerDetail chunk on fresh reload: Back stands, Try again banner shown, focus not on body.
+      // 2) Block TriggerDetail chunk on plain load: Back stands, Try again shown, focus stays on body; pressing Try again ends on title.
       chunkMode = "fail";
       if ((await p2.evaluate<string>(`location.pathname`)) === `/activity/triggers/${triggerId}`) {
         await p2.reload();
@@ -954,14 +975,21 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       }
       expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
       await nextFrames(p2, 2);
-      expect(await p2.evaluate<boolean>(`document.activeElement !== document.body`)).toBe(true);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load blocked chunk stays on body").toBe(true);
 
-      // 3) Block TriggerDetail chunk + spoof updated entry HTML: one Reload banner shown with Back standing and focus off body.
+      chunkMode = "pass";
+      expect(await clickWhen(p2, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
+      expect(await p2.until(`document.querySelector(".activity-title") !== null`)).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "Try again ends on trigger title").toBe(true);
+
+      // 3) Block TriggerDetail chunk + spoof updated entry HTML: one Reload banner shown with Back standing and focus staying on body.
+      chunkMode = "fail";
       spoofUpdatedHtml = true;
       await p2.reload();
       expect(await p2.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Triggers" && [...document.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Reload").length === 1`)).toBe(true);
       await nextFrames(p2, 2);
-      expect(await p2.evaluate<boolean>(`document.activeElement !== document.body`)).toBe(true);
+      expect(await p2.evaluate<boolean>(`document.activeElement === document.body`), "plain load updated chunk stays on body").toBe(true);
     } finally {
       holdState.release?.();
       await p2.close();

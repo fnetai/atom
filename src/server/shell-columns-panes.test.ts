@@ -18,7 +18,9 @@ import {
   type Page,
 } from "./testing/chrome";
 import {
+  dragSplitHandle as dragHandle,
   handlePoint,
+  mouseMoveSteps,
   pressAnimatedHandle,
   releaseAnimatedHandle,
   widenPaneAnimations,
@@ -67,45 +69,6 @@ async function setDesktop(p: Page, width: number, height: number, reducedMotion:
 async function dispatchKey(p: Page, key: string, code: string, keyCode: number): Promise<void> {
   await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode });
   await p.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
-}
-
-async function mouseMoveSteps(p: Page, fromX: number, toX: number, y: number, steps = 5): Promise<void> {
-  for (let i = 1; i <= steps; i++) {
-    const x = fromX + ((toX - fromX) * i) / steps;
-    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
-  }
-}
-
-async function dragHandle(
-  p: Page,
-  selector: string,
-  deltaX: number,
-  opts: {
-    mode?: "up" | "escape" | "blur";
-    midCheck?: () => Promise<void>;
-    steps?: number;
-  } = {},
-): Promise<void> {
-  const mode = opts.mode ?? "up";
-  const { x: startX, y } = await handlePoint(p, selector);
-  await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: startX, y, button: "left", buttons: 1, clickCount: 1 });
-  await nextFrames(p, 2);
-  if (Math.abs(deltaX) > 0) {
-    await mouseMoveSteps(p, startX, startX + deltaX, y, opts.steps ?? 5);
-    await nextFrames(p, 2);
-  }
-  if (opts.midCheck) await opts.midCheck();
-  const endX = startX + deltaX;
-  if (mode === "up") {
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  } else if (mode === "blur") {
-    await p.evaluate(`window.dispatchEvent(new Event("blur"))`);
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  } else {
-    await dispatchKey(p, "Escape", "Escape", 27);
-    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
-  }
-  await nextFrames(p, 2);
 }
 
 async function signInPage(p: Page, targetOrigin: string): Promise<void> {
