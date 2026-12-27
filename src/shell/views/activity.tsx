@@ -326,7 +326,7 @@ export default function ActivityView() {
       <div class="activity-view">
         <TopBar
           title={activeAgentActivity.value !== null ? "" : "Agents"}
-          heading={activeAgentActivity.value === null && activeAgentActivityError.value !== null}
+          heading={false}
           quiet={activeAgentActivity.value !== null}
           back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
           search={openFind}

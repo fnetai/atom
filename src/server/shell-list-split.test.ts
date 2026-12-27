@@ -523,9 +523,9 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     expect(beforeScrollTop).toBeGreaterThan(0);
     await typeInPage(page!, "Draft half answer");
     await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/system/notifications"]);
-    const waitingBefore = await page!.evaluate<{ val: string; reqCount: number }>(`({
+    const waitingBefore = await page!.evaluate<{ val: string; reqStart: number }>(`({
       val: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']").value,
-      reqCount: performance.getEntriesByType("resource").length,
+      reqStart: performance.now(),
     })`);
     expect(waitingBefore.val).toBe("Draft half answer");
 
@@ -545,7 +545,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
       focusedIsInput: document.activeElement === document.querySelector(".ask-detail textarea, .ask-detail input[type='text']"),
       scrollTop: document.querySelector(".waiting-list-pane").scrollTop,
       selection: String(window.getSelection() || ""),
-      nonChunkReqs: performance.getEntriesByType("resource").slice(${JSON.stringify(waitingBefore.reqCount)}).map(e => new URL(e.name).pathname).filter(p => !/^\\/chunk-[^/]+\\.js$/.test(p)),
+      nonChunkReqs: performance.getEntriesByType("resource").filter(e => e.startTime >= ${JSON.stringify(waitingBefore.reqStart)}).map(e => new URL(e.name).pathname).filter(p => !/^\\/chunk-[^/]+\\.js$/.test(p)),
     }))()`);
     expect(waitingAfter).toEqual({
       sameList: true,

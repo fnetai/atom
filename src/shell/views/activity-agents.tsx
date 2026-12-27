@@ -19,7 +19,7 @@ import {
   type ActivityAgentHeldCall,
   type ActivityAgentSummary,
 } from "../activity-data";
-import { go, refocusPending, replaceView } from "../address";
+import { go, refocusPending, replaceView, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import {
   AGENT_WORDS,
@@ -500,7 +500,7 @@ export function ActivityAgentsPanel({
         if (replace) replaceView({ place: "activity", tab: "agents", id }, {}, false);
         else go({ place: "activity", tab: "agents", id }, {}, !split, !split ? "down" : null);
       }}
-      onBackToList={() => go({ place: "activity", tab: "agents", id: null }, {}, true, "up")}
+      onBackToList={() => up({ place: "activity", tab: "agents", id: null }, true)}
       phoneDetailTopBar={() => null}
       renderHead={renderAgentHead}
       topBanner={topBannerNode}

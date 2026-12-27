@@ -859,7 +859,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // while subfolder Notes does NOT show inline Bin (so … sheet includes Bin).
     await resize(page, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await clickWhen(page, `document.querySelector(".atoms-phone-list") !== null ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
+    expect(await clickWhen(page, `document.querySelector(".atoms-phone-list .phone-atom-row") !== null ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);

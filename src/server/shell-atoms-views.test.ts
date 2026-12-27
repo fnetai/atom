@@ -548,7 +548,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     // 1. Live update while scrolled past page 5 in Huge folder does NOT move choice or jump scroll.
     await page!.go(`${origin}/atoms/${ids.huge}`);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null && document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
     // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
     const rowH = await page!.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
     for (let step = 0; step < 12; step++) {
@@ -1408,7 +1409,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await page!.until(`document.querySelector('[data-list-id="${phoneBox}"]') !== null`)).toBe(true);
       await setViewport(390, 844, { touch: true });
       await page!.evaluate(`window.__denyNext = false;`);
-      expect(await clickWhen(page!, `document.querySelector('[data-live-id="${phoneBox}"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atoms-phone-list") !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.atoms-phone-list [data-live-id="${phoneBox}"]')`)).toBe(true);
       expect(await page!.until(`window.__heldResolvers.length >= 1 && document.querySelector('.atoms-new-placeholder') !== null`)).toBe(true);
       const phoneBeforeX = await page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="Search"]').getBoundingClientRect().left * 10) / 10`);
       await page!.evaluate(`window.__heldResolvers.splice(0).forEach(fn => fn())`);

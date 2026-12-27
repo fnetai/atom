@@ -7,7 +7,7 @@ import { go, here, currentVisit } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
 import { clearPendingFocusEditFrame, discardSpare, endDrawnFrame, leaveFrame, setShownHidden, spareUrlFor } from "./frame-host";
-import { readable } from "./kinds";
+import { isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
 import {
@@ -205,10 +205,17 @@ const clearReopenAsked = () => { reopenAskedAtom = null; reopenAskedStill = unde
 const clearOpeningWaiting = () => { openingWaitingAtom.value = null; openingWaitingBack.value = null; };
 const remember = (atom: AtomSeen, app?: App) => { atomById.set(atom.id, atom); if (app) appById.set(app.id, app); };
 const syncSignedIn = () => { if (me.value !== null && !ownerState.signedIn) dispatch({ type: "sign-in" }); };
+const folderBefore = (atom: AtomSeen): AtomSeen | undefined => {
+  const wayLast = way.value.at(-1);
+  const candidate = wayLast?.id === atom.id ? way.value.at(-2) : wayLast;
+  return candidate !== undefined && isFolder(candidate) && (atom.parent_id == null || candidate.id === atom.parent_id)
+    ? candidate
+    : undefined;
+};
 const backLabelFor = (atom: AtomSeen, app: App, keepCurrent: boolean): string => {
   if (keepCurrent && opened.value !== null && opened.value.atom.id === atom.id) return opened.value.back;
-  const list = way.value.at(-1);
-  return list !== undefined && list.id !== atom.id ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
+  const folder = folderBefore(atom);
+  return folder !== undefined ? nameOf(folder) : app.builtin === true ? "Info" : nameOf(atom);
 };
 const endUndrawnFrame = (frame: string, meta?: SeqMeta) => {
   if (meta?.app && meta.spareUrl && frame === meta.spareUrl && spareUrlFor(meta.app.id) === meta.spareUrl) discardSpare();
@@ -485,17 +492,12 @@ function executeEffect(eff: OpeningEffect, keepEditFocus = false): void {
       if (eff.pane.kind === "waiting" && ownerState.drawn !== null) {
         const waitingAtom = atomById.get(eff.pane.atomId) ?? null;
         const curMeta = ownerState.current !== null ? seqMeta.get(ownerState.current.seq) : undefined;
-        const parent =
-          waitingAtom !== null
-            ? way.value.at(-1)?.id === waitingAtom.id
-              ? way.value.at(-2)
-              : way.value.at(-1)
-            : undefined;
+        const folder = waitingAtom !== null ? folderBefore(waitingAtom) : undefined;
         openingWaitingAtom.value = waitingAtom;
         openingWaitingBack.value =
           waitingAtom === null
             ? null
-            : (curMeta?.back ?? (parent !== undefined ? nameOf(parent) : nameOf(waitingAtom)));
+            : (curMeta?.back ?? (folder !== undefined ? nameOf(folder) : "Back"));
       } else {
         clearOpeningWaiting();
       }

@@ -10,7 +10,7 @@ import { focusOn } from "./focus";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay, rememberPendingWayRetry, stepUpFromGoneWithFocus } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, currentVisit, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, refuseOpeningIfLoaded, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, currentVisit, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, refuseOpeningIfLoaded, seeking, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -37,6 +37,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     pendingOpenedAtom = false;
     pendingOpenedSelf = false;
     pendingOpenedApps = false;
+    const visit = currentVisit();
     const cur = opened.value;
     if (me.value?.id !== who || cur === null) return;
     const atomId = cur.atom.id;
@@ -49,7 +50,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     ]);
     // Re-check state after awaits.
     const still = opened.value;
-    if (me.value?.id !== who || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
+    if (me.value?.id !== who || currentVisit() !== visit || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
 
     const closeGoneAtom = async () => {
       // Embedded frame inside Explorer / Open / PhoneRead:
@@ -107,7 +108,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
         return;
       }
       freshAtom = atomWay.at(-1)!;
-      if (still.embedded !== true) {
+      if (still.embedded !== true && !seeking.value && (way.value.at(-1)?.id === atomId || way.value.at(-1)?.id === freshAtom.parent_id)) {
         const merged = mergeWay(way.value, atomWay);
         if (merged !== way.value) way.value = merged;
         reconcileFocusForWay(atomWay);

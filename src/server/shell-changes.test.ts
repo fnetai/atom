@@ -543,7 +543,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       const height = () => page!.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);
       const first = await height();
       expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Many folders")).click(), true)`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30"))`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30")) && document.querySelector("dialog[open] .sheet-note .sheet-line") !== null`)).toBe(true);
       expect(await height()).toBe(first);
       // The last folder is reached by scrolling, and the title is whole.
       const reached = await page!.evaluate<{ inside: boolean; title: boolean; held: boolean }>(`(() => {

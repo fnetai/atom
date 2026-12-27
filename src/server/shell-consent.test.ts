@@ -1361,7 +1361,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
 
-      await p3.evaluate(`document.querySelector('.top-bar button[aria-label="New"]')?.click()`);
+      expect(await clickWhen(p3, `document.querySelector('.top-bar button[aria-label="New"]')`, { timeoutMs: 5000 })).toBe(true);
       expect(await clickWhen(p3, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New file")`, { timeoutMs: 4000 })).toBe(true);
       expect(await clickWhen(p3, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent?.trim() === "Create")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsStarted === true && Boolean(document.querySelector('.open-surface')) && Boolean(document.querySelector('.view-switch-btn[data-view="explorer"]'))`), Boolean, 5000, "slow GET /apps?for= started and Open surface mounted");
@@ -2417,6 +2417,16 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`window.__backPopped316 === true`), Boolean, 5000, "popstate fired after Back");
       await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
       await waitFor(() => p.evaluate<boolean>(`window.__appsDone316 === true`), Boolean, 5000, "held /apps?for= settled");
+      await waitFor(
+        () =>
+          p.evaluate<boolean>(`(() => {
+            const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+            return f !== null && f.src === ${JSON.stringify(explorerSrc)} && getComputedStyle(f).visibility !== "hidden" && !f.inert && document.querySelector('.explorer-body .waiting') === null;
+          })()`),
+        Boolean,
+        5000,
+        "Back restored drawn frame",
+      );
       await nextFrames(p);
       expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
@@ -3526,6 +3536,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       );
       expect(await p.evaluate<boolean>(`[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`)).toBe(false);
       // C4 (E6): 404 steps up to the parent folder address.
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === ${JSON.stringify(`/atoms/${folder}`)}`), Boolean, 5000, "404 stepped up to parent folder");
       expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${folder}`);
 
       // Restore normal fetch and verify D6: after 500 keep + Don't allow closes drawn frame, Explorer ArrowDown works from chosen row.

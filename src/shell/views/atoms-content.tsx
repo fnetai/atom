@@ -282,11 +282,9 @@ export function AtomsContent({
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
     if (res.kind === "failed") {
-      setFailure(res.message);
-      if (res.message !== VIEW_GONE) {
-        clearAppsTypeCache();
-        scheduleExplorerContent(state.atom, true);
-      }
+      if (res.message !== VIEW_GONE) setFailure(res.message);
+      clearAppsTypeCache();
+      scheduleExplorerContent(state.atom, true);
     }
   };
 

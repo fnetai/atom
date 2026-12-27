@@ -212,7 +212,7 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(await p.until(`document.querySelectorAll(".atoms-list-row").length >= 2`)).toBe(true);
 
     // Create a new folder via + New inside Focus.
-    expect(await clickWhen(p, `document.querySelector(".atoms-new-btn, .atoms-new-icon")`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('button[aria-label="New"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
     expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.includes("New folder"))`)).toBe(true);
     expect(await p.until(`document.querySelector('dialog[open] input') !== null`)).toBe(true);

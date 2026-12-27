@@ -172,7 +172,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
     if (res.kind === "failed") {
-      setFailure(res.message);
+      if (res.message !== VIEW_GONE) setFailure(res.message);
       clearAppsTypeCache();
       scheduleExplorerContent(state.atom, true);
     }
@@ -231,7 +231,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
       ) : null}
-      {failure && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
+      {failure && failure !== VIEW_GONE && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="phone-read-body">
         {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (
@@ -477,10 +477,11 @@ export function AtomsPhone() {
           onBin={
             inFocus ||
             (pApp === null &&
-              !isWaiting &&
               failed === null &&
-              ((folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) ||
-                (atoms.length > 0 && (folder === null || (top && path.length <= 1)))))
+              ((isWaiting && (folder === null || (top && path.length <= 1))) ||
+                (!isWaiting &&
+                  ((folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) ||
+                    (atoms.length > 0 && (folder === null || (top && path.length <= 1)))))))
               ? undefined
               : openBinPlace
           }

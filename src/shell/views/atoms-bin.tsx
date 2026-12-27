@@ -169,7 +169,7 @@ export function AtomsBin() {
     const set = scope === "me" ? setMine : setShared;
     set(s => ({ ...s, loading: true, failed: null }));
     const res = await api<BinListResponse>(endpoint, scope === "admin" ? { passive: true } : {});
-    if (scope === "admin" && (!res.ok || res.data === null)) {
+    if (scope === "admin" && (res.status === 401 || res.status === 403 || res.status === 404 || (!res.ok && me.value?.admin === false))) {
       set({ loading: false, loadingMore: false, entries: [], next: null, failed: null, allowed: false });
       return;
     }
@@ -342,7 +342,7 @@ export function AtomsBin() {
       <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadSection(scope) }}>
         {state.failed}
       </Banner>
-    ) : state.entries.length === 0 && hasAny ? (
+    ) : state.entries.length === 0 && (hasAny || showShared) ? (
       <Empty>Your Bin is empty.</Empty>
     ) : state.entries.length === 0 ? (
       <EmptyView title="Your Bin is empty" sign="atoms">
