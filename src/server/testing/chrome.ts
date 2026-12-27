@@ -151,6 +151,9 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
   }
   // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
   if (process.platform === "darwin") flags.push("--use-mock-keychain");
+  // At each start Chrome on macOS makes a copy of its whole app (1,342 files) under the user's temp folder, and one that is
+  // ended by a signal leaves it there: some thousands a day. A test needs no such copy.
+  if (process.platform === "darwin") flags.push("--disable-features=MacAppCodeSignClone");
   // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
   // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell

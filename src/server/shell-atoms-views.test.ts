@@ -2077,7 +2077,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         expect([vw, settled]).toEqual([vw, true]);
       }
 
-      // Opened from List the bar has two more buttons; the time and the sign still stand at 1280.
+      // Opened from List the bar has two more buttons; the time and the sign still stand at 1280 (1600 where the font is wider).
       await setViewport(ROOMY_WIDTH, 800, { touch: false });
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await page!.go(`${origin}/atoms/${byHelper.id}`);
@@ -2325,7 +2325,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "LongPick", type: "atom.folder" } })).id;
     const made: string[] = [];
     for (let i = 0; i < 90; i++) made.push((await atom!.kernel.create({ parent_id: dir, doc: { name: `pick-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "p" } })).id);
-    const [chosen, near, far] = [made[2]!, made[4]!, made[70]!];
+    const [chosen, near, aside, far] = [made[2]!, made[4]!, made[5]!, made[70]!];
     const scrollerOf = (row: string) => `(() => { let el = ${row}; while (el && el.scrollHeight <= el.clientHeight + 1) el = el.parentElement; return el; })()`;
     try {
       await setViewport(1280, 800, { touch: false });
@@ -2380,6 +2380,30 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
         expect(await page!.until(`${row(near)}?.getAttribute("aria-selected") !== "true"`)).toBe(true);
         await expectFocus(page!, `document.activeElement === ${row(near)}`, { label: "a chosen row under the header is not in sight" });
+
+        // Nothing chosen, and the row whose selection Escape ended is scrolled away: its focus is drawn where nobody sees it, so the Bin key does not take it.
+        await page!.go(`${origin}/`);
+        await page!.go(`${origin}/atoms/${dir}`);
+        expect(await page!.until(`${row(aside)} !== null`)).toBe(true);
+        await page!.evaluate(`window.__long = ${scrollerOf(row(aside))}`);
+        await add(aside);
+        expect(await page!.until(`${row(aside)}?.getAttribute("aria-selected") === "true"`)).toBe(true);
+        await page!.evaluate(`window.__long.scrollTop += ${middle(row(aside))} - ${middle(header)} + 60`);
+        await nextFrames(page!, 4);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await expectFocus(page!, `document.activeElement === ${row(aside)} && document.activeElement.matches(":focus-visible") && document.querySelector('.main [aria-selected="true"]') === null`, { label: "the focus is drawn on the row scrolled away" });
+        // timer-wait: past the 500 ms guard
+        await Bun.sleep(550);
+        await pressBinKey();
+        // timer-wait: confirm the Bin key does not take a row that is scrolled away
+        await Bun.sleep(120);
+        expect(await atom!.kernel.get(aside as Id)).not.toBeNull();
+        await page!.evaluate(`window.__long.scrollTop = 0`);
+        await nextFrames(page!, 4);
+        await pressBinKey();
+        expect(await page!.until(`${row(aside)} === null`)).toBe(true);
+        expect(await atom!.kernel.get(aside as Id)).toBeNull();
       }
     } finally {
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});

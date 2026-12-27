@@ -904,11 +904,11 @@ if (typeof document !== "undefined") {
 
 /**
  * MK11: with nothing selected, whether the focused row is drawn as the one a key takes: it is
- * the chosen row, or its focus is drawn and no other row of its list is drawn as chosen.
+ * the chosen row, or its focus is drawn in sight and no other row of its list is drawn as chosen.
  */
 function isDrawnAsTaken(row: HTMLElement): boolean {
   if (row.getAttribute("aria-selected") === "true") return true;
-  if (row !== drawnFocus) return false;
+  if (row !== drawnFocus || !inSight(row)) return false;
   const list = row.closest('.column, [role="tree"], [role="grid"], [role="listbox"]');
   return list === null || list.querySelector('[role="row"][aria-selected="true"], [data-live-id][aria-selected="true"]') === null;
 }
