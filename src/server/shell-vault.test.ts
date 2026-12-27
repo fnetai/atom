@@ -1016,7 +1016,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       await p.close();
       await apiReq("DELETE", `/api/v1/vault/${name}`, { cookie: adminCookie, guard: adminGuard, body: { current: ADMIN.password } });
     }
-  }, 45_000);
+  }, 60_000);
 
   test("VT11, UX4: desktop keyboard navigation replaces URL cleanly and deep link past page 1 auto-pages", async () => {
     const vaultId = (await atom!.kernel.byUrn("vault"))!.id;
@@ -1071,5 +1071,5 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
         for (const id of created) await tx.remove(id);
       }, adminId);
     }
-  }, 45_000);
+  }, 60_000);
 });

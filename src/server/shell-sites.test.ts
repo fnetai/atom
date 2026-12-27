@@ -432,6 +432,54 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     }
   }, 30_000);
 
+  test("UX4: a list a person scrolled as soon as its rows were drawn stays where they put it", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 30; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `early-${String(i).padStart(2, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    let script: string | null = null;
+    try {
+      await as("root");
+      // A slow machine: what the page put off until after the drawing waits here from the moment the
+      // rows are drawn, and the person scrolls first.
+      script = (await page!.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+        const held = [];
+        let holding = false;
+        const later = f => (...a) => { if (holding) held.push(() => f(...a)); else f(...a); };
+        const frame = window.requestAnimationFrame.bind(window), timer = window.setTimeout.bind(window);
+        window.requestAnimationFrame = f => frame(later(f));
+        window.setTimeout = (f, ms, ...a) => timer(typeof f === "function" ? later(f) : f, ms, ...a);
+        window.__scrolledTo = null;
+        window.__heldCount = () => held.length;
+        window.__letGo = () => { holding = false; for (const run of held.splice(0)) run(); };
+        new MutationObserver((_, watch) => {
+          const pane = document.querySelector(".sites-list-pane");
+          if (pane === null || pane.querySelectorAll(".ld-entry").length < 30) return;
+          watch.disconnect();
+          holding = true;
+          pane.scrollTop = 180;
+          window.__scrolledTo = pane.scrollTop;
+        }).observe(document, { childList: true, subtree: true });
+      })()` })).identifier as string;
+      await page!.go(`${origin}/sites`);
+      expect(await page!.until(`window.__scrolledTo !== null && window.__heldCount() > 0`)).toBe(true);
+      const put = await page!.evaluate<number>(`window.__scrolledTo`);
+      expect(put).toBeGreaterThan(0);
+      await page!.evaluate(`window.__letGo()`);
+      expect(await page!.until(`document.querySelector('.sites-list-pane .ld-entry[aria-current]') !== null`)).toBe(true);
+      await page!.evaluate(`new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`);
+      expect(await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`)).toBe(put);
+    } finally {
+      if (script !== null) await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+      await kernel.transaction(async tx => { for (const id of extra) await tx.remove(id); }, rootId);
+    }
+  }, 60_000);
+
   test("UX4, UX5: wide Sites keeps host list mounted, scrolled, and focused when choosing a site with a held answer", async () => {
     const kernel = atom!.kernel;
     const gatewayId = (await kernel.byUrn("gateway"))!.id;

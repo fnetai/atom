@@ -6,7 +6,7 @@
 //   ArrowLeft/Escape return to entries; reload & Back focus follows the place-focus rule.
 
 import type { ComponentChildren, RefObject } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { canApplyLateFocus, isEditableTarget } from "../late-focus";
 import { openFind, pendingFocusListDetail } from "../state";
 import { Banner, Chevron, LiveBanner, Pane, Section, TopBar, Waiting } from "./components";
@@ -213,8 +213,9 @@ export function ListDetail<K extends string>({
   }, [wide, wantFocus, deferFocus, activeId, activeInNav]);
 
   // Keep the chosen row scrolled into view once when opened by address on wide screens.
+  // Before the drawing, not after it: on a slow machine a person scrolls first, and it would undo that.
   const scrolledForRef = useRef<K | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!wide || activeId === null) { scrolledForRef.current = null; return; }
     if (!activeInNav || scrolledForRef.current === activeId) return;
     scrolledForRef.current = activeId;
