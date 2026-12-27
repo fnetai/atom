@@ -303,8 +303,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
       // Door takes focus and sets document.title when opened at its own address (using its default autoFocus = true).
       await goHash(finePage!, "#door/default");
       expect(await finePage!.until(`document.querySelector('.door-title') !== null`)).toBe(true);
-      await nextFrames(finePage!, 2);
-      expect(await finePage!.evaluate<boolean>(`document.activeElement?.classList?.contains('door-title') ?? false`)).toBe(true);
+      expect(await finePage!.until(`document.activeElement?.classList?.contains('door-title') ?? false`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.title`)).toBe("Sign in – avioos");
 
       // Unknown address says "No such part" with the link back to all parts.
@@ -424,7 +423,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
 
       // Back to desktop checked menu: ArrowDown walks through every item including sub, checkboxes, and disabled entries.
       await goHash(finePage!, "#action-menu/desktop");
-      expect(await finePage!.until(`document.querySelector('.atom-menu [data-action="publish"]') !== null`)).toBe(true);
+      expect(await finePage!.until(`document.querySelector('.atom-menu [data-action="publish"]') !== null && document.activeElement?.closest('.atom-menu') !== null`)).toBe(true);
       const visited: string[] = [];
       for (let i = 0; i < 10; i++) {
         visited.push((await finePage!.evaluate<string | null>(`document.activeElement?.getAttribute('data-action') ?? null`)) ?? "");
