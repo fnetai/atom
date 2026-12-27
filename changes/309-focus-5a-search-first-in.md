@@ -1,0 +1,1 @@
+- `POST /api/v1/search` takes `first_in`, the id of a folder: matches inside it come first, then all others. The answer says how many are inside (`inside`) and whether there may be more in each part (`inside_more`, `more`).

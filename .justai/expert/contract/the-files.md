@@ -307,7 +307,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 - `the-hierarchy.md`: H1 to H20, tree structure and 64-level depth limit
 - `the-api.md`: W1 to W23, especially W2, W3, W8, W9, W11, W13, W14, W17
 - `the-types.md`: T1 to T15, type inheritance and Atom-owned types
-- `the-search.md`: SR1 to SR12, `search: true` word indexing and W3/W14 safety
+- `the-search.md`: SR1 to SR13, `search: true` word indexing and W3/W14 safety
 - `the-store-and-its-upgrades.md`: ST1 to ST19, store formats 12 to 16, backups, and older-Atom refusal
 - `the-shell-and-its-apps.md`: SH1 to SH21, sandboxed app frames, tokens, consent, and one-program build
 - `the-shell-for-people.md` & `the-shell-screens.md`: UX1 to UX23, SC1 to SC13

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { AtomError, type Atom } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { existsSync } from "node:fs";
-import { asModel, FIND_READS, Kernel } from "./kernel";
+import { asModel, FIND_READS, Kernel, STATEMENTS } from "./kernel";
 import { fullTextFound } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-find-"));
@@ -551,6 +551,294 @@ describe("the index of names in the store (SC12, SC13)", () => {
       await kernel.remove(grantList.id);
       await kernel.remove(targetFolder.id);
       await kernel.remove(role.id);
+    }
+  });
+
+  test("SR13: place { under } seeded equivalence proof, 1,000 vs 1,001 descendants, { outside } semantics, hidden subfolder, and pinned EXPLAIN QUERY PLAN", async () => {
+    const scopeDir = await kernel.create({ parent_id: null, doc: { name: "FocusScope", type: "atom.folder" } });
+    const innerSub = await kernel.create({ parent_id: scopeDir.id, doc: { name: "Sub", type: "atom.folder" } });
+    const secretSub = await kernel.create({ parent_id: scopeDir.id, doc: { name: "SecretSub", type: "atom.folder" } });
+    const otherDir = await kernel.create({ parent_id: null, doc: { name: "OtherScope", type: "atom.folder" } });
+    const ownDir = await kernel.create({ parent_id: scopeDir.id, doc: { name: "OwnInScope", type: "atom.folder" } });
+    const rbac = (await kernel.byUrn("rbac"))!;
+    const readerRole = await reader(kernel);
+    await viewer(scopeDir, someone, root);
+    await viewer(otherDir, someone, root);
+    // Deny `someone` inside `secretSub` by attaching an empty grant list.
+    await kernel.create({ parent_id: rbac.id, doc: { name: secretSub.id, type: "atom.rbac" } });
+    // Grant `root` inside `secretSub` so root sees it while `someone` does not.
+    const secList = (await kernel.child(rbac.id, secretSub.id))!;
+    await kernel.create({ parent_id: secList.id, doc: { name: root.id, type: "atom.rbac.user", role_id: readerRole.id } });
+
+    const noteType = await kernel.create({
+      parent_id: (await kernel.byUrn("types"))!.id,
+      doc: { name: "sr13.note", type: "atom.type", paths: [{ name: "body", type: "string", search: true }] },
+    });
+
+    try {
+      // Seed diverse names (accents, Turkish I/i, emoji, 1-2 chars, long names, equal names, typos, text).
+      const seededNames = [
+        "café",
+        "cafe",
+        "Cafe Plan",
+        "My cafe-notes",
+        "ogrenci",
+        "Öğrenci Listesi",
+        "Işık",
+        "isik",
+        "ışık planı",
+        "İSTANBUL",
+        "istanbul guide",
+        "a",
+        "ab",
+        "🚀 Launch",
+        "launch 🚀 notes",
+        "alpha-very-long-document-name-for-sr13-equivalence-proof-1",
+        "alpha-very-long-document-name-for-sr13-equivalence-proof-2",
+        "nots", // 1-edit near "note"
+        "note",
+        "note",
+      ];
+      const createdInScope: Atom[] = [];
+      for (let i = 0; i < seededNames.length; i++) {
+        const parent = i % 3 === 0 ? innerSub.id : i % 3 === 1 ? ownDir.id : scopeDir.id;
+        createdInScope.push(
+          await kernel.create({
+            parent_id: parent,
+            doc: { name: seededNames[i]!, type: "sr13.note", body: i % 2 === 0 ? "sr13bodyword alpha" : "other text" },
+          }),
+        );
+      }
+      // Hidden match inside `secretSub` and outside match inside `otherDir`.
+      const hiddenMatch = await kernel.create({
+        parent_id: secretSub.id,
+        doc: { name: "cafe secret", type: "sr13.note", body: "sr13bodyword hidden" },
+      });
+      const outsideSelfMatch = await kernel.create({
+        parent_id: otherDir.id,
+        doc: { name: "FocusScope", type: "sr13.note", body: "sr13bodyword outside" },
+      });
+
+      // 1) Seeded equivalence proof: small-folder `{ under }` === unscoped `findAs` filtered strictly to `scopeDir` descendants.
+      // Note: the two roads intentionally differ only on U+10FFFF (a Unicode noncharacter).
+      const queries = ["cafe", "café", "ogrenci", "ışık", "isik", "istanbul", "a", "ab", "🚀", "note", "noet", "sr13bodyword", "alpha-very-long"];
+      const scopePrefix = scopeDir.path.join("/") + "/";
+      for (const q of queries) {
+        const full = await kernel.findAs(someone.id, "atom.get", q, 50, undefined, ownDir.id, "all");
+        const under = await kernel.findAs(someone.id, "atom.get", q, 50, undefined, ownDir.id, "all", { under: scopeDir.id });
+        const expected = full.atoms
+          .filter(a => a.path.join("/").startsWith(scopePrefix))
+          .map(a => ({ id: a.id, found: a.found, matched: a.matched }));
+        const actual = under.atoms.map(a => ({ id: a.id, found: a.found, matched: a.matched }));
+        expect([q, expected.length > 0]).toEqual([q, true]);
+        expect([q, actual]).toEqual([q, expected]);
+      }
+
+      // 2) `scopeDir` itself belongs to `{ outside }`, never `{ under }`; hidden match is in neither for `someone`.
+      const selfUnder = await kernel.findAs(someone.id, "atom.get", "FocusScope", 50, undefined, undefined, "names", { under: scopeDir.id });
+      const selfOutside = await kernel.findAs(someone.id, "atom.get", "FocusScope", 50, undefined, undefined, "names", { outside: scopeDir.id });
+      expect(selfUnder.atoms.map(a => a.id)).not.toContain(scopeDir.id);
+      expect(selfOutside.atoms.map(a => a.id)).toContain(scopeDir.id);
+      expect(selfOutside.atoms.map(a => a.id)).toContain(outsideSelfMatch.id);
+
+      const cafeUnder = await kernel.findAs(someone.id, "atom.get", "cafe", 50, undefined, undefined, "all", { under: scopeDir.id });
+      const cafeOutside = await kernel.findAs(someone.id, "atom.get", "cafe", 50, undefined, undefined, "all", { outside: scopeDir.id });
+      expect(cafeUnder.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
+      expect(cafeOutside.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
+
+      // 3) Pinned SQLite EXPLAIN QUERY PLAN using `STATEMENTS.findTextByIds`, `STATEMENTS.lookBelowFrom`, and `STATEMENTS.lookBelow` directly.
+      const db = new Database(join(folder, "store.sqlite"), { readonly: true });
+      try {
+        for (const sql of [STATEMENTS.lookBelowFrom, STATEMENTS.lookBelow]) {
+          const probePlan = db
+            .query(`EXPLAIN QUERY PLAN ${sql}`)
+            .all(scopePrefix, scopeDir.path.join("/") + "0", FIND_READS + 1) as Array<{ detail: string }>;
+          expect(probePlan.map(r => r.detail).some(d => d.includes("atom_ix_path"))).toBe(true);
+          expect(probePlan.map(r => r.detail).some(d => d.includes("TEMP B-TREE"))).toBe(false);
+        }
+
+        const textPlan = db
+          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.findTextByIds}`)
+          .all(JSON.stringify([createdInScope[0]!.id]), '"sr13bodyword"*', FIND_READS + 1) as Array<{ detail: string }>;
+        const details = textPlan.map(r => r.detail).join(" | ");
+        expect(details).toContain("VIRTUAL TABLE INDEX");
+        expect(details).toContain("atom_ix_text_row");
+        expect(details).not.toContain("=M1");
+        expect(details).not.toContain("SCAN atom ");
+      } finally {
+        db.close();
+      }
+
+      // 3b) Small-folder road enforces `more: true` (> limit matches), excludes secret/unindexed folders and `ID_NAMED_TYPES`.
+      const smallMore = await kernel.findAs(someone.id, "atom.get", "cafe", 2, undefined, ownDir.id, "names", { under: scopeDir.id });
+      expect(smallMore.atoms).toHaveLength(2);
+      expect(smallMore.more).toBe(true);
+
+      const idNamedTarget = await kernel.create({ parent_id: null, doc: { name: "IdNamedTarget", type: "atom.folder" } });
+      const rbacDir = (await kernel.byUrn("rbac"))!;
+      const idNamedChild = await kernel.create({ parent_id: rbacDir.id, doc: { name: idNamedTarget.id, type: "atom.rbac" } });
+      const sessionsDir = (await kernel.byUrn("sessions"))!;
+      const keptChild = await kernel.create({ parent_id: sessionsDir.id, doc: { name: "keptsecretneedle", type: "atom" } });
+      const sysDir = (await kernel.byUrn("system"))!;
+      try {
+        const idNamedRes = await kernel.findAs(root.id, "atom.get", idNamedTarget.id, 20, undefined, undefined, "names", { under: rbacDir.id });
+        expect(idNamedRes.atoms.map(a => a.id)).not.toContain(idNamedChild.id);
+
+        const secRes = await kernel.findAs(root.id, "atom.get", "keptsecretneedle", 20, undefined, undefined, "names", { under: sysDir.id });
+        expect(secRes.atoms.map(a => a.id)).not.toContain(keptChild.id);
+      } finally {
+        await kernel.remove(idNamedChild.id);
+        await kernel.remove(idNamedTarget.id);
+        await kernel.remove(keptChild.id);
+      }
+
+      // 4) Flip boundary with > 1,000 matching atoms outside (`probe`):
+      //    (a) one large closed subfolder (998 -> 999 hidden atoms): identical answer on both sides (name & text).
+      //    (b) visible descendants crossing 1,000 -> 1,001 (with and without 438 hidden sibling atoms).
+      const leakOutside = await kernel.create({ parent_id: null, doc: { name: "LeakOutside", type: "atom.folder" } });
+      const leakFolder = await kernel.create({ parent_id: null, doc: { name: "LeakFolder", type: "atom.folder" } });
+      const leakHid = await kernel.create({ parent_id: leakFolder.id, doc: { name: "hid", type: "atom.folder" } });
+      await viewer(leakOutside, someone);
+      await viewer(leakFolder, someone);
+      await viewer(leakHid, root);
+      try {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i <= FIND_READS; i++) {
+            await tx.create({ parent_id: leakOutside.id, doc: { name: `probe ${i}`, type: "atom.file.text", text: "probe" } });
+          }
+          for (let i = 0; i < FIND_READS - 2; i++) {
+            await tx.create({ parent_id: leakHid.id, doc: { name: `x-${i}`, type: "atom" } });
+          }
+        });
+        const insideHit = await kernel.create({ parent_id: leakFolder.id, doc: { name: "zz probe", type: "atom.file.text", text: "probe" } });
+        for (const w of ["names", "text"] as const) {
+          const r1000 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, w, { under: leakFolder.id });
+          expect(r1000.atoms.map(a => a.id)).toEqual([insideHit.id]);
+          expect(r1000.more).toBe(false);
+        }
+        // Adding one more hidden atom under the closed subfolder must NOT change either answer.
+        await kernel.create({ parent_id: leakHid.id, doc: { name: "one more hidden", type: "atom" } });
+        for (const w of ["names", "text"] as const) {
+          const r1001 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, w, { under: leakFolder.id });
+          expect(r1001.atoms.map(a => a.id)).toEqual([insideHit.id]);
+          expect(r1001.more).toBe(false);
+        }
+
+        // Visible-count boundary: 1,000 visible (with 438 hidden siblings) stays on small road; 1,001 visible flips to index road.
+        const visDir = await kernel.create({ parent_id: null, doc: { name: "VisBoundary", type: "atom.folder" } });
+        const visHid = await kernel.create({ parent_id: visDir.id, doc: { name: "VisHid", type: "atom.folder" } });
+        await viewer(visDir, someone);
+        await viewer(visHid, root);
+        try {
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < 438; i++) await tx.create({ parent_id: visHid.id, doc: { name: `vh-${i}`, type: "atom" } });
+            for (let i = 0; i < FIND_READS - 2; i++) await tx.create({ parent_id: visDir.id, doc: { name: `vf-${i}`, type: "atom" } });
+          });
+          const visHit = await kernel.create({ parent_id: visDir.id, doc: { name: "zz probe", type: "atom.file.text", text: "probe" } });
+          // Visible count under visDir = 1 (visHid is hidden, so 0) + 998 + 1 = 999 <= 1000 -> small road finds visHit.
+          const visSmall = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(visSmall.atoms.map(a => a.id)).toEqual([visHit.id]);
+
+          // Add 1 more visible atom -> exactly 1,000 visible descendants -> still small road (`<= FIND_READS`).
+          await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-1", type: "atom" } });
+          const visExact1000 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(visExact1000.atoms.map(a => a.id)).toEqual([visHit.id]);
+          expect(visExact1000.more).toBe(false);
+
+          // Add 1 more visible atom -> 1,001 visible descendants -> flips to index road (outside flood spends FIND_READS).
+          await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-2", type: "atom" } });
+          const visLarge = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(visLarge.atoms).toEqual([]);
+          expect(visLarge.more).toBe(true);
+
+          // 4b) Large-folder road (1,001+ visible atoms) with a unique match inside and a match outside returns ONLY inside.
+          const largeInside = await kernel.create({ parent_id: visDir.id, doc: { name: "uniquelargehit", type: "atom" } });
+          const largeOutside = await kernel.create({ parent_id: leakOutside.id, doc: { name: "uniquelargehit", type: "atom" } });
+          const largeRes = await kernel.findAs(someone.id, "atom.get", "uniquelargehit", 20, undefined, undefined, "names", { under: visDir.id });
+          expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
+          expect(largeRes.atoms.map(a => a.id)).not.toContain(largeOutside.id);
+          expect(largeRes.more).toBe(false);
+        } finally {
+          await kernel.remove(visDir.id);
+        }
+
+        // 4c) Exact scan truncation flip at 4,003 vs 4,004 closed siblings, and 20 vs 21 closed folders of 220 atoms each.
+        //     Guards `!scan.truncated &&` and keeps SR12's maxVisited = 4,004 bound honest.
+        const sibFlip = await kernel.create({ parent_id: null, doc: { name: "SibFlip4004", type: "atom.folder" } });
+        await viewer(sibFlip, someone);
+        const rbacFlip = (await kernel.byUrn("rbac"))!;
+        try {
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < 4003; i++) {
+              const h = await tx.create({ parent_id: sibFlip.id, doc: { name: `cs-${i}`, type: "atom" } });
+              await tx.create({ parent_id: rbacFlip.id, doc: { name: h.id, type: "atom.rbac" } });
+            }
+          });
+          const sibHit = await kernel.create({ parent_id: sibFlip.id, doc: { name: "zz probe", type: "atom" } });
+          // 4,003 closed + 1 readable = 4,004 visited, not truncated -> small road finds sibHit.
+          const at4003 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
+          expect([at4003.atoms.map(a => a.id), at4003.more]).toEqual([[sibHit.id], false]);
+          // Add 1 more closed sibling (4,004 closed + 1 readable = 4,005 > maxVisited) -> truncated -> flips to index road.
+          const hExtra = await kernel.create({ parent_id: sibFlip.id, doc: { name: "cs-4003", type: "atom" } });
+          await kernel.create({ parent_id: rbacFlip.id, doc: { name: hExtra.id, type: "atom.rbac" } });
+          const at4004 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
+          expect([at4004.atoms, at4004.more]).toEqual([[], true]);
+        } finally {
+          await kernel.remove(sibFlip.id);
+        }
+
+        const dirFlip = await kernel.create({ parent_id: null, doc: { name: "DirFlip21", type: "atom.folder" } });
+        await viewer(dirFlip, someone);
+        try {
+          for (let f = 0; f < 20; f++) {
+            const sub = await kernel.create({ parent_id: dirFlip.id, doc: { name: `cd-${String(f).padStart(2, "0")}`, type: "atom.folder" } });
+            await viewer(sub, root);
+            await kernel.transaction(async tx => {
+              for (let i = 0; i < 220; i++) await tx.create({ parent_id: sub.id, doc: { name: `m-${i}`, type: "atom" } });
+            });
+          }
+          const dirHit = await kernel.create({ parent_id: dirFlip.id, doc: { name: "zz probe", type: "atom" } });
+          const at20 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: dirFlip.id });
+          expect([at20.atoms.map(a => a.id), at20.more]).toEqual([[dirHit.id], false]);
+
+          const sub21 = await kernel.create({ parent_id: dirFlip.id, doc: { name: "cd-20", type: "atom.folder" } });
+          await viewer(sub21, root);
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < 220; i++) await tx.create({ parent_id: sub21.id, doc: { name: `m-${i}`, type: "atom" } });
+          });
+          const at21 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: dirFlip.id });
+          expect([at21.atoms, at21.more]).toEqual([[], true]);
+        } finally {
+          await kernel.remove(dirFlip.id);
+        }
+      } finally {
+        await kernel.remove(leakOutside.id);
+        await kernel.remove(leakFolder.id);
+      }
+
+      // 5) `{ outside }` counts skipped inside rows against `FIND_READS` (bound remains capped at 1,000).
+      const bigInside = await kernel.create({ parent_id: null, doc: { name: "BigInsideSkip", type: "atom.folder" } });
+      const beyondOutside = await kernel.create({ parent_id: null, doc: { name: "BeyondOutside", type: "atom.folder" } });
+      await viewer(bigInside, someone);
+      await viewer(beyondOutside, someone);
+      try {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < FIND_READS + 1; i++) {
+            await tx.create({ parent_id: bigInside.id, doc: { name: `skipme-${i}`, type: "atom" } });
+          }
+          await tx.create({ parent_id: beyondOutside.id, doc: { name: "skipme-outside", type: "atom" } });
+        });
+        const out = await kernel.findAs(someone.id, "atom.get", "skipme", 20, undefined, undefined, "names", { outside: bigInside.id });
+        expect(out.atoms.every(a => a.path[0] !== bigInside.id)).toBe(true);
+        expect(out.more).toBe(true);
+      } finally {
+        await kernel.remove(bigInside.id);
+        await kernel.remove(beyondOutside.id);
+      }
+    } finally {
+      await kernel.remove(otherDir.id);
+      await kernel.remove(scopeDir.id);
+      await kernel.remove(noteType.id);
     }
   });
 });

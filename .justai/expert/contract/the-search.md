@@ -7,13 +7,13 @@ tags:
   - index
 
 summary: |
-  Search made excellent, its first part (rules SR1 to SR12, built): names found
+  Search made excellent, its first part (rules SR1 to SR13, built): names found
   without their accents (Latin, Greek, Cyrillic) unless the accents are typed; one's own atoms
   first within a tier; what atoms hold found by the fields their types say are text, in a word
   index written by the kernel itself, the last written first (never ranked by numbers taken from
   atoms one may not see); a near tier, after everything else, that forgives one typo; answered
-  with a short passage and where it matched, which the box shows isolated and marked. Format 8 of
-  the store. Bounded in rows, words and requests a second.
+  with a short passage and where it matched, which the box shows isolated and marked; one folder's
+  matches first (`first_in`). Format 8 of the store. Bounded in rows, words and requests a second.
 
 queries:
   # Questions
@@ -24,6 +24,10 @@ queries:
   - "Which fields of an atom are searched?"
   - "How does a type make its fields searchable?"
   - "Is content search built yet?"
+  - "How do I search inside one folder?"
+  - "How do I show a folder's matches first?"
+  - "Why does first_in answer 404?"
+  - "Why is a match in a large folder not found?"
 
   # Noun/keyword phrases
   - "search: true"
@@ -32,7 +36,9 @@ queries:
   - "typo tolerance"
   - "accent-insensitive"
   - "snippet"
-  - "rules SR1 to SR12"
+  - "first_in"
+  - "inside_more"
+  - "rules SR1 to SR13"
   - "format 8"
 
   # Imperative/task forms
@@ -79,11 +85,29 @@ model run locally) is a later part of its own.
 | SR5 | **The store keeps a word index of the atoms' text, written by the kernel, whoever writes.** The kernel reads SR4's paths itself, from the type atoms under `types` and what they extend (T1, T2), as the store has them in the transaction, and keeps each atom's text, with accents taken off as SR1 takes them from any script it names, in an FTS5 table with the `unicode61` tokenizer, `remove_diacritics 0` (SR1 does it), `categories 'L* N* Co M*'` (a mark SR1 leaves is part of its word) and `prefix='3'`, contentless with `contentless_delete`, its rows mapped to atoms' ids: written in every transaction that makes an atom, changes its doc or its type, whoever calls it (a request, the server's own writes, the seed, a snapshot, a seed upgrade, a tool that opens the kernel); removed in the one that removes it; a write that leaves an atom no text removes what it had; taken out or put in with what is below a secret folder as SC12 says. A part of a transaction that is undone leaves nothing in it. A change of the `search` paths a type has, its own or by what it extends (T2), does not rewrite its atoms in its own transaction: each atom of it is indexed again when it is next written, and, once the change is committed, the Atom that made it sweeps the atoms of every type whose paths differ from those they were indexed for (the store keeps, per type, a fingerprint of its paths with those of what it extends, the one the swept text was read with, so that paths changed again while a sweep runs are swept again), at most a thousand atoms or 4 MiB of text to a transaction, their text read and folded before the transaction begins, at most 64 MiB of docs read for one transaction, other requests answered between transactions; in the transaction, an atom whose revision is not the one its text was read at, that is no longer there, or that is now at or below a secret folder, is passed over (what wrote it since indexed it, or took it out); the word table is built and swept in the order the atoms were changed, the oldest first, so that the last written stays the last changed; an Atom that starts finishes a sweep another left. Until an atom is swept, it is found by the text it had. The kernel takes a path's `search` only where SR4 allows it, `true` on a `string` or `list` path without `ref`, of a type whose urn is not of `type/` (or one of the exact closed 5-URN allowlist `type/atom.file`, `type/atom.file.markdown`, `type/atom.file.text`, `type/atom.file.json`, `type/atom.file.yaml` of `FL9`, store format 12 across SQLite and PostgreSQL, with zero `extends` leakage to other `type/` types); any other, as a store of format 7 or a snapshot may hold, is passed over. |
 | SR6 | **`POST /api/v1/search` finds by name and by text.** Its body gains `in`: `"names"`, `"text"` or `"all"` (when not said, `"all"`); anything else is `400 input.invalid`. With `"all"`, the atoms found by name in SC9's four tiers (SR1, SR3) come first, then those found by their text and not by name (SR7), then SR2's near tier. Each atom in the answer gains `found`: `"name"`, `"text"` or `"near"`; `matched`: the ranges that matched, of `name` where `found` is `"name"` or `"near"` and of `passage` where it is `"text"`, each `[start, end)` in UTF-16 code units of that string as answered, mapped from the folded form back to the characters it came from (a range covers whole code points and the combining marks after them; for the near tier, the word or name within the edit); and, for `"text"`, `passage` (SR8). Everything else of SC8, SC10 and SC11 holds: who may ask, what is answered, `more`, and the bound, which name and text share. |
 | SR7 | **Text is found by its words, the last written first.** `q`, with its accents taken off as SR1 takes them whether or not it holds one, is split into words as the word table's tokenizer splits it, at most eight (more is `400 input.invalid`). Each word is given to the index as a string, its quotes doubled, so that nothing of `q` is an operator; the last one, of three characters or more, as the start of a word too. An atom is found whose text holds every word; a word of one or two characters is matched only as a whole word. Rows are read in the order the word table was last written, the most recent first (a change of an atom's text writes it under a new row), at most what is left of SC11's 1,000. Of those answered: the asker's own directory first (SR3), then the one changed last, then by id. No number taken from other atoms' text (how many hold a word, how long texts are) orders what is answered. Where more atoms match than were read, `more` is true. |
-| SR8 | **A passage says where the text matched.** For an atom found by its text, from the doc read for the answer, not read again (at most `limit` docs parsed in one search), Atom answers `passage`: at most 160 code points, `…` counted, around the first place its text (SR4) holds every word of `q`, cut at words, with `…` where it is cut, and `matched` (SR6) within it. Where today's text no longer holds them (an atom not yet swept, SR5), `passage` is its first 160 code points and `matched` is empty. |
+| SR8 | **A passage says where the text matched.** For an atom found by its text, from the doc read for the answer, not read again (at most `limit` docs parsed in one search, twice that with `first_in`, SR11), Atom answers `passage`: at most 160 code points, `…` counted, around the first place its text (SR4) holds every word of `q`, cut at words, with `…` where it is cut, and `matched` (SR6) within it. Where today's text no longer holds them (an atom not yet swept, SR5), `passage` is its first 160 code points and `matched` is empty. |
 | SR9 | **The box says why, and marks it, isolated.** In the box (SC7), an atom found by name or near shows its name with the matched ranges marked, and one found by text shows, under its way, the passage with its ranges marked, in `--text-small` and `--soft`. Both are someone's text: cut at the ranges the server sent first, each piece then shown as MK13 shows a name (its control and direction characters as signs, never acted on), the whole isolated (`<bdi dir="auto">`), and a mark of Find (`Mark`, in `src/shell/views/find.tsx` and `find.css`, with its tokens, its contrast checked in light and dark, UX4) around each matched piece; nothing of them is ever markup. Atoms found by text and near come after those found by name, under no heading of their own. A reader of the screen hears "in the name", "in the text" or "near" with each. No passage or range is kept anywhere (SC7). |
 | SR10 | **Format 8 of the store.** SR1's keys, SR2's deletion keys, the word table, its row map to atoms' ids, and the per-type fingerprints (SR5) are format 8: a store of format 7 is brought to it at start, with its copy (ST5, ST6), the name index built again with SR1's and SR2's keys and the word table from every atom's text, holding the store while it is built, as SC13 says; measured on 10,000 atoms (5,000 accented names and 5,000 text notes, Bun 1.4.5 on macOS): rebuilt in ~504 ms, vacuumed total 18.1 MiB vs 6.8 MiB core (~2.66×), with 11.3 MiB in search indexes (`name_del` 5.7 MiB, `name_key` 2.8 MiB, `name_text` and row map 2.0 MiB, `atom_text` and row map 0.8 MiB); past ST11's five seconds, other Atoms fail `store.busy` while it runs. An Atom of format 7 that has the store open stops (ST12). The folding's fingerprint (SC12) covers SR1's too: a change of either builds the name index and the word table anew. |
-| SR11 | **What search costs stays bounded.** One search reads at most 1,000 rows of the indexes together (SC9's tiers, SR7's word table, SR2's deletion keys), scores none it does not read, asks of at most 1,000 atoms, and parses at most `limit` docs for passages. `q` gives at most eight words to the word table. A user, all their sessions and tokens together, makes at most ten searches a second in one Atom (counted by each Atom of a store on its own); past that, `429 search.too_many`, a new failure, with `Retry-After` and `wait` in seconds, as `sign_in.too_many` says them. The shell waits 120 ms after a key and has one search on its way at a time (SC7), so one person typing stays under it. |
-| SR12 | **No new way to learn what one may not see, and what remains said.** What SC10 says of names holds of text, near matches and passages: an atom is answered only where the asker may get it and every atom above it, before it is counted, and SC10's built-in ID-named atom types (`#261`) are never matched or answered; a passage is read only for an atom answered; nothing at or below a secret folder has text or deletion keys; no order is taken from atoms the asker may not see (SR7). A hidden atom may keep one they may see from being found within the bound. And, as `permissions.md` says of listing, the time a search takes grows with the atoms it reads that the asker may not see, up to SC11's bound: one who may see nothing can learn, by timing many searches, about how many atoms hold a word or a name (SR11's rate makes it slower to learn). It tells nothing else. |
+| SR11 | **What search costs stays bounded.** One search reads at most 1,000 rows of the indexes together (SC9's tiers, SR7's word table, SR2's deletion keys), scores none it does not read, asks of at most 1,000 atoms, computes `matched` only for the atoms answered, and parses at most `limit` docs for passages. A search with `first_in` (SR13) costs more; its bounds are in "What `first_in` costs" below. `q` gives at most eight words to the word table. A user, all their sessions and tokens together, makes at most ten searches a second in one Atom (counted by each Atom of a store on its own), and a search with `first_in` counts as one; past that, `429 search.too_many`, with `Retry-After` and `wait` in seconds, as `sign_in.too_many` says them. The shell waits 120 ms after a key and has one search on its way at a time (SC7), so one person typing stays under it. |
+| SR12 | **No new way to learn what one may not see, and what remains said.** What SC10 says of names holds of text, near matches and passages: an atom is answered only where the asker may get it and every atom above it, before it is counted, and SC10's built-in ID-named atom types (`#261`) are never matched or answered; a passage is read only for an atom answered; nothing at or below a secret folder has text or deletion keys; no order is taken from atoms the asker may not see (SR7). A hidden atom may keep one they may see from being found within the bound. As `permissions.md` says of listing, the time a search takes grows with the atoms it reads that the asker may not see, up to SC11's bound: one who may see nothing can learn, by timing many searches, about how many atoms hold a word or a name (SR11's rate makes it slower to learn). What `first_in` can tell besides is in "What `first_in` can tell" below. It tells nothing else. |
+| SR13 | **`first_in` puts one folder's matches first.** `POST /api/v1/search` takes `first_in`, the id of any atom the asker may get. The answer is `{ atoms, inside, inside_more, more }`: first the matches strictly below that atom, then all others, the atom itself among them. Each part has its own `limit` and SC9's order. `inside` is how many of `atoms` are in the first part. `inside_more` and `more` say that there may be more in the first and in the second part. A match below the folder is never in the second part, even one past `limit`. Both parts are read in one snapshot. Where the asker may see at most 1,000 atoms below the folder, every match there is considered, however many there are outside. In a larger folder the indexes are read as in any search and the rows outside are left out afterwards: a match inside may be missed, and `inside_more` may be true with nothing more inside. A `first_in` that is missing, may not be got (it or an atom above it, from the asker's own directory down where it lies there), is secret or governs a secret folder, or is `settings/sign-in` for an agent, is one `404 atom.not_found`, before any index is read. One that is not a string, is empty or holds a control character is `400 input.invalid`. Who may search is as SC8 says. Without `first_in` the answer stays `{ atoms, more }`. `Model.findAs` and MCP's `atom_search` do not take it. |
+
+### What `first_in` costs
+
+| Step | At most |
+| --- | --- |
+| Look below the folder (`scanPlacesAs`), leaving out closed and secret parts | 4,004 rows, 10,000 grants to groups (P14); it stops at 1,001 atoms the asker may see |
+| First part, small folder (the look ended, with 1,000 atoms or fewer) | those atoms read once more by id, and up to 1,000 rows of the word table |
+| First part, any other folder | 1,000 index rows |
+| Second part | 1,000 index rows, those inside the folder counted too |
+| Permission asked for the matches of both parts | about 2,000 atoms |
+| Docs parsed for passages | twice `limit` |
+
+On SQLite, the word table's list for a word is still walked once. Both roads share their tiers and order (`src/kernel/search-rank.ts`). Measured on SQLite (Bun 1.5.0, macOS, real seed) in a worst case of 990 long readable names, 2,990 closed siblings, 9 lists of 1,000 group grants and 1,000 long names outside: 94 ms median, 135 ms at most, for both parts.
+
+### What `first_in` can tell
+
+The small-folder road is chosen by the atoms the asker may see. But the look stops after 4,004 rows or 10,000 grants to groups, and what the asker may not see counts among them: each closed atom, and up to about 200 rows below it. Then the indexes answer instead, and `inside`, `inside_more` and the matches found can change. So one who may add atoms to a folder with some 3,000 or more such rows (some 20 large closed folders are enough) can learn about how many there are, and exactly up to 4,004. A few hidden atoms with very long lists of groups do the same. Time tells roughly how large a folder is, as listing does.
 
 ## What it is not
 
@@ -101,12 +125,12 @@ model run locally) is a later part of its own.
 
 | | What it says |
 | --- | --- |
-| SC8, W1 (`the-api.md`) | the body gains `in`; each atom gains `found`, `matched`, `passage` (SR6); `429 search.too_many` past ten a second for a user (SR11); more than eight words of text `400 input.invalid` (SR7), with `in` `"names"` too |
+| SC8, W1 (`the-api.md`) | the body gains `in` and `first_in`; each atom gains `found`, `matched`, `passage` (SR6, SR13); `429 search.too_many` past ten a second for a user (SR11); more than eight words of text `400 input.invalid` (SR7), with `in` `"names"` too |
 | `failures.md`, `ErrorCode` (`contract/model.ts`) | `search.too_many` (SR11) |
 | SC9 | the folding gains SR1's keys; a near tier after the text (SR2); within a tier, one's own first (SR3) |
 | SC10 | holds of text, near matches and passages (SR12) |
 | SC11 | the bound covers names, text and deletion keys together (SR11) |
-| SC12, SC13 | the index holds SR1's and SR2's keys and the word table (SR5); format 8 (SR10); `Model.findAs(user_id, permission, text, limit?, within?)` (`contract/model.ts`) and the kernel's `findAs(user_id, permission, text, limit?, also?, from?, within?)` answer SC9 to SC11, SR1 to SR3, SR7 and SR11, each atom with `found` and `matched`, the old Atom still answering nothing; `passage` is the server's (SR8) |
+| SC12, SC13 | the index holds SR1's and SR2's keys and the word table (SR5); format 8 (SR10); `Model.findAs(user_id, permission, text, limit?, within?)` (`contract/model.ts`) and the kernel's `findAs(user_id, permission, text, limit?, also?, from?, within?, place?)` answer SC9 to SC11, SR1 to SR3, SR7, SR11 and SR13, each atom with `found` and `matched`, the old Atom still answering nothing; `place` is the kernel's alone, never `Model`'s (SR13); `passage` is the server's (SR8) |
 | SC7 (`the-shell-screens.md`) | the box marks why, isolated (SR9) |
 | T1, T2, T10 (`the-types.md`) | a path may say `search`, a boolean, only on a string or a list without `ref`; not in an atom's own `config.paths` (SR4) |
 | ST2, ST3 (`the-store-and-its-upgrades.md`) | format 8; the word table is derived, and a format |
@@ -142,7 +166,19 @@ model run locally) is a later part of its own.
   - more than eight words refused;
   - the last written first;
   - the order of what is answered the same whatever hidden atoms hold.
-- **`src/server/search.test.ts`, SR6, SR8, SR11, SR12:**
+- **`src/kernel/find.test.ts` and `src/kernel/postgres.test.ts`, SR13:**
+  - seeded equivalence proof: `{ under }` small-folder road equals unscoped `findAs` filtered to the folder in the exact same order (accents, Turkish i, emoji, 1–2 chars, long names, equal names, name/text/near, `from: own`);
+  - exactly 1,000 and 1,001 visible descendants under the folder (hidden atoms below a closed folder do not change the answer), plus boundary tests at 4,003/4,004 closed siblings and 20/21 closed folders;
+  - `{ outside }` excludes everything strictly under `first_in` (keeping `first_in` itself) and counts skipped rows as read;
+  - match in a hidden part of `first_in` appears in neither part;
+  - pinned `EXPLAIN QUERY PLAN` (SQLite) and `EXPLAIN (FORMAT JSON)` (PostgreSQL) for the subtree probe and single-pass text lookup.
+- **`src/server/search.test.ts`, SR6, SR8, SR11, SR12, SR13:**
+  - `first_in` ordering, `inside`, `inside_more`, `more`, `first_in` itself in the second part, independent `limit`, unchanged response without `first_in`;
+  - missing, unreadable (self and ancestor), secret, governed-secret, and agent `settings/sign-in` refusals are one `404` before any index is read;
+  - atom-bound token refused `403`, unbound token `system.get` enforced, unreadable-parent `404` (asked by alice) and agent `settings/sign-in` `404`;
+  - `> 1,000` matches outside + 1 inside found (name and text);
+  - 1,000 and 1,001 descendants (including hidden atoms) and hidden subfolder match in neither part;
+  - 11th `first_in` search in a second returns `429 search.too_many`; readable non-folder yields `inside: 0, inside_more: false`; malformed `first_in` returns `400 input.invalid`;
   - `in` and its refusals;
   - `found`, `matched` in UTF-16 over a decomposed name and an emoji, and `passage`;
   - the passage's bounds and cuts, and a stale one;

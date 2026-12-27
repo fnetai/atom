@@ -10,11 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { contract } from "../../contract";
-import { AtomError, type Id, type Model } from "../../contract/model";
+import { AtomError, type Atom, type Id, type Model } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
-import { asModel, Kernel, SqliteKernel } from "./kernel";
+import { asModel, FIND_READS, Kernel, SqliteKernel } from "./kernel";
 import { SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
@@ -754,6 +754,31 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
             EXPLAIN (FORMAT JSON) SELECT id FROM name_del WHERE del = 'cafe' LIMIT 20
           `;
           expect(collectNodeTypes(pDel!["QUERY PLAN"][0]!.Plan).some(t => t.includes("Index"))).toBe(true);
+
+          // SR13: pinned plans for subtree probe and small-folder text lookup.
+          const [pSubtree] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT id, parent_id, path, name, type, system, urn, updated_at
+            FROM atom
+            WHERE path >= 'a/' AND path < 'a0'
+            ORDER BY path ASC
+            LIMIT 1001
+          `;
+          const subNodes = collectNodeTypes(pSubtree!["QUERY PLAN"][0]!.Plan);
+          expect(subNodes.some(t => t.includes("Index Scan"))).toBe(true);
+          expect(subNodes).not.toContain("Seq Scan");
+
+          const [pTextByIds] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT id FROM atom_text
+            WHERE id = ANY(ARRAY['id-1','id-2']::text[])
+              AND tsv @@ '''word123'''::tsquery
+            ORDER BY seq DESC
+            LIMIT 1001
+          `;
+          const tbiNodes = collectNodeTypes(pTextByIds!["QUERY PLAN"][0]!.Plan);
+          expect(tbiNodes.some(t => t.includes("Index Scan"))).toBe(true);
+          expect(tbiNodes).not.toContain("Seq Scan");
         } finally {
           await raw.close();
         }
@@ -762,6 +787,147 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       }
     });
   });
+
+  test("SR13: PostgreSQL place { under } / { outside } parity, 1,000/1,001 boundary, hidden subfolder, and > 1,000 outside + 1 inside", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["sessions"] });
+      try {
+        await loadSnapshot(asModel(k), await readSnapshot(join(import.meta.dir, "..", "..", "seed", "system.yaml")));
+        const root = (await k.byUrn("user/root"))!;
+        const alice = await k.create({ parent_id: (await k.byUrn("users"))!.id, doc: { name: "sr13-alice", type: "atom.user" } });
+        const role = await k.create({ parent_id: (await k.byUrn("roles"))!.id, doc: { name: "sr13-reader", type: "atom.role" } });
+        await k.create({ parent_id: role.id, doc: { name: (await k.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+        const rbac = (await k.byUrn("rbac"))!;
+        const grant = async (place: Atom, users: Atom[]) => {
+          const list = await k.create({ parent_id: rbac.id, doc: { name: place.id, type: "atom.rbac" } });
+          for (const u of users) await k.create({ parent_id: list.id, doc: { name: u.id, type: "atom.rbac.user", role_id: role.id } });
+        };
+
+        const scopeDir = await k.create({ parent_id: null, doc: { name: "PgFocus", type: "atom.folder" } });
+        const hiddenSub = await k.create({ parent_id: scopeDir.id, doc: { name: "PgHidden", type: "atom.folder" } });
+        const outsideDir = await k.create({ parent_id: null, doc: { name: "PgOutside", type: "atom.folder" } });
+        await grant(scopeDir, [alice, root]);
+        await grant(hiddenSub, [root]);
+        await grant(outsideDir, [alice, root]);
+
+        await k.transaction(async tx => {
+          for (let i = 0; i < FIND_READS + 5; i++) {
+            await tx.create({ parent_id: outsideDir.id, doc: { name: `pgflood-${i}`, type: "atom.file.text", text: "pgneedle flood" } });
+          }
+        });
+        const insideName = await k.create({ parent_id: scopeDir.id, doc: { name: "pgflood-inside", type: "atom.file.text", text: "pgneedle inside" } });
+        const hiddenHit = await k.create({ parent_id: hiddenSub.id, doc: { name: "pgflood-secret", type: "atom.file.text", text: "pgneedle secret" } });
+
+        // > 1,000 outside + 1 inside found (name and text).
+        const underName = await k.findAs(alice.id, "atom.get", "pgflood", 20, undefined, undefined, "names", { under: scopeDir.id });
+        const underText = await k.findAs(alice.id, "atom.get", "pgneedle", 20, undefined, undefined, "text", { under: scopeDir.id });
+        expect(underName.atoms.map(a => a.id)).toEqual([insideName.id]);
+        expect(underText.atoms.map(a => a.id)).toEqual([insideName.id]);
+
+        // Hidden subfolder match in neither part; `scopeDir` itself in `{ outside }`.
+        const outName = await k.findAs(alice.id, "atom.get", "pgflood", 20, undefined, undefined, "names", { outside: scopeDir.id });
+        expect(outName.atoms.map(a => a.id)).not.toContain(insideName.id);
+        expect(outName.atoms.map(a => a.id)).not.toContain(hiddenHit.id);
+        expect((await k.findAs(alice.id, "atom.get", "PgFocus", 20, undefined, undefined, "names", { outside: scopeDir.id })).atoms.map(a => a.id)).toContain(scopeDir.id);
+
+        // 1,000 vs 1,001 boundary with > 1,000 matching atoms outside:
+        // closed subfolder (998 -> 999 hidden) keeps the same answer; visible 1,001+ flips to index road.
+        const leakHid = await k.create({ parent_id: scopeDir.id, doc: { name: "PgLeakHid", type: "atom.folder" } });
+        await grant(leakHid, [root]);
+        await k.transaction(async tx => {
+          for (let i = 0; i < FIND_READS - 2; i++) await tx.create({ parent_id: leakHid.id, doc: { name: `lh-${i}`, type: "atom" } });
+        });
+        expect((await k.findAs(alice.id, "atom.get", "pgflood", 20, undefined, undefined, "names", { under: scopeDir.id })).atoms.map(a => a.id)).toEqual([insideName.id]);
+        await k.create({ parent_id: leakHid.id, doc: { name: "lh-extra", type: "atom" } });
+        expect((await k.findAs(alice.id, "atom.get", "pgflood", 20, undefined, undefined, "names", { under: scopeDir.id })).atoms.map(a => a.id)).toEqual([insideName.id]);
+
+        const thousand = await k.create({ parent_id: null, doc: { name: "PgThousand", type: "atom.folder" } });
+        await grant(thousand, [alice]);
+        await k.transaction(async tx => {
+          for (let i = 0; i < FIND_READS; i++) await tx.create({ parent_id: thousand.id, doc: { name: `f-${i}`, type: "atom" } });
+        });
+        // Small-folder `more: true` when > limit matches exist (tested at exactly 1,000 visible, before `pglargehit` tips to index road).
+        const smallMore = await k.findAs(alice.id, "atom.get", "f-", 2, undefined, undefined, "names", { under: thousand.id });
+        expect(smallMore.atoms).toHaveLength(2);
+        expect(smallMore.more).toBe(true);
+
+        const largeInside = await k.create({ parent_id: thousand.id, doc: { name: "pglargehit", type: "atom" } });
+        await k.create({ parent_id: outsideDir.id, doc: { name: "pglargehit", type: "atom" } });
+        const largeRes = await k.findAs(alice.id, "atom.get", "pglargehit", 20, undefined, undefined, "names", { under: thousand.id });
+        expect(largeRes.atoms.map(a => a.id)).toEqual([largeInside.id]);
+        expect(largeRes.more).toBe(false);
+
+        // `ID_NAMED_TYPES` and secret folders excluded on the small-folder road.
+        const pgIdTarget = await k.create({ parent_id: null, doc: { name: "PgIdNamedTarget", type: "atom.folder" } });
+        const pgIdNamed = await k.create({ parent_id: rbac.id, doc: { name: pgIdTarget.id, type: "atom.rbac" } });
+        expect((await k.findAs(root.id, "atom.get", pgIdTarget.id, 20, undefined, undefined, "names", { under: rbac.id })).atoms.map(a => a.id)).not.toContain(pgIdNamed.id);
+        const sessionsDir = (await k.byUrn("sessions"))!;
+        const sysDir = (await k.byUrn("system"))!;
+        const pgSecretChild = await k.create({ parent_id: sessionsDir.id, doc: { name: "pgsecretneedle", type: "atom" } });
+        expect((await k.findAs(root.id, "atom.get", "pgsecretneedle", 20, undefined, undefined, "names", { under: sysDir.id })).atoms.map(a => a.id)).not.toContain(pgSecretChild.id);
+
+        // Seeded equivalence proof: small-folder `{ under }` === unscoped `findAs` filtered strictly to `eqScope` descendants.
+        const noteType = await k.create({
+          parent_id: (await k.byUrn("types"))!.id,
+          doc: { name: "pgsr13.note", type: "atom.type", paths: [{ name: "body", type: "string", optional: true, search: true }] },
+        });
+        const eqScope = await k.create({ parent_id: null, doc: { name: "PgEqScope", type: "atom.folder" } });
+        const eqInner = await k.create({ parent_id: eqScope.id, doc: { name: "PgEqInner", type: "atom.folder" } });
+        const eqOwn = await k.create({ parent_id: eqScope.id, doc: { name: "PgEqOwn", type: "atom.folder" } });
+        const eqSecret = await k.create({ parent_id: eqScope.id, doc: { name: "PgEqSecret", type: "atom.folder" } });
+        await grant(eqScope, [alice, root]);
+        await grant(eqSecret, [root]);
+        const seededNames = [
+          "café",
+          "cafe",
+          "Cafe Plan",
+          "My cafe-notes",
+          "ogrenci",
+          "Öğrenci Listesi",
+          "Işık",
+          "isik",
+          "ışık planı",
+          "İSTANBUL",
+          "istanbul guide",
+          "a",
+          "ab",
+          "🚀 Launch",
+          "launch 🚀 notes",
+          "alpha-very-long-document-name-for-sr13-equivalence-proof-1",
+          "alpha-very-long-document-name-for-sr13-equivalence-proof-2",
+          "nots",
+          "note",
+          "note",
+        ];
+        for (let i = 0; i < seededNames.length; i++) {
+          const parent = i % 3 === 0 ? eqInner.id : i % 3 === 1 ? eqOwn.id : eqScope.id;
+          await k.create({
+            parent_id: parent,
+            doc: { name: seededNames[i]!, type: "pgsr13.note", body: i % 2 === 0 ? "sr13bodyword alpha" : "other text" },
+          });
+        }
+        await k.create({ parent_id: eqSecret.id, doc: { name: "cafe secret", type: "pgsr13.note", body: "sr13bodyword hidden" } });
+        const eqPrefix = eqScope.path.join("/") + "/";
+        const eqQueries = ["cafe", "café", "ogrenci", "ışık", "isik", "istanbul", "a", "ab", "🚀", "note", "noet", "sr13bodyword", "alpha-very-long"];
+        for (const q of eqQueries) {
+          const full = await k.findAs(alice.id, "atom.get", q, 50, undefined, eqOwn.id, "all");
+          const under = await k.findAs(alice.id, "atom.get", q, 50, undefined, eqOwn.id, "all", { under: eqScope.id });
+          const expected = full.atoms
+            .filter(a => a.path.join("/").startsWith(eqPrefix))
+            .map(a => ({ id: a.id, found: a.found, matched: a.matched }));
+          const actual = under.atoms.map(a => ({ id: a.id, found: a.found, matched: a.matched }));
+          expect([q, expected.length > 0]).toEqual([q, true]);
+          if (q === "sr13bodyword") {
+            expect(under.atoms.some(a => a.found === "text")).toBe(true);
+          }
+          expect([q, actual]).toEqual([q, expected]);
+        }
+        void noteType;
+      } finally {
+        await k.close();
+      }
+    });
+  }, 60_000);
 
   test("ST9, C5: multi-process contention against PostgreSQL preserves gap-free commit-ordered change numbers and sibling uniqueness", async () => {
     await withFreshDb(async url => {

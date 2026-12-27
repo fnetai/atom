@@ -581,6 +581,13 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly" } } },
       { "mcp-session-id": aliceSess.sessionId },
     );
+    const badSearchRes = await rpcPost(
+      atom,
+      aliceToken,
+      { jsonrpc: "2.0", id: 301, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly", first_in: aliceNoteId } } },
+      { "mcp-session-id": aliceSess.sessionId },
+    );
+    expect(((await badSearchRes.json()) as { error?: { code: number } }).error?.code).toBe(-32602);
     const searchBody = (await searchRes.json()) as {
       result: {
         isError: boolean;
