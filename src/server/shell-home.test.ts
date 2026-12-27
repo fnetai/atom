@@ -134,7 +134,8 @@ beforeAll(async () => {
   adaId = suBody.user.id;
   adaGuard = suBody.guard;
   adaDir = (await atom.kernel.reading(tx => directoryOf(tx, adaId)))!.id;
-  page = await openChrome(chrome);
+  // A pointer as on a desk: without one a window lower than 500 px is laid out as a phone (UX1), and headless Linux has none.
+  page = await openChrome(chrome, { finePointer: true });
 }, 60_000);
 
 afterAll(async () => {
@@ -738,6 +739,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       await resize(p, w, h, mobile, "light");
       await p.go(`${origin}/`);
       expect(await p.until(`document.querySelectorAll('[data-carry-id]').length >= 3 && document.querySelector('[data-home-part="waiting"] li') === null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector(".shell.wide") !== null`), `a side bar at ${w}x${h}`).toBe(w === 1280);
       const anchor = await p.evaluate<{ id: string; top: number; scrolled: number }>(`(() => {
         const pane = document.querySelector(".main > .pane");
         const usePane = pane && pane.scrollHeight > pane.clientHeight + 2;

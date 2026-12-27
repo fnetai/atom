@@ -1068,6 +1068,7 @@ function findRawInsertTextCalls(rel: string, rawText: string): string[] {
   return out;
 }
 
+/** Only presses sent by Chrome: an event made in the page (`new KeyboardEvent`) names its keys itself and is not looked at. */
 function findRawFindKeys(rel: string, rawText: string): string[] {
   const issues: string[] = [];
   for (const call of rawText.matchAll(/["'`]Input\.dispatchKeyEvent["'`]\s*,\s*\{[^}]*\}/g)) {
