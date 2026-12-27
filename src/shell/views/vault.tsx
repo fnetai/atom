@@ -300,12 +300,6 @@ export function Vault() {
     if (attempt > 0) setState({ status: "loading" });
   }, [attempt]);
 
-  useLayoutEffect(() => {
-    if (state.status !== "ready" || scrollTo.value === null) return;
-    putBack(scrollTo.value);
-    scrollTo.value = null;
-  }, [state.status, selectedName]);
-
   const secretIds = state.status === "ready" ? state.secrets.map(s => `vault:${s.name}`) : [];
   useListFocus(listRef, secretIds, focusViewTitle);
 
@@ -335,6 +329,13 @@ export function Vault() {
     state.next !== null &&
     !state.moreError &&
     autoPagesRef.current < 5;
+
+  // UX5: the list goes back to where it was scrolled once it is drawn; while a deeper secret is sought it is not.
+  useLayoutEffect(() => {
+    if (state.status !== "ready" || seekingDeepSecret || scrollTo.value === null) return;
+    putBack(scrollTo.value);
+    scrollTo.value = null;
+  }, [state.status, seekingDeepSecret, selectedName]);
 
   const readyLoadingMore = state.status === "ready" ? state.loadingMore : false;
   const readyNext = state.status === "ready" ? state.next : null;

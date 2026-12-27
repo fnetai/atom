@@ -1018,7 +1018,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     }
   }, 60_000);
 
-  test("VT11, UX4: desktop keyboard navigation replaces URL cleanly and deep link past page 1 auto-pages", async () => {
+  test("VT11, UX4, UX5: desktop keyboard navigation replaces URL cleanly and deep link past page 1 auto-pages", async () => {
     const vaultId = (await atom!.kernel.byUrn("vault"))!.id;
     const adminId = String((await apiReq("GET", "/api/v1/me", { cookie: adminCookie })).body.id) as Id;
     const created: Id[] = [];
@@ -1065,6 +1065,16 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       await p.go(`${origin}/vault/${page2Name}`);
       expect(await p.until(`location.pathname === "/vault/${page2Name}" && document.querySelector(".ld-detail-title")?.textContent?.trim() === "${page2Name}"`)).toBe(true);
       expect(await p.evaluate<boolean>(`document.querySelector('.vault-list-pane [data-entry-id="${page2Name}"]') !== null`)).toBe(true);
+      // UX5: its row is in sight; scrolled away from it, left and come back to, the list is where it was, though the row comes with page 2.
+      const inSight = `(() => { const row = document.querySelector('.vault-list-pane [data-entry-id="${page2Name}"]')?.getBoundingClientRect(); const pane = document.querySelector(".vault-list-pane").getBoundingClientRect(); return row !== undefined && row.bottom > pane.top && row.top < pane.bottom; })()`;
+      expect(await p.evaluate<boolean>(inSight)).toBe(true);
+      expect(await p.evaluate<number>(`(() => { const pane = document.querySelector(".vault-list-pane"); pane.scrollTop = 180; return pane.scrollTop; })()`)).toBe(180);
+      await p.evaluate(`[...document.querySelectorAll(".side-bar button")].find(b => b.textContent.trim() === "Home").click()`);
+      expect(await p.until(`location.pathname === "/" && document.querySelector(".vault-list-pane") === null`)).toBe(true);
+      await p.evaluate(`history.back()`);
+      expect(await p.until(`document.querySelector('.vault-list-pane [data-entry-id="${page2Name}"][aria-current]') !== null`)).toBe(true);
+      await p.evaluate(`new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`);
+      expect(await p.evaluate<number>(`document.querySelector(".vault-list-pane").scrollTop`)).toBe(180);
     } finally {
       await p.close();
       await atom!.kernel.transaction(async tx => {
