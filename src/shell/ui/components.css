@@ -156,12 +156,6 @@
   max-width: 100%;
   text-align: start;
 }
-.focus-desk.focus-on .top-bar {
-  padding: var(--space-2) var(--space-3);
-}
-.focus-desk.focus-on .top-bar.lead {
-  padding-left: var(--space-4);
-}
 
 .back {
   min-height: var(--touch);

@@ -241,19 +241,12 @@ export function Hint({ rail }: { rail: boolean }) {
     const hint = ref.current;
     if (hint === null || at === null) return;
     const box = at.control.getBoundingClientRect();
-    // Beside the rail as a rail (it stays whole under the pointer), else beside the control.
     const bar = at.control.closest(".side-bar.rail")?.getBoundingClientRect();
-    // What a press would do now: the control's own name where it changes with a press (the side bar's button).
     hint.firstChild!.textContent = at.control.dataset.hint ?? at.text;
-    const rightX = Math.max(box.right, bar?.right ?? box.right);
-    const hw = hint.offsetWidth;
-    if (typeof window !== "undefined" && hw > 0 && rightX + hw + 16 > window.innerWidth) {
-      hint.setAttribute("data-hint-side", "start");
-      hint.style.left = `${Math.max(8, box.left)}px`;
-    } else {
-      hint.removeAttribute("data-hint-side");
-      hint.style.left = `${rightX}px`;
-    }
+    const rx = Math.max(box.right, bar?.right ?? box.right);
+    const flip = hint.offsetWidth > 0 && rx + hint.offsetWidth + 16 > innerWidth;
+    hint.dataset.hintSide = flip ? "start" : "";
+    hint.style.left = `${flip ? Math.max(8, box.left) : rx}px`;
     hint.style.top = `${box.top + box.height / 2}px`;
   }, [at, rail]);
   if (at === null || !at.control.isConnected) return null;

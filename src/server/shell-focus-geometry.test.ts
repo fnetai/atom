@@ -84,6 +84,8 @@ type NeighbourMode = "normal" | "empty" | "held" | "fail" | "long";
 interface Ctrl {
   setTitle: (name: string) => void;
   setBanners: (on: boolean) => void;
+  setActive: (on: boolean) => void;
+  setListMode: (on: boolean) => void;
   setMenuMode: (mode: NeighbourMode) => void;
   setMenuKey: (key: string) => void;
   releaseNeighbours: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
@@ -96,6 +98,8 @@ let pendingReject: ((err: Error) => void) | null = null;
 function Harness() {
   const [title, setTitle] = useState("Q4 Product Plan");
   const [showBanners, setShowBanners] = useState(false);
+  const [active, setActive] = useState(true);
+  const [listMode, setListMode] = useState(false);
   const [menuKey, setMenuKey] = useState("k1");
   const modeRef = useRef<NeighbourMode>("normal");
   const boxRef = useRef<HTMLDivElement>(null);
@@ -120,6 +124,8 @@ function Harness() {
     (window as unknown as { __fg: Ctrl }).__fg = {
       setTitle,
       setBanners: setShowBanners,
+      setActive,
+      setListMode,
       setMenuMode: m => { modeRef.current = m; },
       setMenuKey,
       releaseNeighbours: list => {
@@ -139,7 +145,7 @@ function Harness() {
 
   const wide = sideBar.value;
   return (
-    <div class={wide ? "shell wide focus" : "shell narrow focus"}>
+    <div class={wide ? (active ? "shell wide focus" : "shell wide") : (active ? "shell narrow focus" : "shell narrow")}>
       <main class="main">
         {showBanners ? (
           <div class="shell-update-banner" data-update-reload="1">
@@ -147,7 +153,7 @@ function Harness() {
           </div>
         ) : null}
         <Focus
-          active
+          active={active}
           name={title}
           menuKey={menuKey}
           neighbours={() => {
@@ -174,9 +180,19 @@ function Harness() {
           onLeave={() => {}}
           leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
         >
-          <div ref={boxRef} class="app-frame-box" style={{ flex: "1", minHeight: "0", width: "100%" }} />
+          {listMode ? (
+            <div class="fg-list" style={{ flex: "1", minHeight: "0", overflowY: "auto" }}>
+              {Array.from({ length: 40 }, (_, i) => (
+                <button key={i} type="button" class="fg-row" data-row={String(i)} style={{ display: "block", width: "100%", height: "44px", textAlign: "start" }}>
+                  {"Row " + (i + 1)}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div ref={boxRef} class="app-frame-box" style={{ flex: "1", minHeight: "0", width: "100%" }} />
+          )}
         </Focus>
-        <div class="frame-host" data-frame-host="1" />
+        {listMode ? null : <div class="frame-host" data-frame-host="1" />}
       </main>
     </div>
   );
@@ -445,6 +461,77 @@ describe.skipIf(chrome === null)("Focus frame-host geometry and phone empty-menu
     expect(last.itemTop, "Folder 40 top visible in menu").toBeGreaterThanOrEqual(last.menuTop - 1);
     expect(last.itemBottom, "Folder 40 bottom visible in menu").toBeLessThanOrEqual(last.menuBottom + 1);
     expect(last.itemBottom, "Folder 40 inside 420px viewport").toBeLessThanOrEqual(420);
+  });
+
+  test("permanent .focus-sheet keeps box size > 0, scroll place, and focused row across Focus toggle; Leave Focus hint stays in view", async () => {
+    const p = finePage!;
+    await p.go(origin);
+    expect(await p.until(`Boolean(window.__fg)`)).toBe(true);
+    await resize(p, { width: 1440, height: 900, mobile: false }, `window.innerWidth === 1440`);
+    await p.evaluate(`window.__fg.setListMode(true); window.__fg.setActive(false); window.__fg.setBanners(false);`);
+    expect(await p.until(`document.querySelectorAll(".fg-row").length === 40`)).toBe(true);
+    await nextFrames(p, 2);
+
+    // Off Focus: sheet keeps a real non-zero box.
+    const offBox = await p.evaluate<{ w: number; h: number }>(`(() => { const r = document.querySelector(".focus-sheet").getBoundingClientRect(); return { w: r.width, h: r.height }; })()`);
+    expect(offBox.w).toBeGreaterThan(0);
+    expect(offBox.h).toBeGreaterThan(0);
+
+    // Scroll list to 300 and focus row 15.
+    await p.evaluate(`(() => {
+      const list = document.querySelector(".fg-list");
+      list.scrollTop = 300;
+      const row = document.querySelector('.fg-row[data-row="15"]');
+      window.__fgRow15 = row;
+      row.focus({ preventScroll: true });
+    })()`);
+    await expectFocus(p, `document.activeElement === window.__fgRow15`, { label: "row 15 focused before Focus" });
+
+    // Enter Focus: sheet stays > 0, scroll place and focused row node stay identical.
+    await p.evaluate(`window.__fg.setActive(true)`);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+    await nextFrames(p, 2);
+    const onState = await p.evaluate<{ w: number; h: number; scrollTop: number; sameRow: boolean }>(`(() => {
+      const r = document.querySelector(".focus-sheet").getBoundingClientRect();
+      return {
+        w: r.width,
+        h: r.height,
+        scrollTop: document.querySelector(".fg-list").scrollTop,
+        sameRow: document.activeElement === window.__fgRow15,
+      };
+    })()`);
+    expect(onState).toEqual({ w: expect.any(Number), h: expect.any(Number), scrollTop: 300, sameRow: true });
+    expect(onState.w).toBeGreaterThan(0);
+    expect(onState.h).toBeGreaterThan(0);
+
+    // Leave Focus: sheet stays > 0, scroll place and focused row node still stay identical.
+    await p.evaluate(`window.__fg.setActive(false)`);
+    expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null`)).toBe(true);
+    await nextFrames(p, 2);
+    const backState = await p.evaluate<{ w: number; h: number; scrollTop: number; sameRow: boolean }>(`(() => {
+      const r = document.querySelector(".focus-sheet").getBoundingClientRect();
+      return {
+        w: r.width,
+        h: r.height,
+        scrollTop: document.querySelector(".fg-list").scrollTop,
+        sameRow: document.activeElement === window.__fgRow15,
+      };
+    })()`);
+    expect(backState).toEqual({ w: expect.any(Number), h: expect.any(Number), scrollTop: 300, sameRow: true });
+    expect(backState.w).toBeGreaterThan(0);
+    expect(backState.h).toBeGreaterThan(0);
+
+    // Keyboard-focus Leave Focus inside Focus and verify the flipped hint stays inside 1440px.
+    await p.evaluate(`window.__fg.setActive(true)`);
+    expect(await p.until(`document.querySelector(".focus-title-btn") !== null && document.querySelector(".focus-leave") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector(".focus-title-btn").focus()`);
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await expectFocus(p, `document.activeElement === document.querySelector(".focus-leave")`, { label: "Leave Focus keyboard-focused" });
+    expect(await p.until(`document.querySelector('.hint[data-hint-side="start"]') !== null`)).toBe(true);
+    const hintRect = await p.evaluate<{ left: number; right: number }>(`(() => { const r = document.querySelector('.hint[data-hint-side="start"]').getBoundingClientRect(); return { left: r.left, right: r.right }; })()`);
+    expect(hintRect.left).toBeGreaterThanOrEqual(0);
+    expect(hintRect.right).toBeLessThanOrEqual(1440);
   });
 
   test("phone 390px: empty neighbour list unmounts <dialog> and moves focus to h1.focus-title", async () => {
