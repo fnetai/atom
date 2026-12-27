@@ -1,4 +1,4 @@
-import type { Page } from "./chrome";
+import { nextFrames, type Page } from "./chrome";
 
 /**
  * Waits until a Split handle sits at the same viewport point across two
@@ -147,4 +147,87 @@ export async function releaseAnimatedHandle(p: Page, handleSelector: string, x: 
       clientY: ${JSON.stringify(y)},
     }));
   })()`);
+}
+
+export async function mouseMoveSteps(p: Page, fromX: number, toX: number, y: number, steps = 5): Promise<void> {
+  for (let i = 1; i <= steps; i++) {
+    const x = fromX + ((toX - fromX) * i) / steps;
+    await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+  }
+}
+
+async function dispatchEscapeKey(p: Page): Promise<void> {
+  await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+}
+
+/**
+ * Drags a Split divider with real mouse events and waits by state (not frames) until the paired
+ * `.split-pane` width actually changes when `Math.abs(deltaX) > 2`, guaranteeing lazy `split-drag`
+ * has loaded and painted before `Escape`, `cancel`, `blur`, or `mouseReleased`.
+ */
+export async function dragSplitHandle(
+  p: Page,
+  handleSelector: string,
+  deltaX: number,
+  opts: {
+    paneSelector?: string;
+    mode?: "up" | "cancel" | "escape" | "blur";
+    roundTrip?: boolean;
+    midCheck?: () => Promise<void>;
+    steps?: number;
+    waitForMove?: boolean;
+  } = {},
+): Promise<void> {
+  const mode = opts.mode ?? "up";
+  const { x: startX, y } = await handlePoint(p, handleSelector);
+  const paneExpr = opts.paneSelector
+    ? `document.querySelector(${JSON.stringify(opts.paneSelector)})`
+    : `(() => { const h = document.querySelector(${JSON.stringify(handleSelector)}); if (!h) return null; const sp = h.closest(".split")?.querySelector(".split-pane"); if (sp) return sp; const ctrl = h.getAttribute("aria-controls"); return (ctrl ? document.getElementById(ctrl) : null) ?? h.previousElementSibling; })()`;
+  const startInfo = await p.evaluate<{ w: number; canMove: boolean }>(`(() => {
+    const h = document.querySelector(${JSON.stringify(handleSelector)});
+    const pane = ${paneExpr};
+    if (!h || !pane) return { w: 0, canMove: false };
+    const min = Number(h.getAttribute("aria-valuemin"));
+    const max = Number(h.getAttribute("aria-valuemax"));
+    const now = Number(h.getAttribute("aria-valuenow"));
+    const canMove = ${JSON.stringify(deltaX)} > 0 ? (max > now + 1) : ${JSON.stringify(deltaX)} < 0 ? (now > min + 1) : false;
+    return { w: pane.getBoundingClientRect().width, canMove };
+  })()`);
+  await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: startX, y, button: "left", buttons: 1, clickCount: 1 });
+  await nextFrames(p, 2);
+  if (Math.abs(deltaX) > 0) {
+    await mouseMoveSteps(p, startX, startX + deltaX, y, opts.steps ?? 5);
+    const shouldWait = (opts.waitForMove ?? true) && Math.abs(deltaX) > 2 && startInfo.canMove;
+    if (shouldWait) {
+      const moved = await p.until(`(() => { const pane = ${paneExpr}; return pane !== null && Math.abs(pane.getBoundingClientRect().width - ${JSON.stringify(startInfo.w)}) >= 1; })()`);
+      if (!moved) {
+        throw new Error(`dragSplitHandle timed out waiting for ${handleSelector} pane width to move from ${startInfo.w} px`);
+      }
+    } else {
+      await nextFrames(p, 2);
+    }
+  }
+  if (opts.midCheck) await opts.midCheck();
+  if (opts.roundTrip && Math.abs(deltaX) > 0) {
+    await mouseMoveSteps(p, startX + deltaX, startX, y, opts.steps ?? 5);
+    await nextFrames(p, 2);
+  }
+  const endX = opts.roundTrip ? startX : startX + deltaX;
+  if (mode === "up") {
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
+  } else if (mode === "cancel") {
+    await p.evaluate(`(() => {
+      const h = document.querySelector(${JSON.stringify(handleSelector)});
+      h.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse" }));
+    })()`);
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
+  } else if (mode === "blur") {
+    await p.evaluate(`window.dispatchEvent(new Event("blur"))`);
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
+  } else {
+    await dispatchEscapeKey(p);
+    await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: endX, y, button: "left", buttons: 0, clickCount: 1 });
+  }
+  await nextFrames(p, 2);
 }

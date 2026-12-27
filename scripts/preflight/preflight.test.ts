@@ -27,6 +27,7 @@ import {
   shardTestFiles,
   shortTmpRoot,
   topSlowestFiles,
+  trySaveFailedShardLog,
   type OsPreflightResult,
   type PreflightReport,
 } from "./lib";
@@ -437,5 +438,33 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     } finally {
       rmSync(resolve(logPath, ".."), { recursive: true, force: true });
     }
+  });
+
+  test("parseFailedTests attaches post-fail timeout line to the test just listed, and trySaveFailedShardLog warns without throwing", () => {
+    const out = [
+      "src/server/slow.test.ts:",
+      "(fail) slow suite > hangs past limit [5000.00ms]",
+      "  ^ this test timed out after 5000ms.",
+      "src/server/next.test.ts:",
+      "(fail) next suite > fails normally [12.00ms]",
+    ].join("\n");
+    expect(parseFailedTests(out)).toEqual([
+      {
+        file: "src/server/slow.test.ts",
+        title: "slow suite > hangs past limit",
+        error: "^ this test timed out after 5000ms.",
+      },
+      {
+        file: "src/server/next.test.ts",
+        title: "next suite > fails normally",
+        error: "(no error line captured)",
+      },
+    ]);
+
+    const warnings: string[] = [];
+    const saved = trySaveFailedShardLog("/dev/null/not-a-dir", "linux", "suite shard 1/2", "boom", msg => warnings.push(msg));
+    expect(saved).toBeNull();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("failed to save suite shard 1/2 log:");
   });
 });

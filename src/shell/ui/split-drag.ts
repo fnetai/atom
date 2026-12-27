@@ -187,7 +187,7 @@ export function beginPointerDrag(opts: {
     } else {
       onHold?.("cancel");
     }
-    restoreFocusAfterDrag(prevFocus, handleEl);
+    if (engaged) restoreFocusAfterDrag(prevFocus, handleEl);
     onDone();
   };
 
@@ -330,11 +330,13 @@ export function autoFitSplit(opts: {
   measureSelector?: string;
   nameSelector?: string;
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  listRow?: boolean;
+  nameLines?: number;
   hasStoredWidth: boolean;
   onScheduleRem: (rem: number | null) => void;
   onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }): void {
-  const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, hasStoredWidth, onScheduleRem, onHold } = opts;
+  const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, listRow, nameLines = 1, hasStoredWidth, onScheduleRem, onHold } = opts;
   cancelPaneAnimation(paneEl);
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   if (Math.round(limits.maxPx) <= Math.round(limits.minPx)) {
@@ -381,9 +383,62 @@ export function autoFitSplit(opts: {
     return ctx.measureText(t).width;
   };
 
+  const widthForLines = (el: HTMLElement, maxLines: number): number => {
+    const text = el.textContent?.trim() ?? "";
+    if (!text) return 0;
+    const cs = getComputedStyle(el);
+    ctx.font = cs.font || `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const singleW = ctx.measureText(text).width;
+    if (maxLines <= 1) return singleW;
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length <= 1) return singleW;
+    const spaceW = ctx.measureText(" ").width;
+    const wordWidths = words.map(w => ctx.measureText(w).width);
+    const fits = (w: number): boolean => {
+      let lines = 1;
+      let cur = wordWidths[0]!;
+      for (let i = 1; i < wordWidths.length; i++) {
+        const next = cur + spaceW + wordWidths[i]!;
+        if (next <= w + 0.01) {
+          cur = next;
+        } else {
+          lines++;
+          if (lines > maxLines) return false;
+          cur = wordWidths[i]!;
+        }
+      }
+      return true;
+    };
+    let lo = Math.max(...wordWidths);
+    let hi = singleW;
+    if (fits(lo)) return lo;
+    for (let i = 0; i < 20 && hi - lo > 0.5; i++) {
+      const mid = (lo + hi) / 2;
+      if (fits(mid)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  };
+
   let widestPx = 0;
   for (const row of rows) {
-    const nameEl = row.querySelector<HTMLElement>(nameSelector);
+    if (listRow && nameSelector) {
+      const nameEl = row.querySelector<HTMLElement>(nameSelector);
+      if (nameEl === null) continue;
+      const titleW = widthForLines(nameEl, nameLines);
+      if (titleW <= 0) continue;
+      const rowRect = row.getBoundingClientRect();
+      const paneRect = paneEl.getBoundingClientRect();
+      const paneChrome = Math.max(0, paneRect.width - rowRect.width);
+      const textCol = row.querySelector<HTMLElement>(".ld-entry-text, .row-text");
+      const outsideText = textCol !== null ? Math.max(0, rowRect.width - textCol.getBoundingClientRect().width) : 0;
+      const scopeEl = row.querySelector<HTMLElement>(".ld-entry-scope");
+      const scopeW = scopeEl !== null ? scopeEl.getBoundingClientRect().width + limits.rootPx * 0.5 : 0;
+      const total = Math.ceil(paneChrome + outsideText + titleW + scopeW + limits.rootPx * 0.5);
+      if (total > widestPx) widestPx = total;
+      continue;
+    }
+    const nameEl = row.querySelector<HTMLElement>(nameSelector!);
     if (nameEl === null) continue;
     const textW = measureText(nameEl);
     if (textW <= 0) continue;

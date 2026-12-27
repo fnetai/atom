@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -450,7 +450,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const where = await box(".side-toggle");
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
-    expect(await page!.evaluate<string>(`document.activeElement.getAttribute("aria-label")`)).toBe("Show side bar");
+    await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "Show side bar"`);
     expect(await box(".side-toggle")).toEqual(where);
     const expectedRailWidth = await page!.evaluate<number>(`matchMedia("(hover: none), (pointer: coarse)").matches ? 76 : 44 + 2 * 12`);
     expect((await box(".side-bar"))!.width).toBeCloseTo(expectedRailWidth, 0);
@@ -486,7 +486,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
-    expect(await page!.evaluate<string>(`document.activeElement.getAttribute("aria-label")`)).toBe("Hide side bar");
+    await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`);
     expect(await box(".side-toggle")).toEqual(where);
   }, 30_000);
 
@@ -533,7 +533,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
     expect(await page!.until(`!document.querySelector(".side-bar.rail") && !document.querySelector(".hint")`)).toBe(true);
-    // timer-wait: past 500ms hover-rest delay to confirm clicked toggle does not re-show hint
+    // timer-wait: confirm clicked toggle does not re-show hint past 500 ms
     await Bun.sleep(700);
     expect(await hint()).toBe(null);
     // At the next hover it names what a press does now, beside the button (whole: not at the side bar's edge).
@@ -778,7 +778,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await key("ArrowDown", "ArrowDown", 40);
     expect(await page!.until(`document.activeElement?.querySelector?.(".col-row-name")?.textContent === "Note 001"`)).toBe(true);
     expect(await scrollTop(many())).toBe(0);
-    expect(await page!.evaluate<string | null>(`document.activeElement.getAttribute("tabindex")`)).toBe("0");
+    await expectFocus(page!, `document.activeElement?.getAttribute("tabindex") === "0"`);
     expect(await page!.evaluate<number>(`document.querySelectorAll('${many()} .col-row[tabindex="0"]').length`)).toBe(1);
 
     // ArrowUp returns focus to row 0.
@@ -795,14 +795,14 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
 
     // ArrowLeft moves focus from the `Many` column to its chosen parent row in the preceding column; ArrowRight moves back into `Many`.
     await key("ArrowLeft", "ArrowLeft", 37);
-    expect(await page!.evaluate<boolean>(`document.activeElement.closest('[data-pane]')?.dataset.pane !== 'column:${ids.many}' && document.activeElement.querySelector(".col-row-name")?.textContent === "Many"`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.closest('[data-pane]')?.dataset.pane !== 'column:${ids.many}' && document.activeElement?.querySelector(".col-row-name")?.textContent === "Many"`);
     await key("ArrowRight", "ArrowRight", 39);
-    expect(await page!.evaluate<boolean>(`document.activeElement.closest('[data-pane]')?.dataset.pane === 'column:${ids.many}'`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.closest('[data-pane]')?.dataset.pane === 'column:${ids.many}'`);
 
     // ArrowLeft twice reaches column:top (`My Atoms`); ArrowDown to another root and ArrowRight opens that root's column and focuses its first child!
     await key("ArrowLeft", "ArrowLeft", 37);
     await key("ArrowLeft", "ArrowLeft", 37);
-    expect(await page!.evaluate<string | null>(`document.activeElement.closest('[data-pane]')?.dataset.pane ?? null`)).toBe("column:top");
+    await expectFocus(page!, `document.activeElement?.closest('[data-pane]')?.dataset.pane === "column:top"`);
     const topFirst = await page!.evaluate<string>(`document.activeElement.querySelector(".col-row-name").textContent`);
     await key("ArrowDown", "ArrowDown", 40);
     expect(await page!.until(`document.activeElement?.querySelector?.(".col-row-name")?.textContent !== ${JSON.stringify(topFirst)}`)).toBe(true);
@@ -826,6 +826,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector('[data-live-id="inspector:rename"]') !== null`)).toBe(true);
     await page!.evaluate(`document.querySelector('[data-live-id="inspector:rename"]').focus()`);
     await key("ArrowDown", "ArrowDown", 40);
+    await nextFrames(page!, 2);
+    // focus-stayed: ArrowDown does not hijack focus from inspector:rename
     expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe("inspector:rename");
   }, 45_000);
 
@@ -834,11 +836,17 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const mine = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, ids.admin!))!.id;
     const script = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `(() => {
+        window.__holdMineChildren = true;
+        window.__mineHeld = [];
+        window.__mineDone = 0;
         const orig = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          if (url.includes("/api/v1/atoms/${mine}/children")) {
-            await new Promise(r => setTimeout(r, 400));
+          if (window.__holdMineChildren && url.includes("/api/v1/atoms/${mine}/children")) {
+            await new Promise(r => window.__mineHeld.push(r));
+            const res = await orig(input, init);
+            window.__mineDone++;
+            return res;
           }
           return orig(input, init);
         };
@@ -848,26 +856,32 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
       // 1. Focus title, press End (scrolls pane), wait for ancestor column to finish loading -> focus stays on title and ArrowUp scrolls.
       await page!.go(`${origin}/atoms/${ids.many}`);
       expect(await page!.until(`document.querySelectorAll('${many()} .col-row').length >= 15`)).toBe(true);
+      expect(await page!.until(`window.__mineHeld.length > 0`)).toBe(true);
       await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.querySelector(".main .top-bar-title").focus()`);
       await key("End", "End", 35);
       expect(await page!.until(`(() => { const p = document.querySelector('${many()}'); return p.scrollTop + p.clientHeight >= p.scrollHeight - 1; })()`)).toBe(true);
       const end = await scrollTop(many());
-      // timer-wait: allow the 400 ms delayed ancestor children response to land after End scrolled
-      await Bun.sleep(450);
+      await page!.evaluate(`window.__mineHeld.splice(0).forEach(r => r())`);
+      expect(await page!.until(`document.querySelectorAll('[data-pane="column:${mine}"] .col-row').length > 0`)).toBe(true);
+      await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      // focus-stayed: focus stayed on top-bar-title after ancestor column arrived
       expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("top-bar-title") === true`)).toBe(true);
       await key("ArrowUp", "ArrowUp", 38);
       expect(await page!.until(`document.querySelector('${many()}').scrollTop < ${end}`)).toBe(true);
+      // focus-stayed: focus stayed on top-bar-title after ArrowUp scrolled pane
       expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("top-bar-title") === true`)).toBe(true);
 
       // 2. Focus on nothing (BODY), press End (scrolls pane), wait for ancestor column -> focus stays off rows and ArrowUp scrolls.
       await page!.go(`${origin}/atoms/${ids.many}`);
       expect(await page!.until(`document.querySelectorAll('${many()} .col-row').length >= 15`)).toBe(true);
+      expect(await page!.until(`window.__mineHeld.length > 0`)).toBe(true);
       await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.activeElement?.blur()`);
       await key("End", "End", 35);
       expect(await page!.until(`(() => { const p = document.querySelector('${many()}'); return p.scrollTop + p.clientHeight >= p.scrollHeight - 1; })()`)).toBe(true);
       const bodyEnd = await scrollTop(many());
-      // timer-wait: allow the 400 ms delayed ancestor children response to land after End scrolled from BODY
-      await Bun.sleep(450);
+      await page!.evaluate(`window.__mineHeld.splice(0).forEach(r => r())`);
+      expect(await page!.until(`document.querySelectorAll('[data-pane="column:${mine}"] .col-row').length > 0`)).toBe(true);
+      await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
       expect(await page!.evaluate<boolean>(`document.activeElement === document.body`)).toBe(true);
       await key("ArrowUp", "ArrowUp", 38);
       expect(await page!.until(`document.querySelector('${many()}').scrollTop < ${bodyEnd}`)).toBe(true);
@@ -875,6 +889,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
 
       // 3. Plain arrival without any scroll key still focuses the first row inside Many once the ancestor arrives.
       await page!.go(`${origin}/atoms/${ids.many}`);
+      expect(await page!.until(`window.__mineHeld.length > 0`)).toBe(true);
+      await page!.evaluate(`window.__mineHeld.splice(0).forEach(r => r())`);
       expect(await page!.until(`document.activeElement?.closest('${many()}') !== null`)).toBe(true);
     } finally {
       await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script.identifier }).catch(() => {});

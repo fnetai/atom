@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
+import { chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -288,5 +288,37 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     expect(patienceAt(31_000)).toBe(15_000);
     expect(patienceAt(60_000)).toBe(15_000);
     await expect(within(new Promise(() => {}), "slow start check", 30)).rejects.toThrow("slow start check took more than 30 ms");
+  });
+
+  test("expectFocus waits for late focus and reports actual activeElement on timeout", async () => {
+    let calls = 0;
+    const latePage: Page = {
+      send: async () => ({}),
+      go: async () => {},
+      reload: async () => {},
+      until: async () => false,
+      press: async () => false,
+      close: async () => {},
+      evaluate: async <T>(expr: string) => {
+        if (expr.includes("activeElement")) {
+          calls++;
+          return (calls >= 3) as T;
+        }
+        return false as T;
+      },
+    };
+    await expectFocus(latePage, `document.activeElement?.id === "title"`, { timeoutMs: 250, label: "late title" });
+    expect(calls).toBe(3);
+
+    const wrongPage: Page = {
+      ...latePage,
+      evaluate: async <T>(expr: string) => {
+        if (expr.includes("el.tagName")) return `body "Hello"` as T;
+        return false as T;
+      },
+    };
+    await expect(
+      expectFocus(wrongPage, `document.activeElement?.id === "title"`, { timeoutMs: 60, label: "missing title" }),
+    ).rejects.toThrow(/missing title.*activeElement was body "Hello"/);
   });
 });

@@ -75,7 +75,7 @@ import { ListDetail } from "../../src/shell/ui/list-detail";
 import { SegmentedControl } from "../../src/shell/ui/segmented";
 import { SelectionBar } from "../../src/shell/ui/selection-bar";
 import { Sheet } from "../../src/shell/ui/sheet";
-import { Split, SplitHandle } from "../../src/shell/ui/split";
+import { ListSplit, Split, SplitHandle } from "../../src/shell/ui/split";
 import { Foot, UndoToast } from "../../src/shell/ui/undo-toast";
 import { VirtualList } from "../../src/shell/ui/virtual-list";
 
@@ -97,7 +97,7 @@ const PART_GROUPS = [
     parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
   },
   { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
-  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "SplitHandle"] },
+  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle"] },
 ] as const;
 
 type PartName = (typeof PART_GROUPS)[number]["parts"][number];
@@ -146,6 +146,7 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   DetailPane: "not yet",
   ListDetail: "not yet",
   Split: "not yet",
+  ListSplit: "not yet",
   SplitHandle: "not yet",
 };
 
@@ -1112,6 +1113,31 @@ const SPECIMENS: readonly Specimen[] = [
         <Split name="parts-end" side="end" own="12rem" min="8rem" restMin="10rem" label="Resize panel" pane={<Pane id="parts-e1" label="Panel"><Empty>End pane</Empty></Pane>}>
           <Pane id="parts-e2" label="Content"><Empty>Main content</Empty></Pane>
         </Split>
+      </div>
+    ),
+  },
+  {
+    id: "list-split/default",
+    part: "ListSplit",
+    state: "default",
+    render: () => (
+      <div class="parts-split-box">
+        <ListSplit
+          controlsId="parts-list-split"
+          pane={
+            <Pane id="parts-list-split" label="Entries">
+              <List label="Entries">
+                <Row title="Quarterly budget" detail="Updated today" chevron onClick={noop} />
+                <Row title="Very long quarterly operations planning checklist" detail="Chosen item" state="focus" chevron onClick={noop} />
+                <Row title="Release notes" detail="Updated yesterday" chevron onClick={noop} />
+              </List>
+            </Pane>
+          }
+        >
+          <Pane id="parts-list-split-detail" label="Detail">
+            <Empty>Detail pane</Empty>
+          </Pane>
+        </ListSplit>
       </div>
     ),
   },

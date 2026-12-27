@@ -1401,7 +1401,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       // Now release the real 200 OK chunk response.
       holdChunk = false;
       releaseChunk();
-      // timer-wait: give the microtask/promise chain time to run if it wrongly executes
+      // timer-wait: confirm the microtask/promise chain does not wrongly execute
       await Bun.sleep(200);
 
       expect(mutationRequests).toEqual([]);
@@ -1610,7 +1610,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         const saved = window.__heldEditorReady;
         window.dispatchEvent(new MessageEvent("message", { origin: saved.origin, source: saved.source, data: saved.data }));
       })()`);
-      // timer-wait: negative check confirming shell focus stays on the sidebar control after editor-ready
+      // timer-wait: confirm shell focus does not move off the sidebar control after editor-ready
       await Bun.sleep(150);
       const afterReplay = await page.evaluate<{ onHome: boolean; onFrame: boolean }>(`(() => {
         const btn = [...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home");

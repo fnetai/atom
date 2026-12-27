@@ -16,7 +16,7 @@ import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { digestOf, guardOf } from "./secrets";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 const ADMIN_PASS = "pass-p3-opening-chrome-2026";
@@ -249,6 +249,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
               ch.port1.onmessage = ev => {
                 window.parent.postMessage({ __probe: "stolen", stolenAtom: ev.data?.atom?.id, stolenToken: ev.data?.token }, "*");
               };
+              window.parent.postMessage({ __probe: "hostile-handshake" }, "*");
               window.parent.postMessage({ atom: "frame" }, "*", [ch.port2]);
             }, 15);
             return () => clearInterval(iv);
@@ -338,6 +339,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
             btn.id = "arm-flush";
             btn.textContent = "Arm flush";
             btn.onclick = () => {
+              // timer-wait: confirm retiring write inside the 1 s window does not fail
               setTimeout(() => {
                 fetch(props.api + "/api/v1/atoms/" + encodeURIComponent(props.atom.id), {
                   method: "PATCH",
@@ -421,6 +423,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     // 1. Direct link to doc1 opens straight into built-in @avioos/editor (read mode, no consent, focus NOT stolen into iframe).
     await goToAtom(doc1);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
+    await nextFrames(page);
     // Focus stays outside the iframe on mode: "read"!
     expect(await page.evaluate<boolean>(`document.activeElement?.tagName !== "IFRAME"`)).toBe(true);
 
@@ -570,9 +573,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`window.__probes.some(p => p.__probe === "hostile-mounted")`)).toBe(true);
     await page.evaluate(`window.__hostileEl = document.querySelector("iframe.app-frame")`);
 
-    // Let hostile app fire several unsolicited `{ atom: "frame" }` handshakes (15 ms interval), then transition straight to Victim on customDocB.
-    // timer-wait: allow >=3 unsolicited 15ms interval handshakes from mounted frame before switching
-    await Bun.sleep(60);
+    // Let hostile app fire an unsolicited `{ atom: "frame" }` handshake (which tears it down immediately), then transition straight to Victim on customDocB.
+    expect(await page.until(`window.__probes.filter(p => p.__probe === "hostile-handshake").length >= 1 && document.querySelector("iframe.app-frame") === null`)).toBe(true);
     await goToAtom(customDocB);
     expect(await page.until(`window.__probes.some(p => p.__probe === "victim-mounted" && p.atomId === ${JSON.stringify(customDocB)})`)).toBe(true);
 
@@ -601,7 +603,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       const el = document.querySelector("iframe.app-frame");
       window.dispatchEvent(new MessageEvent("message", { origin: "null", source: el?.contentWindow ?? null, data: { atom: "editor-ready" } }));
     })()`);
-    // timer-wait: negative check confirming non-built-in editor-ready does not move shell focus
+    // timer-wait: confirm non-built-in editor-ready does not move shell focus
     await Bun.sleep(100);
     const nonBuiltinState = await page.evaluate<{ activeIsBody: boolean; calls: number }>(`({
       activeIsBody: document.activeElement === document.body,
@@ -738,14 +740,14 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
       document.dispatchEvent(new Event("visibilitychange"));
     })()`);
-    // timer-wait: confirm existing spare stays mounted after visibilitychange=hidden
+    // timer-wait: confirm existing spare does not unmount after visibilitychange=hidden
     await Bun.sleep(100);
     expect(await page.evaluate<boolean>(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
     // Consume the existing spare while hidden -> NO new /spare request may be sent while hidden!
     await goToAtom(doc2);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
-    // timer-wait: negative check confirming no /spare request fires while document.hidden is true
+    // timer-wait: confirm /spare request does not fire while document.hidden is true
     await Bun.sleep(150);
     expect(await page.evaluate<number>(`window.__sparePosts`)).toBe(0);
     expect(await page.evaluate<boolean>(`!document.querySelector("iframe.app-frame-spare")`)).toBe(true);

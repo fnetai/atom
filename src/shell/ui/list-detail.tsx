@@ -10,6 +10,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { openFind, pendingFocusListDetail } from "../state";
 import { Banner, Chevron, LiveBanner, Pane, Section, TopBar, Waiting } from "./components";
 import { sideBar } from "./layout";
+import { ListSplit } from "./split";
 
 export interface ListDetailEntry<K extends string> {
   id: K;
@@ -337,33 +338,42 @@ export function ListDetail<K extends string>({
     <>
       <TopBar title={placeTitle} lead />
       <LiveBanner />
-      <div class={`${placeId} ld-split`} data-ld-place={placeId}>
-        <Pane id={`${placeId}-list`} label={`${placeTitle} entries`} class="ld-list-pane">
-          {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
-          {sections !== undefined ? (
-            <div class="ld-sections" ref={el => { listRef.current = el; }}>
-              {sections.map(section => (
-                section.title ? (
-                  <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
-                    <ul class="ld-list" aria-label={section.title}>
-                      {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
-                    </ul>
-                  </Section>
-                ) : (
-                  <section class="ld-list-section" key={section.id}>
-                    <ul class="ld-list" aria-label={placeTitle}>
-                      {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
-                    </ul>
-                  </section>
-                )
-              ))}
-            </div>
-          ) : (
-            <ul class="ld-list" aria-label={placeTitle} ref={el => { listRef.current = el; }}>
-              {flatEntries.map((entry, idx) => renderDesktopRow(entry, idx))}
-            </ul>
-          )}
-        </Pane>
+      <ListSplit
+        own="var(--ld-list-own)"
+        controlsId={`${placeId}-list`}
+        class={`${placeId} ld-split`}
+        dataLdPlace={placeId}
+        measureSelector=".ld-entry"
+        nameSelector=".ld-entry-title"
+        pane={
+          <Pane id={`${placeId}-list`} label={`${placeTitle} entries`} class="ld-list-pane">
+            {listBar !== undefined ? <div class="ld-list-bar">{listBar}</div> : null}
+            {sections !== undefined ? (
+              <div class="ld-sections" ref={el => { listRef.current = el; }}>
+                {sections.map(section => (
+                  section.title ? (
+                    <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
+                      <ul class="ld-list" aria-label={section.title}>
+                        {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
+                      </ul>
+                    </Section>
+                  ) : (
+                    <section class="ld-list-section" key={section.id}>
+                      <ul class="ld-list" aria-label={placeTitle}>
+                        {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
+                      </ul>
+                    </section>
+                  )
+                ))}
+              </div>
+            ) : (
+              <ul class="ld-list" aria-label={placeTitle} ref={el => { listRef.current = el; }}>
+                {flatEntries.map((entry, idx) => renderDesktopRow(entry, idx))}
+              </ul>
+            )}
+          </Pane>
+        }
+      >
         <Pane id={`${placeId}-detail`} label={active?.title ?? placeTitle} main print class="ld-detail-pane">
           {active !== null ? (
             <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
@@ -391,7 +401,7 @@ export function ListDetail<K extends string>({
             </div>
           ) : null}
         </Pane>
-      </div>
+      </ListSplit>
     </>
   );
 }

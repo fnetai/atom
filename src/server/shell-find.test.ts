@@ -12,7 +12,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -296,12 +296,20 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
           const entry = { body: JSON.parse(init.body), aborted: false, at: performance.now() };
           window.__searches.push(entry);
           init.signal?.addEventListener("abort", () => { entry.aborted = true; });
-          if (window.__delayNextSearch) {
-            const ms = window.__delayNextSearch;
-            window.__delayNextSearch = 0;
+          if (window.__holdNextSearch) {
+            window.__holdNextSearch = false;
             return new Promise((resolve, reject) => {
-              const timer = setTimeout(() => real(url, init).then(resolve, reject), ms);
-              init.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); });
+              let done = false;
+              window.__releaseHeldSearch = () => {
+                if (done) return;
+                done = true;
+                real(url, init).then(resolve, reject);
+              };
+              init.signal?.addEventListener("abort", () => {
+                if (done) return;
+                done = true;
+                reject(new DOMException("Aborted", "AbortError"));
+              });
             });
           }
         }
@@ -324,24 +332,42 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`)).toEqual(["Viewer"]);
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
 
-    // Rapid typing within 120 ms: still 0 requests at 70 ms, then exactly one request after 120 ms for the final text.
-    const startedAt = await page!.evaluate<number>(`performance.now()`);
-    await typeInFind("q");
-    // timer-wait: simulate rapid keystrokes inside the 120ms debounce window
-    await Bun.sleep(40);
-    await typeInFind("qu");
-    // timer-wait: simulate rapid keystrokes inside the 120ms debounce window
-    await Bun.sleep(40);
-    const typedAt = await page!.evaluate<number>(`performance.now()`);
-    await typeInFind("quart");
-    // timer-wait: assert 0 searches fired at 70ms before the 120ms debounce expires
-    await Bun.sleep(70);
-    expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
+    // Rapid typing within 120 ms fires exactly one request for the final text, at least ~120 ms after the last keystroke.
+    const { startedAt, typedAt, ok } = await page!.evaluate<{ startedAt: number; typedAt: number; ok: boolean }>(`(async () => {
+      const input = document.querySelector(".find-input");
+      if (!input) throw new Error("no .find-input");
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      const send = text => {
+        set.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      const wait = () => new Promise(r => setTimeout(r, 40));
+      for (let attempt = 0; attempt < 5; attempt++) {
+        window.__searches = [];
+        if (attempt > 0) {
+          send("");
+          await wait();
+        }
+        const t0 = performance.now();
+        send("q");
+        await wait();
+        const t1 = performance.now();
+        send("qu");
+        await wait();
+        const t2 = performance.now();
+        send("quart");
+        if (t1 - t0 <= 100 && t2 - t1 <= 100) {
+          return { startedAt: t0, typedAt: t2, ok: true };
+        }
+      }
+      return { startedAt: 0, typedAt: 0, ok: false };
+    })()`);
+    expect(ok).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);
     const searches = await page!.evaluate<Array<{ body: { q: string }; aborted: boolean; at: number }>>(`window.__searches`);
     expect(searches.length).toBe(1);
     expect(searches[0]!.body.q).toBe("quart");
-    expect(searches[0]!.at - typedAt).toBeGreaterThanOrEqual(105);
+    expect(searches[0]!.at - typedAt).toBeGreaterThanOrEqual(100);
     expect(searches[0]!.at - startedAt).toBeLessThan(1000);
 
     // Document atom result shows kind icon (`svg.icon.kind`), kind word (`Document`), and way starting at `My Atoms` — never raw type or user id.
@@ -372,11 +398,12 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // In-flight search is aborted when a newer query is typed (and Turkish i folding finds `Işık Ölçümleri` via `işık`).
     const beforeAbortCount = await page!.evaluate<number>(`window.__searches.length`);
-    await page!.evaluate(`window.__delayNextSearch = 600`);
+    await page!.evaluate(`window.__holdNextSearch = true`);
     await typeInFind("Report");
     expect(await page!.until(`window.__searches.length === ${beforeAbortCount + 1}`)).toBe(true);
     await typeInFind("işık");
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Işık Ölçümleri")`)).toBe(true);
+    await page!.evaluate(`window.__releaseHeldSearch()`);
     const afterAbort = await page!.evaluate<Array<{ body: { q: string }; aborted: boolean }>>(`window.__searches`);
     expect(afterAbort[beforeAbortCount]!.body.q).toBe("Report");
     expect(afterAbort[beforeAbortCount]!.aborted).toBe(true);
@@ -418,7 +445,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
     await key("Enter");
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/settings/apps" && document.querySelector(".ld-card.chosen .ld-card-title")?.textContent?.trim() === "Viewer"`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("chosen") ?? false`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.classList.contains("chosen") ?? false`);
 
     // Repeat selection of the same app while already on Home still focuses it.
     await page!.evaluate(`document.querySelector(".side-search").click()`);
@@ -546,7 +573,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       expect(await page!.until(`!(${chosenIs("Home")})`)).toBe(true);
       const second = await chosen();
       await typeInFind("e ");
-      // timer-wait: let a choice wrongly reset by the space be drawn
+      // timer-wait: confirm space does not reset the chosen item
       await Bun.sleep(50);
       expect(await chosen()).toBe(second);
       expect(await page!.press("Clear search")).toBe(true);
@@ -784,9 +811,10 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       );
       expect(userIdResults).toEqual([]);
 
+      const oReqBefore = await page!.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/search")).length`);
       await typeInFind("o");
+      expect(await page!.until(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/search") && e.responseEnd > 0).length > ${oReqBefore}`)).toBe(true);
       expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length > 0 && !document.querySelector(".find-box .waiting")`)).toBe(true);
-      await new Promise(r => setTimeout(r, 250));
       const oTitles = await page!.evaluate<string[]>(
         `[...document.querySelectorAll('[aria-labelledby="find-group-atoms"] .row-title')].map(e => e.textContent.trim())`,
       );

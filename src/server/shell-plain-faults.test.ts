@@ -359,7 +359,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       // Create two atoms while the initial /children fetch is held (two live notices mid-load).
       await req("POST", "/api/v1/atoms", { parent_id: liveFolderId, doc: { name: "ArrivedA.md", type: "atom.file.markdown", text: "a\n" } });
       await req("POST", "/api/v1/atoms", { parent_id: liveFolderId, doc: { name: "ArrivedB.md", type: "atom.file.markdown", text: "b\n" } });
-      // timer-wait: allow watch hub 100 ms batch + WS delivery to reach browser while initial load is held
+      // timer-wait: past the 100 ms guard for watch hub batch delivery while initial load is held
       await Bun.sleep(450);
 
       // Release held initial response -> must trigger exactly ONE follow-up refresh showing both new atoms!
@@ -369,7 +369,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
           page.evaluate<boolean>(`document.body.textContent.includes("ArrivedA.md") && document.body.textContent.includes("ArrivedB.md")`),
         ),
       ).toBe(true);
-      // timer-wait: confirm no extra duplicate refresh fires
+      // timer-wait: confirm an extra refresh does not fire
       await Bun.sleep(450);
       const count = await page.evaluate<number>(`window.__childFetches.length`);
       expect(count).toBe(2);
@@ -387,12 +387,12 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       expect(await waitUntil(async () => page.evaluate<boolean>(`window.__releaseInitial !== null`))).toBe(true);
       expect(await waitUntil(async () => Promise.resolve(atom.watch.watchCount > watchBeforeLeft))).toBe(true);
       await req("POST", "/api/v1/atoms", { parent_id: leftFolderId, doc: { name: "Ignored.md", type: "atom.file.markdown", text: "x\n" } });
-      // timer-wait: let WS notice land while folder load is held
+      // timer-wait: past the 100 ms guard for WS notice landing while folder load is held
       await Bun.sleep(450);
       await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
       expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
       await page.evaluate(`window.__releaseInitial?.()`);
-      // timer-wait: confirm zero follow-up fetch runs for the left folder
+      // timer-wait: confirm a follow-up fetch does not run for the left folder
       await Bun.sleep(500);
       const leftCount = await page.evaluate<number>(`window.__childFetches.length`);
       expect(leftCount).toBe(1);

@@ -469,10 +469,10 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     await watchSettledRow(moveHcs[1]!, "__settledRow2");
     await mouseClickAt(beforeRow2.x, beforeRow2.y);
-    // timer-wait: simulate rapid 60 ms human double-tap on row 2's Move button
+    // timer-wait: confirm rapid 60 ms double-tap on row 2 does not answer twice
     await Bun.sleep(60);
     await mouseClickAt(beforeRow2.x, beforeRow2.y);
-    // timer-wait: force > 650 ms stall after click to prove observer survives fast auto-dismissal
+    // timer-wait: past the 650 ms guard to prove observer survives fast auto-dismissal
     await Bun.sleep(1000);
     // Wait for settle window to finish and verify the last settled state stayed pinned at index 1!
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"]') === null`)).toBe(true);
@@ -494,7 +494,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     })()`);
     await watchSettledRow(moveHcs[0]!, "__settledRow1");
     await mouseClickAt(row1Coords.x, row1Coords.y);
-    // timer-wait: simulate 150 ms double-tap on row 1's Move button
+    // timer-wait: confirm 150 ms double-tap on row 1 does not answer twice
     await Bun.sleep(150);
     await mouseClickAt(row1Coords.x, row1Coords.y);
     expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"]') === null`)).toBe(true);
@@ -514,7 +514,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     })()`);
     await watchSettledRow(row3Coords.id, "__settledRow3");
     await mouseClickAt(row3Coords.x, row3Coords.y);
-    // timer-wait: simulate 300 ms double-tap on row 3's Move button
+    // timer-wait: confirm 300 ms double-tap on row 3 does not answer twice
     await Bun.sleep(300);
     await mouseClickAt(row3Coords.x, row3Coords.y);
     expect(await p.until(`document.querySelector('[data-held-row="${row3Coords.id}"]') === null`)).toBe(true);
@@ -577,10 +577,18 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(await p.until(`document.querySelector('[data-carry-id="${nestedBinNote}"]') === null`)).toBe(true);
 
     // Pointer-down deferral: while pointerdown is held, a live rename does NOT mutate rows until pointerup!
+    const homeReqsBefore = await p.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/me/home")).length`);
     await p.evaluate(`window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
     expect((await apiReq("PATCH", `/api/v1/atoms/${nestedNote}`, { cookie: adaCookie, guard: adaGuard, body: { doc: { name: "Nested-Plan-v3.md", type: "atom.file.markdown", text: "# v3\n" } } })).status).toBe(200);
-    // timer-wait: allow WebSocket live notice + passive /api/v1/me/home fetch to arrive while pointerdown is held
-    await Bun.sleep(600);
+    // Wait for the passive /api/v1/me/home fetch triggered by the live WS notice to finish while pointerdown is held.
+    expect(
+      await p.until(
+        `performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/me/home") && e.responseEnd > 0).length > ${homeReqsBefore}`,
+      ),
+    ).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    // timer-wait: confirm pointerdown does not let live rename mutate rows before pointerup
+    await Bun.sleep(150);
     expect(await p.evaluate<string>(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() ?? ""`)).toBe("Nested-Plan-v2.md");
     await p.evaluate(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))`);
     expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v3.md"`)).toBe(true);

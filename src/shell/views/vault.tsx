@@ -23,6 +23,7 @@ import { PickerField } from "../ui/form-controls";
 import { VaultIcon } from "../ui/icons";
 import { columns, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
+import { ListSplit } from "../ui/split";
 import {
   deleteVaultSecret,
   deleteVaultVersion,
@@ -2323,14 +2324,20 @@ export function Vault() {
           {renderWholeState()}
         </Pane>
       ) : wide ? (
-        <div class="vault-layout">
-          <Pane id="vault:list" label="Secrets" class="vault-list-pane" main={selectedName === null} print={selectedName === null}>
-            {renderList()}
-          </Pane>
+        <ListSplit
+          controlsId="vault:list"
+          class="vault-layout"
+          print={selectedName === null}
+          pane={
+            <Pane id="vault:list" label="Secrets" class="vault-list-pane" main={selectedName === null} print={selectedName === null}>
+              {renderList()}
+            </Pane>
+          }
+        >
           <Pane id="vault:detail" label="Secret" class="vault-detail-pane" main={selectedName !== null} print={selectedName !== null} paneRef={paneRef}>
             {renderDetail()}
           </Pane>
-        </div>
+        </ListSplit>
       ) : (
         <Pane id={selectedName === null ? "vault:list" : `vault:${selectedName}`} label={narrowLabel} main print paneRef={paneRef}>
           {selectedName === null ? renderList() : renderDetail()}

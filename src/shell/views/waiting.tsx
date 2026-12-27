@@ -51,6 +51,7 @@ import { Field } from "../ui/field";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
 import { columns, sideBar } from "../ui/layout";
 import { DetailPane } from "../ui/detail-pane";
+import { ListSplit } from "../ui/split";
 import { WAITING_WORDS } from "../waiting-words";
 import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
@@ -983,28 +984,36 @@ export default function WaitingView() {
             {WAITING_WORDS.emptySubtitle}
           </EmptyView>
         ) : (
-          <div class="waiting-split">
-            <Pane id="waiting:list" label="Waiting" main print={open === null} class="waiting-list-pane" paneRef={listRef}>
-              {list === null && err === null ? (
-                <Spinner />
-              ) : list === null && err !== null ? (
-                <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-                  {err}
-                </Banner>
-              ) : list !== null && list.length > 0 ? (
-                <List label="Waiting">{renderEntries(true)}</List>
-              ) : (
-                <Empty>Nothing else is waiting.</Empty>
-              )}
-              {next !== null ? (
-                <div class="waiting-more">
-                  {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
-                  <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
-                    Load more
-                  </Button>
-                </div>
-              ) : null}
-            </Pane>
+          <ListSplit
+            controlsId="waiting:list"
+            class="waiting-split"
+            print={open === null}
+            nameSelector=".ask-row-say"
+            nameLines={2}
+            pane={
+              <Pane id="waiting:list" label="Waiting" main print={open === null} class="waiting-list-pane" paneRef={listRef}>
+                {list === null && err === null ? (
+                  <Spinner />
+                ) : list === null && err !== null ? (
+                  <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
+                    {err}
+                  </Banner>
+                ) : list !== null && list.length > 0 ? (
+                  <List label="Waiting">{renderEntries(true)}</List>
+                ) : (
+                  <Empty>Nothing else is waiting.</Empty>
+                )}
+                {next !== null ? (
+                  <div class="waiting-more">
+                    {moreError ? <Banner tone="failure">{moreError}</Banner> : null}
+                    <Button kind="plain" busy={loadingMore} onClick={() => void handleLoadMore()}>
+                      Load more
+                    </Button>
+                  </div>
+                ) : null}
+              </Pane>
+            }
+          >
             <Pane id="waiting:detail" label={open !== null ? plainShown(waitingTitle(open, me.value?.directory)) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
               {open !== null ? (
                 isHeldCall(open) ? (
@@ -1020,7 +1029,7 @@ export default function WaitingView() {
                 </EmptyView>
               )}
             </Pane>
-          </div>
+          </ListSplit>
         )}
       </div>
     );

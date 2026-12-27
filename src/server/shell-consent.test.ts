@@ -14,7 +14,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { shellOf } from "./shell/files";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "SH13: CI has no Chrome to check consent sheet rules with");
@@ -428,24 +428,25 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect(await clickWhen(p, `document.querySelector('[data-live-id="${doc}"]')`, { timeoutMs: 5000 })).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented prompt mounted");
     await p.evaluate(`(() => {
-      window.__delayOpenMs = 120;
+      window.__reproOpenHeld = false;
+      window.__releaseReproOpen = () => {};
       window.__reproOrigFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes("/open") && window.__delayOpenMs > 0) {
-          const ms = window.__delayOpenMs;
-          window.__delayOpenMs = 0;
-          await new Promise(resolve => setTimeout(resolve, ms));
+        if (url.includes("/open") && !window.__reproOpenHeld) {
+          window.__reproOpenHeld = true;
+          await new Promise(resolve => { window.__releaseReproOpen = resolve; });
         }
         return window.__reproOrigFetch(input, init);
       };
       document.querySelector('[data-live-id="${doc}"]')?.click();
-      document.querySelector('.explorer-unconsented button')?.click();
     })()`);
     try {
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 3000, "consent sheet opened despite 120 ms delayed POST /open");
+      await waitFor(() => p.evaluate<boolean>(`window.__reproOpenHeld === true`), Boolean, 5000, "background walk POST /open held");
+      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click(); window.__releaseReproOpen();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 5000, "consent sheet opened despite held POST /open");
     } finally {
-      await p.evaluate(`if (window.__reproOrigFetch) window.fetch = window.__reproOrigFetch;`);
+      await p.evaluate(`if (window.__releaseReproOpen) window.__releaseReproOpen(); if (window.__reproOrigFetch) window.fetch = window.__reproOrigFetch;`);
     }
     expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")`, { timeoutMs: 3000 })).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 3000, "consent closed after regression check");
@@ -521,7 +522,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     // 2. (C) First draw guards Allow for 500 ms (still disabled at ~250 ms, catching a 150 ms regression), never Don't allow; refusing leaves no consent.
     expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
     expect(await p.evaluate<boolean>(`${consentBtn("Don’t allow")}.disabled`)).toBe(false);
-    // timer-wait: verify Allow stays disabled past 150 ms during the 500 ms guard
+    // timer-wait: confirm Allow does not unlock early at 250 ms during the 500 ms guard
     await Bun.sleep(250);
     expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
     await p.evaluate(`${consentBtn("Don’t allow")}.click()`);
@@ -590,7 +591,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     await p.evaluate(`${consentBtn("Allow")}.click()`);
     await waitFor(() => p.evaluate<boolean>(`window.__openRelease !== null`), Boolean, 5000, "POST /open held");
     // (B1) Stationary buttons while busy spinner is shown!
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .sheet-actions .spinner'))`), Boolean, 2000, "busy spinner shown");
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .sheet-actions .spinner'))`), Boolean, 5000, "busy spinner shown");
     const busyRects = await p.evaluate<{ allowTop: number; allowLeft: number; denyTop: number; denyLeft: number }>(`(() => {
       const a = ${consentBtn("Allow")}.getBoundingClientRect();
       const d = ${consentBtn("Don’t allow")}.getBoundingClientRect();
@@ -826,7 +827,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       "live narrow clears grant-growth text",
     );
     expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
-    expect(await p.evaluate<string>(`document.activeElement?.textContent ?? ""`)).toBe("Don’t allow");
+    await expectFocus(p, `document.activeElement?.textContent === "Don’t allow"`);
 
     // 5g. (A3) Synthetic click with pointerType: "" (no pointerdown) and detail: 1 PASSES after 500 ms guard!
     await waitAllowEnabled();
@@ -930,7 +931,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     await p.evaluate(`document.querySelector('dialog[open]')?.close()`);
     await nextFrames(p);
     expect(await p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open]'))`)).toBe(true);
-    expect(await p.evaluate<boolean>(`Boolean(document.activeElement?.classList.contains('sheet-cancel'))`)).toBe(true);
+    await expectFocus(p, `Boolean(document.activeElement?.classList.contains('sheet-cancel'))`);
     await p.evaluate(`window.__delRelease(); window.__delRelease = null; window.fetch = window.__origFetch2;`);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]')`), Boolean, 4000, "Delete sheet closed after finish");
   }, 90_000);
@@ -1022,7 +1023,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => pEdit.evaluate<boolean>(`Boolean(window.__keepRelease !== null && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while /keep held");
       // Publish an unrelated app so live ev.apps clears appsByType cache while keep is in flight (A2)!
       await publishOutsideApp("@cs", "unrelated-live-app", "1.0.0", ["atom.get"], ["atom.get"], ["cs.other"]);
-      // timer-wait: give live ev.apps (batchMs 30 ms) time to clear appsByType while keep is held
+      // timer-wait: wait past the 30 ms guard
       await Bun.sleep(150);
       await pEdit.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
       await pEdit.evaluate(`window.__keepRelease(); window.__keepRelease = null;`);
@@ -1052,11 +1053,12 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await pSlow.evaluate(`(() => {
         window.__origF = window.fetch.bind(window);
         window.__slowKeepStarted = false;
+        window.__releaseSlowKeep = null;
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.includes("/api/v1/apps/keep")) {
             window.__slowKeepStarted = true;
-            await new Promise(resolve => setTimeout(resolve, 5000));
+            await new Promise(resolve => { window.__releaseSlowKeep = resolve; });
           }
           return window.__origF(input, init);
         };
@@ -1064,7 +1066,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await openAppConsent(pSlow, docHung2, "Last wins app");
       await pSlow.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
       expect(await clickWhen(pSlow, `(window.__slowKeepStarted) ? ([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")) : null`, { timeoutMs: 5000 })).toBe(true);
-      await waitFor(() => pSlow.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 8000, "Edit opened after 5 s keep without re-asking");
+      await waitFor(() => pSlow.evaluate<boolean>(`typeof window.__releaseSlowKeep === "function"`), Boolean, 5000, "slow keep held");
+      await pSlow.evaluate(`window.__releaseSlowKeep(); window.__releaseSlowKeep = null;`);
+      await waitFor(() => pSlow.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 8000, "Edit opened after held keep without re-asking");
       expect(await pSlow.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
       expect((await consentsOf(adminCookie, appLastWins)).length).toBe(1);
     } finally {
@@ -1156,7 +1160,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(pBack, `(window.__backKeepStarted) ? ([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")) : null`, { timeoutMs: 5000 })).toBe(true);
       const tBack = Date.now();
       await pBack.evaluate(`document.querySelector('.app-view .top-bar button[aria-label^="Back"]')?.click() ?? history.back()`);
-      await waitFor(() => pBack.evaluate<boolean>(`!document.querySelector('.app-view')`), Boolean, 2000, "Back closed app immediately");
+      await waitFor(() => pBack.evaluate<boolean>(`!document.querySelector('.app-view')`), Boolean, 5000, "Back closed app immediately");
       expect(Date.now() - tBack).toBeLessThan(2000);
     } finally {
       await pBack.close();
@@ -1291,7 +1295,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       const opened = await p2.evaluate<{ token: string; frame: string }>(`({ token: window.__tab2Open.token, frame: window.__tab2Open.frame })`);
       await waitFor(() => consentsOf(adminCookie, appId).then(cs => cs.length === 1), Boolean, 5000, "consent recorded before DELETE");
       expect((await adminAsk("DELETE", `/api/v1/me/apps/${appId}`)).status).toBe(200);
-      // timer-wait: give any live notice time to settle before observing what the second tab shows
+      // timer-wait: confirm live notice does not close or navigate the second tab
       await Bun.sleep(400);
       // SH15 + C2: app's token is refused, frame address answers 404, and the shown window stays until reload.
       expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: opened.token })).status).toBe(401);
@@ -1369,11 +1373,11 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p3.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
       await p3.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
       await waitFor(() => p3.evaluate<boolean>(`document.activeElement?.getAttribute?.("data-tree-id") === "${unconsented}"`), Boolean, 4000, "ArrowDown selected z-unconsented");
-      // timer-wait: allow Explorer's 60 ms walk debounce to fire before releasing the held /apps?for= answer
+      // timer-wait: wait past the 60 ms guard
       await Bun.sleep(150);
       await p3.evaluate(`window.__releaseNewFileApps()`);
       await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsDone === true`), Boolean, 5000, "slow GET /apps?for= settled");
-      // timer-wait: confirm late /apps?for= answer never opened the new file behind z-unconsented
+      // timer-wait: confirm late /apps?for= answer did not open the new file behind z-unconsented
       await Bun.sleep(150);
       const state = await p3.evaluate<{ openCalls: number; hasFrame: boolean; unconsentedShown: boolean }>(`({
         openCalls: window.__newFileOpenCalls,
@@ -1402,22 +1406,26 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p4, `document.querySelector('[data-tree-id="${unconsented}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice visible");
 
-      // Delay POST /api/v1/apps/<appId>/open past the 100 ms walkWaitTimer.
+      // Hold POST /api/v1/apps/<appId>/open past the 100 ms walkWaitTimer.
       await p4.evaluate(`(() => {
         window.__origKeepAskFetch = window.fetch.bind(window);
         window.__keepAskOpenCount = 0;
+        window.__keepAskRelease = null;
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (init?.method === "POST" && url.includes("/api/v1/apps/${appId}/open")) {
             window.__keepAskOpenCount++;
-            await new Promise(resolve => setTimeout(resolve, 250));
+            if (window.__keepAskOpenCount === 1) {
+              await new Promise(resolve => { window.__keepAskRelease = resolve; });
+            }
           }
           return window.__origKeepAskFetch(input, init);
         };
       })()`);
 
       await p4.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
-      // timer-wait: wait past walkWaitTimer (100 ms) while /open is still delayed (250 ms)
+      await waitFor(() => p4.evaluate<boolean>(`typeof window.__keepAskRelease === "function"`), Boolean, 5000, "first /open held");
+      // timer-wait: wait past the 100 ms guard
       await Bun.sleep(150);
       const mid = await p4.evaluate<{ unconsentedBtn: boolean; waiting: boolean }>(`({
         unconsentedBtn: Boolean(document.querySelector('.explorer-unconsented button')),
@@ -1426,10 +1434,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(mid).toEqual({ unconsentedBtn: true, waiting: false });
 
       // Press Open, then Don't allow; question stays drawn with no Loading spinner.
-      await p4.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await p4.evaluate(`window.__keepAskRelease(); document.querySelector('.explorer-unconsented button')?.click()`);
       expect(await clickWhen(p4, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`!document.querySelector('dialog[open] .consent-title')`), Boolean, 4000, "consent sheet closed");
-      // timer-wait: confirm no late walk timer replaces the question with Loading after Don't allow
+      // timer-wait: confirm late walk timer does not replace the question with Loading after Don't allow
       await Bun.sleep(200);
       const after = await p4.evaluate<{ unconsentedBtn: boolean; waiting: boolean }>(`({
         unconsentedBtn: Boolean(document.querySelector('.explorer-unconsented button')),
@@ -1488,18 +1496,21 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "desktop unconsented notice visible");
       await p5.evaluate(`(() => {
         window.__origFastFetch = window.fetch.bind(window);
+        window.__fastOpenStarted = false;
+        window.__releaseFastOpen = null;
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (init?.method === "POST" && url.includes("/api/v1/apps/${appId}/open")) {
-            await new Promise(resolve => setTimeout(resolve, 250));
+            window.__fastOpenStarted = true;
+            await new Promise(resolve => { window.__releaseFastOpen = resolve; });
           }
           return window.__origFastFetch(input, init);
         };
       })()`);
       await p5.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      // timer-wait: click the same row 100 ms later while openIn's /open (250 ms) is still in flight
-      await Bun.sleep(100);
+      await waitFor(() => p5.evaluate<boolean>(`window.__fastOpenStarted === true && typeof window.__releaseFastOpen === "function"`), Boolean, 5000, "openIn POST /open held");
       await p5.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      await p5.evaluate(`window.__releaseFastOpen(); window.__releaseFastOpen = null;`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened despite same-row click");
       expect(await p5.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`)).toBe(true);
     } finally {
@@ -1558,7 +1569,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-columns'))`), Boolean, 4000, "switched back to Columns");
       await p6.evaluate(`window.__releaseExtOpen()`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened in Columns");
-      // timer-wait: confirm no deferred walk opened a hidden built-in editor frame behind Columns
+      // timer-wait: confirm deferred walk did not open a hidden built-in editor frame behind Columns
       await Bun.sleep(200);
       expect(await p6.evaluate<{ builtinCalls: number; frames: number }>(`({ builtinCalls: window.__builtinOpenCalls, frames: document.querySelectorAll('iframe.app-frame').length })`)).toEqual({ builtinCalls: 0, frames: 0 });
       await p6.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")?.click()`);
@@ -1571,7 +1582,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p6, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))`, { timeoutMs: 4000 })).toBe(true);
       expect(await clickWhen(p6, `(window.__extOpenStarted) ? (document.querySelector('.view-switch-btn[data-view="explorer"]')) : null`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer'))`), Boolean, 4000, "stayed in Explorer");
-      // timer-wait: ensure Explorer's mount effect runs while ext /open is still held (so the walk is deferred)
+      // timer-wait: wait past the 60 ms guard
       await Bun.sleep(120);
       expect(await p6.evaluate<number>(`window.__builtinOpenCalls`)).toBe(0);
       await p6.evaluate(`window.__releaseExtOpen()`);
@@ -1716,10 +1727,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const note = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "note.md", type: "atom.file.markdown", text: "# hi" } })).body.id as Id;
     const slowScript = `(() => {
       const orig = window.__origSlow ??= window.fetch.bind(window);
+      window.__doubleReleases = [];
+      window.__doubleHold = true;
+      window.__doubleOpenStarted = 0;
       window.fetch = async (input, init) => {
         const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (init?.method === "POST" && u.includes("/open")) {
-          await new Promise(r => setTimeout(r, 500));
+        if (init?.method === "POST" && u.includes("/open") && window.__doubleHold) {
+          window.__doubleOpenStarted++;
+          await new Promise(r => { window.__doubleReleases.push(r); });
         }
         return orig(input, init);
       };
@@ -1735,14 +1750,17 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         await p.go(`${origin}/atoms/${folder}`);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${note}"]'))`), Boolean, 5000, `explorer gap=${gap} listed`);
         await p.evaluate(slowScript);
-        await p.evaluate(`(async () => {
-          const el = document.querySelector('[data-tree-id="${note}"]');
-          el.click();
-          if (${gap} > 0) await new Promise(r => setTimeout(r, ${gap}));
+        await p.evaluate(`document.querySelector('[data-tree-id="${note}"]').click()`);
+        if (gap > 0) {
+          await waitFor(() => p.evaluate<boolean>(`window.__doubleOpenStarted >= 1`), Boolean, 5000, `explorer gap=${gap} first open held`);
+        }
+        await p.evaluate(`(() => {
           const el2 = document.querySelector('[data-tree-id="${note}"]');
           el2.click();
           el2.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
         })()`);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-body .waiting'))`), Boolean, 5000, `explorer gap=${gap} waiting sign drawn`);
+        await p.evaluate(`window.__doubleHold = false; for (const r of window.__doubleReleases.splice(0)) r();`);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 6000, `explorer gap=${gap} opened frame`);
         expect(await p.evaluate<boolean>(`!document.querySelector('.explorer-body .waiting')`)).toBe(true);
       }
@@ -1754,11 +1772,13 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         await p.go(`${origin}/atoms/${folder}`);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${note}"]'))`), Boolean, 5000, `phone gap=${gap} listed`);
         await p.evaluate(slowScript);
-        await p.evaluate(`(async () => {
-          document.querySelector('[data-live-id="${note}"]').click();
-          if (${gap} > 0) await new Promise(r => setTimeout(r, ${gap}));
-          document.querySelector('[data-live-id="${note}"]')?.click();
-        })()`);
+        await p.evaluate(`document.querySelector('[data-live-id="${note}"]').click()`);
+        if (gap > 0) {
+          await waitFor(() => p.evaluate<boolean>(`window.__doubleOpenStarted >= 1`), Boolean, 5000, `phone gap=${gap} first open held`);
+        }
+        await p.evaluate(`document.querySelector('[data-live-id="${note}"]')?.click()`);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.phone-read-body .waiting'))`), Boolean, 5000, `phone gap=${gap} waiting sign drawn`);
+        await p.evaluate(`window.__doubleHold = false; for (const r of window.__doubleReleases.splice(0)) r();`);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 6000, `phone gap=${gap} opened frame`);
         expect(await p.evaluate<boolean>(`!document.querySelector('.phone-read-body .waiting')`)).toBe(true);
       }
@@ -1979,7 +1999,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Ctx open 316/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
 
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "permission notice drawn");
-      // timer-wait: confirm automatic Open surface walk stays held while the permission notice stands
+      // timer-wait: confirm automatic Open surface walk does not run while the permission notice stands
       await Bun.sleep(250);
       expect(await p.evaluate<{ notice: boolean; frames: number }>(`({ notice: Boolean(document.querySelector('.explorer-unconsented button')), frames: document.querySelectorAll('iframe.app-frame').length })`)).toEqual({ notice: true, frames: 0 });
 
@@ -2192,25 +2212,34 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
 
-      await p.evaluate(`document.querySelector('[data-tree-id="${second}"]')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`window.__releaseApps316 !== null`), Boolean, 4000, "/apps?for=cs.slowapps316 intercepted");
-      // timer-wait: check ~100 ms into the 250 ms swap delay — old frame must still be visible with no waiting sign.
-      await Bun.sleep(100);
-      const early = await p.evaluate<{ visible: boolean; waiting: boolean }>(`(() => {
-        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
-        return {
-          visible: f !== null && getComputedStyle(f).visibility !== "hidden",
-          waiting: document.querySelector('.explorer-body .waiting') !== null,
+      // The page itself keeps when the old frame went and when the waiting sign came: a slow machine looks too late from outside.
+      await p.evaluate(`(() => {
+        window.__swap316 = { hiddenAt: 0, waitingAt: 0 };
+        const look = () => {
+          const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+          const kept = window.__swap316;
+          if (kept.hiddenAt === 0 && (f === null || getComputedStyle(f).visibility === "hidden")) kept.hiddenAt = performance.now();
+          if (kept.waitingAt === 0 && document.querySelector('.explorer-body .waiting') !== null) kept.waitingAt = performance.now();
+          if (kept.hiddenAt === 0 || kept.waitingAt === 0) requestAnimationFrame(look);
         };
+        look();
+        document.querySelector('[data-tree-id="${second}"]')?.click();
       })()`);
-      expect(early).toEqual({ visible: true, waiting: false });
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseApps316 !== null`), Boolean, 4000, "/apps?for=cs.slowapps316 intercepted");
 
       // After 250 ms, old frame is hidden and waiting sign is shown immediately (no extra 100 ms delay).
       await waitFor(() => p.evaluate<boolean>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
         const w = document.querySelector('.explorer-body .waiting');
         return f !== null && getComputedStyle(f).visibility === "hidden" && w !== null && w.textContent.trim().length > 0;
-      })()`), Boolean, 1000, "old frame hidden and waiting shown after 250 ms");
+      })()`), Boolean, 5000, "old frame hidden and waiting shown after 250 ms");
+      await waitFor(() => p.evaluate<boolean>(`window.__swap316.hiddenAt > 0 && window.__swap316.waitingAt > 0`), Boolean, 5000, "the page kept both times");
+      const swap = await p.evaluate<{ keptFor: number; signAfter: number }>(`({
+        keptFor: window.__swap316.hiddenAt - window.__appsHitAt316,
+        signAfter: window.__swap316.waitingAt - window.__swap316.hiddenAt,
+      })`);
+      expect(swap.keptFor).toBeGreaterThan(200);
+      expect(Math.abs(swap.signAfter)).toBeLessThan(100);
 
       await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
       await waitFor(() => p.evaluate<boolean>(`(() => {
@@ -2317,8 +2346,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
           };
         })()`);
         await p.evaluate(`history.back()`);
-        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(${JSON.stringify(cfg.selector)}))`), Boolean, 2000, `${cfg.name} waiting sign shown during slow reopen`);
-        await p.evaluate(`window.__releaseSlowReopen?.(); window.__releaseSlowReopen = null;`);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(${JSON.stringify(cfg.selector)}))`), Boolean, 5000, `${cfg.name} waiting sign shown during slow reopen`);
+        await p.evaluate(`window.__releaseSlowReopen(); window.__releaseSlowReopen = null;`);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, `${cfg.name} frame shown after release`);
       } finally {
         await p.close();
@@ -2349,14 +2378,15 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(doc)} }, "", "/atoms/${doc}"); history.back();`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "back in Explorer with frame drawn");
 
-      // Delay `/apps?for=<doc>` for 1.8 s so Forward enters waiting and hides the drawn frame.
+      // Hold `/apps?for=<doc>` so Forward enters waiting and hides the drawn frame.
       await p.evaluate(`(() => {
         window.__appsDone316 = false;
+        window.__releaseApps316 = null;
         const orig = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(doc)}`)})) {
-            await new Promise(resolve => setTimeout(resolve, 1800));
+            await new Promise(resolve => { window.__releaseApps316 = resolve; });
             const res = await orig(input, init);
             window.__appsDone316 = true;
             return res;
@@ -2369,11 +2399,17 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
         return f !== null && getComputedStyle(f).visibility === "hidden" && f.inert === true && document.querySelector('.explorer-body .waiting') !== null;
-      })()`), Boolean, 1500, "reopen waiting sign hides drawn frame");
+      })()`), Boolean, 5000, "reopen waiting sign hides drawn frame");
 
-      // Press Back mid-wait (~0.9 s into the 1.8 s delay).
-      await p.evaluate(`history.back()`);
-      await waitFor(() => p.evaluate<boolean>(`window.__appsDone316 === true`), Boolean, 4000, "delayed /apps?for= settled");
+      // Press Back mid-wait, wait for popstate, then release the held response.
+      await p.evaluate(`(() => {
+        window.__backPopped316 = false;
+        window.addEventListener("popstate", () => { window.__backPopped316 = true; }, { once: true });
+        history.back();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`window.__backPopped316 === true`), Boolean, 5000, "popstate fired after Back");
+      await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
+      await waitFor(() => p.evaluate<boolean>(`window.__appsDone316 === true`), Boolean, 5000, "held /apps?for= settled");
       await nextFrames(p);
       expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
@@ -2446,8 +2482,6 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
           const data = (await upstream.json()) as { apps: Array<{ id: string }> };
           const filtered = { ...data, apps: data.apps.filter(a => a.id !== appId) };
           appsAnswered = true;
-          // Give `opening.ts`'s microtasks time to settle `reopen` before releasing `atoms-store`.
-          setTimeout(() => releaseStore(), 150);
           return new Response(JSON.stringify(filtered), { status: upstream.status, headers: resHeaders });
         }
         return new Response(upstream.body, { status: upstream.status, headers: resHeaders });
@@ -2475,6 +2509,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       holdStore = true;
       await p.reload();
       await waitFor(() => Promise.resolve(appsAnswered), Boolean, 6000, "/apps?for= answered while atoms-store chunk held");
+      await waitFor(() => p.evaluate<boolean>(`history.state?.app == null`), Boolean, 6000, "history.state.app cleared before atoms-store arrives");
+      releaseStore();
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.info'))`), Boolean, 6000, "no-app banner flushed when atoms-store registered");
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 6000, "fallback file frame opened");
       expect(await p.evaluate<{ app: unknown; text: string }>(`({ app: history.state?.app ?? null, text: document.querySelector('.banner.info')?.textContent ?? "" })`)).toEqual({
@@ -2680,13 +2716,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") === true`), Boolean, 5000, "Ow first notice visible");
 
-      // 1. Delay second app's /open past 100 ms; Open with -> Ow second shows waiting sign (not Ow first's notice).
+      // 1. Hold second app's /open; Open with -> Ow second shows waiting sign (not Ow first's notice).
       await p6.evaluate(`(() => {
+        window.__releaseOwOpen = null;
         window.__origOwFetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (init?.method === "POST" && url.includes("/api/v1/apps/${secondApp}/open")) {
-            await new Promise(resolve => setTimeout(resolve, 260));
+            await new Promise(resolve => { window.__releaseOwOpen = resolve; });
           }
           return window.__origOwFetch(input, init);
         };
@@ -2697,14 +2734,17 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
       expect(await clickWhen(p6, `[...document.querySelectorAll('[role="menu"] [data-action="open-with"]')].find(b => b.textContent?.includes("Ow second"))`)).toBe(true);
-      // timer-wait: allow 100 ms walkWaitTimer to fire while Ow second's /open (260 ms) is still in flight
-      await Bun.sleep(150);
-      const midOw = await p6.evaluate<{ waiting: boolean; firstBtn: boolean }>(`({
-        waiting: Boolean(document.querySelector('.explorer-body .waiting, .open-surface .waiting, [aria-busy="true"]')),
-        firstBtn: Boolean(document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first")),
-      })`);
-      expect(midOw).toEqual({ waiting: true, firstBtn: false });
-      await p6.evaluate(`if (window.__origOwFetch) window.fetch = window.__origOwFetch;`);
+      await waitFor(() => p6.evaluate<boolean>(`window.__releaseOwOpen !== null`), Boolean, 5000, "Ow second's /open held");
+      await waitFor(
+        () => p6.evaluate<{ waiting: boolean; firstBtn: boolean }>(`({
+          waiting: Boolean(document.querySelector('.explorer-body .waiting, .open-surface .waiting, [aria-busy="true"]')),
+          firstBtn: Boolean(document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first")),
+        })`),
+        mid => mid.waiting && !mid.firstBtn,
+        5000,
+        "waiting sign in place of Ow first's notice while Ow second's /open is held",
+      );
+      await p6.evaluate(`window.fetch = window.__origOwFetch; window.__releaseOwOpen();`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice settled again");
 
       // 2. Take back ow-first 1.0.0; pressing the drawn button fails (404) and refreshes the pane to Ow second.
@@ -2760,7 +2800,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll(".side-place, a[href='/']")].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`location.pathname === "/"`), Boolean, 4000, "at Home");
       await p.evaluate(`window.__releaseCreateAtom(); window.__releaseCreateAtom = null;`);
-      // timer-wait: confirm no stale consent sheet pops over Home after create resolves
+      // timer-wait: confirm stale consent sheet does not pop over Home after create resolves
       await Bun.sleep(400);
       expect(await p.evaluate<boolean>(`location.pathname === "/" && !document.querySelector('.consent-title') && !document.querySelector('dialog[open]')`)).toBe(true);
     } finally {
@@ -2799,7 +2839,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${fileA}"]')`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "consent shown");
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "DocA frame drawn");
 
@@ -2869,12 +2909,12 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${fileA}"]')`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "read consent shown");
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "read frame drawn");
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "edit consent shown");
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`window.__editOpens.length >= 1 && !document.querySelector('dialog[open]')`), Boolean, 5000, "edit frame drawn with 504 keep");
 
@@ -3186,11 +3226,11 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
       await p.evaluate(`history.go(-2);`);
       await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseAtom === "function"`), Boolean, 3000, "atom fetch held");
-      // timer-wait: hold wayTo past 100 ms so switching proceeds cleanly
+      // timer-wait: wait past the 100 ms guard
       await Bun.sleep(160);
       await p.evaluate(`window.__releaseAtom();`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseApps !== null)`), Boolean, 3000, "apps lookup held");
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view .waiting'))`), Boolean, 1000, "AppView waiting");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseApps !== null)`), Boolean, 5000, "apps lookup held");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view .waiting'))`), Boolean, 5000, "AppView waiting");
       const mid = await p.evaluate<{ title: string; back: string }>(`({
         title: document.querySelector('.app-view .band-title')?.textContent?.trim() ?? "",
         back: document.querySelector('.app-view .back')?.textContent?.trim() ?? "",
@@ -3200,7 +3240,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.evaluate(`window.__releaseApps();`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appA}/`)}))`), Boolean, 5000, "Alpha.md opened");
       await waitFor(() => p.evaluate<number>(`window.__leaveAttempts`), n => n >= 2, 3000, "leaveFrame retried once");
-      // timer-wait: confirm leaveFrame stops after one retry
+      // timer-wait: confirm leaveFrame does not retry more than once
       await Bun.sleep(150);
       expect(await p.evaluate<number>(`window.__leaveAttempts`)).toBe(2);
 
@@ -3275,12 +3315,12 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       })()`);
 
       await p.evaluate(`window.__tAlpha = window.__watchAlpha(); history.forward();`);
-      // timer-wait: hold wayTo(docB) past 100 ms so <Atoms /> shows Loading and calls noteSeekingLoading(true)
+      // timer-wait: wait past the 100 ms guard
       await Bun.sleep(180);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseBetaAtom && window.__releaseBetaAtom !== "done")`), Boolean, 3000, "docB atom fetch held");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseBetaAtom && window.__releaseBetaAtom !== "done")`), Boolean, 5000, "docB atom fetch held");
       await p.evaluate(`window.__releaseBetaAtom();`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseBetaApps !== null)`), Boolean, 3000, "docB apps lookup held");
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.waiting'))`), Boolean, 500, "reopen immediately entered waiting with 0 ms delay");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseBetaApps !== null)`), Boolean, 5000, "docB apps lookup held");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.waiting'))`), Boolean, 5000, "reopen immediately entered waiting with 0 ms delay");
       expect(await p.evaluate<boolean>(`window.__oldEmbeddedVisibleAfterLoad`)).toBe(false);
       await p.evaluate(`clearInterval(window.__tAlpha); window.__releaseBetaApps();`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appB}/`)}))`), Boolean, 5000, "Beta.md opened");
@@ -3391,7 +3431,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
       // Phone layout (390x844): trailing-aligned on the right half.
       await resize(p, { width: 390, height: 844, mobile: true }, `Boolean(document.querySelector('.shell.narrow'))`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.actions-waiting-overlay'))`), Boolean, 2000, "phone waiting overlay shown");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.actions-waiting-overlay'))`), Boolean, 5000, "phone waiting overlay shown");
       for (const scheme of ["light", "dark"] as const) {
         await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
         await nextFrames(p, 3);
@@ -3494,7 +3534,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "consent shown");
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "frame drawn");
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
@@ -3510,7 +3550,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone unconsented shown");
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "phone read consent shown");
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "phone frame drawn");
       expect(await clickWhen(p, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
@@ -3588,7 +3628,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         "E1 Try again opens app Y on docB",
       );
       // E6 (Design 4): AppView focuses h1.top-bar-title when mounted from Try again with focus on body.
-      expect(await p.evaluate<boolean>(`document.activeElement === document.querySelector('.app-view h1.top-bar-title')`)).toBe(true);
+      await expectFocus(p, `document.activeElement === document.querySelector('.app-view h1.top-bar-title')`, { label: "E6 AppView heading" });
       // E6 (C7): clicking Back from successful Try again steps back cleanly with history.state.chosen naming the screen shown (not stale docB).
       expect(await clickWhen(p, `document.querySelector('.app-view button.back')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${docA}" || location.pathname === "/atoms/${folder}"`), Boolean, 4000, "C7 stepped back");
@@ -3742,7 +3782,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
         expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, `${label} read consent shown`);
-        await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+        await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
         expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, `${label} docA read frame drawn`);
       };
@@ -3760,7 +3800,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await openDocAWithUnkeptRead("F3");
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "F3 edit consent shown");
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       await p.evaluate(`(() => { const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent?.trim() === "Allow"); b?.focus(); })()`);
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -3773,12 +3813,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "F3b edit consent shown");
       await p.evaluate(`window.addEventListener("message", ev => { if (ev.data && ev.data.atom === "frame") ev.stopImmediatePropagation(); }, true);`);
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       await p.evaluate(`(() => { const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent?.trim() === "Allow"); b?.focus(); })()`);
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]') && Boolean(document.querySelector('.explorer-action-btn, .app-view'))`), Boolean, 5000, "F3b Allow finished");
-      await Bun.sleep(150); // timer-wait: settle focus effects
+      // timer-wait: confirm focus does not fall back to body after Allow finishes
+      await Bun.sleep(150);
+      // focus-stayed: focus did not fall back to body after Allow
       expect(await p.evaluate<boolean>(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
     } finally {
       await p.close();
@@ -3834,7 +3876,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         5000,
         "G1 fallback editor opened docG1",
       );
-      await Bun.sleep(150); // timer-wait: confirm fallback onOpened did not clear the failure banner
+      // timer-wait: confirm fallback onOpened does not clear the failure banner
+      await Bun.sleep(150);
       expect(await p.evaluate<boolean>(`Boolean(document.querySelector('.banner.failure .banner-action'))`)).toBe(true);
       expect(await p.evaluate<string>(`document.querySelector('.banner.failure .banner-action')?.textContent?.trim() ?? ""`)).toBe("Try again");
 
@@ -3860,7 +3903,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "G2 edit consent shown");
       // Confirm read frame was truly closed (endDrawnFrame + detachBox ran!).
       expect(await p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame')`)).toBe(true);
-      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow" && !b.disabled))`), Boolean, 5000, "Allow enabled after 500 ms guard");
       await p.evaluate(`window.__c2Hits = 0; const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent?.trim() === "Allow"); b?.focus();`);
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });

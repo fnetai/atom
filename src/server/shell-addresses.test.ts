@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
 
@@ -249,7 +249,8 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     // A row chosen in a column keeps the focus (UX4).
     expect(await clickWhen(page!, `[...document.querySelectorAll(".columns button")].find(b => b.textContent.trim().startsWith("2026"))`, { focus: true })).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${ids.year}" && document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
-    await nextFrames(page!);
+    await nextFrames(page!, 2);
+    // focus-stayed: column row keeps focus after selection
     expect(await page!.evaluate<string>(`document.activeElement?.closest(".columns") ? document.activeElement.textContent.trim().slice(0, 4) : "elsewhere"`)).toBe("2026");
     // A crumb is a way to its atom; the focus goes to the view's title.
     expect(await page!.press("projects")).toBe(true);

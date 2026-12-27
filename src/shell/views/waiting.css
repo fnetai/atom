@@ -28,13 +28,12 @@
 /* The split (its pane 62.5 rem or wider, UX1): master list pane + readable detail pane, each scrolling on its own (UX20) */
 .waiting-split {
   flex: 1;
-  display: flex;
   min-height: 0;
 }
 
 .waiting-list-pane {
-  width: var(--inspector-width);
-  flex: none;
+  flex: 1;
+  min-height: 0;
   border-right: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;

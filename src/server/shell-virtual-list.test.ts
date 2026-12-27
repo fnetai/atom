@@ -8,7 +8,7 @@ import type { Id } from "../../contract/model";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "LV6: CI has no Chrome to check VirtualList scroll anchoring with");
@@ -440,7 +440,8 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       // Focus movedId first (proving even a focused moving row is excluded by LIS), then update it so it jumps to index 0 (aria-rowindex 2).
       await p.evaluate(`document.querySelector('.atoms-list-grid [data-live-id="${picked.movedId}"]').click()`);
       await nextFrames(p, 2);
-      await Bun.sleep(1100); // timer-wait: advance past timestamp resolution so updated row moves to index 0
+      const prevSec = Math.floor(Date.now() / 1000);
+      await waitFor(() => Promise.resolve(Math.floor(Date.now() / 1000) > prevSec), Boolean, 5000, "clock crossed 1s boundary");
       const curMoved = (await adminAsk("GET", `/api/v1/atoms/${picked.movedId}`)).body;
       expect(
         (await adminAsk("PATCH", `/api/v1/atoms/${picked.movedId}`, { doc: { name: curMoved.doc.name, type: curMoved.doc.type, text: "updated!\n" }, version: curMoved.version })).status,
@@ -471,7 +472,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.list-col-btn')].some(b => b.textContent?.includes("Name ↑"))`), Boolean, 5000, "Name asc active");
       await nextFrames(p, 3);
       expect(await p.evaluate<number>(`document.querySelector('.atoms-list-grid').scrollTop`)).toBe(0);
-      expect(await p.evaluate<string>(`document.activeElement?.textContent ?? ""`)).toContain("Name");
+      await expectFocus(p, `(document.activeElement?.textContent ?? "").includes("Name")`);
 
       // Phone (windowScroll) under Changed order: moving a row strictly below the top bar never pulls window to 0.
       await resize(p, 390, 844, true);
@@ -491,7 +492,8 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       })()`);
       expect(phonePicked.yBefore).toBeGreaterThan(600);
 
-      await Bun.sleep(1100); // timer-wait: advance past timestamp resolution so updated row moves to index 0
+      const prevPhoneSec = Math.floor(Date.now() / 1000);
+      await waitFor(() => Promise.resolve(Math.floor(Date.now() / 1000) > prevPhoneSec), Boolean, 5000, "clock crossed 1s boundary");
       const curPhoneMoved = (await adminAsk("GET", `/api/v1/atoms/${phonePicked.movedId}`)).body;
       expect(
         (await adminAsk("PATCH", `/api/v1/atoms/${phonePicked.movedId}`, { doc: { name: curPhoneMoved.doc.name, type: curPhoneMoved.doc.type, text: "phone updated!\n" }, version: curPhoneMoved.version })).status,

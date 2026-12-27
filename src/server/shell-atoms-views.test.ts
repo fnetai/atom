@@ -10,7 +10,7 @@ import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
@@ -446,9 +446,10 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
     const rowH = await page!.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
     for (let step = 0; step < 12; step++) {
+      const prevH = await page!.evaluate<number>(`document.querySelector(".atoms-list-grid").scrollHeight`);
       await page!.evaluate(`(() => { const g = document.querySelector(".atoms-list-grid"); g.scrollTop = g.scrollHeight; })()`);
-      // timer-wait: allow next virtualized light page to load while scrolling past page 5
-      await Bun.sleep(150);
+      if (prevH >= Math.ceil(580 * rowH)) break;
+      await page!.until(`document.querySelector(".atoms-list-grid").scrollHeight > ${prevH}`);
       if (await page!.evaluate<boolean>(`document.querySelector(".atoms-list-grid").scrollHeight >= ${Math.ceil(580 * rowH)}`)) break;
     }
     await page!.evaluate(`document.querySelector(".atoms-list-grid").scrollTop = ${Math.round(550 * rowH)}`);
@@ -458,18 +459,45 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(beforeScroll).toBeGreaterThan(5000);
 
     // Trigger live update by creating a new sibling atom at the top of Huge.
+    await page!.evaluate(`(() => {
+      window.__hugeOrigFetch = window.fetch.bind(window);
+      window.__hugeReadsInFlight = 0;
+      window.__hugeReadsDone = 0;
+      window.fetch = (...args) => {
+        const u = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0]?.url ?? "";
+        const track = u.includes(${JSON.stringify(`/atoms/${ids.huge}/`)});
+        if (track) window.__hugeReadsInFlight++;
+        return window.__hugeOrigFetch(...args).finally(() => {
+          if (track) {
+            window.__hugeReadsInFlight = Math.max(0, window.__hugeReadsInFlight - 1);
+            window.__hugeReadsDone++;
+          }
+        });
+      };
+    })()`);
+    const resBeforeLive = await page!.evaluate<number>(`performance.getEntriesByType("resource").length`);
     const liveAdded = (
       await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.huge, doc: { name: "aaa-live-ping.txt", type: "atom.file.text", text: "ping" } })
     ).body.id as Id;
-    // timer-wait: let WS live refresh complete and verify choice & scroll stayed intact past page 5
-    await Bun.sleep(450);
-    const afterLive = await page!.evaluate<{ scroll: number; selected: string | null }>(`({
-      scroll: document.querySelector(".atoms-list-grid").scrollTop,
-      selected: document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() ?? null,
-    })`);
-    expect(Math.abs(afterLive.scroll - beforeScroll)).toBeLessThan(120);
-    expect(afterLive.selected).toBe("row-0550.txt");
-    await adminAsk("DELETE", `/api/v1/atoms/${liveAdded}`);
+    try {
+      expect(
+        await page!.until(
+          `window.__hugeReadsDone >= 1 && window.__hugeReadsInFlight === 0 && performance.getEntriesByType("resource").slice(${resBeforeLive}).some(e => e.name.includes(${JSON.stringify(`/atoms/${ids.huge}/`)}) && e.responseEnd > 0)`,
+        ),
+      ).toBe(true);
+      // timer-wait: confirm WS live refresh does not move choice or jump scroll past page 5
+      await Bun.sleep(200);
+      expect(await page!.until(`window.__hugeReadsInFlight === 0`)).toBe(true);
+      const afterLive = await page!.evaluate<{ scroll: number; selected: string | null }>(`({
+        scroll: document.querySelector(".atoms-list-grid").scrollTop,
+        selected: document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() ?? null,
+      })`);
+      expect(Math.abs(afterLive.scroll - beforeScroll)).toBeLessThan(120);
+      expect(afterLive.selected).toBe("row-0550.txt");
+    } finally {
+      await page!.evaluate(`if (window.__hugeOrigFetch) { window.fetch = window.__hugeOrigFetch; delete window.__hugeOrigFetch; }`).catch(() => {});
+      await adminAsk("DELETE", `/api/v1/atoms/${liveAdded}`);
+    }
 
     // 2. Remote delete of chosen atom in Explorer moves choice cleanly to surviving neighbour.
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
@@ -532,19 +560,41 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "md-000.md" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     await page!.evaluate(`window.__openCount = 0; document.querySelector('[role="treeitem"].selected').focus();`);
 
-    for (let i = 0; i < 40; i++) {
-      await key("ArrowDown", "ArrowDown", 40);
-      // timer-wait: simulate held-down ArrowDown repeat interval (15ms < 60ms debounce)
-      await Bun.sleep(15);
-    }
+    const walkTimes = await page!.evaluate<number[]>(`(async () => {
+      const times = [];
+      const onKey = e => { if (e.key === "ArrowDown") times.push(performance.now()); };
+      window.addEventListener("keydown", onKey, true);
+      try {
+        for (let i = 1; i <= 40; i++) {
+          const want = "md-" + String(i).padStart(3, "0") + ".md";
+          const target = document.activeElement;
+          target?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true, cancelable: true }));
+          const deadline = performance.now() + 5000;
+          while (document.activeElement?.querySelector?.(".tree-name")?.textContent?.trim() !== want) {
+            if (performance.now() >= deadline) {
+              throw new Error("walk step timed out waiting for focus on " + want + " (active: " + (document.activeElement?.querySelector?.(".tree-name")?.textContent?.trim() ?? document.activeElement?.tagName ?? "null") + ")");
+            }
+            await new Promise(r => requestAnimationFrame(r));
+          }
+        }
+      } finally {
+        window.removeEventListener("keydown", onKey, true);
+      }
+      return times;
+    })()`);
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "md-040.md"`)).toBe(true);
-    // timer-wait: allow 60ms rest debounce to fire once for resting atom md-040.md
-    await Bun.sleep(180);
-    expect(await page!.until(`document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await page!.until(`window.__openCount >= 1 && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    // timer-wait: confirm 60 ms rest debounce does not fire extra opens after md-040.md settles
+    await Bun.sleep(150);
     const burstOpens = await page!.evaluate<number>(`window.__openCount`);
-    // 40 rapid keystrokes must NOT trigger 40 /open calls — debounce keeps it well under 10!
+    expect(walkTimes.length).toBe(40);
+    const gaps = walkTimes.slice(1).map((t, k) => t - walkTimes[k]!);
+    const slowGaps = gaps.filter(g => g >= 60).length;
+    const fastGaps = gaps.filter(g => g < 60).length;
+    expect(fastGaps, "machine was too slow to prove 60 ms open debounce (< half of 39 gaps were under 60 ms)").toBeGreaterThanOrEqual(Math.ceil(gaps.length / 2));
+    // Each gap >= 60 ms may legitimately trigger one /open, plus the final resting atom.
     expect(burstOpens).toBeGreaterThanOrEqual(1);
-    expect(burstOpens).toBeLessThanOrEqual(10);
+    expect(burstOpens).toBeLessThanOrEqual(slowGaps + 1);
 
     // Measure rested open-to-frame-ready latency across 15 sequential steps on 200-Markdown folder.
     const samples: number[] = [];
@@ -605,7 +655,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await key("ArrowDown", "ArrowDown", 40);
     // Must load page 2 and land directly on n100.txt — never jump over n100..n119 onto BetaSibling!
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n100.txt"`)).toBe(true);
-    expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector?.(".tree-name")?.textContent?.trim() ?? null`)).toBe("n100.txt");
+    await expectFocus(page!, `document.activeElement?.querySelector?.(".tree-name")?.textContent?.trim() === "n100.txt"`);
   }, 60_000);
 
   test("live reading reload: auto-swaps via spare frame within 10 s (throttled to <= 1 per 2 s); after frame interaction shows 'This file has changed' + 'Show'; never swaps while editing", async () => {
@@ -677,8 +727,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     const rect = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector("iframe.app-frame").getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + 40) }; })()`);
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
-    // timer-wait: allow window blur event from focusing sandboxed iframe to propagate
-    await Bun.sleep(80);
+    expect(await page!.until(`document.activeElement?.tagName === "IFRAME" || !document.hasFocus()`)).toBe(true);
     expect((await adminAsk("PATCH", `/api/v1/atoms/${liveFile}`, { doc: { name: "aaa-live-read.txt", type: "atom.file.text", text: "version three" } })).status).toBe(200);
     expect(await page!.until(`document.querySelector(".draft-bar .draft-bar-text")?.textContent === "This file has changed" && document.querySelector(".draft-bar .draft-bar-action")?.textContent === "Show"`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`)).toBe(srcV2);
@@ -691,7 +740,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done")`)).toBe(true);
     const editSrc = await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     expect((await adminAsk("PATCH", `/api/v1/atoms/${liveFile}`, { doc: { name: "aaa-live-read.txt", type: "atom.file.text", text: "version four" } })).status).toBe(200);
-    // timer-wait: confirm active edit frame stays untouched across live update window
+    // timer-wait: confirm active edit frame does not change across live update window
     await Bun.sleep(450);
     expect(await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`)).toBe(editSrc);
     expect(await page!.evaluate<boolean>(`document.querySelector(".draft-bar .draft-bar-text")?.textContent !== "This file has changed"`)).toBe(true);
@@ -729,11 +778,12 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       window.__origPrefsFetch = window.fetch.bind(window);
       window.__delayedColPut = false;
       window.__colPutDone = false;
+      window.__releaseColPut = null;
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && typeof init.body === "string" && init.body.includes('"columns"')) {
           window.__delayedColPut = true;
-          await new Promise(resolve => setTimeout(resolve, 250));
+          await new Promise(resolve => { window.__releaseColPut = resolve; });
           const res = await window.__origPrefsFetch(input, init);
           window.__colPutDone = true;
           return res;
@@ -747,10 +797,13 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
     await key(" ", "Space", 32);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    expect(await page!.until(`window.__delayedColPut === true && typeof window.__releaseColPut === "function"`)).toBe(true);
+    await page!.evaluate(`window.__releaseColPut()`);
     expect(await page!.until(`window.__colPutDone === true`)).toBe(true);
-    // timer-wait: confirm late "columns" PUT response did not yank the view back after settling
+    // timer-wait: confirm late "columns" PUT response does not yank the view back after settling
     await Bun.sleep(100);
     expect(await page!.evaluate<boolean>(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    // focus-stayed: Explorer row keeps focus after late "columns" PUT settles
     expect(await page!.evaluate<string>(`document.activeElement?.getAttribute?.("data-tree-id") ?? ""`)).toBe(ids.md2!);
     await page!.evaluate(`if (window.__origPrefsFetch) window.fetch = window.__origPrefsFetch;`);
 
@@ -780,7 +833,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`window.__listPutFailed === true && document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".list-col-btn")].find(b => b.textContent?.startsWith("Changed")).click()`);
     expect(await page!.until(`window.__changedPutDone === true`)).toBe(true);
-    // timer-wait: confirm order write response did not revert view to Explorer
+    // timer-wait: confirm order write response does not revert view to Explorer
     await Bun.sleep(100);
     expect(await page!.evaluate<boolean>(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector('.col-changed[aria-sort="descending"]') !== null`)).toBe(true);
@@ -807,7 +860,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll("dialog .row")].find(r => r.textContent?.includes("Show system atoms")).click()`);
     expect(await page!.until(`window.__sysPutDone === true`)).toBe(true);
-    // timer-wait: confirm stale view/order in show_system_atoms response did not overwrite local choices
+    // timer-wait: confirm stale view/order in show_system_atoms response does not overwrite local choices
     await Bun.sleep(100);
     expect(await page!.evaluate<boolean>(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector('.col-changed[aria-sort="descending"]') !== null`)).toBe(true);
@@ -1069,14 +1122,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     })()`);
 
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
-    // timer-wait: queue Explorer 70 ms later while Columns PUT is held
-    await Bun.sleep(70);
+    expect(await page!.until(`window.__prefsPuts.length === 1`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
-    // timer-wait: queue Tiles 70 ms later while Columns PUT is held
-    await Bun.sleep(70);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="explorer"].active') !== null`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
-    // timer-wait: reload 80 ms later while Tiles is still only in pendingPatch
-    await Bun.sleep(80);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="tiles"].active') !== null`)).toBe(true);
     const beforeReload = await page!.evaluate<{ puts: string[]; columnsDone: boolean }>(`({ puts: window.__prefsPuts, columnsDone: window.__columnsPutDone })`);
     expect(beforeReload.columnsDone).toBe(false);
     expect(beforeReload.puts.length).toBe(1);
@@ -1097,9 +1147,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
     await page!.evaluate(`(() => {
       window.__origPrefsFetch = window.fetch.bind(window);
+      window.__putInFlight = 0;
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          window.__putInFlight++;
           await new Promise((_, reject) => {
             init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
           });
@@ -1108,8 +1160,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       };
     })()`);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
-    // timer-wait: ensure first PUT is in flight before triggering pagehide
-    await Bun.sleep(60);
+    expect(await page!.until(`window.__putInFlight === 1`)).toBe(true);
     await page!.reload();
     expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
     expect((await adminAsk("GET", prefsUrl)).body.atoms_view).toBe("list");
@@ -1119,9 +1170,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="tiles"]') !== null`)).toBe(true);
     await page!.evaluate(`(() => {
       window.__origPrefsFetch2 = window.fetch.bind(window);
+      window.__putInFlight2 = 0;
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          window.__putInFlight2++;
           await new Promise((_, reject) => {
             init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
           });
@@ -1130,11 +1183,9 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       };
     })()`);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
-    // timer-wait: keep tiles PUT in flight while queuing columns PUT
-    await Bun.sleep(60);
+    expect(await page!.until(`window.__putInFlight2 === 1`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
-    // timer-wait: let columns queue before pagehide aborts & merges
-    await Bun.sleep(40);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="columns"].active') !== null`)).toBe(true);
     await page!.reload();
     expect(await page!.until(`document.querySelector(".atoms-columns-pane, .column") !== null`)).toBe(true);
     expect((await adminAsk("GET", prefsUrl)).body.atoms_view).toBe("columns");

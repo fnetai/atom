@@ -343,7 +343,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Click Save WHILE PUT /draft is still in flight -> Save must await the in-flight PUT before patching!
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
-    // timer-wait: confirm Save waits for the held PUT rather than racing ahead
+    // timer-wait: confirm Save does not race ahead of the held PUT
     await Bun.sleep(100);
     expect((await atom.kernel.get(heldPutId))!.doc.text).toBe("saved-initial\n");
 
@@ -363,7 +363,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Click Discard while PUT is held -> release PUT -> Discard runs AFTER PUT completes, leaving ZERO draft!
     await evalInAppFrame(`document.querySelector("[data-role='discard']").click()`);
-    // timer-wait: confirm Discard awaits the held PUT before running DELETE /draft
+    // timer-wait: confirm Discard does not run DELETE /draft while PUT is held
     await Bun.sleep(100);
     await evalInAppFrame(`window.__releasePut()`);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
@@ -432,7 +432,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(preservedDraft.base).toBeNull();
 
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
-    // timer-wait: ensure Save does not issue a silent overwrite PATCH
+    // timer-wait: confirm Save does not issue a silent overwrite PATCH
     await Bun.sleep(100);
     expect((await atom.kernel.get(nullBaseId))!.doc.text).toBe("rev1-text\n");
     expect(await evalInAppFrame<boolean>(`document.querySelector("[data-role='conflict-banner']").hidden === false`)).toBe(true);
@@ -842,11 +842,14 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
 
     await evalInAppFrame(`(() => {
+      window.__patchHeld = false;
+      window.__releasePatch = null;
       const origFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (!url.endsWith("/draft") && init?.method === "PATCH") {
-          await new Promise(r => setTimeout(r, 250));
+          window.__patchHeld = true;
+          await new Promise(r => { window.__releasePatch = r; });
           return new Response(JSON.stringify({ error: "atom.changed" }), { status: 412, headers: { "content-type": "application/json" } });
         }
         return origFetch(input, init);
@@ -854,9 +857,24 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     })()`);
 
     // Type and IMMEDIATELY click Save then Done before the 300ms debounce timer fires!
+    const editFrameSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     await replaceEditorText("must-survive-save-then-done\n");
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`window.__patchHeld === true && typeof window.__releasePatch === "function"`))).toBe(true);
     await clickDone();
+    // Release the held PATCH inside the retiring edit iframe if it is still mounted.
+    const { targetInfos: postDoneTargets } = (await page.send("Target.getTargets")) as {
+      targetInfos: Array<{ targetId: string; type: string; url: string }>;
+    };
+    const editTarget = postDoneTargets.find(t => t.type === "iframe" && t.url === editFrameSrc);
+    if (editTarget) {
+      const { sessionId } = (await page.send("Target.attachToTarget", { targetId: editTarget.targetId, flatten: true })) as { sessionId: string };
+      try {
+        await page.send("Runtime.evaluate", { expression: `window.__releasePatch()`, returnByValue: true, awaitPromise: true }, sessionId);
+      } finally {
+        await page.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+      }
+    }
 
     expect(
       await waitUntil(async () => {
@@ -1010,10 +1028,13 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
   test("FL15: typing during a slow server PATCH then leaving by Done, Back, or reload preserves and rebases the draft without false conflict", async () => {
     const origTx = atom.kernel.transaction.bind(atom.kernel);
     let slowPatch = false;
+    let slowPatchStarted = false;
+    let releaseSlowPatch: (() => void) | null = null;
     (atom.kernel as unknown as { transaction: typeof atom.kernel.transaction }).transaction = (async (work, by) => {
       if (slowPatch && String(work).includes("updateAtom")) {
-        // timer-wait: simulate a slow 1.5s server PATCH so Done/Back/reload happens while PATCH is in flight
-        await Bun.sleep(1_500);
+        slowPatch = false;
+        slowPatchStarted = true;
+        await new Promise<void>(r => { releaseSlowPatch = r; });
       }
       return await origTx(work, by);
     }) as typeof atom.kernel.transaction;
@@ -1021,6 +1042,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     try {
       for (const leaveHow of ["done", "back", "reload"] as const) {
         slowPatch = false;
+        slowPatchStarted = false;
+        releaseSlowPatch = null;
         const id = (
           await req(atom, "POST", "/api/v1/atoms", {
             session: admin,
@@ -1034,11 +1057,9 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         expect(await waitUntil(() => evalInAppFrame<boolean>(`!document.querySelector("[data-role='save']").disabled`))).toBe(true);
         slowPatch = true;
         await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
-        // timer-wait: give pre-PATCH PUT time to finish and PATCH to start on the server
-        await Bun.sleep(200);
+        expect(await waitUntil(() => Promise.resolve(slowPatchStarted))).toBe(true);
         await replaceEditorText("start one two");
-        // timer-wait: let input dispatch settle before leaving
-        await Bun.sleep(50);
+        expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("start one two") === true`))).toBe(true);
 
         if (leaveHow === "done") {
           await clickDone();
@@ -1047,6 +1068,13 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         } else {
           await page.send("Page.reload", {});
         }
+        expect(
+          await waitUntil(async () => {
+            const d = await atom.kernel.getDraft(admin.userId, id, "@avioos/editor");
+            return d?.text === "start one two";
+          }, 5_000),
+        ).toBe(true);
+        releaseSlowPatch!();
 
         // Wait for the slow server PATCH to commit and reconcile the draft.
         expect(

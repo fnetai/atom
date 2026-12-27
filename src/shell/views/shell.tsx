@@ -13,9 +13,9 @@ import { askBadge } from "../asks";
 import { signOut, start } from "../session";
 import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
-import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
-import { chunkFailureMessage, classifyChunkFailure, reloadAfterUpdate, UPDATED_MESSAGE, updateReloadBusy, updateReloadError, updateReloadNeeded, type ChunkFailureKind } from "../stale-build";
+import { lazyPart } from "../lazy-part";
+import { chunkFailureMessage, classifyChunkFailure, reloadAfterUpdate, UPDATED_MESSAGE, updateReloadBusy, updateReloadError, updateReloadNeeded } from "../stale-build";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
@@ -62,92 +62,32 @@ function lazyView<P extends object = Record<string, never>>(
   mode?: "quiet" | "unreached",
   onFail?: () => void,
 ): ComponentType<P> {
-  const quiet = mode === "quiet";
-  const unreachedWrap = mode === "unreached";
-  let cached: ComponentType<P> | null = null;
-  let pending: Promise<ComponentType<P>> | null = null;
-  return function LazyView(props: P) {
-    const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
-    const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
-    const [attempt, setAttempt] = useState(0);
-    useEffect(() => {
-      if (cached !== null) {
-        if (Comp === null) setComp(() => cached);
-        return;
-      }
-      setFailKind(null);
-      pending ??= Promise.all([load(), ensureCss(...styles)])
-        .then(([comp]) => {
-          cached = comp;
-          return cached;
-        })
-        .catch(err => {
-          pending = null;
-          throw err;
-        });
-      let gone = false;
-      void pending.then(
-        loaded => {
-          if (!gone) setComp(() => loaded);
-        },
-        () => {
-          if (gone) return;
-          if (onFail !== undefined) {
-            onFail();
-          } else if (quiet) {
-            closeFind();
-            const before = takeBeforeFind();
-            setTimeout(() => {
-              if (before !== null && before.isConnected) before.focus();
-            });
-            void classifyChunkFailure();
-          } else {
-            void classifyChunkFailure().then(kind => {
-              if (!gone && kind !== "signed_out") setFailKind(kind);
-            });
-          }
-        },
-      );
-      return () => {
-        gone = true;
-      };
-    }, [attempt]);
-    useEffect(() => {
-      if (Comp !== null && !quiet) refocusPending();
-    }, [Comp]);
-    if (Comp !== null) return <Comp {...props} />;
-    if (quiet) return null;
-    if (failKind !== null) {
-      if (failKind === "updated" && !unreachedWrap) return null;
-      const tone = failKind === "updated" && updateReloadError.value === null ? "info" : "failure";
-      const banner = (
-        <Banner
-          tone={tone}
-          action={
-            failKind === "updated"
-              ? { label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }
-              : { label: "Try again", onClick: () => setAttempt(a => a + 1) }
-          }
-        >
-          {chunkFailureMessage(failKind)}
-        </Banner>
-      );
-      return unreachedWrap ? <main class="unreached">{banner}</main> : banner;
-    }
-    return <Waiting />;
-  };
+  return lazyPart({
+    load,
+    styles,
+    mode,
+    onFail,
+    onQuietFail: () => {
+      closeFind();
+      const before = takeBeforeFind();
+      setTimeout(() => {
+        if (before !== null && before.isConnected) before.focus();
+      });
+    },
+    onReady: refocusPending,
+  });
 }
 
 const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), [doorCss, fieldCss], "unreached");
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss, fieldCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, fieldCss, proofFieldsCss], "unreached");
-const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, waitingCss, askRowCss]);
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, splitCss, waitingCss, askRowCss]);
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
-const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, sitesCss]);
-const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, activityCss, inspectorCss, agentsCss]);
-const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, vaultCss, proofFieldsCss]);
-const You = lazyView(() => import("./you").then(m => m.You), [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, listDetailCss, youCss, proofFieldsCss, agentsCss]);
-const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, fieldCss, emptyViewCss, formControlsCss, listDetailCss, settingsCss, proofFieldsCss]);
+const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, splitCss, sitesCss]);
+const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, splitCss, activityCss, inspectorCss, agentsCss]);
+const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, splitCss, vaultCss, proofFieldsCss]);
+const You = lazyView(() => import("./you").then(m => m.You), [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, youCss, proofFieldsCss, agentsCss]);
+const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, settingsCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */

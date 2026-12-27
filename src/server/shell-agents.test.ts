@@ -16,7 +16,7 @@ import type { HelperRequest, NotificationPermission } from "./notifications/maco
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AG13: CI has no Chrome to check Agents shell views");
@@ -277,7 +277,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     // 5. Stop agent sheet: focus=cancel, Enter closes WITHOUT stopping; explicit Stop stops it; Start again works with proof.
     await p.evaluate(`[...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent.includes("Stop")).click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
-    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
@@ -454,7 +454,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     // Admin stops Alice's agent via confirmation sheet.
     await p.evaluate(`[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop")).click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
-    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".activity-detail .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
 
@@ -496,7 +496,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await clickWhen(p, `[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes("Stop all agents"))`)).toBe(true);
 
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Stop all 2 agents?") ?? false`)).toBe(true);
-    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
@@ -533,7 +533,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`document.querySelector('[aria-labelledby="settings-program-keys"] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “CI Deploy”?"`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? ""`)).toBe("Programs using it stop working now.");
-    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -568,7 +568,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`document.querySelector('[aria-labelledby="agent-keys"] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “RTL Key”?"`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? ""`)).toBe("Programs using it stop working now.");
-    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
@@ -752,7 +752,9 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
       expect(await p.until(`document.querySelector("#settings-notify-mac")?.getAttribute("aria-checked") === "false"`)).toBe(true);
-      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("settings-notify-mac");
+      await nextFrames(p, 2);
+      // focus-stayed: toggle keeps focus after state change
+      expect(await p.evaluate<string>(`document.activeElement?.id ?? ""`)).toBe("settings-notify-mac");
       expect(helperCalls).toEqual([{ op: "clear-all" }]);
 
       // 3a. #201, Part 6a: With notifications OFF in avioos and an item waiting, Waiting shows the quiet off hint
@@ -902,7 +904,9 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
         await p.until(`document.querySelector("#settings-notify-mac-error")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.notifyRequestFailed)}) ?? false`),
       ).toBe(true);
       expect(await p.evaluate<string>(`document.querySelector("#settings-notify-mac")?.getAttribute("aria-checked")`)).toBe("false");
-      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("settings-notify-mac");
+      await nextFrames(p, 2);
+      // focus-stayed: toggle keeps focus after state change
+      expect(await p.evaluate<string>(`document.activeElement?.id ?? ""`)).toBe("settings-notify-mac");
 
       // 4. Toggle switch ON when macOS permission is denied -> clears error, shows calm System Settings note & zero overflow on phone dark!
       denyNextRequest = true;
