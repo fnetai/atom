@@ -8,6 +8,7 @@
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
 import { waitingTitle } from "./held-title";
 import { movedBanner, sheetOpen } from "./announce";
+import { focusInside, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
@@ -54,6 +55,8 @@ export interface Step {
   over?: string;
   /** The atom is open in this app (its id). */
   app?: string;
+  /** Focus folder and signed-in person's id (`[folderId, userId]`). */
+  focus?: FocusPair;
   /** SC1: the chosen atom id in the current Atoms folder (lives in history entry). */
   chosen?: string | null;
   /** UX1, SC1: Open reading/editing surface (tree hidden on desktop/tablet, reading screen on phone). */
@@ -67,6 +70,9 @@ export interface Step {
   /** This step was come to by going down a stack: back from it slides up, forward to it down (UX18). */
   down?: boolean;
 }
+
+/** Input accepted by navigation writers (`focus: null` explicitly clears Focus instead of carrying it). */
+export type StepInput = Omit<Step, "focus"> & { focus?: FocusPair | null };
 
 /** SH4: registered by lazily loaded `first-level.ts` once Atoms has been loaded. */
 let isMineOnly = (): boolean => false;
@@ -167,31 +173,54 @@ export function here(): View {
   return { place: place.value };
 }
 
+const hereUrl = () => location.pathname + location.search + location.hash;
+const curPair = (): FocusPair | null => (focusOn.value ? [focusOn.value.id, focusOn.value.who] : null);
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
-const same = (a: Step, b: Step) =>
+const same = (a: StepInput, b: StepInput) =>
   (a.about === true) === (b.about === true) &&
   (a.inside === true) === (b.inside === true) &&
   (a.open === true) === (b.open === true) &&
-  a.app === b.app;
+  a.app === b.app &&
+  (a.focus?.[0] ?? "") === (b.focus?.[0] ?? "") &&
+  (a.focus?.[1] ?? "") === (b.focus?.[1] ?? "");
 /** How far into the history the step shown is (UX18). */
 let position = 0;
 /** The step shown: how far into the history, and whether it was come to by going down a stack. */
 let current: Step = {};
 /** In-memory trail of visited history positions, used by LV7 to step back cleanly without leaving gone entries behind. */
-const trail = new Map<number, { path: string; stepped: boolean }>();
+const trail = new Map<number, { path: string; stepped: boolean; focus: string | null }>();
 /** One-shot polite status notice carried across a programmatic `history.go(-delta)` step-up (LV7). */
 let pendingLiveNotice: string | null = null;
 /** One-shot flag suppressing stack View Transitions on live-update `history.back()`/`go()` (UX18, LV7). */
 let suppressNextMove = false;
 /** One-shot replacement after stepping back over consecutive gone entries to replace the earliest gone entry (LV7). */
-let pendingReplace: { target: View; message: string; nextWay?: AtomSeen[] } | null = null;
+let pendingReplace: { target: View; message: string; nextWay?: AtomSeen[]; focus?: FocusPair | null } | null = null;
 
 function recordTrail(pos: number, path: string, step: Step): void {
-  trail.set(pos, { path, stepped: stepped(step) });
+  trail.set(pos, { path, stepped: stepped(step), focus: step.focus?.[0] ?? null });
   // Prune any forward positions truncated by a new push or replace.
   for (const key of trail.keys()) {
     if (key > pos) trail.delete(key);
   }
+}
+
+/** Single history step-writer: carries `focus` unless explicitly set or cleared (`null`). */
+export function writeStep(mode: "replace" | "push", path: string, step: StepInput, url = path, scroll?: Scrolls): Step {
+  const now = stepOf(history.state);
+  const carry = step.focus !== undefined ? step.focus : (now.focus ?? curPair());
+  const next: Step = { ...step } as Step;
+  if (carry) next.focus = carry;
+  else delete next.focus;
+  for (const k in next) if (next[k as keyof Step] === undefined) delete next[k as keyof Step];
+  if (mode === "push") {
+    history.replaceState(scroll !== undefined ? { ...now, scroll } : now, "", location.pathname);
+    history.pushState(next, "", url);
+  } else {
+    history.replaceState(next, "", url);
+  }
+  current = stepOf(history.state);
+  recordTrail(current.pos ?? position, path, current);
+  return current;
 }
 
 /**
@@ -208,15 +237,8 @@ function moveOf(to: Step): Move | null {
 const stepped = (step: Step) => step.about === true || step.inside === true || step.open === true || step.app !== undefined;
 
 /** SC1: updates fields (such as `chosen`, `scroll`, or clearing `app`) in the current history entry without pushing a new step. */
-export function replaceStepState(patch: Partial<Step>): void {
-  const now = stepOf(history.state);
-  const next: Step = { ...now, ...patch };
-  for (const key of Object.keys(patch) as (keyof Step)[]) {
-    if (patch[key] === undefined) delete next[key];
-  }
-  history.replaceState(next, "", location.pathname + location.search + location.hash);
-  current = stepOf(history.state);
-  recordTrail(current.pos ?? position, location.pathname, current);
+export function replaceStepState(patch: Partial<StepInput>): void {
+  writeStep("replace", location.pathname, { ...stepOf(history.state), ...patch }, hereUrl());
 }
 
 /**
@@ -226,36 +248,43 @@ export function replaceStepState(patch: Partial<Step>): void {
  * kept for the way back to it (UX5). `before`: what changes with the view, made inside the move,
  * so that what slides away is the view as it was before the press (UX18).
  */
-export function go(view: View, step: Step = {}, focus = true, direction: Move | null = null, scroll: Scrolls = scrolled(), before?: () => void): void {
+export function go(view: View, step: StepInput = {}, focus = true, direction: Move | null = null, scroll: Scrolls = scrolled(), before?: () => void): void {
   // A change not drawn yet is made at the address it was for, before the address changes.
   settle();
-  const address = addressOf(view);
   const now = stepOf(history.state);
-  if (address === location.pathname && same(now, step)) {
-    history.replaceState({ ...now, ...step }, "", address);
-  } else {
-    // Where this step was scrolled, kept for the way back to it (UX5).
-    history.replaceState({ ...now, scroll }, "", location.pathname);
-    history.pushState({ ...step, from: location.pathname, pos: ++position, ...(direction === "down" ? { down: true } : {}) }, "", address);
+  const f = step.focus !== undefined ? step.focus : (curPair() ?? now.focus ?? null);
+  const next: StepInput = { ...step, focus: f };
+  if (view.place === "atoms" && view.id === null && view.bin !== true && f !== null) {
+    const last = focusInside.current?.id === f[0] ? focusInside.current.place : null;
+    view = { place: "atoms", id: last?.id ?? f[0] };
+    if (last && next.chosen === undefined && next.open === undefined) {
+      if (last.chosen !== undefined) next.chosen = last.chosen;
+      if (last.open !== undefined) next.open = last.open;
+    }
   }
-  current = stepOf(history.state);
-  recordTrail(current.pos ?? position, address, current);
+  const address = addressOf(view);
+  const written =
+    address === location.pathname && same(now, next)
+      ? writeStep("replace", address, { ...now, ...next })
+      : writeStep("push", address, { ...next, from: location.pathname, pos: ++position, ...(direction === "down" ? { down: true } : {}) }, address, scroll);
+  const shownStep = next as Step;
+  if (written.focus) shownStep.focus = written.focus;
+  else delete shownStep.focus;
   move(direction, () => {
     before?.();
-    return show(view, step, focus);
+    return show(view, shownStep, focus);
   });
 }
 
 /** Replaces the current history step with `view` without pushing a new Back entry (e.g. arrow-key browsing in List-Detail). */
-export function replaceView(view: View, step: Step = {}, focus = false): void {
+export function replaceView(view: View, step: StepInput = {}, focus = false): void {
   settle();
   const address = addressOf(view);
-  const now = stepOf(history.state);
-  const next: Step = { ...now, ...step };
-  history.replaceState(next, "", address);
-  current = stepOf(history.state);
-  recordTrail(current.pos ?? position, address, current);
-  void show(view, step, focus);
+  const written = writeStep("replace", address, { ...stepOf(history.state), ...step });
+  const shownStep: Step = { ...step } as Step;
+  if (written.focus) shownStep.focus = written.focus;
+  else delete shownStep.focus;
+  void show(view, shownStep, focus);
 }
 
 /**
@@ -266,15 +295,14 @@ export function up(view: View, slide?: boolean): void {
   settle();
   const address = addressOf(view);
   const now = stepOf(history.state);
-  if (now.from === address && !stepped(now)) {
+  const prev = trail.get((now.pos ?? position) - 1);
+  if (now.from === address && !stepped(now) && (prev ? prev.focus === (now.focus?.[0] ?? null) : !now.focus)) {
     history.back();
     return;
   }
-  history.replaceState({ pos: position }, "", address);
-  current = stepOf(history.state);
-  recordTrail(current.pos ?? position, address, current);
+  const written = writeStep("replace", address, { pos: position });
   const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity" || view.place === "vault" || view.place === "you" || view.place === "settings");
-  move(upSlide ? "up" : null, () => show(view, {}));
+  move(upSlide ? "up" : null, () => show(view, written.focus ? { focus: written.focus } : {}));
 }
 
 /** Goes back a step where this one is of the history, else to the view with no such step. */
@@ -340,9 +368,24 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
  * see, or under one they may not see, shows Atoms' first level, saying so, with the same words.
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
-export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false): Promise<void> {
+function syncPath(view: View): void {
+  const a = addressOf(view);
+  if (a !== location.pathname) writeStep("replace", a, stepOf(history.state));
+}
+
+function syncStepFocus(step: Step, who: string | null, fromPop: boolean, fromLoad: boolean): void {
+  const has = "focus" in step && step.focus !== undefined;
+  const next = has ? validFocus(step.focus, who) : !fromPop && fromLoad ? readStoredFocus(who) : null;
+  setFocus(next);
+  if ((has && next === null) || (!has && next !== null)) {
+    writeStep("replace", location.pathname, { ...stepOf(history.state), focus: next }, hereUrl());
+  }
+}
+
+export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false, fromLoad = false): Promise<void> {
   const now = bumpVisit();
   const who = me.value?.id ?? null;
+  syncStepFocus(step, who, fromPop, fromLoad);
   const first = now === 1 || !focus;
   lateFocusOrigin.current = typeof document !== "undefined" ? document.activeElement : null;
   pendingFocus = false;
@@ -415,7 +458,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     }
   }
   if (view === null) {
-    history.replaceState({ pos: position }, "", "/");
+    writeStep("replace", "/", { pos: position });
     view = { place: "home" };
   }
   // MK6: a move's Banner goes when the view changes.
@@ -450,7 +493,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     } else if (focus) {
       pendingFocusListDetail.value = false;
     }
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    syncPath(view);
     finish(first);
     return;
   }
@@ -469,7 +512,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     } else if (focus) {
       pendingFocusListDetail.value = false;
     }
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    syncPath(view);
     finish(first);
     return;
   }
@@ -480,7 +523,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     activeAskGone.value = false;
     activityTitle.value = null;
     vaultSecret.value = view.name;
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    syncPath(view);
     finish(first);
     return;
   }
@@ -491,14 +534,14 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     activeAskGone.value = false;
     if (activity.value.tab !== view.tab || activity.value.id !== view.id) activityTitle.value = null;
     activity.value = { tab: view.tab, id: view.id };
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    syncPath(view);
     finish(first);
     return;
   }
   activityTitle.value = null;
   if (view.place === "waiting") {
     site.value = null;
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    syncPath(view);
     if (view.id === null) {
       activeAsk.value = null;
       activeAskGone.value = false;
@@ -523,7 +566,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   activeAsk.value = null;
   activeAskGone.value = false;
   if (view.place === "sites") {
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    syncPath(view);
     if (view.id === null) {
       site.value = null;
       finish(first);
@@ -541,7 +584,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     await routes.showAtoms(view, step, now, who, first, finish);
     return;
   }
-  if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+  syncPath(view);
   finish(first);
 }
 
@@ -554,6 +597,7 @@ function titleSay(say: string): string {
 
 /** Updates `document.title` to match the currently displayed view or renamed atom/host (UX4, LV7, AS11). */
 export function syncDocumentTitle(): void {
+  const atomName = (a: AtomSeen) => nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name);
   const last = way.value.at(-1);
   const name =
     place.value === "home"
@@ -591,11 +635,14 @@ export function syncDocumentTitle(): void {
               : atomsBin.value
                 ? "Bin"
                 : atomsOpen.value && chosenAtom.value !== null
-                  ? (nameHooks.nameOf?.(chosenAtom.value) ?? (me.value?.directory === chosenAtom.value.id ? "My Atoms" : chosenAtom.value.name))
+                  ? atomName(chosenAtom.value)
                   : last === undefined
                     ? "Atoms"
-                    : (nameHooks.nameOf?.(last) ?? (me.value?.directory === last.id ? "My Atoms" : last.name));
-  document.title = `${name} – avioos`;
+                    : atomName(last);
+  const fa = place.value === "atoms" && !atomsBin.value && focusOn.value ? way.value.find(a => a.id === focusOn.value!.id) : undefined;
+  const fn = fa ? atomName(fa) : null;
+  const full = fn && fa && ((atomsOpen.value && chosenAtom.value) || (last && last.id !== fa.id)) ? `${name} – ${fn}` : (fn ?? name);
+  document.title = `${full} – avioos`;
 }
 
 let pendingFocus = false;
@@ -642,31 +689,26 @@ function shown(first: boolean): void {
   }
 }
 
-/** Returns true when the immediately preceding in-tab history entry matches `pathname` (non-stepped). */
+/** Returns true when the immediately preceding in-tab history entry matches `pathname` (non-stepped, same Focus). */
 export function canGoBackTo(pathname: string): boolean {
   const nowPos = current.pos ?? position;
   const prev = trail.get(nowPos - 1);
-  return prev !== undefined && prev.path === pathname && !prev.stepped;
+  return prev !== undefined && prev.path === pathname && !prev.stepped && prev.focus === (current.focus?.[0] ?? null);
 }
 
 /** Replaces the current history pathname while keeping `trail` in sync (used for LV7 `mineOnly` and AS13/AS14). */
 export function replacePath(pathname: string, cleanStep = false): void {
   const now = stepOf(history.state);
   const nowPos = current.pos ?? position;
-  const next: Step = cleanStep ? { pos: nowPos } : now;
-  history.replaceState(next, "", pathname);
-  current = stepOf(history.state);
-  recordTrail(nowPos, pathname, current);
+  writeStep("replace", pathname, cleanStep ? { pos: nowPos } : now);
 }
 
 /** Internal bridge for lazily loaded `address-routes.ts` (SH4). */
 export const _nav = {
   trail,
   stepOf,
-  recordTrail,
   position: () => position,
   nowPos: () => current.pos ?? position,
-  syncCurrent: () => (current = stepOf(history.state)),
   isCurrent: (now: number) => now === currentVisit(),
   clearPendingFocus: () => {
     pendingFocus = false;
@@ -677,7 +719,7 @@ export const _nav = {
   setSuppressNextMove: (v: boolean) => {
     suppressNextMove = v;
   },
-  setPendingReplace: (r: { target: View; message: string; nextWay?: AtomSeen[] } | null) => {
+  setPendingReplace: (r: { target: View; message: string; nextWay?: AtomSeen[]; focus?: FocusPair | null } | null) => {
     pendingReplace = r;
   },
 };
@@ -694,7 +736,7 @@ export function follow(): void {
   history.scrollRestoration = "manual";
   // UX18: where this page's history starts counting.
   const first = stepOf(history.state);
-  if (first.pos === undefined) history.replaceState({ ...first, pos: 0 }, "", location.pathname + location.search + location.hash);
+  if (first.pos === undefined) writeStep("replace", location.pathname, { ...first, pos: 0 }, hereUrl());
   position = first.pos ?? 0;
   current = stepOf(history.state);
   recordTrail(position, location.pathname, current);
@@ -711,9 +753,7 @@ export function follow(): void {
     pendingReplace = null;
     if (replace !== null) {
       const targetAddress = addressOf(replace.target);
-      history.replaceState({ pos: position }, "", targetAddress);
-      current = stepOf(history.state);
-      recordTrail(position, targetAddress, current);
+      const written = writeStep("replace", targetAddress, { pos: position, ...(replace.focus !== undefined ? { focus: replace.focus } : {}) });
       if (me.value === null) return;
       if (replace.target.place === "sites") site.value = null;
       else if (replace.target.place === "activity") {
@@ -721,14 +761,14 @@ export function follow(): void {
         activityTitle.value = null;
       } else if (replace.target.place === "atoms" && replace.nextWay !== undefined) way.value = replace.nextWay;
       pendingLiveNotice = replace.message;
-      move(null, () => show(replace.target, {}));
+      move(null, () => show(replace.target, written.focus ? { focus: written.focus } : {}));
       return;
     }
     // A way back the browser drew itself (a swipe) is not drawn again (UX18).
     const drawn = (event as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition === true;
     const direction = drawn || noSlide ? null : moveOf(step);
     current = step;
-    trail.set(position, { path: location.pathname, stepped: stepped(step) });
+    trail.set(position, { path: location.pathname, stepped: stepped(step), focus: step.focus?.[0] ?? null });
     if (me.value === null) return;
     const isLiveStepUp = pendingLiveNotice !== null;
     const view = viewOf(location.pathname);
@@ -749,4 +789,4 @@ export function forgetTrail(): void {
 }
 
 /** The view of the address the page was opened at, with its step. */
-export const showAddress = (): Promise<void> => show(viewOf(location.pathname), stepOf(history.state));
+export const showAddress = (): Promise<void> => show(viewOf(location.pathname), stepOf(history.state), true, false, true);

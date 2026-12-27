@@ -4,6 +4,8 @@
 
 export const TOO_MANY_SORT_SENTENCE = "This folder has more than 1,000 items, so it is ordered by name.";
 export const APPS_LOOKUP_FAILED = "Couldn’t find the apps that open this.";
+export const LEFT_FOCUS = "You left Focus.";
+export const FOCUS_GONE = "Focus ended because that folder is no longer available.";
 export const movedElsewhere = (name: string): string => `“${name}” is now in another folder.`;
 
 export { SAID, said } from "../shared/words";

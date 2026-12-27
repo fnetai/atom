@@ -1,0 +1,51 @@
+// Focus state kept in Home's entry chunk (SH4): the active pair, sessionStorage key, and last
+// place visited inside Focus for returning from "Atoms" in the side bar.
+import { signal } from "@preact/signals";
+
+export type FocusPair = readonly [id: string, who: string];
+export interface FocusState {
+  id: string;
+  who: string;
+}
+export interface FocusPlace {
+  id: string;
+  chosen?: string | null;
+  open?: boolean;
+}
+
+export const FOCUS_KEY = "atom.focus";
+export const focusOn = signal<FocusState | null>(null);
+export const focusInside: { current: { id: string; place: FocusPlace } | null } = { current: null };
+
+const store = (p: FocusPair | null): void => {
+  try {
+    if (p) sessionStorage.setItem(FOCUS_KEY, JSON.stringify(p));
+    else sessionStorage.removeItem(FOCUS_KEY);
+  } catch {
+    // Storage unavailable.
+  }
+};
+
+export const validFocus = (raw: unknown, who: string | null): FocusPair | null =>
+  who !== null && Array.isArray(raw) && raw.length === 2 && typeof raw[0] === "string" && raw[0].length > 0 && raw[1] === who
+    ? [raw[0], raw[1]]
+    : null;
+
+export function readStoredFocus(who: string | null): FocusPair | null {
+  try {
+    const raw = sessionStorage.getItem(FOCUS_KEY);
+    if (raw === null) return null;
+    const valid = validFocus(JSON.parse(raw), who);
+    if (valid === null) store(null);
+    return valid;
+  } catch {
+    store(null);
+    return null;
+  }
+}
+
+export function setFocus(pair: FocusPair | null): void {
+  focusOn.value = pair ? { id: pair[0], who: pair[1] } : null;
+  if (!pair || focusInside.current?.id !== pair[0]) focusInside.current = null;
+  store(pair);
+}

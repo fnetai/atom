@@ -1,15 +1,17 @@
 // SC2, LV7, SH4: non-Home route loaders (Waiting detail, Sites, Atoms) and live step-up helpers,
 // loaded lazily on demand so Home's entry chunk stays well under SH4's 150 KiB budget.
 
-import { addressOf, loadChunk, syncDocumentTitle, _nav, type Step, type View } from "./address";
+import { addressOf, go, loadChunk, syncDocumentTitle, writeStep, _nav, type Step, type View } from "./address";
+import { announce } from "./announce";
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
+import { focusInside, focusOn, setFocus } from "./focus";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
 import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, seeking, site, way, type AtomSeen } from "./state";
-import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
+import { ASK_LINK_GONE, LEFT_FOCUS, LINK_GONE, said } from "./words";
 
 /**
  * SC4, SC5: a host under `gateway` that the one who signed in may get; null where none is there,
@@ -84,9 +86,7 @@ export async function showWaitingDetail(
     // AS14, SC2: stale deep link replaces URL with `/waiting`, clears any draft, and shows one calm info banner.
     asksMore.clearAskDraftsForRun(id);
     const pos = _nav.position();
-    history.replaceState({ pos }, "", "/waiting");
-    const step = _nav.syncCurrent();
-    _nav.recordTrail(step.pos ?? pos, "/waiting", step);
+    writeStep("replace", "/waiting", { pos });
     if (asksList.value === null) void loadAsks();
     notice.value = { text: ASK_LINK_GONE, tone: "info" };
     finish(first);
@@ -107,7 +107,7 @@ export async function showSiteDetail(id: string, now: number, who: string | null
     seeking.value = false;
     if (found === "unreachable" || found === null) {
       site.value = null;
-      if (found === null) history.replaceState({ pos: _nav.position() }, "", "/sites");
+      if (found === null) writeStep("replace", "/sites", { pos: _nav.position() });
       notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
       finish(first);
       return;
@@ -126,6 +126,54 @@ function closeStaleFrame(): void {
   changedWhileReading.value = null;
 }
 
+/** Single ending rule for Focus when an Atoms way is known: hold if the focused folder is on it, else end Focus. */
+function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { silentNotice?: boolean }): void {
+  const active = focusOn.value;
+  if (active === null) return;
+  if (atomsWay.some(a => a.id === active.id)) {
+    focusInside.current = {
+      id: active.id,
+      place: {
+        id: way.value.at(-1)?.id ?? active.id,
+        chosen: chosenId.value,
+        open: atomsOpen.value,
+      },
+    };
+    return;
+  }
+  const endedId = active.id;
+  const endedWho = active.who;
+  const returnTo = focusInside.current?.id === endedId ? focusInside.current.place : null;
+  const prev = _nav.trail.get(_nav.nowPos() - 1);
+  const canBack = prev !== undefined && prev.focus === endedId && prev.path.startsWith("/atoms") && prev.path !== "/atoms/bin";
+  setFocus(null);
+  writeStep("replace", location.pathname, { ..._nav.stepOf(history.state), focus: null }, location.pathname + location.search + location.hash);
+  if (!opts?.silentNotice) {
+    announce("Left Focus");
+    notice.value = {
+      text: LEFT_FOCUS,
+      tone: "info",
+      action: {
+        label: "Go back",
+        onClick: () => {
+          if (canBack) {
+            history.back();
+          } else {
+            go(
+              { place: "atoms", id: returnTo?.id ?? endedId },
+              {
+                ...(returnTo?.chosen !== undefined ? { chosen: returnTo.chosen } : {}),
+                ...(returnTo?.open !== undefined ? { open: returnTo.open } : {}),
+                focus: [endedId, endedWho],
+              },
+            );
+          }
+        },
+      },
+    };
+  }
+}
+
 /** UX9, SC1, SC2: loads Atoms' first level and/or the way to an atom for `/atoms`, `/atoms/bin`, and `/atoms/<id>`. */
 export async function showAtoms(view: { place: "atoms"; id: string | null; bin?: boolean }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
   const alive = () => isCurrentNav(now, who);
@@ -142,7 +190,8 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
       _nav.clearPendingFocus();
       seeking.value = false;
     }
-    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    const target = addressOf(view);
+    if (target !== location.pathname) writeStep("replace", target, _nav.stepOf(history.state));
     finish(first);
     return;
   }
@@ -165,7 +214,8 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
       return;
     }
   }
-  if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+  const canonical = addressOf(view);
+  if (canonical !== location.pathname) writeStep("replace", canonical, _nav.stepOf(history.state));
   if (view.id === null) {
     // My Atoms alone: `/atoms` is what is in it.
     way.value = mineOnly.value ? [levels.value!.mine!] : [];
@@ -173,6 +223,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     chosenId.value = nextChosen;
     if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
     atomsOpen.value = step.open === true;
+    reconcileFocusForWay(way.value);
     finish(first);
     return;
   }
@@ -199,7 +250,10 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
       atomsOpen.value = false;
       inspecting.value = false;
       looking.value = false;
-      if (loaded === null) history.replaceState({ pos: _nav.position() }, "", "/atoms");
+      if (loaded === null) {
+        writeStep("replace", "/atoms", { pos: _nav.position() });
+        reconcileFocusForWay(way.value, { silentNotice: true });
+      }
       notice.value = loaded === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
       finish(first);
       return;
@@ -260,6 +314,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     }
     if (!alive()) return;
   }
+  reconcileFocusForWay(found);
   seeking.value = false;
   finish(first);
 }
@@ -268,10 +323,18 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
  * LV7: steps up cleanly when the viewed atom or host disappears or loses access, without leaving
  * the gone entry, any skipped dead ancestors, or any overlay over it behind in Back history.
  */
-export function stepUpFromGone(target: View, gone: string | readonly string[], message: string, nextWay?: AtomSeen[]): void {
+export function stepUpFromGone(
+  target: View,
+  gone: string | readonly string[],
+  message: string,
+  nextWay?: AtomSeen[],
+  opts?: { clearFocus?: boolean },
+): void {
   const targetAddress = addressOf(target);
   const goneSet = new Set(typeof gone === "string" ? [gone] : gone);
   const nowPos = _nav.nowPos();
+  const clearFocus = opts?.clearFocus === true;
+  const curFocus = clearFocus ? null : (_nav.stepOf(history.state).focus?.[0] ?? null);
   // Walk back over consecutive gone entries to see if we arrived straight from `targetAddress`,
   // or how many consecutive gone entries lie directly behind the current position.
   let delta = 0;
@@ -283,7 +346,7 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
       goneSteps++;
       continue;
     }
-    if (entry.path === targetAddress && !entry.stepped) {
+    if (entry.path === targetAddress && !entry.stepped && entry.focus === curFocus) {
       delta = nowPos - p;
     }
     break;
@@ -306,23 +369,23 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   if (delta > 0) {
     _nav.setPendingLiveNotice(message);
     _nav.setSuppressNextMove(true);
+    if (clearFocus) syncDocumentTitle();
     history.go(-delta);
     return;
   }
   if (goneSteps > 0) {
     // Step back to the earliest consecutive gone entry and replace it with `targetAddress` on popstate
     // so neither the gone atom/ancestor nor any overlay over it remains one step behind in Back history.
-    _nav.setPendingReplace({ target, message, nextWay });
+    _nav.setPendingReplace({ target, message, nextWay, ...(clearFocus ? { focus: null } : {}) });
     _nav.setSuppressNextMove(true);
+    if (clearFocus) syncDocumentTitle();
     history.go(-goneSteps);
     return;
   }
   if (target.place === "atoms" && nextWay === undefined) {
     way.value = target.id === null && mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
   }
-  history.replaceState({ pos: nowPos }, "", targetAddress);
-  const step = _nav.syncCurrent();
-  _nav.recordTrail(nowPos, targetAddress, step);
+  writeStep("replace", targetAddress, { pos: nowPos, ...(clearFocus ? { focus: null } : {}) });
   notice.value = { text: message, tone: "info" };
   syncDocumentTitle();
   focusViewTitle();
@@ -342,7 +405,7 @@ export function leaveRevokedApp(atom: AtomSeen, message: string): void {
   notifyDrawnClosedIfLoaded();
   inspecting.value = false;
   looking.value = false;
-  if (now.app !== undefined && prev !== undefined && prev.path === atomAddress && !prev.stepped) {
+  if (now.app !== undefined && prev !== undefined && prev.path === atomAddress && !prev.stepped && prev.focus === (now.focus?.[0] ?? null)) {
     _nav.setPendingLiveNotice(message);
     _nav.setSuppressNextMove(true);
     history.back();
@@ -350,9 +413,7 @@ export function leaveRevokedApp(atom: AtomSeen, message: string): void {
   }
   const clean: Step = { ...now };
   delete clean.app;
-  history.replaceState(clean, "", atomAddress);
-  const step = _nav.syncCurrent();
-  _nav.recordTrail(nowPos, atomAddress, step);
+  writeStep("replace", atomAddress, clean);
   notice.value = { text: message, tone: "info" };
   syncDocumentTitle();
   focusViewTitle();
@@ -365,7 +426,7 @@ export function leaveEmptyDocumentList(atom: AtomSeen): void {
   const nowPos = _nav.nowPos();
   const prev = _nav.trail.get(nowPos - 1);
   looking.value = false;
-  if (now.inside === true && prev !== undefined && prev.path === atomAddress && !prev.stepped) {
+  if (now.inside === true && prev !== undefined && prev.path === atomAddress && !prev.stepped && prev.focus === (now.focus?.[0] ?? null)) {
     // UX18, LV7: suppress stack slide transition on a live update.
     _nav.setSuppressNextMove(true);
     history.back();
@@ -373,7 +434,5 @@ export function leaveEmptyDocumentList(atom: AtomSeen): void {
   }
   const clean: Step = { ...now };
   delete clean.inside;
-  history.replaceState(clean, "", atomAddress);
-  const step = _nav.syncCurrent();
-  _nav.recordTrail(nowPos, atomAddress, step);
+  writeStep("replace", atomAddress, clean);
 }

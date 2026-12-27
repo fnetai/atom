@@ -5,6 +5,7 @@ import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
+import { setFocus } from "./focus";
 import { noteFirstRead, onLiveReconnect, startLive, stopLive } from "./live";
 import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
 import { clearStaleBuild, registerStaleBuildHooks } from "./stale-build";
@@ -75,6 +76,7 @@ function forget(): void {
   clearApproveId();
   clearStaleBuild();
   forgetState();
+  setFocus(null);
   forgetTrail();
   forgetShellNotices();
   forgetAsks();
@@ -132,6 +134,7 @@ export async function start(): Promise<void> {
       keepGuard(null);
       clearStaleBuild();
       forgetState();
+      setFocus(null);
       forgetTrail();
       forgetShellNotices();
       forgetAsks();

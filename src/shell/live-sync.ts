@@ -7,9 +7,11 @@ import { stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
 import { asksList } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
+import { focusOn, setFocus } from "./focus";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
 import { apps, asking, deletedWhileEditing, me, notice, opened, place, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
 import { VIEW_GONE } from "./common-words";
+import { FOCUS_GONE } from "./words";
 
 let unsubscribe: (() => void) | null = null;
 let unsubReconnect: (() => void) | null = null;
@@ -112,15 +114,31 @@ export function refreshWay(who: string): void {
     if (res === "unreachable") return;
     if (keepEdit()) return;
     const gonePaths = [gonePath, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
+    const activeFocus = focusOn.value;
+    const focusLost = activeFocus !== null && (res.found === null || !res.found.some(a => a.id === activeFocus.id));
     if (res.found !== null) {
       const parent = res.found.at(-1)!;
-      stepUpFromGone({ place: "atoms", id: parent.id }, gonePaths, VIEW_GONE, res.found);
+      if (focusLost) setFocus(null);
+      stepUpFromGone(
+        { place: "atoms", id: parent.id },
+        gonePaths,
+        focusLost ? FOCUS_GONE : VIEW_GONE,
+        res.found,
+        focusLost ? { clearFocus: true } : undefined,
+      );
     } else {
       await firstLevel(true);
       if (off() || way.value.at(-1)?.id !== targetId) return;
       if (keepEdit()) return;
       const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-      stepUpFromGone({ place: "atoms", id: null }, gonePaths, VIEW_GONE, fallbackWay);
+      if (focusLost) setFocus(null);
+      stepUpFromGone(
+        { place: "atoms", id: null },
+        gonePaths,
+        focusLost ? FOCUS_GONE : VIEW_GONE,
+        fallbackWay,
+        focusLost ? { clearFocus: true } : undefined,
+      );
     }
   });
 }
