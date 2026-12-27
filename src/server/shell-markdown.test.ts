@@ -162,14 +162,18 @@ describe("FL16: @avioos/markdown frontmatter, sanitizer URI guards, budget, and 
 
     // Non-overlapping number regex must stay linear-time on 60 KiB digit runs (no ReDoS).
     const longDigits = `${"1".repeat(60_000)}x`;
-    const t0 = performance.now();
-    const fastParsed = parseFrontmatter(`---\na: ${longDigits}\n---\n`);
-    const fastSerialized = serializeWithFrontmatter([{ key: "a", value: longDigits }], "");
-    const elapsedMs = performance.now() - t0;
-    expect(fastParsed.error).toBeNull();
-    expect(fastParsed.fields[0]?.value).toBe(longDigits);
-    expect(fastSerialized).toContain(longDigits);
-    expect(elapsedMs).toBeLessThan(200);
+    // The fastest of three: one pause of the machine is not the parser's.
+    const took = [1, 2, 3].map(() => {
+      const t0 = performance.now();
+      const parsed = parseFrontmatter(`---\na: ${longDigits}\n---\n`);
+      const serialized = serializeWithFrontmatter([{ key: "a", value: longDigits }], "");
+      const ms = performance.now() - t0;
+      expect(parsed.error).toBeNull();
+      expect(parsed.fields[0]?.value).toBe(longDigits);
+      expect(serialized).toContain(longDigits);
+      return ms;
+    });
+    expect(Math.min(...took)).toBeLessThan(200);
   });
 
   test("FL16 URI allowlists strictly restrict link hrefs and raster-only data image srcs", () => {

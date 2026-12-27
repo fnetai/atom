@@ -33,6 +33,7 @@ queries:
   - "How do I write a browser test for the shell?"
   - "clickWhen"
   - "pressMouse"
+  - "holdTimers"
   - "resize(page, viewport, ready)"
   - "testSettings"
   - "timer-wait"
@@ -172,6 +173,7 @@ The helpers are in `src/server/testing/`.
 - **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (**+ New** appears when its permission answer comes); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
 - **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
 - **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.
+- **Look before a timer of the page runs out** (a rest, a guard, a waiting sign) with `holdTimers(page, ms)` (`chrome.ts`): the page's timers of exactly that length wait for the test, so a pause of the machine cannot bring the look too late.
 
 `scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the mouse press and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
 

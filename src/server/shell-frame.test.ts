@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -506,28 +506,22 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect((await box(".hint"))!.left).toBeGreaterThanOrEqual((await box(".side-bar"))!.right);
     await page!.evaluate("document.activeElement.blur()");
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
-    // The pointer's rest of 500 ms is held by the test: what waits for it, waits until __rested() is called.
-    await page!.evaluate(`(() => {
-      const later = window.setTimeout, waiting = [];
-      window.setTimeout = (run, ms, ...rest) => ms === 500 ? -waiting.push(run) : later.call(window, run, ms, ...rest);
-      window.__resting = () => waiting.length;
-      window.__rested = () => { for (const run of waiting.splice(0)) run(); };
-      window.__clockBack = () => { window.setTimeout = later; };
-    })()`);
+    // The pointer's rest of 500 ms waits for the test, not for the clock.
+    const rests = await holdTimers(page!, 500);
     const sites = await centre(place("Sites"));
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: sites.x, y: sites.y });
     // Not at once: after the pointer has rested.
-    expect(await page!.until(`window.__resting() === 1`)).toBe(true);
+    expect(await page!.until(`window.__held.waiting() === 1`)).toBe(true);
     expect(await hint()).toBe(null);
-    await page!.evaluate(`window.__rested()`);
+    expect(await rests.runOut()).toBe(1);
     expect(await page!.until(`document.querySelector(".hint")?.textContent === "Sites"`)).toBe(true);
     expect((await box(".side-bar"))!.width).toBe(railWidth);
     // From one control to the next, at once: with no rest to wait for.
     const home = await centre(place("Home"));
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: home.x, y: home.y });
     expect(await page!.until(`document.querySelector(".hint")?.textContent === "Home"`)).toBe(true);
-    expect(await page!.evaluate<number>(`window.__resting()`)).toBe(0);
-    await page!.evaluate(`window.__clockBack()`);
+    expect(await rests.begun()).toBe(1);
+    await rests.release();
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
     // The key in its own quieter words; Escape hides the hint.

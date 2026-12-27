@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -814,6 +814,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     const slowAskId = await triggerAsk("simple", { say: "Slow submit check" });
     await page!.go(`${origin}/waiting/${slowAskId}`);
     expect(await page!.until(`document.querySelector(".ask-actions .button.primary")`)).toBe(true);
+    // The 100 ms before a button shows that it waits are held: they wait for the test, not for the clock.
+    const waits = await holdTimers(page!, 100);
     await page!.evaluate(`(() => {
       window.__answerPosts = 0;
       window.__releaseAnswer = null;
@@ -833,12 +835,14 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       btn.click();
       btn.click(); // synchronous double-click must be ignored
     })()`);
-    // Immediately after click: 0 spinner yet (< 100 ms) and strictly 1 POST sent.
+    // Before the 100 ms are over: no spinner, and strictly 1 POST sent.
+    expect(await page!.until(`window.__held.waiting() > 0`)).toBe(true);
     expect(await page!.evaluate<{ posts: number; spinnerNow: boolean }>(`({
       posts: window.__answerPosts,
       spinnerNow: !!document.querySelector(".ask-actions .button.primary .spinner"),
     })`)).toEqual({ posts: 1, spinnerNow: false });
-    // After > 100 ms: inline .spinner appears inside .button.primary while /answer is held.
+    // After them: inline .spinner appears inside .button.primary while /answer is held.
+    await waits.release();
     expect(await page!.until(`!!document.querySelector(".ask-actions .button.primary .spinner")`)).toBe(true);
     await page!.evaluate(`window.__releaseAnswer()`);
     expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);

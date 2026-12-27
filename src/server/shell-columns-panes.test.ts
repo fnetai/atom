@@ -261,12 +261,13 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     expect(await page!.until(`document.querySelector('.column.last .col-row-name') !== null`)).toBe(true);
     expect(await page!.until(`document.querySelector('.split-handle.last') !== null`)).toBe(true);
 
+    const quickBack = await widenPaneAnimations(page!, 6);
     const startW = await page!.evaluate<number>(`Math.round(document.querySelector('.column.last').getBoundingClientRect().width)`);
     const hp = await handlePoint(page!, '.split-handle.last');
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp.x, y: hp.y, button: "left", clickCount: 2 });
 
-    // Sample rendered widths across ~260ms animation and assert strictly intermediate movement.
+    // Sample rendered widths across the animation, made six times longer, and assert strictly intermediate movement.
     const samples = await page!.evaluate<number[]>(`new Promise(resolve => {
       const col = document.querySelector('.column.last');
       const seen = [];
@@ -278,6 +279,8 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       };
       requestAnimationFrame(step);
     })`);
+    expect(await page!.until(`!document.querySelector('.column.last.split-animating')`)).toBe(true);
+    await quickBack();
     const finalInfo = await page!.evaluate<{ w: number; trunc: number }>(`(() => {
       const col = document.querySelector('.column.last');
       const name = [...col.querySelectorAll('.col-row-name')].find(el => el.textContent?.includes("Very Long Annual Planning Checklist"));
@@ -288,8 +291,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     const intermediate = samples.filter(w => w > startW + 2 && w < finalInfo.w - 2);
     expect(intermediate.length, `expected intermediate animated width between ${startW} and ${finalInfo.w}, got ${samples.map(w => Math.round(w)).join(",")}`).toBeGreaterThan(0);
 
-    // Wait for the animation to finish; the fitted column's divider stays in view without manual scroll.
-    expect(await page!.until(`!document.querySelector('.column.last.split-animating')`)).toBe(true);
+    // The fitted column's divider stays in view without manual scroll.
     await nextFrames(page!, 2);
     const inViewBeforeReset = await page!.evaluate<{ hRight: number; stripRight: number }>(`(() => {
       const h = document.querySelector('.split-handle.last').getBoundingClientRect();

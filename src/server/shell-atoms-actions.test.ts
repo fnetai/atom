@@ -823,8 +823,9 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
         row.click();
         row.focus();
+        // The key comes in the same step as the focus, so that no pause of the machine can bring it after the guard.
+        row.dispatchEvent(new KeyboardEvent("keydown", { ${isMac ? 'key: "Backspace", code: "Backspace", metaKey: true' : 'key: "Delete", code: "Delete"'}, bubbles: true, cancelable: true }));
       })()`);
-      await sendBinShortcut(false);
       // timer-wait: confirm platform Bin shortcut inside 500 ms guard does not delete the atom
       await Bun.sleep(120);
       expect(await atom!.kernel.get(victim1)).not.toBeNull();

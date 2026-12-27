@@ -12,7 +12,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -317,22 +317,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       };
     })()`);
 
-    // The 120 ms rest is held by the test, not by the clock: __rested() lets the rests that still wait end, and says how many.
-    await page!.evaluate(`(() => {
-      const later = window.setTimeout, drop = window.clearTimeout;
-      const waiting = new Map();
-      let next = -1;
-      window.setTimeout = (run, ms, ...rest) => {
-        if (ms !== 120) return later.call(window, run, ms, ...rest);
-        waiting.set(next, run);
-        return next--;
-      };
-      window.clearTimeout = id => { if (!waiting.delete(id)) drop.call(window, id); };
-      window.__rested = () => { const runs = [...waiting.values()]; waiting.clear(); for (const run of runs) run(); return runs.length; };
-      window.__resting = () => waiting.size;
-      window.__begun = () => -next - 1;
-      window.__clockBack = () => { window.setTimeout = later; window.clearTimeout = drop; };
-    })()`);
+    // The 120 ms rest waits for the test, not for the clock.
+    const rests = await holdTimers(page!, 120);
 
     // Places ("tom") and apps ("iew") match at once, by a part of their name, before any search is asked for.
     await page!.evaluate(`document.querySelector(".side-search").click()`);
@@ -351,14 +337,14 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // Typing on ends the rest of the words before: of three words one after the other, only the last is asked for.
     for (const words of ["q", "qu", "quart"]) {
-      const begun = await page!.evaluate<number>(`window.__begun()`);
+      const begun = await rests.begun();
       await typeInFind(words);
       // Its own rest has begun, and is the only one.
-      expect(await page!.until(`window.__begun() > ${begun} && window.__resting() === 1`)).toBe(true);
+      expect(await page!.until(`window.__held.begun() > ${begun} && window.__held.waiting() === 1`)).toBe(true);
     }
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
-    expect(await page!.evaluate<number>(`window.__rested()`)).toBe(1);
-    await page!.evaluate(`window.__clockBack()`);
+    expect(await rests.runOut()).toBe(1);
+    await rests.release();
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);
     expect(await page!.evaluate<string[]>(`window.__searches.map(each => each.body.q)`)).toEqual(["quart"]);
 
