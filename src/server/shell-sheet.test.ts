@@ -168,6 +168,17 @@ class FakeNode {
   close() {
     this.open = false;
   }
+  contains(other: FakeNode | null): boolean {
+    let cur: FakeNode | null = other;
+    while (cur !== null) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  closest(_selector: string): FakeNode | null {
+    return null;
+  }
 
   private matches(selector: string): boolean {
     const parts = selector.split(",").map(s => s.trim());
@@ -231,13 +242,24 @@ function installDom(): { doc: FakeDocument; root: FakeNode; trigger: FakeNode } 
   const root = doc.createElement("div");
   doc.body.appendChild(root);
   restoreGlobals?.();
-  restoreGlobals = installShellGlobals({
+  const prevHtml = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  const prevCss = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  Object.defineProperty(globalThis, "HTMLElement", { value: FakeNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "CSS", { value: { escape: (s: string) => s }, configurable: true, writable: true });
+  const undoShell = installShellGlobals({
     document: doc,
     window: {
       innerHeight: 800,
       visualViewport: null,
     },
   });
+  restoreGlobals = () => {
+    undoShell();
+    if (prevHtml) Object.defineProperty(globalThis, "HTMLElement", prevHtml);
+    else delete (globalThis as Record<string, unknown>).HTMLElement;
+    if (prevCss) Object.defineProperty(globalThis, "CSS", prevCss);
+    else delete (globalThis as Record<string, unknown>).CSS;
+  };
   return { doc, root, trigger };
 }
 
@@ -258,7 +280,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
           Sheet,
           {
             title: "Remove key “CI”?",
-            shown: true,
             cancel: "Cancel",
             focus: "field",
             primary: { label: "Remove", danger: true, onClick: () => acted++ },
@@ -309,7 +330,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Stop all?",
-          shown: true,
           cancel: "Cancel",
           primary: { label: "Stop All", danger: true, disabled: true, onClick: () => acted++ },
           onClose: () => closed++,
@@ -323,7 +343,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Stop all?",
-          shown: true,
           cancel: "Cancel",
           primary: { label: "Stop All", danger: true, busy: true, onClick: () => acted++ },
           onClose: () => closed++,
@@ -353,7 +372,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Dangerous",
-          shown: true,
           primary: { label: "Delete", danger: true, onClick: () => acted++ },
           onClose: () => {},
         }),
@@ -368,7 +386,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Loading…",
-          shown: true,
           cancel: "Cancel",
           onClose: () => {},
         }),
@@ -382,7 +399,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(
         h(Sheet, {
           title: "Stop all?",
-          shown: true,
           cancel: "Cancel",
           primary: { label: "Stop All", danger: true, onClick: () => acted++ },
           onClose: () => {},
@@ -408,7 +424,6 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
           Sheet,
           {
             title: "New folder",
-            shown: true,
             cancel: "Cancel",
             focus: "field",
             primary: { label: "Create", onClick: () => acted++ },
@@ -435,5 +450,127 @@ describe("ui/sheet.tsx (#160: danger primary safety)", () => {
       render(null, root);
     }
     expect(doc.activeElement).toBe(trigger);
+  });
+
+  test("Sheet shows its title by default, honors titleHidden on non-danger sheets, and always shows titles on danger sheets", () => {
+    const { root } = installDom();
+    try {
+      render(h(Sheet, { title: "Add a passkey", cancel: "Cancel", onClose: () => {} }), root);
+      expect(root.querySelector(".sheet-title")?.textContent).toBe("Add a passkey");
+
+      render(h(Sheet, { title: "Options", titleHidden: true, cancel: "Cancel", onClose: () => {} }), root);
+      expect(root.querySelector(".sheet-title")).toBeNull();
+
+      render(
+        h(Sheet, {
+          title: "Remove passkey?",
+          titleHidden: true,
+          cancel: "Cancel",
+          primary: { label: "Remove", danger: true, onClick: () => {} },
+          onClose: () => {},
+        }),
+        root,
+      );
+      expect(root.querySelector(".sheet-title")?.textContent).toBe("Remove passkey?");
+    } finally {
+      render(null, root);
+    }
+  });
+
+  test("Sheet restores a remembered opener across inert={modal}, falls back to its row, then view title, and forget() clears it on sign-out", async () => {
+    const { doc, root, trigger } = installDom();
+    const STATE_MOD = "../shell/state.ts";
+    const { forget, sheetOpener } = (await import(STATE_MOD)) as {
+      forget: () => void;
+      sheetOpener: { current: unknown };
+    };
+    const prevQuerySelector = (doc as unknown as { querySelector?: unknown }).querySelector;
+    const prevClosest = (trigger as unknown as { closest?: unknown }).closest;
+    const row = new FakeNode(doc, 1, "button");
+    row.isConnected = true;
+    const titleEl = new FakeNode(doc, 1, "h1");
+    titleEl.isConnected = true;
+    let hasRow = true;
+    (doc as unknown as { querySelector: (sel: string) => FakeNode | null }).querySelector = (sel: string) => {
+      if (sel === "dialog[open]") return null;
+      if (sel.includes('data-live-id="row-1"')) return hasRow ? row : null;
+      if (sel.includes(".top-bar-title") || sel.includes(".home-title")) return titleEl;
+      return null;
+    };
+    (trigger as unknown as { closest: (sel: string) => unknown }).closest = (sel: string) => {
+      if (sel === "[data-live-id]") return { getAttribute: (name: string) => (name === "data-live-id" ? "row-1" : null) };
+      return null;
+    };
+    try {
+      // 1) Opener connected: restored even though activeElement fell to body before mount.
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      render(null, root);
+      expect(doc.activeElement).toBe(trigger);
+
+      // 2) Opener disconnected: falls back to its `[data-live-id]` row.
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      trigger.isConnected = false;
+      render(null, root);
+      expect(doc.activeElement).toBe(row);
+
+      // 3) Both opener and row disconnected: falls back to view title.
+      trigger.isConnected = true;
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      trigger.isConnected = false;
+      hasRow = false;
+      render(null, root);
+      for (const end = Date.now() + 2000; Date.now() < end && doc.activeElement !== titleEl; ) {
+        await new Promise(r => setTimeout(r, 2));
+      }
+      expect(doc.activeElement).toBe(titleEl);
+
+      // 3b) Opener inside [inert] on unmount: deferred microtask falls back to row, then title when opener disconnects.
+      let isInert = true;
+      (trigger as unknown as { closest: (sel: string) => unknown }).closest = (sel: string) => {
+        if (sel === "[inert]") return isInert ? {} : null;
+        if (sel === "[data-live-id]") return { getAttribute: (name: string) => (name === "data-live-id" ? "row-1" : null) };
+        return null;
+      };
+      trigger.isConnected = true;
+      hasRow = true;
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      render(null, root);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(doc.activeElement).toBe(row);
+
+      isInert = true;
+      hasRow = false;
+      sheetOpener.current = trigger;
+      doc.body.focus();
+      render(h(Sheet, { title: "Consent", titleHidden: true, cancel: "Don’t allow", onClose: () => {} }), root);
+      render(null, root);
+      await Promise.resolve();
+      await Promise.resolve();
+      for (const end = Date.now() + 2000; Date.now() < end && doc.activeElement !== titleEl; ) {
+        await new Promise(r => setTimeout(r, 2));
+      }
+      expect(doc.activeElement).toBe(titleEl);
+
+      // 4) Sign-out (`forget()`) clears any unconsumed remembered opener.
+      trigger.isConnected = true;
+      sheetOpener.current = trigger;
+      forget();
+      expect(sheetOpener.current).toBeNull();
+    } finally {
+      sheetOpener.current = null;
+      if (prevQuerySelector !== undefined) (doc as unknown as { querySelector: unknown }).querySelector = prevQuerySelector;
+      else delete (doc as unknown as { querySelector?: unknown }).querySelector;
+      if (prevClosest !== undefined) (trigger as unknown as { closest: unknown }).closest = prevClosest;
+      else delete (trigger as unknown as { closest?: unknown }).closest;
+    }
   });
 });

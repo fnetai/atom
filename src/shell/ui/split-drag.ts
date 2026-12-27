@@ -254,6 +254,18 @@ export function handleSplitKey(
   return true;
 }
 
+/**
+ * Brings the pane's own running width transition to its end. Taking `split-animating` away does not
+ * stop it (a transition's initial value, `all 0s`, still names the property), so what is measured
+ * right after would be a width on its way.
+ */
+function finishPaneTransition(paneEl: HTMLElement): void {
+  for (const running of paneEl.getAnimations?.() ?? []) {
+    const property = (running as CSSTransition).transitionProperty;
+    if (property === "flex-basis" || property === "width") running.finish();
+  }
+}
+
 function animatePaneOnce(paneEl: HTMLElement, onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void): void {
   cancelPaneAnimation(paneEl);
   const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
@@ -295,6 +307,7 @@ function animatePaneOnce(paneEl: HTMLElement, onHold?: (event: "start" | "move" 
     if (done) return;
     done = true;
     if (runningAnimations.get(paneEl) === stop) runningAnimations.delete(paneEl);
+    finishPaneTransition(paneEl);
     detach();
     notifyPanesChanged();
     onHold?.("end");

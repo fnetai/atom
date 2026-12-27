@@ -290,6 +290,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
         const r = link.getBoundingClientRect();
         return { scrollY: window.scrollY, targetHref: link.getAttribute('href'), x: r.left + r.width / 2, y: r.top + r.height / 2 };
       })()`);
+      // mouse-at: the page has come to rest just above
       await finePage!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: beforeClick.x, y: beforeClick.y, button: "left", buttons: 1, clickCount: 1 });
       await finePage!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: beforeClick.x, y: beforeClick.y, button: "left", buttons: 0, clickCount: 1 });
       expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && location.hash === ${JSON.stringify(beforeClick.targetHref)}`)).toBe(true);
@@ -588,7 +589,9 @@ describe("UI parts gallery (try/parts.ts)", () => {
 
       const runMode = async (mode: "desktop" | "phone", scheme: "light" | "dark", p: Page) => {
         const isPhone = mode === "phone";
-        await p.send("Emulation.setTouchEmulationEnabled", isPhone ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+        if (isPhone) {
+          await p.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        }
         await p.send("Emulation.setEmulatedMedia", {
           features: [
             ...(isPhone ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }] : []),
@@ -613,6 +616,17 @@ describe("UI parts gallery (try/parts.ts)", () => {
           else if (MUST_SHOW_HINT.has(addr)) waitExpr += ` && document.querySelector('.hint') !== null`;
           expect(await p.until(waitExpr), `${mode}/${scheme} ${addr} failed to render expected state`).toBe(true);
           await nextFrames(p, 1);
+
+          if (MUST_OPEN_DIALOG.has(addr) && addr.startsWith("#sheet/")) {
+            const dangerTitleOk = await p.evaluate<boolean>(`(() => {
+              const dlg = document.querySelector('dialog[open]');
+              if (!dlg || !dlg.querySelector('button.danger')) return true;
+              const t = dlg.querySelector('.sheet-title');
+              const r = t?.getBoundingClientRect();
+              return Boolean(t && t.textContent?.trim() && r && r.width > 0 && r.height > 0);
+            })()`);
+            expect(dangerTitleOk, `${mode}/${scheme} ${addr} danger sheet must show visible title`).toBe(true);
+          }
 
           if (MUST_SHOW_HINT.has(addr)) {
             const hintOk = await p.evaluate<boolean>(`(() => {

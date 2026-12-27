@@ -10,7 +10,7 @@ import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
@@ -725,6 +725,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     //    must NOT auto-swap; instead shows "This file has changed" + "Show" in the bar, and clicking "Show" updates it!
     expect(await untilLaidOut(page!, "iframe.app-frame")).toBe(true);
     const rect = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector("iframe.app-frame").getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + 40) }; })()`);
+    // mouse-at: any place inside the frame will do
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
     expect(await page!.until(`document.activeElement?.tagName === "IFRAME" || !document.hasFocus()`)).toBe(true);
@@ -756,17 +757,13 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector(".col-row.selected .col-row-name")?.textContent?.trim() === "alpha.md"`)).toBe(true);
 
     // 1. Mouse click on List view button -> focus moves to chosen row (alpha.md), so ArrowDown works immediately!
-    const listBtnPos = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="list"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: listBtnPos.x, y: listBtnPos.y, button: "left", clickCount: 1 });
-    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: listBtnPos.x, y: listBtnPos.y, button: "left", clickCount: 1 });
+    await pressMouse(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`);
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(ids.md1)}`)).toBe(true);
     await key("ArrowDown", "ArrowDown", 40);
     expect(await page!.until(`document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() === "beta.md"`)).toBe(true);
 
     // 2. Back to Columns via mouse click -> focus lands on beta.md; pressing Space opens Explorer with focus on beta.md!
-    const colBtnPos = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="columns"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: colBtnPos.x, y: colBtnPos.y, button: "left", clickCount: 1 });
-    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: colBtnPos.x, y: colBtnPos.y, button: "left", clickCount: 1 });
+    await pressMouse(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`);
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
     await key(" ", "Space", 32);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
@@ -791,9 +788,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         return window.__origPrefsFetch(input, init);
       };
     })()`);
-    const colBtnPosLate = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="columns"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: colBtnPosLate.x, y: colBtnPosLate.y, button: "left", clickCount: 1 });
-    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: colBtnPosLate.x, y: colBtnPosLate.y, button: "left", clickCount: 1 });
+    await pressMouse(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`);
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
     await key(" ", "Space", 32);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
@@ -873,9 +868,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
 
     // 4. Open from List -> Back from Open tears down iframe (SH8/SH10) AND restores focus to chosen row!
-    const listBtnPos2 = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="list"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: listBtnPos2.x, y: listBtnPos2.y, button: "left", clickCount: 1 });
-    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: listBtnPos2.x, y: listBtnPos2.y, button: "left", clickCount: 1 });
+    await pressMouse(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`);
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
     await key("Enter", "Enter", 13);
     expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector("iframe.app-frame") !== null`)).toBe(true);

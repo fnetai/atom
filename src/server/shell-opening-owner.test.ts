@@ -210,7 +210,14 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
     (prevCurrent.kind === "walk" || prevCurrent.kind === "explicit-mode")
   ) {
     if (ev.type === "apps-answered" && ev.seq === prevCurrent.seq && prevCurrent.phase === "apps" && ev.appId === null) {
-      expect(state.pane).toEqual({ kind: "no-app", atomId: prevCurrent.atomId });
+      if (ev.failedMessage !== undefined) {
+        expect(state.pane).toEqual({ kind: "failed", atomId: prevCurrent.atomId, message: ev.failedMessage });
+      } else if (ev.goneMessage !== undefined) {
+        expect(state.pane.kind).not.toBe("failed");
+        expect(state.pane.kind).not.toBe("no-app");
+      } else {
+        expect(state.pane).toEqual({ kind: "no-app", atomId: prevCurrent.atomId });
+      }
     }
     if (ev.type === "open-answered" && ev.seq === prevCurrent.seq && prevCurrent.phase === "open") {
       if (ev.outcome.kind === "opened") {
@@ -865,6 +872,25 @@ describe("opening-owner exhaustive order check", () => {
       expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
     }
 
+    // 15b. Direct explicit-mode read (no prior walk) -> unconsented -> Open with -> Don't allow still replays default walk.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: APP2, mode: "read" });
+      step(sim, { type: "open-answered", seq: sim.state.current!.seq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(sim.state.standingAskAtomId).toBe(A);
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      step(sim, { type: "open-answered", seq: sim.state.current!.seq, outcome: { kind: "unconsented", appId: APP2 } });
+      const refuseEffects = step(sim, { type: "refuse" });
+      expect(sim.state.standingAskAtomId).toBe(null);
+      expect(sim.state.current?.kind).toBe("walk");
+      expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
+    }
+
     // 16. Choosing another file ends a standing question so the first file can open again later.
     {
       const sim = makeSim([
@@ -1511,6 +1537,46 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.state.pane).toEqual({ kind: "app", atomId: A, appId: APP1 });
       expect(effs.some(e => e.type === "end-frame")).toBe(false);
       expect(effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "Server error.")).toBe(true);
+    }
+
+    // PA4: walk and explicit-mode apps lookup failures show a failed pane (never "no-app") and close any embedded frame.
+    for (const kind of ["walk", "explicit-mode"] as const) {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      if (kind === "walk") {
+        step(sim, { type: "request-walk", atomId: A, immediate: true });
+      } else {
+        step(sim, { type: "request-explicit-mode", atomId: A, appId: null, mode: "read" });
+      }
+      const seq = sim.state.current!.seq;
+      const effs = step(sim, { type: "apps-answered", seq, appId: null, failedMessage: "Could not load apps." });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.pane).toEqual({ kind: "failed", atomId: A, message: "Could not load apps." });
+      expect(effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "Could not load apps.")).toBe(true);
+    }
+
+    // K3, C1: walk and explicit-mode apps lookup returning `goneMessage` clear current/waiting, close any embedded frame,
+    // emit settled("failed", goneMessage), and never leave a red `failed` pane.
+    for (const kind of ["walk", "explicit-mode"] as const) {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const prevSeq = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq: prevSeq, appId: APP1 });
+      step(sim, { type: "open-answered", seq: prevSeq, outcome: { kind: "opened", frame: "/f/a-prev", appId: APP1 } });
+      if (kind === "walk") {
+        step(sim, { type: "choose-atom", atomId: B });
+        step(sim, { type: "request-walk", atomId: B, immediate: true });
+      } else {
+        step(sim, { type: "choose-atom", atomId: B });
+        step(sim, { type: "request-explicit-mode", atomId: B, appId: null, mode: "read" });
+      }
+      const seq = sim.state.current!.seq;
+      const effs = step(sim, { type: "apps-answered", seq, appId: null, goneMessage: "What you were viewing is no longer available." });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.pane.kind).not.toBe("failed");
+      expect(effs.some(e => e.type === "end-frame" && e.frame === "/f/a-prev" && e.reason === "closed")).toBe(true);
+      expect(
+        effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "What you were viewing is no longer available."),
+      ).toBe(true);
     }
   });
 });

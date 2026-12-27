@@ -4,14 +4,14 @@
 // the page scrolling as one. The view shown is the app that is open, else the place chosen.
 
 import { announced } from "../announce";
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentProps, ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { api } from "../api";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
+import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
 import { lazyPart } from "../lazy-part";
@@ -260,6 +260,13 @@ export function Shell() {
     );
   const ask = asking.value;
   const modal = ask !== null || finding.value;
+  const sheetModal = modal || stopAllOpen.value;
+  const prevModal = useRef(false);
+  // Capture the opener synchronously during render BEFORE Preact commits `inert={true}` to `.shell`.
+  if (sheetModal !== prevModal.current) {
+    prevModal.current = sheetModal;
+    sheetOpener.current = sheetModal && typeof document !== "undefined" ? document.activeElement : null;
+  }
   return (
     <>
       <div class={wide ? (railed ? "shell wide rail" : "shell wide") : "shell narrow"} inert={modal}>

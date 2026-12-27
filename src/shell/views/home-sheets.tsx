@@ -1,12 +1,11 @@
-// Part 6b (SH4): lazily loaded modal sheets opened from Home ("New note" and "Connect an agent").
+// Part 6b (SH4, SH22): lazily loaded modal sheets opened from Home ("New note" and "Connect an agent").
 // Keeps sheet imports and CSS URLs out of Home's entry chunk until a person actually clicks a button.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
-import { NETWORK_FAILED } from "../common-words";
-import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { DIRECTORY } from "../kinds";
 import { MY_ATOMS } from "../names";
+import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { pendingOpenMode, type AtomSeen } from "../state";
 import { ensureCss } from "../ui/css";
 import fieldCss from "../ui/field.css" with { type: "file" };
@@ -22,6 +21,49 @@ type AgentSheetsMod = typeof import("./agent-sheets");
 let cachedNewFile: NewFileComp | null = null;
 let cachedAgentSheets: AgentSheetsMod | null = null;
 
+function useSheetChunk<T>(
+  needed: boolean,
+  initial: T | null,
+  load: () => Promise<T>,
+  onClose: () => void,
+  onError: (msg: string) => void,
+): T | null {
+  const [loaded, setLoaded] = useState<T | null>(() => (needed ? initial : null));
+  const closeRef = useRef(onClose);
+  const errorRef = useRef(onError);
+  closeRef.current = onClose;
+  errorRef.current = onError;
+
+  useEffect(() => {
+    if (!needed) return;
+    if (initial !== null) {
+      setLoaded(() => initial);
+      return;
+    }
+    let gone = false;
+    void load().then(
+      mod => {
+        if (!gone) setLoaded(() => mod);
+      },
+      () => {
+        if (gone) return;
+        void classifyChunkFailure().then(kind => {
+          if (gone) return;
+          closeRef.current();
+          if (kind !== "signed_out" && kind !== "updated") {
+            errorRef.current(chunkFailureMessage(kind));
+          }
+        });
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [needed, initial]);
+
+  return needed ? (initial ?? loaded) : null;
+}
+
 export function HomeSheets({
   kind,
   directory,
@@ -35,62 +77,28 @@ export function HomeSheets({
   onError: (msg: string) => void;
   onAgentCreated: () => void;
 }) {
-  const [NewFileView, setNewFileView] = useState<NewFileComp | null>(() => cachedNewFile);
-  const [agentSheets, setAgentSheets] = useState<AgentSheetsMod | null>(() => cachedAgentSheets);
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
 
-  useEffect(() => {
-    let gone = false;
-    if (kind === "note") {
-      if (cachedNewFile !== null) {
-        if (NewFileView === null) setNewFileView(() => cachedNewFile);
-        return;
-      }
-      void Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, fieldCss, newFileSheetCss)]).then(
-        ([mod]) => {
-          cachedNewFile = mod.NewFileSheet;
-          if (!gone) setNewFileView(() => mod.NewFileSheet);
-        },
-        () => {
-          void classifyChunkFailure().then(k => {
-            if (!gone && k !== "signed_out") {
-              onClose();
-              onError(chunkFailureMessage(k));
-            }
-          });
-        },
-      );
-      return () => {
-        gone = true;
-      };
-    }
-
-    if (cachedAgentSheets !== null) {
-      if (agentSheets === null) setAgentSheets(cachedAgentSheets);
-      return;
-    }
-    void Promise.all([import("./agent-sheets"), ensureCss(sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss)]).then(
-      ([mod]) => {
-        cachedAgentSheets = mod;
-        if (!gone) setAgentSheets(mod);
-      },
-      () => {
-        if (!gone) {
-          onClose();
-          onError(NETWORK_FAILED);
-        }
-      },
-    );
-    return () => {
-      gone = true;
-    };
-  }, [kind]);
+  const NewFile = useSheetChunk(
+    kind === "note" && directory !== null,
+    cachedNewFile,
+    () => Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, fieldCss, newFileSheetCss)]).then(([m]) => (cachedNewFile = m.NewFileSheet)),
+    onClose,
+    onError,
+  );
+  const agentSheets = useSheetChunk(
+    kind === "agent",
+    cachedAgentSheets,
+    () => Promise.all([import("./agent-sheets"), ensureCss(sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss)]).then(([m]) => (cachedAgentSheets = m)),
+    onClose,
+    onError,
+  );
 
   if (kind === "note") {
-    if (directory === null || NewFileView === null) return null;
+    if (directory === null || NewFile === null) return null;
     const folder: AtomSeen = { id: directory, name: MY_ATOMS, type: DIRECTORY };
     return (
-      <NewFileView
+      <NewFile
         folder={folder}
         title="New note"
         onClose={onClose}

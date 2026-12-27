@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -232,8 +232,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "This name is too long."`)).toBe(true);
       // A person's press on Create with an empty name: said, and the field keeps the focus.
       await type("");
-      const create = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = [...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Create").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-      for (const kind of ["mousePressed", "mouseReleased"]) await page!.send("Input.dispatchMouseEvent", { type: kind, x: create.x, y: create.y, button: "left", clickCount: 1 });
+      await pressMouse(page!, `[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Create")`);
       expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent === "A name is needed." && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
       await type("Notes");
       await enter();
@@ -293,6 +292,17 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     // Shown wherever it is: its row in the column and inspector; the focus back on Rename.
     expect(await page!.until(`[...document.querySelectorAll(".column .col-row-name")].some(t => t.textContent === "Annual report")`)).toBe(true);
     expect(await page!.until(`document.activeElement?.dataset.liveId === "inspector:rename"`)).toBe(true);
+    // So also where nothing had the focus when the sheet opened, as after a click in Safari: the title does not take it.
+    await page!.evaluate(`document.activeElement.blur()`);
+    await page!.evaluate(`window.__got = []; document.addEventListener("focusin", e => window.__got.push(e.target.dataset?.liveId ?? e.target.tagName))`);
+    expect(await page!.press("Rename")).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Annual report"`)).toBe(true);
+    await type("Yearly report");
+    await enter();
+    expect(await gone()).toBe(true);
+    expect(await page!.until(`window.__got.includes("inspector:rename")`)).toBe(true);
+    await nextFrames(page!, 2);
+    await expectFocus(page!, `document.activeElement?.dataset.liveId === "inspector:rename"`);
     // Another renames it while the sheet is open: said, what was typed kept, the next press renames it.
     expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] input")`)).toBe(true);

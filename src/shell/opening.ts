@@ -37,7 +37,7 @@ import {
   type OpenMode,
 } from "./state";
 import { asWords } from "./wording";
-import { appGone, said, VIEW_GONE } from "./words";
+import { appGone, APPS_LOOKUP_FAILED, said, VIEW_GONE } from "./words";
 
 const KEEP_ABORT_MS = 10_000;
 type FrameReply = { token: string; can_edit: boolean; builtin: boolean; draft: { at: string } | null };
@@ -89,7 +89,7 @@ const appById = new Map<string, App>();
 const pendingKeeps = new Map<string, Set<PendingKeep>>();
 const abortedKeepFrames = new Map<string, Set<string>>();
 const appsByType = new Map<string, App[]>();
-const appsByTypeInFlight = new Map<string, Promise<App[]>>();
+const appsByTypeInFlight = new Map<string, { atomId: string; promise: Promise<App[] | "gone" | { failed: string }> }>();
 
 function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
   if (storeHooks !== null) {
@@ -159,26 +159,43 @@ function keepConsent(appId: string, frame: string): Promise<void> {
   return entry.promise;
 }
 
-/** Resolves apps that open `atom` (in SH12 order), caching by `atom.type` until apps change or sign-out. */
-export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[]> {
+/** Resolves apps that open `atom` (in SH12 order), caching and sharing only successes by `atom.type` until apps change or sign-out. */
+export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[] | "gone" | { failed: string }> {
   if (!readable(atom)) return [];
   const cached = appsByType.get(atom.type);
   if (cached !== undefined) {
     for (const app of cached) appById.set(app.id, app);
     return cached;
   }
-  const pending = appsByTypeInFlight.get(atom.type);
-  if (pending !== undefined) return pending;
   const who = me.value?.id ?? null;
-  const p = api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true }).then(res => {
+  const pending = appsByTypeInFlight.get(atom.type);
+  if (pending !== undefined) {
+    if (pending.atomId === atom.id) return pending.promise;
+    const shared = await pending.promise;
     if (me.value?.id !== who) return [];
-    if (appsByTypeInFlight.get(atom.type) === p) appsByTypeInFlight.delete(atom.type);
-    if (!res.ok || res.data === null) return [];
-    for (const app of res.data.apps) appById.set(app.id, app);
-    appsByType.set(atom.type, res.data.apps);
-    return res.data.apps;
-  });
-  appsByTypeInFlight.set(atom.type, p);
+    if (Array.isArray(shared)) return shared;
+  }
+  const cachedAfter = appsByType.get(atom.type);
+  if (cachedAfter !== undefined) {
+    for (const app of cachedAfter) appById.set(app.id, app);
+    return cachedAfter;
+  }
+  const again = appsByTypeInFlight.get(atom.type);
+  if (again !== undefined && again.atomId === atom.id) return again.promise;
+  const p = api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true }).then(
+    (res): App[] | "gone" | { failed: string } => {
+      if (appsByTypeInFlight.get(atom.type)?.promise === p) appsByTypeInFlight.delete(atom.type);
+      if (me.value?.id !== who) return [];
+      if (!res.ok || res.data === null) {
+        if (res.status === 404 || res.status === 403) return "gone";
+        return { failed: res.status === 0 ? said("network.failed") : APPS_LOOKUP_FAILED };
+      }
+      for (const app of res.data.apps) appById.set(app.id, app);
+      appsByType.set(atom.type, res.data.apps);
+      return res.data.apps;
+    },
+  );
+  appsByTypeInFlight.set(atom.type, { atomId: atom.id, promise: p });
   return p;
 }
 
@@ -220,7 +237,7 @@ function runLookupApps(seq: number, atomId: string, kind: "walk" | "explicit-mod
   const lookup = kind === "reopen"
     ? api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(res => {
         if (res.status === 404 || res.status === 403) return "gone" as const;
-        if (!res.ok || res.data === null) return { failed: said(res.data?.error) };
+        if (!res.ok || res.data === null) return { failed: res.status === 0 ? said("network.failed") : APPS_LOOKUP_FAILED };
         return res.data.apps;
       })
     : resolveAppsForAtom(atom);
@@ -389,6 +406,11 @@ function executeEffect(eff: OpeningEffect, keepEditFocus = false): void {
       }
       if (eff.kind === "walk") {
         if (eff.outcome === "replaced") settleLive(eff.seq, false);
+        else if (eff.outcome === "failed" && eff.message === VIEW_GONE) {
+          const meta = seqMeta.get(eff.seq);
+          const atomId = meta?.atom.id ?? eff.atomId;
+          runHook(h => h.onReopenFailed(VIEW_GONE, undefined, atomId), meta?.still);
+        }
         return;
       }
       const meta = seqMeta.get(eff.seq);
@@ -428,6 +450,9 @@ function executeEffect(eff: OpeningEffect, keepEditFocus = false): void {
           }
         }
         return;
+      }
+      if (eff.kind === "explicit-mode" && eff.outcome === "failed" && eff.message === VIEW_GONE) {
+        runHook(h => h.onReopenFailed(VIEW_GONE, undefined, meta.atom.id), meta.still);
       }
       if (eff.kind === "open-in" && meta.resolveOpenIn) {
         const resolve = meta.resolveOpenIn;

@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
+import { assertAllowedSend, chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -38,6 +38,24 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     expect(() => requireChromeInCi(null, "missing chrome", { CI: "true" })).toThrow("missing chrome");
   });
 
+  test("assertAllowedSend refuses Emulation.setTouchEmulationEnabled on finePointer pages", () => {
+    expect(() => assertAllowedSend(true, "Emulation.setTouchEmulationEnabled")).toThrow("open a separate page");
+    expect(() => assertAllowedSend(false, "Emulation.setTouchEmulationEnabled")).not.toThrow();
+    expect(() => assertAllowedSend(true, "Emulation.setEmulatedMedia")).not.toThrow();
+  });
+
+  test("openChrome({ finePointer: true }).send refuses Emulation.setTouchEmulationEnabled", async () => {
+    const chrome = chromeOf();
+    requireChromeInCi(chrome, "chrome.test.ts: CI has no Chrome to verify finePointer guard");
+    if (chrome === null) return;
+    const page = await openChrome(chrome, { finePointer: true });
+    try {
+      await expect(page.send("Emulation.setTouchEmulationEnabled", { enabled: false })).rejects.toThrow("open a separate page");
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   test("the port Chrome says is taken, also where its file never comes; one that ends says why; what opens Chrome gives it the time", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-fake-chrome-"));
     try {
@@ -54,7 +72,11 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       } finally {
         await pages.stop(true);
       }
-      await expect(openChrome(fake("ends", 'echo "no display" >&2; exit 3'))).rejects.toThrow("Chrome did not start (it ended with 3): no display");
+      await expect(openChrome(fake("ends", 'echo "no display" >&2; exit 3'))).rejects.toThrow(/^Chrome did not start \(it ended with 3; it first spoke after \d+\.\d s\): no display$/);
+      await expect(openChrome(fake("mute", "exec sleep 30"), { startPatience: 300 })).rejects.toThrow("Chrome did not start (no port in 0.3 s; it said nothing): ");
+      const began = performance.now();
+      await expect(openChrome(fake("deaf", "trap '' TERM; sleep 30 & echo deaf >&2; wait; sleep 30"), { startPatience: 300 })).rejects.toThrow("deaf");
+      expect(performance.now() - began).toBeLessThan(15_000);
       const argsFile = join(folder, "argv.txt");
       await expect(openChrome(fake("argv", `printf '%s\\n' "$@" > "${argsFile}"; echo "bye" >&2; exit 3`))).rejects.toThrow("bye");
       const argv = readFileSync(argsFile, "utf8").split("\n");

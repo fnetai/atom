@@ -3,7 +3,65 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { focusViewTitle } from "../live";
+import { sheetOpener } from "../state";
 import { Button } from "./components";
+
+export function captureSheetOpener(): { el: HTMLElement | null; rowId: string | null } {
+  const remembered = sheetOpener.current;
+  sheetOpener.current = null;
+  const active = document.activeElement;
+  const isEl = (x: Element | null): x is HTMLElement =>
+    x !== null && x !== document.body && x !== document.documentElement && x instanceof HTMLElement;
+  const el = isEl(active) ? active : isEl(remembered) ? remembered : null;
+  const rowId = el?.closest("[data-live-id]")?.getAttribute("data-live-id") ?? null;
+  return { el, rowId };
+}
+
+/** Whether something other than the page itself and the closing `dialog` has the focus. */
+const focusIsTaken = (dialog: HTMLElement | null): boolean => {
+  const active = document.activeElement;
+  return (
+    active !== null &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !(dialog !== null && dialog.contains(active))
+  );
+};
+
+export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: string | null }, dialog: HTMLElement | null): void {
+  if (focusIsTaken(dialog)) return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  const fallback = (): void => {
+    if (saved.rowId !== null) {
+      const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(saved.rowId)}"]`);
+      if (row !== null && row.isConnected && row.closest("[inert]") === null) {
+        row.focus();
+        if (document.activeElement === row) return;
+      }
+    }
+    // What closed the sheet may give the focus to a control of its own (Rename, the made folder): the
+    // title takes it only where nothing else has it then.
+    focusViewTitle(() => focusIsTaken(dialog));
+  };
+  const focusTarget = (el: HTMLElement | null): boolean => {
+    if (el === null || !el.isConnected) return false;
+    if (el.closest("[inert]") !== null) {
+      queueMicrotask(() => {
+        if (document.querySelector("dialog[open]") !== null) return;
+        if (el.isConnected && el.closest("[inert]") === null) {
+          el.focus();
+          if (document.activeElement === el) return;
+        }
+        fallback();
+      });
+      return true;
+    }
+    el.focus();
+    return document.activeElement === el;
+  };
+  if (focusTarget(saved.el)) return;
+  fallback();
+}
 
 /** What a sheet's action is: its word, whether it may be pressed, whether it deletes, whether its answer is on its way (MK11). */
 export interface SheetAction {
@@ -29,7 +87,7 @@ export function Sheet({
   title,
   onClose,
   children,
-  shown,
+  titleHidden,
   under,
   cancel,
   primary,
@@ -43,7 +101,8 @@ export function Sheet({
   title: ComponentChildren;
   onClose: () => void;
   children?: ComponentChildren;
-  shown?: boolean;
+  /** Hides the visible heading on non-danger sheets that draw their own heading or list label. */
+  titleHidden?: boolean;
   /** A line under the title: where it acts (MK3). */
   under?: ComponentChildren;
   cancel?: string;
@@ -77,7 +136,7 @@ export function Sheet({
     else shown.focus();
   };
   useLayoutEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
+    const saved = captureSheetOpener();
     const shown = dialog.current;
     if (shown === null) return;
     if (!shown.open) shown.showModal();
@@ -109,8 +168,7 @@ export function Sheet({
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
       if (shown.open) shown.close();
-      if (before !== null && before.isConnected) before.focus();
-      else focusViewTitle();
+      restoreSheetOpener(saved, shown);
     };
   }, []);
   useLayoutEffect(() => {
@@ -127,7 +185,7 @@ export function Sheet({
   };
   const content = (
     <>
-      {shown ? <h2 class="sheet-title">{title}</h2> : null}
+      {!titleHidden || danger ? <h2 class="sheet-title">{title}</h2> : null}
       {under ? <p class="sheet-under">{under}</p> : null}
       {head ? <div class="sheet-head">{head}</div> : null}
       <div class="sheet-body">{children}</div>

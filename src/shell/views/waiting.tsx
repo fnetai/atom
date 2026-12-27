@@ -41,11 +41,11 @@ import {
   List,
   LiveBanner,
   Pane,
-  Row,
   Section,
   TopBar,
   Waiting as Spinner,
 } from "../ui/components";
+import { Row } from "../ui/row";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";

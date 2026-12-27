@@ -14,6 +14,7 @@ import {
   captureActionPress,
   changeable,
   focusRow,
+  listedOf,
   loadChangingActions,
   selectionTargets,
   tell,
@@ -25,9 +26,11 @@ import {
 } from "./changing";
 export { actionDialog, atomMenu, type ActionDialogState, type AtomActionTarget, type AtomMenuState };
 import { isFolder, isProtectedFolder, readable } from "./kinds";
+import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { atomsOpen, chosenAtom, chosenId, me, notice, way, type App, type AtomSeen } from "./state";
+import { atomsOpen, chosenAtom, chosenId, me, notice, pendingOpenMode, way, type App, type AtomSeen } from "./state";
+import { atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
 import { asWords } from "./wording";
 
@@ -160,7 +163,17 @@ export function closeAtomMenu(restoreFocus = false, recoverFocus = false): void 
   const prev = atomMenu.value;
   atomMenu.value = null;
   if (restoreFocus && prev?.returnFocus && prev.returnFocus.isConnected) {
-    prev.returnFocus.focus({ preventScroll: true });
+    const target = prev.returnFocus;
+    const focusNow = () => {
+      if (target.isConnected && document.querySelector("dialog[open]") === null) {
+        target.focus({ preventScroll: true });
+      }
+    };
+    if (document.querySelector("dialog[open]") !== null) {
+      setTimeout(focusNow);
+    } else {
+      focusNow();
+    }
     return;
   }
   if (recoverFocus) {
@@ -263,13 +276,14 @@ async function resolveCaps(target: AtomActionTarget, wantApps: boolean): Promise
   const changeOk = !protectedDir && changeable(path);
   const parentId = parent?.id ?? atom.parent_id ?? null;
 
-  const [editOk, deleteOk, shareOk, parentCreateOk, appsList] = await Promise.all([
+  const [editOk, deleteOk, shareOk, parentCreateOk, appsResult] = await Promise.all([
     changeOk ? can(atom.id, "atom.edit") : Promise.resolve(false),
     changeOk ? can(atom.id, "atom.delete") : Promise.resolve(false),
     changeOk ? can(atom.id, "atom.share") : Promise.resolve(false),
     changeOk && parentId !== null ? can(parentId, "atom.create") : Promise.resolve(false),
     wantApps && canRead && !isFolder(atom) && !protectedDir ? resolveAppsForAtom(atom) : Promise.resolve([] as App[]),
   ]);
+  const appsList = Array.isArray(appsResult) ? appsResult : [];
 
   return {
     canOpen: canRead && !protectedDir,
@@ -384,10 +398,22 @@ export async function executeCopyLink(atom: AtomSeen): Promise<void> {
 export async function executeOpenWith(target: AtomActionTarget, app: App): Promise<void> {
   const parentPath = target.path.slice(0, -1);
   if (atomsWide.value) {
-    selectAtom(target.atom, { parentPath });
-    atomsOpen.value = true;
-    const err = await openContentMode(target.atom, "read", app);
-    if (err) notice.value = { text: err, tone: "failure" };
+    if (atomsView.value === "explorer" && !atomsOpen.value) {
+      pendingOpenMode.value = { id: target.atom.id, mode: "read", app };
+      selectAtom(target.atom, { parentPath, immediate: true });
+      return;
+    }
+    if (atomsOpen.value && chosenId.value === target.atom.id) {
+      const err = await openContentMode(target.atom, "read", app);
+      if (err) notice.value = { text: err, tone: "failure" };
+      return;
+    }
+    // List, Tiles, Columns, or switching atoms from Open: push a real history step so Back returns to the list one came from.
+    if (parentPath.length > 0 && way.value.at(-1)?.id !== parentPath.at(-1)?.id) {
+      selectAtom(target.atom, { parentPath });
+    }
+    pendingOpenMode.value = { id: target.atom.id, mode: "read", app };
+    openAtom(target.atom, parentPath);
   } else {
     const res = await openIn(app, target.atom, undefined, "read");
     if (res.kind === "failed") notice.value = { text: res.message, tone: "failure" };
@@ -532,6 +558,9 @@ export async function executeMoveToBin(
       const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
       const failures: string[] = [];
       let steppedUpTarget: AtomActionTarget | null = null;
+      const firstParentId = targets[0]?.path.at(-2)?.id ?? targets[0]?.atom.parent_id ?? null;
+      const beforeIds = firstParentId !== null ? (listedOf.get(firstParentId) ?? []).map(a => a.id) : [];
+      const removedIds = new Set<string>();
 
       for (const target of targets) {
         if (!active.still()) return;
@@ -540,6 +569,7 @@ export async function executeMoveToBin(
         if (!active.still()) return;
         if ("bin" in res) {
           binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
+          removedIds.add(target.atom.id);
           tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
           if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
             steppedUpTarget = target;
@@ -570,8 +600,32 @@ export async function executeMoveToBin(
           steppedUpTarget.path.slice(0, -1) as AtomSeen[],
         );
       } else if (binned.length > 0) {
-        // MK9: keep keyboard focus on the surviving neighbour row (or the pane when the folder is now empty), never body.
-        focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+        // MK9, PA7: keep keyboard focus on the surviving neighbour (phone "…" button, desktop row), or pane/title when empty.
+        const phoneFallbackId = (() => {
+          if (atomsWide.value || firstParentId === null || beforeIds.length === 0) return null;
+          const firstRemoved = targets.find(
+            t => removedIds.has(t.atom.id) && (t.path.at(-2)?.id ?? t.atom.parent_id ?? null) === firstParentId,
+          );
+          if (firstRemoved === undefined) return null;
+          const remaining = (listedOf.get(firstParentId) ?? []).filter(a => !removedIds.has(a.id)).map(a => a.id);
+          return nextSurvivingId(firstRemoved.atom.id, beforeIds, remaining);
+        })();
+        const phoneTitleFallback = () =>
+          document.querySelector(".phone-folder-title") !== null ? ".phone-folder-title" : "[data-main], .main .top-bar-title";
+        if (!atomsWide.value && phoneFallbackId !== null) {
+          const targetId = phoneFallbackId;
+          setTimeout(() => {
+            const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
+            const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
+            if (dots) dots.focus({ preventScroll: false });
+            else if (row) row.focus({ preventScroll: false });
+            else focusRow(null, phoneTitleFallback());
+          });
+        } else if (!atomsWide.value) {
+          focusRow(null, phoneTitleFallback());
+        } else {
+          focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+        }
       }
       if (binned.length > 0) {
         showBinToast(binned);

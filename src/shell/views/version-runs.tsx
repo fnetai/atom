@@ -267,7 +267,6 @@ function VersionRunsSheet({
   return (
     <Sheet
       title={currentRuns === false ? "Let version run" : "Edit runs & secrets"}
-      shown
       under={
         <bdi dir="auto">
           {plainShown(scope)}/{plainShown(entry)} {plainShown(versionName)}
@@ -447,7 +446,6 @@ function StopRunningSheet({
   return (
     <Sheet
       title="Stop running this version?"
-      shown
       under={
         <bdi dir="auto">
           {plainShown(scope)}/{plainShown(entry)} {plainShown(versionName)}

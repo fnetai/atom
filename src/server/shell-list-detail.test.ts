@@ -184,3 +184,117 @@ render(<Harness />, document.getElementById("root")!);
     expect(await page!.evaluate<boolean>(`document.querySelector(".ld-phone-detail-pane .ld-detail-sentence") === null`)).toBe(true);
   }, 30_000);
 });
+
+describe("shared late focus rule (PA7, UX4)", () => {
+  test("refuses focus move when a dialog/modal is open, a field is focused, user moved focus, or keys scrolled", async () => {
+    const { installShellGlobals } = await import("./testing/shell-globals");
+    class FakeEl {
+      tagName: string;
+      isContentEditable: boolean;
+      constructor(tag = "DIV", editable = false) {
+        this.tagName = tag;
+        this.isContentEditable = editable;
+      }
+    }
+    let hasDialog = false;
+    let active: FakeEl | null = null;
+    const body = new FakeEl("BODY");
+    const docEl = new FakeEl("HTML");
+    const prevHtml = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+    Object.defineProperty(globalThis, "HTMLElement", { value: FakeEl, configurable: true, writable: true });
+    const restoreGlobals = installShellGlobals({
+      document: {
+        body,
+        documentElement: docEl,
+        get activeElement() {
+          return active;
+        },
+        querySelector: (sel: string) => (sel === "dialog[open]" && hasDialog ? {} : null),
+      },
+    });
+    const LATE_MOD = "../shell/late-focus.ts";
+    const ANNOUNCE_MOD = "../shell/announce.ts";
+    const STATE_MOD = "../shell/state.ts";
+    const { canApplyLateFocus } = (await import(LATE_MOD)) as {
+      canApplyLateFocus: (opts?: {
+        allowed?: (el: unknown) => boolean;
+        blocked?: (el: unknown) => boolean;
+        fromStart?: boolean;
+        scrolledByKeys?: () => boolean;
+      }) => boolean;
+    };
+    const { sheetOpen } = (await import(ANNOUNCE_MOD)) as { sheetOpen: { value: unknown } };
+    const { asking, finding, forget, lateFocusOrigin, pendingFocusChosen, pendingFocusListDetail } = (await import(STATE_MOD)) as {
+      asking: { value: unknown };
+      finding: { value: boolean };
+      forget: () => void;
+      lateFocusOrigin: { current: unknown };
+      pendingFocusChosen: { value: boolean };
+      pendingFocusListDetail: { value: boolean };
+    };
+    try {
+      active = body;
+      expect(canApplyLateFocus()).toBe(true);
+      expect(canApplyLateFocus({ scrolledByKeys: () => true })).toBe(false);
+
+      hasDialog = true;
+      expect(canApplyLateFocus()).toBe(false);
+      hasDialog = false;
+
+      finding.value = true;
+      expect(canApplyLateFocus()).toBe(false);
+      finding.value = false;
+
+      sheetOpen.value = { sheet: "rename", of: "a1" };
+      expect(canApplyLateFocus()).toBe(false);
+      sheetOpen.value = null;
+
+      asking.value = { app: { id: "app", scope: "@a", name: "n", version: "1.0.0", grants: [] }, atom: { id: "x", name: "x", type: "atom" }, parent: undefined, rev: 1 };
+      expect(canApplyLateFocus()).toBe(false);
+      asking.value = null;
+
+      active = new FakeEl("INPUT");
+      expect(canApplyLateFocus()).toBe(false);
+
+      active = new FakeEl("DIV", true);
+      expect(canApplyLateFocus()).toBe(false);
+
+      const sidebarBtn = new FakeEl("BUTTON");
+      const allowedBtn = new FakeEl("BUTTON");
+      const detailBtn = new FakeEl("BUTTON");
+      active = sidebarBtn;
+      expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(false);
+      // Still on the element focused before navigation began -> allowed (UX4 Back to Settings/You).
+      lateFocusOrigin.current = sidebarBtn;
+      expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(true);
+      expect(canApplyLateFocus({ fromStart: false, allowed: el => el === allowedBtn })).toBe(false);
+      // User moved focus to another control during wait -> refused.
+      active = new FakeEl("BUTTON");
+      expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(false);
+      // Detail pane is always blocked even if focus started there.
+      lateFocusOrigin.current = detailBtn;
+      active = detailBtn;
+      expect(canApplyLateFocus({ blocked: el => el === detailBtn })).toBe(false);
+      lateFocusOrigin.current = null;
+      active = allowedBtn;
+      expect(canApplyLateFocus({ allowed: el => el === allowedBtn })).toBe(true);
+
+      // Sign-out clears pending late-focus flags and origin.
+      lateFocusOrigin.current = sidebarBtn;
+      pendingFocusChosen.value = true;
+      pendingFocusListDetail.value = true;
+      forget();
+      expect(pendingFocusChosen.value).toBe(false);
+      expect(pendingFocusListDetail.value).toBe(false);
+      active = sidebarBtn;
+      expect(canApplyLateFocus()).toBe(false);
+    } finally {
+      sheetOpen.value = null;
+      finding.value = false;
+      asking.value = null;
+      restoreGlobals();
+      if (prevHtml) Object.defineProperty(globalThis, "HTMLElement", prevHtml);
+      else delete (globalThis as Record<string, unknown>).HTMLElement;
+    }
+  });
+});

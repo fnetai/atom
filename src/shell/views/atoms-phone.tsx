@@ -24,9 +24,11 @@ import {
   siblingNavOf,
 } from "../atoms-store";
 import { plainShown } from "../changing";
+import { VIEW_GONE } from "../common-words";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
+import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
 import { putBackPane } from "../panes-back";
@@ -250,10 +252,14 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           </div>
         ) : state.kind === "failed" && state.atom.id === atom.id ? (
           <Pane id={`phone:failed:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); scheduleExplorerContent(atom, true); } }}>
-              {state.message}
-            </Banner>
-            <Inspector key={atom.id} atom={atom} path={atomPath} stacked hideOpen />
+            {state.message === VIEW_GONE ? (
+              <Banner tone="info">{state.message}</Banner>
+            ) : (
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); focusViewTitle(); scheduleExplorerContent(atom, true); } }}>
+                {state.message}
+              </Banner>
+            )}
+            <Inspector key={atom.id} atom={atom} path={atomPath} stacked hideOpen hideAppsFailure />
           </Pane>
         ) : state.kind === "no-app" && state.atom.id === atom.id ? (
           <Pane id={`phone:info:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">

@@ -15,12 +15,13 @@ import { putBack } from "../panes-back";
 import { remoteSignOut } from "../session";
 import { finding, openFind, scrollTo, tries, vaultSecret } from "../state";
 import { Badge } from "../ui/badge";
-import { AlertIcon, Banner, Button, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
+import { AlertIcon, Banner, Button, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Row } from "../ui/row";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { PickerField } from "../ui/form-controls";
-import { VaultIcon } from "../ui/icons";
+import { VaultIcon } from "../ui/vault-icon";
 import { columns, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { ListSplit } from "../ui/split";
@@ -240,7 +241,6 @@ function NewSecretSheet({
   return (
     <Sheet
       title="New secret"
-      shown
       cancel="Cancel"
       focus="field"
       primary={{ label: retry ? "Try again" : "Save secret", onClick: () => void submit(), busy }}
@@ -397,7 +397,6 @@ function NewVersionSheet({
   return (
     <Sheet
       title="New version"
-      shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel="Cancel"
       focus="field"
@@ -517,7 +516,6 @@ function DeleteSecretSheet({
         </>
       }
       label={`Delete “${asShown(secret.name)}”?`}
-      shown
       cancel="Cancel"
       primary={{ label: retry ? "Try again" : "Delete", danger: true, onClick: () => void submit(), busy }}
       onClose={closeClean}
@@ -615,7 +613,6 @@ function DeleteVersionSheet({
   return (
     <Sheet
       title={`Remove version ${version}?`}
-      shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel="Cancel"
       primary={{ label: retry ? "Try again" : "Remove", danger: true, onClick: () => void submit(), busy }}
@@ -1000,7 +997,6 @@ function RevealSecretSheet({
   return (
     <Sheet
       title={title}
-      shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel={cancel}
       focus="cancel"
@@ -1447,7 +1443,7 @@ function BindSecretSheet({
   ];
 
   return (
-    <Sheet title={title} shown under={under} cancel={cancel} primary={primary} onClose={closeClean}>
+    <Sheet title={title} under={under} cancel={cancel} primary={primary} onClose={closeClean}>
       <div class="vault-sheet-fields">
         {loadState.status === "loading" ? (
           <Waiting label="Loading versions" />
@@ -1664,7 +1660,6 @@ function UnbindSecretSheet({
         </>
       }
       label={`Unbind “${asShown(binding.name)}”?`}
-      shown
       under={
         <>
           <bdi dir="auto">{plainShown(binding.entry)}</bdi> <bdi dir="auto">{plainShown(binding.version)}</bdi> ·{" "}

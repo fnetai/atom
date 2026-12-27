@@ -3,7 +3,8 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { AlertIcon, CheckIcon, Chevron, List } from "./components";
+import { AlertIcon, Chevron, List } from "./components";
+import { CheckIcon } from "./row";
 import { Sheet } from "./sheet";
 
 export interface ChoiceOption {
@@ -231,7 +232,7 @@ export function PickerField({
         ) : null}
       </span>
       {open ? (
-        <Sheet title={<bdi dir="auto">{sheetTitle}</bdi>} label={sheetTitle} shown tall cancel="Cancel" onClose={() => setOpen(false)}>
+        <Sheet title={<bdi dir="auto">{sheetTitle}</bdi>} label={sheetTitle} tall cancel="Cancel" onClose={() => setOpen(false)}>
           <List label={sheetTitle} inset>
             {optional ? (
               <li class="row-item">

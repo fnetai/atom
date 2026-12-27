@@ -59,6 +59,12 @@ const PATIENCE = 15_000;
 /** How long starting Chrome, its first commands, and its first page loads may take (under the 60 s test limit). */
 export const START_PATIENCE = 45_000;
 
+/**
+ * How long the first Chrome of a machine may take. A runner that is made anew for every job starts
+ * each job with a browser that was never opened on it: the preflight pays that once, before the tests.
+ */
+export const FIRST_START_PATIENCE = 180_000;
+
 /** Remaining startup patience in ms since Chrome was spawned, never less than PATIENCE. */
 export function patienceAt(sinceStart: number): number {
   return Math.max(PATIENCE, START_PATIENCE - sinceStart);
@@ -113,16 +119,29 @@ export async function terminateChromeProcess(
 }
 
 /**
+ * Refuses `Emulation.setTouchEmulationEnabled` on a page opened with `{ finePointer: true }`:
+ * on headless Linux Chrome that permanently flips `(hover: none)` to true afterwards.
+ */
+export function assertAllowedSend(finePointer: boolean, method: string): void {
+  if (finePointer && method === "Emulation.setTouchEmulationEnabled") {
+    throw new Error(
+      "Do not call Emulation.setTouchEmulationEnabled on a page opened with { finePointer: true } (on Linux it flips (hover: none) permanently); open a separate page with openChrome(chrome) for touch checks.",
+    );
+  }
+}
+
+/**
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
-export async function openChrome(chrome: string, opts: { finePointer?: boolean } = {}): Promise<Page> {
+export async function openChrome(chrome: string, opts: { finePointer?: boolean; startPatience?: number } = {}): Promise<Page> {
   const caller =
     new Error().stack
       ?.split("\n")
       .slice(2)
       .find(l => !l.includes("/testing/chrome.ts"))
       ?.trim() ?? "unknown";
+  const startPatience = opts.startPatience ?? START_PATIENCE;
   const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
@@ -140,9 +159,13 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
   const process_ = spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
   // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
   let said = "";
+  let firstSaid: number | undefined;
   const hearing = (async () => {
     const decoder = new TextDecoder();
-    for await (const piece of process_.stderr) said += decoder.decode(piece, { stream: true });
+    for await (const piece of process_.stderr) {
+      firstSaid ??= performance.now() - began;
+      said += decoder.decode(piece, { stream: true });
+    }
   })();
   let ended = false;
   // Best-effort cleanup for normal process exits or uncaught errors where `afterAll` did not run;
@@ -189,12 +212,15 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
     };
     // A runner that starts many at once can take its time.
     let port = "";
-    while ((port = portOf()) === "" && process_.exitCode === null && performance.now() - began < START_PATIENCE) await Bun.sleep(50);
+    while ((port = portOf()) === "" && process_.exitCode === null && performance.now() - began < startPatience) await Bun.sleep(50);
     if (port === "") {
-      const why = process_.exitCode === null ? `no port in ${START_PATIENCE / 1000} s` : `it ended with ${process_.exitCode}`;
-      process_.kill();
-      await hearing;
-      throw new Error(`Chrome did not start (${why}): ${said.trim().slice(-2000)}`);
+      const why = process_.exitCode === null ? `no port in ${startPatience / 1000} s` : `it ended with ${process_.exitCode}`;
+      // One that hangs may not hold who waits for it: it is ended for good, and its last words get a second.
+      await end();
+      await Promise.race([hearing, Bun.sleep(1000)]);
+      // When it first spoke tells a Chrome that was slow to start from one that started and then hung.
+      const spoke = firstSaid === undefined ? "it said nothing" : `it first spoke after ${(firstSaid / 1000).toFixed(1)} s`;
+      throw new Error(`Chrome did not start (${why}; ${spoke}): ${said.trim().slice(-2000)}`);
     }
     const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages", patienceAt(performance.now() - began))).json()) as { type: string; webSocketDebuggerUrl: string }[];
     const target = targets.find(target => target.type === "page");
@@ -229,8 +255,13 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
       waiting.clear();
       for (const done of loaded.splice(0)) done.reject(gone);
     };
-    const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
-      within(
+    const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+      try {
+        assertAllowedSend(opts.finePointer === true, method);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      return within(
         new Promise<any>((resolve, reject) => {
           const n = ++id;
           waiting.set(n, { resolve, reject });
@@ -240,6 +271,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
         typeof params.expression === "string" ? `${method} (${params.expression.replace(/\s+/g, " ").slice(0, 160)})` : method,
         patienceAt(performance.now() - began),
       );
+    };
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -306,6 +338,14 @@ export async function nextFrames(page: Page, count = 2): Promise<void> {
   );
 }
 
+/** Presses the shell's Find shortcut as this browser's system has it: ⌘K on a Mac, Ctrl+K elsewhere (`isMac` in `src/shell/views/shell.tsx`). */
+export async function pressFindKey(page: Page): Promise<void> {
+  const mac = await page.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+  const key = { key: "k", code: "KeyK", modifiers: mac ? 4 : 2, windowsVirtualKeyCode: 75 };
+  await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
 /**
  * Sets the emulated viewport metrics and waits until `window.innerWidth` matches `width`,
  * `ready` evaluates truthy in the page (identifying the new layout, e.g. after a lazy view chunk
@@ -352,6 +392,39 @@ export async function clickWhen(
     }
   }
   return false;
+}
+
+/**
+ * Presses the element `findExpression` gives with a real mouse press. What a page still loads can move the element
+ * between measuring it and the press, or between press and release: what lands elsewhere is kept from the page, and
+ * the press is made again until its click arrives.
+ */
+export async function pressMouse(page: Page, findExpression: string, opts: { timeoutMs?: number } = {}): Promise<void> {
+  const aim = `(() => {
+    const el = (${findExpression});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return null;
+    const kinds = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+    let clicked = false;
+    const watch = event => {
+      const inside = event.target instanceof Node && el.contains(event.target);
+      if (inside && event.type === "click") clicked = true;
+      if (!inside) { event.preventDefault(); event.stopImmediatePropagation(); }
+    };
+    for (const kind of kinds) window.addEventListener(kind, watch, true);
+    window.__pressed = () => { for (const kind of kinds) window.removeEventListener(kind, watch, true); return clicked; };
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`;
+  for (const end = Date.now() + (opts.timeoutMs ?? 5_000); Date.now() < end; await Bun.sleep(25)) {
+    const at = await page.evaluate<{ x: number; y: number } | null>(aim);
+    if (at === null) continue;
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await page.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+    }
+    if (await page.evaluate<boolean>(`window.__pressed()`)) return;
+  }
+  throw new Error(`pressMouse: no click arrived at ${findExpression}`);
 }
 
 /**

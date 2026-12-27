@@ -32,11 +32,13 @@ queries:
   - "How do I test installing avioos?"
   - "How do I write a browser test for the shell?"
   - "clickWhen"
+  - "pressMouse"
   - "resize(page, viewport, ready)"
   - "testSettings"
   - "timer-wait"
   - "scripts/ci/hygiene.test.ts"
   - "wait-then-click on … — use clickWhen()"
+  - "the element can move between measuring and the press: use pressMouse()"
   - "raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)"
   - "a beforeEach/afterEach hook timed out for this test"
   - "Which test failed in preflight?"
@@ -130,7 +132,7 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 - **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome), and `scripts/ci/changelog.ts` verifies RT10 changelog fragments (`changes/<issue-or-pr>.md`, refusing direct `CHANGELOG.md` edits on feature PRs and requiring a fragment or `no-changelog`/`Changelog: none` opt-out for user-visible paths). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md` and `changes/*.md`, `changes/README.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
 - **In the merge queue (`merge_group`), nightly (`schedule`), and on demand (`workflow_dispatch`)**: the full tier runs on Ubuntu and macOS (`ATOM_TEST_TIER=full`: typecheck, every test across every store format and Chrome, `bun bench/targets.ts 3`, and DI14's idle bound `bun run build` + `bun scripts/check-idle.ts --bin ./avioos`). A failure on `main` (`schedule` or `workflow_dispatch`) opens or updates a `main-red` issue (RT4). macOS runs on `macos-26` (or `vars.RUNNER_MACOS` when set), matching the macOS 26 (Tahoe) Apple silicon floor (A56).
 
-Before opening a pull request, run the full local preflight across macOS and Linux Docker in parallel (every PR body carries the printed `Preflight PASS (...)` summary line so the merge queue confirms rather than discovers). When it fails, it lists each failed test with its file and first error, and the path of a log kept in this machine's temporary folder.
+Before opening a pull request, run the full local preflight across macOS and Linux Docker in parallel (every PR body carries the printed `Preflight PASS (...)` summary line so the merge queue confirms rather than discovers). When it fails, it lists each failed test with its file and first error, and the path of a log kept in this machine's temporary folder. Before the tests it opens and closes Chrome once and prints how long that took (`first Chrome answered after …`): the macOS runner is made anew for every job, so its first Chrome is slower than any test should wait for.
 
 ```sh
 bun install --frozen-lockfile
@@ -160,10 +162,11 @@ the contract and the measurement pass on it first.
 The helpers are in `src/server/testing/`.
 - **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
 - **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
+- **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (**+ New** appears when its permission answer comes); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
 - **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
 - **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.
 
-`scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
+`scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the mouse press and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
 
 ## Related
 

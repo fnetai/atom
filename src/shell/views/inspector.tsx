@@ -5,19 +5,20 @@
 // Show source on folders), destructive Delete at the foot, and quiet Show source last on non-file
 // documents (omitted on atom.file*). Listed-not-got atoms (W7) show minimal Info alone.
 
-import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeWireJson } from "../../shared/shown";
 import { api } from "../api";
 import { changeable, plainShown, useHeld } from "../changing";
+import { VIEW_GONE } from "../common-words";
 import { DIRECTORY, iconKindOf, isFolder, kindLabelOf, protectedAppOf, protectedUrnOf, readable } from "../kinds";
+import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { nameOf, userNameOf } from "../names";
 import { openIn, resolveAppsForAtom } from "../opening";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
-import { Banner, Button, Chevron, List, Row, Section } from "../ui/components";
-import { ensureCss } from "../ui/css";
+import { Banner, Button, Chevron, List, Section } from "../ui/components";
+import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
 import { columns } from "../ui/layout";
@@ -34,28 +35,10 @@ export interface Inside {
 }
 
 /** VT11: lazily loaded Flow runs & secrets panel for registry version atoms (`registry/@scope/entry/<version>`). */
-let cachedVersionRuns: ComponentType<{ scope: string; entry: string; version: AtomSeen }> | null = null;
-function LazyVersionRuns(props: { scope: string; entry: string; version: AtomSeen }) {
-  const [Comp, setComp] = useState<ComponentType<{ scope: string; entry: string; version: AtomSeen }> | null>(() => cachedVersionRuns);
-  useEffect(() => {
-    if (cachedVersionRuns !== null) {
-      if (Comp === null) setComp(() => cachedVersionRuns);
-      return;
-    }
-    let gone = false;
-    void Promise.all([import("./version-runs"), ensureCss(vaultCss)]).then(
-      ([m]) => {
-        cachedVersionRuns = m.VersionRuns;
-        if (!gone) setComp(() => cachedVersionRuns);
-      },
-      () => {},
-    );
-    return () => {
-      gone = true;
-    };
-  }, []);
-  return Comp !== null ? <Comp {...props} /> : null;
-}
+const LazyVersionRuns = lazyPart<{ scope: string; entry: string; version: AtomSeen }>({
+  load: () => import("./version-runs").then(m => m.VersionRuns),
+  styles: [vaultCss],
+});
 
 /** Extracts `(scope, entry)` when `atom` is a registry version atom under `System → registry`. */
 function registryVersionOf(atom: AtomSeen, path: readonly AtomSeen[]): { scope: string; entry: string } | null {
@@ -121,6 +104,7 @@ export function Inspector({
   preview,
   hideOpen,
   hideTitle,
+  hideAppsFailure,
 }: {
   atom: AtomSeen;
   path?: readonly AtomSeen[];
@@ -130,6 +114,7 @@ export function Inspector({
   preview?: InspectorPreview;
   hideOpen?: boolean;
   hideTitle?: boolean;
+  hideAppsFailure?: boolean;
 }) {
   // UX17: source and technical "More" start closed for each atom (keyed synchronously by atom.id).
   const [sourceFor, setSourceFor] = useState<string | null>(null);
@@ -140,6 +125,9 @@ export function Inspector({
   const showMore = (open: boolean) => setMoreFor(open ? atom.id : null);
   const [fullAtom, setFullAtom] = useState<AtomSeen | null>(null);
   const [apps, setApps] = useState<App[]>([]);
+  const [appsFailure, setAppsFailure] = useState("");
+  const [appsGone, setAppsGone] = useState(false);
+  const [appsAttempt, setAppsAttempt] = useState(0);
   const [choosing, choose] = useState(false);
   const [failure, setFailure] = useState("");
   const [cut, setCut] = useState(true);
@@ -187,11 +175,28 @@ export function Inspector({
   useEffect(() => {
     if (!got || protectedUrn !== null) {
       setApps([]);
+      setAppsFailure("");
+      setAppsGone(false);
       return;
     }
     let gone = false;
+    setAppsFailure("");
+    setAppsGone(false);
     void resolveAppsForAtom(shown).then(found => {
-      if (!gone) setApps(found);
+      if (gone) return;
+      if (Array.isArray(found)) {
+        setApps(found);
+        setAppsFailure("");
+        setAppsGone(false);
+      } else if (found === "gone") {
+        setApps([]);
+        setAppsFailure("");
+        setAppsGone(true);
+      } else {
+        setApps([]);
+        setAppsGone(false);
+        setAppsFailure(found.failed);
+      }
     });
     // LV6, LV7: refresh apps available for this atom passively on `apps` or `reset` notices.
     const unsub = onLiveNotice(ev => {
@@ -200,6 +205,8 @@ export function Inspector({
         if (gone) return;
         const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(shown.id)}`, { passive: true });
         if (gone || !found.ok || !found.data) return;
+        setAppsFailure("");
+        setAppsGone(false);
         setApps(prev => (JSON.stringify(prev) === JSON.stringify(found.data!.apps) ? prev : found.data!.apps));
       });
     });
@@ -207,7 +214,7 @@ export function Inspector({
       gone = true;
       unsub();
     };
-  }, [shown.id, shown.type, got, protectedUrn]);
+  }, [shown.id, shown.type, got, protectedUrn, appsAttempt]);
   // Close the "Open with" sheet if no other apps remain after a live update.
   useEffect(() => {
     if (choosing && apps.length <= 1) choose(false);
@@ -406,6 +413,13 @@ export function Inspector({
         </p>
       ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {!hideAppsFailure && appsGone ? (
+        <Banner tone="info">{VIEW_GONE}</Banner>
+      ) : !hideAppsFailure && appsFailure ? (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => { focusViewTitle(); setAppsAttempt(n => n + 1); } }}>
+          {appsFailure}
+        </Banner>
+      ) : null}
       {protectedNote}
       {actions.group}
       {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={shown} /> : null}
@@ -528,7 +542,7 @@ export function Inspector({
       ) : null}
       {actions.sheets}
       {choosing ? (
-        <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>
+        <Sheet title="Open with" cancel="Cancel" onClose={() => choose(false)}>
           <List label="Open with" inset>
             {others.map(app => (
               <Row

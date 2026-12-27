@@ -12,6 +12,7 @@ import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { MACOS_CODESIGN, MACOS_LSREGISTER, notifyExecPathOf, notifyHelperPathOf } from "../../src/cli/bundle";
+import { chromeOf, FIRST_START_PATIENCE, openChrome } from "../../src/server/testing/chrome";
 import { discoverFormats } from "../ci/tier";
 import { assembleMacBundle, compileNotifyHelperCached } from "../release/build-macos-bundle";
 import {
@@ -61,6 +62,24 @@ function collectTestFiles(root: string): string[] {
   };
   walk(root);
   return found.sort();
+}
+
+/**
+ * Opens and closes this machine's Chrome once before the tests and says how long it took. On a runner
+ * made anew for the job it is the first Chrome ever opened there, which no test's limit should pay for.
+ * One that cannot start is left to the tests, which say so by name.
+ */
+async function openFirstChrome(os: PreflightOs): Promise<void> {
+  const chrome = chromeOf({ ...process.env, ATOM_TEST_TIER: "full" });
+  if (chrome === null) return;
+  const began = performance.now();
+  try {
+    const page = await openChrome(chrome, { startPatience: FIRST_START_PATIENCE });
+    note(os, `first Chrome answered after ${formatDuration(performance.now() - began)}`);
+    await page.close();
+  } catch (error) {
+    note(os, `first Chrome: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 async function runCmd(
@@ -223,6 +242,7 @@ async function main(): Promise<void> {
   const nonKernelFiles = collectTestFiles(REPO_ROOT);
   const shards = shardTestFiles(nonKernelFiles, suiteJobs);
   note(os, `running ${nonKernelFiles.length} non-kernel test files across ${shards.length} shard(s) (full + Chrome)...`);
+  await openFirstChrome(os);
   const tSuite = performance.now();
   const shardOutputs = await runPool(
     shards.map((files, idx) => ({ files, idx })),

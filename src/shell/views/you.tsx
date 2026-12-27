@@ -33,7 +33,8 @@ import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { useSystemUpdate } from "../update-data";
 import { createPasskeyResponse, webAuthnSupported, type CreationOptionsJson } from "../webauthn";
-import { locale, saidUntil, saidWhen } from "../when";
+import { locale, saidWhen } from "../when";
+import { saidUntil } from "../when-fully";
 import { said } from "../words";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./proof-fields";
@@ -273,7 +274,7 @@ function RemoveWaySheet({
   const [error, setError] = useState("");
 
   const label =
-    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey "${asShown(way.name || "Passkey")}"` : asShown(way.name || "this provider");
+    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey “${asShown(way.name || "Passkey")}”` : asShown(way.name || "this provider");
 
   const confirm = async () => {
     setIssue(undefined);
@@ -399,6 +400,7 @@ function AddPasskeySheet({ onClose, onAdded }: { onClose: () => void; onAdded: (
   return (
     <Sheet
       title="Add a passkey"
+      focus="field"
       onClose={onClose}
       cancel="Cancel"
       primary={{ label: "Create a passkey", busy, onClick: () => void add() }}

@@ -2,7 +2,7 @@
 
 import type { ComponentChildren } from "preact";
 import { ActivityIcon, AtomsIcon, Button, FolderIcon, SitesIcon, WaitingIcon } from "./components";
-import { VaultIcon } from "./icons";
+import { VaultIcon } from "./vault-icon";
 
 /** What a view says where it has nothing to show. */
 export function Empty({ children }: { children: ComponentChildren }) {

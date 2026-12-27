@@ -1,8 +1,30 @@
-// UX14, AS13: a time said in full, with its clock: what the inspector and an ask's view say,
-// apart from when.ts so that Home, which says neither, does not load them (SH4).
+// UX14, AS12, AS13, OW9: times said in full with their clock and future deadlines (`saidUntil`,
+// `saidUntilFully`), apart from when.ts so that Home's initial bundle does not load them (SH4).
 
-import { capital, locale, saidUntil, saidWhen } from "./when";
+import { capital, locale, saidWhen } from "./when";
 import { asWords } from "./wording";
+
+/**
+ * AS12: future deadline for a Waiting list row. Always says "Ends …" (or "Ending soon" when
+ * `<= now`) so future deadlines never look like past `saidWhen` timestamps.
+ */
+export function saidUntil(iso: string, now = new Date()): string {
+  const at = locale();
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const diff = then.getTime() - now.getTime();
+  if (diff <= 0) return "Ending soon";
+  if (diff < 60 * 60_000) return `Ends in ${Math.max(1, Math.ceil(diff / 60_000))} min`;
+  const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((day(then) - day(now)) / 86_400_000);
+  const time = then.toLocaleTimeString(at, { timeStyle: "short" });
+  if (days === 0) return `Ends today at ${time}`;
+  if (days === 1) return `Ends tomorrow at ${time}`;
+  if (days <= 6) return `Ends ${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
+  const dateOpts: Intl.DateTimeFormatOptions =
+    then.getFullYear() === now.getFullYear() ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" };
+  return `Ends ${then.toLocaleDateString(at, dateOpts)} at ${time}`;
+}
 
 /**
  * UX14: `iso` said in full, with its time: "Today at 21:20", "Yesterday at 23:20" by the

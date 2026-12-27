@@ -665,6 +665,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.evaluate(WATCH_MOVES.replace(".main .top-bar-title", ".phone-folder-title"));
       const tap = async (selector: string) => {
         const at = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        // mouse-at: the second tap comes while the page slides, within 100 ms; no time to press again
         for (const type of ["mousePressed", "mouseReleased"]) await page!.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
       };
       await page!.evaluate(`document.querySelectorAll(".atoms-phone-list .phone-atom-row").forEach(r => { if (r.querySelector(".phone-atom-name")?.textContent?.trim() === "sub") { r.id = "tap-sub"; r.scrollIntoView({ block: "center" }); } })`);

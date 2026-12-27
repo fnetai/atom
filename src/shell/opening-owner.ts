@@ -577,24 +577,32 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
     if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
     return;
   }
-  if (event.failedMessage !== undefined && active.kind === "reopen") {
+  if (event.failedMessage !== undefined) {
     clearCurrent(ctx, false);
-    const notDrawn = !drawnIsAtom(state, active.atomId);
-    if (notDrawn && state.drawn !== null) {
+    if (active.kind === "reopen") {
+      const notDrawn = !drawnIsAtom(state, active.atomId);
+      if (notDrawn && state.drawn !== null) {
+        closeDrawn(ctx, "closed");
+      }
+      if (notDrawn) {
+        clearWaitingPane(ctx);
+      } else if (state.pane.kind === "waiting") {
+        restoreDrawnPane(ctx);
+      }
+      emitSettled(ctx, active, "failed", event.failedMessage);
+      return;
+    }
+    if (state.drawn !== null && state.drawn.embedded) {
       closeDrawn(ctx, "closed");
     }
-    if (notDrawn) {
-      clearWaitingPane(ctx);
-    } else if (state.pane.kind === "waiting") {
-      restoreDrawnPane(ctx);
-    }
+    setPane(ctx, { kind: "failed", atomId: active.atomId, message: event.failedMessage });
     emitSettled(ctx, active, "failed", event.failedMessage);
     return;
   }
-  if (event.goneMessage !== undefined && active.kind === "reopen") {
+  if (event.goneMessage !== undefined) {
     clearCurrent(ctx, false);
     clearWaitingPane(ctx);
-    if (state.drawn !== null) {
+    if (active.kind === "reopen" ? state.drawn !== null : state.drawn !== null && state.drawn.embedded) {
       closeDrawn(ctx, "closed");
     }
     emitSettled(ctx, active, "failed", event.goneMessage);
@@ -787,6 +795,9 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
 
   if (active.kind === "explicit-mode" && outcome.kind === "unconsented") {
     state.standingAskAtomId = active.atomId;
+    if (active.mode === "read" && active.appId !== null && state.showingContent && state.chosenAtomId === active.atomId) {
+      state.heldWalk = { atomId: active.atomId, immediate: true };
+    }
   }
   if (state.drawn !== null && state.drawn.embedded) {
     closeDrawn(ctx, "closed");

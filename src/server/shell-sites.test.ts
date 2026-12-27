@@ -418,8 +418,96 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
       expect(await page!.press("Load more")).toBe(true);
       expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row-title").length === 107`)).toBe(true);
+      // Wait for Load more check to finish before cleanup
       expect(await page!.evaluate<boolean>(`![...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
     } finally {
+      await kernel.transaction(async tx => {
+        for (const id of extra) await tx.remove(id);
+      }, rootId);
+    }
+  }, 30_000);
+
+  test("UX4, UX5: wide Sites keeps host list mounted, scrolled, and focused when choosing a site with a held answer", async () => {
+    const kernel = atom!.kernel;
+    const gatewayId = (await kernel.byUrn("gateway"))!.id;
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const extra: Id[] = [];
+    await kernel.transaction(async tx => {
+      for (let i = 1; i <= 30; i++) {
+        extra.push((await tx.create({ parent_id: gatewayId, doc: { name: `keep-${String(i).padStart(2, "0")}.localhost`, type: "gateway.host" } })).id);
+      }
+    }, rootId);
+    try {
+      await as("root");
+      await page!.go(`${origin}/sites`);
+      expect(await page!.until(`document.querySelectorAll(".sites-list-pane .row").length >= 30`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const pane = document.querySelector(".sites-list-pane");
+        pane.scrollTop = 180;
+        window.__siteRowsBefore = [...document.querySelectorAll(".sites-list-pane .row")];
+        window.__siteListSawWaiting = false;
+        window.__releaseSite = null;
+        window.__siteFetchHits = 0;
+        const obs = new MutationObserver(() => {
+          if (document.querySelector(".sites-list-pane .waiting") || document.querySelector(".main > .waiting")) {
+            window.__siteListSawWaiting = true;
+          }
+        });
+        obs.observe(document.querySelector(".main"), { childList: true, subtree: true });
+        window.__stopSiteObs = () => obs.disconnect();
+        const orig = window.fetch.bind(window);
+        window.__origFetch = orig;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/v1/atoms/${extra[10]!}")) {
+            window.__siteFetchHits++;
+            await new Promise(r => { window.__releaseSite = r; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      const beforeScroll = await page!.evaluate<number>(`document.querySelector(".sites-list-pane").scrollTop`);
+      expect(beforeScroll).toBeGreaterThan(0);
+      await page!.evaluate(`(() => {
+        const btn = document.querySelector('.sites-list-pane [data-live-id="${extra[10]!}"]');
+        btn.focus();
+        btn.click();
+      })()`);
+      // Wait deterministically for the held navigation request and the detail pane's waiting state.
+      expect(await page!.until(`window.__siteFetchHits >= 1 && typeof window.__releaseSite === "function"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".sites-detail-pane .waiting") !== null`)).toBe(true);
+      const mid = await page!.evaluate<{ sameNodes: boolean; scrollTop: number; focusedId: string | null; listWaiting: boolean }>(`(() => {
+        const now = [...document.querySelectorAll(".sites-list-pane .row")];
+        const sameNodes = now.length === window.__siteRowsBefore.length && now.every((el, i) => el === window.__siteRowsBefore[i]);
+        return {
+          sameNodes,
+          scrollTop: document.querySelector(".sites-list-pane").scrollTop,
+          focusedId: document.activeElement?.getAttribute("data-live-id") ?? null,
+          listWaiting: window.__siteListSawWaiting,
+        };
+      })()`);
+      expect(mid.sameNodes).toBe(true);
+      expect(mid.scrollTop).toBe(beforeScroll);
+      expect(mid.focusedId).toBe(extra[10]!);
+      expect(mid.listWaiting).toBe(false);
+      await page!.evaluate(`window.__releaseSite(); window.fetch = window.__origFetch; window.__stopSiteObs();`);
+      expect(await page!.until(`location.pathname === "/sites/${extra[10]!}" && document.querySelector(".sites-detail-pane .waiting") === null`)).toBe(true);
+      const after = await page!.evaluate<{ sameNodes: boolean; scrollTop: number; focusedId: string | null; listWaiting: boolean }>(`(() => {
+        const now = [...document.querySelectorAll(".sites-list-pane .row")];
+        const sameNodes = now.length === window.__siteRowsBefore.length && now.every((el, i) => el === window.__siteRowsBefore[i]);
+        return {
+          sameNodes,
+          scrollTop: document.querySelector(".sites-list-pane").scrollTop,
+          focusedId: document.activeElement?.getAttribute("data-live-id") ?? null,
+          listWaiting: window.__siteListSawWaiting,
+        };
+      })()`);
+      expect(after.sameNodes).toBe(true);
+      expect(after.scrollTop).toBe(beforeScroll);
+      expect(after.focusedId).toBe(extra[10]!);
+      expect(after.listWaiting).toBe(false);
+    } finally {
+      await page!.evaluate(`if (window.__origFetch) window.fetch = window.__origFetch; window.__stopSiteObs?.();`);
       await kernel.transaction(async tx => {
         for (const id of extra) await tx.remove(id);
       }, rootId);

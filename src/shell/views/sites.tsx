@@ -12,7 +12,8 @@ import { plainShown } from "../announce";
 import { api, isRetryableStatus } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
 import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
-import { AlertIcon, Banner, Button, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
+import { AlertIcon, Banner, Button, List, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
+import { Row } from "../ui/row";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { ExternalIcon } from "../ui/icons";
 import { Crumbs } from "../ui/crumbs";
@@ -686,7 +687,7 @@ function chooseHost(host: AtomSeen, focus: boolean): void {
 }
 
 export function Sites() {
-  if (seeking.value) {
+  if (seeking.value && !columns.value) {
     return (
       <>
         <TopBar title="Sites" search={sideBar.value ? undefined : openFind} />
@@ -733,7 +734,9 @@ function WideSites() {
         }
       >
         <Pane id="sites:addresses" as="section" label={openHost ? openHost.name : "Site addresses"} print={openHost !== null} class="sites-detail-pane">
-          {openHost !== null ? (
+          {seeking.value ? (
+            <Waiting />
+          ) : openHost !== null ? (
             <HostAddresses key={openHost.id} host={openHost} />
           ) : hosts.state.status === "ready" && hosts.state.hosts.length > 0 ? (
             <Empty>Choose a site to see its addresses here.</Empty>

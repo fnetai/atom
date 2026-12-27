@@ -3,7 +3,7 @@
 // given a clock and a region; the browser draws it in shell-reading.test.ts.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { saidUntil } from "../shell/when";
+import { saidUntil } from "../shell/when-fully";
 import { askAttribution, askRowTime, saidDate, saidUntilFully, saidWhenFully } from "../shell/when-fully";
 import { asWords } from "../shell/wording";
 

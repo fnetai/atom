@@ -3,7 +3,8 @@
 
 import { Fragment, type ComponentChildren, type Ref } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { CheckIcon, Chevron } from "./components";
+import { Chevron } from "./components";
+import { CheckIcon } from "./row";
 import { CloseIcon, DotsIcon } from "./icons";
 
 export interface ActionMenuSubItem {

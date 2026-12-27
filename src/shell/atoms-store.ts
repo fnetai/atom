@@ -1210,7 +1210,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   if (pending !== null && pending.id === atom.id) {
     pendingOpenMode.value = null;
     if (pending.mode === "edit") requestFocusEditFrame(atom.id, pending.origin);
-    void openContentMode(atom, pending.mode, undefined, undefined, pending.caret);
+    void openContentMode(atom, pending.mode, pending.app, undefined, pending.caret);
     return;
   }
   changedWhileReading.value = null;
@@ -1339,12 +1339,10 @@ function clearReopenNotice(onlyFailure = false): void {
 }
 
 function focusAtomsFallback(): void {
-  if (atomsWide.value && !atomsOpen.value && !atomsBin.value && opened.value?.embedded !== false) requestFocusChosenRow();
-  else if (typeof document !== "undefined") {
-    setTimeout(() => {
-      const cur = document.activeElement;
-      if (!cur || cur === document.body || cur === document.documentElement) focusViewTitle();
-    });
+  if (atomsWide.value && !atomsOpen.value && !atomsBin.value && opened.value?.embedded !== false) {
+    requestFocusChosenRow();
+  } else {
+    focusViewTitle();
   }
 }
 
@@ -1365,7 +1363,8 @@ registerOpeningStoreHooks({
       const targetId = parent?.id ?? (mineOnly.value ? (levels.value?.mine?.id ?? null) : null);
       notice.value = { text: message, tone: "info" };
       void import("./address-routes").then(m => {
-        m.stepUpFromGone({ place: "atoms", id: targetId }, [], message, nextWay);
+        const gone = failedAtomId !== undefined ? [addressOf({ place: "atoms", id: failedAtomId })] : [];
+        m.stepUpFromGone({ place: "atoms", id: targetId }, gone, message, nextWay);
       });
       return;
     }

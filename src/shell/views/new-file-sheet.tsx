@@ -82,7 +82,6 @@ export function NewFileSheet({
   return (
     <Sheet
       title={title}
-      shown
       under={`In “${asShown(nameOf(folder))}”`}
       cancel="Cancel"
       focus="field"
