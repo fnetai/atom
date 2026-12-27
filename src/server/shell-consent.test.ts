@@ -3820,7 +3820,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]') && Boolean(document.querySelector('.explorer-action-btn, .app-view'))`), Boolean, 5000, "F3b Allow finished");
       // timer-wait: confirm focus does not fall back to body after Allow finishes
       await Bun.sleep(150);
-      await expectFocus(p, `document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`, { label: "F3b Allow focus" });
+      // focus-stayed: focus did not fall back to body after Allow
+      expect(await p.evaluate<boolean>(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
     } finally {
       await p.close();
       await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: [] });

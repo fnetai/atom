@@ -487,7 +487,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       ).toBe(true);
       // timer-wait: confirm WS live refresh does not move choice or jump scroll past page 5
       await Bun.sleep(200);
-      expect(await page!.evaluate<boolean>(`window.__hugeReadsInFlight === 0`)).toBe(true);
+      expect(await page!.until(`window.__hugeReadsInFlight === 0`)).toBe(true);
       const afterLive = await page!.evaluate<{ scroll: number; selected: string | null }>(`({
         scroll: document.querySelector(".atoms-list-grid").scrollTop,
         selected: document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() ?? null,
@@ -803,7 +803,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     // timer-wait: confirm late "columns" PUT response does not yank the view back after settling
     await Bun.sleep(100);
     expect(await page!.evaluate<boolean>(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
-    await expectFocus(page!, `document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2!)}`);
+    // focus-stayed: Explorer row keeps focus after late "columns" PUT settles
+    expect(await page!.evaluate<string>(`document.activeElement?.getAttribute?.("data-tree-id") ?? ""`)).toBe(ids.md2!);
     await page!.evaluate(`if (window.__origPrefsFetch) window.fetch = window.__origPrefsFetch;`);
 
     // 2c. Regression check: a failed PUT /api/v1/me/prefs for "list" followed by clicking "Changed"

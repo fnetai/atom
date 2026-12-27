@@ -333,7 +333,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
 
     // Rapid typing within 120 ms fires exactly one request for the final text, at least ~120 ms after the last keystroke.
-    const { startedAt, typedAt } = await page!.evaluate<{ startedAt: number; typedAt: number }>(`(() => {
+    const { startedAt, typedAt, ok } = await page!.evaluate<{ startedAt: number; typedAt: number; ok: boolean }>(`(async () => {
       const input = document.querySelector(".find-input");
       if (!input) throw new Error("no .find-input");
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
@@ -341,13 +341,28 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         set.call(input, text);
         input.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      const startedAt = performance.now();
-      send("q");
-      send("qu");
-      const typedAt = performance.now();
-      send("quart");
-      return { startedAt, typedAt };
+      const wait = () => new Promise(r => setTimeout(r, 40));
+      for (let attempt = 0; attempt < 5; attempt++) {
+        window.__searches = [];
+        if (attempt > 0) {
+          send("");
+          await wait();
+        }
+        const t0 = performance.now();
+        send("q");
+        await wait();
+        const t1 = performance.now();
+        send("qu");
+        await wait();
+        const t2 = performance.now();
+        send("quart");
+        if (t1 - t0 <= 100 && t2 - t1 <= 100) {
+          return { startedAt: t0, typedAt: t2, ok: true };
+        }
+      }
+      return { startedAt: 0, typedAt: 0, ok: false };
     })()`);
+    expect(ok).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);
     const searches = await page!.evaluate<Array<{ body: { q: string }; aborted: boolean; at: number }>>(`window.__searches`);
     expect(searches.length).toBe(1);

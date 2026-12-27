@@ -826,7 +826,9 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector('[data-live-id="inspector:rename"]') !== null`)).toBe(true);
     await page!.evaluate(`document.querySelector('[data-live-id="inspector:rename"]').focus()`);
     await key("ArrowDown", "ArrowDown", 40);
-    await expectFocus(page!, `document.activeElement?.getAttribute("data-live-id") === "inspector:rename"`);
+    await nextFrames(page!, 2);
+    // focus-stayed: ArrowDown does not hijack focus from inspector:rename
+    expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe("inspector:rename");
   }, 45_000);
 
   test("UX20: once a key has scrolled the pane in a visit, a late-arriving ancestor column keeps focus on the title or body; plain arrival still focuses the row", async () => {

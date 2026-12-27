@@ -749,6 +749,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Click "Send decision" -> server returns 422 ask.invalid; inline UX6 errors render + focus moves to first invalid (#ask-field-note).
     expect(await page!.press("Send decision")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll(".field-error")].filter(e => e.textContent.trim() !== "").length === 3`)).toBe(true);
+    await expectFocus(page!, `document.activeElement?.id === "ask-field-note"`, { label: "422 first invalid field" });
     const invalidCheck = await page!.evaluate<{
       noteInvalid: string | null;
       noteErr: string;

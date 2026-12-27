@@ -24,7 +24,7 @@ import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -501,7 +501,9 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     // Select askRunId in split view: keeps keyboard focus on list row (UX4), shows "Open in Waiting" and "Cancel run".
     await page.evaluate(`(() => { const b = document.querySelector('[data-live-id="${askRunId}"]'); b.focus(); b.click(); })()`);
     expect(await page.until(`location.pathname === "/activity/runs/${askRunId}" && document.querySelector(".activity-detail .activity-title")`)).toBe(true);
-    await expectFocus(page, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(askRunId)}`);
+    await nextFrames(page, 2);
+    // focus-stayed: desktop row keeps focus after opening detail
+    expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe(askRunId);
     expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – avioos");
     expect(await page.evaluate<boolean>(`document.querySelector(".activity-detail").textContent.includes("Open in Waiting") && document.querySelector(".activity-detail").textContent.includes("Cancel run")`)).toBe(true);
 

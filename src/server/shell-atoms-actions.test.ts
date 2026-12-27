@@ -318,7 +318,9 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.activeElement?.textContent?.trim() === "New folder"`)).toBe(true);
       expect((await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "from-other.md", type: "atom.file.markdown", text: "hi" } })).status).toBe(201);
       expect(await page!.until(`document.body.textContent?.includes("from-other.md") === true`)).toBe(true);
-      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "New folder"`);
+      await nextFrames(page!, 2);
+      // focus-stayed: ActionMenu keeps focus across live update
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
       expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file")`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
 
@@ -1437,6 +1439,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       const del = await apiAs(user.token, "DELETE", `/api/v1/atoms/${w.plan}?bin=required`);
       expect(del.status).toBe(200);
       expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement !== null && document.activeElement !== document.body`, { label: "remote delete recovers focus off body" });
       const activeTag = await page!.evaluate<{ tag: string; role: string | null; cls: string }>(`({
         tag: document.activeElement?.tagName ?? "",
         role: document.activeElement?.getAttribute("role") ?? null,
@@ -1456,6 +1459,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
       expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${colFile}?bin=required`)).status).toBe(200);
       expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      await expectFocus(page!, `(() => { const cols = [...document.querySelectorAll(".atoms-columns .column")]; const col = document.activeElement?.closest(".column"); return col !== null && cols.indexOf(col) === cols.length - 1; })()`, { label: "Columns remote delete recovers focus in last column" });
       const colFocus = await page!.evaluate<{ tag: string; colIndex: number; totalCols: number }>(`(() => {
         const cols = [...document.querySelectorAll('.atoms-columns .column')];
         const col = document.activeElement?.closest('.column');

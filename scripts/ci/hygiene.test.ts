@@ -364,7 +364,10 @@ function checkTimerWaits(rel: string, rawText: string): string[] {
   return issues;
 }
 
-/** Finds positive one-time `expect(await <page>.evaluate(... document.activeElement ...))` checks (should use `expectFocus`). */
+/**
+ * Finds positive one-time `expect(await <page>.evaluate(... document.activeElement ...))` checks (should use `expectFocus`).
+ * Note: `document.activeElement` read into a `const` or object literal is intentionally not caught.
+ */
 function findOneTimeActiveElementChecks(rel: string, rawText: string): string[] {
   const issues: string[] = [];
   const lines = rawText.split(/\r?\n/);
