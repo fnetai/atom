@@ -10,6 +10,7 @@ const visibleCodePoint = (char: string): string =>
 const AGENT_INVISIBLE_ALWAYS =
   /[\u00ad\u034f\u115f\u1160\u200b\u2028\u2029\u2060-\u2064\u3164\uffa0]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 const EMOJI_PICT = /\p{Extended_Pictographic}/u;
+const EMOJI_MOD = /\p{Emoji_Modifier}/u;
 const JOINER_SCRIPT =
   /[\p{Script=Arabic}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Myanmar}\p{Script=Khmer}\p{Script=Syriac}\p{Script=Thaana}]/u;
 
@@ -49,7 +50,8 @@ export function agentShown(text: string, opts?: AgentShownOptions): string {
         const emojiJoin =
           cp === 0x200d &&
           EMOJI_PICT.test(next) &&
-          (EMOJI_PICT.test(prev) || (prev === "\ufe0f" && EMOJI_PICT.test(prevPrev)));
+          (EMOJI_PICT.test(prev) ||
+            ((prev === "\ufe0f" || EMOJI_MOD.test(prev)) && EMOJI_PICT.test(prevPrev)));
         const scriptJoin = JOINER_SCRIPT.test(prev) && JOINER_SCRIPT.test(next);
         if (emojiJoin || scriptJoin) {
           out += ch;
@@ -61,7 +63,9 @@ export function agentShown(text: string, opts?: AgentShownOptions): string {
     }
     if (cp >= 0xfe00 && cp <= 0xfe0f) {
       const prev = i > 0 ? chars[i - 1]! : "";
-      if (EMOJI_PICT.test(prev)) {
+      const next = i + 1 < chars.length ? chars[i + 1]! : "";
+      const isKeycap = cp === 0xfe0f && /[0-9#*]/.test(prev) && next === "\u20e3";
+      if (EMOJI_PICT.test(prev) || isKeycap) {
         out += ch;
       } else {
         out += visibleCodePoint(ch);

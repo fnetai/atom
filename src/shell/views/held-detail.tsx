@@ -13,7 +13,7 @@ import { fetchAskById, removeAgentCallsLocal } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { submitHeldCallAnswer } from "../held-answer";
 import { agentShown, escapeAgentWireJson } from "../../shared/agent-shown";
-import { FILE_META_KEYS, heldAtomLabel, heldCallSentence, heldCallSentenceParts, isDefaultCreateFileField } from "../held-copy";
+import { ANSWER_SETTLE_MS, FILE_META_KEYS, heldAtomLabel, heldCallSentence, heldCallSentenceParts, isDefaultCreateFileField } from "../held-copy";
 import { isFolder, kindLabelOf as atomKindLabel } from "../kinds";
 import { focusViewTitle, nextSurvivingId } from "../live";
 import { remoteSignOut } from "../session";
@@ -54,7 +54,6 @@ const FRONT_TEXT_MAX_LINES = 24;
 const FRONT_FIELD_MAX_CHARS = 300;
 const FRONT_PREVIEW_CHARS = 800;
 const FRONT_PREVIEW_LINES = 12;
-const PLAIN_FRONT_KEYS = new Set(["name", "title", "description", "label", "summary"]);
 const BINARY_KEYS = new Set(["bytes", "data_b64", "archive"]);
 const BINARY_CTRL_RE = /[\u0000-\u0008\u000e-\u001f]/;
 const LOOKS_LITERAL_RE = /^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
@@ -381,7 +380,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
     let hasOtherFields = Boolean(t.has_config || t.urn);
     let tooLong = Boolean(t.fields_more);
     let textPreview: string | null = null;
-    const scalarCandidates: HeldTouchPair[] = [];
+    let scalarCount = 0;
 
     for (const p of pairs) {
       const isServerNull = isFile && (p.key === "fields" || p.key === "frontmatter_error") && p.value === "null";
@@ -405,21 +404,12 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         !isBinaryText(p.value) &&
         p.value.length <= FRONT_FIELD_MAX_CHARS &&
         !isObjectValue(rawDoc, p.key);
-      if (p.key === "content_type" && isScalarFront) {
+      if (isScalarFront && scalarCount < 6) {
         plainPairs.push(p);
-      } else if (PLAIN_FRONT_KEYS.has(p.key) && isScalarFront) {
-        plainPairs.push(p);
-      } else if (isScalarFront) {
-        scalarCandidates.push(p);
+        scalarCount++;
       } else {
         hasOtherFields = true;
       }
-    }
-
-    if (scalarCandidates.length === 1 && textPreview === null && plainPairs.every(p => p.key === "content_type")) {
-      plainPairs.push(scalarCandidates[0]!);
-    } else if (scalarCandidates.length > 0) {
-      hasOtherFields = true;
     }
 
     const frontNotes: string[] = [];
@@ -480,7 +470,6 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         (textDiff.after !== undefined && isBinaryText(textDiff.after)));
 
     const plainFieldDiffs: HeldTouchDiff[] = [];
-    const scalarCandidates: HeldTouchDiff[] = [];
     const metaDiffs: HeldTouchDiff[] = [];
     const otherDiffs: HeldTouchDiff[] = [];
     const typeDiff = diffs.find(d => d.key === "type") ?? null;
@@ -508,10 +497,8 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         (d.before !== undefined && isBinaryText(d.before)) ||
         (d.after !== undefined && isBinaryText(d.after));
       const isScalarFront = !BINARY_KEYS.has(d.key) && !valTooLong && !valBinary && !isObjectValue(rawDoc, d.key);
-      if (PLAIN_FRONT_KEYS.has(d.key) && isScalarFront) {
+      if (isScalarFront && plainFieldDiffs.length < 6) {
         plainFieldDiffs.push(d);
-      } else if (isScalarFront) {
-        scalarCandidates.push(d);
       } else {
         otherDiffs.push(d);
       }
@@ -522,11 +509,6 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         ? analyzeTextDiff(textDiff.before, textDiff.after, DIFF_WORDS)
         : null;
     const hasTextFront = textDiff !== undefined && !isBinary;
-    if (plainFieldDiffs.length === 0 && !hasTextFront && typeDiff === null && scalarCandidates.length === 1) {
-      plainFieldDiffs.push(scalarCandidates[0]!);
-    } else if (scalarCandidates.length > 0) {
-      otherDiffs.push(...scalarCandidates);
-    }
 
     const hasFrontContent = hasTextFront || plainFieldDiffs.length > 0 || typeDiff !== null;
     const flagTooLong = Boolean(
@@ -885,8 +867,24 @@ export function HeldDetailHead({ item }: { item: HeldCallItem }) {
   );
 }
 
-export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }) {
+export function HeldDetail({
+  item,
+  split,
+  listRef,
+  onOutcome,
+}: {
+  item: HeldCallItem;
+  split: boolean;
+  listRef: { current: HTMLElement | null };
+  onOutcome?: (text: string) => void;
+}) {
   const id = item.id;
+  const [settling, setSettling] = useState(true);
+  useEffect(() => {
+    setSettling(true);
+    const t = setTimeout(() => setSettling(false), ANSWER_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [id]);
   const [submitting, setSubmitting] = useState<"allow" | "refuse" | null>(null);
   const [topError, setTopError] = useState<string | null>(null);
   const [endedBanner, setEndedBanner] = useState<string | null>(null);
@@ -1020,19 +1018,18 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
     if (showPassword) setTimeout(() => confirmRef.current?.querySelector<HTMLInputElement>('input[type="password"]')?.focus());
   }, [showPassword]);
 
-  const leaveAfterAction = (nextFocusId: string | null) => {
+  const leaveAfterAction = (nextFocusId: string | null, outcomeText: string) => {
     if (split) {
       activeAsk.value = null;
       activeAskGone.value = false;
+      onOutcome?.(outcomeText);
       replacePath("/waiting", true);
       syncDocumentTitle();
       setTimeout(() => {
-        if (nextFocusId !== null) {
-          const btn = listRef.current?.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(nextFocusId)}"]`);
-          if (btn) {
-            btn.focus();
-            return;
-          }
+        const outcomeEl = document.querySelector<HTMLElement>(".waiting-view .waiting-outcome");
+        if (outcomeEl) {
+          outcomeEl.focus({ preventScroll: true });
+          return;
         }
         const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
         if (emptyTitle) {
@@ -1089,7 +1086,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
       }
       if (outcome.kind === "refused") {
         announce(WAITING_WORDS.requestRefused);
-        if (stillOpen) leaveAfterAction(nextFocusId);
+        if (stillOpen) leaveAfterAction(nextFocusId, WAITING_WORDS.requestRefused);
         return;
       }
       if (outcome.kind === "failed") {
@@ -1097,7 +1094,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
         return;
       }
       announce(WAITING_WORDS.requestAllowed);
-      if (stillOpen) leaveAfterAction(nextFocusId);
+      if (stillOpen) leaveAfterAction(nextFocusId, WAITING_WORDS.requestAllowed);
       return;
     }
 
@@ -1136,7 +1133,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   };
 
   const handlePrimaryClick = async () => {
-    if (busyRef.current || locked || fullState !== "ready") return;
+    if (busyRef.current || locked || settling || fullState !== "ready") return;
     setTopError(null);
     setProofError(null);
 
@@ -1268,7 +1265,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
 
   const handlePasswordSubmit = async (e: Event) => {
     e.preventDefault();
-    if (busyRef.current || locked) return;
+    if (busyRef.current || locked || settling || fullState !== "ready") return;
     if (!password) {
       setProofError("Enter your password.");
       confirmRef.current?.querySelector<HTMLInputElement>('input[type="password"]')?.focus();
@@ -1293,7 +1290,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   };
 
   const handleRefuseClick = async () => {
-    if (busyRef.current || locked) return;
+    if (busyRef.current || locked || settling) return;
     busyRef.current = true;
     setTopError(null);
     clearConfirmSecrets();
@@ -1388,7 +1385,12 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
             />
           ) : null}
           <div class="held-confirm-actions">
-            <Button kind="danger" type="submit" busy={submitting === "allow"} disabled={locked && submitting !== "allow"}>
+            <Button
+              kind="danger"
+              type="submit"
+              busy={submitting === "allow"}
+              disabled={(locked && submitting !== "allow") || settling || fullState !== "ready"}
+            >
               {WAITING_WORDS.confirmSubmit}
             </Button>
             <Button kind="plain" disabled={locked} onClick={clearConfirmSecrets}>
@@ -1398,13 +1400,13 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
         </form>
       ) : null}
 
-      {!(showPassword && !gone) ? (
+      {gone ? null : !(showPassword && !gone) ? (
         <div class={`held-footer${wide ? "" : " over-tabs"}`}>
           <div class="ask-actions few">
             <Button
               kind={item.needs_proof ? "danger" : "primary"}
               busy={submitting === "allow"}
-              disabled={(locked && submitting !== "allow") || fullState !== "ready"}
+              disabled={(locked && submitting !== "allow") || settling || fullState !== "ready"}
               onClick={() => void handlePrimaryClick()}
             >
               {primaryLabel}
@@ -1412,7 +1414,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
             <Button
               kind="plain"
               busy={submitting === "refuse"}
-              disabled={locked && submitting !== "refuse"}
+              disabled={(locked && submitting !== "refuse") || settling}
               onClick={() => void handleRefuseClick()}
             >
               {WAITING_WORDS.dontAllow}
@@ -1424,7 +1426,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
           <Button
             kind="plain"
             busy={submitting === "refuse"}
-            disabled={locked && submitting !== "refuse"}
+            disabled={(locked && submitting !== "refuse") || settling}
             onClick={() => void handleRefuseClick()}
           >
             {WAITING_WORDS.dontAllow}

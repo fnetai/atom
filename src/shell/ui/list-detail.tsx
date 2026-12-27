@@ -113,6 +113,8 @@ export function ListDetail<K extends string>({
   nameLines,
   printList,
   deferFocus = false,
+  autoSelectFirst = true,
+  detailEmpty,
 }: {
   placeId: string;
   placeTitle: string;
@@ -155,6 +157,10 @@ export function ListDetail<K extends string>({
   printList?: boolean;
   /** When true, an entry named in the URL is still resolving; hold focus recovery and fallback until loaded. */
   deferFocus?: boolean;
+  /** When false, desktop split keeps the detail pane empty until the user explicitly chooses an entry. */
+  autoSelectFirst?: boolean;
+  /** Shown inside the desktop detail pane when `autoSelectFirst` is false and no entry is selected. */
+  detailEmpty?: ComponentChildren;
 }) {
   const wide = sideBar.value;
   // Avoid colliding with components.css `.waiting` spinner styles when placeId is "waiting".
@@ -171,12 +177,12 @@ export function ListDetail<K extends string>({
       ? (selectable.find(e => e.id === selectedId) ??
         (activeEntry !== undefined && activeEntry !== null && activeEntry.id === selectedId
           ? activeEntry
-          : deferFocus
+          : deferFocus || !autoSelectFirst
             ? null
             : wide
               ? (selectable[0] ?? null)
               : null))
-      : wide
+      : wide && autoSelectFirst
         ? (selectable[0] ?? null)
         : null;
 
@@ -636,6 +642,11 @@ export function ListDetail<K extends string>({
               ) : (
                 active.renderDetail()
               )}
+            </div>
+          ) : detailEmpty !== undefined ? (
+            <div class="ld-detail-inner" ref={detailRef}>
+              {topBanner}
+              {detailEmpty}
             </div>
           ) : null}
         </Pane>

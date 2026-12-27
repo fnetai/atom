@@ -17,6 +17,9 @@ export {
   type HeldTouchPair,
 } from "./held-title";
 
+/** Delay before a newly drawn request accepts an answer, and settle window after an inline refusal. */
+export const ANSWER_SETTLE_MS = 650;
+
 /** Server-computed file metadata fields tucked behind Details for file atoms. */
 export const FILE_META_KEYS = new Set(["sha256", "size", "frontmatter_error", "encoding"]);
 

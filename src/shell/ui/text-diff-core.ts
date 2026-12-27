@@ -175,12 +175,12 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
   const bInfo = splitEolInfo(before);
   const aInfo = splitEolInfo(after);
   const linesEqual = sameArray(bInfo.lines, aInfo.lines);
-  const interiorEolChanged = !sameArray(bInfo.interiorEols, aInfo.interiorEols);
+  const exactInteriorEolChanged = !sameArray(bInfo.interiorEols, aInfo.interiorEols);
   const trailingEolChanged = bInfo.trailingEol !== aInfo.trailingEol;
   const forceJoiners = joinerCount(before) !== joinerCount(after);
   const rawTooLong = before.length > FRONT_TEXT_MAX_CHARS || after.length > FRONT_TEXT_MAX_CHARS;
 
-  if (linesEqual && !interiorEolChanged && trailingEolChanged) {
+  if (linesEqual && !exactInteriorEolChanged && trailingEolChanged) {
     return {
       tooLong: false,
       notices: [words.onlyEndLineEndChange],
@@ -190,6 +190,42 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
     };
   }
 
+  const { ops, boundedFallback } = computeLineDiff(bInfo.lines, aInfo.lines);
+  // Adding or removing a line changes the number of interior line ends without changing line-end style;
+  // only report interior line-end changes when matched lines disagree or a replacement swaps line-end kinds.
+  let interiorEolChanged = false;
+  if (linesEqual) {
+    interiorEolChanged = exactInteriorEolChanged;
+  } else {
+    let bi = 0;
+    let ai = 0;
+    let hasDel = false;
+    let hasAdd = false;
+    for (const op of ops) {
+      if (op.kind === "eq") {
+        if (bi < bInfo.interiorEols.length && ai < aInfo.interiorEols.length && bInfo.interiorEols[bi] !== aInfo.interiorEols[ai]) {
+          interiorEolChanged = true;
+          break;
+        }
+        bi++;
+        ai++;
+      } else if (op.kind === "del") {
+        hasDel = true;
+        bi++;
+      } else {
+        hasAdd = true;
+        ai++;
+      }
+    }
+    if (!interiorEolChanged && hasDel && hasAdd && bInfo.interiorEols.length > 0 && aInfo.interiorEols.length > 0) {
+      const bStyles = new Set(bInfo.interiorEols);
+      const aStyles = new Set(aInfo.interiorEols);
+      if (bStyles.size !== aStyles.size || [...bStyles].some(s => !aStyles.has(s))) {
+        interiorEolChanged = true;
+      }
+    }
+  }
+
   const strip = (s: string) => s.replace(SPACE_OR_INVISIBLE_RE, "");
   const onlyInvisible = before !== after && strip(before) === strip(after);
   const notices: string[] = [];
@@ -197,7 +233,6 @@ export function analyzeTextDiff(before: string, after: string, words: TextDiffWo
   else if (interiorEolChanged) notices.push(words.lineEndsAlsoChange);
   else if (trailingEolChanged) notices.push(words.endLineEndAlsoChanges);
 
-  const { ops, boundedFallback } = computeLineDiff(bInfo.lines, aInfo.lines);
   const hunks = buildDiffHunks(ops);
   const changedLines = hunks.reduce((acc, h) => acc + h.ops.filter(o => o.kind !== "eq").length, 0);
   const longLine = hunks.some(h => h.ops.some(o => o.line.length > FRONT_PREVIEW_CHARS));

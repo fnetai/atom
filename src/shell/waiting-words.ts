@@ -8,6 +8,8 @@ export { heldCallPrimaryLabel, heldDeleteConsequence };
 export const WAITING_WORDS = {
   emptyTitle: "Nothing is waiting for you",
   emptySubtitle: "Approvals from flows and requests from agents will appear here.",
+  chooseTitle: "Choose a request",
+  chooseSubtitle: "Nothing opens until you select a request from the list.",
   requestAllowed: "Allowed.",
   requestRefused: "You didn’t allow it.",
   requestRefusedAll: (n: number) => (n === 1 ? "You didn’t allow 1 request." : `You didn’t allow ${n} requests.`),
@@ -65,7 +67,7 @@ export const WAITING_WORDS = {
   unreadableArgsNote: "Part of this request could not be read here.",
   notShownOnlyBinary: "This change is binary and can’t be shown as words. Open Details to see the full request.",
   notShownMoreBinary: "Binary data also changes here and can’t be shown as words. Open Details to see the full request.",
-  notShownTooLong: "Part of this change is too long to show here. Open Details to see all of it.",
+  notShownTooLong: "This change can’t be shown in full here. Open Details to see all of it.",
   notShownOtherFields: "Other fields also change here. Open Details to see all of them.",
   notShownOnlyOtherFields: "This change affects fields that can’t be shown as plain text. Open Details to see all of them.",
   notShownCreateBinary: "This file contains binary data that can’t be shown as words. Open Details to see the full request.",

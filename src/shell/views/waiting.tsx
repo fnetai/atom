@@ -29,7 +29,7 @@ import {
 import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, removeAskLocal, setAskDraft } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { agentShown } from "../../shared/agent-shown";
-import { heldAtomLabel, heldCallSentenceParts, heldCallSubline, waitingTitle } from "../held-copy";
+import { ANSWER_SETTLE_MS, heldAtomLabel, heldCallSentenceParts, heldCallSubline, waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
@@ -90,7 +90,12 @@ function heldSub(a: HeldCallItem, d?: string | null) {
   return s ? <bdi dir="auto">{agentShown(s)}</bdi> : null;
 }
 
-const LazyHeldDetail = lazyPart<{ item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }>({
+const LazyHeldDetail = lazyPart<{
+  item: HeldCallItem;
+  split: boolean;
+  listRef: { current: HTMLElement | null };
+  onOutcome?: (text: string) => void;
+}>({
   load: () => import("./held-detail").then(m => m.HeldDetail),
   styles: [textDiffCss],
   waiting: <Spinner />,
@@ -225,9 +230,25 @@ function answerLabel(ans: AskAnswer, total: number, hasForm: boolean): string {
 }
 
 /** AS13, AS14: the ask detail & form view, rendered inside stack or desktop split pane. */
-function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; listRef: { current: HTMLElement | null } }) {
+function AskDetail({
+  ask,
+  split,
+  listRef,
+  onOutcome,
+}: {
+  ask: FlowAskItem;
+  split: boolean;
+  listRef: { current: HTMLElement | null };
+  onOutcome?: (text: string) => void;
+}) {
   const runId = ask.run.id;
   const leg = ask.leg;
+  const [settling, setSettling] = useState(true);
+  useEffect(() => {
+    setSettling(true);
+    const t = setTimeout(() => setSettling(false), ANSWER_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [runId, leg]);
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(runId, leg, ask.form));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>(() => blankMap<string>());
   const [topError, setTopError] = useState<string | null>(null);
@@ -270,15 +291,14 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
     if (split) {
       activeAsk.value = null;
       activeAskGone.value = false;
+      onOutcome?.(ASK_ANSWER_SENT);
       replacePath("/waiting", true);
       syncDocumentTitle();
       setTimeout(() => {
-        if (nextFocusId !== null) {
-          const btn = listRef.current?.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(nextFocusId)}"]`);
-          if (btn) {
-            btn.focus();
-            return;
-          }
+        const outcomeEl = document.querySelector<HTMLElement>(".waiting-view .waiting-outcome");
+        if (outcomeEl) {
+          outcomeEl.focus({ preventScroll: true });
+          return;
         }
         const emptyTitle = document.querySelector<HTMLElement>(".waiting-view .empty-title");
         if (emptyTitle) {
@@ -320,7 +340,7 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
   };
 
   const submitAnswer = async (ans: AskAnswer) => {
-    if (submittingRef.current || locked) return;
+    if (submittingRef.current || locked || settling) return;
     submittingRef.current = true;
     const who = me.value?.id;
     setTopError(null);
@@ -566,24 +586,26 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
 
             {topError ? <Banner tone="failure">{topError}</Banner> : null}
 
-            <div class={actionsClass}>
-              {ask.answers.map((ans, index) => {
-                const kind = count >= 4 ? "plain" : index === 0 ? "primary" : "plain";
-                const isBusy = submitting === ans.name;
-                return (
-                  <Button
-                    key={ans.name}
-                    type={count === 1 ? "submit" : "button"}
-                    kind={kind}
-                    disabled={locked && !isBusy}
-                    busy={isBusy}
-                    onClick={count === 1 ? undefined : () => void submitAnswer(ans)}
-                  >
-                    <bdi dir="auto">{plainShown(answerLabel(ans, count, ask.form !== undefined))}</bdi>
-                  </Button>
-                );
-              })}
-            </div>
+            {gone ? null : (
+              <div class={actionsClass}>
+                {ask.answers.map((ans, index) => {
+                  const kind = count >= 4 ? "plain" : index === 0 ? "primary" : "plain";
+                  const isBusy = submitting === ans.name;
+                  return (
+                    <Button
+                      key={ans.name}
+                      type={count === 1 ? "submit" : "button"}
+                      kind={kind}
+                      disabled={(locked && !isBusy) || settling}
+                      busy={isBusy}
+                      onClick={count === 1 ? undefined : () => void submitAnswer(ans)}
+                    >
+                      <bdi dir="auto">{plainShown(answerLabel(ans, count, ask.form !== undefined))}</bdi>
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
           </form>
         </div>
   );
@@ -642,6 +664,7 @@ export default function WaitingView() {
   const [refusingAgent, setRefusingAgent] = useState<string | null>(null);
   const [stopTarget, setStopTarget] = useState<{ agent: { id: string; name: string }; itemId: string } | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
+  const [outcomeText, setOutcomeText] = useState<string | null>(null);
   const [notif, setNotif] = useState<WaitingNotifStatus | null>(null);
   const [notifDismissed, setNotifDismissed] = useState(() => notifPromptDismissed);
   const [notifBusy, setNotifBusy] = useState(false);
@@ -910,9 +933,9 @@ export default function WaitingView() {
       renderDetail: () => {
         const detailItem = open !== null && waitingKey(open) === waitingKey(item) ? open : item;
         return isHeldCall(detailItem) ? (
-          <LazyHeldDetail key={waitingKey(item)} item={detailItem} split={wide} listRef={listRef} />
+          <LazyHeldDetail key={waitingKey(item)} item={detailItem} split={wide} listRef={listRef} onOutcome={text => setOutcomeText(text)} />
         ) : (
-          <AskDetail key={waitingKey(item)} ask={detailItem} split={wide} listRef={listRef} />
+          <AskDetail key={waitingKey(item)} ask={detailItem} split={wide} listRef={listRef} onOutcome={text => setOutcomeText(text)} />
         );
       },
     };
@@ -997,6 +1020,7 @@ export default function WaitingView() {
   // Sync URL and activeAsk when the user chooses a row (or moves with arrow keys on wide).
   const handleSelect = (id: string, replace?: boolean) => {
     if (id.startsWith("group:")) return;
+    setOutcomeText(null);
     const item = itemById.get(id);
     if (item !== undefined) {
       activeAsk.value = item;
@@ -1048,9 +1072,7 @@ export default function WaitingView() {
       </>
     ) : undefined;
 
-  const firstSelectableItem = entries.find(e => e.kind === "item")?.item ?? null;
-  const effectiveOpen = open ?? (wide ? firstSelectableItem : null);
-  const stopMenuTarget = effectiveOpen !== null && isHeldCall(effectiveOpen) ? effectiveOpen : null;
+  const stopMenuTarget = open !== null && isHeldCall(open) ? open : null;
   const stopBarActions =
     stopMenuTarget !== null ? (
       <Button
@@ -1091,8 +1113,20 @@ export default function WaitingView() {
         wholeState={wholeState}
         empty={
           <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
-            {WAITING_WORDS.emptySubtitle}
+            {outcomeText ?? WAITING_WORDS.emptySubtitle}
           </EmptyView>
+        }
+        autoSelectFirst={false}
+        detailEmpty={
+          outcomeText !== null ? (
+            <div class="waiting-outcome" tabIndex={-1}>
+              <Banner tone="info">{outcomeText}</Banner>
+            </div>
+          ) : (
+            <EmptyView sign="waiting" title={WAITING_WORDS.chooseTitle}>
+              {WAITING_WORDS.chooseSubtitle}
+            </EmptyView>
+          )
         }
         listFooter={loadMoreFooter}
         listPaneRef={listRef}

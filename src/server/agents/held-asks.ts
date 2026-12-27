@@ -58,9 +58,7 @@ function previewPairs(obj: unknown, omitKeys?: ReadonlySet<string>, full = false
   if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
     return { items: [], more: false };
   }
-  const keys = Object.keys(obj as Record<string, unknown>)
-    .filter(k => omitKeys === undefined || !omitKeys.has(k))
-    .sort();
+  const keys = Object.keys(obj as Record<string, unknown>).filter(k => omitKeys === undefined || !omitKeys.has(k));
   const items: Array<{ key: string; value: string }> = [];
   for (const key of keys) {
     if (!full && items.length >= PREVIEW_KEYS_MAX) return { items, more: true };
@@ -329,7 +327,7 @@ export async function formatHeldAskItem(
       if (targetAtom !== null) {
         // W3: owner can read targetAtom -> safe to show before -> after diff of changed keys only.
         const beforeDoc = targetAtom.doc;
-        const allKeys = [...new Set([...Object.keys(beforeDoc), ...Object.keys(nextDoc)])].sort();
+        const allKeys = [...new Set([...Object.keys(nextDoc), ...Object.keys(beforeDoc)])];
         for (const key of allKeys) {
           const hasBefore = Object.hasOwn(beforeDoc, key);
           const hasAfter = Object.hasOwn(nextDoc, key);
@@ -344,7 +342,7 @@ export async function formatHeldAskItem(
         }
       } else {
         // W3: targetAtom is unreadable -> NEVER expose any `before` value or target name!
-        const keys = Object.keys(nextDoc).sort();
+        const keys = Object.keys(nextDoc);
         for (const key of keys) {
           if (!pushField({ key: full ? key : truncateCodePoints(key, 64), changed: "changed", after: previewValue(nextDoc[key], full) })) break;
         }

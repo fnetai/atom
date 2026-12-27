@@ -11,6 +11,7 @@ import { askRowTime } from "../when-fully";
 import { NETWORK_FAILED, SESSION_ENDED } from "../common-words";
 import { submitHeldCallAnswer } from "../held-answer";
 import {
+  ANSWER_SETTLE_MS,
   HELD_DONT_ALLOW,
   heldAtomLabel,
   heldCallSentence,
@@ -37,9 +38,6 @@ interface SettledRow {
   minHeightRem: number;
   sticky: boolean;
 }
-
-/** Delay before removing a cleanly answered inline row & cross-row double-tap lock window (AG14). */
-const INLINE_SETTLE_MS = 650;
 
 const iso = (s: string) => <bdi dir="auto">{agentShown(s)}</bdi>;
 
@@ -198,7 +196,7 @@ export function HomeWaitingSection({
           dismissSettledRow(id);
         };
         finishRemove();
-      }, INLINE_SETTLE_MS);
+      }, ANSWER_SETTLE_MS);
       settledTimersRef.current.set(id, timer);
     }
   }, [dismissSettledRow, pointerDownRef, waitingRef]);
@@ -207,7 +205,7 @@ export function HomeWaitingSection({
     if (inlineBusyRef.current) return;
     if (item.id in settledRowsRef.current) return;
     // Layout-independent double-tap guard: ignore presses on any other row's answer buttons during the settle window.
-    if (Date.now() - lastInlineAnswerAtRef.current < INLINE_SETTLE_MS) return;
+    if (Date.now() - lastInlineAnswerAtRef.current < ANSWER_SETTLE_MS) return;
     inlineBusyRef.current = true;
     lastInlineAnswerAtRef.current = Date.now();
     setInlineErr(null);
