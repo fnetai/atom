@@ -306,6 +306,11 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await finePage!.until(`document.activeElement?.classList?.contains('door-title') ?? false`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.title`)).toBe("Sign in – avioos");
 
+      // Stuck SplitHandle sets aria-disabled="true" when restMin leaves no room to resize.
+      await goHash(finePage!, "#split-handle/stuck");
+      expect(await finePage!.until(`document.querySelector('[data-split-name="parts-standalone-stuck"]') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<string | null>(`document.querySelector('[data-split-name="parts-standalone-stuck"]')?.getAttribute('aria-disabled') ?? null`)).toBe("true");
+
       // Unknown address says "No such part" with the link back to all parts.
       await goHash(finePage!, "#no-such-widget");
       expect(await finePage!.until(`document.querySelector('.parts-missing') !== null`)).toBe(true);

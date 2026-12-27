@@ -414,29 +414,31 @@ function SheetSpecimen({
   );
 }
 
-function SplitHandleSpecimen() {
+function SplitHandleSpecimen({ stuck = false }: { stuck?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
+  const restMin = stuck ? "100rem" : "10rem";
+  const own = stuck ? "8rem" : "12rem";
   return (
     <div class="parts-split-box" ref={containerRef}>
-      <div ref={paneRef} class="split-pane" style={{ "--split-min": "8rem", "--split-own": "12rem", "--split-rest-min": "10rem" }}>
-        <Pane id="parts-split-a" label="Leading pane">
-          <Empty>Leading pane</Empty>
+      <div ref={paneRef} class="split-pane" style={{ "--split-min": "8rem", "--split-own": own, "--split-rest-min": restMin }}>
+        <Pane id={stuck ? "parts-split-stuck-a" : "parts-split-a"} label="Leading pane">
+          <Empty>{stuck ? "Fixed pane" : "Leading pane"}</Empty>
         </Pane>
       </div>
       <SplitHandle
-        name="parts-standalone"
+        name={stuck ? "parts-standalone-stuck" : "parts-standalone"}
         side="start"
-        own="12rem"
+        own={own}
         min="8rem"
-        restMin="10rem"
-        label="Resize leading pane"
+        restMin={restMin}
+        label={stuck ? "Fixed divider" : "Resize leading pane"}
         paneRef={paneRef}
         containerRef={containerRef}
       />
       <div class="split-rest">
-        <Pane id="parts-split-b" label="Trailing pane">
-          <Empty>Trailing pane</Empty>
+        <Pane id={stuck ? "parts-split-stuck-b" : "parts-split-b"} label="Trailing pane">
+          <Empty>{stuck ? "No room to resize" : "Trailing pane"}</Empty>
         </Pane>
       </div>
     </div>
@@ -1114,6 +1116,7 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
   { id: "split-handle/standalone", part: "SplitHandle", state: "standalone", render: () => <SplitHandleSpecimen /> },
+  { id: "split-handle/stuck", part: "SplitHandle", state: "stuck", render: () => <SplitHandleSpecimen stuck /> },
 ];
 
 const SPECIMENS_BY_PART = new Map<string, Specimen[]>();
