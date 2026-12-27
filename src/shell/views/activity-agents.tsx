@@ -33,6 +33,7 @@ import { me, notice } from "../state";
 import { Badge } from "../ui/badge";
 import { AgentIcon, Banner, Button, List, LiveBanner, Pane, Row, Section, Waiting as Spinner } from "../ui/components";
 import { Empty, EmptyView } from "../ui/empty-view";
+import { ListSplit } from "../ui/split";
 import { Sheet } from "../ui/sheet";
 import { locale, saidWhen } from "../when";
 import { saidWhenFully } from "../when-fully";
@@ -480,25 +481,31 @@ export function ActivityAgentsPanel({
 
   if (split) {
     return (
-      <div class="activity-split">
-        <Pane id="activity:agents:list" label="Agents" main print={openId === null} class="activity-list-pane" paneRef={listRef}>
-          <LiveBanner />
-          {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
-          {usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
-          {err ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgents() }}>
-              {err}
-            </Banner>
-          ) : list === null ? (
-            <Spinner />
-          ) : (
-            listItems
-          )}
-        </Pane>
+      <ListSplit
+        controlsId="activity:agents:list"
+        class="activity-split"
+        print={openId === null}
+        pane={
+          <Pane id="activity:agents:list" label="Agents" main print={openId === null} class="activity-list-pane" paneRef={listRef}>
+            <LiveBanner />
+            {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
+            {usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
+            {err ? (
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgents() }}>
+                {err}
+              </Banner>
+            ) : list === null ? (
+              <Spinner />
+            ) : (
+              listItems
+            )}
+          </Pane>
+        }
+      >
         <Pane id="activity:agents:detail" label={open ? plainShown(open.agent.name) : "Agent details"} print={openId !== null} class="activity-detail-pane">
           {renderDetail()}
         </Pane>
-      </div>
+      </ListSplit>
     );
   }
 

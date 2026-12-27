@@ -9,7 +9,8 @@
 }
 
 .vault-list-pane {
-  flex: 0 0 var(--inspector-width);
+  flex: 1;
+  min-height: 0;
   border-inline-end: var(--hairline) solid var(--line);
   background: var(--pane);
 }

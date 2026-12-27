@@ -38,14 +38,11 @@ import {
   processesError,
   refreshVisibleActivityPassive,
   removeRunLocal,
-  removeTriggerLocal,
-  removeTriggerRequest,
   runsError,
   runsFilter,
   runsList,
   runsNext,
   setOnRunEndedLive,
-  setTriggerPaused,
   triggersError,
   triggersList,
   triggersNext,
@@ -70,8 +67,6 @@ import {
   scheduleSummary,
   stepSummary,
   whySentence,
-  type StatusIconKind,
-  type Tone,
 } from "../activity-words";
 import { escapeWireJson } from "../../shared/shown";
 import { canGoBackTo, go, refocusPending, replacePath, syncDocumentTitle, up } from "../address";
@@ -100,9 +95,11 @@ import { Empty, EmptyView } from "../ui/empty-view";
 import { KeyValue } from "../ui/key-value";
 import { columns, sideBar } from "../ui/layout";
 import { DetailPane } from "../ui/detail-pane";
+import { ListSplit } from "../ui/split";
 import { SegmentedControl, type SegmentOption } from "../ui/segmented";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
+import { BoltIcon, ClockIcon, isolatedJoin, StatusIcon } from "./activity-shared";
 import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { VIEW_GONE } from "../words";
@@ -113,73 +110,6 @@ function FilterIcon() {
       <path d="M4 6h16M7 12h10M10 18h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
     </svg>
   );
-}
-
-function ClockIcon({ muted }: { muted?: boolean }) {
-  return (
-    <svg class={muted ? "icon act-tone-soft" : "icon act-tone-accent"} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M12 7.5v4.5l3 2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
-}
-
-function BoltIcon({ muted }: { muted?: boolean }) {
-  return (
-    <svg class={muted ? "icon act-tone-soft" : "icon act-tone-accent"} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M13 3.5L6.5 13h5l-1 7.5L17.5 11h-5z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
-    </svg>
-  );
-}
-
-function StatusIcon({ kind, tone }: { kind: StatusIconKind; tone: Tone }) {
-  const cls = `icon act-tone-${tone}`;
-  if (kind === "problem") {
-    return (
-      <span class={`act-icon-wrap act-tone-${tone}`} aria-hidden="true">
-        <AlertIcon />
-      </span>
-    );
-  }
-  if (kind === "waiting") {
-    return (
-      <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-        <path d="M12 7.5v4.5l3 1.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    );
-  }
-  if (kind === "finished") {
-    return (
-      <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-        <path d="M8.5 12.5l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    );
-  }
-  if (kind === "cancelled") {
-    return (
-      <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-        <path d="M9 9l6 6M15 9l-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-      </svg>
-    );
-  }
-  return (
-    <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M10 8.5l5.5 3.5-5.5 3.5z" fill="currentColor" />
-    </svg>
-  );
-}
-
-function isolatedJoin(items: readonly string[], sep = ", "): ComponentChildren {
-  return items.map((text, idx) => (
-    <>
-      {idx > 0 ? sep : null}
-      <bdi dir="auto">{text}</bdi>
-    </>
-  ));
 }
 
 /** Reads sanitized Trigger back label from `history.state.over` when pushed from Trigger detail. */
@@ -669,382 +599,6 @@ function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
   );
 }
 
-/** AC11: Trigger detail view with schedule/watch metadata, recent runs, pause/resume, and remove controls. */
-function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: boolean }) {
-  const [scrolled, setScrolled] = useState(false);
-  const [pauseBusy, setPauseBusy] = useState(false);
-  const [pauseError, setPauseError] = useState<string | null>(null);
-  const [removeOpen, setRemoveOpen] = useState(false);
-  const [removeBusy, setRemoveBusy] = useState(false);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const [removeRetryable, setRemoveRetryable] = useState(true);
-  const [removeForbidden, setRemoveForbidden] = useState(false);
-  const titleRef = useRef<HTMLHeadingElement>(null);
-  const mountedRef = useRef(true);
-  const pauseBusyRef = useRef(false);
-  const removeBusyRef = useRef(false);
-  const triggerId = item.trigger.id;
-  const name = item.trigger.name;
-  const wide = sideBar.value;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!split) refocusPending();
-  }, [split, triggerId]);
-
-  useEffect(() => {
-    if (split) return;
-    const el = titleRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const obs = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [split, triggerId]);
-
-  // AC11, MK10: when 403 removes primary button, move focus cleanly to the "OK" dismiss button.
-  useEffect(() => {
-    if (!removeOpen || !removeForbidden) return;
-    setTimeout(() => {
-      document.querySelector<HTMLElement>("dialog[open] .sheet-cancel")?.focus();
-    });
-  }, [removeOpen, removeForbidden]);
-
-  const handleTogglePause = async () => {
-    if (pauseBusyRef.current) return;
-    const nextOff = !item.off;
-    pauseBusyRef.current = true;
-    setPauseBusy(true);
-    setPauseError(null);
-    const who = me.value?.id;
-    const outcome = await setTriggerPaused(triggerId, nextOff);
-    pauseBusyRef.current = false;
-    if (!mountedRef.current || !who || me.value?.id !== who) return;
-    setPauseBusy(false);
-
-    if (outcome.kind === "signed_out" || outcome.kind === "stale") return;
-    if (outcome.kind === "saved") {
-      announce(outcome.off ? "Trigger paused." : "Trigger resumed.");
-      scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, activity.value.tab, activity.value.id));
-      return;
-    }
-    if (outcome.kind === "gone") {
-      activeTrigger.value = null;
-      removeTriggerLocal(triggerId);
-      stepUpFromGone({ place: "activity", tab: "triggers", id: null }, `/activity/triggers/${encodeURIComponent(triggerId)}`, VIEW_GONE);
-      return;
-    }
-    if (outcome.kind === "forbidden") {
-      setPauseError("You may not change this trigger.");
-      scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, activity.value.tab, activity.value.id));
-      return;
-    }
-    setPauseError(outcome.text);
-  };
-
-  const openRemove = () => {
-    setRemoveError(null);
-    setRemoveRetryable(true);
-    setRemoveForbidden(false);
-    setRemoveOpen(true);
-  };
-
-  const closeRemove = () => {
-    if (removeBusyRef.current) return;
-    setRemoveOpen(false);
-    setRemoveError(null);
-    setRemoveForbidden(false);
-  };
-
-  const handleRemove = async () => {
-    if (removeBusyRef.current) return;
-    removeBusyRef.current = true;
-    setRemoveBusy(true);
-    setRemoveError(null);
-    const who = me.value?.id;
-    const outcome = await removeTriggerRequest(triggerId);
-    removeBusyRef.current = false;
-    if (!mountedRef.current || !who || me.value?.id !== who) return;
-    setRemoveBusy(false);
-
-    if (outcome.kind === "signed_out" || outcome.kind === "stale") return;
-    if (outcome.kind === "removed") {
-      setRemoveOpen(false);
-      activeTrigger.value = null;
-      removeTriggerLocal(triggerId);
-      activity.value = { tab: "triggers", id: null };
-      activityTitle.value = null;
-      replacePath("/activity/triggers", true);
-      syncDocumentTitle();
-      announce("Trigger removed.");
-      focusViewTitle();
-      scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, "triggers", null));
-      return;
-    }
-    if (outcome.kind === "gone") {
-      setRemoveOpen(false);
-      activeTrigger.value = null;
-      removeTriggerLocal(triggerId);
-      stepUpFromGone({ place: "activity", tab: "triggers", id: null }, `/activity/triggers/${encodeURIComponent(triggerId)}`, VIEW_GONE);
-      return;
-    }
-    if (outcome.kind === "forbidden") {
-      setRemoveForbidden(true);
-      setRemoveError("You may not remove this trigger.");
-      return;
-    }
-    setRemoveRetryable(outcome.retryable);
-    setRemoveError(outcome.text);
-  };
-
-  const statusLabel = item.kind === "invalid" ? "Cannot be used" : item.off ? "Paused" : "On";
-  const last = item.last;
-  const lastInfo = last ? effectiveFiringInfo(last) : null;
-  const lastWhy = last ? whySentence(last.why) : null;
-  const recent = item.recent ?? [];
-
-  const hasWatches =
-    item.kind === "change" &&
-    item.on !== undefined &&
-    (item.on.place !== undefined || item.on.kinds.length > 0 || (item.on.types !== undefined && item.on.types.length > 0));
-
-  const watchNodes: ComponentChildren[] = [];
-  if (item.on?.place) {
-    watchNodes.push(<bdi dir="auto">{plainShown(item.on.place.name)}</bdi>);
-  }
-  if (item.on?.kinds && item.on.kinds.length > 0) {
-    watchNodes.push(isolatedJoin(item.on.kinds.map(k => plainShown(asWords(k)))));
-  }
-  if (item.on?.types && item.on.types.length > 0) {
-    watchNodes.push(isolatedJoin(item.on.types.map(t => plainShown(t))));
-  }
-
-  return (
-    <>
-      {!split ? (
-        <TopBar
-          title={scrolled ? <bdi dir="auto">{plainShown(name)}</bdi> : ""}
-          heading={false}
-          quiet={!scrolled}
-          back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
-          search={!wide ? openFind : undefined}
-        />
-      ) : null}
-      <DetailPane split={split} id={`activity:trigger:${triggerId}`} label={plainShown(name)}>
-        <div class="activity-detail">
-          {!split ? <LiveBanner /> : null}
-          {!split && notice.value ? <Banner tone={notice.value.tone}>{notice.value.text}</Banner> : null}
-          <div class="activity-head">
-            <p class={`activity-status-line ${item.kind === "invalid" ? "act-tone-danger" : item.off ? "act-tone-soft" : "act-tone-accent"}`}>
-              {item.kind === "invalid" ? (
-                <span class="act-icon-wrap act-tone-danger" aria-hidden="true">
-                  <AlertIcon />
-                </span>
-              ) : item.kind === "change" ? (
-                <BoltIcon muted={item.off} />
-              ) : (
-                <ClockIcon muted={item.off} />
-              )}
-              <span>{statusLabel}</span>
-            </p>
-            {split ? (
-              <h2 class="activity-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(name)}</bdi>
-              </h2>
-            ) : (
-              <h1 class="activity-title" tabindex={-1} ref={titleRef}>
-                <bdi dir="auto">{plainShown(name)}</bdi>
-              </h1>
-            )}
-          </div>
-
-          {last?.missed === true ? <Banner tone="info">Some earlier changes may have been missed.</Banner> : null}
-
-          <KeyValue
-            look="rows"
-            entries={[
-              { key: "status", label: "Status", value: <>{statusLabel}</> },
-              item.runs ? { key: "flow", label: "Flow", value: <bdi dir="auto">{plainShown(item.runs.flow)}</bdi> } : null,
-              item.runs ? { key: "entry", label: "Package", value: <bdi dir="auto">{plainShown(item.runs.entry)}</bdi> } : null,
-              item.runs
-                ? {
-                    key: "version",
-                    label: "Version",
-                    value: item.runs.version.trim() === "*" ? <>Latest</> : <bdi dir="auto">{plainShown(item.runs.version)}</bdi>,
-                  }
-                : null,
-              item.kind === "time" && item.schedule ? { key: "schedule", label: "Schedule", value: <>{scheduleSummary(item.schedule)}</> } : null,
-              hasWatches
-                ? {
-                    key: "watches",
-                    label: "Watches",
-                    under: true,
-                    value: (
-                      <>
-                        {watchNodes.map((node, idx) => (
-                          <>
-                            {idx > 0 ? " · " : null}
-                            {node}
-                          </>
-                        ))}
-                      </>
-                    ),
-                  }
-                : null,
-              item.kind === "time" && (item.next !== null || !item.off)
-                ? { key: "next", label: "Next run", value: <>{item.next !== null ? saidUntilFully(item.next) : "Not scheduled"}</> }
-                : null,
-              {
-                key: "last",
-                label: "Last run",
-                under: Boolean(last),
-                value:
-                  last && lastInfo ? (
-                    <>
-                      {lastInfo.label}
-                      {last.took !== null && last.came !== "waiting" ? ` · ${durationSummary(last.took)}` : null}
-                      {` · ${saidWhenFully(last.began)}`}
-                      {last.count !== undefined ? ` · ${last.count === 1 ? "1 change" : `${last.count} changes`}` : ""}
-                    </>
-                  ) : (
-                    <>Hasn’t run yet</>
-                  ),
-              },
-              lastWhy !== null || (last?.came === "refused" && (last.status !== undefined || last.name !== undefined))
-                ? {
-                    key: "reason",
-                    label: "Reason",
-                    under: true,
-                    value:
-                      lastWhy !== null ? (
-                        <>{lastWhy}</>
-                      ) : (
-                        <>
-                          {last!.status !== undefined ? `HTTP ${last!.status}` : null}
-                          {last!.status !== undefined && last!.name ? " · " : null}
-                          {last!.name ? <bdi dir="auto">{plainShown(last!.name)}</bdi> : null}
-                        </>
-                      ),
-                  }
-                : null,
-            ]}
-          />
-
-          {pauseError ? <Banner tone="failure">{pauseError}</Banner> : null}
-
-          {item.can_edit === true ? (
-            <List label="Trigger actions" inset>
-              <Row
-                action="accent"
-                title={item.off ? "Resume trigger" : "Pause trigger"}
-                waiting={pauseBusy}
-                disabled={pauseBusy}
-                onClick={() => void handleTogglePause()}
-              />
-            </List>
-          ) : null}
-
-          {last?.came === "waiting" && last.run ? (
-            <List label="Trigger run" inset>
-              <Row
-                title="Open run"
-                chevron
-                onClick={() => go({ place: "activity", tab: "runs", id: last.run! }, { over: plainShown(name) }, true, !split ? "down" : null)}
-              />
-            </List>
-          ) : null}
-
-          {recent.length > 0 ? (
-            <Section id="trigger-recent" title="Recent runs">
-              <List labelledby="trigger-recent" inset>
-                {recent.map((entry, idx) => {
-                  const rInfo = effectiveFiringInfo(entry);
-                  const parts: string[] = [];
-                  if (entry.took !== null && entry.came !== "waiting") parts.push(durationSummary(entry.took));
-                  parts.push(saidWhenFully(entry.began));
-                  if (entry.count !== undefined) parts.push(entry.count === 1 ? "1 change" : `${entry.count} changes`);
-                  const detail = parts.join(" · ");
-                  const key = `${entry.began}-${entry.run ?? idx}`;
-                  if (entry.came === "waiting" && entry.run) {
-                    return (
-                      <Row
-                        key={key}
-                        icon={<StatusIcon kind={rInfo.icon} tone={rInfo.tone} />}
-                        title={rInfo.label}
-                        detail={detail}
-                        chevron
-                        onClick={() => go({ place: "activity", tab: "runs", id: entry.run! }, { over: plainShown(name) }, true, !split ? "down" : null)}
-                      />
-                    );
-                  }
-                  return (
-                    <li key={key} class="row-item trigger-recent-row">
-                      <StatusIcon kind={rInfo.icon} tone={rInfo.tone} />
-                      <span class="row-text">
-                        <span class="row-title">{rInfo.label}</span>
-                        <span class="row-detail">{detail}</span>
-                      </span>
-                    </li>
-                  );
-                })}
-              </List>
-            </Section>
-          ) : null}
-
-          {item.trigger.openable ? (
-            <List label="Trigger in Atoms" inset>
-              <Row title="Open trigger in Atoms" chevron onClick={() => go({ place: "atoms", id: triggerId }, {}, true, !split ? "down" : null)} />
-            </List>
-          ) : null}
-
-          {item.can_delete === true ? (
-            <List label="Remove trigger" inset>
-              <Row action="danger" title="Remove trigger" onClick={openRemove} />
-            </List>
-          ) : null}
-        </div>
-      </DetailPane>
-
-      {removeOpen ? (
-        <Sheet
-          title={`Remove “${asShown(name)}”?`}
-          label={`Remove ${plainShown(name)}?`}
-          shown
-          focus="cancel"
-          cancel={removeForbidden ? "OK" : "Keep trigger"}
-          primary={
-            removeForbidden
-              ? undefined
-              : {
-                  label: removeError && removeRetryable ? "Try again" : "Remove trigger",
-                  danger: true,
-                  busy: removeBusy,
-                  onClick: () => void handleRemove(),
-                }
-          }
-          note={
-            removeError ? (
-              <p class="sheet-line failure" role="alert">
-                {removeError}
-              </p>
-            ) : undefined
-          }
-          onClose={closeRemove}
-        >
-          <p class="sheet-words">
-            This trigger will stop running and be removed permanently. Any runs already in progress will stop. You can’t undo this.
-          </p>
-        </Sheet>
-      ) : null}
-    </>
-  );
-}
-
 /** AC10: single run row (semantic icon, sanitized title, plain-English state + time, chevron). */
 function RunRow({ item, active, onClick }: { item: ActivityRunItem; active?: boolean; onClick: () => void }) {
   const info = runStateInfo(item.state);
@@ -1319,7 +873,7 @@ export default function ActivityView() {
     if (activeTrigger.value !== null && activeTrigger.value.trigger.id === openId) {
       return (
         <div class="activity-view">
-          <TriggerDetail key={openId} item={activeTrigger.value} split={false} />
+          <LazyTriggerDetail key={openId} item={activeTrigger.value} split={false} />
         </div>
       );
     }
@@ -1551,24 +1105,30 @@ export default function ActivityView() {
               {emptyView}
             </Pane>
           ) : (
-            <div class="activity-split">
-              <Pane id="activity:runs:list" label="Runs" main print={open === null} class="activity-list-pane" paneRef={listRef}>
-                {list === null && err === null ? (
-                  <Spinner />
-                ) : list === null && err !== null ? (
-                  <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
-                    {err}
-                  </Banner>
-                ) : list!.length === 0 ? (
-                  <>
-                    {filterBar}
-                    <Empty>No runs match this filter.</Empty>
-                  </>
-                ) : (
-                  renderListItems(false)
-                )}
-                {loadMoreBlock}
-              </Pane>
+            <ListSplit
+              controlsId="activity:runs:list"
+              class="activity-split"
+              print={open === null}
+              pane={
+                <Pane id="activity:runs:list" label="Runs" main print={open === null} class="activity-list-pane" paneRef={listRef}>
+                  {list === null && err === null ? (
+                    <Spinner />
+                  ) : list === null && err !== null ? (
+                    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadRuns(filter) }}>
+                      {err}
+                    </Banner>
+                  ) : list!.length === 0 ? (
+                    <>
+                      {filterBar}
+                      <Empty>No runs match this filter.</Empty>
+                    </>
+                  ) : (
+                    renderListItems(false)
+                  )}
+                  {loadMoreBlock}
+                </Pane>
+              }
+            >
               <Pane id="activity:runs:detail" label={open ? plainShown(runTitle(open)) : "Run details"} print={open !== null} class="activity-detail-pane">
                 {open ? (
                   <RunDetail key={open.run.id} run={open} split />
@@ -1586,7 +1146,7 @@ export default function ActivityView() {
                   </EmptyView>
                 )}
               </Pane>
-            </div>
+            </ListSplit>
           )}
         </>
       );
@@ -1672,33 +1232,39 @@ export default function ActivityView() {
               {emptyView}
             </Pane>
           ) : (
-            <div class="activity-split">
-              <Pane id="activity:triggers:list" label="Triggers" main print={open === null} class="activity-list-pane" paneRef={listRef}>
-                {list === null && err === null ? (
-                  <Spinner />
-                ) : list === null && err !== null ? (
-                  <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
-                    {err}
-                  </Banner>
-                ) : list!.length === 0 ? (
-                  <Empty>No triggers.</Empty>
-                ) : (
-                  <List label="Triggers">
-                    {list!.map(item => (
-                      <TriggerRow
-                        key={item.trigger.id}
-                        item={item}
-                        active={openId === item.trigger.id}
-                        onClick={() => go({ place: "activity", tab: "triggers", id: item.trigger.id }, {}, false)}
-                      />
-                    ))}
-                  </List>
-                )}
-                {loadMoreBlock}
-              </Pane>
+            <ListSplit
+              controlsId="activity:triggers:list"
+              class="activity-split"
+              print={open === null}
+              pane={
+                <Pane id="activity:triggers:list" label="Triggers" main print={open === null} class="activity-list-pane" paneRef={listRef}>
+                  {list === null && err === null ? (
+                    <Spinner />
+                  ) : list === null && err !== null ? (
+                    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadTriggers() }}>
+                      {err}
+                    </Banner>
+                  ) : list!.length === 0 ? (
+                    <Empty>No triggers.</Empty>
+                  ) : (
+                    <List label="Triggers">
+                      {list!.map(item => (
+                        <TriggerRow
+                          key={item.trigger.id}
+                          item={item}
+                          active={openId === item.trigger.id}
+                          onClick={() => go({ place: "activity", tab: "triggers", id: item.trigger.id }, {}, false)}
+                        />
+                      ))}
+                    </List>
+                  )}
+                  {loadMoreBlock}
+                </Pane>
+              }
+            >
               <Pane id="activity:triggers:detail" label={open ? plainShown(open.trigger.name) : "Trigger details"} print={open !== null} class="activity-detail-pane">
                 {open ? (
-                  <TriggerDetail key={open.trigger.id} item={open} split />
+                  <LazyTriggerDetail key={open.trigger.id} item={open} split />
                 ) : activeTriggerLoading.value ? (
                   <Spinner />
                 ) : activeTriggerError.value ? (
@@ -1713,7 +1279,7 @@ export default function ActivityView() {
                   </EmptyView>
                 )}
               </Pane>
-            </div>
+            </ListSplit>
           )}
         </>
       );
@@ -1873,41 +1439,54 @@ export default function ActivityView() {
   );
 }
 
-type AgentsPanelProps = { split: boolean; openId: string | null; listRef: RefObject<HTMLDivElement | null> };
-let cachedAgentsPanel: ComponentType<AgentsPanelProps> | null = null;
-function LazyActivityAgents(props: AgentsPanelProps) {
-  const [Comp, setComp] = useState<ComponentType<AgentsPanelProps> | null>(() => cachedAgentsPanel);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (cachedAgentsPanel !== null) {
-      if (Comp === null) setComp(() => cachedAgentsPanel);
-      return;
-    }
-    setFailed(false);
-    let gone = false;
-    void import("./activity-agents").then(
-      m => {
-        cachedAgentsPanel = m.ActivityAgentsPanel;
-        if (!gone) setComp(() => cachedAgentsPanel);
-      },
-      () => {
-        if (!gone) setFailed(true);
-      },
-    );
-    return () => {
-      gone = true;
-    };
-  }, [attempt]);
-  if (Comp !== null) return <Comp {...props} />;
-  if (failed) {
-    return (
-      <Pane id="activity:agents" label="Agents" main print>
+function lazyActivityPart<P extends object>(load: () => Promise<ComponentType<P>>, wrapFail?: (el: ComponentChildren) => ComponentChildren) {
+  let cached: ComponentType<P> | null = null;
+  return function LazyPart(props: P) {
+    const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
+    const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+      if (cached !== null) {
+        if (Comp === null) setComp(() => cached);
+        return;
+      }
+      setFailed(false);
+      let gone = false;
+      void load().then(
+        loaded => {
+          cached = loaded;
+          if (!gone) setComp(() => cached);
+        },
+        () => {
+          if (!gone) setFailed(true);
+        },
+      );
+      return () => {
+        gone = true;
+      };
+    }, [attempt]);
+    if (Comp !== null) return <Comp {...props} />;
+    if (failed) {
+      const banner = (
         <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
           {NETWORK_FAILED}
         </Banner>
-      </Pane>
-    );
-  }
-  return <Spinner />;
+      );
+      return wrapFail ? wrapFail(banner) : banner;
+    }
+    return <Spinner />;
+  };
 }
+
+type AgentsPanelProps = { split: boolean; openId: string | null; listRef: RefObject<HTMLDivElement | null> };
+const LazyActivityAgents = lazyActivityPart<AgentsPanelProps>(
+  () => import("./activity-agents").then(m => m.ActivityAgentsPanel),
+  el => (
+    <Pane id="activity:agents" label="Agents" main print>
+      {el}
+    </Pane>
+  ),
+);
+
+type TriggerDetailProps = { item: ActivityTriggerItem; split: boolean };
+const LazyTriggerDetail = lazyActivityPart<TriggerDetailProps>(() => import("./activity-trigger-detail").then(m => m.TriggerDetail));

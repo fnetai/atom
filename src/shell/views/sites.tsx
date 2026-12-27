@@ -18,6 +18,7 @@ import { ExternalIcon } from "../ui/icons";
 import { Crumbs } from "../ui/crumbs";
 import { putBack } from "../panes-back";
 import { columns, sideBar } from "../ui/layout";
+import { ListSplit } from "../ui/split";
 import { said, VIEW_GONE } from "../words";
 import { asWords } from "../wording";
 
@@ -719,10 +720,18 @@ function WideSites() {
       />
       <Notice />
       <LiveBanner />
-      <div class="sites-columns">
-        <Pane id="sites:hosts" label="Sites" main print={openHost === null} class="sites-list-pane">
-          <HostList hosts={hosts} chosenId={openHost?.id ?? null} wide />
-        </Pane>
+      <ListSplit
+        own="var(--column-width)"
+        min="var(--column-width)"
+        controlsId="sites:hosts"
+        class="sites-columns"
+        print={openHost === null}
+        pane={
+          <Pane id="sites:hosts" label="Sites" main print={openHost === null} class="sites-list-pane">
+            <HostList hosts={hosts} chosenId={openHost?.id ?? null} wide />
+          </Pane>
+        }
+      >
         <Pane id="sites:addresses" as="section" label={openHost ? openHost.name : "Site addresses"} print={openHost !== null} class="sites-detail-pane">
           {openHost !== null ? (
             <HostAddresses key={openHost.id} host={openHost} />
@@ -730,7 +739,7 @@ function WideSites() {
             <Empty>Choose a site to see its addresses here.</Empty>
           ) : null}
         </Pane>
-      </div>
+      </ListSplit>
     </>
   );
 }

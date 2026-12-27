@@ -1,6 +1,7 @@
 /* UX1, UX4, UX7, UX20: shared pane-divider styles (zero pixel lengths except hairline, touch hidden). */
 
 .split {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -11,6 +12,13 @@
   display: flex;
   flex-direction: column;
   flex: 0 0 clamp(var(--split-min), var(--split-w, var(--split-own)), max(var(--split-min), calc(100% - var(--split-rest-min, 0rem))));
+  min-width: 0;
+  min-height: 0;
+}
+
+.split-pane > .pane,
+.split-rest > .pane {
+  flex: 1;
   min-width: 0;
   min-height: 0;
 }

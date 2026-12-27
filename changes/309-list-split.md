@@ -1,0 +1,1 @@
+- In You, Settings, Sites, Waiting, Activity, and Vault, you can now drag the divider between the list and its detail, and the width you pick holds across all six.

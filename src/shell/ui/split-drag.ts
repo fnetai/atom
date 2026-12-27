@@ -330,11 +330,13 @@ export function autoFitSplit(opts: {
   measureSelector?: string;
   nameSelector?: string;
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  measureRow?: (row: HTMLElement, paneEl: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  listRow?: boolean;
   hasStoredWidth: boolean;
   onScheduleRem: (rem: number | null) => void;
   onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }): void {
-  const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, hasStoredWidth, onScheduleRem, onHold } = opts;
+  const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, measureRow, listRow, hasStoredWidth, onScheduleRem, onHold } = opts;
   cancelPaneAnimation(paneEl);
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   if (Math.round(limits.maxPx) <= Math.round(limits.minPx)) {
@@ -355,7 +357,7 @@ export function autoFitSplit(opts: {
     animatePaneOnce(paneEl, onHold);
   };
 
-  if (!measureSelector || !nameSelector) {
+  if (!measureSelector || (!nameSelector && !measureRow)) {
     resetToDefault();
     return;
   }
@@ -383,7 +385,28 @@ export function autoFitSplit(opts: {
 
   let widestPx = 0;
   for (const row of rows) {
-    const nameEl = row.querySelector<HTMLElement>(nameSelector);
+    if (measureRow) {
+      const total = Math.ceil(measureRow(row, paneEl, limits.rootPx, measureText));
+      if (total > widestPx) widestPx = total;
+      continue;
+    }
+    if (listRow && nameSelector) {
+      const nameEl = row.querySelector<HTMLElement>(nameSelector);
+      if (nameEl === null) continue;
+      const titleW = measureText(nameEl);
+      if (titleW <= 0) continue;
+      const rowRect = row.getBoundingClientRect();
+      const paneRect = paneEl.getBoundingClientRect();
+      const paneChrome = Math.max(0, paneRect.width - rowRect.width);
+      const textCol = row.querySelector<HTMLElement>(".ld-entry-text, .row-text");
+      const outsideText = textCol !== null ? Math.max(0, rowRect.width - textCol.getBoundingClientRect().width) : 0;
+      const scopeEl = row.querySelector<HTMLElement>(".ld-entry-scope");
+      const scopeW = scopeEl !== null ? scopeEl.getBoundingClientRect().width + limits.rootPx * 0.5 : 0;
+      const total = Math.ceil(paneChrome + outsideText + titleW + scopeW + limits.rootPx * 0.5);
+      if (total > widestPx) widestPx = total;
+      continue;
+    }
+    const nameEl = row.querySelector<HTMLElement>(nameSelector!);
     if (nameEl === null) continue;
     const textW = measureText(nameEl);
     if (textW <= 0) continue;

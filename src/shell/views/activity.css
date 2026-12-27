@@ -33,8 +33,8 @@
   min-height: 0;
 }
 .activity-list-pane {
-  width: var(--inspector-width);
-  flex: none;
+  flex: 1;
+  min-height: 0;
   border-right: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;

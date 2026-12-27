@@ -9,7 +9,8 @@
   min-height: 0;
 }
 .sites-list-pane {
-  flex: 0 0 var(--column-width);
+  flex: 1;
+  min-height: 0;
   border-right: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;

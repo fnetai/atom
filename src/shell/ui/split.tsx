@@ -72,6 +72,10 @@ export interface SplitHandleProps {
   nameSelector?: string;
   /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  /** Optional custom single-line row width estimator for auto-fit (overrides `nameSelector` / `measureExtra`). */
+  measureRow?: (row: HTMLElement, paneEl: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  /** Measure wrapped master-detail rows on a single line inside lazy `split-drag.ts`. */
+  listRow?: boolean;
   /** Optional class added to the separator element. */
   class?: string;
   /** Roving tabIndex override. */
@@ -96,6 +100,8 @@ export function SplitHandle({
   measureSelector,
   nameSelector,
   measureExtra,
+  measureRow,
+  listRow,
   class: className,
   tabIndex = 0,
   onFocus,
@@ -305,6 +311,8 @@ export function SplitHandle({
           measureSelector,
           nameSelector,
           measureExtra,
+          measureRow,
+          listRow,
           hasStoredWidth: hasStoredRef.current,
           onScheduleRem: rem => schedulePersist(mod, rem),
           onHold,
@@ -355,6 +363,8 @@ export function SplitHandle({
               measureSelector,
               nameSelector,
               measureExtra,
+              measureRow,
+              listRow,
               hasStoredWidth: hasStoredRef.current,
               onScheduleRem: rem => schedulePersist(mod, rem),
               onHold,
@@ -415,8 +425,14 @@ export interface SplitProps {
   nameSelector?: string;
   /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  /** Optional custom single-line row width estimator for auto-fit. */
+  measureRow?: (row: HTMLElement, paneEl: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  /** Measure wrapped master-detail rows on a single line inside lazy `split-drag.ts`. */
+  listRow?: boolean;
   /** Whether the resizable pane should remain visible when printing (defaults to `false`). */
   print?: boolean;
+  /** Optional `data-ld-place` attribute forwarded to the outer `.split` container. */
+  dataLdPlace?: string;
   /** Layout mode for the optional pane (`"overlay"` hides divider and uses `display: contents` without remounting). */
   paneMode?: "split" | "overlay";
   /** Resizable pane content, or `null` when hidden (keeps `.split-rest` mounted in place). */
@@ -438,7 +454,10 @@ export function Split({
   measureSelector,
   nameSelector,
   measureExtra,
+  measureRow,
+  listRow,
   print = false,
+  dataLdPlace,
   paneMode = "split",
   pane,
   children,
@@ -506,6 +525,8 @@ export function Split({
       measureSelector={measureSelector}
       nameSelector={nameSelector}
       measureExtra={measureExtra}
+      measureRow={measureRow}
+      listRow={listRow}
     />
   );
   const restEl = (
@@ -515,7 +536,7 @@ export function Split({
   );
 
   return (
-    <div ref={containerRef} class={className ? `split ${className}` : "split"}>
+    <div ref={containerRef} class={className ? `split ${className}` : "split"} data-ld-place={dataLdPlace}>
       {side === "start" ? (
         <>
           {hasPane ? paneEl : null}
@@ -530,5 +551,63 @@ export function Split({
         </>
       )}
     </div>
+  );
+}
+
+export interface ListSplitProps {
+  /** Default list width CSS expression (e.g. `var(--inspector-width)` or `var(--ld-list-own)`). */
+  own?: string;
+  /** Minimum list width CSS expression (defaults to `var(--list-min)`; Sites passes `var(--column-width)`). */
+  min?: string;
+  /** ID of the list pane controlled by the divider. */
+  controlsId: string;
+  /** Optional class added to the outer `.split` container. */
+  class?: string;
+  /** Optional `data-ld-place` attribute forwarded to `.split`. */
+  dataLdPlace?: string;
+  /** Whether the list pane stays visible when printing. */
+  print?: boolean;
+  /** Row selector for single-line auto-fit measurement (defaults to `.row`). */
+  measureSelector?: string;
+  /** Name text selector inside each row (defaults to `.row-title`). */
+  nameSelector?: string;
+  /** List pane content. */
+  pane: ComponentChildren;
+  /** Detail pane content. */
+  children: ComponentChildren;
+}
+
+/** Shared resizable master-detail split keeping one stored `"list"` width across all six list-detail views. */
+export function ListSplit({
+  own = "var(--inspector-width)",
+  min = "var(--list-min)",
+  controlsId,
+  class: className,
+  dataLdPlace,
+  print = false,
+  measureSelector = ".row",
+  nameSelector = ".row-title",
+  pane,
+  children,
+}: ListSplitProps) {
+  return (
+    <Split
+      name="list"
+      side="start"
+      own={own}
+      min={min}
+      restMin={`min(var(--content-min), calc(100% - ${own}))`}
+      label="Width of the list"
+      controlsId={controlsId}
+      class={className}
+      dataLdPlace={dataLdPlace}
+      print={print}
+      measureSelector={measureSelector}
+      nameSelector={nameSelector}
+      listRow
+      pane={pane}
+    >
+      {children}
+    </Split>
   );
 }
