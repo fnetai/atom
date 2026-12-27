@@ -135,14 +135,6 @@ export function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { sil
   }
   if (atomsWay.some(a => a.id === target.id)) {
     setFocus([target.id, target.who]);
-    focusInside.current = {
-      id: target.id,
-      place: {
-        id: way.value.at(-1)?.id ?? target.id,
-        chosen: chosenId.value,
-        open: atomsOpen.value,
-      },
-    };
     return;
   }
   const endedId = target.id;
@@ -245,58 +237,54 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     if (!alive()) return;
     _nav.clearPendingFocus();
     if (loaded === "unreachable" || loaded === null) {
-      if (loaded === null) {
-        const active = targetFocus !== undefined ? (targetFocus ? { id: targetFocus[0], who: targetFocus[1] } : null) : focusOn.value;
-        if (active !== null && view.id !== active.id) {
-          const fallback = await wayTo(active.id);
-          if (!alive()) return;
-          if (fallback === "unreachable") {
-            seeking.value = false;
-            notice.value = { text: said("network.failed"), tone: "failure" };
-            finish(first);
-            return;
-          }
-          if (fallback !== null) {
-            batch(() => {
-              way.value = fallback;
-              chosenId.value = null;
-              chosenAtom.value = null;
-              atomsOpen.value = false;
-              inspecting.value = false;
-              looking.value = false;
-              writeStep("replace", addressOf({ place: "atoms", id: active.id }), { pos: _nav.position() });
-              reconcileFocusForWay(fallback, { targetFocus: [active.id, active.who], silentNotice: true });
-              notice.value = { text: LINK_GONE, tone: "info" };
-            });
-            seeking.value = false;
-            finish(first);
-            return;
-          }
+      let nextWay: AtomSeen[] = [];
+      let nextPath: string | null = null;
+      let nextNotice: { text: string; tone: "info" | "failure" } = { text: said("network.failed"), tone: "failure" };
+      let clearFocus = false;
+      const active = targetFocus !== undefined ? (targetFocus ? { id: targetFocus[0], who: targetFocus[1] } : null) : focusOn.value;
+      if (loaded === null && active !== null && view.id !== active.id) {
+        const fallback = await wayTo(active.id);
+        if (!alive()) return;
+        if (fallback === "unreachable") {
+          nextWay = [];
+          nextNotice = { text: said("network.failed"), tone: "failure" };
+        } else if (fallback !== null) {
+          nextWay = fallback;
+          nextPath = addressOf({ place: "atoms", id: active.id });
+          nextNotice = { text: LINK_GONE, tone: "info" };
+        } else {
+          nextWay = mineOnly.value ? [levels.value!.mine!] : [];
+          nextPath = "/atoms";
+          clearFocus = !nextWay.some(a => a.id === active.id);
+          nextNotice = { text: clearFocus ? FOCUS_GONE : LINK_GONE, tone: "info" };
         }
+      } else if (loaded === null) {
+        nextWay = mineOnly.value ? [levels.value!.mine!] : [];
+        nextPath = "/atoms";
+        clearFocus = active !== null && !nextWay.some(a => a.id === active.id);
+        nextNotice = { text: clearFocus ? FOCUS_GONE : LINK_GONE, tone: "info" };
       }
       seeking.value = false;
       pendingOpenMode.value = null;
       if (loaded === null || (opened.value !== null && opened.value.atom.id !== id)) closeStaleFrame();
       // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
       batch(() => {
-        way.value = loaded === null && mineOnly.value ? [levels.value!.mine!] : [];
+        way.value = nextWay;
         chosenId.value = null;
         chosenAtom.value = null;
         atomsOpen.value = false;
         inspecting.value = false;
         looking.value = false;
-        if (loaded === null) {
-          const active = targetFocus !== undefined ? (targetFocus ? { id: targetFocus[0], who: targetFocus[1] } : null) : focusOn.value;
-          if (active !== null && !way.value.some(a => a.id === active.id)) {
+        if (nextPath !== null) {
+          if (clearFocus) {
             setFocus(null);
-            writeStep("replace", "/atoms", { pos: _nav.position(), focus: null });
-            notice.value = { text: FOCUS_GONE, tone: "info" };
-            return;
+            writeStep("replace", nextPath, { pos: _nav.position(), focus: null });
+          } else {
+            writeStep("replace", nextPath, { pos: _nav.position() });
+            reconcileFocusForWay(nextWay, { targetFocus: active ? [active.id, active.who] : targetFocus, silentNotice: true });
           }
-          writeStep("replace", "/atoms", { pos: _nav.position() });
-          reconcileFocusForWay(way.value, { targetFocus, silentNotice: true });
         }
-        notice.value = loaded === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
+        notice.value = nextNotice;
       });
       finish(first);
       return;

@@ -49,3 +49,9 @@ export function setFocus(pair: FocusPair | null): void {
   if (!pair || focusInside.current?.id !== pair[0]) focusInside.current = null;
   store(pair);
 }
+
+/** Returns the focused folder from `way` when Focus is active and on that way, else null (never drawn on `way = []`). */
+export const focusedAtomOn = <T extends { id: string }>(way: readonly T[]): T | null => {
+  const f = focusOn.value;
+  return f === null ? null : (way.find(a => a.id === f.id) ?? null);
+};

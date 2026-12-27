@@ -101,6 +101,7 @@ let siteDetailResp: { status: number; body: unknown } = { status: 404, body: { e
 const jsonResp = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+let atomStatusOverrides = new Map<string, number>();
 let wayToGate: (() => Promise<void>) | null = null;
 const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -129,6 +130,8 @@ const fetchMock = async (input: string | URL | Request): Promise<Response> => {
   if (path.startsWith("/api/v1/atoms/")) {
     const id = decodeURIComponent(path.slice("/api/v1/atoms/".length).split("/")[0]!);
     if (wayToGate !== null && id !== "dir-u1") await wayToGate();
+    const forced = atomStatusOverrides.get(id);
+    if (forced !== undefined) return jsonResp(forced, { error: "forced" });
     const hit = atomsDb.get(id);
     if (!hit) return jsonResp(404, { error: "atom.unknown" });
     return jsonResp(200, hit);
@@ -198,6 +201,7 @@ const focus = (await import(FOCUS_MOD)) as {
   FOCUS_KEY: string;
   focusOn: Sig<{ id: string; who: string } | null>;
   setFocus: (pair: readonly [string, string] | null) => void;
+  focusedAtomOn: <T extends { id: string }>(way: readonly T[]) => T | null;
 };
 
 const address = (await import(ADDRESS_MOD)) as {
@@ -258,6 +262,7 @@ const state = (await import(STATE_MOD)) as {
   atomsOpen: Sig<boolean>;
   atomsBin: Sig<boolean>;
   opened: Sig<Record<string, unknown> | null>;
+  pendingOpenMode: Sig<Record<string, unknown> | null>;
   deletedWhileEditing: Sig<string | null>;
   notice: Sig<{ text: string; tone: string; action?: { label: string; onClick: () => void } } | null>;
   inspecting: Sig<boolean>;
@@ -298,6 +303,7 @@ const seedDefaultTree = () => {
 };
 
 beforeEach(() => {
+  atomStatusOverrides.clear();
   wayToGate = null;
   liveSync.stopLiveSync();
   sessionMap.clear();
@@ -749,8 +755,10 @@ describe("Focus state and navigation traps", () => {
   });
 
   test("MUST 3: 404 on last place inside Focus steps up to focused folder; only ends Focus when focused folder is gone too", async () => {
-    // sub1 gone, f1 still exists: must land on /atoms/f1 and keep Focus.
+    // sub1 gone, f1 still exists: must land on /atoms/f1, keep Focus, and clear stale frame/pendingOpenMode.
     atomsDb.delete("sub1");
+    state.pendingOpenMode.value = { id: "sub1", mode: "edit" };
+    state.opened.value = { embedded: true, mode: "read", atom: { id: "sub1", name: "Kitchen", type: "atom.folder" } };
     resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"] });
     await address.showAddress();
     await flush();
@@ -758,6 +766,22 @@ describe("Focus state and navigation traps", () => {
     expect(focus.focusOn.value).toEqual({ id: "f1", who: "u1" });
     expect((historyMock.state as { focus?: unknown }).focus).toEqual(["f1", "u1"]);
     expect(state.way.value.map(a => a.id)).toEqual(["dir-u1", "f1"]);
+    expect(state.pendingOpenMode.value).toBeNull();
+    expect(state.opened.value).toBeNull();
+
+    // sub1 gone, fallback wayTo(f1) unreachable: clears way to [], clears stale frame/pendingOpenMode, focusedAtomOn returns null.
+    atomStatusOverrides.set("f1", 503);
+    state.way.value = [atomsDb.get("dir-u1")!, atomsDb.get("f1")!];
+    state.pendingOpenMode.value = { id: "sub1", mode: "edit" };
+    state.opened.value = { embedded: true, mode: "read", atom: { id: "sub1", name: "Kitchen", type: "atom.folder" } };
+    resetHistory("/atoms/sub1", { pos: 0, focus: ["f1", "u1"] });
+    await address.showAddress();
+    await flush();
+    expect(state.way.value).toEqual([]);
+    expect(state.pendingOpenMode.value).toBeNull();
+    expect(state.opened.value).toBeNull();
+    expect(focus.focusedAtomOn(state.way.value)).toBeNull();
+    atomStatusOverrides.clear();
 
     // f1 also gone: falls to /atoms and ends Focus with FOCUS_GONE (no folder name).
     atomsDb.delete("f1");

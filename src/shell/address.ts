@@ -8,7 +8,7 @@
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
 import { waitingTitle } from "./held-title";
 import { movedBanner, sheetOpen } from "./announce";
-import { focusInside, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
+import { focusedAtomOn, focusInside, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
@@ -379,9 +379,9 @@ function resolveStepFocus(who: string | null, fromPop: boolean, fromLoad: boolea
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
 export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false, fromLoad = false): Promise<void> {
-  const af = focusOn.value;
-  if (af !== null && place.value === "atoms" && !atomsBin.value && way.value.some(a => a.id === af.id)) {
-    focusInside.current = { id: af.id, place: { id: way.value.at(-1)!.id, chosen: chosenId.value, open: atomsOpen.value } };
+  const fa = place.value === "atoms" && !atomsBin.value ? focusedAtomOn(way.value) : null;
+  if (fa !== null) {
+    focusInside.current = { id: fa.id, place: { id: way.value.at(-1)!.id, chosen: chosenId.value, open: atomsOpen.value } };
   }
   const now = bumpVisit();
   const who = me.value?.id ?? null;
@@ -640,7 +640,7 @@ export function syncDocumentTitle(): void {
                   : last === undefined
                     ? "Atoms"
                     : atomName(last);
-  const fa = place.value === "atoms" && !atomsBin.value && focusOn.value ? way.value.find(a => a.id === focusOn.value!.id) : undefined;
+  const fa = place.value === "atoms" && !atomsBin.value ? focusedAtomOn(way.value) : null;
   const fn = fa ? atomName(fa) : null;
   const full = fn && fa && ((atomsOpen.value && chosenAtom.value) || (last && last.id !== fa.id)) ? `${name} – ${fn}` : (fn ?? name);
   document.title = `${full} – avioos`;
