@@ -1,6 +1,7 @@
 // Focus state kept in Home's entry chunk (SH4): the active pair, sessionStorage key, and last
 // place visited inside Focus for returning from "Atoms" in the side bar.
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
+import { atomsBin, place, way } from "./state";
 
 export type FocusPair = readonly [id: string, who: string];
 export interface FocusState {
@@ -51,7 +52,10 @@ export function setFocus(pair: FocusPair | null): void {
 }
 
 /** Returns the focused folder from `way` when Focus is active and on that way, else null (never drawn on `way = []`). */
-export const focusedAtomOn = <T extends { id: string }>(way: readonly T[]): T | null => {
+export const focusedAtomOn = <T extends { id: string }>(list: readonly T[]): T | null => {
   const f = focusOn.value;
-  return f === null ? null : (way.find(a => a.id === f.id) ?? null);
+  return f === null ? null : (list.find(a => a.id === f.id) ?? null);
 };
+
+/** True only when Atoms (not Bin) is shown with an active Focus folder present on `way`. */
+export const focusShown = computed(() => place.value === "atoms" && !atomsBin.value && focusedAtomOn(way.value) !== null);

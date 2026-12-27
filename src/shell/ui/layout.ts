@@ -6,6 +6,7 @@
 // held as the screen has them while the page is printed (UX20).
 
 import { computed, signal, type Signal } from "@preact/signals";
+import { focusShown } from "../focus";
 
 /** Whether the page is being printed: laid out at the paper's width, which is not the screen's. */
 const printing = window.matchMedia("print");
@@ -54,6 +55,7 @@ const SPLIT = 62.5;
 const EXPLORER_SPLIT = 42.5;
 const SIDE = token("--side-width", 15);
 const RAIL = token("--rail-width", token("--touch", 2.75) + 2 * token("--space-3", 0.75));
+const FOCUS_ROOM = 2 * token("--focus-room", 1.25);
 
 /**
  * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer that hovers: a side bar holds
@@ -67,9 +69,11 @@ export const finePointer = matching("(hover: hover) and (pointer: fine)");
 /** Wide enough that the whole side bar leaves Atoms' pane 62.5 rem: with no choice made, the side bar is whole (UX21). */
 const roomForWhole = matching(`(min-width: ${SPLIT + SIDE}em)`);
 const roomBesideRail = matching(`(min-width: ${SPLIT + RAIL}em)`);
+const roomInFocus = matching(`(min-width: ${SPLIT + FOCUS_ROOM}em)`);
 const roomAlone = matching(`(min-width: ${SPLIT}em)`);
 const explorerWhole = matching(`(min-width: ${EXPLORER_SPLIT + SIDE}em)`);
 const explorerRail = matching(`(min-width: ${EXPLORER_SPLIT + RAIL}em)`);
+const explorerInFocus = matching(`(min-width: ${EXPLORER_SPLIT + FOCUS_ROOM}em)`);
 
 /** Where the browser keeps the choice of the side bar: this browser's, never sent (UX21). */
 const KEPT_AS = "atom.side-bar";
@@ -87,8 +91,8 @@ function keptChoice(): "rail" | "whole" | null {
 /** The choice made of the side bar: read before the shell is first drawn, so that it never moves at a reload. */
 const choice = signal(keptChoice());
 
-/** UX21: the side bar is a rail: a choice made holds at every width; with none, where whole it would leave Atoms' pane narrower than 62.5 rem. */
-export const rail = computed(() => sideBar.value && (choice.value === null ? !roomForWhole.value : choice.value === "rail"));
+/** UX21: the side bar is a rail: a choice made holds at every width; with none, where whole it would leave Atoms' pane narrower than 62.5 rem; never in Focus. */
+export const rail = computed(() => sideBar.value && !focusShown.value && (choice.value === null ? !roomForWhole.value : choice.value === "rail"));
 
 /** Makes the side bar a rail, or whole again, and keeps the choice where the browser lets it (UX21). */
 export function chooseRail(yes: boolean): void {
@@ -105,16 +109,23 @@ export function chooseRail(yes: boolean): void {
  * a list beside what is chosen in it) where its pane is 62.5 rem wide or more: the window less
  * the side bar or the rail, decided here (no stylesheet asks it of a container).
  */
-export const columns = computed(() => (!sideBar.value ? roomAlone.value : rail.value ? roomBesideRail.value : roomForWhole.value));
+export const columns = computed(() =>
+  focusShown.value ? roomInFocus.value : !sideBar.value ? roomAlone.value : rail.value ? roomBesideRail.value : roomForWhole.value,
+);
 
 /** UX1: Atoms uses the four desktop/tablet views whenever the side bar is present (including tablet). */
 export const atomsWide = sideBar;
 
 /** UX1: Explorer shows tree (16.25 rem) beside content (>= 26.25 rem) only when the pane fits both. */
-export const explorerCanSplit = computed(() => (sideBar.value ? (rail.value ? explorerRail.value : explorerWhole.value) : false));
+export const explorerCanSplit = computed(() =>
+  sideBar.value ? (focusShown.value ? explorerInFocus.value : rail.value ? explorerRail.value : explorerWhole.value) : false,
+);
 
 /** UX1: List opens the trailing Information panel by default when its pane is at least 68.75 rem (1,100 CSS px). */
 const LIST_PANEL_MIN = 68.75;
 const listPanelWhole = matching(`(min-width: ${LIST_PANEL_MIN + SIDE}em)`);
 const listPanelRail = matching(`(min-width: ${LIST_PANEL_MIN + RAIL}em)`);
-export const listPanelDefault = computed(() => (sideBar.value ? (rail.value ? listPanelRail.value : listPanelWhole.value) : false));
+const listPanelInFocus = matching(`(min-width: ${LIST_PANEL_MIN + FOCUS_ROOM}em)`);
+export const listPanelDefault = computed(() =>
+  sideBar.value ? (focusShown.value ? listPanelInFocus.value : rail.value ? listPanelRail.value : listPanelWhole.value) : false,
+);
