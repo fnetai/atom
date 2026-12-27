@@ -2336,7 +2336,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "final stood-on folder eventually sent in watch",
       );
-      const stats = await p.evaluate<{ watches: number; c4429: number; repeats: number; gaps: number[] }>(`(() => {
+      const stats = await p.evaluate<{ watches: number; c4429: number; repeats: number; slow: number; gaps: number[] }>(`(() => {
         if (window.__onRepeatKey) window.removeEventListener("keydown", window.__onRepeatKey, true);
         const evs = window.__wsEvents || [];
         const repeats = window.__repeatAt || [];
@@ -2358,11 +2358,13 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           watches: evs.filter(e => e.dir === "out" && String(e.data).includes('"watch"')).length,
           c4429: evs.filter(e => e.dir === "close" && e.code === 4429).length,
           repeats: repeats.length,
+          slow: repeats.filter((at, i) => i > 0 && at - repeats[i - 1] >= 145).length,
           gaps,
         };
       })()`);
       expect(stats.c4429).toBe(0);
-      expect(stats.watches).toBeLessThanOrEqual(6);
+      // Where the walk really rested between two slow keys, one more watch is right.
+      expect(stats.watches).toBeLessThanOrEqual(6 + stats.slow);
       expect(stats.repeats).toBeGreaterThan(0);
       expect(stats.gaps.length).toBeGreaterThan(0);
       for (const gap of stats.gaps) {
