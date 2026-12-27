@@ -384,8 +384,14 @@ describe.skipIf(chrome === null)("Focus permanent wrapper box equality and banne
     // 2) Focus ON with update banner above .focus-desk.focus-on and notice inside .focus-sheet;
     //    deleting the focused folder clears Focus in-place without removing/re-inserting the update banner.
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(tempFolderId)}, ${JSON.stringify(adaId)}]))`);
+    const watchesBefore = atom!.watch.watchCount;
     await p.go(`${origin}/atoms/${tempFolderId}`);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
+    // The banner's helper cuts off every script. The desk is drawn before the view in it has come, and the page's watch
+    // begins later still: cut off before that, the page draws no view, or never hears that the folder went.
+    expect(await p.until(`document.querySelector(".focus-sheet .view-switch-btn.active") !== null`)).toBe(true);
+    for (const end = Date.now() + 5_000; atom!.watch.watchCount === watchesBefore && Date.now() < end; ) await Bun.sleep(25);
+    expect(atom!.watch.watchCount).toBeGreaterThan(watchesBefore);
     await triggerRealUpdateBanner(p, "find");
     await nextFrames(p, 3);
 
