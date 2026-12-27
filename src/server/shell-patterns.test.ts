@@ -6,7 +6,7 @@ import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
@@ -230,7 +230,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.until(`document.querySelector(".explorer-body") !== null && document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
       await p.evaluate(`history.forward()`);
       expect(await p.until(`document.querySelector(".app-view") !== null && document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
-      expect(await p.evaluate<boolean>(`document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
+      await expectFocus(p, `document.activeElement !== document.body && document.activeElement !== document.documentElement`);
 
       // Failed Forward (/open 500) returns focus to chosen row so ArrowDown moves to docB immediately.
       await p.evaluate(`history.back()`);
@@ -403,7 +403,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
         expect(await clickWhen(p, `[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Atoms")`)).toBe(true);
         expect(await p.until(`location.pathname.startsWith("/atoms")`)).toBe(true);
         await p.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Sites")?.focus()`);
-        expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Sites");
+        await expectFocus(p, `document.activeElement?.textContent?.trim() === "Sites"`);
         await p.evaluate(`history.back()`);
         expect(await p.until(`location.pathname.startsWith("${path}") && document.activeElement?.getAttribute("data-entry-id") === "${shownId}"`)).toBe(true);
       }
@@ -426,6 +426,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       })()`);
       expect(await p.until(`window.__popMoved === true && location.pathname.startsWith("/settings")`)).toBe(true);
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      // focus-stayed: focus stayed on Home moved during popstate
       expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Home");
     } finally {
       await p.close();
@@ -557,7 +558,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       const agId = agMade.body.id as Id;
       try {
         await p.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Sites")?.focus()`);
-        expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Sites");
+        await expectFocus(p, `document.activeElement?.textContent?.trim() === "Sites"`);
         await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
         await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
         expect(await p.until(`document.querySelector('[role="listbox"]') !== null`)).toBe(true);
@@ -813,7 +814,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           await p.evaluate(`window.__failAppsOnce = false`);
           expect(await clickWhen(p, `[...document.querySelectorAll(".banner.failure button")].find(b => b.textContent === "Try again")`, { focus: true })).toBe(true);
           expect(await p.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
-          expect(await p.evaluate<boolean>(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
+          await expectFocus(p, `document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`);
         } finally {
           await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: failId }).catch(() => {});
         }
@@ -851,7 +852,6 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
           }
           expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
           expect(await p.until(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
-          expect(await p.evaluate<string>(`document.activeElement?.tagName ?? ""`)).not.toBe("BODY");
         }
       }
     } finally {

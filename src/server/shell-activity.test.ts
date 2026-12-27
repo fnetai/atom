@@ -1243,7 +1243,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       releaseHold();
       expect(await p2.until(`!!document.querySelector(".activity-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
       await settleFrames();
-      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "phone held nav focuses title").toBe(true);
+      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "phone held nav focuses title" });
 
       // 3) Phone (390x844), Back while held cancels cleanly and does not draw detail when chunk resolves.
       heldSeen = false;
@@ -1267,7 +1267,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       expect(await clickWhen(p2, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")`, { focus: true })).toBe(true);
       expect(await p2.until(`!!document.querySelector(".activity-title") && !!document.querySelector("#activity-run-result")`)).toBe(true);
       await settleFrames();
-      expect(await p2.evaluate<boolean>(`document.activeElement === document.querySelector(".activity-title")`), "phone Try again focuses title").toBe(true);
+      await expectFocus(p2, `document.activeElement === document.querySelector(".activity-title")`, { label: "phone Try again focuses title" });
 
       // 5) Phone (390x844), blocked chunk as after update -> single Reload banner with Back standing and focus on body.
       chunkMode = "fail";
@@ -1284,11 +1284,11 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       await p2.go(`${proxyOrigin}/activity`);
       expect(await clickWhen(p2, `document.querySelector('[data-live-id="${targetRunId}"]')`, { focus: true })).toBe(true);
       expect(await p2.until(`document.querySelector('.activity-detail-pane .waiting') !== null`)).toBe(true);
-      expect(await p2.evaluate<boolean>(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(targetRunId)}`), "desktop held keeps row focus").toBe(true);
+      await expectFocus(p2, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(targetRunId)}`, { label: "desktop held keeps row focus" });
       releaseHold();
       expect(await p2.until(`!!document.querySelector(".activity-detail-pane #activity-run-result")`)).toBe(true);
       await settleFrames();
-      expect(await p2.evaluate<boolean>(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(targetRunId)}`), "desktop resolved keeps row focus").toBe(true);
+      await expectFocus(p2, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(targetRunId)}`, { label: "desktop resolved keeps row focus" });
 
       // 7) Desktop (1280x800), blocked chunk on direct load -> Try again inside detail pane, recovers cleanly.
       chunkMode = "fail";
@@ -1303,24 +1303,19 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       // 8) Waiting run cancelled live while activity-run-detail chunk is held -> releasing renders Cancelled state cleanly.
       const liveCancelId = await startRunAt("plain-wait");
       heldSeen = false;
-      const chunkHeld = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("activity-run-detail chunk was not held")), 4000);
-        onChunkHeld = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-      const watchReady = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("watch ready frame did not arrive")), 4000);
-        onWatchReady = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
+      let chunkHeldDone = false;
+      let watchReadyDone = false;
+      onChunkHeld = () => { chunkHeldDone = true; };
+      onWatchReady = () => { watchReadyDone = true; };
       chunkMode = "hold";
       await p2.go(`${proxyOrigin}/activity/runs/${liveCancelId}`);
       expect(await p2.until(`document.querySelector('.activity-detail-pane .waiting') !== null`)).toBe(true);
-      await Promise.all([chunkHeld, watchReady]);
+      const waitDeadline = Date.now() + 4000;
+      while (Date.now() < waitDeadline && !(chunkHeldDone && watchReadyDone)) {
+        await Bun.sleep(25);
+      }
+      expect(chunkHeldDone, "activity-run-detail chunk was not held").toBe(true);
+      expect(watchReadyDone, "watch ready frame did not arrive").toBe(true);
       expect(heldSeen).toBe(true);
       expect((await adminApi("POST", `/api/v1/runs/${liveCancelId}/cancel`, {})).status).toBe(200);
       expect(await p2.until(`document.querySelector('[data-live-id="${liveCancelId}"]')?.textContent?.includes("Cancelled") === true`)).toBe(true);

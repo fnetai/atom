@@ -814,7 +814,6 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
           window.__stickyOrigFetch = orig;
           window.__stickyHold = true;
           window.__stickyRefreshHits = 0;
-          window.__stickyRefreshDone = false;
           window.__stickyRelease = null;
           window.fetch = async (input, init) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -824,25 +823,36 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
               if (window.__stickyHold) {
                 await new Promise(r => { window.__stickyRelease = r; });
               }
-              const res = await orig(input, init);
-              setTimeout(() => { window.__stickyRefreshDone = true; }, 0);
-              return res;
+              return orig(input, init);
             }
             return orig(input, init);
           };
         })()`);
+        let origCarryDoc: Record<string, unknown> | null = null;
         try {
           expect((await apiReq("POST", `/api/v1/held-calls/${stickyId}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
           await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] .button.primary')?.click()`);
           expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
           expect(await p.until(`window.__stickyRefreshHits >= 1 && typeof window.__stickyRelease === "function"`)).toBe(true);
+          const gotCarry = await apiReq("GET", `/api/v1/atoms/${anchor.id}`, { cookie: adaCookie });
+          expect(gotCarry.status).toBe(200);
+          origCarryDoc = gotCarry.data.doc as Record<string, unknown>;
+          const renamedCarry = await apiReq("PATCH", `/api/v1/atoms/${anchor.id}`, {
+            cookie: adaCookie,
+            guard: adaGuard,
+            body: { doc: { ...origCarryDoc, name: "Sticky-Refresh-Marker.md" } },
+          });
+          expect(renamedCarry.status).toBe(200);
           await p.evaluate(`window.__stickyHold = false; window.__stickyRelease();`);
-          expect(await p.until(`window.__stickyRefreshDone === true`)).toBe(true);
+          expect(await p.until(`document.querySelector('[data-carry-id="${anchor.id}"] .row-title')?.textContent?.trim() === "Sticky-Refresh-Marker.md"`)).toBe(true);
           await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
           expect(await p.evaluate<boolean>(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.") === true`)).toBe(true);
           await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] button').click()`);
           expect(await p.until(`document.querySelector('[data-held-row="${stickyId}"]') === null`)).toBe(true);
         } finally {
+          if (origCarryDoc !== null) {
+            await apiReq("PATCH", `/api/v1/atoms/${anchor.id}`, { cookie: adaCookie, guard: adaGuard, body: { doc: origCarryDoc } }).catch(() => {});
+          }
           await p.evaluate(`if (window.__stickyOrigFetch) window.fetch = window.__stickyOrigFetch;`).catch(() => {});
         }
       } else {
