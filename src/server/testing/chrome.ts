@@ -354,9 +354,14 @@ export async function followWatch(page: Page): Promise<void> {
   });
 }
 
-/** Waits until the page hears of changes: what is changed on the server before that is not told to it. */
-export function watchReady(page: Page): Promise<boolean> {
-  return page.until(`window.__watchReady === true`);
+/**
+ * Waits until the page hears of changes: what is changed on the server before that is not told to it.
+ * A suite that loads many pages meets the limit of new connections (LV10), and the page then tries
+ * again after some seconds: so this waits longer than `until` does.
+ */
+export async function watchReady(page: Page): Promise<boolean> {
+  for (let tries = 0; tries < 4; tries++) if (await page.until(`window.__watchReady === true`)) return true;
+  return false;
 }
 
 /** Flushes `count` browser animation frames so synchronous/microtask/paint effects settle deterministically. */

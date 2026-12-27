@@ -42,13 +42,13 @@ async function adminAsk(method: string, path: string, body?: unknown): Promise<{
   return { status: res.status, body: text === "" ? null : JSON.parse(text) };
 }
 
-/** Presses Move to Bin's key as this system has it. */
 /** Goes Home, then removes: a page that stands in what is removed steps up by itself, and that step can stop the next test's load. */
 async function leaveAndRemove(...removed: string[]): Promise<void> {
   await page!.go(`${origin}/`);
   for (const id of removed) await atom!.kernel.remove(id as Id).catch(() => {});
 }
 
+/** Presses Move to Bin's key as this system has it. */
 async function pressBinKey(): Promise<void> {
   const mac = await page!.evaluate<boolean>(`/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)`);
   if (mac) {
@@ -1726,9 +1726,18 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
       // Bin via "…" menu on f2 and f3: folder survives, and emptying the folder focuses .explorer-folder-pane (never tree).
       for (const id of [f2, f3]) {
-        expect(await clickWhen(page!, `document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"] .row-dots-btn')`)).toBe(true);
-        expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu .atom-menu-item")].find(i => i.textContent?.includes("Move to Bin"))`)).toBe(true);
+        await pressMouse(page!, `document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"] .row-dots-btn')`);
+        await pressMouse(page!, `[...document.querySelectorAll(".atom-menu .atom-menu-item")].find(i => i.textContent?.includes("Move to Bin"))`);
         expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"]') === null`)).toBe(true);
+        if (id === f3) break;
+        // With the mouse, the neighbour takes the focus and it is not drawn: the Bin key does not take what nobody sees.
+        await expectFocus(page!, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(f3)} && !document.activeElement.matches(":focus-visible")`, { label: "the neighbour takes the focus, not drawn" });
+        // timer-wait: past the 500 ms guard
+        await Bun.sleep(550);
+        await pressBinKey();
+        // timer-wait: confirm the Bin key does not take a row whose focus is not drawn
+        await Bun.sleep(120);
+        expect(await atom!.kernel.get(f3)).not.toBeNull();
       }
       expect(await atom!.kernel.get(dir)).not.toBeNull();
       await expectFocus(page!, `document.activeElement?.classList.contains("explorer-folder-pane") === true`, { label: "emptying folder pane focuses pane itself" });
@@ -2151,6 +2160,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       // The row with the focus goes away: a selected row takes the focus, not the neighbour.
       await addToSelection(e);
       expect(await selectedAre([c, e])).toBe(true);
+      expect(await watchReady(page!)).toBe(true);
       await atom!.kernel.remove(e);
       expect(await page!.until(`${row(e)} === null`)).toBe(true);
       await expectFocus(page!, `document.activeElement === ${row(c)}`, { label: "a selected row takes the focus, not the neighbour" });
@@ -2222,6 +2232,148 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     } finally {
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
       await leaveAndRemove(dir, other);
+    }
+  }, 60_000);
+
+  test("UX4, MK11: with the chosen file's row not read yet, a view takes the focus itself, never its first row, and the Bin key takes no row one did not go to", async () => {
+    const make = async (name: string) => (await atom!.kernel.create({ parent_id: dir, doc: { name, type: "atom.file.text", text: name } })).id;
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "NoRowDir", type: "atom.folder" } })).id;
+    const first = await make("a-first.txt");
+    const chosen = await make("z-chosen.txt");
+    let script: string | null = null;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      // The list answers without the chosen file, as a long one does for a file past the pages it read.
+      script = ((await page!.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const orig = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const answer = await orig(input, init);
+            if (!url.includes("/api/v1/atoms/${dir}/children") || !answer.ok) return answer;
+            const body = await answer.json();
+            body.atoms = body.atoms.filter(a => a.id !== "${chosen}");
+            return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+          };
+        })()`,
+      })) as { identifier: string }).identifier;
+      for (const [view, attr, box] of [
+        ["list", "data-list-id", ".atoms-list-pane"],
+        ["tiles", "data-tile-id", ".atoms-tiles-pane"],
+        ["columns", "data-col-id", ".columns"],
+      ] as const) {
+        const row = (id: string) => `document.querySelector('.main [${attr}="${id}"]')`;
+        const boxHasFocus = `document.activeElement?.matches(${JSON.stringify(box)}) === true`;
+        const second = await make(`b-second-${view}.txt`);
+        await page!.go(`${origin}/`);
+        await page!.go(`${origin}/atoms/${chosen}`);
+        expect(await page!.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+        await pressMouse(page!, `document.querySelector('.view-switch-btn[data-view="${view}"]')`);
+        expect([view, await page!.until(`${row(second)} !== null`)]).toEqual([view, true]);
+        await expectFocus(page!, boxHasFocus, { label: `${view}: the view takes the focus` });
+        // timer-wait: past the 500 ms guard
+        await Bun.sleep(550);
+        await pressBinKey();
+        // timer-wait: confirm the Bin key does not take a row
+        await Bun.sleep(120);
+        for (const id of [first, second, chosen]) expect([view, (await atom!.kernel.get(id)) !== null]).toEqual([view, true]);
+        await page!.evaluate(`(() => { const r = ${row(second)}; r.focus(); r.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true })); })()`);
+        expect([view, await page!.until(`${row(second)}?.getAttribute("aria-selected") === "true"`)]).toEqual([view, true]);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect([view, await page!.until(`${row(second)}?.getAttribute("aria-selected") !== "true"`)]).toEqual([view, true]);
+        await expectFocus(page!, `document.activeElement === ${row(second)}`, { label: `${view}: Escape leaves the focus where the person is` });
+        // The key takes that row, whose ring is seen; the first row and the chosen file are left alone.
+        expect([view, await page!.until(`${row(second)}?.matches(":focus-visible") === true`)]).toEqual([view, true]);
+        // timer-wait: past the 500 ms guard
+        await Bun.sleep(550);
+        await pressBinKey();
+        expect([view, await page!.until(`${row(second)} === null`)]).toEqual([view, true]);
+        for (const id of [first, chosen]) expect([view, (await atom!.kernel.get(id)) !== null]).toEqual([view, true]);
+      }
+    } finally {
+      if (script !== null) await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script }).catch(() => {});
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+      await leaveAndRemove(dir);
+    }
+  }, 60_000);
+
+  test("MK11: a selection ended in a long folder never scrolls it: the focus stays on the row one is at", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "LongPick", type: "atom.folder" } })).id;
+    const made: string[] = [];
+    for (let i = 0; i < 90; i++) made.push((await atom!.kernel.create({ parent_id: dir, doc: { name: `pick-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "p" } })).id);
+    const [chosen, far] = [made[2]!, made[70]!];
+    const scrollerOf = (row: string) => `(() => { let el = ${row}; while (el && el.scrollHeight <= el.clientHeight + 1) el = el.parentElement; return el; })()`;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      for (const view of ["list", "tiles", "columns", "explorer"]) {
+        const row = (id: string) => `document.querySelector('.main [data-live-id="${id}"]')`;
+        expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: view, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/`);
+        await page!.go(`${origin}/atoms/${dir}`);
+        expect([view, await page!.until(`${row(chosen)} !== null`)]).toEqual([view, true]);
+        await page!.evaluate(`${row(chosen)}.click()`);
+        expect([view, await page!.until(`${row(chosen)}?.getAttribute("aria-selected") === "true"`)]).toEqual([view, true]);
+        await nextFrames(page!, 4);
+        await page!.evaluate(`window.__long = ${scrollerOf(row(chosen))}`);
+        // Down to the far row, a screen at a time, as rows are drawn only near what is in sight.
+        expect([view, await page!.until(`(() => { const r = ${row(far)}; if (r) { r.scrollIntoView({ block: "center" }); return true; } window.__long.scrollTop += 300; return false; })()`)]).toEqual([view, true]);
+        await nextFrames(page!, 4);
+        await page!.evaluate(`(() => { const r = ${row(far)}; r.focus({ preventScroll: true }); r.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true })); })()`);
+        expect([view, await page!.until(`${row(far)}?.getAttribute("aria-selected") === "true"`)]).toEqual([view, true]);
+        await nextFrames(page!, 4);
+        const before = await page!.evaluate<number>(`window.__long.scrollTop`);
+        expect([view, before > 200]).toEqual([view, true]);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect([view, await page!.until(`${row(far)}?.getAttribute("aria-selected") !== "true"`)]).toEqual([view, true]);
+        await nextFrames(page!, 6);
+        expect([view, await page!.evaluate<number>(`window.__long.scrollTop`)]).toEqual([view, before]);
+        await expectFocus(page!, `document.activeElement === ${row(far)}`, { label: `${view}: the focus stays on the row one is at` });
+      }
+    } finally {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+      await leaveAndRemove(dir);
+    }
+  }, 60_000);
+
+  test("SC1, UX5: made narrow before the phone's part has come, the window keeps its wide view until it is there", async () => {
+    const file = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "late-phone.md", type: "atom.file.markdown", text: "late" } })).id;
+    // The part is not fetched ahead here, and comes late.
+    const { identifier } = await page!.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.requestIdleCallback = () => 0;` });
+    const slow = (latency: number) => page!.send("Network.emulateNetworkConditions", { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
+    try {
+      await setViewport(1100, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${file}`);
+      expect(await page!.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        window.__narrow = { kept: 0, empty: 0 };
+        const look = () => {
+          if (innerWidth < 700) {
+            if (document.querySelector(".atoms-explorer") !== null) window.__narrow.kept++;
+            else if (document.querySelector(".phone-read") === null) window.__narrow.empty++;
+          }
+          if (document.querySelector(".phone-read") === null) requestAnimationFrame(look);
+        };
+        look();
+      })()`);
+      await page!.send("Network.enable");
+      await page!.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await slow(600);
+      await setViewport(600, 800, { touch: false });
+      expect(await page!.until(`document.querySelector(".phone-read") !== null`)).toBe(true);
+      const seen = await page!.evaluate<{ kept: number; empty: number }>(`window.__narrow`);
+      expect(seen.empty).toBe(0);
+      expect(seen.kept).toBeGreaterThan(5);
+    } finally {
+      await slow(0).catch(() => {});
+      await page!.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+      await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+      await leaveAndRemove(file);
     }
   }, 60_000);
 

@@ -4,7 +4,8 @@
 // lazily split so each route stays well within the SH4 incremental JS budget.
 
 import type { ComponentChildren, ComponentType } from "preact";
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { signal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { passTitleFocusOn, refocusPending } from "../address";
 import {
   chosenSettled,
@@ -96,10 +97,21 @@ function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
   );
 }
 
-function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType {
+function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType & { prepare: () => Promise<ComponentType> } {
   let cached: ComponentType | null = null;
   let pending: Promise<ComponentType> | null = null;
-  return function LazyAtomsPart() {
+  const prepare = () =>
+    (pending ??= load().then(
+      c => {
+        cached = c;
+        return c;
+      },
+      err => {
+        pending = null;
+        throw err;
+      },
+    ));
+  return Object.assign(function LazyAtomsPart() {
     const [Comp, setComp] = useState<ComponentType | null>(() => cached);
     const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
     const [attempt, setAttempt] = useState(0);
@@ -109,18 +121,8 @@ function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => Comp
         return;
       }
       setFailKind(null);
-      pending ??= load().then(
-        c => {
-          cached = c;
-          return c;
-        },
-        err => {
-          pending = null;
-          throw err;
-        },
-      );
       let gone = false;
-      void pending.then(
+      void prepare().then(
         c => {
           if (!gone) setComp(() => c);
         },
@@ -155,7 +157,7 @@ function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => Comp
         <Waiting />
       </div>
     );
-  };
+  }, { prepare });
 }
 
 const AtomsExplorer = lazyPart(() => import("./atoms-explorer").then(m => m.AtomsExplorer), () => <AtomsViewWaiting />);
@@ -163,9 +165,15 @@ const AtomsColumns = lazyPart(() => import("./atoms-columns").then(m => m.AtomsC
 const AtomsList = lazyPart(() => import("./atoms-list").then(m => m.AtomsList), () => <AtomsViewWaiting />);
 const AtomsTiles = lazyPart(() => import("./atoms-tiles").then(m => m.AtomsTiles), () => <AtomsViewWaiting />);
 const AtomsPhone = lazyPart(() => import("./atoms-phone").then(m => m.AtomsPhone));
+/** SC1: whether the phone's part has come (or failed, which it says itself): until then a window made narrow keeps its wide view. */
+const phoneHere = signal(false);
+const preparePhone = () => {
+  const here = () => (phoneHere.value = true);
+  void AtomsPhone.prepare().then(here, here);
+};
 const AtomsOpenSurface = lazyPart(() => import("./atoms-content").then(m => m.AtomsOpenSurface));
 const AtomsBin = lazyPart(() => import("./atoms-bin").then(m => m.AtomsBin));
-const LazyAtomsFoot = lazyPart(() => import("./atoms-selection-bar").then(m => m.AtomsFoot));
+const LazyAtomsFoot = lazyPart(() => import("./atoms-selection-bar").then(m => m.AtomsFoot), () => null);
 const LazyAtomMenuHost = lazyPart(() =>
   import("./atoms-menu").then(m => {
     const Host = m.AtomMenuHost;
@@ -203,6 +211,7 @@ export async function readyAtoms(): Promise<typeof Atoms> {
 }
 
 export function Atoms() {
+  const wideBody = useRef<ComponentChildren>(null);
   const path = way.value;
   const cId = chosenId.value;
   const fVer = foldersVersion.value;
@@ -274,6 +283,14 @@ export function Atoms() {
     }
   }, [atomsWide.value, atomsOpen.value]);
 
+  // SC1: with a file open, the phone's part is there before the window is made narrow.
+  const fileOpen = opened.value !== null;
+  useEffect(() => {
+    if (phoneHere.value) return;
+    if (!atomsWide.value) preparePhone();
+    else if (fileOpen) (window.requestIdleCallback ?? setTimeout)(preparePhone);
+  }, [atomsWide.value, fileOpen]);
+
   // Keep folders along `way` expanded & cached in the shared store.
   useEffect(() => {
     expandWayFolders(path);
@@ -328,7 +345,7 @@ export function Atoms() {
   if (atomsBin.value) {
     body = <AtomsBin />;
   } else if (!atomsWide.value) {
-    body = <AtomsPhone />;
+    body = phoneHere.value || wideBody.current === null ? <AtomsPhone /> : wideBody.current;
   } else if (atomsOpen.value && chosenId.value !== null) {
     body =
       chosenAtom.value === null ? (
@@ -347,6 +364,7 @@ export function Atoms() {
     else if (view === "tiles") body = <AtomsTiles />;
     else body = <AtomsExplorer />;
   }
+  if (atomsWide.value && !atomsBin.value) wideBody.current = body;
 
   const needMenuHost = atomMenu.value !== null || actionDialog.value !== null;
   const needFoot = binToast.value !== null || selectionTargets.value !== null;

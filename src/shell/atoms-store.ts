@@ -9,7 +9,7 @@ import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { addressOf, clearPendingFocus, closeStep, currentVisit, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { asShown, onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
-import { changedList, listedOf, marked, onChange, selectionTargets } from "./changing";
+import { changedList, listedOf, marked, onChange } from "./changing";
 import { levels, mineOnly } from "./first-level";
 import { focusedAtomOn, focusShown } from "./focus";
 import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
@@ -867,16 +867,15 @@ effect(() => {
 
 /**
  * SC1: a window that crosses a phone's width, either way, keeps the file that is read or edited.
- * Narrower, what Explorer shows beside its tree is what the phone reads (unless several rows are
- * selected: those are in the list); wide again, it stands in Explorer beside its tree, unless it
- * was opened as a step of its own, whose way back stays.
+ * Narrower, what Explorer shows beside its tree is what the phone reads; wide again, it stands in
+ * Explorer beside its tree, unless it was opened as a step of its own, whose way back stays.
  */
 function keepFileAcrossWidth(wide: boolean): void {
   const atom = chosenAtom.value;
   if (place.value !== "atoms" || seeking.value || atomsBin.value || atomsView.value !== "explorer") return;
   if (atom === null || atom.id !== chosenId.value || isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) return;
   if (!wide) {
-    if (selectionTargets.value === null) atomsOpen.value = true;
+    atomsOpen.value = true;
   } else if ((history.state as { open?: boolean } | null)?.open !== true) {
     atomsOpen.value = false;
   }

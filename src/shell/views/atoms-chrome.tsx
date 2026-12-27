@@ -207,7 +207,8 @@ export interface PlaceFocusSpec {
    * - `{ scrollTop, query }` if virtualized so we scroll first and then query,
    * - `null` when the folder is empty (focuses `container` itself).
    */
-  resolveTarget: () => { el: HTMLElement } | { scrollTop: number; query: () => HTMLElement | null } | null;
+  /** The row to focus: `chosen`'s own, null where it has none; the first row where nothing in the list is chosen. */
+  resolveTarget: (chosen: string | null) => { el: HTMLElement } | { scrollTop: number; query: () => HTMLElement | null } | null;
   /** Reactive dependencies triggering re-evaluation while waiting for load or choice. */
   deps: readonly unknown[];
 }
@@ -266,7 +267,10 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
     if (isSeeking || isSearchingChosen || awaitingChosen || !hasLevels || awaitingWay || loading) return;
     if (container === null) return;
 
-    const target = resolveTarget();
+    // UX4: what is chosen here but has no row (one far down, not read yet) gives the focus to the view, never to the first row.
+    const id = chosenId.value;
+    const wished = id === null || way.value.some(a => a.id === id) ? null : id;
+    const target = resolveTarget(wished);
     pendingFocusChosen.value = false;
 
     if (target === null) {
@@ -316,6 +320,14 @@ effect(() => {
   untracked(() => {
     if (atomsWide.value && (atomsView.value === "list" || atomsView.value === "tiles")) clearSelection();
   });
+});
+
+/** MK11: a phone selects rows in a way of its own, so what is selected is let go when the window crosses a phone's width. */
+let wideShown = atomsWide.peek();
+effect(() => {
+  if (atomsWide.value === wideShown) return;
+  wideShown = atomsWide.value;
+  untracked(clearSelection);
 });
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */

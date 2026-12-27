@@ -6,7 +6,7 @@
 import { signal } from "@preact/signals";
 import { addressOf, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
-import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, requestFocusChosenRow, selectAtom, sortAtoms } from "./atoms-store";
+import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, selectAtom, sortAtoms } from "./atoms-store";
 import {
   actionDialog,
   atomMenu,
@@ -31,7 +31,7 @@ import { canFocusFolder, isFolder, isProtectedFolder, readable } from "./kinds";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, me, notice, pendingFocusChosen, pendingOpenMode, stopAllOpen, way, type App, type AtomSeen } from "./state";
+import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, stopAllOpen, way, type App, type AtomSeen } from "./state";
 import { atomsOrder, atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
 import { arrowTakesFocus } from "./ui/row-focus";
@@ -136,18 +136,33 @@ export function clearSelection(): void {
   selectionTargets.value = null;
 }
 
+/** Whether the middle of `el` is in sight in every pane it scrolls in. */
+function inSight(el: HTMLElement): boolean {
+  const { top, bottom, left, right } = el.getBoundingClientRect();
+  const y = (top + bottom) / 2;
+  for (let pane = el.parentElement; pane !== null; pane = pane.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(pane);
+    const box = pane.getBoundingClientRect();
+    if (overflowY !== "visible" && (y < box.top || y > box.bottom)) return false;
+    if (overflowX !== "visible" && (right <= box.left || left >= box.right)) return false;
+  }
+  return bottom > top;
+}
+
 /**
  * MK11: ends a selection by hand (Escape, Clear, its last row pressed again). The chosen row is
- * then the one drawn as selected again, so the focus goes there too: never on a row beside it.
+ * then the one drawn as selected again, so the focus goes there too where it is in sight. Else it
+ * stays on the row the person is at: ending a selection never scrolls. From a button that goes
+ * away with the selection it goes to the title.
  */
 export function endSelection(): void {
   clearSelection();
   const id = chosenId.value;
-  if (id === null || !atomsWide.value) return;
-  const active = document.activeElement;
-  if (!(active instanceof HTMLElement) || active.closest<HTMLElement>("[data-live-id]")?.dataset.liveId === id) return;
-  active.blur();
-  requestFocusChosenRow();
+  if (!atomsWide.value) return;
+  const at = document.activeElement?.closest<HTMLElement>(".main [data-live-id]") ?? null;
+  const chosen = id === null ? null : document.querySelector<HTMLElement>(`.main [data-live-id="${CSS.escape(id)}"]`);
+  if (chosen !== null && inSight(chosen)) chosen.focus({ preventScroll: true });
+  else if (at === null) findViewTitle()?.focus({ preventScroll: true });
 }
 
 /** Toggles `atom.id` in multi-select (`seedChosen=true` for Cmd/Ctrl+Click, `false` for phone select-mode ticks). */
@@ -884,7 +899,7 @@ function isDrawnAsTaken(row: HTMLElement): boolean {
   if (row.getAttribute("aria-selected") === "true") return true;
   if (!row.matches(":focus-visible")) return false;
   const list = row.closest('.column, [role="tree"], [role="grid"], [role="listbox"]');
-  return list === null || list.querySelector('[data-live-id][aria-selected="true"]') === null;
+  return list === null || list.querySelector('[role="row"][aria-selected="true"], [data-live-id][aria-selected="true"]') === null;
 }
 
 /**
@@ -922,7 +937,8 @@ export function handleAtomsActionKey(
 
   if (isBinKey) {
     if (isBackspaceGuarded()) return false;
-    const row = el?.closest<HTMLElement>("[data-live-id]") ?? null;
+    // A row of a folder shown in Explorer carries `data-list-id` alone: it is never drawn as chosen or selected.
+    const row = el?.closest<HTMLElement>("[data-live-id], [data-list-id]") ?? null;
     if (selectedIds.value.size > 0) {
       // With rows selected, one or more, the Bin key acts only when the focused row is one of them.
       if (row === null || !selectedIds.value.has(row.dataset.liveId ?? "")) return false;

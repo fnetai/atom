@@ -180,9 +180,10 @@ export function AtomsTiles() {
     loading: isWaiting,
     containerRef: scrollRef,
     deps: [folder?.id, activeId, atoms.length, foldersVersion.value],
-    resolveTarget: () => {
+    resolveTarget: wished => {
       if (atoms.length === 0) return null;
       const chosenIdx = activeId !== null ? atoms.findIndex(a => a.id === activeId) : -1;
+      if (chosenIdx < 0 && wished !== null) return null;
       const target = atoms[chosenIdx >= 0 ? chosenIdx : 0];
       if (target === undefined) return null;
       const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(target.id)}"]`);

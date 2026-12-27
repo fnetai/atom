@@ -458,6 +458,18 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       const kept = await evalInAppFrame<{ mark: number; text: string }>(page!, `({ mark: window.__sameEditor, text: document.querySelector(".cm-content")?.textContent ?? "" })`);
       expect([label, kept.mark, kept.text.includes("UNSAVED_KEEP")]).toEqual([label, 1, true]);
     });
+    // Edited, with several rows selected in the tree: the text stays, and the selection is let go.
+    const several = `document.querySelectorAll('.explorer-tree-pane [aria-selected="true"]').length`;
+    await page!.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.explorer-tree-pane [data-tree-id]')].filter(r => r.getAttribute("aria-selected") !== "true").slice(0, 2);
+      for (const r of rows) r.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    })()`);
+    expect(await page!.until(`${several} >= 2`)).toBe(true);
+    await across("edited, rows selected", async label => {
+      const kept = await evalInAppFrame<{ mark: number; text: string }>(page!, `({ mark: window.__sameEditor, text: document.querySelector(".cm-content")?.textContent ?? "" })`);
+      expect([label, kept.mark, kept.text.includes("UNSAVED_KEEP")]).toEqual([label, 1, true]);
+    });
+    expect(await page!.evaluate<number>(several)).toBe(1);
     // Read, chosen in the tree; the phone's way back then leads to its folder.
     const treeFile = (await atom!.kernel.create({ parent_id: listFolderId, doc: { name: "a-across.md", type: "atom.file.markdown", text: "across\n" } })).id;
     await page!.go(`${origin}/atoms/${listFolderId}`);

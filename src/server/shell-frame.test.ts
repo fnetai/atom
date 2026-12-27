@@ -724,7 +724,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`(() => { const c = document.querySelector(".columns"); return c.scrollWidth === c.clientWidth; })()`)).toBe(true);
   }, 60_000);
 
-  test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way cut at its beginning; a phone reading bar's title in the middle", async () => {
+  test("UX22 the way is read from the leading edge, over the rows' signs, for Atoms and Sites; a long way folding its first folders; a phone reading bar's title in the middle", async () => {
     await forgetChoice();
     await size(1280, 800);
     const rowsEdge = (selector: string) => page!.evaluate<number>(`(() => { const row = document.querySelector(${JSON.stringify(selector)}); return row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft); })()`);

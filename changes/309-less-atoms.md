@@ -8,4 +8,5 @@
 - In a narrow List, *Kind* makes room for the names first. On a phone, a long name takes two lines.
 - With several items chosen, Info shows how many and what you can do with them all.
 - In Explorer with its tree folded away, the keyboard keeps its place after a reload and when you enter or leave Focus.
-- A window made narrower than a phone's width keeps the file you read or edit, with your text. Before, Explorer went back to the folder.
+- In Explorer, making the window as narrow as a phone keeps the file you read or edit, with your text. Before, it went back to the folder.
+- The key that moves to the Bin acts only on the row you see chosen or focused.

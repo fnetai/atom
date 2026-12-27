@@ -791,13 +791,14 @@ export function AtomsColumns() {
     loading: pathLoading,
     containerRef: columnsRef,
     deps: [path.map(a => a.id).join("/"), chosen?.id, chosenId.value, foldersVersion.value],
-    resolveTarget: () => {
+    resolveTarget: wished => {
       const host = columnsRef.current;
       if (host === null) return null;
       const targetId = chosenId.value;
       if (targetId !== null) {
         const chosenEl = host.querySelector<HTMLElement>(`[data-col-id="${CSS.escape(targetId)}"]`);
         if (chosenEl !== null) return { el: chosenEl };
+        if (wished !== null) return null;
       }
       const cols = host.querySelectorAll<HTMLElement>(".column");
       const lastCol = cols[cols.length - 1] ?? null;

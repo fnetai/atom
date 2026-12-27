@@ -467,9 +467,10 @@ export function AtomsList() {
     containerRef: paneRef,
     scrollContainerRef: scrollRef,
     deps: [folder?.id, activeId, atoms.length, foldersVersion.value],
-    resolveTarget: () => {
+    resolveTarget: wished => {
       if (atoms.length === 0) return null;
       const chosenIdx = activeId !== null ? atoms.findIndex(a => a.id === activeId) : -1;
+      if (chosenIdx < 0 && wished !== null) return null;
       const targetIdx = chosenIdx >= 0 ? chosenIdx : 0;
       const target = atoms[targetIdx];
       if (target === undefined) return null;
