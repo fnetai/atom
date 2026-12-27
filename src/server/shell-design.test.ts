@@ -369,7 +369,6 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       "atoms-phone.tsx": { count: 8, reason: "rows and phone edit pill/bars" },
       "changes.tsx": { count: 1, reason: "move-sheet back trigger" },
       "home-away.tsx": { count: 1, reason: "rows" },
-      "home-waiting.tsx": { count: 1, reason: "rows" },
       "home.tsx": { count: 1, reason: "rows" },
       "inspector.tsx": { count: 1, reason: "inside-row link" },
       "vault-sheets.tsx": { count: 1, reason: "Show/Hide of a field" },

@@ -318,6 +318,32 @@ export function ListDetail<K extends string>({
     );
   }
 
+  const renderDetailHead = (entry: ListDetailEntry<K>, asH1: boolean) => {
+    const title = entry.detailTitleContent ?? entry.titleContent ?? entry.title;
+    return (
+      <div class="ld-detail-head">
+        <div class="ld-detail-title-row">
+          {asH1 ? (
+            <h1 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>{title}</h1>
+          ) : (
+            <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>{title}</h2>
+          )}
+          {renderHead === undefined && entry.scope ? <span class="ld-detail-scope">{entry.scope}</span> : null}
+        </div>
+        {renderHead !== undefined ? renderHead(entry) : entry.sentence !== undefined ? <p class="ld-detail-sentence">{entry.sentence}</p> : null}
+      </div>
+    );
+  };
+
+  const renderDetailBody = (entry: ListDetailEntry<K>) =>
+    entry.failed ? (
+      <Banner tone="failure" action={entry.onRetry ? { label: "Try again", onClick: entry.onRetry } : undefined}>
+        Could not load.
+      </Banner>
+    ) : (
+      entry.renderDetail()
+    );
+
   // Phone: pushed detail step
   if (!wide && active !== null) {
     const detailBar =
@@ -347,19 +373,7 @@ export function ListDetail<K extends string>({
           <div class="ld-detail-inner" data-ld-detail={active.id} ref={detailRef}>
             {topBanner}
             {phoneTitleInBody ? (
-              <div class="ld-detail-head">
-                <div class="ld-detail-title-row">
-                  <h1 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
-                    {active.detailTitleContent ?? active.titleContent ?? active.title}
-                  </h1>
-                  {renderHead === undefined && active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
-                </div>
-                {renderHead !== undefined ? (
-                  renderHead(active)
-                ) : active.sentence !== undefined ? (
-                  <p class="ld-detail-sentence">{active.sentence}</p>
-                ) : null}
-              </div>
+              renderDetailHead(active, true)
             ) : renderHead !== undefined ? (
               renderHead(active)
             ) : (
@@ -368,13 +382,7 @@ export function ListDetail<K extends string>({
                 {active.sentence !== undefined ? <p class="ld-detail-sentence">{active.sentence}</p> : null}
               </>
             )}
-            {active.failed ? (
-              <Banner tone="failure" action={active.onRetry ? { label: "Try again", onClick: active.onRetry } : undefined}>
-                Could not load.
-              </Banner>
-            ) : (
-              active.renderDetail()
-            )}
+            {renderDetailBody(active)}
           </div>
         </Pane>
       </>
@@ -622,26 +630,8 @@ export function ListDetail<K extends string>({
           {active !== null ? (
             <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
-              <div class="ld-detail-head">
-                <div class="ld-detail-title-row">
-                  <h2 class="ld-detail-title" tabIndex={-1} ref={detailTitleRef}>
-                    {active.detailTitleContent ?? active.titleContent ?? active.title}
-                  </h2>
-                  {renderHead === undefined && active.scope ? <span class="ld-detail-scope">{active.scope}</span> : null}
-                </div>
-                {renderHead !== undefined ? (
-                  renderHead(active)
-                ) : active.sentence !== undefined ? (
-                  <p class="ld-detail-sentence">{active.sentence}</p>
-                ) : null}
-              </div>
-              {active.failed ? (
-                <Banner tone="failure" action={active.onRetry ? { label: "Try again", onClick: active.onRetry } : undefined}>
-                  Could not load.
-                </Banner>
-              ) : (
-                active.renderDetail()
-              )}
+              {renderDetailHead(active, false)}
+              {renderDetailBody(active)}
             </div>
           ) : detailEmpty !== undefined ? (
             <div class="ld-detail-inner" ref={detailRef}>
