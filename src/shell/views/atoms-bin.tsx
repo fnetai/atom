@@ -14,7 +14,7 @@ import { me, openFind, type AtomSeen } from "../state";
 import { ActionMenu, MoreButton } from "../ui/action-menu";
 import { Banner, Button, Pane, Section, TopBar, Waiting } from "../ui/components";
 import { Crumbs } from "../ui/crumbs";
-import { EmptyView } from "../ui/empty-view";
+import { Empty, EmptyView } from "../ui/empty-view";
 import { AtomKindIcon } from "../ui/icons";
 import { atomsWide, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
@@ -342,9 +342,11 @@ export function AtomsBin() {
       <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadSection(scope) }}>
         {state.failed}
       </Banner>
+    ) : state.entries.length === 0 && hasAny ? (
+      <Empty>Your Bin is empty.</Empty>
     ) : state.entries.length === 0 ? (
       <EmptyView title="Your Bin is empty" sign="atoms">
-        {hasAny ? undefined : "What you delete stays here for 30 days."}
+        What you delete stays here for 30 days.
       </EmptyView>
     ) : (
       <>

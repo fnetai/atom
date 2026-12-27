@@ -501,6 +501,7 @@ export function ActivityAgentsPanel({
         else go({ place: "activity", tab: "agents", id }, {}, !split, !split ? "down" : null);
       }}
       onBackToList={() => go({ place: "activity", tab: "agents", id: null }, {}, true, "up")}
+      phoneDetailTopBar={() => null}
       renderHead={renderAgentHead}
       topBanner={topBannerNode}
       wholeState={wholeState}

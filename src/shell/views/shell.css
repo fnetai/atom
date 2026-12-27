@@ -88,6 +88,9 @@ html:has(.shell.wide) {
 .you-sign-out-fallback {
   padding: 0 var(--space-4) var(--space-4);
 }
+.wide .you-sign-out-fallback {
+  padding-inline: var(--space-2);
+}
 /* MK9: what the shell says to a reader of the screen takes no room below the frame (UX20). */
 .shell-said {
   position: fixed;

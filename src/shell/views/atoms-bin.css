@@ -26,6 +26,12 @@
   padding-inline-end: 0;
 }
 
+/* UX15: one of the two parts with nothing in it says so in one line, under its heading. */
+.atoms-bin-section .empty {
+  margin: 0;
+  padding: var(--space-3) 0;
+}
+
 .atoms-bin-note-row {
   display: flex;
   align-items: center;
@@ -133,13 +139,8 @@
     padding: var(--space-4);
   }
   .atoms-bin-row {
-    flex-direction: row;
-    align-items: flex-start;
     gap: var(--space-2);
     padding: var(--space-3) 0;
-  }
-  .atoms-bin-row-main {
-    align-items: flex-start;
   }
   .atoms-bin-row-meta {
     white-space: normal;

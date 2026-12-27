@@ -320,13 +320,14 @@ export default function ActivityView() {
     nonAdminNoTriggers.value === true &&
     openId === null;
 
-  // Phone Agents pushed detail view uses a TopBar above LazyActivityAgents (ListDetail handles the detail pane).
+  // On a phone an agent's one bar is drawn here, so that it stands while the part under it loads; that part draws none.
   if (!wide && tab === "agents" && openId !== null) {
     return (
       <div class="activity-view">
         <TopBar
-          title="Agents"
-          heading={activeAgentActivityError.value !== null}
+          title={activeAgentActivity.value !== null ? "" : "Agents"}
+          heading={activeAgentActivity.value === null && activeAgentActivityError.value !== null}
+          quiet={activeAgentActivity.value !== null}
           back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
           search={openFind}
         />

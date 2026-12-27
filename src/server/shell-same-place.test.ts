@@ -319,6 +319,12 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
               usage: { entries: 1, bytes: 10, max_entries: 1000, max_bytes: 1000000 },
             }), { status: 200, headers: { "content-type": "application/json" } });
           }
+          if (url.endsWith("/api/v1/me/bin") && sessionStorage.getItem("own-bin") === "empty") {
+            return new Response(JSON.stringify({ entries: [], next: null, usage: { entries: 0, bytes: 0, max_entries: 1000, max_bytes: 1000000 } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
           return orig(input, init);
         };
       })()`,
@@ -347,6 +353,27 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
           me: binAlign.rowIconX,
           shared: binAlign.rowIconX,
         });
+
+        // UX15: one's own Bin with nothing in it beside the shared one is one line under its heading, not an empty view.
+        await p.evaluate(`sessionStorage.setItem("own-bin", "empty")`);
+        try {
+          await p.go(`${origin}/atoms/bin`);
+          expect(await p.until(`document.querySelector(".atoms-bin-section .empty") !== null && document.querySelector(".atoms-bin-row") !== null`)).toBe(true);
+          expect(
+            await p.evaluate(`(() => {
+              const pane = document.querySelector(".atoms-bin-pane").getBoundingClientRect().left;
+              const line = document.querySelector(".atoms-bin-section .empty");
+              return {
+                views: document.querySelectorAll(".empty-view").length,
+                says: line.textContent,
+                x: Math.round(line.getBoundingClientRect().left + parseFloat(getComputedStyle(line).paddingLeft) - pane),
+                near: line.getBoundingClientRect().height < 64,
+              };
+            })()`),
+          ).toEqual({ views: 0, says: "Your Bin is empty.", x: binAlign.rowIconX, near: true });
+        } finally {
+          await p.evaluate(`sessionStorage.removeItem("own-bin")`);
+        }
       }
     } finally {
       await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: binStubId });
