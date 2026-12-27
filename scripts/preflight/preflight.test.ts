@@ -9,6 +9,7 @@ import {
   encodePowerShellCommand,
   extractPreflightJson,
   formatDuration,
+  formatFailedSummaryLines,
   formatOsSummaryLine,
   formatPrSummaryLine,
   isTransientPrlctlError,
@@ -17,10 +18,12 @@ import {
   MIN_DOCKER_FREE_MB,
   parseBunTestOutput,
   parseDockerFreeMb,
+  parseFailedTests,
   parseIdleOutput,
   parseInnerArgs,
   parseLaunchServicesCheckOutput,
   parsePreflightArgs,
+  saveFailedShardLog,
   shardTestFiles,
   shortTmpRoot,
   topSlowestFiles,
@@ -345,6 +348,94 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
       expect(failed.stderr.toString("utf8")).toContain("pin 'text@1.0.0' from main was removed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("failed shard lists file, full title, and first error line above Preflight FAIL and saves full log outside the repo", () => {
+    const madeUpShard = [
+      "bun test v1.5.0 (abc)",
+      "",
+      "src/server/ok.test.ts:",
+      "✓ ok suite > passes cleanly [12.00ms]",
+      "",
+      "src/server/flaky.test.ts:",
+      "18 | expect(seen).toBe(true);",
+      "                   ^",
+      "\x1b[31merror:\x1b[0m expect(received).toBe(expected)",
+      "Expected: true",
+      "Received: false",
+      "error: second error line should not replace the first",
+      "      at <anonymous> (/tmp/work/src/server/flaky.test.ts:18:20)",
+      "(fail) flaky suite > keeps focus after reload [45.00ms]",
+      "",
+      "src/server/diff.test.ts:",
+      "9 | expect(actual).toEqual(expected);",
+      "                   ^",
+      "\x1b[31merror:\x1b[0m expect(received).toEqual(expected)",
+      "",
+      "  - Expected  - 4",
+      "  + Received  + 1",
+      "",
+      "      at <anonymous> (/tmp/work/src/server/diff.test.ts:9:20)",
+      "(fail) diff suite > matches object shape [12.00ms]",
+      "",
+      "2 tests failed:",
+      "(fail) flaky suite > keeps focus after reload [45.00ms]",
+      "(fail) diff suite > matches object shape [12.00ms]",
+      "",
+      " 1 pass",
+      " 2 fail",
+    ].join("\n");
+
+    const parsed = parseFailedTests(madeUpShard);
+    expect(parsed).toEqual([
+      {
+        file: "src/server/flaky.test.ts",
+        title: "flaky suite > keeps focus after reload",
+        error: "error: expect(received).toBe(expected)",
+      },
+      {
+        file: "src/server/diff.test.ts",
+        title: "diff suite > matches object shape",
+        error: "error: expect(received).toEqual(expected)",
+      },
+    ]);
+
+    // Passing results produce no failure lines and no log files.
+    const passRes: OsPreflightResult = { os: "linux", ok: true, ms: 1000, slowestFiles: [] };
+    expect(formatFailedSummaryLines([passRes])).toEqual([]);
+
+    const logPath = saveFailedShardLog(tmpdir(), "linux", "suite shard 1/2", madeUpShard);
+    try {
+      expect(logPath.startsWith(REPO_ROOT)).toBe(false);
+      expect(readFileSync(logPath, "utf8")).toContain("second error line should not replace the first");
+
+      const failRes: OsPreflightResult = {
+        os: "linux",
+        ok: false,
+        ms: 1000,
+        suite: { ok: false, ms: 1000, pass: 1, fail: 1, skip: 0 },
+        slowestFiles: [],
+        failedTests: parsed,
+        failedLogs: [{ label: "suite shard 1/2", logPath }],
+        error: "suite (1 fail)",
+      };
+      const report: PreflightReport = {
+        ok: false,
+        bunVersion: "1.5.0",
+        ms: 1000,
+        results: [failRes],
+        dockerHygieneOk: true,
+        dockerLeftovers: [],
+      };
+      const tail = [...formatFailedSummaryLines(report.results), formatPrSummaryLine(report)].join("\n");
+      const failLineIdx = tail.indexOf("Preflight FAIL");
+      expect(failLineIdx).toBeGreaterThan(0);
+      expect(tail.indexOf("src/server/flaky.test.ts: flaky suite > keeps focus after reload")).toBeLessThan(failLineIdx);
+      expect(tail.indexOf("error: expect(received).toBe(expected)")).toBeLessThan(failLineIdx);
+      expect(tail.indexOf(logPath)).toBeLessThan(failLineIdx);
+    } finally {
+      rmSync(resolve(logPath, ".."), { recursive: true, force: true });
     }
   });
 });

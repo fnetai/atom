@@ -186,6 +186,7 @@ gh attestation verify <file> -R fnetai/atom --signer-workflow fnetai/atom/.githu
 bun install    # the shell's Preact, and types; the server itself has no dependencies
 AVIOOS_STORE=./atom.db bun run start   # Atom on http://localhost:4280
 bun try/local.ts ~/atom-try   # an Atom to try things against: an administrator and a token in that folder
+bun try/parts.ts   # every part of the shell in its states, on http://127.0.0.1:4282
 bun run test:fast         # fast pull-request tier (run before pushing)
 bun test                  # full suite: all store formats + Chrome
 bun run typecheck

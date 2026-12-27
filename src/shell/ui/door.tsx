@@ -17,6 +17,7 @@ export function Door({
   children,
   foot,
   className,
+  autoFocus = true,
 }: {
   title: string;
   who?: string;
@@ -24,12 +25,14 @@ export function Door({
   children?: ComponentChildren;
   foot?: ComponentChildren;
   className?: string;
+  autoFocus?: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
+    if (!autoFocus) return;
     headingRef.current?.focus({ preventScroll: true });
     document.title = `${title} – avioos`;
-  }, [title]);
+  }, [title, autoFocus]);
   return (
     <main class={className ? `door ${className}` : "door"}>
       <div class="door-card">

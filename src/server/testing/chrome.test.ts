@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, type Page } from "./chrome";
+import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -279,5 +279,14 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
         { timeoutMs: 60 },
       ),
     ).rejects.toThrow(/shellActive.*IFRAME\.app-frame.*shellHasFocus.*true.*frameActive.*BODY.*frameHasFocus.*false.*Write Markdown…/);
+  });
+
+  test("patienceAt keeps remaining startup budget (floor 15 s) and within reports the wait it used", async () => {
+    expect(patienceAt(0)).toBe(45_000);
+    expect(patienceAt(13_000)).toBe(32_000);
+    expect(patienceAt(29_000)).toBe(16_000);
+    expect(patienceAt(31_000)).toBe(15_000);
+    expect(patienceAt(60_000)).toBe(15_000);
+    await expect(within(new Promise(() => {}), "slow start check", 30)).rejects.toThrow("slow start check took more than 30 ms");
   });
 });

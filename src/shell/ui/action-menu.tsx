@@ -3,13 +3,15 @@
 
 import { Fragment, type ComponentChildren, type Ref } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Chevron } from "./components";
+import { CheckIcon, Chevron } from "./components";
 import { CloseIcon, DotsIcon } from "./icons";
 
 export interface ActionMenuSubItem {
   key: string;
   label: string;
   hint?: string;
+  checked?: boolean;
+  disabled?: boolean;
   dataAction?: string;
   onSelect: () => void;
 }
@@ -19,6 +21,8 @@ export interface ActionMenuItem {
   label: string;
   hint?: string;
   danger?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
   dataAction?: string;
   onSelect: () => void;
   /** Optional submenu (inline heading on desktop/tablet, expandable row on phone). */
@@ -150,7 +154,7 @@ function DesktopActionMenu({
   useLayoutEffect(() => {
     if (pos === null || focusedOnceRef.current) return;
     focusedOnceRef.current = true;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')?.focus({ preventScroll: true });
   }, [pos !== null]);
 
   useEffect(() => {
@@ -165,7 +169,7 @@ function DesktopActionMenu({
   }, [onClose]);
 
   const onMenuKeyDown = (ev: KeyboardEvent) => {
-    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]') ?? [])];
     if (items.length === 0) return;
     const cur = items.indexOf(document.activeElement as HTMLButtonElement);
     if (ev.key === "ArrowDown") {
@@ -184,6 +188,8 @@ function DesktopActionMenu({
       onClose(true);
     }
   };
+
+  const hasChecks = groups.some(g => g.items.some(it => it.checked !== undefined || it.sub?.items.some(s => s.checked !== undefined)));
 
   return (
     <>
@@ -214,38 +220,57 @@ function DesktopActionMenu({
               <div key={item.id} role="none">
                 <button
                   type="button"
-                  role="menuitem"
-                  class={item.danger ? "atom-menu-item danger" : "atom-menu-item"}
+                  role={item.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
+                  aria-checked={item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
+                  aria-disabled={item.disabled ? "true" : undefined}
+                  class={`atom-menu-item${item.danger ? " danger" : ""}${item.disabled ? " disabled" : ""}`}
                   data-action={item.dataAction}
                   onClick={() => {
+                    if (item.disabled) return;
                     onClose(false);
                     item.onSelect();
                   }}
                 >
+                  {hasChecks ? (
+                    <span class="atom-menu-check" aria-hidden="true">
+                      {item.checked ? <CheckIcon /> : null}
+                    </span>
+                  ) : null}
                   <span class="atom-menu-label">{item.label}</span>
                   {item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
-                {item.sub !== undefined && item.sub.items.length >= 2 ? (
+                {item.sub !== undefined && item.sub.items.length >= 1 ? (
                   <>
                     <div class="atom-menu-heading" aria-hidden="true">
-                      {item.sub.label}
+                      {hasChecks ? <span class="atom-menu-check" /> : null}
+                      <span class="atom-menu-label">{item.sub.label}</span>
                     </div>
-                    {item.sub.items.map(entry => (
-                      <button
-                        key={entry.key}
-                        type="button"
-                        role="menuitem"
-                        class="atom-menu-item sub"
-                        data-action={entry.dataAction}
-                        onClick={() => {
-                          onClose(false);
-                          entry.onSelect();
-                        }}
-                      >
-                        <span class="atom-menu-label">{entry.label}</span>
-                        {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
-                      </button>
-                    ))}
+                    <div role="group" aria-label={item.sub.label}>
+                      {item.sub.items.map(entry => (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          role={entry.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
+                          aria-checked={entry.checked !== undefined ? (entry.checked ? "true" : "false") : undefined}
+                          aria-disabled={entry.disabled ? "true" : undefined}
+                          class={`atom-menu-item sub${entry.disabled ? " disabled" : ""}`}
+                          data-action={entry.dataAction}
+                          onClick={() => {
+                            if (entry.disabled) return;
+                            onClose(false);
+                            entry.onSelect();
+                          }}
+                        >
+                          {hasChecks ? (
+                            <span class="atom-menu-check" aria-hidden="true">
+                              {entry.checked ? <CheckIcon /> : null}
+                            </span>
+                          ) : null}
+                          <span class="atom-menu-label">{entry.label}</span>
+                          {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
+                        </button>
+                      ))}
+                    </div>
                   </>
                 ) : null}
               </div>
@@ -313,16 +338,22 @@ function PhoneActionMenu({
               <Fragment key={item.id}>
                 <button
                   type="button"
-                  class={item.danger ? "atom-phone-sheet-row danger" : "atom-phone-sheet-row"}
+                  role={item.checked !== undefined ? "checkbox" : undefined}
+                  aria-checked={item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
+                  aria-disabled={item.disabled ? "true" : undefined}
+                  class={`atom-phone-sheet-row${item.danger ? " danger" : ""}${item.disabled ? " disabled" : ""}`}
                   data-action={item.dataAction}
                   onClick={() => {
+                    if (item.disabled) return;
                     onClose(false);
                     item.onSelect();
                   }}
                 >
-                  <span>{item.label}</span>
+                  <span class="atom-menu-label">{item.label}</span>
+                  {item.checked ? <CheckIcon /> : null}
+                  {item.disabled && item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
-                {item.sub !== undefined && item.sub.items.length >= 2 ? (
+                {item.sub !== undefined && item.sub.items.length >= 1 ? (
                   <>
                     <button
                       type="button"
@@ -338,15 +369,20 @@ function PhoneActionMenu({
                           <button
                             key={entry.key}
                             type="button"
-                            class="atom-phone-sheet-row sub"
+                            role={entry.checked !== undefined ? "checkbox" : undefined}
+                            aria-checked={entry.checked !== undefined ? (entry.checked ? "true" : "false") : undefined}
+                            aria-disabled={entry.disabled ? "true" : undefined}
+                            class={`atom-phone-sheet-row sub${entry.disabled ? " disabled" : ""}`}
                             data-action={entry.dataAction}
                             onClick={() => {
+                              if (entry.disabled) return;
                               onClose(false);
                               entry.onSelect();
                             }}
                           >
-                            <span>{entry.label}</span>
-                            {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
+                            <span class="atom-menu-label">{entry.label}</span>
+                            {entry.checked ? <CheckIcon /> : null}
+                            {entry.hint && (entry.disabled || !entry.checked) ? <span class="atom-menu-hint">{entry.hint}</span> : null}
                           </button>
                         ))
                       : null}

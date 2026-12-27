@@ -19,11 +19,15 @@ import {
   JSON_BEGIN,
   JSON_END,
   parseBunTestOutput,
+  parseFailedTests,
   parseIdleOutput,
   parseInnerArgs,
+  saveFailedShardLog,
   shardTestFiles,
   shortTmpRoot,
   topSlowestFiles,
+  type FailedShardLog,
+  type FailedTestEntry,
   type FileTiming,
   type OsPreflightResult,
   type PreflightOs,
@@ -189,6 +193,8 @@ async function main(): Promise<void> {
   const tmpBase = shortTmpRoot(process.platform, tmpdir());
   const tStart = performance.now();
   const allTimings: FileTiming[] = [];
+  const allFailedTests: FailedTestEntry[] = [];
+  const allFailedLogs: FailedShardLog[] = [];
   const errors: string[] = [];
 
   const result: OsPreflightResult = {
@@ -229,10 +235,15 @@ async function main(): Promise<void> {
         });
         const combined = combineOutput(res.stdout, res.stderr);
         const parsed = parseBunTestOutput(combined);
+        let failedTests: FailedTestEntry[] = [];
+        let failedLog: FailedShardLog | null = null;
         if (res.code !== 0) {
+          failedTests = parseFailedTests(combined);
+          const logPath = saveFailedShardLog(tmpBase, os, `suite-shard-${idx + 1}`, combined);
+          failedLog = { label: `suite shard ${idx + 1}/${shards.length}`, logPath };
           note(
             os,
-            `suite shard ${idx + 1}/${shards.length} FAILED (exit ${res.code}, ${parsed.pass} pass, ${parsed.fail} fail, ${formatDuration(res.ms)})\n${combined}`,
+            `suite shard ${idx + 1}/${shards.length} FAILED (exit ${res.code}, ${parsed.pass} pass, ${parsed.fail} fail, ${formatDuration(res.ms)}, log=${logPath})\n${combined}`,
           );
         } else {
           note(
@@ -240,7 +251,7 @@ async function main(): Promise<void> {
             `suite shard ${idx + 1}/${shards.length} ok (${parsed.pass} pass, ${parsed.skip} skip, ${formatDuration(res.ms)})`,
           );
         }
-        return { res, parsed };
+        return { res, parsed, failedTests, failedLog };
       } finally {
         rmSync(shardTmp, { recursive: true, force: true });
       }
@@ -260,6 +271,8 @@ async function main(): Promise<void> {
     if (item.res.code !== 0) {
       suiteOk = false;
       suiteExitCode = item.res.code;
+      allFailedTests.push(...item.failedTests);
+      if (item.failedLog !== null) allFailedLogs.push(item.failedLog);
     }
   }
   result.suite = {
@@ -376,12 +389,17 @@ async function main(): Promise<void> {
         const combined = combineOutput(res.stdout, res.stderr);
         const parsed = parseBunTestOutput(combined);
         const label = leg.kind === "fresh" ? "kernel:fresh" : `kernel:format-${leg.format}`;
+        let failedTests: FailedTestEntry[] = [];
+        let failedLog: FailedShardLog | null = null;
         if (res.code !== 0) {
-          note(os, `${label} FAILED (exit ${res.code}, ${formatDuration(res.ms)})\n${combined}`);
+          failedTests = parseFailedTests(combined);
+          const logPath = saveFailedShardLog(tmpBase, os, label, combined);
+          failedLog = { label, logPath };
+          note(os, `${label} FAILED (exit ${res.code}, ${formatDuration(res.ms)}, log=${logPath})\n${combined}`);
         } else {
           note(os, `${label} ok (${parsed.pass} pass, ${formatDuration(res.ms)})`);
         }
-        return { leg, res, parsed };
+        return { leg, res, parsed, failedTests, failedLog };
       } finally {
         rmSync(legTmp, { recursive: true, force: true });
       }
@@ -400,6 +418,10 @@ async function main(): Promise<void> {
     for (const item of legOutputs) {
       kernelTotalMs += item.res.ms;
       kernelTotalTests += item.parsed.pass + item.parsed.fail;
+      if (item.res.code !== 0) {
+        allFailedTests.push(...item.failedTests);
+        if (item.failedLog !== null) allFailedLogs.push(item.failedLog);
+      }
       if (item.leg.kind === "fresh") {
         result.kernelFresh = {
           ok: item.res.code === 0,
@@ -463,6 +485,8 @@ async function main(): Promise<void> {
   }
 
   result.slowestFiles = topSlowestFiles(allTimings, 10);
+  if (allFailedTests.length > 0) result.failedTests = allFailedTests;
+  if (allFailedLogs.length > 0) result.failedLogs = allFailedLogs;
   result.ok = errors.length === 0;
   if (errors.length > 0) result.error = errors.join(", ");
   result.ms = Math.round(performance.now() - tStart);
