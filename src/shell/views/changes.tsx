@@ -13,7 +13,8 @@ import { isFolder, readable } from "../kinds";
 import { nameOf } from "../names";
 import { scrolled } from "../panes";
 import { way, type AtomSeen } from "../state";
-import { Banner, Chevron, List, Row, Waiting } from "../ui/components";
+import { Banner, Chevron, List, Waiting } from "../ui/components";
+import { Row } from "../ui/row";
 import { Field } from "../ui/field";
 import { Sheet } from "../ui/sheet";
 

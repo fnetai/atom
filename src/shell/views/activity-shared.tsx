@@ -2,7 +2,25 @@
 
 import type { ComponentChildren } from "preact";
 import type { StatusIconKind, Tone } from "../activity-words";
+import { canGoBackTo } from "../address";
+import { plainShown } from "../announce";
 import { AlertIcon } from "../ui/components";
+
+/** Reads sanitized Trigger back label from `history.state.over` when pushed from Trigger detail. */
+export function triggerBackFromState(split: boolean): string | null {
+  if (split) return null;
+  const stepState = history.state as { from?: string; over?: string } | null;
+  if (
+    typeof stepState?.from === "string" &&
+    stepState.from.startsWith("/activity/triggers/") &&
+    typeof stepState.over === "string" &&
+    stepState.over !== "" &&
+    canGoBackTo(stepState.from)
+  ) {
+    return plainShown(stepState.over);
+  }
+  return null;
+}
 
 export function ClockIcon({ muted }: { muted?: boolean }) {
   return (

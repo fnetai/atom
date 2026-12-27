@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
+import { assertAllowedSend, chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -36,6 +36,12 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
 
     expect(() => requireChromeInCi(null, "missing chrome", { CI: "true", ATOM_TEST_TIER: "full" })).toThrow("missing chrome");
     expect(() => requireChromeInCi(null, "missing chrome", { CI: "true" })).toThrow("missing chrome");
+  });
+
+  test("assertAllowedSend refuses Emulation.setTouchEmulationEnabled on finePointer pages", () => {
+    expect(() => assertAllowedSend(true, "Emulation.setTouchEmulationEnabled")).toThrow("open a separate page");
+    expect(() => assertAllowedSend(false, "Emulation.setTouchEmulationEnabled")).not.toThrow();
+    expect(() => assertAllowedSend(true, "Emulation.setEmulatedMedia")).not.toThrow();
   });
 
   test("the port Chrome says is taken, also where its file never comes; one that ends says why; what opens Chrome gives it the time", async () => {

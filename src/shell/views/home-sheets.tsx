@@ -1,14 +1,16 @@
-// Part 6b (SH4): lazily loaded modal sheets opened from Home ("New note" and "Connect an agent").
+// Part 6b (SH4, SH22): lazily loaded modal sheets opened from Home ("New note" and "Connect an agent").
 // Keeps sheet imports and CSS URLs out of Home's entry chunk until a person actually clicks a button.
 
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
+import type { ComponentProps } from "preact";
 import { go } from "../address";
-import { NETWORK_FAILED } from "../common-words";
-import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { DIRECTORY } from "../kinds";
+import { lazyPart } from "../lazy-part";
 import { MY_ATOMS } from "../names";
+import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { pendingOpenMode, type AtomSeen } from "../state";
-import { ensureCss } from "../ui/css";
+import type { AgentKeyRevealSheet, CreateAgentSheet } from "./agent-sheets";
+import type { NewFileSheet } from "./new-file-sheet";
 import fieldCss from "../ui/field.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
 import sheetCss from "../ui/sheet.css" with { type: "file" };
@@ -16,11 +18,40 @@ import agentsCss from "./agents.css" with { type: "file" };
 import newFileSheetCss from "./new-file-sheet.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
 
-type NewFileComp = typeof import("./new-file-sheet").NewFileSheet;
-type AgentSheetsMod = typeof import("./agent-sheets");
+let sheetFail: ((msg: string | null) => void) | null = null;
+const handleSheetFail = () => {
+  void classifyChunkFailure().then(k => {
+    sheetFail?.(k !== "signed_out" && k !== "updated" ? chunkFailureMessage(k) : null);
+  });
+};
 
-let cachedNewFile: NewFileComp | null = null;
-let cachedAgentSheets: AgentSheetsMod | null = null;
+const LazyNewFileSheet = lazyPart<ComponentProps<typeof NewFileSheet>>({
+  load: () => import("./new-file-sheet").then(m => m.NewFileSheet),
+  styles: [sheetCss, fieldCss, newFileSheetCss],
+  mode: "quiet",
+  onFail: handleSheetFail,
+});
+
+type AgentMod = { CreateAgentSheet: typeof CreateAgentSheet; AgentKeyRevealSheet: typeof AgentKeyRevealSheet };
+type LazyAgentProps =
+  | { view: "create"; onClose: () => void; onCreated: ComponentProps<typeof CreateAgentSheet>["onCreated"] }
+  | { view: "reveal"; agentName: string; keyValue: string; onClose: () => void };
+
+const LazyAgentSheet = lazyPart<LazyAgentProps>({
+  load: () =>
+    import("./agent-sheets").then(
+      (m: AgentMod) =>
+        function LoadedAgentSheet(props: LazyAgentProps) {
+          if (props.view === "reveal") {
+            return <m.AgentKeyRevealSheet agentName={props.agentName} keyValue={props.keyValue} onClose={props.onClose} />;
+          }
+          return <m.CreateAgentSheet onClose={props.onClose} onCreated={props.onCreated} />;
+        },
+    ),
+  styles: [sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss],
+  mode: "quiet",
+  onFail: handleSheetFail,
+});
 
 export function HomeSheets({
   kind,
@@ -35,62 +66,17 @@ export function HomeSheets({
   onError: (msg: string) => void;
   onAgentCreated: () => void;
 }) {
-  const [NewFileView, setNewFileView] = useState<NewFileComp | null>(() => cachedNewFile);
-  const [agentSheets, setAgentSheets] = useState<AgentSheetsMod | null>(() => cachedAgentSheets);
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
-
-  useEffect(() => {
-    let gone = false;
-    if (kind === "note") {
-      if (cachedNewFile !== null) {
-        if (NewFileView === null) setNewFileView(() => cachedNewFile);
-        return;
-      }
-      void Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, fieldCss, newFileSheetCss)]).then(
-        ([mod]) => {
-          cachedNewFile = mod.NewFileSheet;
-          if (!gone) setNewFileView(() => mod.NewFileSheet);
-        },
-        () => {
-          void classifyChunkFailure().then(k => {
-            if (!gone && k !== "signed_out") {
-              onClose();
-              onError(chunkFailureMessage(k));
-            }
-          });
-        },
-      );
-      return () => {
-        gone = true;
-      };
-    }
-
-    if (cachedAgentSheets !== null) {
-      if (agentSheets === null) setAgentSheets(cachedAgentSheets);
-      return;
-    }
-    void Promise.all([import("./agent-sheets"), ensureCss(sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss)]).then(
-      ([mod]) => {
-        cachedAgentSheets = mod;
-        if (!gone) setAgentSheets(mod);
-      },
-      () => {
-        if (!gone) {
-          onClose();
-          onError(NETWORK_FAILED);
-        }
-      },
-    );
-    return () => {
-      gone = true;
-    };
-  }, [kind]);
+  sheetFail = msg => {
+    onClose();
+    if (msg !== null) onError(msg);
+  };
 
   if (kind === "note") {
-    if (directory === null || NewFileView === null) return null;
+    if (directory === null) return null;
     const folder: AtomSeen = { id: directory, name: MY_ATOMS, type: DIRECTORY };
     return (
-      <NewFileView
+      <LazyNewFileSheet
         folder={folder}
         title="New note"
         onClose={onClose}
@@ -102,10 +88,10 @@ export function HomeSheets({
     );
   }
 
-  if (agentSheets === null) return null;
   if (revealedKey !== null) {
     return (
-      <agentSheets.AgentKeyRevealSheet
+      <LazyAgentSheet
+        view="reveal"
         agentName={revealedKey.name}
         keyValue={revealedKey.token}
         onClose={() => {
@@ -116,7 +102,8 @@ export function HomeSheets({
     );
   }
   return (
-    <agentSheets.CreateAgentSheet
+    <LazyAgentSheet
+      view="create"
       onClose={onClose}
       onCreated={created => {
         onAgentCreated();

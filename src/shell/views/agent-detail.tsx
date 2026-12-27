@@ -23,12 +23,13 @@ import {
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { me, notice, openFind, youAgent, youAgentTitle } from "../state";
 import { Badge } from "../ui/badge";
-import { AgentIcon, Banner, Button, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
+import { AgentIcon, Banner, Button, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { locale, saidWhen } from "../when";
-import { saidUntil } from "../when";
+import { saidUntil } from "../when-fully";
 import { permissionWords, said } from "../words";
 import { AgentKeyRevealSheet, EditAgentSheet, ExtendAgentSheet, NewAgentKeySheet, StartAgentSheet } from "./agent-sheets";
 import { RemoveKeySheet } from "./remove-key-sheet";

@@ -2,23 +2,24 @@
 // Waiting for you (lazy), Carry on (up to 6, unsaved drafts winning), While you were away (lazy),
 // and a lazily loaded First day welcome when everything is brand new.
 
-import type { ComponentType } from "preact";
+import type { ComponentProps, ComponentType, RefObject } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { plainShown } from "../announce";
 import { api } from "../api";
 import { asksList, homeWaitingHint, waitingId, waitingKey as itemKey, type WaitingItem } from "../asks";
 import { NETWORK_FAILED } from "../common-words";
-import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
+import { lazyPart } from "../lazy-part";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
 import { homeWatchedAtomIds, me, openFind, pendingOpenMode } from "../state";
 import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
-import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
 import { locale, saidWhen } from "../when";
-import type { HomeAwayGroup, HomeAwayPart } from "./home-away";
-import type { HomeWaitingPart } from "./home-waiting";
+import type { HomeAwayGroup, HomeAwayPart, HomeAwaySection } from "./home-away";
+import type { HomeFirstDay } from "./home-first";
+import type { HomeSheets } from "./home-sheets";
+import type { HomeWaitingPart, HomeWaitingSection } from "./home-waiting";
 import type { RecoveryMark } from "./recovery-banners";
 import askRowCss from "./ask-row.css" with { type: "file" };
 import homeAwayCss from "./home-away.css" with { type: "file" };
@@ -59,41 +60,48 @@ function localSinceMs(now = new Date()): number {
 
 const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
 
-type FirstDayComp = typeof import("./home-first").HomeFirstDay;
-type WaitingComp = typeof import("./home-waiting").HomeWaitingSection;
-type AwayComp = typeof import("./home-away").HomeAwaySection;
-type SheetsComp = typeof import("./home-sheets").HomeSheets;
+const LazyFirstDay = lazyPart<ComponentProps<typeof HomeFirstDay>>({
+  load: () => import("./home-first").then(m => m.HomeFirstDay),
+  styles: [homeFirstCss],
+  waiting: null,
+});
 
-let cachedFirstDay: FirstDayComp | null = null;
-let cachedWaiting: WaitingComp | null = null;
-let cachedAway: AwayComp | null = null;
-let cachedSheets: SheetsComp | null = null;
+const LazyWaiting = lazyPart<ComponentProps<typeof HomeWaitingSection>>({
+  load: () => import("./home-waiting").then(m => m.HomeWaitingSection),
+  styles: [homeWaitingCss, askRowCss],
+  waiting: null,
+  frame: (content, props) => (
+    <Section
+      id="waiting-heading"
+      title="Waiting for you"
+      action={props.part.more ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
+    >
+      {content}
+    </Section>
+  ),
+});
 
-function useLazyPart<T>(need: boolean, initial: T | null, load: () => Promise<T>): [T | null, ChunkFailureKind | null, () => void] {
-  const [view, setView] = useState<T | null>(() => initial);
-  const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
-    if (!need || view !== null) return;
-    let gone = false;
-    setFailKind(null);
-    void load().then(
-      comp => {
-        if (!gone) setView(() => comp);
-      },
-      () => {
-        if (gone) return;
-        void classifyChunkFailure().then(kind => {
-          if (!gone && kind !== "signed_out") setFailKind(kind);
-        });
-      },
-    );
-    return () => {
-      gone = true;
-    };
-  }, [need, view, tries]);
-  return [view, failKind, () => setTries(n => n + 1)];
-}
+const LazyAway = lazyPart<ComponentProps<typeof HomeAwaySection>>({
+  load: () => import("./home-away").then(m => m.HomeAwaySection),
+  styles: [homeAwayCss],
+  waiting: null,
+  frame: (content, props) => (
+    <aside class="home-aside" ref={props.awayRef as RefObject<HTMLElement | null>} data-home-part="away" aria-label="While you were away">
+      <Section
+        id="away-heading"
+        title="While you were away"
+        action={{ label: "All activity", onClick: () => go({ place: "activity", tab: "agents", id: null }, {}, true, !sideBar.value ? "down" : null) }}
+      >
+        {content}
+      </Section>
+    </aside>
+  ),
+});
+
+const LazyHomeSheets = lazyPart<ComponentProps<typeof HomeSheets>>({
+  load: () => import("./home-sheets").then(m => m.HomeSheets),
+  mode: "quiet",
+});
 
 export function Home() {
   const waitingRef = useRef<HTMLDivElement>(null);
@@ -119,7 +127,7 @@ export function Home() {
   const [sheet, setSheet] = useState<"note" | "agent" | null>(null);
   const [sheetErr, setSheetErr] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
-  const [SheetsView, setSheetsView] = useState<SheetsComp | null>(() => cachedSheets);
+  const [firstPartsDone, setFirstPartsDone] = useState(false);
 
   const [recState, setRecState] = useState<{
     items: RecoveryMark[];
@@ -290,38 +298,29 @@ export function Home() {
   const showAway = !showFirstDay && awayPart.groups.length > 0;
   const showEmptyDay = loadedOnce && homeError === null && !showFirstDay && !showWaiting && !showCarryOn && !showAway;
 
-  // Lazy-load section views only when needed (SH4: keeps Home entry <= 150 KiB in compiled binary).
-  const [FirstDayView, firstDayFailed, retryFirstDay] = useLazyPart(firstDay, cachedFirstDay, () =>
-    Promise.all([import("./home-first"), ensureCss(homeFirstCss)]).then(([m]) => (cachedFirstDay = m.HomeFirstDay)),
-  );
-  const [WaitingView, waitingFailed, retryWaiting] = useLazyPart(showWaiting, cachedWaiting, () =>
-    Promise.all([import("./home-waiting"), ensureCss(homeWaitingCss, askRowCss)]).then(([m]) => (cachedWaiting = m.HomeWaitingSection)),
-  );
-  const [AwayView, awayFailed, retryAway] = useLazyPart(showAway, cachedAway, () =>
-    Promise.all([import("./home-away"), ensureCss(homeAwayCss)]).then(([m]) => (cachedAway = m.HomeAwaySection)),
-  );
+  // Preload every lazy section the first payload needs so Carry on never jumps on first paint (SH4, AS14).
+  const needPreload = loadedOnce && !everReadyRef.current && (showFirstDay || showWaiting || showAway);
+  useEffect(() => {
+    if (!needPreload) {
+      if (loadedOnce && !everReadyRef.current) setFirstPartsDone(true);
+      return;
+    }
+    let gone = false;
+    const jobs = showFirstDay
+      ? [LazyFirstDay.preload()]
+      : [...(showWaiting ? [LazyWaiting.preload()] : []), ...(showAway ? [LazyAway.preload()] : [])];
+    void Promise.all(jobs).then(() => {
+      if (!gone) setFirstPartsDone(true);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [loadedOnce, showFirstDay, showWaiting, showAway]);
 
   const openSheet = (kind: "note" | "agent") => {
     if (kind === "note" && directory === null) return;
     setSheetErr(null);
     setSheet(kind);
-    if (cachedSheets !== null) {
-      if (SheetsView === null) setSheetsView(() => cachedSheets);
-      return;
-    }
-    void import("./home-sheets").then(
-      m => {
-        cachedSheets = m.HomeSheets;
-        if (mountedRef.current) setSheetsView(() => m.HomeSheets);
-      },
-      () => {
-        void classifyChunkFailure().then(k => {
-          if (!mountedRef.current) return;
-          setSheet(null);
-          if (k !== "signed_out" && k !== "updated") setSheetErr(chunkFailureMessage(k));
-        });
-      },
-    );
   };
 
   // On a phone the floating scrolled bar appears only once the large date heading scrolls out of view (UX12).
@@ -337,12 +336,7 @@ export function Home() {
   const wide = sideBar.value;
   // Wait for every lazy section the first payload needs (or its load failure) so Carry on never jumps on first paint,
   // then latch ready so live arrivals on a scrolled Home anchor smoothly without unmounting the page (AS14).
-  const partsReady =
-    homeError !== null ||
-    (loadedOnce &&
-      (showFirstDay
-        ? FirstDayView !== null || firstDayFailed !== null
-        : (!showWaiting || WaitingView !== null || waitingFailed !== null) && (!showAway || AwayView !== null || awayFailed !== null)));
+  const partsReady = homeError !== null || (loadedOnce && (!needPreload || firstPartsDone));
   if (partsReady) everReadyRef.current = true;
   const ready = everReadyRef.current || partsReady;
 
@@ -368,7 +362,7 @@ export function Home() {
       if (pane) pane.scrollBy(0, h - prev);
       else window.scrollBy(0, h - prev);
     }
-  }, [ready, waitingSig, waitingPart.more, WaitingView !== null, waitingFailed]);
+  }, [ready, waitingSig, waitingPart.more]);
 
   const dropWaitingLocal = useCallback((id: string) => {
     setWaitingPart(prev => ({ ...prev, asks: prev.asks.filter(a => waitingId(a) !== id) }));
@@ -435,25 +429,19 @@ export function Home() {
               {homeError}
             </Banner>
           ) : showFirstDay ? (
-            FirstDayView ? (
-              <FirstDayView
-                name={user?.name}
-                canCreate={startInfo.can_create && directory !== null}
-                onWriteNote={() => openSheet("note")}
-                onConnectAgent={() => openSheet("agent")}
-                onAllActivity={() => openActivity("runs")}
-              />
-            ) : firstDayFailed === "updated" ? null : (
-              <Banner tone="failure" action={{ label: "Try again", onClick: retryFirstDay }}>
-                {chunkFailureMessage(firstDayFailed!)}
-              </Banner>
-            )
+            <LazyFirstDay
+              name={user?.name}
+              canCreate={startInfo.can_create && directory !== null}
+              onWriteNote={() => openSheet("note")}
+              onConnectAgent={() => openSheet("agent")}
+              onAllActivity={() => openActivity("runs")}
+            />
           ) : (
             <div class="home-columns">
               <div class="home-main">
                 <div ref={waitingRef} data-home-part="waiting">
-                  {WaitingView !== null ? (
-                    <WaitingView
+                  {showWaiting ? (
+                    <LazyWaiting
                       part={waitingPart}
                       directory={directory}
                       waitingRef={waitingRef}
@@ -461,16 +449,6 @@ export function Home() {
                       onRefresh={() => scheduleRefresh("home", () => fetchHome(true))}
                       onDropLocal={dropWaitingLocal}
                     />
-                  ) : showWaiting && waitingFailed !== null && waitingFailed !== "updated" ? (
-                    <Section
-                      id="waiting-heading"
-                      title="Waiting for you"
-                      action={waitingPart.more ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
-                    >
-                      <Banner tone="failure" action={{ label: "Try again", onClick: retryWaiting }}>
-                        {chunkFailureMessage(waitingFailed)}
-                      </Banner>
-                    </Section>
                   ) : null}
                 </div>
 
@@ -556,30 +534,14 @@ export function Home() {
                 ) : null}
               </div>
 
-              {showAway ? (
-                AwayView !== null ? (
-                  <AwayView part={awayPart} awayRef={awayRef} />
-                ) : awayFailed !== null && awayFailed !== "updated" ? (
-                  <aside class="home-aside" ref={awayRef} data-home-part="away" aria-label="While you were away">
-                    <Section
-                      id="away-heading"
-                      title="While you were away"
-                      action={{ label: "All activity", onClick: () => openActivity("agents") }}
-                    >
-                      <Banner tone="failure" action={{ label: "Try again", onClick: retryAway }}>
-                        {chunkFailureMessage(awayFailed)}
-                      </Banner>
-                    </Section>
-                  </aside>
-                ) : null
-              ) : null}
+              {showAway ? <LazyAway part={awayPart} awayRef={awayRef} /> : null}
             </div>
           )}
         </div>
       </Pane>
 
-      {sheet !== null && SheetsView !== null ? (
-        <SheetsView
+      {sheet !== null ? (
+        <LazyHomeSheets
           kind={sheet}
           directory={directory}
           onClose={() => setSheet(null)}

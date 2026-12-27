@@ -38,8 +38,8 @@ export function CloseIcon() {
   );
 }
 
-/** VT11, FL4: VaultIcon lives in components.tsx so AtomRow never pulls icons.tsx into Home's entry chunk (SH4). */
-export { VaultIcon } from "./components";
+/** VT11, FL4: re-exported from ui/vault-icon.tsx so empty-view.tsx never pulls all of ui/icons.tsx (SH4). */
+export { VaultIcon } from "./vault-icon";
 
 /** UX1: view switcher icons (Columns, List, Tiles, Explorer) & Explorer bar icons. */
 export function ColumnsViewIcon() {

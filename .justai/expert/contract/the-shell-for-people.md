@@ -323,7 +323,7 @@ What these changed in rules already built, applied when they were built (the rul
 keys that scroll a view's main pane (UX5, UX20), and tells the frame host when a side pane
 changes width (UX23);
 `state.ts` the signals of what the shell shows; `wording.ts` a field's or an app's name as
-words, `when.ts` a time and future deadline as people say them (UX10, AS12: `saidUntil`), `when-fully.ts` in full (UX14, AS13, OW9: `saidWhenFully`, `saidUntilFully`, `saidWhenInSentence`, loaded with the inspector, asks, and doors/recovery banners alone, SH4), `motion.ts` with `ui/motion.css` the
+words, `when.ts` a time as people say it (UX10), `when-fully.ts` in full and future deadlines (UX14, AS12, AS13, OW9: `saidUntil`, `saidWhenFully`, `saidUntilFully`, `saidWhenInSentence`, loaded with Home's waiting section, the inspector, asks, Activity, You, and doors/recovery banners alone, SH4), `motion.ts` with `ui/motion.css` the
 slides of a stack (UX18: `document.startViewTransition`, the move said by `data-move` on the
 page, the history's steps counted so that back is told from forward); the views on top, under
 `views/` (including code-split `atoms.tsx`, `atoms-chrome.tsx`, `atoms-content.tsx`,
@@ -339,13 +339,13 @@ shortens server function names in error stack traces, so identifiers stay unmini
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-27, as the
 compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): the page, Home's script and the stylesheet
-153,512 bytes of SH4's 153,600 (88 bytes of room); Preact and its signals about
+149,788 bytes of SH4's 153,600 (3,812 bytes of room); Preact and its signals about
 8.5 KB of it. What only later pages use does not stand in a module of the entry. What Home does not need on first paint is loaded lazily with what uses it: the
-non-Home views (`sign-in`, `waiting`, `atoms`, `sites`, `activity`, `activity-agents`, `activity-trigger-detail`, `activity-shared`, `vault`, `version-runs`,
+non-Home views (`sign-in`, `waiting`, `atoms`, `sites`, `activity`, `activity-agents`, `activity-run-detail`, `activity-trigger-detail`, `activity-shared`, `vault`, `version-runs`,
 `proof-fields`, `you`, `settings`, `app-view`, `find`, and the consent sheet),
 Home's conditional lazy sections and sheets (`home-first`, `home-waiting`, `home-away`, `home-sheets`,
 `new-file-sheet`, `held-answer`, `held-copy`),
-`ui/sheet.tsx`, `ui/field.tsx` (with `field.css`), `ui/form-controls.tsx`, `ui/crumbs.tsx` (with `crumbs.css`), `ui/empty-view.tsx` (with `empty-view.css`), `ui/badge.tsx` (with `badge.css`), `ui/draft-bar.tsx` (with `draft-bar.css`), `ui/key-value.tsx` (with `key-value.css`), `ui/detail-pane.tsx`,
+`ui/sheet.tsx`, `ui/row.tsx`, `ui/vault-icon.tsx`, `ui/field.tsx` (with `field.css`), `ui/form-controls.tsx`, `ui/crumbs.tsx` (with `crumbs.css`), `ui/empty-view.tsx` (with `empty-view.css`), `ui/badge.tsx` (with `badge.css`), `ui/draft-bar.tsx` (with `draft-bar.css`), `ui/key-value.tsx` (with `key-value.css`), `ui/detail-pane.tsx`,
 `ui/icons.tsx`, `ui/segmented.tsx`, `ui/action-menu.tsx` (with `action-menu.css`), `ui/selection-bar.tsx`, `ui/split.tsx` (with `split.css`), `ui/split-drag.ts`, `ui/undo-toast.tsx`, `ui/list-detail.tsx`, `ui/door.tsx` (`Door`, `Command`, OW10), `address-routes.ts`, `first-level.ts`, `asks-more.ts`,
 `opening.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `words.ts` (door and permission words, with `common-words.ts` for Home), `webauthn.ts`,
 `vault-data.ts`, `update-data.tsx`, `live-sync.ts`, and `live-sync-apps.ts` — alongside lazy views `welcome`, `approve`, and `recovery-banners`.

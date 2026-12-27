@@ -2,7 +2,8 @@
 // triggers, and flow processes (UX6: never raw internal codes).
 
 import { plainShown } from "./announce";
-import { saidUntil, saidWhen } from "./when";
+import { saidWhen } from "./when";
+import { saidUntil } from "./when-fully";
 import { asWords } from "./wording";
 
 export type Tone = "accent" | "soft" | "danger";

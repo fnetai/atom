@@ -14,7 +14,6 @@ import {
   Avatar,
   Banner,
   Button,
-  CheckIcon,
   Chevron,
   DocumentIcon,
   FolderIcon,
@@ -26,7 +25,6 @@ import {
   LiveBanner,
   Pane,
   PersonIcon,
-  Row,
   SearchIcon,
   Section,
   SettingsIcon,
@@ -35,10 +33,10 @@ import {
   SitesIcon,
   TabBar,
   TopBar,
-  VaultIcon,
   Waiting,
   WaitingIcon,
 } from "../../src/shell/ui/components";
+import { CheckIcon, Row } from "../../src/shell/ui/row";
 import { Crumbs } from "../../src/shell/ui/crumbs";
 import { DetailPane } from "../../src/shell/ui/detail-pane";
 import { Command, Door } from "../../src/shell/ui/door";
@@ -53,6 +51,7 @@ import {
   BinIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  VaultIcon,
   CloseIcon,
   ColumnsViewIcon,
   DotsIcon,

@@ -94,7 +94,7 @@ cancelling a run by hand, and live updates for Activity. Implementation splits c
 two parts: **Part 1** (`AC1` to `AC7`: server, API, cancellation, and `watch: { activity: true }`,
 built in `src/server/activity/`, `src/server/watch/activity-watch.ts`, `src/server/flows/pool.ts`,
 and `src/server/runs/open.ts` / `memory.ts`) and **Part 2** (`AC8` to `AC12`: Activity in the shell,
-built in `src/shell/views/activity.tsx`, `activity-agents.tsx`, `activity-trigger-detail.tsx`, `activity-shared.tsx`, `activity.css`, `src/shell/activity-data.ts`,
+built in `src/shell/views/activity.tsx`, `activity-agents.tsx`, `activity-run-detail.tsx`, `activity-trigger-detail.tsx`, `activity-shared.tsx`, `activity.css`, `src/shell/activity-data.ts`,
 `src/shell/activity-words.ts`, `src/shell/ui/segmented.tsx`, `src/shell/ui/empty-view.tsx`,
 `src/shell/ui/icons.tsx`, and `shell.tsx` / `home.tsx` / `you.tsx` / `address.ts` / `live.ts` /
 `find.tsx` on top of the wide-screen frame in `the-shell-for-people.md`, UX20 to UX22).

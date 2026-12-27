@@ -422,95 +422,15 @@ export function Pane({
 /** What may take the focus in a pane: where there is none, the pane itself does (UX20). */
 const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), select, textarea, iframe, summary, [contenteditable], [tabindex]:not([tabindex='-1'])";
 
-/** A list of rows, with the name a reader of the screen says. */
-/** A list of rows; `inset`, a group with its corners rounded, set in from the view's edges (UX12, UX17). */
+/**
+ * A list of rows, with the name a reader of the screen says. `inset`, a group with its corners
+ * rounded, set in from the view's edges (UX12, UX17).
+ */
 export function List({ label, labelledby, inset, children }: { label?: string; labelledby?: string; inset?: boolean; children: ComponentChildren }) {
   return (
     <ul class={inset ? "list inset" : "list"} aria-label={labelledby ? undefined : label} aria-labelledby={labelledby}>
       {children}
     </ul>
-  );
-}
-
-/**
- * A row of a list: the sign of its kind, its name and, under it, what a person reads of it
- * (UX10); a chevron where it opens a list. The rows of one list are of one height. When `option`
- * is true, renders as an ARIA `role="option"` for a combobox listbox (SC6).
- */
-export function Row({
-  id,
-  liveId,
-  title,
-  detail,
-  below,
-  chevron,
-  checked,
-  state,
-  kind,
-  icon,
-  option,
-  waiting,
-  action,
-  disabled,
-  tabIndex,
-  onClick,
-}: {
-  id?: string;
-  /** Stable atom/row id for LV6 focus recovery when a focused row is removed live. */
-  liveId?: string;
-  title: ComponentChildren;
-  detail?: ComponentChildren;
-  /** SR9: optional secondary content below the detail line (e.g. search passage and screen-reader match kind). */
-  below?: ComponentChildren;
-  chevron?: boolean;
-  /** AC10: selected choice in a filter/option sheet (trailing check in `--accent-ink` + `aria-current="true"`). */
-  checked?: boolean;
-  state?: "on" | "focus";
-  kind?: "folder" | "document";
-  icon?: ComponentChildren;
-  option?: boolean;
-  /** Pressed, and what it opens is still asked for: a spinner at its end (UX5, UX13). */
-  waiting?: boolean;
-  /** MK8: a row that does something rather than opens: its word in `--accent-ink`, or `--danger`; no sign of a kind, no chevron. */
-  action?: "accent" | "danger";
-  /** Shown and not pressable: in `--soft`, read as not pressable (MK6). */
-  disabled?: boolean;
-  /** UX4: roving tabindex (0 / -1) for arrow-key navigated lists. */
-  tabIndex?: number;
-  onClick: () => void;
-}) {
-  const leading = action ? null : (icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null));
-  const body = (
-    <>
-      {leading}
-      <span class="row-text">
-        <span class="row-title">{title}</span>
-        {detail ? <span class="row-detail">{detail}</span> : null}
-        {below}
-      </span>
-      {waiting ? <span class="spinner" aria-hidden="true" /> : checked ? <CheckIcon /> : chevron && !action ? <Chevron /> : null}
-    </>
-  );
-  if (option) {
-    return (
-      <li
-        id={id}
-        role="option"
-        aria-selected={state === "focus"}
-        class="row-item"
-        onMouseDown={event => event.preventDefault()}
-        onClick={onClick}
-      >
-        <div class={`row option${state ? ` ${state}` : ""}`}>{body}</div>
-      </li>
-    );
-  }
-  return (
-    <li class="row-item">
-      <button class={`row${state ? ` ${state}` : ""}${action ? ` action ${action}` : ""}`} type="button" tabIndex={tabIndex} data-live-id={liveId} onClick={disabled ? undefined : onClick} aria-disabled={disabled ? "true" : undefined} aria-current={state === "focus" || checked ? "true" : undefined} aria-busy={waiting ? "true" : undefined}>
-        {body}
-      </button>
-    </li>
   );
 }
 
@@ -793,26 +713,6 @@ export function SettingsIcon() {
         stroke-linecap="round"
         stroke-linejoin="round"
       />
-    </svg>
-  );
-}
-
-/** AC10: trailing check mark for checked sheet rows. */
-export function CheckIcon() {
-  return (
-    <svg class="icon small check-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
-}
-
-/** VT11, FL4: key/lock icon for protected folders (shared so AtomRow on Home never pulls icons.tsx into the entry chunk, SH4). */
-export function VaultIcon({ plain }: { plain?: boolean } = {}) {
-  return (
-    <svg class={plain ? "icon" : "icon kind"} viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="4" y="10" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-      <circle cx="12" cy="15" r="1.25" fill="currentColor" />
     </svg>
   );
 }

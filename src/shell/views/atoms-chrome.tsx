@@ -34,7 +34,8 @@ import {
   type ProtectedListed,
 } from "../protected";
 import { asking, atomsOpen, chosenAtom, chosenId, finding, me, notice, seeking, way, type AtomSeen } from "../state";
-import { Banner, Button, IconButton, InfoIcon, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, IconButton, InfoIcon, List, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
+import { Row } from "../ui/row";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
 import {

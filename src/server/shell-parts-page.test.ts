@@ -588,7 +588,9 @@ describe("UI parts gallery (try/parts.ts)", () => {
 
       const runMode = async (mode: "desktop" | "phone", scheme: "light" | "dark", p: Page) => {
         const isPhone = mode === "phone";
-        await p.send("Emulation.setTouchEmulationEnabled", isPhone ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+        if (isPhone) {
+          await p.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        }
         await p.send("Emulation.setEmulatedMedia", {
           features: [
             ...(isPhone ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }] : []),

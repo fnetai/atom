@@ -113,6 +113,18 @@ export async function terminateChromeProcess(
 }
 
 /**
+ * Refuses `Emulation.setTouchEmulationEnabled` on a page opened with `{ finePointer: true }`:
+ * on headless Linux Chrome that permanently flips `(hover: none)` to true afterwards.
+ */
+export function assertAllowedSend(finePointer: boolean, method: string): void {
+  if (finePointer && method === "Emulation.setTouchEmulationEnabled") {
+    throw new Error(
+      "Do not call Emulation.setTouchEmulationEnabled on a page opened with { finePointer: true } (on Linux it flips (hover: none) permanently); open a separate page with openChrome(chrome) for touch checks.",
+    );
+  }
+}
+
+/**
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
@@ -229,8 +241,13 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
       waiting.clear();
       for (const done of loaded.splice(0)) done.reject(gone);
     };
-    const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
-      within(
+    const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+      try {
+        assertAllowedSend(opts.finePointer === true, method);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      return within(
         new Promise<any>((resolve, reject) => {
           const n = ++id;
           waiting.set(n, { resolve, reject });
@@ -240,6 +257,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
         typeof params.expression === "string" ? `${method} (${params.expression.replace(/\s+/g, " ").slice(0, 160)})` : method,
         patienceAt(performance.now() - began),
       );
+    };
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Emulation.setFocusEmulationEnabled", { enabled: true });
