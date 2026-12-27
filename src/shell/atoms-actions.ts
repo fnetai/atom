@@ -885,12 +885,30 @@ export async function runAtomAction(
 }
 
 /**
+ * The element whose focus was drawn before the key that is being pressed. A key without `⌘` or
+ * `Ctrl`, as `Delete` is, makes the browser draw the focus before the page hears of the key, so
+ * `:focus-visible` asked then is true for a row nobody saw marked. It is asked when the focus
+ * moves and when a key is let go; the next of these replaces it.
+ */
+let drawnFocus: Element | null = null;
+
+function noteDrawnFocus(): void {
+  const at = document.activeElement;
+  drawnFocus = at?.matches(":focus-visible") ? at : null;
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("focusin", noteDrawnFocus, true);
+  document.addEventListener("keyup", noteDrawnFocus, true);
+}
+
+/**
  * MK11: with nothing selected, whether the focused row is drawn as the one a key takes: it is
  * the chosen row, or its focus is drawn and no other row of its list is drawn as chosen.
  */
 function isDrawnAsTaken(row: HTMLElement): boolean {
   if (row.getAttribute("aria-selected") === "true") return true;
-  if (!row.matches(":focus-visible")) return false;
+  if (row !== drawnFocus) return false;
   const list = row.closest('.column, [role="tree"], [role="grid"], [role="listbox"]');
   return list === null || list.querySelector('[role="row"][aria-selected="true"], [data-live-id][aria-selected="true"]') === null;
 }

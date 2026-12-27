@@ -48,6 +48,9 @@ async function leaveAndRemove(...removed: string[]): Promise<void> {
   for (const id of removed) await atom!.kernel.remove(id as Id).catch(() => {});
 }
 
+/** Where the bar has room for the changed time beside a path: 1280 in the system's font; DejaVu, the test image's on Linux, is wider. */
+const ROOMY_WIDTH = process.platform === "linux" ? 1600 : 1280;
+
 /** Presses Move to Bin's key as this system has it. */
 async function pressBinKey(): Promise<void> {
   const mac = await page!.evaluate<boolean>(`/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)`);
@@ -1667,8 +1670,15 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await page!.go(`${origin}/`);
       await page!.go(`${origin}/atoms/${longFile}`);
       expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "quarterly-notes.md"`)).toBe(true);
-      await nextFrames(page!, 2);
-      expect(await page!.evaluate<boolean>(`Boolean(document.querySelector(".crumbs .crumb-more"))`)).toBe(false);
+      // How much room is left there depends on the machine's font, so the path is given its room: "…" stands only where 8rem are left for the name.
+      const pathGiven = (rem: number) =>
+        page!.evaluate(`document.querySelector(".atoms-bar-lead .crumbs-host").style.cssText = "flex: none; max-width: none; width: ${rem}rem"`);
+      await pathGiven(10);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-more") === null`)).toBe(true);
+      await pathGiven(14);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-more") !== null && document.querySelector(".crumbs .crumb-last").getBoundingClientRect().width >= 127`)).toBe(true);
+      await pathGiven(10);
+      expect(await page!.until(`document.querySelector(".crumbs .crumb-more") === null`)).toBe(true);
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
 
       // At 1100px with a long author name, the change time is never clipped.
@@ -1694,26 +1704,27 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     const f1 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-1.txt", type: "atom.file.text", text: "1" } })).id;
     const f2 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-2.txt", type: "atom.file.text", text: "2" } })).id;
     const f3 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-3.txt", type: "atom.file.text", text: "3" } })).id;
+    const f4 = (await atom!.kernel.create({ parent_id: dir, doc: { name: "bin-4.txt", type: "atom.file.text", text: "4" } })).id;
     try {
       await setViewport(1280, 800, { touch: false });
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await page!.go(`${origin}/`);
       await page!.go(`${origin}/atoms`);
       expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("BinSafeDir"))`)).toBe(true);
-      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 3`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 4`)).toBe(true);
 
       // Bin two files by key > 550 ms apart: the parent folder MUST survive and focus must stay inside .explorer-folder-pane.
       await page!.evaluate(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${f1}"]').focus()`);
       // timer-wait: past the 500 ms guard
       await Bun.sleep(600);
       await pressBinKey();
-      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 2`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 3`)).toBe(true);
       await expectFocus(page!, `document.activeElement?.closest(".explorer-folder-pane") !== null`, { label: "first bin keeps focus in folder pane" });
 
       // timer-wait: past the 500 ms guard
       await Bun.sleep(600);
       await pressBinKey();
-      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 1`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".explorer-folder-pane .atoms-list-row").length === 2`)).toBe(true);
       expect(await atom!.kernel.get(dir)).not.toBeNull();
       expect(await atom!.kernel.get(f1)).toBeNull();
       expect(await atom!.kernel.get(f2)).toBeNull();
@@ -1724,20 +1735,31 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${f2}"]') !== null`)).toBe(true);
       await expectFocus(page!, `document.activeElement?.closest(".explorer-folder-pane") !== null && document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(f2)}`, { label: "Undo focuses restored row in folder pane" });
 
-      // Bin via "…" menu on f2 and f3: folder survives, and emptying the folder focuses .explorer-folder-pane (never tree).
-      for (const id of [f2, f3]) {
+      // Bin via "…" menu on f2 and f4 (f3 goes by key): folder survives, and emptying the folder focuses .explorer-folder-pane (never tree).
+      for (const id of [f2, f4]) {
         await pressMouse(page!, `document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"] .row-dots-btn')`);
         await pressMouse(page!, `[...document.querySelectorAll(".atom-menu .atom-menu-item")].find(i => i.textContent?.includes("Move to Bin"))`);
         expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${id}"]') === null`)).toBe(true);
-        if (id === f3) break;
+        if (id === f4) break;
         // With the mouse, the neighbour takes the focus and it is not drawn: the Bin key does not take what nobody sees.
         await expectFocus(page!, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(f3)} && !document.activeElement.matches(":focus-visible")`, { label: "the neighbour takes the focus, not drawn" });
         // timer-wait: past the 500 ms guard
         await Bun.sleep(550);
+        // Both Bin keys, on every machine: `⌘⌫` first, then `Delete`, which makes the browser draw the focus before the page hears the key.
+        for (const platform of ["MacIntel", "Linux x86_64"]) {
+          await page!.evaluate(`Object.defineProperty(navigator, "platform", { configurable: true, get: () => ${JSON.stringify(platform)} })`);
+          await pressBinKey();
+          // timer-wait: confirm the Bin key does not take a row whose focus is not drawn
+          await Bun.sleep(120);
+          expect([platform, (await atom!.kernel.get(f3)) !== null]).toEqual([platform, true]);
+        }
+        // Now the focus is drawn, and the same key takes the row.
+        await expectFocus(page!, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(f3)} && document.activeElement.matches(":focus-visible")`, { label: "the key that took nothing drew the focus" });
         await pressBinKey();
-        // timer-wait: confirm the Bin key does not take a row whose focus is not drawn
-        await Bun.sleep(120);
-        expect(await atom!.kernel.get(f3)).not.toBeNull();
+        expect(await page!.until(`document.querySelector('.explorer-folder-pane .atoms-list-row[data-list-id="${f3}"]') === null`)).toBe(true);
+        expect(await atom!.kernel.get(f3)).toBeNull();
+        await page!.evaluate(`delete navigator.platform`);
+        await expectFocus(page!, `document.activeElement?.getAttribute("data-list-id") === ${JSON.stringify(f4)}`, { label: "the next row takes the focus" });
       }
       expect(await atom!.kernel.get(dir)).not.toBeNull();
       await expectFocus(page!, `document.activeElement?.classList.contains("explorer-folder-pane") === true`, { label: "emptying folder pane focuses pane itself" });
@@ -2056,7 +2078,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       }
 
       // Opened from List the bar has two more buttons; the time and the sign still stand at 1280.
-      await setViewport(1280, 800, { touch: false });
+      await setViewport(ROOMY_WIDTH, 800, { touch: false });
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await page!.go(`${origin}/atoms/${byHelper.id}`);
       expect(await page!.until(`document.querySelector('.explorer-action-btn[data-edit-action="edit"]') !== null && Boolean(document.querySelector(".atoms-bar-when")?.textContent) && document.querySelector('.atoms-bar-meta svg rect[rx="4"]') !== null`)).toBe(true);
@@ -2443,7 +2465,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       })()`,
     });
     try {
-      await setViewport(1280, 700, { touch: false });
+      await setViewport(ROOMY_WIDTH, 700, { touch: false });
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await fromSearch("/sites");
       const whenLeft = `document.querySelector(".atoms-bar-when")?.getBoundingClientRect().left ?? null`;
