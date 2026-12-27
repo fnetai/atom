@@ -460,6 +460,62 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     }
   }, 30_000);
 
+  test("AG14 detail returns W3-safe path, unshortened values > 256 chars, and sanitized request while list stays bounded", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Writer Agent" });
+      const longBody = `START_${"x".repeat(600)}_END`;
+      const target = String(
+        (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "LongNote", type: "atom", body: "short" } } })).body.id,
+      );
+      const hcLong = String(
+        (
+          await env.req("PATCH", `/api/v1/atoms/${target}`, {
+            token: ag.token,
+            body: { doc: { name: "LongNote", type: "atom", body: longBody } },
+          })
+        ).body.held_call.id,
+      );
+
+      // List stays bounded to 256 chars and omits `touch.request`.
+      const listRes = await env.req("GET", "/api/v1/me/asks?limit=20", { session: env.owner });
+      expect(listRes.status).toBe(200);
+      const listItem = listRes.body.asks.find((a: any) => a.id === hcLong);
+      expect(listItem).toBeDefined();
+      expect(listItem.touch.path.map((p: any) => p.id)).toEqual([env.ownerDir, env.sharedDir]);
+      expect(listItem.touch.request).toBeUndefined();
+      const listBodyField = listItem.touch.fields.find((f: any) => f.key === "body");
+      expect(listBodyField.after.length).toBeLessThanOrEqual(260);
+      expect(listBodyField.after).toContain("…");
+
+      // Single-item detail returns full unshortened value and `touch.request`.
+      const detailRes = await env.req("GET", `/api/v1/me/asks/${hcLong}`, { session: env.owner });
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.ask.touch.path.map((p: any) => p.id)).toEqual([env.ownerDir, env.sharedDir]);
+      const detailBodyField = detailRes.body.ask.touch.fields.find((f: any) => f.key === "body");
+      expect(detailBodyField.after).toBe(longBody);
+      expect(detailRes.body.ask.touch.request).toMatchObject({ action: "update", door: "api" });
+      expect(detailRes.body.ask.touch.request.args.doc.body).toBe(longBody);
+
+      // Revoking owner read access strips `path`, `id`/`atom_id`, and `before` from detail + request.
+      await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: target, type: "atom.rbac" } });
+        const ownerRole = (await tx.byUrn("role/owner"))!;
+        const adminGroup = (await tx.byUrn("group/administrators"))!;
+        await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      });
+      const redactedDetail = await env.req("GET", `/api/v1/me/asks/${hcLong}`, { session: env.owner });
+      expect(redactedDetail.body.ask.touch.atom).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.path).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.request.args.id).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.request.args.atom_id).toBeUndefined();
+      expect(redactedDetail.body.ask.touch.fields.every((f: any) => !("before" in f))).toBe(true);
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
   test("AG14 watch: { asks: true } notifies ONLY the owner on held call creation, answer, and agent rename/stop with zero cross-owner leaks, zero pruning noise, and W14 after exclusion", async () => {
     const env = await makeEnv();
     try {

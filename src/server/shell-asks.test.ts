@@ -1519,4 +1519,245 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await atom!.kernel.remove(uSafe.body.id);
     }
   }, 60_000);
+
+  test("AG14 calmer held-call details: text diff, readable path, kind label, closed Details, non-word notices, and button order", async () => {
+    const CALM = { name: "calm-wait", password: "calm-wait-secret-password-42" };
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const uCalm = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: CALM.name, type: "atom.user" } });
+    expect(uCalm.status).toBe(201);
+    const calmId = String(uCalm.body.id);
+    expect((await adminAsk("PUT", `/api/v1/users/${calmId}/password`, { password: CALM.password, current: ADMIN.password })).status).toBe(200);
+
+    await resize(page!, 1280, 800, false, "light");
+    await browserSignIn(page!, CALM);
+    const calmSign = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+      body: JSON.stringify({ name: CALM.name, password: CALM.password }),
+    });
+    expect(calmSign.status).toBe(200);
+    const calmCookie = calmSign.headers.getSetCookie().map(s => s.split(";")[0]!).join("; ");
+    const calmGuard = ((await calmSign.json()) as { guard: string }).guard;
+    const calmApi = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers: {
+          host: `localhost:${atom!.port}`,
+          origin,
+          cookie: calmCookie,
+          "x-atom-guard": calmGuard,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json().catch(() => null)) as any };
+    };
+    const agentApi = async (token: string, method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers: {
+          host: `localhost:${atom!.port}`,
+          authorization: `Bearer ${token}`,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json().catch(() => null)) as any };
+    };
+
+    try {
+      const calmDir = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, calmId))!.id;
+      const notesId = String((await calmApi("POST", "/api/v1/atoms", { parent_id: calmDir, doc: { name: "Notes", type: "atom.folder" } })).body.id);
+      const planId = String(
+        (
+          await calmApi("POST", "/api/v1/atoms", {
+            parent_id: notesId,
+            doc: { name: "quarterly-plan.md", type: "atom.file.markdown", text: "# Quarterly Plan\n\nShip calendar sync in Q2.\n\nKeep the mobile layout calm.\n" },
+          })
+        ).body.id,
+      );
+      const customId = String(
+        (await calmApi("POST", "/api/v1/atoms", { parent_id: notesId, doc: { name: "custom-note", type: "atom", title: "Old Title" } })).body.id,
+      );
+      const longId = String(
+        (await calmApi("POST", "/api/v1/atoms", { parent_id: notesId, doc: { name: "long-note.txt", type: "atom.file.text", text: "Short start." } })).body.id,
+      );
+      const ag = await calmApi("POST", "/api/v1/me/agents", {
+        name: "Writing Agent",
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        holds: [{ action: "update" }, { action: "create" }],
+        current: CALM.password,
+      });
+      expect(ag.status).toBe(201);
+      const agKey = String((await calmApi("POST", `/api/v1/me/agents/${ag.body.id}/keys`, { name: "k1", current: CALM.password })).body.token);
+
+      const ag2 = await calmApi("POST", "/api/v1/me/agents", {
+        name: "File Agent",
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit"],
+        holds: [{ action: "update" }, { action: "create" }],
+        current: CALM.password,
+      });
+      expect(ag2.status).toBe(201);
+      const ag2Key = String((await calmApi("POST", `/api/v1/me/agents/${ag2.body.id}/keys`, { name: "k2", current: CALM.password })).body.token);
+
+      const hcUpd = String(
+        (
+          await agentApi(agKey, "PATCH", `/api/v1/atoms/${planId}`, {
+            doc: {
+              name: "quarterly-plan.md",
+              type: "atom.file.markdown",
+              text: "# Quarterly Plan\n\nShip calendar sync and offline search in Q2.\n\nKeep the mobile layout calm.\n",
+            },
+            reason: "Add offline search milestone.",
+          })
+        ).body.held_call.id,
+      );
+      const hcCreate = String(
+        (
+          await agentApi(agKey, "POST", "/api/v1/atoms", {
+            parent_id: notesId,
+            doc: { name: "followup.md", type: "atom.file.markdown", text: "# Follow-up\n\nCheck with design on Friday.\n" },
+            reason: "Save the Friday follow-up.",
+          })
+        ).body.held_call.id,
+      );
+      const hcCustom = String(
+        (
+          await agentApi(agKey, "PATCH", `/api/v1/atoms/${customId}`, {
+            doc: { name: "custom-note", type: "atom", title: "New Title", custom_blob: { nested: true } },
+          })
+        ).body.held_call.id,
+      );
+      const longText = `LONG_START\n${"line content here\n".repeat(140)}LONG_END`;
+      const hcLong = String(
+        (
+          await agentApi(ag2Key, "PATCH", `/api/v1/atoms/${longId}`, {
+            doc: { name: "long-note.txt", type: "atom.file.text", text: longText },
+          })
+        ).body.held_call.id,
+      );
+      const hcBin = String(
+        (
+          await agentApi(ag2Key, "POST", "/api/v1/atoms", {
+            parent_id: notesId,
+            doc: { name: "blob.bin", type: "atom", encoding: "base64", content_type: "application/octet-stream", bytes: "AAECAw==" },
+          })
+        ).body.held_call.id,
+      );
+
+      // 1) Home button order: Update appears to the left of Don't Allow.
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector('[data-held-row="${hcUpd}"] .home-held-actions button') !== null`)).toBe(true);
+      const homeOrder = await page!.evaluate<{ labels: string[]; leftFirst: number; leftSecond: number }>(`(() => {
+        const btns = [...document.querySelectorAll('[data-held-row="${hcUpd}"] .home-held-actions button')];
+        return {
+          labels: btns.map(b => b.textContent.trim()),
+          leftFirst: Math.round(btns[0].getBoundingClientRect().left),
+          leftSecond: Math.round(btns[1].getBoundingClientRect().left),
+        };
+      })()`);
+      expect(homeOrder.labels).toEqual(["Update", WAITING_WORDS.dontAllow]);
+      expect(homeOrder.leftFirst).toBeLessThan(homeOrder.leftSecond);
+
+      // 2) Held update in Waiting: row subline says "changes the text", front hides Sha256/Size and shows multiline diff without ␊.
+      await page!.go(`${origin}/waiting/${hcUpd}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff") !== null && document.querySelector('[data-live-id="${hcUpd}"]') !== null`)).toBe(true);
+      const updCheck = await page!.evaluate<{
+        rowText: string;
+        pathText: string;
+        frontText: string;
+        beforeLines: string;
+        afterLines: string;
+        btnLabels: string[];
+        leftFirst: number;
+        leftSecond: number;
+      }>(`(() => {
+        const btns = [...document.querySelectorAll(".held-footer .ask-actions button")];
+        return {
+          rowText: document.querySelector('[data-live-id="${hcUpd}"]')?.textContent ?? "",
+          pathText: document.querySelector(".held-detail .held-path")?.textContent?.trim() ?? "",
+          frontText: document.querySelector(".held-detail .held-touch")?.textContent ?? "",
+          beforeLines: document.querySelector(".held-detail .held-text-before")?.textContent ?? "",
+          afterLines: document.querySelector(".held-detail .held-text-after")?.textContent ?? "",
+          btnLabels: btns.map(b => b.textContent.trim()),
+          leftFirst: Math.round(btns[0].getBoundingClientRect().left),
+          leftSecond: Math.round(btns[1].getBoundingClientRect().left),
+        };
+      })()`);
+      expect(updCheck.rowText).toContain("changes the text");
+      expect(updCheck.pathText).toContain("My Atoms");
+      expect(updCheck.pathText).toContain("Notes");
+      expect(updCheck.beforeLines).toContain("Ship calendar sync in Q2.");
+      expect(updCheck.afterLines).toContain("Ship calendar sync and offline search in Q2.");
+      expect(updCheck.frontText).not.toContain("Sha256");
+      expect(updCheck.frontText).not.toContain("Size");
+      expect(updCheck.frontText).not.toContain("␊");
+      expect(updCheck.btnLabels).toEqual(["Update", WAITING_WORDS.dontAllow]);
+      expect(updCheck.leftFirst).toBeLessThan(updCheck.leftSecond);
+
+      // Opening Details + Show raw request reveals complete metadata and raw JSON.
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-more-body")?.textContent?.includes("Sha256") === true`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-more-body").textContent`)).toContain("Size");
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-raw-wrap button")].find(b => b.textContent?.trim() === "Show raw request")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-raw")?.textContent?.includes('"action": "update"') === true`)).toBe(true);
+
+      // 3) Held create: readable path, Kind: Markdown, real newlines, no null/meta fields in front, all under Details.
+      await page!.go(`${origin}/waiting/${hcCreate}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-text-block") !== null`)).toBe(true);
+      const createFront = await page!.evaluate<string>(`document.querySelector(".held-detail .held-touch")?.textContent ?? ""`);
+      expect(createFront).toContain("My Atoms");
+      expect(createFront).toContain("Notes");
+      expect(createFront).toContain("Markdown");
+      expect(createFront).not.toContain("Atom file markdown");
+      expect(createFront).not.toContain("Frontmatter error");
+      expect(createFront).not.toContain("Fields");
+      expect(createFront).not.toContain("Sha256");
+      expect(createFront).not.toContain("Encoding");
+      expect(createFront).not.toContain("Content type");
+      expect(createFront).not.toContain("␊");
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-more-body")?.textContent?.includes("Frontmatter error") === true`)).toBe(true);
+
+      // 4) Non-word / unknown field notice pointing to Details.
+      await page!.go(`${origin}/waiting/${hcCustom}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-more-note") !== null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-more-note").textContent.trim()`)).toBe(WAITING_WORDS.notShownOtherFields);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-more-body")?.textContent?.includes("Custom blob") === true`)).toBe(true);
+
+      // 5) Long text notice pointing to Details, with complete unshortened text inside Details.
+      await page!.go(`${origin}/waiting/${hcLong}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-more-note") !== null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-more-note").textContent.trim()`)).toBe(WAITING_WORDS.notShownTooLong);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".held-more-part button")].find(b => b.textContent?.trim() === "Details")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".held-more-body")?.textContent?.includes("LONG_END") === true`)).toBe(true);
+
+      // 6) Binary create notice pointing to Details.
+      await page!.go(`${origin}/waiting/${hcBin}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-more-note") !== null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".held-detail .held-more-note").textContent.trim()`)).toBe(WAITING_WORDS.notShownCreateBinary);
+
+      // 7) Zero horizontal overflow across phone/tablet/desktop light & dark on held update.
+      await page!.go(`${origin}/waiting/${hcUpd}`);
+      expect(await page!.until(`document.querySelector(".held-detail .held-text-diff") !== null`)).toBe(true);
+      for (const [w, h, mobile] of [[375, 812, true], [390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
+        for (const scheme of ["light", "dark"] as const) {
+          await resize(page!, w, h, mobile, scheme);
+          await nextFrames(page!, 2);
+          const ov = await page!.evaluate<{ doc: boolean; detail: boolean }>(`(() => {
+            const detail = document.querySelector(".held-detail");
+            return {
+              doc: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+              detail: Boolean(detail && detail.scrollWidth > detail.clientWidth + 1),
+            };
+          })()`);
+          expect([w, h, scheme, ov]).toEqual([w, h, scheme, { doc: false, detail: false }]);
+        }
+      }
+      await resize(page!, 1280, 800, false, "light");
+    } finally {
+      await atom!.kernel.remove(uCalm.body.id);
+    }
+  }, 60_000);
 });

@@ -7,7 +7,7 @@ import type { Atom, Id, Json, JsonObject } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { readable, SECRET_FOLDERS } from "../atoms";
-import { decodeHeldArgs, forEachHeldCall, HELD_REASON_MAX, HELD_SUBTREE_COUNT_CAP, heldCallOf, type HeldAction, type HeldCallDoc, parseHeldDoc } from "./held";
+import { decodeHeldArgs, forEachHeldCall, HELD_ARGS_BYTES_MAX, HELD_REASON_MAX, HELD_SUBTREE_COUNT_CAP, heldCallOf, type HeldAction, type HeldCallDoc, parseHeldDoc } from "./held";
 import { agentOf, stoppedAt } from "./kept";
 
 /** Bounds for rendered field/param previews so a single item stays compact and calm in Waiting. */
@@ -42,18 +42,19 @@ function truncateCodePoints(text: string, max: number): string {
   return text;
 }
 
-function previewValue(value: unknown): string {
+function previewValue(value: unknown, full = false): string {
+  const max = full ? HELD_ARGS_BYTES_MAX : PREVIEW_VALUE_CHARS;
   if (value === null) return "null";
-  if (typeof value === "string") return truncateCodePoints(value, PREVIEW_VALUE_CHARS);
+  if (typeof value === "string") return truncateCodePoints(value, max);
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   try {
-    return truncateCodePoints(JSON.stringify(value), PREVIEW_VALUE_CHARS);
+    return truncateCodePoints(JSON.stringify(value), max);
   } catch {
     return "";
   }
 }
 
-function previewPairs(obj: unknown, omitKeys?: ReadonlySet<string>): { items: Array<{ key: string; value: string }>; more: boolean } {
+function previewPairs(obj: unknown, omitKeys?: ReadonlySet<string>, full = false): { items: Array<{ key: string; value: string }>; more: boolean } {
   if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
     return { items: [], more: false };
   }
@@ -62,8 +63,8 @@ function previewPairs(obj: unknown, omitKeys?: ReadonlySet<string>): { items: Ar
     .sort();
   const items: Array<{ key: string; value: string }> = [];
   for (const key of keys) {
-    if (items.length >= PREVIEW_KEYS_MAX) return { items, more: true };
-    items.push({ key: truncateCodePoints(key, 64), value: previewValue((obj as Record<string, unknown>)[key]) });
+    if (!full && items.length >= PREVIEW_KEYS_MAX) return { items, more: true };
+    items.push({ key: truncateCodePoints(key, 64), value: previewValue((obj as Record<string, unknown>)[key], full) });
   }
   return { items, more: false };
 }
@@ -78,10 +79,34 @@ function sameJson(a: unknown, b: unknown): boolean {
   }
 }
 
-async function readableRef(kernel: KernelReader, asker: Asker, id: unknown): Promise<{ id: Id; name: string; type: string } | null> {
+async function readableAtom(kernel: KernelReader, asker: Asker, id: unknown): Promise<Atom | null> {
   if (typeof id !== "string" || id.length === 0) return null;
-  const atom = await readable(kernel, asker, await kernel.get(id));
-  return atom === null ? null : { id: atom.id, name: atom.name, type: atom.type };
+  return await readable(kernel, asker, await kernel.get(id));
+}
+
+function atomRef(atom: Atom): { id: Id; name: string; type: string } {
+  return { id: atom.id, name: atom.name, type: atom.type };
+}
+
+/** W3: walks ancestors up to (not including) `userdirs`, stopping immediately at any unreadable step. */
+async function readablePath(
+  kernel: KernelReader,
+  asker: Asker,
+  startId: Id | null,
+): Promise<Array<{ id: Id; name: string; type: string }>> {
+  const steps: Array<{ id: Id; name: string; type: string }> = [];
+  const seen = new Set<Id>();
+  let cur = startId;
+  for (let hop = 0; hop < 64 && cur !== null; hop++) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const atom = await readable(kernel, asker, await kernel.get(cur));
+    if (atom === null || atom.urn === "userdirs") break;
+    steps.push(atomRef(atom));
+    cur = atom.parent_id;
+  }
+  steps.reverse();
+  return steps;
 }
 
 async function readableEntryName(kernel: KernelReader, asker: Asker, entryId: unknown): Promise<string | null> {
@@ -185,7 +210,9 @@ export async function formatHeldAskItem(
   agentName: string,
   deleteBudget: HeldDeleteBudget,
   cachedSecrets?: Id[],
+  opts?: { full?: boolean },
 ): Promise<JsonObject> {
+  const full = opts?.full === true;
   let args: JsonObject = {};
   try {
     args = decodeHeldArgs(doc);
@@ -194,33 +221,44 @@ export async function formatHeldAskItem(
   }
   const snap = doc.snapshot;
   const touch: JsonObject = {};
+  let parentAtom: Atom | null = null;
+  let targetAtom: Atom | null = null;
+  let fromAtom: Atom | null = null;
+  let toAtom: Atom | null = null;
+  let entry: string | null = null;
 
   if (doc.action === "create") {
-    const parent = await readableRef(kernel, asker, snap.parent_id);
-    if (parent !== null) touch.parent = parent;
+    parentAtom = await readableAtom(kernel, asker, snap.parent_id);
+    if (parentAtom !== null) {
+      touch.parent = atomRef(parentAtom);
+      const anc = await readablePath(kernel, asker, parentAtom.parent_id);
+      touch.path = [...anc, atomRef(parentAtom)];
+    }
     const argDoc = typeof args.doc === "object" && args.doc !== null && !Array.isArray(args.doc) ? (args.doc as JsonObject) : null;
     if (argDoc !== null) {
       if (typeof argDoc.name === "string") touch.name = truncateCodePoints(argDoc.name, 255);
       if (typeof argDoc.type === "string") touch.type = truncateCodePoints(argDoc.type, 255);
-      const { items, more } = previewPairs(argDoc, new Set(["name", "type"]));
+      const { items, more } = previewPairs(argDoc, new Set(["name", "type"]), full);
       if (items.length > 0) touch.fields = items;
       if (more) touch.fields_more = true;
     }
     if (args.config !== undefined && args.config !== null) touch.has_config = true;
     if (typeof args.urn === "string" && args.urn.length > 0) touch.urn = truncateCodePoints(args.urn, 255);
   } else if (doc.action === "update") {
-    const targetAtom = typeof snap.atom_id === "string" ? await readable(kernel, asker, await kernel.get(snap.atom_id)) : null;
+    targetAtom = await readableAtom(kernel, asker, snap.atom_id);
     if (targetAtom !== null) {
-      touch.atom = { id: targetAtom.id, name: targetAtom.name, type: targetAtom.type };
+      touch.atom = atomRef(targetAtom);
+      const path = await readablePath(kernel, asker, targetAtom.parent_id);
+      if (path.length > 0) touch.path = path;
     }
     const fields: Array<JsonObject> = [];
     let more = false;
-    const pushField = (entry: JsonObject): boolean => {
-      if (fields.length >= PREVIEW_KEYS_MAX) {
+    const pushField = (entryObj: JsonObject): boolean => {
+      if (!full && fields.length >= PREVIEW_KEYS_MAX) {
         more = true;
         return false;
       }
-      fields.push(entry);
+      fields.push(entryObj);
       return true;
     };
 
@@ -234,19 +272,19 @@ export async function formatHeldAskItem(
           const hasBefore = Object.hasOwn(beforeDoc, key);
           const hasAfter = Object.hasOwn(nextDoc, key);
           if (hasBefore && hasAfter && sameJson(beforeDoc[key], nextDoc[key])) continue;
-          const entry: JsonObject = {
+          const entryObj: JsonObject = {
             key: truncateCodePoints(key, 64),
             changed: !hasBefore ? "added" : !hasAfter ? "removed" : "changed",
           };
-          if (hasBefore) entry.before = previewValue(beforeDoc[key]);
-          if (hasAfter) entry.after = previewValue(nextDoc[key]);
-          if (!pushField(entry)) break;
+          if (hasBefore) entryObj.before = previewValue(beforeDoc[key], full);
+          if (hasAfter) entryObj.after = previewValue(nextDoc[key], full);
+          if (!pushField(entryObj)) break;
         }
       } else {
         // W3: targetAtom is unreadable -> NEVER expose any `before` value or target name!
         const keys = Object.keys(nextDoc).sort();
         for (const key of keys) {
-          if (!pushField({ key: truncateCodePoints(key, 64), changed: "changed", after: previewValue(nextDoc[key]) })) break;
+          if (!pushField({ key: truncateCodePoints(key, 64), changed: "changed", after: previewValue(nextDoc[key], full) })) break;
         }
       }
     }
@@ -256,15 +294,15 @@ export async function formatHeldAskItem(
           pushField({
             key: "config",
             changed: targetAtom.config === null ? "added" : args.config === null ? "removed" : "changed",
-            ...(targetAtom.config !== null ? { before: previewValue(targetAtom.config) } : {}),
-            ...(args.config !== null ? { after: previewValue(args.config) } : {}),
+            ...(targetAtom.config !== null ? { before: previewValue(targetAtom.config, full) } : {}),
+            ...(args.config !== null ? { after: previewValue(args.config, full) } : {}),
           });
         }
       } else {
         pushField({
           key: "config",
           changed: args.config === null ? "removed" : "changed",
-          ...(args.config !== null ? { after: previewValue(args.config) } : {}),
+          ...(args.config !== null ? { after: previewValue(args.config, full) } : {}),
         });
       }
     }
@@ -274,49 +312,63 @@ export async function formatHeldAskItem(
           pushField({
             key: "urn",
             changed: targetAtom.urn === null ? "added" : args.urn === null ? "removed" : "changed",
-            ...(targetAtom.urn !== null ? { before: previewValue(targetAtom.urn) } : {}),
-            ...(args.urn !== null ? { after: previewValue(args.urn) } : {}),
+            ...(targetAtom.urn !== null ? { before: previewValue(targetAtom.urn, full) } : {}),
+            ...(args.urn !== null ? { after: previewValue(args.urn, full) } : {}),
           });
         }
       } else {
         pushField({
           key: "urn",
           changed: args.urn === null ? "removed" : "changed",
-          ...(args.urn !== null ? { after: previewValue(args.urn) } : {}),
+          ...(args.urn !== null ? { after: previewValue(args.urn, full) } : {}),
         });
       }
     }
     if (fields.length > 0) touch.fields = fields;
     if (more) touch.fields_more = true;
   } else if (doc.action === "move") {
-    const target = await readableRef(kernel, asker, snap.atom_id);
-    const from = await readableRef(kernel, asker, snap.from_parent);
-    const to = await readableRef(kernel, asker, snap.to_parent);
-    if (target !== null) touch.atom = target;
-    if (from !== null) touch.from = from;
-    if (to !== null) touch.to = to;
+    targetAtom = await readableAtom(kernel, asker, snap.atom_id);
+    fromAtom = await readableAtom(kernel, asker, snap.from_parent);
+    toAtom = await readableAtom(kernel, asker, snap.to_parent);
+    if (targetAtom !== null) {
+      touch.atom = atomRef(targetAtom);
+      const path = await readablePath(kernel, asker, targetAtom.parent_id);
+      if (path.length > 0) touch.path = path;
+    }
+    if (fromAtom !== null) {
+      touch.from = atomRef(fromAtom);
+      touch.from_path = [...(await readablePath(kernel, asker, fromAtom.parent_id)), atomRef(fromAtom)];
+    }
+    if (toAtom !== null) {
+      touch.to = atomRef(toAtom);
+      touch.to_path = [...(await readablePath(kernel, asker, toAtom.parent_id)), atomRef(toAtom)];
+    }
   } else if (doc.action === "delete") {
-    const target = await readableRef(kernel, asker, snap.atom_id);
-    if (target !== null) touch.atom = target;
+    targetAtom = await readableAtom(kernel, asker, snap.atom_id);
+    if (targetAtom !== null) {
+      touch.atom = atomRef(targetAtom);
+      const path = await readablePath(kernel, asker, targetAtom.parent_id);
+      if (path.length > 0) touch.path = path;
+    }
     // AG14 W3: list up to 5 readable descendants and count ONLY what the owner may read.
     const items: Array<{ id: Id; name: string; type: string }> = [];
     let descendants = 0;
     let more = false;
-    if (target !== null && deleteBudget.pagesLeft > 0) {
+    if (targetAtom !== null && deleteBudget.pagesLeft > 0) {
       const closed = cachedSecrets ?? (await secretFolderIds(kernel));
       let after: string | undefined;
       let itemPages = deleteBudget.perItemPages;
       while (itemPages > 0 && deleteBudget.pagesLeft > 0) {
         itemPages--;
         deleteBudget.pagesLeft--;
-        const page = await kernel.subtreeAs(asker.user, "atom.get", target.id, { limit: 1000, ...(after ? { after } : {}) }, undefined, closed);
+        const page = await kernel.subtreeAs(asker.user, "atom.get", targetAtom.id, { limit: 1000, ...(after ? { after } : {}) }, undefined, closed);
         for (const a of page.atoms) {
-          if (a.id === target.id) continue;
+          if (a.id === targetAtom.id) continue;
           if (descendants >= HELD_SUBTREE_COUNT_CAP) {
             more = true;
             break;
           }
-          if (items.length < DELETE_ITEMS_SHOWN) items.push({ id: a.id, name: a.name, type: a.type });
+          if (items.length < DELETE_ITEMS_SHOWN) items.push(atomRef(a));
           descendants++;
         }
         if (more) break;
@@ -327,7 +379,7 @@ export async function formatHeldAskItem(
         }
         after = page.next;
       }
-    } else if (target !== null && deleteBudget.pagesLeft <= 0) {
+    } else if (targetAtom !== null && deleteBudget.pagesLeft <= 0) {
       more = true;
     }
     touch.items = items;
@@ -336,28 +388,50 @@ export async function formatHeldAskItem(
   } else if (doc.action === "run") {
     if (typeof snap.flow === "string") touch.flow = snap.flow;
     if (typeof snap.version === "string") touch.version = snap.version;
-    const entry = await readableEntryName(kernel, asker, snap.entry_id);
+    entry = await readableEntryName(kernel, asker, snap.entry_id);
     if (entry !== null) touch.entry = entry;
-    const { items, more } = previewPairs(args.params);
+    const { items, more } = previewPairs(args.params, undefined, full);
     if (items.length > 0) touch.params = items;
     if (more) touch.params_more = true;
   } else if (doc.action === "message") {
     if (typeof snap.run_id === "string") touch.run_id = snap.run_id;
     if (typeof snap.flow === "string") touch.flow = snap.flow;
     if (typeof snap.version === "string") touch.version = snap.version;
-    const entry = await readableEntryName(kernel, asker, snap.entry_id);
+    entry = await readableEntryName(kernel, asker, snap.entry_id);
     if (entry !== null) touch.entry = entry;
     if (typeof args.name === "string") touch.name = truncateCodePoints(args.name, 64);
     // SECURITY: NEVER expose `args.key_digest`!
     if (args.data !== undefined) {
       if (typeof args.data === "object" && args.data !== null && !Array.isArray(args.data)) {
-        const { items, more } = previewPairs(args.data);
+        const { items, more } = previewPairs(args.data, undefined, full);
         if (items.length > 0) touch.data = items;
         if (more) touch.data_more = true;
       } else {
-        touch.data_text = previewValue(args.data);
+        touch.data_text = previewValue(args.data, full);
       }
     }
+  }
+
+  if (full) {
+    const sanitizedArgs: JsonObject = { ...args };
+    // SECURITY: never expose `key_digest` or unreadable atom/parent/entry IDs in the raw request.
+    if (doc.action === "message") delete sanitizedArgs.key_digest;
+    if (doc.action === "create" && parentAtom === null) delete sanitizedArgs.parent_id;
+    if ((doc.action === "update" || doc.action === "delete" || doc.action === "move") && targetAtom === null) {
+      delete sanitizedArgs.id;
+      delete sanitizedArgs.atom_id;
+    }
+    if (doc.action === "move" && fromAtom === null) delete sanitizedArgs.from_parent;
+    if (doc.action === "move" && toAtom === null) {
+      delete sanitizedArgs.parent_id;
+      delete sanitizedArgs.to_parent;
+    }
+    if ((doc.action === "run" || doc.action === "message") && entry === null) delete sanitizedArgs.entry_id;
+    touch.request = {
+      action: doc.action,
+      door: doc.door,
+      args: sanitizedArgs,
+    };
   }
 
   return {
@@ -389,7 +463,7 @@ export async function getWaitingHeldAsk(
   if (Number.isNaN(untilMs) || untilMs <= now) return null;
   if (stoppedAt(found.agent, now) !== null) return null;
   const agentName = typeof found.agent.doc.label === "string" ? found.agent.doc.label : found.agent.id;
-  return await formatHeldAskItem(kernel, asker, found.atom, found.doc, agentName, { pagesLeft: 11, perItemPages: 11 });
+  return await formatHeldAskItem(kernel, asker, found.atom, found.doc, agentName, { pagesLeft: 11, perItemPages: 11 }, undefined, { full: true });
 }
 
 export type HeldAskPayload = Json;

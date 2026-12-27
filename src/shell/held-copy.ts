@@ -9,12 +9,16 @@ export {
   waitingTitle,
   type HeldCallAction,
   type HeldCallItem,
+  type HeldRequest,
   type HeldSentenceParts,
   type HeldTouch,
   type HeldTouchAtom,
   type HeldTouchDiff,
   type HeldTouchPair,
 } from "./held-title";
+
+/** Auto-generated file metadata fields tucked behind More for file atoms. */
+export const FILE_META_KEYS = new Set(["sha256", "size", "encoding", "content_type", "line_endings", "bom", "frontmatter_error"]);
 
 const U_PLACE = "a place you can’t see";
 
@@ -30,8 +34,15 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
   if (a === "move") return t.to ? `to “${heldAtomLabel(t.to, d)}”` : `to ${U_PLACE}`;
   if (a === "create") return t.parent ? `in “${heldAtomLabel(t.parent, d)}”` : `in ${U_PLACE}`;
   if (a === "update") {
-    const n = t.fields?.length ?? 0;
-    return !n ? "" : n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;
+    const fields = t.fields ?? [];
+    if (!fields.length) return "";
+    const isFile = t.atom?.type?.startsWith("atom.file") ?? false;
+    const visible = isFile ? fields.filter(f => !FILE_META_KEYS.has(f.key)) : fields;
+    if (isFile && !t.fields_more && visible.length === 1 && visible[0]!.key === "text") {
+      return "changes the text";
+    }
+    const n = visible.length > 0 ? visible.length : fields.length;
+    return n === 1 && !t.fields_more ? "1 field changed" : `${n}${t.fields_more ? "+" : ""} fields changed`;
   }
   if (a === "run") return [t.entry, t.version ? `v${t.version}` : ""].filter(Boolean).join(" ");
   return [t.name ? `“${t.name}”` : "", t.entry].filter(Boolean).join(" · ");

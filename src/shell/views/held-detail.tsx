@@ -8,12 +8,12 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canGoBackTo, replacePath, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
-import { activeAsk, activeAskGone, answerError, asksList, waitingId, type HeldCallItem, type HeldTouchDiff, type HeldTouchPair } from "../asks";
-import { removeAgentCallsLocal } from "../asks-more";
+import { activeAsk, activeAskGone, answerError, asksList, isHeldCall, waitingId, type HeldCallItem, type HeldTouchAtom, type HeldTouchDiff, type HeldTouchPair } from "../asks";
+import { fetchAskById, removeAgentCallsLocal } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { submitHeldCallAnswer } from "../held-answer";
-import { heldAtomLabel, heldCallSentence, heldCallSentenceParts } from "../held-copy";
-import { isFolder } from "../kinds";
+import { FILE_META_KEYS, heldAtomLabel, heldCallSentence, heldCallSentenceParts } from "../held-copy";
+import { isFolder, kindLabelOf as atomKindLabel } from "../kinds";
 import { focusViewTitle, nextSurvivingId } from "../live";
 import { remoteSignOut } from "../session";
 import { me, openFind } from "../state";
@@ -48,6 +48,70 @@ function capReason(text: string): string {
   return text;
 }
 
+/** Front-view display bounds before moving overflow behind More. */
+const FRONT_TEXT_MAX_CHARS = 2000;
+const FRONT_TEXT_MAX_LINES = 24;
+const FRONT_FIELD_MAX_CHARS = 300;
+const FRONT_PREVIEW_CHARS = 800;
+const FRONT_PREVIEW_LINES = 12;
+const PLAIN_FRONT_KEYS = new Set(["name", "title", "description", "label", "summary"]);
+const BINARY_KEYS = new Set(["bytes", "data_b64", "archive"]);
+const BINARY_CT_EXACT = new Set(["application/octet-stream", "application/pdf", "application/gzip", "application/zip", "application/wasm"]);
+const BINARY_CTRL_RE = /[\u0000-\u0008\u000e-\u001f]/;
+
+/** Preserves real line breaks while sanitizing control and BiDi characters on each line. */
+function multilineShown(s: string): string {
+  return s.split(/\r\n|\n/).map(plainShown).join("\n");
+}
+
+function splitLinesForDiff(s: string): string[] {
+  const lines = s.split(/\r\n|\n/);
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function boundTextPreview(s: string): string {
+  const lines = splitLinesForDiff(s).slice(0, FRONT_PREVIEW_LINES);
+  const joined = lines.join("\n");
+  if (joined.length > FRONT_PREVIEW_CHARS) return `${joined.slice(0, FRONT_PREVIEW_CHARS)}…`;
+  return splitLinesForDiff(s).length > FRONT_PREVIEW_LINES || s.length > FRONT_PREVIEW_CHARS ? `${joined}…` : joined;
+}
+
+function isBinaryText(s: string): boolean {
+  return BINARY_CTRL_RE.test(s);
+}
+
+function isBinaryContentType(ct: string | undefined): boolean {
+  if (!ct) return false;
+  const low = ct.trim().toLowerCase().split(";")[0]!.trim();
+  return low.startsWith("image/") || low.startsWith("audio/") || low.startsWith("video/") || low.startsWith("font/") || BINARY_CT_EXACT.has(low);
+}
+
+function rawDocOf(item: HeldCallItem): Record<string, unknown> | null {
+  const args = item.touch.request?.args;
+  if (!args || typeof args.doc !== "object" || args.doc === null || Array.isArray(args.doc)) return null;
+  return args.doc as Record<string, unknown>;
+}
+
+function isObjectValue(rawDoc: Record<string, unknown> | null, key: string): boolean {
+  if (rawDoc === null || !Object.hasOwn(rawDoc, key)) return false;
+  const v = rawDoc[key];
+  return typeof v === "object" && v !== null;
+}
+
+function PathLine({ steps, myDir }: { steps: readonly HeldTouchAtom[]; myDir?: string | null }) {
+  return (
+    <>
+      {steps.map((step, i) => (
+        <span key={step.id}>
+          {i > 0 ? " › " : null}
+          <bdi dir="auto">{plainShown(heldAtomLabel(step, myDir))}</bdi>
+        </span>
+      ))}
+    </>
+  );
+}
+
 function AtomPill({ atom, fallback }: { atom?: { id: string; name: string; type: string }; fallback: string }) {
   if (!atom) return <span class="held-muted">{fallback}</span>;
   const label = heldAtomLabel(atom, me.value?.directory);
@@ -76,8 +140,8 @@ function HeldSentence({ item, myDir }: { item: HeldCallItem; myDir?: string | nu
 }
 
 function kindLabelOf(typeName: string): string {
-  if (isFolder({ id: "", name: "", type: typeName })) return "Folder";
-  if (typeName === "atom") return "Document";
+  const friendly = atomKindLabel({ id: "", name: "", type: typeName });
+  if (friendly !== "Document" || typeName === "atom") return friendly;
   return asWords(typeName);
 }
 
@@ -99,8 +163,94 @@ function PairsBlock({ label, pairs, more }: { label: string; pairs: HeldTouchPai
   );
 }
 
+function TextDiffBlock({ before, after }: { before?: string; after?: string }): { node: ComponentChildren; tooLong: boolean } {
+  const hasBefore = before !== undefined;
+  const hasAfter = after !== undefined;
+  const rawTooLong = (hasBefore && before.length > FRONT_TEXT_MAX_CHARS) || (hasAfter && after.length > FRONT_TEXT_MAX_CHARS);
+
+  if (hasBefore && hasAfter && !rawTooLong) {
+    const bLines = splitLinesForDiff(before);
+    const aLines = splitLinesForDiff(after);
+    let pre = 0;
+    while (pre < bLines.length && pre < aLines.length && bLines[pre] === aLines[pre]) pre++;
+    let suf = 0;
+    while (pre + suf < bLines.length && pre + suf < aLines.length && bLines[bLines.length - 1 - suf] === aLines[aLines.length - 1 - suf]) suf++;
+    const bMid = bLines.slice(pre, bLines.length - suf);
+    const aMid = aLines.slice(pre, aLines.length - suf);
+    if (bMid.length + aMid.length > FRONT_TEXT_MAX_LINES) {
+      return {
+        tooLong: true,
+        node: (
+          <div class="held-text-diff" dir="auto">
+            <div class="held-text-before">{multilineShown(boundTextPreview(before))}</div>
+            <div class="held-text-after">{multilineShown(boundTextPreview(after))}</div>
+          </div>
+        ),
+      };
+    }
+    if (bMid.length === 0 && aMid.length === 0) {
+      return {
+        tooLong: false,
+        node: (
+          <div class="held-text-diff" dir="auto">
+            <div class="held-text-before">{multilineShown(before)}</div>
+            <div class="held-text-after">{multilineShown(after)}</div>
+          </div>
+        ),
+      };
+    }
+    const leadCtx = pre > 0 ? bLines[pre - 1]! : null;
+    const trailCtx = suf > 0 ? bLines[bLines.length - suf]! : null;
+    return {
+      tooLong: false,
+      node: (
+        <div class="held-text-diff" dir="auto">
+          {leadCtx !== null ? <div class="held-text-ctx">{plainShown(leadCtx)}</div> : null}
+          {bMid.map((line, i) => (
+            <div class="held-text-before" key={`b${i}`}>
+              {"− "}
+              {plainShown(line)}
+            </div>
+          ))}
+          {aMid.map((line, i) => (
+            <div class="held-text-after" key={`a${i}`}>
+              {"+ "}
+              {plainShown(line)}
+            </div>
+          ))}
+          {trailCtx !== null ? <div class="held-text-ctx">{plainShown(trailCtx)}</div> : null}
+        </div>
+      ),
+    };
+  }
+
+  if (rawTooLong) {
+    return {
+      tooLong: true,
+      node: (
+        <div class="held-text-diff" dir="auto">
+          {hasBefore ? <div class="held-text-before">{multilineShown(boundTextPreview(before))}</div> : null}
+          {hasAfter ? <div class="held-text-after">{multilineShown(boundTextPreview(after))}</div> : null}
+        </div>
+      ),
+    };
+  }
+
+  return {
+    tooLong: false,
+    node: (
+      <div class="held-text-diff" dir="auto">
+        {hasBefore ? <div class="held-text-before">{multilineShown(before)}</div> : null}
+        {hasAfter ? <div class="held-text-after">{multilineShown(after)}</div> : null}
+      </div>
+    ),
+  };
+}
+
 function TouchSummary({ item }: { item: HeldCallItem }) {
   const t = item.touch;
+  const myDir = me.value?.directory;
+  const rawDoc = rawDocOf(item);
   if (item.action === "delete") {
     const items = t.items ?? [];
     const desc = t.descendants ?? 0;
@@ -109,6 +259,11 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
       <div class="held-touch">
         <div class="held-touch-head">
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
+          {t.path && t.path.length > 0 ? (
+            <p class="held-path">
+              <PathLine steps={t.path} myDir={myDir} />
+            </p>
+          ) : null}
         </div>
         {items.length > 0 ? (
           <div class="held-subblock">
@@ -139,6 +294,11 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
       <div class="held-touch">
         <div class="held-touch-head">
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
+          {t.path && t.path.length > 0 ? (
+            <p class="held-path">
+              <PathLine steps={t.path} myDir={myDir} />
+            </p>
+          ) : null}
         </div>
         <KeyValue
           look="compact"
@@ -146,12 +306,12 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
             {
               key: "from",
               label: WAITING_WORDS.fromPlace,
-              value: <AtomPill atom={t.from} fallback={WAITING_WORDS.unreadablePlace} />,
+              value: t.from_path && t.from_path.length > 0 ? <PathLine steps={t.from_path} myDir={myDir} /> : <AtomPill atom={t.from} fallback={WAITING_WORDS.unreadablePlace} />,
             },
             {
               key: "to",
               label: WAITING_WORDS.toPlace,
-              value: <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
+              value: t.to_path && t.to_path.length > 0 ? <PathLine steps={t.to_path} myDir={myDir} /> : <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
             },
           ]}
         />
@@ -161,6 +321,60 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
 
   if (item.action === "create") {
     const pairs = (t.fields ?? []) as HeldTouchPair[];
+    const isFile = t.type?.startsWith("atom.file") ?? false;
+    const ctField = pairs.find(p => p.key === "content_type")?.value;
+    const encField = pairs.find(p => p.key === "encoding")?.value;
+    const textPair = pairs.find(p => p.key === "text");
+    const isBinary =
+      rawDoc?.encoding === "base64" ||
+      encField === "base64" ||
+      isBinaryContentType(typeof rawDoc?.content_type === "string" ? rawDoc.content_type : ctField) ||
+      pairs.some(p => BINARY_KEYS.has(p.key)) ||
+      (textPair !== undefined && isBinaryText(textPair.value));
+
+    const plainPairs: HeldTouchPair[] = [];
+    let hasOtherFields = Boolean(t.has_config || t.urn);
+    let tooLong = Boolean(t.fields_more);
+    let textPreview: string | null = null;
+
+    for (const p of pairs) {
+      const isNull =
+        (rawDoc !== null && Object.hasOwn(rawDoc, p.key) && rawDoc[p.key] === null) ||
+        (rawDoc === null && isFile && (p.key === "fields" || p.key === "frontmatter_error") && p.value === "null");
+      if (isNull) continue;
+      if (p.key === "text") {
+        if (!isBinary) {
+          const lineCount = splitLinesForDiff(p.value).length;
+          if (p.value.length > FRONT_TEXT_MAX_CHARS || lineCount > FRONT_TEXT_MAX_LINES) {
+            tooLong = true;
+            textPreview = boundTextPreview(p.value);
+          } else {
+            textPreview = p.value;
+          }
+        }
+        continue;
+      }
+      if (isFile && FILE_META_KEYS.has(p.key)) continue;
+      if (
+        PLAIN_FRONT_KEYS.has(p.key) &&
+        !isBinaryText(p.value) &&
+        p.value.length <= FRONT_FIELD_MAX_CHARS &&
+        !isObjectValue(rawDoc, p.key)
+      ) {
+        plainPairs.push(p);
+      } else {
+        hasOtherFields = true;
+      }
+    }
+
+    const frontNote = isBinary
+      ? WAITING_WORDS.notShownCreateBinary
+      : tooLong
+        ? WAITING_WORDS.notShownCreateTooLong
+        : hasOtherFields
+          ? WAITING_WORDS.notShownCreateOtherFields
+          : null;
+
     return (
       <div class="held-touch">
         <KeyValue
@@ -169,7 +383,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
             {
               key: "place",
               label: WAITING_WORDS.placeLabel,
-              value: <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />,
+              value: t.path && t.path.length > 0 ? <PathLine steps={t.path} myDir={myDir} /> : <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />,
             },
             t.type
               ? {
@@ -180,24 +394,107 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
               : null,
           ]}
         />
-        <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={pairs} more={t.fields_more} />
+        {plainPairs.length > 0 ? (
+          <KeyValue
+            look="compact"
+            entries={plainPairs.map(p => ({
+              key: p.key,
+              labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+              value: <bdi dir="auto">{plainShown(p.value)}</bdi>,
+            }))}
+          />
+        ) : null}
+        {textPreview !== null ? (
+          <div class="held-subblock">
+            <p class="held-label">{WAITING_WORDS.textLabel}</p>
+            <div class="held-text-block" dir="auto">
+              {multilineShown(textPreview)}
+            </div>
+          </div>
+        ) : null}
+        {frontNote !== null ? <p class="held-more-note">{frontNote}</p> : null}
       </div>
     );
   }
 
   if (item.action === "update") {
     const diffs = (t.fields ?? []) as HeldTouchDiff[];
+    const isFile = t.atom?.type?.startsWith("atom.file") ?? false;
+    const ctDiff = diffs.find(d => d.key === "content_type");
+    const encDiff = diffs.find(d => d.key === "encoding");
+    const textDiff = diffs.find(d => d.key === "text");
+    const isBinary =
+      rawDoc?.encoding === "base64" ||
+      encDiff?.after === "base64" ||
+      encDiff?.before === "base64" ||
+      isBinaryContentType(typeof rawDoc?.content_type === "string" ? rawDoc.content_type : ctDiff?.after ?? ctDiff?.before) ||
+      diffs.some(d => BINARY_KEYS.has(d.key)) ||
+      (textDiff !== undefined &&
+        ((textDiff.before !== undefined && isBinaryText(textDiff.before)) ||
+          (textDiff.after !== undefined && isBinaryText(textDiff.after))));
+
+    const plainFieldDiffs: HeldTouchDiff[] = [];
+    const metaDiffs: HeldTouchDiff[] = [];
+    const otherDiffs: HeldTouchDiff[] = [];
+
+    for (const d of diffs) {
+      if (d.key === "text") continue;
+      if (isFile && FILE_META_KEYS.has(d.key)) {
+        metaDiffs.push(d);
+        continue;
+      }
+      const valTooLong =
+        (d.before !== undefined && d.before.length > FRONT_FIELD_MAX_CHARS) ||
+        (d.after !== undefined && d.after.length > FRONT_FIELD_MAX_CHARS);
+      const valBinary =
+        (d.before !== undefined && isBinaryText(d.before)) ||
+        (d.after !== undefined && isBinaryText(d.after));
+      if (PLAIN_FRONT_KEYS.has(d.key) && !valTooLong && !valBinary && !isObjectValue(rawDoc, d.key)) {
+        plainFieldDiffs.push(d);
+      } else {
+        otherDiffs.push(d);
+      }
+    }
+
+    const renderedText = textDiff && !isBinary ? TextDiffBlock({ before: textDiff.before, after: textDiff.after }) : null;
+    const hasFrontContent = renderedText !== null || plainFieldDiffs.length > 0;
+    const flagTooLong = Boolean(renderedText?.tooLong || t.fields_more);
+    const frontNote = isBinary
+      ? hasFrontContent
+        ? WAITING_WORDS.notShownMoreBinary
+        : WAITING_WORDS.notShownOnlyBinary
+      : flagTooLong
+        ? WAITING_WORDS.notShownTooLong
+        : otherDiffs.length > 0
+          ? hasFrontContent
+            ? WAITING_WORDS.notShownOtherFields
+            : WAITING_WORDS.notShownOnlyOtherFields
+          : !hasFrontContent && metaDiffs.length > 0
+            ? WAITING_WORDS.notShownOnlyOtherFields
+            : null;
+
     return (
       <div class="held-touch">
         <div class="held-touch-head">
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
+          {t.path && t.path.length > 0 ? (
+            <p class="held-path">
+              <PathLine steps={t.path} myDir={myDir} />
+            </p>
+          ) : null}
         </div>
-        {diffs.length > 0 ? (
+        {renderedText !== null ? (
           <div class="held-subblock">
             <p class="held-label">{WAITING_WORDS.changesLabel}</p>
+            {renderedText.node}
+          </div>
+        ) : null}
+        {plainFieldDiffs.length > 0 ? (
+          <div class="held-subblock">
+            {renderedText === null ? <p class="held-label">{WAITING_WORDS.changesLabel}</p> : null}
             <KeyValue
               look="compact"
-              entries={diffs.map(d => ({
+              entries={plainFieldDiffs.map(d => ({
                 key: d.key,
                 labelContent: <bdi dir="auto">{plainShown(asWords(d.key))}</bdi>,
                 valueClass: "held-diff",
@@ -218,9 +515,9 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
                 ),
               }))}
             />
-            {t.fields_more ? <p class="held-muted">{WAITING_WORDS.andMoreFields}</p> : null}
           </div>
         ) : null}
+        {frontNote !== null ? <p class="held-more-note">{frontNote}</p> : null}
       </div>
     );
   }
@@ -237,7 +534,8 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
             t.version ? { key: "version", label: WAITING_WORDS.versionLabel, value: <bdi dir="auto">{plainShown(t.version)}</bdi> } : null,
           ]}
         />
-        <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={params} more={t.params_more} />
+        <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={params} more={false} />
+        {t.params_more ? <p class="held-more-note">{WAITING_WORDS.notShownParamsMore}</p> : null}
       </div>
     );
   }
@@ -255,13 +553,121 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         ]}
       />
       {dataPairs.length > 0 ? (
-        <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={dataPairs} more={t.data_more} />
+        <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={dataPairs} more={false} />
       ) : t.data_text ? (
         <div class="held-subblock">
           <p class="held-label">{WAITING_WORDS.paramsLabel}</p>
           <p class="held-muted">
             <bdi dir="auto">{plainShown(t.data_text)}</bdi>
           </p>
+        </div>
+      ) : null}
+      {t.data_more ? <p class="held-more-note">{WAITING_WORDS.notShownParamsMore}</p> : null}
+    </div>
+  );
+}
+
+function HeldMore({
+  item,
+  moreOpen,
+  setMoreOpen,
+  rawOpen,
+  setRawOpen,
+}: {
+  item: HeldCallItem;
+  moreOpen: boolean;
+  setMoreOpen: (v: boolean) => void;
+  rawOpen: boolean;
+  setRawOpen: (v: boolean) => void;
+}) {
+  const t = item.touch;
+  const rawType = t.atom?.type ?? t.type;
+  const entries = [
+    rawType ? { key: "raw-type", label: WAITING_WORDS.rawTypeLabel, quiet: true, value: <bdi dir="auto">{plainShown(rawType)}</bdi> } : null,
+    t.request ? { key: "door", label: WAITING_WORDS.doorLabel, quiet: true, value: <bdi dir="auto">{plainShown(t.request.door)}</bdi> } : null,
+    t.urn ? { key: "urn", label: "URN", quiet: true, value: <bdi dir="auto">{plainShown(t.urn)}</bdi> } : null,
+    ...(item.action === "update"
+      ? ((t.fields ?? []) as HeldTouchDiff[]).map(d => ({
+          key: `diff:${d.key}`,
+          labelContent: <bdi dir="auto">{plainShown(asWords(d.key))}</bdi>,
+          quiet: true,
+          valueClass: "held-diff",
+          value: (
+            <>
+              {d.before !== undefined ? (
+                <span class="held-diff-before held-raw-val">
+                  <bdi dir="auto">{multilineShown(d.before)}</bdi>
+                </span>
+              ) : null}
+              {d.before !== undefined && d.after !== undefined ? (
+                <span class="held-diff-arrow" aria-hidden="true">
+                  →
+                </span>
+              ) : null}
+              {d.after !== undefined ? (
+                <span class="held-diff-after held-raw-val">
+                  <bdi dir="auto">{multilineShown(d.after)}</bdi>
+                </span>
+              ) : null}
+            </>
+          ),
+        }))
+      : item.action === "create"
+        ? ((t.fields ?? []) as HeldTouchPair[]).map(p => ({
+            key: `pair:${p.key}`,
+            labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+            quiet: true,
+            value: (
+              <span class="held-raw-val">
+                <bdi dir="auto">{multilineShown(p.value)}</bdi>
+              </span>
+            ),
+          }))
+        : item.action === "run"
+          ? (t.params ?? []).map(p => ({
+              key: `param:${p.key}`,
+              labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+              quiet: true,
+              value: (
+                <span class="held-raw-val">
+                  <bdi dir="auto">{multilineShown(p.value)}</bdi>
+                </span>
+              ),
+            }))
+          : item.action === "message"
+            ? (t.data ?? []).map(p => ({
+                key: `data:${p.key}`,
+                labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+                quiet: true,
+                value: (
+                  <span class="held-raw-val">
+                    <bdi dir="auto">{multilineShown(p.value)}</bdi>
+                  </span>
+                ),
+              }))
+            : []),
+  ];
+
+  return (
+    <div class="held-more-part">
+      <Button kind="quiet" expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+        {moreOpen ? WAITING_WORDS.lessLabel : WAITING_WORDS.moreLabel}
+      </Button>
+      {moreOpen ? (
+        <div class="held-more-body">
+          {entries.some(Boolean) ? <KeyValue look="rows" entries={entries} /> : null}
+          {t.request !== undefined ? (
+            <div class="held-raw-wrap">
+              <Button kind="quiet" expanded={rawOpen} onClick={() => setRawOpen(!rawOpen)}>
+                {rawOpen ? WAITING_WORDS.hideRequest : WAITING_WORDS.showRequest}
+              </Button>
+              {rawOpen ? (
+                <pre class="held-raw" dir="ltr">
+                  {JSON.stringify(t.request, null, 2)}
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -279,6 +685,11 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   const [stopOpen, setStopOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
+
+  // Full unshortened detail fetched lazily when opened from the bounded list.
+  const [fullItem, setFullItem] = useState<HeldCallItem | null>(() => (item.touch.request !== undefined ? item : null));
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [rawOpen, setRawOpen] = useState(false);
 
   // A27 proof state for delete: prefetched passkey challenge + password/TOTP fallback.
   const [ways, setWays] = useState<{ ready: boolean; passkey: boolean; password: boolean; totp: boolean }>({
@@ -339,6 +750,27 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
       prefetchCtrlRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    setMoreOpen(false);
+    setRawOpen(false);
+    if (item.touch.request !== undefined) {
+      setFullItem(item);
+      return;
+    }
+    setFullItem(null);
+    const who = me.value?.id;
+    let cancelled = false;
+    void fetchAskById(item.id, true).then(fetched => {
+      if (cancelled || !mountedRef.current || !who || me.value?.id !== who) return;
+      if (fetched !== null && fetched !== "unreachable" && isHeldCall(fetched) && fetched.id === item.id) {
+        setFullItem(fetched);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id, item.touch.request !== undefined]);
 
   // Clear password/TOTP/passkey state immediately if the open request ends or disappears live.
   useEffect(() => {
@@ -758,7 +1190,15 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
             </Banner>
           ) : null}
 
-          <TouchSummary item={item} />
+          <TouchSummary item={fullItem !== null && fullItem.id === item.id ? fullItem : item} />
+
+          <HeldMore
+            item={fullItem !== null && fullItem.id === item.id ? fullItem : item}
+            moreOpen={moreOpen}
+            setMoreOpen={setMoreOpen}
+            rawOpen={rawOpen}
+            setRawOpen={setRawOpen}
+          />
 
           {cappedReason !== null ? (
             <section class="held-reason" aria-label={plainShown(WAITING_WORDS.agentSays(item.agent.name))}>

@@ -21,11 +21,20 @@ export interface HeldTouchDiff {
   after?: string;
 }
 
+export interface HeldRequest {
+  action: HeldCallAction;
+  door: string;
+  args: Record<string, unknown>;
+}
+
 export interface HeldTouch {
   parent?: HeldTouchAtom;
   atom?: HeldTouchAtom;
   from?: HeldTouchAtom;
   to?: HeldTouchAtom;
+  path?: HeldTouchAtom[];
+  from_path?: HeldTouchAtom[];
+  to_path?: HeldTouchAtom[];
   name?: string;
   type?: string;
   has_config?: boolean;
@@ -44,6 +53,7 @@ export interface HeldTouch {
   data?: HeldTouchPair[];
   data_more?: boolean;
   data_text?: string;
+  request?: HeldRequest;
 }
 
 export interface HeldCallItem {

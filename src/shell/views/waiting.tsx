@@ -58,7 +58,25 @@ import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
 import { AskRow } from "./ask-row";
-import { HeldDetail } from "./held-detail";
+import type { HeldDetail as HeldDetailType } from "./held-detail";
+
+let cachedHeldDetail: typeof HeldDetailType | null = null;
+
+function LazyHeldDetail(props: { item: HeldCallItem; split: boolean; listRef: { current: HTMLElement | null } }) {
+  const [Comp, setComp] = useState<typeof HeldDetailType | null>(() => cachedHeldDetail);
+  useEffect(() => {
+    if (Comp !== null) return;
+    let gone = false;
+    void import("./held-detail").then(m => {
+      cachedHeldDetail = m.HeldDetail;
+      if (!gone) setComp(() => m.HeldDetail);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [Comp === null]);
+  return Comp !== null ? <Comp {...props} /> : <Spinner />;
+}
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const pad4 = (n: number) => String(n).padStart(4, "0");
@@ -930,7 +948,7 @@ export default function WaitingView() {
     return (
       <div class="waiting-view">
         {isHeldCall(open) ? (
-          <HeldDetail key={waitingKey(open)} item={open} split={false} listRef={listRef} />
+          <LazyHeldDetail key={waitingKey(open)} item={open} split={false} listRef={listRef} />
         ) : (
           <AskDetail key={waitingKey(open)} ask={open} split={false} listRef={listRef} />
         )}
@@ -1022,7 +1040,7 @@ export default function WaitingView() {
             <Pane id="waiting:detail" label={open !== null ? plainShown(waitingTitle(open, me.value?.directory)) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
               {open !== null ? (
                 isHeldCall(open) ? (
-                  <HeldDetail key={waitingKey(open)} item={open} split listRef={listRef} />
+                  <LazyHeldDetail key={waitingKey(open)} item={open} split listRef={listRef} />
                 ) : (
                   <AskDetail key={waitingKey(open)} ask={open} split listRef={listRef} />
                 )
