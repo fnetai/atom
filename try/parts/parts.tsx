@@ -586,10 +586,16 @@ const FOCUS_CHAPTERS: readonly FocusNeighbour[] = [
   { id: "ch5", name: "Chapter 5 — Quantum" },
 ];
 
-function FocusSpecimen({ variant }: { variant: "active" | "no-neighbours" | "long-title" }) {
+function FocusSpecimen({
+  variant,
+}: {
+  variant: "active" | "no-neighbours" | "long-title" | "with-banner" | "loading-neighbours" | "failed-neighbours";
+}) {
   const [active, setActive] = useState(true);
   const [chapterId, setChapterId] = useState("ch4");
   const [log, setLog] = useState("None yet");
+  const [waiting, setWaiting] = useState(false);
+  const pendingResolveRef = useRef<((list: readonly FocusNeighbour[]) => void) | null>(null);
   const current = FOCUS_CHAPTERS.find(c => c.id === chapterId) ?? FOCUS_CHAPTERS[1]!;
 
   if (variant === "no-neighbours") {
@@ -631,6 +637,117 @@ function FocusSpecimen({ variant }: { variant: "active" | "no-neighbours" | "lon
     );
   }
 
+  if (variant === "with-banner") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name={current.name}
+          neighbours={() => FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId }))}
+          showAll={{
+            label: "Show all chapters",
+            onSelect: () => {
+              setActive(false);
+              setLog("Show all chapters");
+            },
+          }}
+          onChoose={id => {
+            setChapterId(id);
+            setLog(`Chose ${id}`);
+          }}
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
+          banners={<Banner tone="info">Moved to Archive.</Banner>}
+        >
+          <div class="parts-focus-body">
+            <p>A desk banner sits flush with the raised sheet. Last action: {log}.</p>
+            {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  if (variant === "loading-neighbours") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name={current.name}
+          neighbours={() =>
+            new Promise<readonly FocusNeighbour[]>(resolve => {
+              setWaiting(true);
+              pendingResolveRef.current = resolve;
+            })
+          }
+          showAll={{
+            label: "Show all chapters",
+            onSelect: () => {
+              setActive(false);
+              setLog("Show all chapters");
+            },
+          }}
+          onChoose={id => {
+            setChapterId(id);
+            setLog(`Chose ${id}`);
+          }}
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
+        >
+          <div class="parts-focus-body">
+            <p>Held neighbour request: open the title menu, then deliver the list to verify focus moves to the checked item. Last action: {log}.</p>
+            <Button
+              kind="plain"
+              disabled={!waiting}
+              onClick={() => {
+                const resolve = pendingResolveRef.current;
+                pendingResolveRef.current = null;
+                setWaiting(false);
+                resolve?.(FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId })));
+              }}
+            >
+              Deliver neighbours
+            </Button>
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  if (variant === "failed-neighbours") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name={current.name}
+          neighbours={() => Promise.reject(new Error("failed"))}
+          showAll={{
+            label: "Show all chapters",
+            onSelect: () => {
+              setActive(false);
+              setLog("Show all chapters");
+            },
+          }}
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
+        >
+          <div class="parts-focus-body">
+            <p>Failing neighbour request: opening the title menu shows the disabled failure row and keeps focus inside the menu. Last action: {log}.</p>
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
   return (
     <div class="parts-focus-box">
       <Focus
@@ -652,6 +769,7 @@ function FocusSpecimen({ variant }: { variant: "active" | "no-neighbours" | "lon
           setActive(false);
           setLog("Left Focus");
         }}
+        leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
       >
         <div class="parts-focus-body">
           <p>
@@ -1230,6 +1348,9 @@ const SPECIMENS: readonly Specimen[] = [
   { id: "focus/active", part: "Focus", state: "active", render: () => <FocusSpecimen variant="active" /> },
   { id: "focus/no-neighbours", part: "Focus", state: "no-neighbours", render: () => <FocusSpecimen variant="no-neighbours" /> },
   { id: "focus/long-title", part: "Focus", state: "long-title", render: () => <FocusSpecimen variant="long-title" /> },
+  { id: "focus/with-banner", part: "Focus", state: "with-banner", render: () => <FocusSpecimen variant="with-banner" /> },
+  { id: "focus/loading-neighbours", part: "Focus", state: "loading-neighbours", render: () => <FocusSpecimen variant="loading-neighbours" /> },
+  { id: "focus/failed-neighbours", part: "Focus", state: "failed-neighbours", render: () => <FocusSpecimen variant="failed-neighbours" /> },
 ];
 
 const SPECIMENS_BY_PART = new Map<string, Specimen[]>();

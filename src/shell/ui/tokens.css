@@ -127,8 +127,11 @@
   --focus-edge: #c8c8d2;
   --focus-room-wide: 1.25rem;
   --focus-room: var(--focus-room-wide);
+  --focus-pad-top: env(safe-area-inset-top, 0px);
+  --focus-pad-right: max(var(--focus-room), env(safe-area-inset-right, 0px));
+  --focus-pad-bottom: max(var(--focus-room), env(safe-area-inset-bottom, 0px));
+  --focus-pad-left: max(var(--focus-room), env(safe-area-inset-left, 0px));
   --focus-radius: var(--radius-large);
-  --focus-head: 3rem;
   --focus-shadow: 0 0.125rem 0.375rem rgb(0 0 0 / 0.08), 0 0.75rem 2rem rgb(0 0 0 / 0.12);
 
   /* Motion (UX4: none where less is asked) */

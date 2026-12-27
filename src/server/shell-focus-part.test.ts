@@ -77,16 +77,18 @@ class FakeText extends FakeNode {
 
 function matchesCss(el: FakeElement, selector: string): boolean {
   const s = selector.trim();
-  const tagAttr = s.match(/^([a-z0-9-]+)\[([a-z-]+)(?:="([^"]*)")?\]$/i);
-  if (tagAttr) {
-    if (el.tagName !== tagAttr[1]!.toUpperCase()) return false;
-    return tagAttr[3] !== undefined ? el.getAttribute(tagAttr[2]!) === tagAttr[3] : el.attrs.has(tagAttr[2]!);
+  const attrRe = /\[([a-z-]+)(?:="([^"]*)")?\]/gi;
+  const attrs = [...s.matchAll(attrRe)];
+  if (attrs.length > 0) {
+    const rest = s.replace(attrRe, "").trim();
+    if (rest.startsWith(".")) {
+      if (!(el.getAttribute("class") ?? "").split(/\s+/).includes(rest.slice(1))) return false;
+    } else if (rest !== "" && el.tagName !== rest.toUpperCase()) {
+      return false;
+    }
+    return attrs.every(m => (m[2] !== undefined ? el.getAttribute(m[1]!) === m[2] : el.attrs.has(m[1]!)));
   }
   if (s.startsWith(".")) return (el.getAttribute("class") ?? "").split(/\s+/).includes(s.slice(1));
-  if (s.startsWith("[")) {
-    const m = s.match(/^\[([a-z-]+)(?:="([^"]*)")?\]$/);
-    if (m) return m[2] !== undefined ? el.getAttribute(m[1]!) === m[2] : el.attrs.has(m[1]!);
-  }
   return el.tagName === s.toUpperCase();
 }
 
@@ -155,13 +157,16 @@ class FakeElement extends FakeNode {
   close(): void {
     this.removeAttribute("open");
   }
-  focus(): void {
+    focus(): void {
     if (this.tagName === "H1") {
       const prop = (this as unknown as { tabIndex?: number }).tabIndex;
       const attr = this.getAttribute("tabindex") ?? this.getAttribute("tabIndex");
       if (prop !== -1 && attr !== "-1") return;
     }
     fakeDoc.activeElement = this;
+    for (const fn of [...(winListeners.get("doc:focusin") ?? [])]) {
+      fn({ type: "focusin", target: this, currentTarget: fakeDoc, preventDefault() {}, stopPropagation() {} });
+    }
   }
   closest(selector: string): FakeElement | null {
     let cur: FakeNode | null = this;
@@ -679,6 +684,85 @@ describe("Focus UI part (domain-agnostic) and motion kind", () => {
     expect(mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")).toBeNull();
     expect(mount.querySelector("dialog[open]")).toBeNull();
     expect(fakeDoc.activeElement).toBe(otherBtn);
+  });
+
+  test("desktop: held neighbour list moves focus to checked item on resolve, to failed row on reject, and never steals moved focus", async () => {
+    setViewportWide(true);
+    let resolveList!: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
+    let rejectList!: (err: Error) => void;
+    let mode: "held" | "fail" = "held";
+
+    render(
+      h(
+        Focus as any,
+        {
+          active: true,
+          name: "Chapter 4 — Optics",
+          menuKey: "desktop-held",
+          neighbours: () =>
+            new Promise((resolve, reject) => {
+              if (mode === "held") resolveList = resolve;
+              else rejectList = reject;
+            }),
+          showAll: { label: "Show all chapters", onSelect: () => {} },
+          onLeave: () => {},
+          leaveShortcut: { shown: "⌥F", aria: "Alt+F" },
+        },
+        h("p", { class: "body" }, "Body"),
+      ),
+      mount as any,
+    );
+    await flush();
+
+    // 1) Resolve while focus was on Loading… -> moves focus to the checked neighbour.
+    const btn = mount.querySelector(el => el.getAttribute("class") === "focus-title-btn")!;
+    btn.focus();
+    btn.dispatch("click");
+    await flush();
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Loading…");
+
+    resolveList([
+      { id: "ch3", name: "Chapter 3 — Waves" },
+      { id: "ch4", name: "Chapter 4 — Optics", current: true },
+      { id: "ch5", name: "Chapter 5 — Quantum" },
+    ]);
+    await flush();
+    expect(fakeDoc.activeElement?.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(fakeDoc.activeElement?.getAttribute("aria-checked")).toBe("true");
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Chapter 4 — Optics");
+
+    // 2) Close menu, open held again, move focus to Leave Focus -> resolving must NOT steal focus.
+    dispatchDocKey("Escape");
+    await flush();
+    btn.dispatch("click");
+    await flush();
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Loading…");
+
+    const leaveBtn = mount.querySelector(el => (el.getAttribute("class") ?? "").includes("focus-leave"))!;
+    expect(leaveBtn.getAttribute("aria-keyshortcuts")).toBe("Alt+F");
+    expect(leaveBtn.getAttribute("data-hint")).toBe("Leave Focus");
+    leaveBtn.focus();
+    expect(fakeDoc.activeElement).toBe(leaveBtn);
+
+    resolveList([
+      { id: "ch3", name: "Chapter 3 — Waves" },
+      { id: "ch4", name: "Chapter 4 — Optics", current: true },
+    ]);
+    await flush();
+    expect(fakeDoc.activeElement).toBe(leaveBtn);
+
+    // 3) Failing promise -> focus moves onto the disabled failure row inside the menu.
+    dispatchDocKey("Escape");
+    await flush();
+    mode = "fail";
+    btn.dispatch("click");
+    await flush();
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Loading…");
+
+    rejectList(new Error("boom"));
+    await flush();
+    expect(fakeDoc.activeElement?.textContent.trim()).toBe("Couldn’t load this list.");
+    expect(fakeDoc.activeElement?.getAttribute("aria-disabled")).toBe("true");
   });
 
   test("motion.ts allows 'focus' view transition even when columns is true", () => {

@@ -9,13 +9,12 @@
 }
 
 .focus-desk.focus-on {
-  --page-start: var(--focus-room);
+  --page-start: var(--focus-pad-left);
   background: var(--desk);
-  padding: 0 var(--focus-room) var(--focus-room);
+  padding: var(--focus-pad-top) var(--focus-pad-right) var(--focus-pad-bottom) var(--focus-pad-left);
 }
 
 .focus-head {
-  min-height: var(--focus-head);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -71,12 +70,19 @@
   flex-shrink: 0;
 }
 
-.focus-title-btn:hover {
-  background: var(--selected);
+@media (hover: hover) {
+  .focus-title-btn:hover {
+    background: var(--focus-edge);
+  }
+}
+
+.focus-title-btn:active {
+  opacity: 0.8;
 }
 
 .focus-title-btn:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 .focus-title-text {
@@ -86,13 +92,27 @@
   white-space: nowrap;
 }
 
-.focus-leave {
+.button.focus-leave {
   flex-shrink: 0;
+  padding-inline: var(--space-2);
+  margin-inline-end: calc(-1 * var(--space-2));
+}
+
+.focus-leave:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 .focus-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   flex-shrink: 0;
   padding-bottom: var(--space-2);
+}
+
+.focus-banners .banner {
+  margin: 0;
 }
 
 .focus-sheet {
@@ -108,7 +128,7 @@
   border: var(--hairline) solid var(--focus-edge);
   border-radius: var(--focus-radius);
   box-shadow: var(--focus-shadow);
-  overflow: hidden;
+  overflow: clip;
 }
 
 :root[data-move="focus"] .focus-sheet {
@@ -116,6 +136,16 @@
 }
 
 @media (max-width: 43.74em) {
+  .focus-head {
+    padding: var(--space-1) 0;
+  }
+
+  .focus-title,
+  .focus-title-btn {
+    font-size: var(--text-body);
+    font-weight: 600;
+  }
+
   .focus-title:not(:has(.focus-title-btn)),
   .focus-title-text {
     white-space: normal;

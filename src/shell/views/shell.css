@@ -23,7 +23,7 @@
 .shell.wide.focus,
 .shell.narrow.focus {
   /* Sets --page-start at .shell so fixed toast and selection bar share the Focus inset. */
-  --page-start: var(--focus-room);
+  --page-start: var(--focus-pad-left);
   background: var(--desk);
 }
 .shell.wide.focus {
@@ -51,7 +51,7 @@
    top at 0 avoids clipping under multi-line phone titles, desk banners, or update banners while
    clipping the bottom and side corners to the sheet. */
 .shell.focus .frame-host {
-  inset: 0 var(--focus-room) var(--focus-room);
+  inset: 0 var(--focus-pad-right) var(--focus-pad-bottom) var(--focus-pad-left);
   border-radius: 0 0 var(--focus-radius) var(--focus-radius);
   overflow: hidden;
 }

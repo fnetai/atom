@@ -156,6 +156,12 @@
   max-width: 100%;
   text-align: start;
 }
+.focus-desk.focus-on .top-bar {
+  padding: var(--space-2) var(--space-3);
+}
+.focus-desk.focus-on .top-bar.lead {
+  padding-left: var(--space-4);
+}
 
 .back {
   min-height: var(--touch);
@@ -554,6 +560,9 @@
   white-space: nowrap;
   pointer-events: none;
   animation: hint-in var(--quick) var(--ease);
+}
+.hint[data-hint-side="start"] {
+  transform: translate(calc(-100% - var(--space-2)), -50%);
 }
 .hint-key {
   margin-left: var(--space-2);

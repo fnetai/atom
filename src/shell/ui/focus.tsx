@@ -5,6 +5,7 @@ import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canApplyLateFocus } from "../late-focus";
 import { ActionMenu, type ActionMenuGroup } from "./action-menu";
+import { Hint, hintOf } from "./components";
 import { ChevronDownIcon } from "./icons";
 import { sideBar } from "./layout";
 
@@ -240,8 +241,10 @@ export function Focus({
             <button
               type="button"
               class="button quiet focus-leave"
+              data-hint={leaveLabel}
               aria-keyshortcuts={leaveShortcut?.aria}
               onClick={onLeave}
+              {...hintOf(leaveShortcut ? leaveLabel : null, leaveShortcut?.shown)}
             >
               {leaveLabel}
             </button>
@@ -250,6 +253,7 @@ export function Focus({
             <ActionMenu
               label={name}
               anchor={sideBar.value ? { el: titleBtnRef.current! } : "phone"}
+              align="start"
               groups={groups}
               onClose={closeMenu}
               phoneHeader={{ title: name }}
@@ -265,6 +269,7 @@ export function Focus({
       <div key="sheet" class="focus-sheet" data-focus-sheet="">
         {children}
       </div>
+      {active && leaveShortcut !== undefined ? <Hint rail={false} /> : null}
     </div>
   );
 }

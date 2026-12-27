@@ -79,7 +79,7 @@ import { sideBar } from ${JSON.stringify(join(shellDir, "ui", "layout.ts"))};
 import { mountOpened } from ${JSON.stringify(join(shellDir, "frame-host.ts"))};
 import { me, opened } from ${JSON.stringify(join(shellDir, "state.ts"))};
 
-type NeighbourMode = "normal" | "empty";
+type NeighbourMode = "normal" | "empty" | "held" | "fail" | "long";
 
 interface Ctrl {
   setTitle: (name: string) => void;
@@ -87,9 +87,11 @@ interface Ctrl {
   setMenuMode: (mode: NeighbourMode) => void;
   setMenuKey: (key: string) => void;
   releaseNeighbours: (list: Array<{ id: string; name: string; current?: boolean }>) => void;
+  rejectNeighbours: () => void;
 }
 
 let pendingRelease: ((list: Array<{ id: string; name: string; current?: boolean }>) => void) | null = null;
+let pendingReject: ((err: Error) => void) | null = null;
 
 function Harness() {
   const [title, setTitle] = useState("Q4 Product Plan");
@@ -123,7 +125,14 @@ function Harness() {
       releaseNeighbours: list => {
         const fn = pendingRelease;
         pendingRelease = null;
+        pendingReject = null;
         fn?.(list);
+      },
+      rejectNeighbours: () => {
+        const fn = pendingReject;
+        pendingRelease = null;
+        pendingReject = null;
+        fn?.(new Error("failed"));
       },
     };
   }, []);
@@ -142,8 +151,20 @@ function Harness() {
           name={title}
           menuKey={menuKey}
           neighbours={() => {
-            if (modeRef.current === "empty") {
-              return new Promise(resolve => { pendingRelease = resolve; });
+            if (modeRef.current === "empty" || modeRef.current === "held" || modeRef.current === "fail") {
+              return new Promise((resolve, reject) => {
+                pendingRelease = resolve;
+                pendingReject = reject;
+              });
+            }
+            if (modeRef.current === "long") {
+              return Promise.resolve(
+                Array.from({ length: 40 }, (_, i) => ({
+                  id: "Folder" + String(i + 1).padStart(6, "0"),
+                  name: "Folder " + String(i + 1).padStart(2, "0"),
+                  current: i === 0,
+                })),
+              );
             }
             return Promise.resolve([
               { id: "Folder000001", name: "Q4 Product Plan", current: true },
@@ -151,6 +172,7 @@ function Harness() {
             ]);
           }}
           onLeave={() => {}}
+          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
           banners={showBanners ? <Banner tone="info">Moved to Archive.</Banner> : undefined}
         >
           <div ref={boxRef} class="app-frame-box" style={{ flex: "1", minHeight: "0", width: "100%" }} />
@@ -305,9 +327,116 @@ describe.skipIf(chrome === null)("Focus frame-host geometry and phone empty-menu
       const withBanners = await measure(p);
       expectInside(withBanners, `${vp.width}x${vp.height} banners`);
       expect(withBanners.sheet.top, `${vp.width}x${vp.height} banners push sheet down`).toBeGreaterThan(wrapped.sheet.top);
+      const deskBanner = await p.evaluate<{ marginLeft: number; left: number; sheetLeft: number }>(`(() => {
+        const b = document.querySelector(".focus-banners .banner");
+        const s = document.querySelector(".focus-sheet");
+        return {
+          marginLeft: parseFloat(getComputedStyle(b).marginLeft) || 0,
+          left: b.getBoundingClientRect().left,
+          sheetLeft: s.getBoundingClientRect().left,
+        };
+      })()`);
+      expect(deskBanner.marginLeft, `${vp.width}x${vp.height} desk banner margin-left`).toBe(0);
+      expect(Math.abs(deskBanner.left - deskBanner.sheetLeft), `${vp.width}x${vp.height} desk banner flush with sheet`).toBeLessThanOrEqual(1);
       // Verify the sheet rect reference helper compiles/uses clean DOM queries.
       expect((await p.evaluate<Rect>(rectOfExpr(".focus-sheet"))).height).toBeGreaterThan(0);
     }
+  });
+
+  test("desktop 1440px: held and failing neighbour lists preserve keyboard focus and align menu to title start", async () => {
+    const p = finePage!;
+    await p.go(origin);
+    expect(await p.until(`Boolean(window.__fg)`)).toBe(true);
+    await resize(p, { width: 1440, height: 900, mobile: false }, `document.querySelector(".shell.wide.focus") !== null`);
+    await p.evaluate(`window.__fg.setMenuMode("held"); window.__fg.setMenuKey("held-1"); window.__fg.setTitle("Chapter 4 — Optics"); window.__fg.setBanners(false);`);
+    await nextFrames(p, 2);
+
+    // Check Leave Focus hint metadata.
+    const leaveMeta = await p.evaluate<{ key: string | null; hint: string | null }>(`(() => {
+      const b = document.querySelector(".focus-leave");
+      return { key: b.getAttribute("aria-keyshortcuts"), hint: b.getAttribute("data-hint") };
+    })()`);
+    expect(leaveMeta).toEqual({ key: "Alt+F", hint: "Leave Focus" });
+
+    // Open held menu -> "Loading…" focused -> menu left edge matches title button left edge.
+    expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`, { focus: true })).toBe(true);
+    expect(await p.until(`document.querySelector(".atom-menu") !== null && document.querySelector(".atom-menu")?.textContent.includes("Loading…")`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.closest(".atom-menu") !== null && document.activeElement?.textContent.trim() === "Loading…"`, { label: "Loading row focused" });
+
+    const align = await p.evaluate<{ btnLeft: number; menuLeft: number }>(`(() => ({
+      btnLeft: document.querySelector(".focus-title-btn").getBoundingClientRect().left,
+      menuLeft: document.querySelector(".atom-menu").getBoundingClientRect().left,
+    }))()`);
+    expect(Math.abs(align.menuLeft - align.btnLeft), "menu aligns to title start").toBeLessThanOrEqual(2);
+
+    // Release 3 neighbours -> checked item gets focus.
+    await p.evaluate(`window.__fg.releaseNeighbours([
+      { id: "Folder000001", name: "Chapter 3 — Waves" },
+      { id: "Folder000002", name: "Chapter 4 — Optics", current: true },
+      { id: "Folder000003", name: "Chapter 5 — Quantum" },
+    ])`);
+    expect(await p.until(`document.querySelectorAll('.atom-menu [role="menuitemcheckbox"]').length === 3`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.getAttribute("aria-checked") === "true" && document.activeElement?.textContent.includes("Chapter 4 — Optics")`, { label: "checked neighbour focused after resolve" });
+
+    // Close menu, re-open held, move focus to Leave Focus, then resolve -> focus stays on Leave Focus.
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    expect(await p.until(`document.querySelector(".atom-menu") === null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`, { focus: true })).toBe(true);
+    expect(await p.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector(".focus-leave").focus()`);
+    await expectFocus(p, `document.activeElement === document.querySelector(".focus-leave")`, { label: "moved to Leave Focus" });
+    await p.evaluate(`window.__fg.releaseNeighbours([{ id: "Folder000001", name: "Chapter 3 — Waves" }, { id: "Folder000002", name: "Chapter 4 — Optics", current: true }])`);
+    expect(await p.until(`document.querySelectorAll('.atom-menu [role="menuitemcheckbox"]').length === 2`)).toBe(true);
+    await expectFocus(p, `document.activeElement === document.querySelector(".focus-leave")`, { label: "focus not stolen after resolve" });
+
+    // Failing promise -> focus lands on the disabled failure row.
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    expect(await p.until(`document.querySelector(".atom-menu") === null`)).toBe(true);
+    await p.evaluate(`window.__fg.setMenuMode("fail"); window.__fg.setMenuKey("fail-1");`);
+    await nextFrames(p, 2);
+    expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`, { focus: true })).toBe(true);
+    expect(await p.until(`document.querySelector(".atom-menu")?.textContent.includes("Loading…") === true`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.textContent.trim() === "Loading…"`, { label: "Loading row focused before reject" });
+    await p.evaluate(`window.__fg.rejectNeighbours()`);
+    expect(await p.until(`document.querySelector(".atom-menu")?.textContent.includes("Couldn’t load this list.") === true`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.textContent.trim() === "Couldn’t load this list." && document.activeElement?.getAttribute("aria-disabled") === "true"`, { label: "failure row focused after reject" });
+  });
+
+  test("desktop 1024x420: 40-folder neighbour menu scrolls within viewport and End reaches Folder 40", async () => {
+    const p = finePage!;
+    await p.go(origin);
+    expect(await p.until(`Boolean(window.__fg)`)).toBe(true);
+    await resize(p, { width: 1024, height: 420, mobile: false }, `document.querySelector(".shell.wide.focus") !== null && window.innerHeight === 420`);
+    await p.evaluate(`window.__fg.setMenuMode("long"); window.__fg.setMenuKey("long-40"); window.__fg.setTitle("Folder 01"); window.__fg.setBanners(false);`);
+    await nextFrames(p, 2);
+
+    expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`, { focus: true })).toBe(true);
+    expect(await p.until(`document.querySelectorAll('.atom-menu [role="menuitemcheckbox"]').length === 40`)).toBe(true);
+    await nextFrames(p, 2);
+
+    const bounds = await p.evaluate<{ top: number; bottom: number; scrollHeight: number; clientHeight: number }>(`(() => {
+      const m = document.querySelector(".atom-menu");
+      const r = m.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, scrollHeight: m.scrollHeight, clientHeight: m.clientHeight };
+    })()`);
+    expect(bounds.top, "menu top inside viewport").toBeGreaterThanOrEqual(0);
+    expect(bounds.bottom, "menu bottom inside 420px viewport").toBeLessThanOrEqual(420);
+    expect(bounds.scrollHeight, "menu scrolls vertically").toBeGreaterThan(bounds.clientHeight);
+
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+    await expectFocus(p, `document.activeElement?.textContent.trim() === "Folder 40"`, { label: "End reaches Folder 40" });
+
+    const last = await p.evaluate<{ itemTop: number; itemBottom: number; menuTop: number; menuBottom: number }>(`(() => {
+      const m = document.querySelector(".atom-menu").getBoundingClientRect();
+      const it = document.activeElement.getBoundingClientRect();
+      return { itemTop: it.top, itemBottom: it.bottom, menuTop: m.top, menuBottom: m.bottom };
+    })()`);
+    expect(last.itemTop, "Folder 40 top visible in menu").toBeGreaterThanOrEqual(last.menuTop - 1);
+    expect(last.itemBottom, "Folder 40 bottom visible in menu").toBeLessThanOrEqual(last.menuBottom + 1);
+    expect(last.itemBottom, "Folder 40 inside 420px viewport").toBeLessThanOrEqual(420);
   });
 
   test("phone 390px: empty neighbour list unmounts <dialog> and moves focus to h1.focus-title", async () => {
