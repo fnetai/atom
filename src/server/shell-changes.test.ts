@@ -234,11 +234,13 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     for (const typed of ["New folder", "Electrical"]) {
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
-      // From the answer on, what a drawing leaves for the next frame (Preact's effects, with its own 35 ms limit) is held,
-      // until the name is typed right after that drawing.
+      // From the request on, what a drawing leaves for the next frame (Preact's effects, with its own 35 ms limit) is held.
+      // What the sheet's opening left runs before the answer is given; the first drawing after the answer is followed at
+      // once by the typed name, before anything else is drawn.
       await page!.evaluate(`(() => {
         const later = window.setTimeout.bind(window), frame = window.requestAnimationFrame.bind(window), ask = window.fetch;
         const held = [];
+        let answered = false;
         window.__typed = null;
         const type = () => {
           const field = document.querySelector("dialog[open] input");
@@ -250,15 +252,23 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
           later(() => { for (const run of held) run(performance.now()); });
         };
         window.fetch = async (...args) => {
-          const answer = await ask(...args);
-          if (!String(args[0]?.url ?? args[0]).includes("/children?fields=light") || !document.querySelector("dialog[open] input")) return answer;
+          if (!String(args[0]?.url ?? args[0]).includes("/children?fields=light") || !document.querySelector("dialog[open] input")) return ask(...args);
           window.fetch = ask;
-          window.requestAnimationFrame = run => (held.push(run), 0);
+          window.requestAnimationFrame = () => 0;
           window.setTimeout = (run, ms, ...rest) => {
             if (ms !== 35) return later(run, ms, ...rest);
-            if (held.push(run) && window.__typed === null) { window.__typed = undefined; later(type); }
+            held.push(run);
+            if (answered && window.__typed === null) { window.__typed = undefined; queueMicrotask(type); }
             return 0;
           };
+          const answer = await ask(...args);
+          // One started before the hold ends within a frame; those held are run until none is left.
+          await new Promise(done => frame(() => later(done)));
+          while (held.length > 0) {
+            for (const run of held.splice(0)) run(performance.now());
+            await new Promise(done => later(done));
+          }
+          answered = true;
           return answer;
         };
       })()`);
@@ -381,6 +391,24 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await enter();
     expect(await gone()).toBe(true);
     expect((await atom!.kernel.get(ids.report!))!.doc.name).toBe("My report");
+    // The same from a row's menu, whose atom comes without its doc: another's name is said, never written over unseen.
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Notes");
+      const at = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.left + 80, clientY: at.top + 12 }));
+    })()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu-item")].find(b => (b.textContent || "").trim().includes("Rename"))`)).toBe(true);
+    expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Notes"`)).toBe(true);
+    const notes = (await atom!.kernel.get(ids.notes!))!;
+    await atom!.kernel.update(ids.notes!, { doc: { ...notes.doc, name: "Their notes" } });
+    await type("My notes");
+    await enter();
+    expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.includes("Someone renamed this")`)).toBe(true);
+    expect((await atom!.kernel.get(ids.notes!))!.doc.name).toBe("Their notes");
+    await enter();
+    expect(await gone()).toBe(true);
+    expect((await atom!.kernel.get(ids.notes!))!.doc.name).toBe("My notes");
+    await atom!.kernel.update(ids.notes!, { doc: notes.doc });
     // MK13: a name of someone's text, shown as signs, isolated, never the sheet's own words.
     const odd = (await atom!.kernel.get(ids.odd!))!;
     await atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
@@ -570,7 +598,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       const height = () => page!.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);
       const first = await height();
       expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Many folders")).click(), true)`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30"))`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30")) && document.querySelector("dialog[open] .sheet-note .sheet-line") !== null`)).toBe(true);
       expect(await height()).toBe(first);
       // The last folder is reached by scrolling, and the title is whole.
       const reached = await page!.evaluate<{ inside: boolean; title: boolean; held: boolean }>(`(() => {
