@@ -504,6 +504,18 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe(askRunId);
     expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – avioos");
     expect(await page.evaluate<boolean>(`document.querySelector(".activity-detail").textContent.includes("Open in Waiting") && document.querySelector(".activity-detail").textContent.includes("Cancel run")`)).toBe(true);
+    const runDetailLayout = await page.evaluate<{ hasStatusDt: boolean; cancelIsDangerButton: boolean; waitingIsRow: boolean }>(`(() => {
+      const detail = document.querySelector(".activity-detail");
+      const dts = [...detail.querySelectorAll("dl.fields dt")].map(d => d.textContent.trim());
+      const cancelBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Cancel run");
+      const waitingRow = [...detail.querySelectorAll(".row")].find(r => r.textContent.includes("Open in Waiting"));
+      return {
+        hasStatusDt: dts.includes("Status"),
+        cancelIsDangerButton: Boolean(cancelBtn?.classList.contains("button") && cancelBtn?.classList.contains("danger")),
+        waitingIsRow: Boolean(waitingRow),
+      };
+    })()`);
+    expect(runDetailLayout).toEqual({ hasStatusDt: false, cancelIsDangerButton: true, waitingIsRow: true });
 
     // Open in Waiting -> /waiting/<id>, Back returns to /activity/runs/<id>.
     expect(await page.press("Open in Waiting")).toBe(true);
@@ -722,12 +734,23 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       recentStatic: number;
       hasPause: boolean;
       hasRemove: boolean;
+      hasStatusDt: boolean;
+      pauseIsPlainBeforeFields: boolean;
+      removeIsDangerButton: boolean;
+      openInAtomsIsRow: boolean;
     }>(`(() => {
       const listRow = document.querySelector('[data-live-id="${starId}"]');
       const detail = document.querySelector(".activity-detail");
       const dts = Array.from(detail.querySelectorAll("dt"));
       const verDt = dts.find(d => d.textContent.trim() === "Version");
       const recentSec = document.querySelector('section[aria-labelledby="trigger-recent"]');
+      const fields = detail.querySelector("dl.fields");
+      const pauseBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger");
+      const removeBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Remove trigger");
+      const atomsRow = [...detail.querySelectorAll(".row")].find(r => r.textContent.includes("Open trigger in Atoms"));
+      const pauseBeforeFields = Boolean(
+        pauseBtn && fields && (pauseBtn.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      );
       return {
         listRowHasFinished: !!listRow && listRow.textContent.includes("Finished") && !listRow.textContent.includes("Waiting"),
         detailText: detail.textContent,
@@ -736,6 +759,10 @@ describe("Activity in the shell (AC8 to AC12)", () => {
         recentStatic: recentSec ? recentSec.querySelectorAll("li.trigger-recent-row").length : -1,
         hasPause: detail.textContent.includes("Pause trigger"),
         hasRemove: detail.textContent.includes("Remove trigger"),
+        hasStatusDt: dts.some(d => d.textContent.trim() === "Status"),
+        pauseIsPlainBeforeFields: Boolean(pauseBtn?.classList.contains("button") && pauseBtn?.classList.contains("plain") && pauseBeforeFields),
+        removeIsDangerButton: Boolean(removeBtn?.classList.contains("button") && removeBtn?.classList.contains("danger")),
+        openInAtomsIsRow: Boolean(atomsRow),
       };
     })()`);
     expect(detailCheck.listRowHasFinished).toBe(true);
@@ -748,6 +775,9 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(detailCheck.recentStatic).toBe(1);
     expect(detailCheck.hasPause).toBe(true);
     expect(detailCheck.hasRemove).toBe(true);
+    expect(detailCheck.hasStatusDt).toBe(false);
+    expect(detailCheck.pauseIsPlainBeforeFields).toBe(true);
+    expect(detailCheck.removeIsDangerButton).toBe(true);
 
     // 2. Non-admin viewer sees NEITHER Pause/Resume NOR Remove trigger.
     await browserSignIn(page, VIEWER);

@@ -10,6 +10,7 @@ import { pendingOpenMode, type AtomSeen } from "../state";
 import { ensureCss } from "../ui/css";
 import fieldCss from "../ui/field.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
+import partsCss from "../ui/parts.css" with { type: "file" };
 import sheetCss from "../ui/sheet.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
 import newFileSheetCss from "./new-file-sheet.css" with { type: "file" };
@@ -89,7 +90,7 @@ export function HomeSheets({
   const agentSheets = useSheetChunk(
     kind === "agent",
     cachedAgentSheets,
-    () => Promise.all([import("./agent-sheets"), ensureCss(sheetCss, fieldCss, formControlsCss, agentsCss, proofFieldsCss)]).then(([m]) => (cachedAgentSheets = m)),
+    () => Promise.all([import("./agent-sheets"), ensureCss(sheetCss, fieldCss, formControlsCss, partsCss, agentsCss, proofFieldsCss)]).then(([m]) => (cachedAgentSheets = m)),
     onClose,
     onError,
   );

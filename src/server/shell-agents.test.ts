@@ -229,6 +229,20 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`location.pathname.startsWith("/you/agents/") && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
     const agentId = (await p.evaluate<string>(`location.pathname`)).slice("/you/agents/".length);
     expect(await p.evaluate<string>(`document.title`)).toBe("Code Agent – You – avioos");
+    const detailActions = await p.evaluate<{ removeIsDanger: boolean; activityRowTitle: string; activityRowDetail: string }>(`(() => {
+      const removeBtn = [...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent?.includes("Remove "));
+      const row = document.querySelector('[aria-labelledby="agent-activity-link"] .row');
+      return {
+        removeIsDanger: Boolean(removeBtn?.classList.contains("button") && removeBtn?.classList.contains("danger")),
+        activityRowTitle: row?.querySelector(".row-title")?.textContent?.trim() ?? "",
+        activityRowDetail: row?.querySelector(".row-detail")?.textContent?.trim() ?? "",
+      };
+    })()`);
+    expect(detailActions).toEqual({
+      removeIsDanger: true,
+      activityRowTitle: "Open in Activity",
+      activityRowDetail: "Changes, requests, and reads",
+    });
 
     for (const trigger of ["blur", "beforeprint", "pagehide", "find"] as const) {
       await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.newKeyButton)}).click()`);
@@ -692,27 +706,58 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
 
         await p.go(`${origin}/you/agents/${agId}`);
         expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
-        const agInfo = await p.evaluate<{ hasList: boolean; current: string; titleLeft: number; titleTop: number; hasSignOut: boolean }>(`(() => {
+        const agInfo = await p.evaluate<{ hasList: boolean; current: string; titleLeft: number; titleTop: number; backTop: number; backBottom: number; hasSignOut: boolean }>(`(() => {
           const list = document.querySelector(".ld-list-pane");
           const cur = list?.querySelector('[aria-current="page"]')?.textContent ?? "";
           const title = document.querySelector(".agent-page .ld-detail-title");
+          const back = document.querySelector(".agent-page .agent-back");
           const r = title?.getBoundingClientRect() ?? { left: -999, top: -999 };
+          const br = back?.getBoundingClientRect() ?? { top: -999, bottom: -999 };
           return {
             hasList: Boolean(list),
             current: cur,
             titleLeft: r.left,
             titleTop: r.top,
+            backTop: br.top,
+            backBottom: br.bottom,
             hasSignOut: Boolean(list?.textContent?.includes("Sign out")),
           };
         })()`);
         expect([w, agInfo.hasList, agInfo.hasSignOut, agInfo.current.includes("Who works for you")]).toEqual([w, true, true, true]);
         expect(Math.abs(agInfo.titleLeft - refRect.left)).toBeLessThanOrEqual(32);
-        expect(Math.abs(agInfo.titleTop - refRect.top)).toBeLessThanOrEqual(4);
+        expect(Math.abs(agInfo.backTop - refRect.top)).toBeLessThanOrEqual(4);
+        expect(agInfo.titleTop).toBeGreaterThan(agInfo.backBottom);
 
         // Clicking "Who works for you" in the left list returns to /you/agents.
         expect(await clickWhen(p, `document.querySelector('.ld-list-pane [data-entry-id="agents"]')`)).toBe(true);
         expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
       }
+
+      // Wide screen: title focus once loaded, quiet Back control, Escape in detail, and Enter on highlighted "Who works for you".
+      await resize(p, 1440, 900, false, "light");
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`);
+      expect(await p.evaluate<string>(`document.querySelector(".agent-back")?.textContent?.trim() ?? ""`)).toBe("Who works for you");
+      expect(await clickWhen(p, `document.querySelector(".agent-back button")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${agId}"]') !== null`);
+
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`);
+      await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${agId}"]') !== null`);
+
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      await p.evaluate(`document.querySelector('.ld-list-pane [data-entry-id="agents"]').focus()`);
+      await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${agId}"]') !== null`);
 
       // One-time key wipe when switching to another agent beside it.
       await resize(p, 1440, 900, false, "light");
@@ -751,10 +796,11 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.evaluate<string>(`window.__switchWipeTa.value`)).toBe("");
       expect(await p.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(token)})`)).toBe(false);
 
-      // Phone: Back says "Who works for you" and steps back to /you/agents.
+      // Phone: title focus once loaded, Back says "Who works for you", and steps back to /you/agents.
       await resize(p, 390, 844, true, "light");
       await p.go(`${origin}/you/agents/${agId}`);
       expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`);
       const backLabel = await p.evaluate<string>(`document.querySelector(".top-bar .back-label")?.textContent?.trim() ?? ""`);
       expect(backLabel).toBe("Who works for you");
       expect(await clickWhen(p, `document.querySelector(".top-bar .back")`)).toBe(true);

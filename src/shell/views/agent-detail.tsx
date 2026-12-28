@@ -23,7 +23,7 @@ import {
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { me, notice, youAgent, youAgentTitle } from "../state";
 import { Badge } from "../ui/badge";
-import { Banner, Button, List, Section, Waiting } from "../ui/components";
+import { Banner, Button, Chevron, List, Section, Waiting } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
@@ -121,7 +121,17 @@ export function AgentDetailView({ id }: { id: string }) {
   }, [id, refresh]);
 
   useEffect(() => {
-    if (agent !== null) refocusPending();
+    if (agent === null) return;
+    refocusPending();
+    const active = document.activeElement;
+    if (
+      active === null ||
+      active === document.body ||
+      active === document.documentElement ||
+      active.classList.contains("top-bar-title")
+    ) {
+      document.querySelector<HTMLElement>(".agent-page .ld-detail-title")?.focus({ preventScroll: true });
+    }
   }, [agent?.id]);
 
   useEffect(() => {
@@ -226,9 +236,39 @@ export function AgentDetailView({ id }: { id: string }) {
   const expiring = agent !== null && !stopped && isExpiringWithinDays(agent.until);
   const TitleTag = wide ? "h2" : "h1";
 
+  const backToAgents = () => {
+    const fromId = id;
+    up({ place: "you", entry: "agents", agent: null }, true);
+    setTimeout(() => {
+      const target =
+        document.querySelector<HTMLElement>(`.you-agent-item[data-agent-id="${CSS.escape(fromId)}"] .ld-link-row`) ??
+        document.querySelector<HTMLElement>('.ld-list-pane [data-entry-id="agents"]');
+      target?.focus({ preventScroll: true });
+    });
+  };
+
+  const onAgentKeyDown = (ev: KeyboardEvent) => {
+    if (!wide || ev.key !== "Escape") return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (document.querySelector("dialog[open]") !== null) return;
+    const t = ev.target as HTMLElement | null;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    backToAgents();
+  };
+
   return (
     <>
-      <div class="agent-page">
+      <div class="agent-page" onKeyDown={onAgentKeyDown}>
+        {wide ? (
+          <div class="agent-back">
+            <Button kind="quiet" onClick={backToAgents}>
+              <Chevron left />
+              <span>Who works for you</span>
+            </Button>
+          </div>
+        ) : null}
           {loading ? (
             <Waiting />
           ) : error && agent === null ? (
@@ -334,7 +374,7 @@ export function AgentDetailView({ id }: { id: string }) {
               <Section id="agent-activity-link" title={AGENT_WORDS.whatItDid}>
                 <List labelledby="agent-activity-link" inset>
                   <Row
-                    title={AGENT_WORDS.whatItDid}
+                    title={AGENT_WORDS.openInActivity}
                     detail={AGENT_WORDS.whatItDidDetail}
                     chevron
                     onClick={() => go({ place: "activity", tab: "agents", id: agent.id })}
@@ -355,7 +395,7 @@ export function AgentDetailView({ id }: { id: string }) {
                   </Button>
                 ) : null}
                 <Button
-                  kind="quiet"
+                  kind="danger"
                   onClick={() => {
                     setActionErr(null);
                     setRemoveOpen(true);

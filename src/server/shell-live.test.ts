@@ -3037,7 +3037,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         })()`,
       });
 
+      const watchBefore = atom!.watch.watchCount;
       await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBefore, 5000, "live watch ready");
       await waitFor(() => p.evaluate<boolean>(`window.__releaseFirst !== null`), Boolean, 5000, "first load held");
       await adminAsk("POST", "/api/v1/atoms", {
         parent_id: folder,

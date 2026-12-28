@@ -572,6 +572,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.evaluate<string>(`document.querySelector('[data-live-id="vault:service_key"]').textContent`)).toContain("v2");
 
     // 8. Attempt Remove version 1 while pinned -> Cancel focused (MK7), submitting shows exact SAID["vault.bound"] text and keeps v1!
+    expect(await p.evaluate<boolean>(`document.querySelector('button[aria-label="Remove version 1"]')?.classList.contains("danger") ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.classList.contains("sheet-cancel")`);

@@ -2414,6 +2414,28 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
         await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "New"`);
       }
+
+      // Moving to Bin from a menu without opening a sheet does not leave a stale sheet opener for F2 Rename.
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "stale-bin.md", type: "atom.file.markdown", text: "x" } });
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "rename-target.md", type: "atom.file.markdown", text: "y" } });
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.body.innerText.includes("stale-bin.md") && document.body.innerText.includes("rename-target.md")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("stale-bin.md"))?.querySelector('button[aria-label*="More"]') ?? [...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("stale-bin.md"))?.querySelector('button')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [data-action="bin"]')][0]`)).toBe(true);
+      expect(await page!.until(`![...document.querySelectorAll('.atoms-list-row, .col-row')].some(r => r.textContent?.includes("stale-bin.md")) && document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`(() => {
+        const el = [...document.querySelectorAll('[data-live-id]')].find(r => r.textContent?.includes("rename-target.md"));
+        if (!el) return false;
+        el.focus();
+        return document.activeElement === el;
+      })()`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Rename") === true`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      await expectFocus(page!, `Boolean(document.activeElement?.textContent?.includes("rename-target.md"))`);
     });
   }, 60_000);
 });

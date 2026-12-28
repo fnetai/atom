@@ -157,7 +157,7 @@ function SecretInspector({
                       </Button>
                       <span class="vault-ver-remove">
                         <Button
-                          kind="quiet"
+                          kind="danger"
                           label={`Remove version ${v.version}`}
                           onClick={() => onDeleteVersion(v.version)}
                         >

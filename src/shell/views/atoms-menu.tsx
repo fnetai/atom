@@ -264,11 +264,11 @@ function toMenuGroups(
       danger: item.danger,
       dataAction: item.id,
       onSelect: () => {
-        if (item.id === "rename" || item.id === "move" || item.id === "bin") sheetOpener.current = opener ?? null;
         void runAtomAction(item.id, targets, {
           onAbout,
           fromInspector: opener?.dataset.liveId === "inspector:actions",
           inFolderPane,
+          opener: opener ?? null,
         });
       },
       ...(item.openWith !== undefined && item.openWith.length >= 2

@@ -21,17 +21,15 @@
   overflow: hidden;
 }
 .address-children {
-  margin: 0 var(--space-3) var(--space-3) var(--space-4);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--pane);
-  overflow: hidden;
-}
-.address-children.flat {
   margin: 0;
   border: 0;
   border-top: var(--hairline) solid var(--line);
   border-radius: 0;
+  background: transparent;
+  padding-inline-start: var(--space-4);
+}
+.address-children.flat {
+  padding-inline-start: 0;
 }
 .address-item + .address-item {
   border-top: var(--hairline) solid var(--line);

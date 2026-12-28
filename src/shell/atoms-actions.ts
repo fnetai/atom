@@ -32,7 +32,7 @@ import { canApplyLateFocus } from "./late-focus";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, stopAllOpen, way, type App, type AtomSeen } from "./state";
+import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, sheetOpener, stopAllOpen, way, type App, type AtomSeen } from "./state";
 import { atomsOrder, atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
 import { arrowTakesFocus } from "./ui/row-focus";
@@ -642,7 +642,7 @@ function focusFolderPaneTarget(targetId: string | null): void {
 export async function executeMoveToBin(
   targets: readonly AtomActionTarget[],
   press: ActionPress = captureActionPress(),
-  opts?: { inFolderPane?: boolean },
+  opts?: { inFolderPane?: boolean; opener?: HTMLElement | null },
 ): Promise<void> {
   if (targets.length === 0 || !press.still()) return;
   const key = `bin:${targets.map(t => t.atom.id).join(",")}`;
@@ -683,6 +683,7 @@ export async function executeMoveToBin(
         } else if ("fallbackPermanent" in res) {
           if (targets.length === 1) {
             clearSelection();
+            if (opts?.opener !== undefined) sheetOpener.current = opts.opener;
             actionDialog.value = {
               kind: "delete",
               target,
@@ -944,7 +945,7 @@ export async function executeUndoBin(press: ActionPress = captureActionPress()):
 export async function runAtomAction(
   id: AtomActionId,
   targets: readonly AtomActionTarget[],
-  opts?: { onAbout?: (target: AtomActionTarget) => void; fromInspector?: boolean; inFolderPane?: boolean },
+  opts?: { onAbout?: (target: AtomActionTarget) => void; fromInspector?: boolean; inFolderPane?: boolean; opener?: HTMLElement | null },
   press: ActionPress = captureActionPress(),
 ): Promise<void> {
   if (targets.length === 0 || !press.still()) return;
@@ -961,12 +962,14 @@ export async function runAtomAction(
       void runFocusAction(m => m.leaveFocus());
       return;
     case "rename":
+      if (opts?.opener !== undefined) sheetOpener.current = opts.opener;
       actionDialog.value = { kind: "rename", target: first, fromInspector: opts?.fromInspector };
       return;
     case "duplicate":
       await executeDuplicate(targets, press);
       return;
     case "move":
+      if (opts?.opener !== undefined) sheetOpener.current = opts.opener;
       if (targets.length === 1) {
         actionDialog.value = { kind: "move", target: first };
       } else {
@@ -984,7 +987,7 @@ export async function runAtomAction(
       }
       return;
     case "bin":
-      await executeMoveToBin(targets, press, { inFolderPane: opts?.inFolderPane });
+      await executeMoveToBin(targets, press, { inFolderPane: opts?.inFolderPane, opener: opts?.opener });
       return;
   }
 }

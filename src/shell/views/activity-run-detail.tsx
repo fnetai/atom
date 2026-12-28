@@ -29,7 +29,7 @@ import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
 import { scheduleRefresh } from "../live";
 import { activity, me, notice, openFind } from "../state";
-import { Chevron, List, LiveBanner, Banner, TopBar, WaitingIcon } from "../ui/components";
+import { Banner, Button, Chevron, List, LiveBanner, TopBar, WaitingIcon } from "../ui/components";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
 import { Row } from "../ui/row";
@@ -348,7 +348,6 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
           <KeyValue
             look="rows"
             entries={[
-              { key: "status", label: "Status", value: <>{info.label}</> },
               run.flow ? { key: "flow", label: "Flow", value: <bdi dir="auto">{plainShown(run.flow)}</bdi> } : null,
               run.entry ? { key: "entry", label: "Package", value: <bdi dir="auto">{plainShown(run.entry)}</bdi> } : null,
               run.version
@@ -416,9 +415,11 @@ export function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean
           {run.result ? <RunResultSection result={run.result} split={split} /> : null}
 
         {run.can_cancel ? (
-          <List label="Run actions" inset>
-            <Row action="danger" title="Cancel run" onClick={openCancel} />
-          </List>
+          <div class="ld-actions">
+            <Button kind="danger" onClick={openCancel}>
+              Cancel run
+            </Button>
+          </div>
         ) : null}
       </div>
 

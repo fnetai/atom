@@ -275,6 +275,7 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       [join(SHELL, "ui", "empty-view.tsx"), "emptyViewCss"],
       [join(SHELL, "ui", "form-controls.tsx"), "formControlsCss"],
       [join(SHELL, "ui", "form-controls.tsx"), "fieldCss"],
+      [join(SHELL, "ui", "row.tsx"), "partsCss"],
       [join(SHELL, "ui", "action-menu.tsx"), "actionMenuCss"],
       [join(SHELL, "ui", "selection-bar.tsx"), "selectionBarCss"],
       [join(SHELL, "ui", "split.tsx"), "splitCss"],
@@ -313,12 +314,22 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     };
 
     const entries: Array<{ source: string; target: string; styles: string[] }> = [];
-    // Parse `lazyView(..., () => import("./foo")..., [a, b, ...])` in shell.tsx.
+    // Parse `const <name> = [a, b, ...];` style groups and `lazyView(..., () => import("./foo")..., [a, b, ...])` in shell.tsx.
     const shellFile = join(viewsDir, "shell.tsx");
     const shellSrc = readFileSync(shellFile, "utf8");
+    const styleGroups = new Map<string, string[]>();
+    for (const gm of shellSrc.matchAll(/const\s+(\w+Css)\s*=\s*\[([^\]]*)\]/g)) {
+      styleGroups.set(gm[1]!, gm[2]!.split(",").map(s => s.trim()).filter(Boolean));
+    }
+    const expandStyles = (raw: string): string[] =>
+      raw
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean)
+        .flatMap(tok => (tok.startsWith("...") ? (styleGroups.get(tok.slice(3)) ?? []) : [tok]));
     for (const m of shellSrc.matchAll(/const\s+\w+\s*=\s*lazyView[\s\S]*?import\(["'](\.[^"']+)["']\)[\s\S]*?,\s*\[([^\]]*)\]/g)) {
       const target = resolveRel(shellFile, m[1]!);
-      if (target) entries.push({ source: "shell.tsx", target, styles: m[2]!.split(",").map(s => s.trim()).filter(Boolean) });
+      if (target) entries.push({ source: "shell.tsx", target, styles: expandStyles(m[2]!) });
     }
     // Parse `Promise.all([import("./foo"), ensureCss(a, b, ...)])` and `lazyPart({ load: () => import("./foo")..., styles: [a, b, ...] })` in home-sheets.tsx and home.tsx.
     for (const fileName of ["home-sheets.tsx", "home.tsx"]) {

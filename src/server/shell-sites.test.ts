@@ -216,9 +216,9 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     const byLabel = Object.fromEntries(rows.map(r => [r.name, r]));
     const port = atom!.port;
 
-    // Root `/`: files, live version 1.2.0, public, new-tab link with Atom's scheme and port, version in people's words (UX6).
-    expect(byLabel["/"]!.configured).toContain("Files from @sites/web");
-    expect(byLabel["/"]!.configured).toContain("version 1.0.0 or newer");
+    // Root `/`: healthy files omit repeated "Files" and version range from configured line, keeping package source and folder once.
+    expect(byLabel["/"]!.configured).toBe("From @sites/web · folder package/dist/app/esm");
+    expect(byLabel["/"]!.configured).not.toContain("Files");
     expect(byLabel["/"]!.configured).not.toContain("^1.0.0");
     expect(byLabel["/"]!.live).toContain("Serving version 1.2.0");
     expect(byLabel["/"]!.live).toContain("Public");
@@ -230,9 +230,10 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // `api` container: no serves, no open link.
     expect(byLabel["api"]!.href).toBeNull();
 
-    // `v1` nested default flow: running version 1.0.0 (omits raw `main`), private.
-    expect(byLabel["v1"]!.configured).toContain("Runs flow from @sites/api");
-    expect(byLabel["v1"]!.configured).toContain("version 1.0.0");
+    // `v1` nested default flow: healthy flow mentions package source once; live line carries running status and version.
+    expect(byLabel["v1"]!.configured).toBe("From @sites/api");
+    expect(byLabel["v1"]!.configured).not.toContain("Runs");
+    expect(byLabel["v1"]!.configured).not.toContain("version 1.0.0");
     expect(byLabel["v1"]!.configured).not.toContain("main");
     expect(byLabel["v1"]!.live).toContain("Running version 1.0.0");
     expect(byLabel["v1"]!.live).not.toContain("(main)");
@@ -240,9 +241,9 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(byLabel["v1"]!.problem).toBe(false);
     expect(byLabel["v1"]!.href).toBe(`http://alpha.localhost:${port}/api/v1`);
 
-    // `review` nested named flow (`ask`, `^1.0.0`): rendered in people's words with no raw `(^1.0.0)` or bare `ask` (UX6).
-    expect(byLabel["review"]!.configured).toContain("Runs Ask flow from @sites/api");
-    expect(byLabel["review"]!.configured).toContain("version 1.0.0 or newer");
+    // `review` nested named flow (`ask`, `^1.0.0`): healthy flow mentions package source once; live line says flow & version in people's words.
+    expect(byLabel["review"]!.configured).toBe("From @sites/api");
+    expect(byLabel["review"]!.configured).not.toContain("Ask flow");
     expect(byLabel["review"]!.configured).not.toContain("^1.0.0");
     expect(byLabel["review"]!.configured).not.toContain("ask");
     expect(byLabel["review"]!.live).toContain("Running Ask flow, version 1.0.0");
@@ -250,9 +251,10 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(byLabel["review"]!.problem).toBe(false);
     expect(byLabel["review"]!.href).toBe(`http://alpha.localhost:${port}/api/review`);
 
-    // `broken`: files with unmatched range -> why none (`nothing: "version"`).
+    // `broken`: files with unmatched range -> why none (`nothing: "version"`) and keeps full configured detail.
     expect(byLabel["broken"]!.problem).toBe(true);
     expect(byLabel["broken"]!.live).toContain("no matching version");
+    expect(byLabel["broken"]!.configured).toContain("Files from @sites/web");
     expect(byLabel["broken"]!.configured).not.toContain("^9.0.0");
 
     // `withdrawn`: withdrawn version -> why none (`nothing: "archive"`).
@@ -271,35 +273,36 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(byLabel["ışık"]!.live).toContain("Serving version 1.2.0");
     expect(byLabel["ışık"]!.href).toBe(`http://alpha.localhost:${port}/${encodeURIComponent("ışık")}`);
 
-    // Nested address cards stay inset inside their immediate parent card (left, right, bottom) with their own border, and links stay contained.
-    const cardGeometry = await page!.evaluate<{ insetLeft: boolean; insetRight: boolean; insetBottom: boolean; hasBorders: boolean; linksContained: boolean }>(`(() => {
+    // Nested address lists are flat hairline-divided rows (no card-in-card borders or fill) with contained links.
+    const cardGeometry = await page!.evaluate<{ insetLeft: boolean; flatNested: boolean; hasTopHairline: boolean; rootHasBorder: boolean; linksContained: boolean }>(`(() => {
       const rootCard = document.querySelector(".address-tree");
       const nested = [...document.querySelectorAll(".address-children")];
       const insetLeft = nested.length >= 2 && nested.every(el => {
         const parent = el.parentElement.closest(".address-children, .address-tree").getBoundingClientRect();
-        return el.getBoundingClientRect().left > parent.left + 4;
+        return el.getBoundingClientRect().left > parent.left + 4 || parseFloat(getComputedStyle(el).paddingInlineStart) > 4;
       });
-      const insetRight = nested.length >= 2 && nested.every(el => {
-        const parent = el.parentElement.closest(".address-children, .address-tree").getBoundingClientRect();
-        return el.getBoundingClientRect().right < parent.right - 4;
-      });
-      const insetBottom = nested.length >= 2 && nested.every(el => {
-        const parent = el.parentElement.closest(".address-children, .address-tree").getBoundingClientRect();
-        return el.getBoundingClientRect().bottom <= parent.bottom - 4;
-      });
-      const hasBorders = [rootCard, ...nested].every(el => {
+      const flatNested = nested.length >= 2 && nested.every(el => {
         const s = getComputedStyle(el);
-        return parseFloat(s.borderTopWidth) > 0 && parseFloat(s.borderRightWidth) > 0 && parseFloat(s.borderBottomWidth) > 0 && parseFloat(s.borderLeftWidth) > 0;
+        return (
+          s.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          s.borderRadius === "0px" &&
+          parseFloat(s.borderRightWidth) === 0 &&
+          parseFloat(s.borderBottomWidth) === 0 &&
+          parseFloat(s.borderLeftWidth) === 0
+        );
       });
+      const hasTopHairline = nested.length >= 2 && nested.every(el => parseFloat(getComputedStyle(el).borderTopWidth) > 0);
+      const rs = getComputedStyle(rootCard);
+      const rootHasBorder = parseFloat(rs.borderTopWidth) > 0 && parseFloat(rs.borderRightWidth) > 0 && parseFloat(rs.borderBottomWidth) > 0 && parseFloat(rs.borderLeftWidth) > 0;
       const links = [...document.querySelectorAll(".address-tree a.site-open")];
       const linksContained = links.length > 0 && links.every(a => {
         const b = a.getBoundingClientRect();
         const box = a.closest(".address-children, .address-tree").getBoundingClientRect();
         return b.right <= box.right + 0.5 && b.left >= box.left - 0.5;
       });
-      return { insetLeft, insetRight, insetBottom, hasBorders, linksContained };
+      return { insetLeft, flatNested, hasTopHairline, rootHasBorder, linksContained };
     })()`);
-    expect(cardGeometry).toEqual({ insetLeft: true, insetRight: true, insetBottom: true, hasBorders: true, linksContained: true });
+    expect(cardGeometry).toEqual({ insetLeft: true, flatNested: true, hasTopHairline: true, rootHasBorder: true, linksContained: true });
 
     // The shell never frames a site.
     expect(await page!.evaluate<number>(`document.querySelectorAll("iframe").length`)).toBe(0);

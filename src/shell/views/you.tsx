@@ -1006,6 +1006,19 @@ function YouPlaces() {
             ? replaceView({ place: "you", entry: id, agent: null }, {}, false)
             : go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")
         }
+        onReselect={id => {
+          if (id === "agents" && selectedAgent !== null) {
+            const fromId = selectedAgent;
+            up({ place: "you", entry: "agents", agent: null }, true);
+            setTimeout(() => {
+              document
+                .querySelector<HTMLElement>(`.you-agent-item[data-agent-id="${CSS.escape(fromId)}"] .ld-link-row`)
+                ?.focus({ preventScroll: true });
+            });
+            return true;
+          }
+          return false;
+        }}
         onBackToList={() =>
           selectedAgent !== null
             ? up({ place: "you", entry: "agents", agent: null }, true)

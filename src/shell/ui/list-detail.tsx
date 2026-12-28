@@ -97,6 +97,7 @@ export function ListDetail<K extends string>({
   renderHead,
   selectedId,
   onSelect,
+  onReselect,
   onBackToList,
   phoneRootBack,
   phoneFooter,
@@ -135,6 +136,8 @@ export function ListDetail<K extends string>({
   renderHead?: (entry: ListDetailEntry<K>) => ComponentChildren;
   selectedId: K | null;
   onSelect: (id: K, replace?: boolean) => void;
+  /** Called on wide Enter when the already-active entry is chosen; return true to suppress focus moving to detail. */
+  onReselect?: (id: K) => boolean | void;
   onBackToList: () => void;
   phoneRootBack?: { label: string; onClick: () => void };
   phoneFooter?: ComponentChildren;
@@ -282,8 +285,12 @@ export function ListDetail<K extends string>({
         return;
       }
       if (wide) {
-        if (chosen.entry.id !== activeId) selectEntry(chosen.entry.id, false);
-        setTimeout(() => focusDetail());
+        if (chosen.entry.id !== activeId) {
+          selectEntry(chosen.entry.id, false);
+          setTimeout(() => focusDetail());
+        } else if (onReselect?.(chosen.entry.id) !== true) {
+          setTimeout(() => focusDetail());
+        }
       } else {
         selectEntry(chosen.entry.id, false);
       }

@@ -70,44 +70,24 @@
   flex: none;
   color: var(--accent-ink);
 }
-.agent-page .ld-card {
+.agent-page .ld-card,
+.agent-page .list.inset {
   background: var(--pane);
 }
 
-.agent-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+.agent-back {
+  align-self: flex-start;
 }
 
-.agent-head-row {
-  display: flex;
+.agent-back .button {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-inline-start: 0;
 }
 
-.agent-head-row .icon {
-  flex: none;
-  color: var(--accent-ink);
-}
-
-.agent-title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 700;
-  line-height: var(--line-height);
-  overflow-wrap: anywhere;
-}
-
-.agent-title:focus {
-  outline: none;
-}
-
-.agent-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
+.agent-back .chevron {
+  color: currentColor;
 }
 
 .agent-desc,
@@ -140,11 +120,16 @@
   color: var(--ink);
 }
 
+.agent-card .agent-sheet-heading {
+  padding-top: var(--space-2);
+}
+
 .agent-actions-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  padding-top: var(--space-2);
 }
 
 .agent-foot-danger {

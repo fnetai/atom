@@ -125,13 +125,35 @@ function plainFlowName(raw: string): string | null {
 }
 
 /** Structured human summary of what an atom says it serves (GW6, UX6, MK13), for an address row. */
-function configuredSummary(atom: AtomSeen): ComponentChildren | null {
+function configuredSummary(atom: AtomSeen, healthyLive = false): ComponentChildren | null {
   const serves = servesDoc(atom);
   if (serves === null) return null;
   if (isObject(serves.files)) {
     const of = typeof serves.files.of === "string" ? serves.files.of.trim() : "";
     const ver = typeof serves.files.version === "string" ? plainVersion(serves.files.version) : null;
     const folder = typeof serves.files.folder === "string" ? serves.files.folder.trim() : "";
+    if (healthyLive) {
+      if (!of && !folder) return null;
+      return (
+        <>
+          {of ? (
+            <>
+              From <bdi dir="auto">{plainShown(of)}</bdi>
+            </>
+          ) : (
+            <>
+              Folder <bdi dir="auto">{plainShown(folder)}</bdi>
+            </>
+          )}
+          {of && folder ? (
+            <>
+              {" "}
+              · folder <bdi dir="auto">{plainShown(folder)}</bdi>
+            </>
+          ) : null}
+        </>
+      );
+    }
     return (
       <>
         {of ? (
@@ -165,6 +187,13 @@ function configuredSummary(atom: AtomSeen): ComponentChildren | null {
   }
   if (isObject(serves.flow)) {
     const of = typeof serves.flow.of === "string" ? serves.flow.of.trim() : "";
+    if (healthyLive) {
+      return of ? (
+        <>
+          From <bdi dir="auto">{plainShown(of)}</bdi>
+        </>
+      ) : null;
+    }
     const ver = typeof serves.flow.version === "string" ? plainVersion(serves.flow.version) : null;
     const flowLabel = typeof serves.flow.flow === "string" ? plainFlowName(serves.flow.flow) : null;
     return (
@@ -854,9 +883,10 @@ function HostAddresses({ host }: { host: SiteAtom }) {
 }
 
 function AddressItem({ host, node, served, depth }: { host: string; node: AddressNode; served: Map<string, ServedState>; depth: number }) {
-  const configured = configuredSummary(node.atom);
-  const live = configured !== null ? liveSummary(served.get(node.atom.id)) : null;
-  const href = configured !== null ? siteUrl(host, node.encodedPath) : null;
+  const hasServes = servesDoc(node.atom) !== null;
+  const live = hasServes ? liveSummary(served.get(node.atom.id)) : null;
+  const configured = configuredSummary(node.atom, live !== null && !live.problem);
+  const href = hasServes ? siteUrl(host, node.encodedPath) : null;
   const label = depth === 0 ? "/" : node.atom.name;
   return (
     <li class="address-item">
