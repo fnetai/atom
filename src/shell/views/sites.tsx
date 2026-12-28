@@ -97,9 +97,9 @@ function plainComparator(token: string): string | null {
 }
 
 /** UX6: turns a version or semver range into people's words (never raw `^1.0.0`, `>=1.0.0 <2.0.0`, or `*`). */
-function plainVersion(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed === "" || trimmed === "*" || trimmed.toLowerCase() === "x") return null;
+function plainVersion(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (trimmed === "" || trimmed === "*" || trimmed.toLowerCase() === "x") return "always the newest version";
   const branches = trimmed.split(/\s*\|\|\s*/);
   const formattedBranches: string[] = [];
   for (const branch of branches) {
@@ -131,9 +131,9 @@ function configuredSummary(atom: AtomSeen, healthyLive = false, liveVersion?: st
   if (isObject(serves.files)) {
     const of = typeof serves.files.of === "string" ? serves.files.of.trim() : "";
     const rawVer = typeof serves.files.version === "string" ? serves.files.version.trim() : "";
-    const ver = rawVer ? plainVersion(rawVer) : null;
+    const ver = plainVersion(rawVer);
     const folder = typeof serves.files.folder === "string" ? serves.files.folder.trim() : "";
-    const showVer = ver !== null && (!healthyLive || liveVersion === undefined || rawVer !== liveVersion);
+    const showVer = !healthyLive || liveVersion === undefined || rawVer !== liveVersion;
     if (healthyLive) {
       if (!of && !showVer && !folder) return null;
       return (
@@ -193,8 +193,8 @@ function configuredSummary(atom: AtomSeen, healthyLive = false, liveVersion?: st
   if (isObject(serves.flow)) {
     const of = typeof serves.flow.of === "string" ? serves.flow.of.trim() : "";
     const rawVer = typeof serves.flow.version === "string" ? serves.flow.version.trim() : "";
-    const ver = rawVer ? plainVersion(rawVer) : null;
-    const showVer = ver !== null && (!healthyLive || liveVersion === undefined || rawVer !== liveVersion);
+    const ver = plainVersion(rawVer);
+    const showVer = !healthyLive || liveVersion === undefined || rawVer !== liveVersion;
     if (healthyLive) {
       if (!of && !showVer) return null;
       return (

@@ -230,6 +230,12 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     const agentId = (await p.evaluate<string>(`location.pathname`)).slice("/you/agents/".length);
     expect(await p.evaluate<string>(`document.title`)).toBe("Code Agent – You – avioos");
     const detailActions = await p.evaluate<{
+      topBeforeFirstSection: boolean;
+      topLabels: string[];
+      topAllPlain: boolean;
+      footIsLast: boolean;
+      footCount: number;
+      footIsDanger: boolean;
       removeIsDanger: boolean;
       stopIsPlainUnderHead: boolean;
       hasOldClasses: boolean;
@@ -239,15 +245,28 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       activityRowTitle: string;
       activityRowDetail: string;
     }>(`(() => {
-      const head = document.querySelector(".agent-page .ld-detail-head");
-      const stopBtn = [...document.querySelectorAll(".agent-page .ld-actions button")].find(b => b.textContent?.includes("Stop "));
-      const removeBtn = [...document.querySelectorAll(".agent-page > .ld-actions button")].find(b => b.textContent?.includes("Remove "));
+      const pageEl = document.querySelector(".agent-page");
+      const head = pageEl.querySelector(".ld-detail-head");
+      const actionGroups = [...pageEl.querySelectorAll(":scope > .ld-actions")];
+      const topGroup = actionGroups[0];
+      const footGroup = actionGroups.at(-1);
+      const firstSection = pageEl.querySelector(":scope > section");
+      const topButtons = topGroup ? [...topGroup.querySelectorAll("button")] : [];
+      const footButtons = footGroup ? [...footGroup.querySelectorAll("button")] : [];
+      const stopBtn = topButtons.find(b => b.textContent?.includes("Stop "));
+      const removeBtn = footButtons.find(b => b.textContent?.includes("Remove "));
       const row = document.querySelector('[aria-labelledby="agent-activity-link"] .row');
       const card = document.querySelector(".agent-page .agent-card");
       const listCard = document.querySelector(".agent-page .list.inset");
       const back = document.querySelector(".agent-page .back");
       const stopAfterHead = Boolean(head && stopBtn && (head.compareDocumentPosition(stopBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       return {
+        topBeforeFirstSection: Boolean(topGroup && firstSection && (topGroup.compareDocumentPosition(firstSection) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+        topLabels: topButtons.map(b => b.textContent?.trim() ?? ""),
+        topAllPlain: topButtons.length === 2 && topButtons.every(b => b.classList.contains("button") && b.classList.contains("plain") && !b.classList.contains("danger")),
+        footIsLast: Boolean(footGroup && pageEl.lastElementChild === footGroup),
+        footCount: footButtons.length,
+        footIsDanger: Boolean(footButtons.length === 1 && footButtons[0].classList.contains("button") && footButtons[0].classList.contains("danger")),
         removeIsDanger: Boolean(removeBtn?.classList.contains("button") && removeBtn?.classList.contains("danger")),
         stopIsPlainUnderHead: Boolean(stopBtn?.classList.contains("button") && stopBtn?.classList.contains("plain") && stopAfterHead),
         hasOldClasses: document.querySelector(".agent-foot-danger, .agent-actions-row") !== null,
@@ -261,6 +280,12 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(detailActions.cardBg).toBe(detailActions.listBg);
     expect(detailActions.cardBg).not.toBe("rgb(255, 255, 255)");
     expect({
+      topBeforeFirstSection: detailActions.topBeforeFirstSection,
+      topLabels: detailActions.topLabels,
+      topAllPlain: detailActions.topAllPlain,
+      footIsLast: detailActions.footIsLast,
+      footCount: detailActions.footCount,
+      footIsDanger: detailActions.footIsDanger,
       removeIsDanger: detailActions.removeIsDanger,
       stopIsPlainUnderHead: detailActions.stopIsPlainUnderHead,
       hasOldClasses: detailActions.hasOldClasses,
@@ -268,6 +293,12 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       activityRowTitle: detailActions.activityRowTitle,
       activityRowDetail: detailActions.activityRowDetail,
     }).toEqual({
+      topBeforeFirstSection: true,
+      topLabels: [AGENT_WORDS.extendButton, "Stop Code Agent…"],
+      topAllPlain: true,
+      footIsLast: true,
+      footCount: 1,
+      footIsDanger: true,
       removeIsDanger: true,
       stopIsPlainUnderHead: true,
       hasOldClasses: false,
@@ -501,14 +532,26 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
 
     // Admin stops Alice's agent via plain Stop button in .ld-actions -> confirmation sheet -> focus moves to title.
-    const adminStopCheck = await p.evaluate<{ isPlain: boolean; hasOldClass: boolean }>(`(() => {
-      const btn = [...document.querySelectorAll(".activity-detail .ld-actions button")].find(b => b.textContent.includes("Stop"));
+    // Also verify Activity › an agent uses the unified .ld-detail-title-row head (icon + title + badge) and actions before first section.
+    const adminStopCheck = await p.evaluate<{
+      isPlain: boolean;
+      hasOldClass: boolean;
+      hasUnifiedHead: boolean;
+      actionsBeforeSection: boolean;
+    }>(`(() => {
+      const detail = document.querySelector(".activity-detail");
+      const titleRow = detail?.querySelector(".ld-detail-head .ld-detail-title-row");
+      const actions = detail?.querySelector(":scope > .ld-actions");
+      const firstSection = detail?.querySelector(":scope > section");
+      const btn = [...detail.querySelectorAll(":scope > .ld-actions button")].find(b => b.textContent.includes("Stop"));
       return {
         isPlain: Boolean(btn?.classList.contains("button") && btn?.classList.contains("plain")),
         hasOldClass: document.querySelector(".agent-actions-row") !== null,
+        hasUnifiedHead: Boolean(titleRow?.querySelector("svg") && titleRow?.querySelector(".ld-detail-title") && titleRow?.querySelector(".agent-pill")),
+        actionsBeforeSection: Boolean(actions && firstSection && (actions.compareDocumentPosition(firstSection) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
       };
     })()`);
-    expect(adminStopCheck).toEqual({ isPlain: true, hasOldClass: false });
+    expect(adminStopCheck).toEqual({ isPlain: true, hasOldClass: false, hasUnifiedHead: true, actionsBeforeSection: true });
     expect(await clickWhen(p, `[...document.querySelectorAll(".activity-detail .ld-actions button")].find(b => b.textContent.includes("Stop"))`)).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
@@ -942,6 +985,67 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(backLabel).toBe("Who works for you");
       expect(await clickWhen(p, `document.querySelector(".top-bar .back")`)).toBe(true);
       expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+
+      // Phone: entering agent via row click, stepping Back, then browser Forward focuses h1.ld-detail-title (never body).
+      expect(await clickWhen(p, `document.querySelector('[data-agent-id="${agId}"] .ld-link-row')`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents/${agId}" && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.matches("h1.ld-detail-title") === true`, { label: "Phone row press focuses agent h1" });
+      await p.evaluate(`history.back()`);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      await p.evaluate(`history.forward()`);
+      expect(await p.until(`location.pathname === "/you/agents/${agId}" && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.matches("h1.ld-detail-title") === true`, { label: "Phone Forward focuses agent h1" });
+
+      // "Manage in You" from Activity › an agent focuses agent title at both 1440 and 390.
+      for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]] as const) {
+        await resize(p, w, h, mobile, "light");
+        await p.go(`${origin}/activity/agents/${agId}`);
+        expect(await p.until(`document.querySelector(".activity-detail .ld-actions button") !== null`)).toBe(true);
+        expect(await clickWhen(p, `[...document.querySelectorAll(".activity-detail .ld-actions button")].find(b => b.textContent?.trim() === ${JSON.stringify(AGENT_WORDS.manageInYou)})`)).toBe(true);
+        expect(await p.until(`location.pathname === "/you/agents/${agId}" && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+        await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`, { label: `Manage in You focuses agent title at ${w}` });
+      }
+
+      // Tablet (768x1024): Back to list focuses the agent row both after a fresh load and after pressing a row; deleted row falls back to list entry.
+      await resize(p, 768, 1024, false, "light");
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".agent-page .back")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${agId}"]') !== null`, { label: "Tablet fresh-load Back focuses agent row" });
+
+      expect(await clickWhen(p, `document.querySelector('[data-agent-id="${ag2Id}"] .ld-link-row')`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents/${ag2Id}" && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector(".agent-page .back")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${ag2Id}"]') !== null`, { label: "Tablet row-press Back focuses agent row" });
+
+      const goneRes = await apiReq("POST", "/api/v1/me/agents", {
+        cookie: aliceCookie,
+        guard: aliceGuard,
+        body: {
+          name: "Gone Focus Agent",
+          permissions: ["atom.get"],
+          atoms: [aliceDir],
+          until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+          key_name: "k",
+          current: ALICE.password,
+        },
+      });
+      expect(goneRes.status).toBe(201);
+      const goneId = String(goneRes.data.id);
+      await p.go(`${origin}/you/agents/${goneId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title")?.textContent?.includes("Gone Focus Agent") === true`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".agent-page > .ld-actions button")].find(b => b.textContent?.includes("Remove "))`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('dialog[open] button.danger')`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector('[data-agent-id="${goneId}"]') === null`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.getAttribute("data-entry-id") === "agents"`, { label: "Removed agent falls back to Who works for you entry" });
+      // Switching away and back does not replay the cleared row wish.
+      expect(await clickWhen(p, `document.querySelector('.ld-list-pane [data-entry-id="account"]')`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/account"`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.ld-list-pane [data-entry-id="agents"]')`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents"`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.getAttribute("data-entry-id") === "agents"`, { label: "Cleared wish does not replay on return" });
     } finally {
       await apiReq("DELETE", `/api/v1/me/agents/${ag2Id}`, { cookie: aliceCookie, guard: aliceGuard });
       await apiReq("DELETE", `/api/v1/me/agents/${agId}`, { cookie: aliceCookie, guard: aliceGuard });

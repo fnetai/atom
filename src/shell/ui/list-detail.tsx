@@ -201,7 +201,7 @@ export function ListDetail<K extends string>({
   // Reload & Back focus recovery using the shared late-focus rule (PA7, UX4).
   const wantFocus = pendingFocusListDetail.value;
   useEffect(() => {
-    if (!wide || !wantFocus || deferFocus || activeId === null) return;
+    if (!wide || wantFocus !== true || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
     if (
       !canApplyLateFocus({

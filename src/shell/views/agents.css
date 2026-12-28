@@ -63,10 +63,12 @@
   flex-direction: column;
   gap: var(--space-4);
 }
-.agent-page .ld-detail-title-row {
+.agent-page .ld-detail-title-row,
+.activity-detail .ld-detail-title-row {
   align-items: center;
 }
-.agent-page .ld-detail-title-row .icon {
+.agent-page .ld-detail-title-row .icon,
+.activity-detail .ld-detail-title-row .icon {
   flex: none;
   color: var(--accent-ink);
 }

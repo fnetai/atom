@@ -23,7 +23,8 @@ import { isFolder } from "../kinds";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
-import { me, notice, openFind, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
+import { canApplyLateFocus } from "../late-focus";
+import { findViewTitle, me, notice, openFind, pendingFocusListDetail, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
 import { Badge } from "../ui/badge";
 import { ActivityIcon, Avatar, Banner, Button, Chevron, Section, SettingsIcon, TopBar, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
@@ -450,7 +451,6 @@ function YouPlaces() {
   const [extendingAgent, setExtendingAgent] = useState<AgentSummary | null>(null);
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
   const agentDetailSig = useMemo(() => signal<import("./agent-detail").AgentDetailSnapshot | null>(null), []);
-  const pressedAgentRef = useRef<string | null>(null);
   const detailLoader = useAgentDetailMod(selectedAgent !== null);
 
   // Wipe any revealed one-time key and close Extend synchronously whenever the user switches You section or agent.
@@ -459,10 +459,31 @@ function YouPlaces() {
     setExtendingAgent(null);
     const el = document.querySelector<HTMLTextAreaElement>("#agent-revealed-key");
     if (el !== null) el.value = "";
-    if (selectedAgent === null || pressedAgentRef.current !== selectedAgent) {
-      pressedAgentRef.current = null;
-    }
   }, [selected, selectedAgent]);
+
+  // Focus the agent row we came back from once the agents list has drawn (no timer); fall back if gone.
+  const focusWish = pendingFocusListDetail.value;
+  useEffect(() => {
+    if (typeof focusWish !== "object" || focusWish === null || focusWish.kind !== "agent-row") return;
+    if (selected !== "agents" || selectedAgent !== null) return;
+    if (agents === null && agentsErr === null) return;
+    pendingFocusListDetail.value = false;
+    if (
+      !canApplyLateFocus({
+        allowed: el => Boolean(el.closest(".ld-list-pane")) || el.classList.contains("top-bar-title"),
+      })
+    ) {
+      return;
+    }
+    const row = document.querySelector<HTMLElement>(`.you-agent-item[data-agent-id="${CSS.escape(focusWish.id)}"] .ld-link-row`);
+    if (row) {
+      row.focus({ preventScroll: true });
+      return;
+    }
+    (sideBar.value ? document.querySelector<HTMLElement>('.ld-list-pane [data-entry-id="agents"]') : findViewTitle())?.focus({
+      preventScroll: true,
+    });
+  }, [focusWish, selected, selectedAgent, agents, agentsErr]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -816,15 +837,7 @@ function YouPlaces() {
       renderDetail: () =>
         selectedAgent !== null ? (
           detailLoader.mod !== null ? (
-            <detailLoader.mod.AgentDetailBody
-              key={selectedAgent}
-              id={selectedAgent}
-              snapshot={agentDetailSig}
-              focusTitleOnLoad={pressedAgentRef.current === selectedAgent}
-              onTitleFocused={() => {
-                pressedAgentRef.current = null;
-              }}
-            />
+            <detailLoader.mod.AgentDetailBody key={selectedAgent} id={selectedAgent} snapshot={agentDetailSig} />
           ) : detailLoader.failed ? (
             <div class="agent-page">
               <Banner tone="failure" action={{ label: "Try again", onClick: detailLoader.retry }}>
@@ -873,10 +886,7 @@ function YouPlaces() {
                     <button
                       type="button"
                       class={isStopped ? "ld-link-row stopped" : "ld-link-row"}
-                      onClick={() => {
-                        pressedAgentRef.current = agent.id;
-                        go({ place: "you", entry: "agents", agent: agent.id }, {}, true, "down");
-                      }}
+                      onClick={() => go({ place: "you", entry: "agents", agent: agent.id }, {}, true, "down")}
                     >
                       <AgentIcon />
                       <span class="ld-card-text">
@@ -1028,13 +1038,7 @@ function YouPlaces() {
         }
         onReselect={id => {
           if (id === "agents" && selectedAgent !== null) {
-            const fromId = selectedAgent;
             up({ place: "you", entry: "agents", agent: null }, true);
-            setTimeout(() => {
-              document
-                .querySelector<HTMLElement>(`.you-agent-item[data-agent-id="${CSS.escape(fromId)}"] .ld-link-row`)
-                ?.focus({ preventScroll: true });
-            });
             return true;
           }
           return false;
@@ -1067,7 +1071,16 @@ function YouPlaces() {
         topBanner={noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
       />
       {selectedAgent !== null && detailLoader.mod !== null ? (
-        <detailLoader.mod.AgentDetailHost key={selectedAgent} id={selectedAgent} snapshot={agentDetailSig} />
+        <detailLoader.mod.AgentDetailHost
+          key={selectedAgent}
+          id={selectedAgent}
+          snapshot={agentDetailSig}
+          onRemoved={removedId => {
+            if (myAgentsList.value !== null) {
+              myAgentsList.value = myAgentsList.value.filter(a => a.id !== removedId);
+            }
+          }}
+        />
       ) : null}
       {removingWay ? (
         <RemoveWaySheet

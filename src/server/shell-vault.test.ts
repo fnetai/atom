@@ -1088,19 +1088,45 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
         await setViewport(p, 768, 1024, "light");
         await p.go(`${origin}/vault/wrap_768_key`);
         expect(await p.until(`document.querySelector(".vault-ver-row") !== null`)).toBe(true);
-        const vault768 = await p.evaluate<{ hasDangerZone: boolean; hasLdActions: boolean; maxRowHeight: number; actionsBelowInfo: boolean }>(`(() => {
+        const vault768 = await p.evaluate<{
+          hasDangerZone: boolean;
+          hasLdActions: boolean;
+          topBeforeSection: boolean;
+          topAllPlain: boolean;
+          footIsLast: boolean;
+          footCount: number;
+          footOnlyDanger: boolean;
+          maxRowHeight: number;
+          actionsBelowInfo: boolean;
+        }>(`(() => {
+          const stack = document.querySelector(".vault-stack");
+          const topGroup = stack.querySelector(":scope > .vault-actions");
+          const footGroup = [...stack.querySelectorAll(":scope > .ld-actions")].at(-1);
+          const firstSection = stack.querySelector("section");
+          const topBtns = topGroup ? [...topGroup.querySelectorAll("button")] : [];
+          const footBtns = footGroup ? [...footGroup.querySelectorAll("button")] : [];
           const row = document.querySelector(".vault-ver-row");
           const info = row.querySelector(".vault-ver-info").getBoundingClientRect();
           const actions = row.querySelector(".vault-ver-actions").getBoundingClientRect();
           return {
             hasDangerZone: document.querySelector(".vault-danger-zone") !== null,
             hasLdActions: document.querySelector(".vault-stack .ld-actions .button.danger") !== null,
+            topBeforeSection: Boolean(topGroup && firstSection && (topGroup.compareDocumentPosition(firstSection) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+            topAllPlain: topBtns.length > 0 && topBtns.every(b => b.classList.contains("button") && b.classList.contains("plain") && !b.classList.contains("danger")),
+            footIsLast: Boolean(footGroup && stack.lastElementChild === footGroup),
+            footCount: footBtns.length,
+            footOnlyDanger: Boolean(footBtns.length === 1 && footBtns[0].classList.contains("button") && footBtns[0].classList.contains("danger")),
             maxRowHeight: Math.round(row.getBoundingClientRect().height),
             actionsBelowInfo: actions.top >= info.bottom - 1,
           };
         })()`);
         expect(vault768.hasDangerZone).toBe(false);
         expect(vault768.hasLdActions).toBe(true);
+        expect(vault768.topBeforeSection).toBe(true);
+        expect(vault768.topAllPlain).toBe(true);
+        expect(vault768.footIsLast).toBe(true);
+        expect(vault768.footCount).toBe(1);
+        expect(vault768.footOnlyDanger).toBe(true);
         expect(vault768.actionsBelowInfo).toBe(true);
         expect(vault768.maxRowHeight).toBeLessThanOrEqual(160);
       } finally {

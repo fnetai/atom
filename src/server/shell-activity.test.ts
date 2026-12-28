@@ -504,18 +504,41 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe(askRunId);
     expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – avioos");
     expect(await page.evaluate<boolean>(`document.querySelector(".activity-detail").textContent.includes("Open in Waiting") && document.querySelector(".activity-detail").textContent.includes("Cancel run")`)).toBe(true);
-    const runDetailLayout = await page.evaluate<{ hasStatusDt: boolean; cancelIsDangerButton: boolean; waitingIsRow: boolean }>(`(() => {
+    const runDetailLayout = await page.evaluate<{
+      hasStatusDt: boolean;
+      cancelIsDangerButton: boolean;
+      waitingIsRow: boolean;
+      actionGroupCount: number;
+      footIsLast: boolean;
+      footCount: number;
+      footOnlyDanger: boolean;
+    }>(`(() => {
       const detail = document.querySelector(".activity-detail");
       const dts = [...detail.querySelectorAll("dl.fields dt")].map(d => d.textContent.trim());
-      const cancelBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Cancel run");
+      const groups = [...detail.querySelectorAll(":scope > .ld-actions")];
+      const foot = groups.at(-1);
+      const footBtns = foot ? [...foot.querySelectorAll("button")] : [];
+      const cancelBtn = footBtns.find(b => b.textContent.trim() === "Cancel run");
       const waitingRow = [...detail.querySelectorAll(".row")].find(r => r.textContent.includes("Open in Waiting"));
       return {
         hasStatusDt: dts.includes("Status"),
         cancelIsDangerButton: Boolean(cancelBtn?.classList.contains("button") && cancelBtn?.classList.contains("danger")),
         waitingIsRow: Boolean(waitingRow),
+        actionGroupCount: groups.length,
+        footIsLast: Boolean(foot && detail.lastElementChild === foot),
+        footCount: footBtns.length,
+        footOnlyDanger: Boolean(footBtns.length === 1 && footBtns[0].classList.contains("button") && footBtns[0].classList.contains("danger")),
       };
     })()`);
-    expect(runDetailLayout).toEqual({ hasStatusDt: false, cancelIsDangerButton: true, waitingIsRow: true });
+    expect(runDetailLayout).toEqual({
+      hasStatusDt: false,
+      cancelIsDangerButton: true,
+      waitingIsRow: true,
+      actionGroupCount: 1,
+      footIsLast: true,
+      footCount: 1,
+      footOnlyDanger: true,
+    });
 
     // Open in Waiting -> /waiting/<id>, Back returns to /activity/runs/<id>.
     expect(await page.press("Open in Waiting")).toBe(true);
@@ -738,6 +761,12 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       pauseIsPlainBeforeFields: boolean;
       removeIsDangerButton: boolean;
       openInAtomsIsRow: boolean;
+      actionGroupCount: number;
+      topBeforeBody: boolean;
+      topAllPlain: boolean;
+      footIsLast: boolean;
+      footCount: number;
+      footOnlyDanger: boolean;
     }>(`(() => {
       const listRow = document.querySelector('[data-live-id="${starId}"]');
       const detail = document.querySelector(".activity-detail");
@@ -748,6 +777,12 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       const pauseBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger");
       const removeBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Remove trigger");
       const atomsRow = [...detail.querySelectorAll(".row")].find(r => r.textContent.includes("Open trigger in Atoms"));
+      const groups = [...detail.querySelectorAll(":scope > .ld-actions")];
+      const topGroup = groups[0];
+      const footGroup = groups.at(-1);
+      const topBtns = topGroup ? [...topGroup.querySelectorAll("button")] : [];
+      const footBtns = footGroup ? [...footGroup.querySelectorAll("button")] : [];
+      const firstBody = detail.querySelector(":scope > dl, :scope > section");
       const pauseBeforeFields = Boolean(
         pauseBtn && fields && (pauseBtn.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       );
@@ -763,6 +798,12 @@ describe("Activity in the shell (AC8 to AC12)", () => {
         pauseIsPlainBeforeFields: Boolean(pauseBtn?.classList.contains("button") && pauseBtn?.classList.contains("plain") && pauseBeforeFields),
         removeIsDangerButton: Boolean(removeBtn?.classList.contains("button") && removeBtn?.classList.contains("danger")),
         openInAtomsIsRow: Boolean(atomsRow),
+        actionGroupCount: groups.length,
+        topBeforeBody: Boolean(topGroup && firstBody && (topGroup.compareDocumentPosition(firstBody) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+        topAllPlain: topBtns.length > 0 && topBtns.every(b => b.classList.contains("button") && b.classList.contains("plain") && !b.classList.contains("danger")),
+        footIsLast: Boolean(footGroup && detail.lastElementChild === footGroup),
+        footCount: footBtns.length,
+        footOnlyDanger: Boolean(footBtns.length === 1 && footBtns[0].classList.contains("button") && footBtns[0].classList.contains("danger")),
       };
     })()`);
     expect(detailCheck.listRowHasFinished).toBe(true);
@@ -778,6 +819,13 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(detailCheck.hasStatusDt).toBe(false);
     expect(detailCheck.pauseIsPlainBeforeFields).toBe(true);
     expect(detailCheck.removeIsDangerButton).toBe(true);
+    expect(detailCheck.openInAtomsIsRow).toBe(true);
+    expect(detailCheck.actionGroupCount).toBe(2);
+    expect(detailCheck.topBeforeBody).toBe(true);
+    expect(detailCheck.topAllPlain).toBe(true);
+    expect(detailCheck.footIsLast).toBe(true);
+    expect(detailCheck.footCount).toBe(1);
+    expect(detailCheck.footOnlyDanger).toBe(true);
 
     // 2. Non-admin viewer sees NEITHER Pause/Resume NOR Remove trigger.
     await browserSignIn(page, VIEWER);
@@ -845,7 +893,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.evaluate<boolean>(`!document.querySelector(".banner.info")`)).toBe(true);
   }, 45_000);
 
-  test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale & offline deep links, and sign-out filter reset", async () => {
+  test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale deep links, offline deep link (stays offline), blocked request recovery, and sign-out filter reset", async () => {
     if (!page) return;
     await resize(page, 1280, 800, false, "light");
     await browserSignIn(page, ADMIN);
@@ -901,9 +949,25 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector("#activity-tab-runs").click()`);
     expect(await page.until(`location.pathname === "/activity" && !document.querySelector(".activity-filter-bar")`)).toBe(true);
 
-    // 5. Blocked run request keeps `/activity/runs/<id>` with failure banner and "Try again", keeping live connected (AC12, UX5).
-    const retryRunId = await startRunAt("plain-wait");
+    // 5a. Offline deep link stays offline through all assertions: keeps `/activity/runs/<id>` with failure banner and "Try again" (AC12, UX5).
+    const offlineRunId = await startRunAt("plain-wait");
     await page.send("Network.enable");
+    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    try {
+      await page.evaluate(`history.pushState(null, "", "/activity/runs/${offlineRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
+      expect(await page.until(`location.pathname === "/activity/runs/${offlineRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
+      const offlineState = await page.evaluate<{ path: string; hasFailure: boolean; hasTryAgain: boolean }>(`({
+        path: location.pathname,
+        hasFailure: !!document.querySelector(".banner.failure"),
+        hasTryAgain: [...document.querySelectorAll(".banner.failure button")].some(b => b.textContent?.trim() === "Try again"),
+      })`);
+      expect(offlineState).toEqual({ path: `/activity/runs/${offlineRunId}`, hasFailure: true, hasTryAgain: true });
+    } finally {
+      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+
+    // 5b. Blocked run request keeps `/activity/runs/<id>` with failure banner and recovers on "Try again" with live connected (AC12, UX5).
+    const retryRunId = await startRunAt("plain-wait");
     await page.send("Network.setBlockedURLs", { urls: [`*/api/v1/activity/runs/${retryRunId}*`] });
     try {
       await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);

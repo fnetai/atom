@@ -5,6 +5,7 @@
 // `src/server/cluster.test.ts`, and `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES`
 // and `AVIOOS_TEST_CLUSTER=1`,
 // and removes the container on exit.
+// When passing `-t`, also name a test file because `bun test` exits 1 for any file with no match.
 
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";

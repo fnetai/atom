@@ -24,8 +24,9 @@ import {
   stopMyAgent,
   type AgentDetail as AgentDetailData,
 } from "../agents-data";
+import { canApplyLateFocus } from "../late-focus";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
-import { me, notice, youAgent, youAgentTitle } from "../state";
+import { me, notice, pendingFocusListDetail, youAgent, youAgentTitle } from "../state";
 import { Badge } from "../ui/badge";
 import { BackLink, Banner, Button, List, Section, Waiting } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
@@ -67,9 +68,11 @@ export interface AgentDetailSnapshot {
 export function AgentDetailHost({
   id,
   snapshot,
+  onRemoved,
 }: {
   id: string;
   snapshot: Signal<AgentDetailSnapshot | null>;
+  onRemoved?: (id: string) => void;
 }) {
   const seq = myAgentsSeq.value;
   const [agent, setAgent] = useState<AgentDetailData | null>(null);
@@ -265,8 +268,7 @@ export function AgentDetailHost({
     announce(AGENT_WORDS.removeDone(plainShown(agent.name)));
     bumpAgentsChanged();
     void loadAsks();
-    youAgent.value = null;
-    youAgentTitle.value = null;
+    onRemoved?.(agent.id);
     up({ place: "you", entry: "agents", agent: null }, true);
   };
 
@@ -384,13 +386,9 @@ export function AgentDetailHost({
 export function AgentDetailBody({
   id,
   snapshot,
-  focusTitleOnLoad,
-  onTitleFocused,
 }: {
   id: string;
   snapshot: Signal<AgentDetailSnapshot | null>;
-  focusTitleOnLoad: boolean;
-  onTitleFocused: () => void;
 }) {
   const wide = sideBar.value;
   const snap = snapshot.value;
@@ -398,12 +396,27 @@ export function AgentDetailBody({
   const loading = snap === null || snap.id !== id || snap.loading;
   const error = snap !== null && snap.id === id ? snap.error : null;
 
-  // Focus title only after an explicit press on an agent row (never on fresh load, Back, or Forward).
+  // Focus the agent title once loaded when requested by navigation (row press, Manage in You, or phone Forward).
+  const focusWish = pendingFocusListDetail.value;
   useEffect(() => {
-    if (agent === null || !focusTitleOnLoad) return;
-    onTitleFocused();
-    document.querySelector<HTMLElement>(".agent-page .ld-detail-title")?.focus({ preventScroll: true });
-  }, [agent?.id, focusTitleOnLoad, onTitleFocused]);
+    if (typeof focusWish !== "object" || focusWish === null || focusWish.kind !== "agent-title" || focusWish.id !== id) return;
+    if (loading) return;
+    pendingFocusListDetail.value = false;
+    if (
+      !canApplyLateFocus({
+        allowed: el =>
+          Boolean(el.closest(".ld-list-pane")) ||
+          el.classList.contains("top-bar-title") ||
+          el.classList.contains("back"),
+      })
+    ) {
+      return;
+    }
+    (
+      document.querySelector<HTMLElement>(".agent-page .ld-detail-title") ??
+      document.querySelector<HTMLElement>('.ld-list-pane [data-entry-id="agents"]')
+    )?.focus({ preventScroll: true });
+  }, [focusWish, id, loading]);
 
   const myDir = me.value?.directory ?? null;
   const scopeSentence =
@@ -419,16 +432,7 @@ export function AgentDetailBody({
   const expiring = agent !== null && !stopped && isExpiringWithinDays(agent.until);
   const TitleTag = wide ? "h2" : "h1";
 
-  const backToAgents = () => {
-    const fromId = id;
-    up({ place: "you", entry: "agents", agent: null }, true);
-    setTimeout(() => {
-      const target =
-        document.querySelector<HTMLElement>(`.you-agent-item[data-agent-id="${CSS.escape(fromId)}"] .ld-link-row`) ??
-        document.querySelector<HTMLElement>('.ld-list-pane [data-entry-id="agents"]');
-      target?.focus({ preventScroll: true });
-    });
-  };
+  const backToAgents = () => up({ place: "you", entry: "agents", agent: null }, true);
 
   const onAgentKeyDown = (ev: KeyboardEvent) => {
     if (!wide || ev.key !== "Escape") return;
@@ -493,11 +497,11 @@ export function AgentDetailBody({
               </Button>
             ) : (
               <>
-                <Button kind="plain" onClick={snap.openStop}>
-                  Stop <bdi dir="auto">{plainShown(agent.name)}</bdi>…
-                </Button>
                 <Button kind="plain" onClick={snap.openExtend}>
                   {AGENT_WORDS.extendButton}
+                </Button>
+                <Button kind="plain" onClick={snap.openStop}>
+                  Stop <bdi dir="auto">{plainShown(agent.name)}</bdi>…
                 </Button>
               </>
             )}

@@ -279,9 +279,34 @@ function AgentActivityDetailBody({
   };
 
   const isStopped = agent.stopped !== null;
+  const showOwner = !agent.is_owner && agent.owner.name;
+  const TitleTag = split ? "h2" : "h1";
 
   return (
     <div class="activity-detail">
+      <div class="ld-detail-head">
+        <div class="ld-detail-title-row">
+          <AgentIcon />
+          <TitleTag class="ld-detail-title" tabIndex={-1}>
+            <bdi dir="auto">{plainShown(agent.name)}</bdi>
+          </TitleTag>
+          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
+            {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
+          </Badge>
+        </div>
+        <p class="activity-timing">
+          {showOwner ? (
+            <>
+              Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
+              {" · "}
+            </>
+          ) : null}
+          {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
+          {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
+        </p>
+        <p class="activity-timing agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
+      </div>
+
       {trail_usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
       {putBackNotice ? <Banner tone={putBackNotice.tone}>{putBackNotice.text}</Banner> : null}
 
@@ -420,6 +445,11 @@ export function ActivityAgentsPanel({
     if (openErr && open?.agent.id !== id) {
       return (
         <div class="activity-detail">
+          {!split ? (
+            <h1 class="ld-detail-title" tabIndex={-1}>
+              Agent
+            </h1>
+          ) : null}
           <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgentDetail(id) }}>
             {openErr}
           </Banner>
@@ -437,6 +467,7 @@ export function ActivityAgentsPanel({
     title: plainShown(ag.name),
     titleContent: <bdi dir="auto">{plainShown(ag.name)}</bdi>,
     stateLine: agentListDetail(ag),
+    ownDetailHead: true,
     renderDetail: () => renderAgentDetail(ag.id),
   });
 
@@ -450,35 +481,10 @@ export function ActivityAgentsPanel({
           icon: <AgentIcon />,
           title: open?.agent.id === openId ? plainShown(open.agent.name) : "Agent",
           titleContent: open?.agent.id === openId ? <bdi dir="auto">{plainShown(open.agent.name)}</bdi> : "Agent",
+          ownDetailHead: true,
           renderDetail: () => renderAgentDetail(openId),
         }
       : null;
-
-  const renderAgentHead = (entry: ListDetailEntry<string>) => {
-    if (open === null || open.agent.id !== entry.id) return null;
-    const { agent } = open;
-    const showOwner = !agent.is_owner && agent.owner.name;
-    const isStopped = agent.stopped !== null;
-    return (
-      <>
-        <p class="activity-timing">
-          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
-            {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
-          </Badge>
-          {" "}
-          {showOwner ? (
-            <>
-              Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
-              {" · "}
-            </>
-          ) : null}
-          {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
-          {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
-        </p>
-        <p class="activity-timing agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
-      </>
-    );
-  };
 
   const wholeState =
     err && openId === null ? (
@@ -505,7 +511,6 @@ export function ActivityAgentsPanel({
       }}
       onBackToList={() => up({ place: "activity", tab: "agents", id: null }, true)}
       phoneDetailTopBar={() => null}
-      renderHead={renderAgentHead}
       topBanner={topBannerNode}
       wholeState={wholeState}
       empty={

@@ -307,6 +307,66 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // The shell never frames a site.
     expect(await page!.evaluate<number>(`document.querySelectorAll("iframe").length`)).toBe(0);
 
+    // Wildcard and omitted version spellings say "always the newest version"; exact pinned version matching live omits it.
+    const tmpAddrIds: Id[] = [];
+    const rootId = (await atom!.kernel.byUrn("user/root"))!.id;
+    try {
+      await atom!.kernel.transaction(async tx => {
+        for (const [name, serves] of [
+          ["files-star", { files: { of: "@sites/web", version: "*" } }],
+          ["files-x", { files: { of: "@sites/web", version: "x" } }],
+          ["files-omitted", { files: { of: "@sites/web" } }],
+          ["files-pinned", { files: { of: "@sites/web", version: "1.2.0" } }],
+          ["flow-star", { flow: { of: "@sites/api", version: "*", flow: "main" } }],
+          ["flow-x", { flow: { of: "@sites/api", version: "x", flow: "main" } }],
+          ["flow-omitted", { flow: { of: "@sites/api", flow: "main" } }],
+          ["flow-pinned", { flow: { of: "@sites/api", version: "1.0.0", flow: "main" } }],
+        ] as const) {
+          tmpAddrIds.push((await tx.create({ parent_id: ids.beta!, doc: { name, type: "gateway.address", serves } })).id);
+        }
+      }, rootId);
+      // Empty string version is not valid in gateway readOf, so check healthy files/flow configured lines directly via UI on beta.localhost.
+      await page!.go(`${origin}/sites/${encodeURIComponent(ids.beta!)}`);
+      expect(await page!.until(`document.querySelector(".address-tree") !== null && document.querySelectorAll(".address-row").length >= 9`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".address-live")].every(el => !el.textContent.includes("Checking"))`)).toBe(true);
+      const betaRows = await page!.evaluate<Array<{ name: string; configured: string; live: string }>>(`(() =>
+        [...document.querySelectorAll(".address-row")].map(row => ({
+          name: row.querySelector(".address-name")?.textContent?.trim() ?? "",
+          configured: row.querySelector(".address-configured")?.textContent?.trim() ?? "",
+          live: row.querySelector(".address-live")?.textContent?.trim() ?? "",
+        }))
+      )()`);
+      const byBeta = Object.fromEntries(betaRows.map(r => [r.name, r]));
+      for (const name of ["files-star", "files-x", "files-omitted"]) {
+        expect(byBeta[name]!.configured).toBe("From @sites/web, always the newest version");
+        expect(byBeta[name]!.live).toContain("Serving version 1.2.0");
+      }
+      expect(byBeta["files-pinned"]!.configured).toBe("From @sites/web");
+      for (const name of ["flow-star", "flow-x", "flow-omitted"]) {
+        expect(byBeta[name]!.configured).toBe("From @sites/api, always the newest version");
+        expect(byBeta[name]!.live).toContain("Running version 1.0.0");
+      }
+      expect(byBeta["flow-pinned"]!.configured).toBe("From @sites/api");
+
+      // Also verify an empty-string version directly via an atom with a raw doc (simulating unvalidated/legacy empty version).
+      const emptyId = (await atom!.kernel.create({
+        parent_id: ids.beta!,
+        doc: { name: "files-empty", type: "gateway.address", serves: { files: { of: "@sites/web", version: "" } } },
+      }, rootId)).id;
+      tmpAddrIds.push(emptyId);
+      await page!.go(`${origin}/sites/${encodeURIComponent(ids.beta!)}`);
+      expect(await page!.until(`[...document.querySelectorAll(".address-name")].some(el => el.textContent?.trim() === "files-empty")`)).toBe(true);
+      const emptyCfg = await page!.evaluate<string>(`(() => {
+        const row = [...document.querySelectorAll(".address-row")].find(r => r.querySelector(".address-name")?.textContent?.trim() === "files-empty");
+        return row?.querySelector(".address-configured")?.textContent?.trim() ?? "";
+      })()`);
+      expect(emptyCfg).toBe("Files from @sites/web, always the newest version");
+    } finally {
+      await atom!.kernel.transaction(async tx => {
+        for (const id of tmpAddrIds) await tx.remove(id);
+      }, rootId);
+    }
+
     // Empty host says so.
     expect(await page!.press("beta.localhost")).toBe(true);
     expect(await page!.until(`location.pathname === "/sites/${ids.beta}" && document.querySelector(".sites-detail-pane .empty")?.textContent?.includes("serves nothing yet")`)).toBe(true);
