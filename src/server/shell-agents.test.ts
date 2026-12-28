@@ -529,7 +529,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect([w, clipped]).toEqual([w, []]);
     }
     await p.go(`${origin}/activity/agents/${helperId}`);
-    expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
+    // The head stands before the answer: what the detail holds is waited for.
+    expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") === true && document.querySelector("#activity-agent-requests") !== null`)).toBe(true);
 
     // Admin stops Alice's agent via plain Stop button in .ld-actions -> confirmation sheet -> focus moves to title.
     // Also verify Activity › an agent uses the unified .ld-detail-title-row head (icon + title + badge) and actions before first section.
@@ -605,9 +606,13 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken })).status).toBe(200);
 
     // 2. Responsive check across 3 viewports × light & dark on /you/agents and /activity/agents/<rtlId> (zero overflow, RTL isolated).
-    for (const url of [`${origin}/you/agents`, `${origin}/you/agents/${rtlId}`, `${origin}/activity/agents/${rtlId}`]) {
+    for (const [url, drawn] of [
+      [`${origin}/you/agents`, ".you-agent-item"],
+      [`${origin}/you/agents/${rtlId}`, "#agent-keys"],
+      [`${origin}/activity/agents/${rtlId}`, "#activity-agent-requests"],
+    ] as const) {
       await p.go(url);
-      expect(await p.until(`document.body.textContent.includes("وكيل البرمجة")`)).toBe(true);
+      expect(await p.until(`document.body.textContent.includes("وكيل البرمجة") && document.querySelector(${JSON.stringify(drawn)}) !== null`)).toBe(true);
       for (const [w, h, mobile] of [[390, 844, true], [820, 1180, false], [1280, 800, false]] as const) {
         for (const scheme of ["light", "dark"] as const) {
           await resize(p, w, h, mobile, scheme);
