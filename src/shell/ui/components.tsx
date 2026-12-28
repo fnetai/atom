@@ -118,6 +118,9 @@ export function IconButton({
   );
 }
 
+/** What is cut where a top bar's title is too long: the name isolated in it (`<bdi>`), else the title itself. */
+export const TITLE_WORDS = ":is(.top-bar-title > bdi, .top-bar-title:not(:has(> bdi)))";
+
 /**
  * The bar at the top of a view: a way back where there is one, its title, what it does. A stack's
  * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
@@ -142,7 +145,7 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
     }
     const check = () => {
       const lbl = bar.querySelector<HTMLElement>(".back-label");
-      const ttl = bar.querySelector<HTMLElement>(".top-bar-title");
+      const ttl = bar.querySelector<HTMLElement>(TITLE_WORDS);
       const wasHidden = bar.classList.contains("back-short");
       if (wasHidden) bar.classList.remove("back-short");
       const lblCut = lbl !== null && lbl.scrollWidth > lbl.clientWidth + 0.5;

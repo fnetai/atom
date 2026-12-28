@@ -428,6 +428,21 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.go(`${origin}/atoms/${ids.none}`);
       expect(await page!.until(`document.querySelector(".phone-read .inspector") && document.querySelectorAll(".inspector .fields.info .field-row").length >= 2`)).toBe(true);
 
+      // The heading is read and not drawn where the top bar shows the name whole, and drawn where the bar cuts it:
+      // for a document, and for a folder in More › Info.
+      const heading = () => page!.evaluate<{ name: string; drawn: boolean }>(`(() => { const h = document.querySelector(".inspector-name"); return { name: h.textContent.trim(), drawn: !h.classList.contains("visually-hidden") }; })()`);
+      expect(await heading()).toEqual({ name: "none", drawn: false });
+      const long = String((await atom!.kernel.get(ids.long!))!.doc.name);
+      await page!.go(`${origin}/atoms/${ids.long}`);
+      expect(await page!.until(`document.querySelector(".phone-read .inspector-name:not(.visually-hidden)") !== null`)).toBe(true);
+      expect(await heading()).toEqual({ name: long, drawn: true });
+      const folder = (await atom!.kernel.create({ parent_id: ids.long!, doc: { name: `${long}, a folder`, type: "atom.folder" } })).id;
+      await page!.go(`${origin}/atoms/${folder}`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atoms-stack .inspector-name:not(.visually-hidden)") !== null`)).toBe(true);
+      expect(await heading()).toEqual({ name: `${long}, a folder`, drawn: true });
+
       // An app that could not open a document pressed: PhoneRead shows failure banner and Inspector (UX6).
       await page!.go(`${origin}/atoms/${ids.place}`);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "memo")`)).toBe(true);

@@ -21,7 +21,7 @@ import { openIn, resolveAppsForAtom } from "../opening";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
 import { MoreButton } from "../ui/action-menu";
-import { Banner, Button, Chevron, List, Section } from "../ui/components";
+import { Banner, Button, Chevron, List, Section, TITLE_WORDS } from "../ui/components";
 import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
@@ -262,7 +262,7 @@ export function Inspector({
   const displayName = nameOf(shown);
   useLayoutEffect(() => {
     if (!stacked) return;
-    const title = document.querySelector<HTMLElement>(".main .top-bar-title");
+    const title = document.querySelector<HTMLElement>(`.main ${TITLE_WORDS}`);
     const measure = () => setCut(title === null || title.scrollWidth > title.clientWidth + 0.5);
     measure();
     if (title === null) return;
