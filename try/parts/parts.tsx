@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { livePaused } from "../../src/shell/live";
 import { ActionMenu, MoreButton } from "../../src/shell/ui/action-menu";
 import { Badge } from "../../src/shell/ui/badge";
+import { DocumentIcon, FolderIcon } from "../../src/shell/ui/folder-icon";
 import {
   ActivityIcon,
   AlertIcon,
@@ -14,10 +15,9 @@ import {
   Banner,
   Button,
   Chevron,
-  DocumentIcon,
-  FolderIcon,
   Hint,
   HomeIcon,
+  BackLink,
   IconButton,
   InfoIcon,
   List,
@@ -97,7 +97,7 @@ const PART_GROUPS = [
     parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
   },
   { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
-  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "ListDetail", "TextDiff", "Split", "ListSplit", "SplitHandle", "Focus", "FocusHead"] },
+  { label: "Frame", parts: ["TopBar", "BackLink", "TabBar", "SideBar", "Crumbs", "Pane", "ListDetail", "TextDiff", "Split", "ListSplit", "SplitHandle", "Focus", "FocusHead"] },
 ] as const;
 
 type PartName = (typeof PART_GROUPS)[number]["parts"][number];
@@ -139,6 +139,7 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   Door: "does not apply",
   Command: "does not apply",
   TopBar: "yes",
+  BackLink: "yes",
   TabBar: "yes",
   SideBar: "yes",
   Crumbs: "yes",
@@ -1223,6 +1224,7 @@ const SPECIMENS: readonly Specimen[] = [
   { id: "command/default", part: "Command", state: "default", render: () => <Command text="bun try/parts.ts 4282" /> },
 
   // Frame
+  { id: "back-link/default", part: "BackLink", state: "default", render: () => <BackLink label="Who works for you" onClick={noop} /> },
   { id: "top-bar/title", part: "TopBar", state: "title", render: () => <TopBar title="Notes" /> },
   { id: "top-bar/back-actions", part: "TopBar", state: "back-actions", render: () => <TopBar title="Garden plan" back={{ label: "My Atoms", onClick: noop }} actions={<IconButton label="Info" onClick={noop}><InfoIcon /></IconButton>} /> },
   { id: "top-bar/lead-search", part: "TopBar", state: "lead-search", render: () => <TopBar title="Atoms" lead search={noop} /> },

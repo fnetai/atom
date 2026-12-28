@@ -3,10 +3,16 @@
 .atoms-bin-pane {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--pane);
   overflow-y: auto;
   padding: var(--space-4) var(--space-5);
   scroll-padding-bottom: calc(var(--space-4) + var(--foot-height, 0rem));
+}
+
+.atoms-bin-pane:has(.empty-view) {
+  padding: 0;
 }
 
 .atoms-bin-inner {
@@ -14,8 +20,23 @@
   padding-bottom: var(--foot-height, 0rem);
 }
 
+.atoms-bin-inner:has(.empty-view) {
+  flex: 1;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+
 .atoms-bin-section {
   margin-bottom: var(--space-5);
+}
+
+.atoms-bin-section:has(.empty-view) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
 }
 
 .atoms-bin-section > .section > .section-head > :first-child {
@@ -85,10 +106,6 @@
   gap: var(--space-3);
 }
 
-.atoms-bin-row-main .atom-kind-icon {
-  color: var(--accent-ink);
-}
-
 .atoms-bin-row-text {
   flex: 1;
   min-width: 0;
@@ -135,7 +152,7 @@
 }
 
 @media (max-width: 43.74em) {
-  .atoms-bin-pane {
+  .atoms-bin-pane:not(:has(.empty-view)) {
     padding: var(--space-4);
   }
   .atoms-bin-row {

@@ -328,7 +328,6 @@ export default function ActivityView() {
         <TopBar
           title={activeAgentActivity.value !== null ? "" : "Agents"}
           heading={!agentsPanelLoaded.value}
-          quiet={activeAgentActivity.value !== null}
           back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
           search={openFind}
         />
@@ -558,7 +557,6 @@ export default function ActivityView() {
               <TopBar
                 title={open !== null ? "" : "Activity"}
                 heading={open === null && activeRunError.value !== null}
-                quiet={open !== null}
                 back={{
                   label: tb ?? "Activity",
                   onClick: () => {
@@ -718,7 +716,6 @@ export default function ActivityView() {
             <TopBar
               title={open !== null ? "" : "Triggers"}
               heading={open === null && activeTriggerError.value !== null}
-              quiet={open !== null}
               back={{ label: "Triggers", onClick: () => up({ place: "activity", tab: "triggers", id: null }, true) }}
               search={openFind}
             />

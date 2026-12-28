@@ -81,20 +81,21 @@ function lazyView<P extends object = Record<string, never>>(
   });
 }
 
+const ldCss = [sheetCss, fieldCss, emptyViewCss, formControlsCss, partsCss, splitCss, listDetailCss];
 const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), [doorCss, fieldCss], "unreached");
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss, fieldCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, fieldCss, proofFieldsCss], "unreached");
-const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, actionMenuCss, splitCss, listDetailCss, waitingCss, askRowCss]);
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [...ldCss, keyValueCss, actionMenuCss, waitingCss, askRowCss]);
 const Atoms = lazyView(
   () => import("./atoms").then(m => m.readyAtoms()),
-  [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss],
+  [...ldCss, crumbsCss, draftBarCss, keyValueCss, actionMenuCss, selectionBarCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss],
 );
-const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, actionMenuCss, emptyViewCss, splitCss, listDetailCss, sitesCss]);
-const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, splitCss, listDetailCss, activityCss, inspectorCss, agentsCss]);
-const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, actionMenuCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, vaultCss, proofFieldsCss]);
+const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, partsCss, actionMenuCss, emptyViewCss, splitCss, listDetailCss, sitesCss]);
+const ActivityView = lazyView(() => import("./activity").then(m => m.default), [...ldCss, badgeCss, keyValueCss, activityCss, inspectorCss, agentsCss]);
+const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [...ldCss, badgeCss, crumbsCss, actionMenuCss, vaultCss, proofFieldsCss]);
 const You = lazyView(
   () => import("./you").then(m => m.You),
-  [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, youCss, proofFieldsCss, agentsCss],
+  [...ldCss, badgeCss, youCss, proofFieldsCss, agentsCss],
   undefined,
   undefined,
   (content, _props, state) => (
@@ -113,7 +114,7 @@ const You = lazyView(
     </>
   ),
 );
-const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, fieldCss, emptyViewCss, formControlsCss, splitCss, listDetailCss, settingsCss, proofFieldsCss]);
+const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [...ldCss, settingsCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */

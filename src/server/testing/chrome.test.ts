@@ -1,7 +1,7 @@
 // RT1, UX8: verifies Chrome discovery and CI guards across fast and full test tiers.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assertAllowedSend, chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
@@ -80,6 +80,7 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       const argsFile = join(folder, "argv.txt");
       await expect(openChrome(fake("argv", `printf '%s\\n' "$@" > "${argsFile}"; echo "bye" >&2; exit 3`))).rejects.toThrow("bye");
       const argv = readFileSync(argsFile, "utf8").split("\n");
+      expect(argv).toEqual(expect.arrayContaining(["--disable-background-networking", "--disable-component-update", "--disable-default-apps"]));
       if (process.platform === "darwin") expect(argv).toEqual(expect.arrayContaining(["--use-mock-keychain", "--disable-features=MacAppCodeSignClone"]));
     } finally {
       rmSync(folder, { recursive: true, force: true });
@@ -93,6 +94,25 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
         const limit = lines.slice(at).find(after => new RegExp(`^ {${depth}}\\}(, [\\d_]+)?\\);$`).test(after)) ?? "";
         expect([name, Number(/[\d_]+/.exec(limit)?.[0].replaceAll("_", "") ?? 5000) > START_PATIENCE]).toEqual([name, true]);
       });
+    }
+  });
+
+  test("a Chrome that is ended leaves neither its profile nor the folder of its socket, and touches no other folder", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-fake-lock-"));
+    try {
+      const end = async (socketFolder: string) => {
+        const profile = join(folder, "profile");
+        mkdirSync(profile);
+        mkdirSync(join(folder, socketFolder));
+        symlinkSync(join(folder, socketFolder, "SingletonSocket"), join(profile, "SingletonSocket"));
+        await terminateChromeProcess(Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "pipe" }), profile, "here");
+        return { profile: existsSync(profile), socketFolder: existsSync(join(folder, socketFolder)) };
+      };
+      expect(await end("com.google.Chrome.a1B2c3")).toEqual({ profile: false, socketFolder: false });
+      expect(await end("org.chromium.Chromium.a1B2c3")).toEqual({ profile: false, socketFolder: false });
+      expect(await end("com.google.Chrome")).toEqual({ profile: false, socketFolder: true });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 

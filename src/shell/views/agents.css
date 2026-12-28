@@ -59,51 +59,18 @@
 
 .agent-page {
   width: 100%;
-  max-width: var(--readable);
-  margin: 0 auto;
-  padding: var(--space-4) var(--space-4) var(--space-6);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
-.agent-page .ld-card {
-  background: var(--pane);
-}
-
-.agent-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.agent-head-row {
-  display: flex;
+.agent-page .ld-detail-title-row,
+.activity-detail .ld-detail-title-row {
   align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
 }
-
-.agent-head-row .icon {
+.agent-page .ld-detail-title-row .icon,
+.activity-detail .ld-detail-title-row .icon {
   flex: none;
   color: var(--accent-ink);
-}
-
-.agent-title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 700;
-  line-height: var(--line-height);
-  overflow-wrap: anywhere;
-}
-
-.agent-title:focus {
-  outline: none;
-}
-
-.agent-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
 }
 
 .agent-desc,
@@ -116,7 +83,7 @@
 }
 
 .agent-card {
-  background: var(--pane);
+  background: var(--ground);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
@@ -136,20 +103,8 @@
   color: var(--ink);
 }
 
-.agent-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.agent-foot-danger {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
+.agent-card .agent-sheet-heading {
   padding-top: var(--space-2);
-  border-top: var(--hairline) solid var(--line);
 }
 
 .agent-sheet-fields {

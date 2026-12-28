@@ -155,7 +155,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
     // Toggle "Show system atoms" via Columns TopBar More button.
     expect(await page!.press("More")).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await page!.press("Show system atoms")).toBe(true);
     expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     const roots = (await (await fetch(`http://127.0.0.1:${atom!.port}/api/v1/roots`, { headers: { host: `localhost:${atom!.port}`, "x-test-as": (await atom!.kernel.byUrn("user/root"))!.id } })).json()) as { atoms: { name: string; urn: string | null }[] };
@@ -179,7 +179,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect([inner.types, inner.rbac]).toEqual([true, true]);
     // FL2: toggling OFF while inside a system atom navigates calmly to /atoms and announces.
     expect(await page!.press("More")).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
     expect(await page!.press("Hide system atoms")).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".first-level") !== null && !document.querySelector(".first-level .section-heading")`)).toBe(true);
     expect(await page!.until(`(document.querySelector("[role='status']")?.textContent ?? "").includes("System atoms hidden.")`)).toBe(true);
@@ -191,7 +191,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await visit("lister", "/atoms");
     expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "registry,Bin"`)).toBe(true);
     expect(await page!.press("More")).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await page!.press("Show system atoms")).toBe(true);
     expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     const groups = await page!.evaluate<string[][]>(`[[...document.querySelectorAll(".first-level > div:first-child .col-row-name")].map(t => t.textContent), [...document.querySelectorAll(".first-level .section .col-row-name")].map(t => t.textContent)]`);
@@ -347,7 +347,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.querySelector(".atoms-phone-list .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-phone-list .empty-view .empty-sentence")`)).toBe(true);
       // MK3: a folder's About is in its More options sheet (UX11).
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
       expect(await page!.press("Info")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
       await page!.evaluate("history.back()");
@@ -434,7 +434,9 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
 
       // While a Sheet (dialog[open]) is open, ⌘⇧. is ignored.
-      expect(await page!.press("More")).toBe(true);
+      expect(await page!.press("My Atoms")).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] button')].find(b => b.textContent?.trim() === "New folder")`)).toBe(true);
       expect(await page!.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
       await nextFrames(page!);
@@ -468,7 +470,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       await page!.go(`${origin}/atoms`);
       expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
       expect(await page!.press("More")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
       expect(await page!.press("Hide system atoms")).toBe(true);
       expect(await page!.until(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
 
@@ -491,14 +493,14 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       await page!.go(`${origin}/atoms`);
       expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]') !== null && !document.querySelector(".first-level .section-heading")`)).toBe(true);
       expect(await page!.press("More")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
       expect(await page!.press("Show system atoms")).toBe(true);
       expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
       // Enter My Atoms -> More sheet includes Hide system atoms -> click hides System again.
       expect(await page!.press("My Atoms")).toBe(true);
       expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
       expect(await page!.press("More")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
       expect(await page!.press("Hide system atoms")).toBe(true);
       await nextFrames(page!);
       // Deep link to system while hidden on Phone provides a clear way back.

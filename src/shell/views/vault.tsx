@@ -15,7 +15,7 @@ import { Badge } from "../ui/badge";
 import { Banner, Button, IconButton, List, PlusIcon, Section, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
-import { VaultIcon } from "../ui/vault-icon";
+import { VaultIcon } from "../ui/folder-icon";
 import { sideBar } from "../ui/layout";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import {
@@ -157,7 +157,7 @@ function SecretInspector({
                       </Button>
                       <span class="vault-ver-remove">
                         <Button
-                          kind="quiet"
+                          kind="danger"
                           label={`Remove version ${v.version}`}
                           onClick={() => onDeleteVersion(v.version)}
                         >
@@ -234,7 +234,7 @@ function SecretInspector({
         </Section>
       </div>
 
-      <div class="vault-danger-zone">
+      <div class="ld-actions">
         <Button kind="danger" onClick={onDeleteSecret}>
           Delete secret
         </Button>
@@ -500,7 +500,7 @@ export function Vault() {
           </Banner>
         ) : null}
         {state.next !== null ? (
-          <Button kind="quiet" busy={state.loadingMore} disabled={state.loadingMore} onClick={() => void loadMore()}>
+          <Button kind="quiet" busy={state.loadingMore} onClick={() => void loadMore()}>
             Load more
           </Button>
         ) : null}

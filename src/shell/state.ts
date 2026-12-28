@@ -9,7 +9,7 @@ import { signal } from "@preact/signals";
 export function findViewTitle(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>(
-      ".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main h1.ld-detail-title",
+      ".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main h1.ld-detail-title",
     ) ??
     document.querySelector<HTMLElement>(".main .top-bar-title") ??
     document.querySelector<HTMLElement>(".main .focus-title-btn, .main .focus-title:not(:has(.focus-title-btn))")
@@ -144,11 +144,13 @@ export const settingsEntry = signal<SettingsEntryId | null>(null);
 /** Part 6b: atom IDs currently named on Home (Carry on + Away samples, <= 16) watched for live rename/Bin updates. */
 export const homeWatchedAtomIds = signal<string[]>([]);
 /**
- * Requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (PA7).
+ * Requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (PA7),
+ * or to a specific agent row/title when entering or leaving `/you/agents/<id>`.
  * State rule: set by navigation (`address.ts`); cleared when consumed or refused by `canApplyLateFocus`;
  * cleared on route transitions (`address.ts`) and sign-out (`forget()`).
  */
-export const pendingFocusListDetail = signal(false);
+export type ListDetailFocus = boolean | { kind: "agent-title" | "agent-row"; id: string };
+export const pendingFocusListDetail = signal<ListDetailFocus>(false);
 /** Part 6a: quiet update dot on Settings (administrators only while an update waits). */
 export const updateDot = signal(false);
 /** AG11: opens the global Stop all agents confirmation sheet (from You › Agents or ⌘K). */

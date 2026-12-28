@@ -18,7 +18,7 @@ import {
 import { columnsInfoOpen, infoChoice, infoOpen } from "../atoms-store";
 import { binToast, selectionTargets } from "../changing";
 import { atomsView } from "../prefs";
-import { atomsOpen } from "../state";
+import { atomsOpen, sheetOpener } from "../state";
 import { listPanelDefault } from "../ui/atoms-layout";
 import { atomsWide } from "../ui/layout";
 import { SelectionBar as BaseSelectionBar } from "../ui/selection-bar";
@@ -105,6 +105,7 @@ export function AtomsFoot() {
             onSelect: () => {
               if (a.id === "duplicate") void executeDuplicate(targets);
               else if (a.id === "move") {
+                sheetOpener.current = null;
                 actionDialog.value =
                   targets.length === 1 ? { kind: "move", target: targets[0]! } : { kind: "batch-move", targets };
               } else if (a.id === "bin") void executeMoveToBin(targets);

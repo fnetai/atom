@@ -5,9 +5,11 @@
 // `src/server/cluster.test.ts`, and `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES`
 // and `AVIOOS_TEST_CLUSTER=1`,
 // and removes the container on exit.
+// When passing `-t`, also name a test file because `bun test` exits 1 for any file with no match.
 
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { runEach, splitTestArgs } from "./cluster/run-each";
 
 /** Official PostgreSQL 17 image pinned by major version (>= 16) and immutable digest. */
 export const POSTGRES_IMAGE =
@@ -43,20 +45,18 @@ async function runChecked(cmd: string[]): Promise<{ code: number; stdout: string
 }
 
 async function main(): Promise<void> {
-  const extraArgs = process.argv.slice(2);
+  const { files, options } = splitTestArgs(process.argv.slice(2));
   const testTargets =
-    extraArgs.length > 0
-      ? extraArgs
+    files.length > 0
+      ? files
       : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/opened.test.ts", "src/server/part6a-server.test.ts", "src/server/part6b-home.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
+
+  const runFile = (env: NodeJS.ProcessEnv) => (file: string) =>
+    Bun.spawn(["bun", "run", "test", file, ...options], { stdout: "inherit", stderr: "inherit", env });
 
   // Allow reusing an explicitly provided PostgreSQL URL if the caller already has one running.
   if (process.env.AVIOOS_TEST_POSTGRES && process.env.AVIOOS_TEST_POSTGRES.trim() !== "") {
-    const child = Bun.spawn(["bun", "run", "test", ...testTargets], {
-      stdout: "inherit",
-      stderr: "inherit",
-      env: { ...process.env, AVIOOS_TEST_CLUSTER: "1" },
-    });
-    process.exit(await child.exited);
+    process.exit(await runEach(testTargets, runFile({ ...process.env, AVIOOS_TEST_CLUSTER: "1" }), () => false));
   }
 
   const dockerCheck = await runChecked(["docker", "info", "--format", "{{.ServerVersion}}"]);
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
 
   let needsCleanup = false;
   let cleanupPromise: Promise<void> | null = null;
-  let activeTestProc: ReturnType<typeof Bun.spawn> | null = null;
+  let activeTestProc: { kill(): void } | null = null;
 
   const cleanup = (): Promise<void> => {
     if (!needsCleanup) return Promise.resolve();
@@ -160,17 +160,9 @@ async function main(): Promise<void> {
         if (logs.stderr.trim()) console.error(logs.stderr.trim());
         exitCode = 1;
       } else {
-        const testProc = Bun.spawn(["bun", "run", "test", ...testTargets], {
-          stdout: "inherit",
-          stderr: "inherit",
-          env: {
-            ...process.env,
-            AVIOOS_TEST_POSTGRES: pgUrl,
-            AVIOOS_TEST_CLUSTER: "1",
-          },
-        });
-        activeTestProc = testProc;
-        exitCode = await testProc.exited;
+        const env = { ...process.env, AVIOOS_TEST_POSTGRES: pgUrl, AVIOOS_TEST_CLUSTER: "1" };
+        const run = runFile(env);
+        exitCode = await runEach(testTargets, file => (activeTestProc = run(file)), () => cleanupPromise !== null);
         activeTestProc = null;
       }
     }

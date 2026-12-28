@@ -270,7 +270,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     // FL2: System is hidden by default; toggle it on via More to verify UX16's System Section heading.
     expect(await page!.until(`document.querySelector(".top-bar [aria-label='More']") !== null`)).toBe(true);
     expect(await page!.press("More")).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await page!.press("Show system atoms")).toBe(true);
     // System heading in Columns first-level (UX16):
     expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);

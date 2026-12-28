@@ -20,6 +20,22 @@
   width: var(--space-6);
   height: var(--space-6);
 }
+.atom-kind-folder {
+  color: var(--icon-folder);
+}
+.atom-kind-data {
+  color: var(--icon-data);
+}
+.atom-kind-text {
+  color: var(--icon-text);
+}
+.atom-kind-markdown,
+.atom-kind-document {
+  color: var(--icon-md);
+}
+.atom-kind-protected {
+  color: var(--soft);
+}
 
 /* A control to press */
 .button {
@@ -650,46 +666,9 @@
   gap: var(--space-3);
   text-align: left;
 }
-/* MK8: a row that does something: its word in the accent's ink, or --danger; a field row's height */
-.row.action {
-  min-height: var(--touch);
-  padding-block: var(--space-3);
-  color: var(--accent-ink);
-}
-/* A row shown and not pressable (the folder being moved, MK6) */
-.row[aria-disabled="true"] {
-  color: var(--soft);
-  cursor: default;
-}
-.row.action.danger {
-  color: var(--danger);
-}
-.row.option {
-  cursor: pointer;
-}
-.row .spinner {
-  flex-shrink: 0;
-}
-.row.on {
-  background: var(--selected);
-}
-.row.focus {
-  background: var(--selected-row);
-  color: var(--ink);
-}
-.row.focus .row-title {
-  font-weight: 600;
-}
-.row.focus .row-detail,
-.row.focus .chevron {
-  color: var(--soft);
-}
 .row:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
-}
-.row.focus:focus-visible {
-  outline-color: var(--focus);
 }
 .row-text {
   flex: 1;
@@ -709,17 +688,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.row .kind {
-  flex: none;
-  color: var(--accent-ink);
-}
-.row.focus .kind {
-  color: var(--accent-ink);
-}
-
-.check-icon {
-  color: var(--accent-ink);
 }
 
 /* Waiting, nothing to show, who signed in */
@@ -879,12 +847,6 @@
 }
 .section-action.danger {
   color: var(--danger);
-}
-/* A top bar with nothing scrolled under it: no edge, the ground's colour */
-.top-bar.quiet {
-  background: var(--ground);
-  border-bottom-color: transparent;
-  backdrop-filter: none;
 }
 
 /* UX16: the heading of a group of rows, one style for all */

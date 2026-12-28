@@ -359,7 +359,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       // ⓘ / More -> About: the inspector, a step at the same address; back shows what is below it again.
       // MK3: a folder's About is in its More options sheet (UX11).
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
       expect(await page!.press("Info")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
@@ -444,7 +444,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-phone-list .phone-atom-row")`)).toBe(true);
       // And back from the inspector asked over it (More -> About).
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].some(t => t.textContent.trim() === "Info")`)).toBe(true);
       expect(await page!.press("Info")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);
       await page!.evaluate("history.back()");

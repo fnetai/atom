@@ -515,12 +515,17 @@ async function runShow(
     activityTitle.value = null;
     vaultSecret.value = null;
     settingsEntry.value = null;
+    const prevAgent = youAgent.value;
     const nextAgent = view.agent ?? null;
     const nextEntry = nextAgent !== null ? "agents" : (view.entry ?? null);
-    if (youAgent.value !== nextAgent) youAgentTitle.value = null;
+    if (prevAgent !== nextAgent) youAgentTitle.value = null;
     youAgent.value = nextAgent;
     youEntry.value = nextEntry;
-    if (sideBar.value && nextAgent === null && (now === 1 || fromPop)) {
+    if (nextAgent !== null && !first && focus && (!sideBar.value || !fromPop)) {
+      pendingFocusListDetail.value = { kind: "agent-title", id: nextAgent };
+    } else if (prevAgent !== null && nextAgent === null && nextEntry === "agents" && !first && focus) {
+      pendingFocusListDetail.value = { kind: "agent-row", id: prevAgent };
+    } else if (sideBar.value && (now === 1 || fromPop)) {
       pendingFocusListDetail.value = true;
     } else if (focus) {
       pendingFocusListDetail.value = false;

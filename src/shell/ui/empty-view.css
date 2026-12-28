@@ -3,6 +3,11 @@
   padding: var(--space-5) var(--space-4);
   color: var(--soft);
 }
+.pane:has(> .empty-view),
+.ld-whole-pane:has(.empty-view) {
+  display: flex;
+  flex-direction: column;
+}
 .empty-view {
   flex: 1;
   min-height: 50vh;

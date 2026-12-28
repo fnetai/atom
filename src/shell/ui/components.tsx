@@ -121,12 +121,22 @@ export function IconButton({
 /** What is cut where a top bar's title is too long: the name isolated in it (`<bdi>`), else the title itself. */
 export const TITLE_WORDS = ":is(.top-bar-title > bdi, .top-bar-title:not(:has(> bdi)))";
 
+/** Shared back link matching the phone TopBar back control (weight 400, leading chevron). */
+export function BackLink({ label, ariaLabel, onClick }: { label: string; ariaLabel?: string; onClick: () => void }) {
+  return (
+    <button class="back" type="button" onClick={onClick} aria-label={ariaLabel ?? (label === "Back" ? "Back" : `Back to ${label}`)}>
+      <Chevron left />
+      <span class="back-label">{label}</span>
+    </button>
+  );
+}
+
 /**
  * The bar at the top of a view: a way back where there is one, its title, what it does. A stack's
  * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
  * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
  */
-export function TopBar({ title, back, actions, search, quiet, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
+export function TopBar({ title, back, actions, search, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
   const barRef = useRef<HTMLElement>(null);
   const [chevronOnly, setChevronOnly] = useState(false);
   const titleText =
@@ -161,14 +171,14 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
   }, [back?.label, titleText, lead]);
 
   return (
-    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
+    <header ref={barRef} class={`top-bar${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
       <div class="top-bar-start">
         {back ? (
-          <button class="back" type="button" onClick={back.onClick} aria-label={back.label === "Back" ? "Back" : `Back to ${back.label}`}>
-            <Chevron left />
-            {/* Where it would say the title again, it says "Back"; a reader of the screen still hears where. */}
-            <span class="back-label">{back.label === titleText ? "Back" : back.label}</span>
-          </button>
+          <BackLink
+            label={back.label === titleText ? "Back" : back.label}
+            ariaLabel={back.label === "Back" ? "Back" : `Back to ${back.label}`}
+            onClick={back.onClick}
+          />
         ) : null}
       </div>
       {title === "" || title === null || title === undefined ? (
@@ -670,12 +680,31 @@ export function AtomsIcon() {
   );
 }
 
-export function FolderIcon({ plain }: { plain?: boolean } = {}) {
-  return iconSvg(<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" />, plain ? "icon" : "icon kind", 1.6, undefined, "round");
-}
+const KIND_D = {
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  data: "M9 4H8a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M15 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1",
+  text: "M6 3h8l4 4v14H6zM14 3v4h4M9 11h6M9 14h6M9 17h6",
+  markdown: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4",
+  document: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4",
+};
 
-export function DocumentIcon() {
-  return iconSvg(<path d="M7 3.5h6.5L18 8v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z M13.5 3.5V8H18" />, "icon kind", 1.6, undefined, "round");
+/** UX10: kind-coded atom sign shared across Home, Waiting, Search, Atoms, and the Bin. */
+export function AtomKindIcon({ kind, large }: { kind: "protected" | "folder" | "markdown" | "data" | "text" | "document"; large?: boolean }) {
+  return iconSvg(
+    kind === "protected" ? (
+      <>
+        <rect x="4" y="10" width="16" height="10" rx="2" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+        <circle cx="12" cy="15" r="1.25" fill="currentColor" stroke="none" />
+      </>
+    ) : (
+      <path d={KIND_D[kind]} />
+    ),
+    `atom-kind-icon atom-kind-${kind}${large ? " large" : ""}`,
+    1.7,
+    "round",
+    "round",
+  );
 }
 
 export function AlertIcon({ small }: { small?: boolean } = {}) {

@@ -12,7 +12,7 @@ export function captureSheetOpener(): { el: HTMLElement | null; rowId: string | 
   const active = document.activeElement;
   const isEl = (x: Element | null): x is HTMLElement =>
     x !== null && x !== document.body && x !== document.documentElement && x instanceof HTMLElement;
-  const el = isEl(active) ? active : isEl(remembered) ? remembered : null;
+  const el = isEl(remembered) && remembered.isConnected ? remembered : isEl(active) ? active : null;
   const rowId = el?.closest("[data-live-id]")?.getAttribute("data-live-id") ?? null;
   return { el, rowId };
 }

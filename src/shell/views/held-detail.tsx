@@ -15,11 +15,11 @@ import { announce } from "../announce";
 import { submitHeldCallAnswer } from "../held-answer";
 import { agentShown, escapeAgentWireJson } from "../../shared/agent-shown";
 import { FILE_META_KEYS, heldAtomLabel, isDefaultCreateFileField } from "../held-copy";
-import { isFolder, kindLabelOf as atomKindLabel } from "../kinds";
+import { iconKindOf, kindLabelOf as atomKindLabel } from "../kinds";
 import { nextSurvivingId } from "../live";
 import { remoteSignOut } from "../session";
 import { me } from "../state";
-import { Banner, Button, DocumentIcon, FolderIcon, Waiting as Spinner } from "../ui/components";
+import { AtomKindIcon, Banner, Button, Waiting as Spinner } from "../ui/components";
 import { Field } from "../ui/field";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
@@ -199,7 +199,7 @@ function AtomPill({ atom, fallback }: { atom?: { id: string; name: string; type:
   const label = heldAtomLabel(atom, me.value?.directory);
   return (
     <span class="held-atom-ref">
-      {isFolder(atom) ? <FolderIcon /> : <DocumentIcon />}
+      <AtomKindIcon kind={iconKindOf(atom)} />
       <bdi dir="auto">{agentShown(label)}</bdi>
     </span>
   );

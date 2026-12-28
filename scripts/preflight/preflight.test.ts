@@ -17,6 +17,7 @@ import {
   JSON_END,
   MIN_DOCKER_FREE_MB,
   parseBunTestOutput,
+  sumBunTestRuns,
   parseDockerFreeMb,
   parseFailedTests,
   parseIdleOutput,
@@ -113,6 +114,14 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(isTransientPrlctlError("PrlJob_GetResult failed")).toBe(true);
     expect(isTransientPrlctlError("GetRetCode: Invalid argument")).toBe(true);
     expect(isTransientPrlctlError("exit code 1: assertion failed")).toBe(false);
+  });
+
+  test("sumBunTestRuns adds the summaries of all runs, coloured or not", () => {
+    const run = (pass: number, fail: number, skip: number) => `bun test v1.5.0 (abc)\n\n ${pass} pass\n ${skip} skip\n ${fail} fail\nRan ${pass + fail + skip} tests\n`;
+    const plain = `$ bun run test a\n${run(82, 0, 1)}$ bun run test b\n${run(17, 2, 0)}`;
+    expect(sumBunTestRuns(plain)).toEqual({ pass: 99, fail: 2, skip: 1 });
+    expect(sumBunTestRuns(plain.replaceAll("bun test v", "\x1b[1mbun test \x1b[0mv"))).toEqual({ pass: 99, fail: 2, skip: 1 });
+    expect(sumBunTestRuns("nothing ran")).toEqual({ pass: 0, fail: 0, skip: 0 });
   });
 
   test("parseBunTestOutput extracts counts and per-file timings from both TTY and CI formats", () => {

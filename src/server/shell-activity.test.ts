@@ -504,6 +504,41 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe(askRunId);
     expect(await page.evaluate<string>(`document.title`)).toBe("deploy-ask – avioos");
     expect(await page.evaluate<boolean>(`document.querySelector(".activity-detail").textContent.includes("Open in Waiting") && document.querySelector(".activity-detail").textContent.includes("Cancel run")`)).toBe(true);
+    const runDetailLayout = await page.evaluate<{
+      hasStatusDt: boolean;
+      cancelIsDangerButton: boolean;
+      waitingIsRow: boolean;
+      actionGroupCount: number;
+      footIsLast: boolean;
+      footCount: number;
+      footOnlyDanger: boolean;
+    }>(`(() => {
+      const detail = document.querySelector(".activity-detail");
+      const dts = [...detail.querySelectorAll("dl.fields dt")].map(d => d.textContent.trim());
+      const groups = [...detail.querySelectorAll(":scope > .ld-actions")];
+      const foot = groups.at(-1);
+      const footBtns = foot ? [...foot.querySelectorAll("button")] : [];
+      const cancelBtn = footBtns.find(b => b.textContent.trim() === "Cancel run");
+      const waitingRow = [...detail.querySelectorAll(".row")].find(r => r.textContent.includes("Open in Waiting"));
+      return {
+        hasStatusDt: dts.includes("Status"),
+        cancelIsDangerButton: Boolean(cancelBtn?.classList.contains("button") && cancelBtn?.classList.contains("danger")),
+        waitingIsRow: Boolean(waitingRow),
+        actionGroupCount: groups.length,
+        footIsLast: Boolean(foot && detail.lastElementChild === foot),
+        footCount: footBtns.length,
+        footOnlyDanger: Boolean(footBtns.length === 1 && footBtns[0].classList.contains("button") && footBtns[0].classList.contains("danger")),
+      };
+    })()`);
+    expect(runDetailLayout).toEqual({
+      hasStatusDt: false,
+      cancelIsDangerButton: true,
+      waitingIsRow: true,
+      actionGroupCount: 1,
+      footIsLast: true,
+      footCount: 1,
+      footOnlyDanger: true,
+    });
 
     // Open in Waiting -> /waiting/<id>, Back returns to /activity/runs/<id>.
     expect(await page.press("Open in Waiting")).toBe(true);
@@ -722,12 +757,35 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       recentStatic: number;
       hasPause: boolean;
       hasRemove: boolean;
+      hasStatusDt: boolean;
+      pauseIsPlainBeforeFields: boolean;
+      removeIsDangerButton: boolean;
+      openInAtomsIsRow: boolean;
+      actionGroupCount: number;
+      topBeforeBody: boolean;
+      topAllPlain: boolean;
+      footIsLast: boolean;
+      footCount: number;
+      footOnlyDanger: boolean;
     }>(`(() => {
       const listRow = document.querySelector('[data-live-id="${starId}"]');
       const detail = document.querySelector(".activity-detail");
       const dts = Array.from(detail.querySelectorAll("dt"));
       const verDt = dts.find(d => d.textContent.trim() === "Version");
       const recentSec = document.querySelector('section[aria-labelledby="trigger-recent"]');
+      const fields = detail.querySelector("dl.fields");
+      const pauseBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger");
+      const removeBtn = [...detail.querySelectorAll("button")].find(b => b.textContent.trim() === "Remove trigger");
+      const atomsRow = [...detail.querySelectorAll(".row")].find(r => r.textContent.includes("Open trigger in Atoms"));
+      const groups = [...detail.querySelectorAll(":scope > .ld-actions")];
+      const topGroup = groups[0];
+      const footGroup = groups.at(-1);
+      const topBtns = topGroup ? [...topGroup.querySelectorAll("button")] : [];
+      const footBtns = footGroup ? [...footGroup.querySelectorAll("button")] : [];
+      const firstBody = detail.querySelector(":scope > dl, :scope > section");
+      const pauseBeforeFields = Boolean(
+        pauseBtn && fields && (pauseBtn.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      );
       return {
         listRowHasFinished: !!listRow && listRow.textContent.includes("Finished") && !listRow.textContent.includes("Waiting"),
         detailText: detail.textContent,
@@ -736,6 +794,16 @@ describe("Activity in the shell (AC8 to AC12)", () => {
         recentStatic: recentSec ? recentSec.querySelectorAll("li.trigger-recent-row").length : -1,
         hasPause: detail.textContent.includes("Pause trigger"),
         hasRemove: detail.textContent.includes("Remove trigger"),
+        hasStatusDt: dts.some(d => d.textContent.trim() === "Status"),
+        pauseIsPlainBeforeFields: Boolean(pauseBtn?.classList.contains("button") && pauseBtn?.classList.contains("plain") && pauseBeforeFields),
+        removeIsDangerButton: Boolean(removeBtn?.classList.contains("button") && removeBtn?.classList.contains("danger")),
+        openInAtomsIsRow: Boolean(atomsRow),
+        actionGroupCount: groups.length,
+        topBeforeBody: Boolean(topGroup && firstBody && (topGroup.compareDocumentPosition(firstBody) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+        topAllPlain: topBtns.length > 0 && topBtns.every(b => b.classList.contains("button") && b.classList.contains("plain") && !b.classList.contains("danger")),
+        footIsLast: Boolean(footGroup && detail.lastElementChild === footGroup),
+        footCount: footBtns.length,
+        footOnlyDanger: Boolean(footBtns.length === 1 && footBtns[0].classList.contains("button") && footBtns[0].classList.contains("danger")),
       };
     })()`);
     expect(detailCheck.listRowHasFinished).toBe(true);
@@ -748,6 +816,16 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(detailCheck.recentStatic).toBe(1);
     expect(detailCheck.hasPause).toBe(true);
     expect(detailCheck.hasRemove).toBe(true);
+    expect(detailCheck.hasStatusDt).toBe(false);
+    expect(detailCheck.pauseIsPlainBeforeFields).toBe(true);
+    expect(detailCheck.removeIsDangerButton).toBe(true);
+    expect(detailCheck.openInAtomsIsRow).toBe(true);
+    expect(detailCheck.actionGroupCount).toBe(2);
+    expect(detailCheck.topBeforeBody).toBe(true);
+    expect(detailCheck.topAllPlain).toBe(true);
+    expect(detailCheck.footIsLast).toBe(true);
+    expect(detailCheck.footCount).toBe(1);
+    expect(detailCheck.footOnlyDanger).toBe(true);
 
     // 2. Non-admin viewer sees NEITHER Pause/Resume NOR Remove trigger.
     await browserSignIn(page, VIEWER);
@@ -758,11 +836,35 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(viewerText).not.toContain("Resume trigger");
     expect(viewerText).not.toContain("Remove trigger");
 
-    // 3. Back as Admin: Pause -> Resume -> Remove via destructive Sheet (focus="cancel", non-submit danger button).
+    // 3. Back as Admin: Pause (keeps focus while busy, no real disabled) -> Resume -> Remove via destructive Sheet.
     await browserSignIn(page, ADMIN);
     await page.go(`${origin}/activity/triggers/${starId}`);
     expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Pause trigger")`)).toBe(true);
-    expect(await page.press("Pause trigger")).toBe(true);
+    await page.evaluate(`(() => {
+      window.__releasePause = null;
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if ((init?.method ?? "GET").toUpperCase() === "PATCH" && url.includes("/api/v1/atoms/")) {
+          window.fetch = orig;
+          const res = await orig(input, init);
+          await new Promise(r => { window.__releasePause = r; });
+          return res;
+        }
+        return orig(input, init);
+      };
+      const btn = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger");
+      btn.focus();
+      btn.click();
+    })()`);
+    expect(await page.until(`window.__releasePause !== null`)).toBe(true);
+    const pauseBusyInfo = await page.evaluate<{ disabled: boolean; busy: string | null; focusedText: string }>(`({
+      disabled: Boolean([...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger")?.disabled),
+      busy: [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger")?.getAttribute("aria-busy") ?? null,
+      focusedText: document.activeElement?.textContent?.trim() ?? "",
+    })`);
+    expect(pauseBusyInfo).toEqual({ disabled: false, busy: "true", focusedText: "Pause trigger" });
+    await page.evaluate(`window.__releasePause(); window.__releasePause = null;`);
     expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Resume trigger") && document.querySelector(".activity-status-line")?.textContent.includes("Paused")`)).toBe(true);
     expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Trigger paused.");
 
@@ -791,7 +893,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.evaluate<boolean>(`!document.querySelector(".banner.info")`)).toBe(true);
   }, 45_000);
 
-  test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale & offline deep links, and sign-out filter reset", async () => {
+  test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale deep links, offline deep link (stays offline), blocked request recovery, and sign-out filter reset", async () => {
     if (!page) return;
     await resize(page, 1280, 800, false, "light");
     await browserSignIn(page, ADMIN);
@@ -847,18 +949,34 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector("#activity-tab-runs").click()`);
     expect(await page.until(`location.pathname === "/activity" && !document.querySelector(".activity-filter-bar")`)).toBe(true);
 
-    // 5. Offline deep link keeps `/activity/runs/<id>` with failure banner and "Try again", recovering when online (AC12, UX5).
-    const retryRunId = await startRunAt("plain-wait");
+    // 5a. Offline deep link stays offline through all assertions: keeps `/activity/runs/<id>` with failure banner and "Try again" (AC12, UX5).
+    const offlineRunId = await startRunAt("plain-wait");
     await page.send("Network.enable");
     await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    try {
+      await page.evaluate(`history.pushState(null, "", "/activity/runs/${offlineRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
+      expect(await page.until(`location.pathname === "/activity/runs/${offlineRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
+      const offlineState = await page.evaluate<{ path: string; hasFailure: boolean; hasTryAgain: boolean }>(`({
+        path: location.pathname,
+        hasFailure: !!document.querySelector(".banner.failure"),
+        hasTryAgain: [...document.querySelectorAll(".banner.failure button")].some(b => b.textContent?.trim() === "Try again"),
+      })`);
+      expect(offlineState).toEqual({ path: `/activity/runs/${offlineRunId}`, hasFailure: true, hasTryAgain: true });
+    } finally {
+      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+
+    // 5b. Blocked run request keeps `/activity/runs/<id>` with failure banner and recovers on "Try again" with live connected (AC12, UX5).
+    const retryRunId = await startRunAt("plain-wait");
+    await page.send("Network.setBlockedURLs", { urls: [`*/api/v1/activity/runs/${retryRunId}*`] });
     try {
       await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
       expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
     } finally {
-      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await page.send("Network.setBlockedURLs", { urls: [] });
     }
     expect(await page.press("Try again")).toBe(true);
-    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".ld-detail-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".ld-detail-title") && document.querySelector(".ld-detail-title").textContent.includes("plain-wait")`)).toBe(true);
 
     // 6. Live admin demotion while viewing /activity/processes (403 on passive refresh) silently redirects to /activity and hides Processes (AC12).
     // Promote VIEWER temporarily to administrator, sign in as VIEWER, open /activity/processes, then demote VIEWER live!
@@ -1616,6 +1734,45 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       await p2.close();
       proxy.stop(true);
     }
+  }, 60_000);
+
+  test("UX22 UX2: phone Activity detail bar uses pane surface with bottom hairline, and Processes tab fits at 390 and 360", async () => {
+    if (!page) return;
+    await browserSignIn(page, ADMIN);
+    for (const w of [390, 360]) {
+      await resize(page, w, 844, true, "light");
+      await page.go(`${origin}/activity`);
+      expect(await page.until(`document.querySelectorAll(".segmented-tab").length === 4`)).toBe(true);
+      const fit = await page.evaluate<{ ok: boolean; sw: number; cw: number; padL: string }>(`(() => {
+        const tabs = [...document.querySelectorAll(".segmented-tab")];
+        const proc = tabs.find(t => t.textContent?.trim() === "Processes");
+        const cs = proc ? getComputedStyle(proc) : null;
+        return { ok: Boolean(proc && proc.scrollWidth <= proc.clientWidth + 0.5), sw: proc?.scrollWidth ?? 0, cw: proc?.clientWidth ?? 0, padL: cs?.paddingLeft ?? "" };
+      })()`);
+      expect([w, fit.ok, fit.sw, fit.cw, fit.padL]).toEqual([w, true, fit.sw, fit.cw, fit.padL]);
+    }
+    const wideFontFit = await page.evaluate<{ ok: boolean; sw: number; cw: number }>(`(() => {
+      const seg = document.querySelector(".segmented");
+      const prev = seg.style.fontFamily;
+      seg.style.fontFamily = '"DejaVu Sans", "Liberation Sans", Arial, sans-serif';
+      const proc = [...document.querySelectorAll(".segmented-tab")].find(t => t.textContent?.trim() === "Processes");
+      const out = { ok: Boolean(proc && proc.scrollWidth <= proc.clientWidth + 0.5), sw: proc?.scrollWidth ?? 0, cw: proc?.clientWidth ?? 0 };
+      seg.style.fontFamily = prev;
+      return out;
+    })()`);
+    expect([wideFontFit.ok, wideFontFit.sw, wideFontFit.cw]).toEqual([true, wideFontFit.sw, wideFontFit.cw]);
+
+    await resize(page, 390, 844, true, "light");
+    await page.go(`${origin}/activity/triggers/${timeTriggerId}`);
+    expect(await page.until(`document.querySelector(".activity-detail") !== null`)).toBe(true);
+    const bar = await page.evaluate<{ bg: string; borderW: string; borderC: string }>(`(() => {
+      const el = document.querySelector(".main .top-bar");
+      const cs = el ? getComputedStyle(el) : null;
+      return { bg: cs?.backgroundColor ?? "", borderW: cs?.borderBottomWidth ?? "", borderC: cs?.borderBottomColor ?? "" };
+    })()`);
+    expect(bar.borderW).not.toBe("0px");
+    expect(bar.borderC).not.toBe("rgba(0, 0, 0, 0)");
+    expect(bar.bg).not.toBe("rgb(242, 242, 247)");
   }, 60_000);
 });
 

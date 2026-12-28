@@ -198,7 +198,7 @@ export function AgentKeyRevealSheet({
         {copyBlocked ? <p class="agent-note">{AGENT_WORDS.copyFallbackHint}</p> : null}
         <div class="agent-settings-box">
           <p class="agent-sheet-heading">{AGENT_WORDS.copySettingsFor}</p>
-          <div class="agent-actions-row">
+          <div class="ld-actions">
             {(["claude-desktop", "claude-code", "generic"] as const).map(host => (
               <Button key={host} kind="plain" onClick={() => void copyHost(host)}>
                 {hostLabel(host)}

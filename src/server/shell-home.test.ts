@@ -18,6 +18,7 @@ import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
+import { installShellGlobals } from "./testing/shell-globals";
 import { start, type Started } from "./start";
 import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
@@ -1419,4 +1420,75 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       expect(fit.fitsGb, `width=${width} gb ${fit.gbSw}/${fit.gbCw}`).toBe(true);
     }
   }, 60_000);
+
+  test("UX10: Home Carry on renders markdown files with AtomKindIcon", async () => {
+    const p = page!;
+    const mdRes = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: "carry-kind.md", type: "atom.file.markdown", text: "# Hi\n" } },
+    });
+    expect(mdRes.status).toBe(201);
+    const mdId = String(mdRes.data.id);
+    await atom!.kernel.recordOpened([{ userId: adaId, atomId: mdId as Id, at: Date.now() + 240_000 }]);
+    try {
+      await resize(p, 1280, 800, false, "light");
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (await p.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+        await showPasswordSignIn(p);
+        await setInput(p, '.sign-in input[name="name"]', ADA.name);
+        await setInput(p, '.sign-in input[name="password"]', ADA.password);
+        await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+        expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      }
+      expect(await p.until(`document.querySelector('[data-carry-id="${mdId}"]') !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('[data-carry-id="${mdId}"] .atom-kind-markdown'))`)).toBe(true);
+    } finally {
+      await atom!.kernel.remove(mdId);
+    }
+  }, 60_000);
+
+  test("UX10: carryIconKind in home.tsx stays in parity with iconKindOf in kinds.ts", async () => {
+    const restore = installShellGlobals();
+    try {
+      const HOME = "../shell/views/home";
+      const KINDS = "../shell/kinds";
+      const { carryIconKind } = (await import(HOME)) as { carryIconKind: (t: string) => string };
+      const { iconKindOf } = (await import(KINDS)) as {
+        iconKindOf: (atom: { id: string; name: string; type: string; urn?: string | null }) => string;
+      };
+      const cases: Array<{ type: string; name?: string; protected?: boolean }> = [
+        { type: "atom.folder", name: "Work" },
+        { type: "atom.user.directory", name: "My Atoms" },
+        { type: "atom.custom.folder", name: "Custom" },
+        { type: "atom.file.markdown", name: "note.md" },
+        { type: "atom.file.json", name: "data.json" },
+        { type: "atom.file.yaml", name: "config.yaml" },
+        { type: "atom.file.text", name: "readme.txt" },
+        { type: "atom.file", name: "plain" },
+        { type: "atom.unknown", name: "other" },
+        // Non-protected seed roots match ("folder" in both).
+        { type: "gateway", name: "gateway" },
+        { type: "registry", name: "registry" },
+        { type: "triggers", name: "triggers" },
+        // Protected system folders intentionally differ: Home shows "folder" while Atoms shows "protected".
+        { type: "vault", name: "vault", protected: true },
+        { type: "agents", name: "agents", protected: true },
+        { type: "held", name: "held", protected: true },
+        { type: "runs", name: "runs", protected: true },
+      ];
+      for (const c of cases) {
+        const atom = { id: "a", name: c.name ?? c.type, type: c.type, urn: c.protected ? c.type : null };
+        if (c.protected) {
+          expect(carryIconKind(c.type)).toBe("folder");
+          expect(iconKindOf(atom)).toBe("protected");
+        } else {
+          expect(carryIconKind(c.type)).toBe(iconKindOf(atom));
+        }
+      }
+    } finally {
+      restore();
+    }
+  });
 });

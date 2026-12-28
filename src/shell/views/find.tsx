@@ -12,11 +12,12 @@ import { api } from "../api";
 import { askBadge } from "../asks";
 import { levels } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
-import { DIRECTORY, isFolder, kindLabelOf } from "../kinds";
+import { DIRECTORY, iconKindOf, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, way, type App } from "../state";
-import { ActivityIcon, AtomsIcon, Banner, Button, FolderIcon, HomeIcon, IconButton, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { ActivityIcon, AtomKindIcon, AtomsIcon, Banner, Button, HomeIcon, IconButton, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { FolderIcon } from "../ui/folder-icon";
 import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
 import { AgentIcon } from "../ui/agent-icon";
@@ -360,7 +361,6 @@ export function Find() {
   }
   if (trimmed !== "") {
     const pushAtom = (atom: SearchAtom, group: "atoms" | "inside" | "everywhere") => {
-      const folder = isFolder({ id: atom.id, name: atom.name, type: atom.type });
       const way = atomWay(atom, userDirs);
       const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
       const shownTitle = atomTitle(atom);
@@ -389,7 +389,7 @@ export function Find() {
             ) : null}
           </>
         ),
-        kind: folder ? "folder" : "document",
+        icon: <AtomKindIcon kind={iconKindOf({ id: atom.id, name: atom.name, type: atom.type })} />,
         open: () => go({ place: "atoms", id: atom.id }),
       });
     };

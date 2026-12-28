@@ -2,8 +2,8 @@
 // Who you are, Where you are signed in, Who works for you, and What you share, and with whom.
 // Preserves `/you/agents/<id>` for one agent's page.
 
-import type { ComponentType } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { signal } from "@preact/signals";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { go, replaceView, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
@@ -23,9 +23,10 @@ import { isFolder } from "../kinds";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
-import { me, notice, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
+import { canApplyLateFocus } from "../late-focus";
+import { findViewTitle, me, notice, openFind, pendingFocusListDetail, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
 import { Badge } from "../ui/badge";
-import { ActivityIcon, Avatar, Banner, Button, Chevron, Pane, Section, SettingsIcon, Waiting } from "../ui/components";
+import { ActivityIcon, Avatar, Banner, Button, Chevron, Section, SettingsIcon, TopBar, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { AgentIcon } from "../ui/agent-icon";
@@ -220,24 +221,26 @@ function agentPlacesText(agent: AgentSummary, myDir: string | null): string {
 }
 
 type SheetsMod = typeof import("./agent-sheets");
+type DetailMod = typeof import("./agent-detail");
 let cachedSheets: SheetsMod | null = null;
-let cachedDetail: ComponentType<{ id: string }> | null = null;
+let cachedDetailMod: DetailMod | null = null;
 
-function LazyAgentDetail({ id }: { id: string }) {
-  const [Comp, setComp] = useState<ComponentType<{ id: string }> | null>(() => cachedDetail);
+function useAgentDetailMod(needed: boolean): { mod: DetailMod | null; failed: boolean; retry: () => void } {
+  const [mod, setMod] = useState<DetailMod | null>(() => cachedDetailMod);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (cachedDetail !== null) {
-      if (Comp === null) setComp(() => cachedDetail);
+    if (!needed) return;
+    if (cachedDetailMod !== null) {
+      if (mod === null) setMod(() => cachedDetailMod);
       return;
     }
     setFailed(false);
     let gone = false;
     void import("./agent-detail").then(
       m => {
-        cachedDetail = m.AgentDetailView;
-        if (!gone) setComp(() => cachedDetail);
+        cachedDetailMod = m;
+        if (!gone) setMod(() => cachedDetailMod);
       },
       () => {
         if (!gone) setFailed(true);
@@ -246,18 +249,8 @@ function LazyAgentDetail({ id }: { id: string }) {
     return () => {
       gone = true;
     };
-  }, [attempt]);
-  if (Comp !== null) return <Comp key={id} id={id} />;
-  if (failed) {
-    return (
-      <Pane id={`you:agent:${id}`} label="Agent" main print>
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
-          {NETWORK_FAILED}
-        </Banner>
-      </Pane>
-    );
-  }
-  return <Waiting />;
+  }, [needed, attempt]);
+  return { mod, failed, retry: () => setAttempt(a => a + 1) };
 }
 
 function RemoveWaySheet({
@@ -422,14 +415,13 @@ function AddPasskeySheet({ onClose, onAdded }: { onClose: () => void; onAdded: (
 }
 
 export function You() {
-  const selectedAgent = youAgent.value;
-  if (selectedAgent !== null) return <LazyAgentDetail key={selectedAgent} id={selectedAgent} />;
   return <YouPlaces />;
 }
 
 function YouPlaces() {
   const wide = sideBar.value;
-  const selected = youEntry.value;
+  const selectedAgent = youAgent.value;
+  const selected = selectedAgent !== null ? "agents" : youEntry.value;
   const user = me.value;
   const noticeVal = notice.value;
   const agents = myAgentsList.value;
@@ -458,6 +450,40 @@ function YouPlaces() {
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [extendingAgent, setExtendingAgent] = useState<AgentSummary | null>(null);
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
+  const agentDetailSig = useMemo(() => signal<import("./agent-detail").AgentDetailSnapshot | null>(null), []);
+  const detailLoader = useAgentDetailMod(selectedAgent !== null);
+
+  // Wipe any revealed one-time key and close Extend synchronously whenever the user switches You section or agent.
+  useLayoutEffect(() => {
+    setRevealedKey(null);
+    setExtendingAgent(null);
+    const el = document.querySelector<HTMLTextAreaElement>("#agent-revealed-key");
+    if (el !== null) el.value = "";
+  }, [selected, selectedAgent]);
+
+  // Focus the agent row we came back from once the agents list has drawn (no timer); fall back if gone.
+  const focusWish = pendingFocusListDetail.value;
+  useEffect(() => {
+    if (typeof focusWish !== "object" || focusWish === null || focusWish.kind !== "agent-row") return;
+    if (selected !== "agents" || selectedAgent !== null) return;
+    if (agents === null && agentsErr === null) return;
+    pendingFocusListDetail.value = false;
+    if (
+      !canApplyLateFocus({
+        allowed: el => Boolean(el.closest(".ld-list-pane")) || el.classList.contains("top-bar-title"),
+      })
+    ) {
+      return;
+    }
+    const row = document.querySelector<HTMLElement>(`.you-agent-item[data-agent-id="${CSS.escape(focusWish.id)}"] .ld-link-row`);
+    if (row) {
+      row.focus({ preventScroll: true });
+      return;
+    }
+    (sideBar.value ? document.querySelector<HTMLElement>('.ld-list-pane [data-entry-id="agents"]') : findViewTitle())?.focus({
+      preventScroll: true,
+    });
+  }, [focusWish, selected, selectedAgent, agents, agentsErr]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -803,12 +829,26 @@ function YouPlaces() {
       icon: <AgentIcon />,
       title: "Who works for you",
       stateLine: agents !== null ? agentsStateLine(agents) : "",
-      loading: agentsLoading,
-      failed: agentsFailed,
+      loading: agentsLoading && selectedAgent === null,
+      failed: agentsFailed && selectedAgent === null,
       onRetry: () => void loadMyAgents(false),
       sentence: "An agent is a program that reads and changes atoms for you. It reaches only what you gave it, and you can stop it at any time.",
-      renderDetail: () => (
-        <>
+      ownDetailHead: selectedAgent !== null,
+      renderDetail: () =>
+        selectedAgent !== null ? (
+          detailLoader.mod !== null ? (
+            <detailLoader.mod.AgentDetailBody key={selectedAgent} id={selectedAgent} snapshot={agentDetailSig} />
+          ) : detailLoader.failed ? (
+            <div class="agent-page">
+              <Banner tone="failure" action={{ label: "Try again", onClick: detailLoader.retry }}>
+                {NETWORK_FAILED}
+              </Banner>
+            </div>
+          ) : (
+            <Waiting />
+          )
+        ) : (
+          <>
           <div class="ld-actions">
             <Button
               kind="primary"
@@ -876,8 +916,8 @@ function YouPlaces() {
               })}
             </ul>
           )}
-        </>
-      ),
+          </>
+        ),
     },
     {
       id: "shares",
@@ -996,7 +1036,30 @@ function YouPlaces() {
             ? replaceView({ place: "you", entry: id, agent: null }, {}, false)
             : go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")
         }
-        onBackToList={() => up({ place: "you", entry: null, agent: null }, true)}
+        onReselect={id => {
+          if (id === "agents" && selectedAgent !== null) {
+            up({ place: "you", entry: "agents", agent: null }, true);
+            return true;
+          }
+          return false;
+        }}
+        onBackToList={() =>
+          selectedAgent !== null
+            ? up({ place: "you", entry: "agents", agent: null }, true)
+            : up({ place: "you", entry: null, agent: null }, true)
+        }
+        phoneDetailTopBar={
+          selectedAgent !== null
+            ? () => (
+                <TopBar
+                  title=""
+                  heading={false}
+                  back={{ label: "Who works for you", onClick: () => up({ place: "you", entry: "agents", agent: null }, true) }}
+                  search={openFind}
+                />
+              )
+            : undefined
+        }
         phoneFooter={phoneFooter}
         listFooter={
           <div class="you-sign-out">
@@ -1007,6 +1070,18 @@ function YouPlaces() {
         }
         topBanner={noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
       />
+      {selectedAgent !== null && detailLoader.mod !== null ? (
+        <detailLoader.mod.AgentDetailHost
+          key={selectedAgent}
+          id={selectedAgent}
+          snapshot={agentDetailSig}
+          onRemoved={removedId => {
+            if (myAgentsList.value !== null) {
+              myAgentsList.value = myAgentsList.value.filter(a => a.id !== removedId);
+            }
+          }}
+        />
+      ) : null}
       {removingWay ? (
         <RemoveWaySheet
           way={removingWay}

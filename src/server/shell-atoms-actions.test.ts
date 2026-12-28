@@ -2365,4 +2365,79 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       });
     }
   }, 60_000);
+
+  test("UX10 UX15 PA7: Bin markdown sign, empty Bin sign & centering, and Escape from New file/folder restores focus to New", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      const mdRes = await apiAs(rootToken, "POST", "/api/v1/atoms", {
+        parent_id: w.work,
+        doc: { name: "bin-kind.md", type: "atom.file.markdown", text: "# Bin\n" },
+      });
+      expect(mdRes.status).toBe(201);
+      const mdId = mdRes.body!.id as Id;
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${mdId}`)).status).toBe(200);
+
+      // Bin row markdown icon uses --icon-md (.atom-kind-markdown), not accent override.
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.body.innerText.includes("bin-kind.md")`)).toBe(true);
+      const binIcon = await page!.evaluate<{ hasMd: boolean; color: string }>(`(() => {
+        const icon = document.querySelector(".atoms-bin-row-main .atom-kind-icon");
+        return { hasMd: Boolean(icon?.classList.contains("atom-kind-markdown")), color: icon ? getComputedStyle(icon).color : "" };
+      })()`);
+      expect(binIcon.hasMd).toBe(true);
+      expect(binIcon.color).not.toBe("rgb(0, 88, 184)");
+
+      // Empty Bin shows BinIcon (no ellipses) and is horizontally centered in its pane.
+      expect((await apiAs(rootToken, "DELETE", "/api/v1/me/bin")).status).toBe(200);
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelector(".empty-view") !== null`)).toBe(true);
+      const emptyCheck = await page!.evaluate<{ ellipses: number; dx: number }>(`(() => {
+        // The room inside the pane: the place kept for a classic scroll bar (Linux) is not part of it.
+        const pane = document.querySelector(".atoms-bin-pane");
+        const left = pane.getBoundingClientRect().left + pane.clientLeft;
+        const empty = document.querySelector(".empty-view").getBoundingClientRect();
+        return {
+          ellipses: document.querySelectorAll(".empty-sign svg ellipse").length,
+          dx: Math.abs((empty.left + empty.right) / 2 - (left + pane.clientWidth / 2)),
+        };
+      })()`);
+      expect(emptyCheck.ellipses).toBe(0);
+      expect(emptyCheck.dx).toBeLessThanOrEqual(2);
+
+      // PA7: closing New file and New folder with Escape returns focus to + New button.
+      await page!.go(`${origin}/atoms/${w.work}`);
+      for (const itemLabel of ["New file", "New folder"]) {
+        expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] button')].find(b => b.textContent?.trim() === ${JSON.stringify(itemLabel)})`)).toBe(true);
+        expect(await page!.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "New"`);
+      }
+
+      // Moving to Bin from a menu without opening a sheet does not leave a stale sheet opener for F2 Rename.
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "stale-bin.md", type: "atom.file.markdown", text: "x" } });
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "rename-target.md", type: "atom.file.markdown", text: "y" } });
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.body.innerText.includes("stale-bin.md") && document.body.innerText.includes("rename-target.md")`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("stale-bin.md"))?.querySelector('button[aria-label*="More"]') ?? [...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("stale-bin.md"))?.querySelector('button')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [data-action="bin"]')][0]`)).toBe(true);
+      expect(await page!.until(`![...document.querySelectorAll('.atoms-list-row, .col-row')].some(r => r.textContent?.includes("stale-bin.md")) && document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`(() => {
+        const el = [...document.querySelectorAll('[data-live-id]')].find(r => r.textContent?.includes("rename-target.md"));
+        if (!el) return false;
+        el.focus();
+        return document.activeElement === el;
+      })()`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
+      expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Rename") === true`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      await expectFocus(page!, `Boolean(document.activeElement?.textContent?.includes("rename-target.md"))`);
+    });
+  }, 60_000);
 });

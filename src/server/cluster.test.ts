@@ -246,7 +246,7 @@ describe.skipIf(!PG_URL)("CL5, CL9, CL10, CL14: multi-replica PostgreSQL cluster
 import { start } from ${JSON.stringify(startMod)};
 const info: string[] = [];
 const error: string[] = [];
-const settings = testSettings({
+const settings = readSettings({
   AVIOOS_STORE_FILE: process.env.TEST_STORE_FILE!,
   AVIOOS_KEY_FILE: process.env.TEST_KEY_FILE!,
   AVIOOS_CACHE: process.env.TEST_CACHE_DIR!,

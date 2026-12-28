@@ -269,7 +269,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
     expect(await p.press("More")).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await p.press("Show system atoms")).toBe(true);
     expect(await p.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
@@ -572,6 +572,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.evaluate<string>(`document.querySelector('[data-live-id="vault:service_key"]').textContent`)).toContain("v2");
 
     // 8. Attempt Remove version 1 while pinned -> Cancel focused (MK7), submitting shows exact SAID["vault.bound"] text and keeps v1!
+    expect(await p.evaluate<boolean>(`document.querySelector('button[aria-label="Remove version 1"]')?.classList.contains("danger") ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.classList.contains("sheet-cancel")`);
@@ -1080,6 +1081,57 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       expect(await p.until(`document.querySelector('.vault-list-pane [data-entry-id="${page2Name}"][aria-current]') !== null`)).toBe(true);
       await p.evaluate(`new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`);
       expect(await p.evaluate<number>(`document.querySelector(".vault-list-pane").scrollTop`)).toBe(180);
+
+      // D8 / D4: At 768x1024, Vault version rows stay wrapped cleanly without squeezing into 4 narrow lines, and .vault-danger-zone is retired.
+      expect((await apiReq("PUT", "/api/v1/vault/wrap_768_key", { cookie: adminCookie, guard: adminGuard, body: { value: "wrap-768-secret-value", current: ADMIN.password } })).status).toBe(201);
+      try {
+        await setViewport(p, 768, 1024, "light");
+        await p.go(`${origin}/vault/wrap_768_key`);
+        expect(await p.until(`document.querySelector(".vault-ver-row") !== null`)).toBe(true);
+        const vault768 = await p.evaluate<{
+          hasDangerZone: boolean;
+          hasLdActions: boolean;
+          topBeforeSection: boolean;
+          topAllPlain: boolean;
+          footIsLast: boolean;
+          footCount: number;
+          footOnlyDanger: boolean;
+          maxRowHeight: number;
+          actionsBelowInfo: boolean;
+        }>(`(() => {
+          const stack = document.querySelector(".vault-stack");
+          const topGroup = stack.querySelector(":scope > .vault-actions");
+          const footGroup = [...stack.querySelectorAll(":scope > .ld-actions")].at(-1);
+          const firstSection = stack.querySelector("section");
+          const topBtns = topGroup ? [...topGroup.querySelectorAll("button")] : [];
+          const footBtns = footGroup ? [...footGroup.querySelectorAll("button")] : [];
+          const row = document.querySelector(".vault-ver-row");
+          const info = row.querySelector(".vault-ver-info").getBoundingClientRect();
+          const actions = row.querySelector(".vault-ver-actions").getBoundingClientRect();
+          return {
+            hasDangerZone: document.querySelector(".vault-danger-zone") !== null,
+            hasLdActions: document.querySelector(".vault-stack .ld-actions .button.danger") !== null,
+            topBeforeSection: Boolean(topGroup && firstSection && (topGroup.compareDocumentPosition(firstSection) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+            topAllPlain: topBtns.length > 0 && topBtns.every(b => b.classList.contains("button") && b.classList.contains("plain") && !b.classList.contains("danger")),
+            footIsLast: Boolean(footGroup && stack.lastElementChild === footGroup),
+            footCount: footBtns.length,
+            footOnlyDanger: Boolean(footBtns.length === 1 && footBtns[0].classList.contains("button") && footBtns[0].classList.contains("danger")),
+            maxRowHeight: Math.round(row.getBoundingClientRect().height),
+            actionsBelowInfo: actions.top >= info.bottom - 1,
+          };
+        })()`);
+        expect(vault768.hasDangerZone).toBe(false);
+        expect(vault768.hasLdActions).toBe(true);
+        expect(vault768.topBeforeSection).toBe(true);
+        expect(vault768.topAllPlain).toBe(true);
+        expect(vault768.footIsLast).toBe(true);
+        expect(vault768.footCount).toBe(1);
+        expect(vault768.footOnlyDanger).toBe(true);
+        expect(vault768.actionsBelowInfo).toBe(true);
+        expect(vault768.maxRowHeight).toBeLessThanOrEqual(160);
+      } finally {
+        await apiReq("DELETE", "/api/v1/vault/wrap_768_key", { cookie: adminCookie, guard: adminGuard, body: { current: ADMIN.password } });
+      }
     } finally {
       await p.close();
       await atom!.kernel.transaction(async tx => {

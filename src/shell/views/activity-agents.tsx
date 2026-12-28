@@ -273,16 +273,19 @@ function AgentActivityDetailBody({
     bumpAgentsChanged();
     void loadAsks();
     scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, "agents", agent.id));
+    setTimeout(() => {
+      document.querySelector<HTMLElement>(".activity-detail-pane .ld-detail-title")?.focus({ preventScroll: true });
+    });
   };
 
   const isStopped = agent.stopped !== null;
 
   return (
-    <div class="activity-detail">
+    <>
       {trail_usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
       {putBackNotice ? <Banner tone={putBackNotice.tone}>{putBackNotice.text}</Banner> : null}
 
-      <div class="agent-actions-row">
+      <div class="ld-actions">
         {agent.is_owner ? (
           <Button kind="plain" onClick={() => go({ place: "you", agent: agent.id })}>
             {AGENT_WORDS.manageInYou}
@@ -290,7 +293,7 @@ function AgentActivityDetailBody({
         ) : null}
         {!isStopped ? (
           <Button
-            kind="danger"
+            kind="plain"
             onClick={() => {
               setStopErr(null);
               setStopOpen(true);
@@ -372,6 +375,50 @@ function AgentActivityDetailBody({
           {stopErr ? <Banner tone="failure">{stopErr}</Banner> : null}
         </Sheet>
       ) : null}
+    </>
+  );
+}
+
+/** An agent's head: it stands from the first moment (UX4), and what is known of the agent comes into it. */
+function AgentActivityHead({
+  agent,
+  name,
+  split,
+}: {
+  agent: ActivityAgentDetail["agent"] | null;
+  name: string;
+  split: boolean;
+}) {
+  const TitleTag = split ? "h2" : "h1";
+  const showOwner = agent !== null && !agent.is_owner && agent.owner.name;
+  return (
+    <div class="ld-detail-head">
+      <div class="ld-detail-title-row">
+        <AgentIcon />
+        <TitleTag class="ld-detail-title" tabIndex={-1}>
+          <bdi dir="auto">{name}</bdi>
+        </TitleTag>
+        {agent !== null ? (
+          <Badge tone={agent.stopped !== null ? "quiet" : "strong"} padded class="agent-pill">
+            {agent.stopped !== null ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
+          </Badge>
+        ) : null}
+      </div>
+      {agent !== null ? (
+        <>
+          <p class="activity-timing">
+            {showOwner ? (
+              <>
+                Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
+                {" · "}
+              </>
+            ) : null}
+            {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
+            {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
+          </p>
+          <p class="activity-timing agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -413,18 +460,22 @@ export function ActivityAgentsPanel({
   );
 
   const renderAgentDetail = (id: string) => {
-    if (openLoading && open?.agent.id !== id) return <Spinner />;
-    if (openErr && open?.agent.id !== id) {
-      return (
-        <div class="activity-detail">
+    const shown = open?.agent.id === id ? open : null;
+    const listed = list?.find(a => a.id === id)?.name;
+    return (
+      <div class="activity-detail">
+        <AgentActivityHead agent={shown?.agent ?? null} name={plainShown(shown?.agent.name ?? listed ?? "Agent")} split={split} />
+        {shown !== null ? (
+          <AgentActivityDetailBody key={id} detail={shown} split={split} />
+        ) : openErr && !openLoading ? (
           <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadActivityAgentDetail(id) }}>
             {openErr}
           </Banner>
-        </div>
-      );
-    }
-    if (open === null || open.agent.id !== id) return <Spinner />;
-    return <AgentActivityDetailBody key={open.agent.id} detail={open} split={split} />;
+        ) : (
+          <Spinner />
+        )}
+      </div>
+    );
   };
 
   const toEntry = (ag: ActivityAgentSummary): ListDetailEntry<string> => ({
@@ -434,6 +485,7 @@ export function ActivityAgentsPanel({
     title: plainShown(ag.name),
     titleContent: <bdi dir="auto">{plainShown(ag.name)}</bdi>,
     stateLine: agentListDetail(ag),
+    ownDetailHead: true,
     renderDetail: () => renderAgentDetail(ag.id),
   });
 
@@ -447,35 +499,10 @@ export function ActivityAgentsPanel({
           icon: <AgentIcon />,
           title: open?.agent.id === openId ? plainShown(open.agent.name) : "Agent",
           titleContent: open?.agent.id === openId ? <bdi dir="auto">{plainShown(open.agent.name)}</bdi> : "Agent",
+          ownDetailHead: true,
           renderDetail: () => renderAgentDetail(openId),
         }
       : null;
-
-  const renderAgentHead = (entry: ListDetailEntry<string>) => {
-    if (open === null || open.agent.id !== entry.id) return null;
-    const { agent } = open;
-    const showOwner = !agent.is_owner && agent.owner.name;
-    const isStopped = agent.stopped !== null;
-    return (
-      <>
-        <p class="activity-timing">
-          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
-            {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
-          </Badge>
-          {" "}
-          {showOwner ? (
-            <>
-              Owner: <bdi dir="auto">{plainShown(personLabelOf(agent.owner.name!))}</bdi>
-              {" · "}
-            </>
-          ) : null}
-          {agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed}
-          {agent.until ? ` · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}` : ""}
-        </p>
-        <p class="activity-timing agent-reads-line">{AGENT_WORDS.aboutReads(agent.reads_30d)}</p>
-      </>
-    );
-  };
 
   const wholeState =
     err && openId === null ? (
@@ -502,7 +529,6 @@ export function ActivityAgentsPanel({
       }}
       onBackToList={() => up({ place: "activity", tab: "agents", id: null }, true)}
       phoneDetailTopBar={() => null}
-      renderHead={renderAgentHead}
       topBanner={topBannerNode}
       wholeState={wholeState}
       empty={

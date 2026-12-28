@@ -19,7 +19,6 @@ import {
   formatPrSummaryLine,
   isTransientPrlctlError,
   MIN_DOCKER_FREE_MB,
-  parseBunTestOutput,
   parseDockerFreeMb,
   parseLaunchServicesCheckOutput,
   parsePreflightArgs,
@@ -30,6 +29,7 @@ import {
   type PreflightOptions,
   type PreflightOs,
   type PreflightReport,
+  sumBunTestRuns,
 } from "./lib";
 
 const REPO_ROOT = process.env.ATOM_PREFLIGHT_REPO_ROOT ? resolve(process.env.ATOM_PREFLIGHT_REPO_ROOT) : resolve(import.meta.dir, "..", "..");
@@ -391,7 +391,8 @@ async function runGatedClusterLeg(mode: "pg" | "cluster"): Promise<GatedLegResul
       : ["run", "test:cluster"];
   process.stderr.write(`[${mode}] running bun ${args.join(" ")}...\n`);
   const res = await runSimple(["bun", ...args], { streamStderr: true, trackChild: true });
-  const parsed = parseBunTestOutput(`${res.stdout}\n${res.stderr}`);
+  // Each file runs in a process of its own (`scripts/cluster/run-each.ts`), so there is one summary per file.
+  const parsed = sumBunTestRuns(`${res.stdout}\n${res.stderr}`);
   return {
     name: mode,
     ok: res.code === 0,

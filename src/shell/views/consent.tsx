@@ -2,6 +2,7 @@
 // not at all. It is the shell's, never the app's frame's.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { asShown } from "../announce";
 import { nameOf } from "../names";
 import { openIn, refuseOpening } from "../opening";
 import { asking, me, type App, type AtomSeen, type OpenMode } from "../state";
@@ -139,7 +140,9 @@ export function Consent({
     asking.value = null;
   };
 
-  const parentLabel = parent ? nameOf(parent) : "";
+  // MK13: a name is someone's text; it never turns or joins the words that say how far the yes reaches.
+  const parentLabel = parent ? asShown(nameOf(parent)) : "";
+  const atomLabel = asShown(atom.name);
   const isMyAtomsParent = parent !== undefined && parent.id === me.value?.directory;
   const parts: string[] = [];
   if (addedGrants && addedGrants.length > 0) {
@@ -186,8 +189,8 @@ export function Consent({
   );
 
   return (
-    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} titleHidden focus="cancel" onClose={close} actions={actions}>
-      <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
+    <Sheet title={`Let ${asWords(app.name)} into ${atomLabel}?`} titleHidden focus="cancel" onClose={close} actions={actions}>
+      <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atomLabel}”?`}</h2>
       <div ref={statusRef} class="consent-status" role="status" aria-live="polite">
         {changedText ? (
           <div class="banner info">

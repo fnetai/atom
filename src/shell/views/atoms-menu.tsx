@@ -264,11 +264,11 @@ function toMenuGroups(
       danger: item.danger,
       dataAction: item.id,
       onSelect: () => {
-        if (item.id === "rename" || item.id === "move" || item.id === "bin") sheetOpener.current = opener ?? null;
         void runAtomAction(item.id, targets, {
           onAbout,
           fromInspector: opener?.dataset.liveId === "inspector:actions",
           inFolderPane,
+          opener: opener ?? null,
         });
       },
       ...(item.openWith !== undefined && item.openWith.length >= 2
@@ -537,6 +537,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
 }
 
 export interface AtomsOptionsSheetProps {
+  anchorEl?: HTMLElement | null;
   onClose: () => void;
   onAbout?: () => void;
   showAbout?: boolean;
@@ -546,8 +547,9 @@ export interface AtomsOptionsSheetProps {
   onBin?: () => void;
 }
 
-/** Desktop & Tablet options sheet: ordering (Name / Changed / Kind) + Show/Hide system atoms. */
+/** Desktop & Tablet anchored ActionMenu, Phone bottom action sheet: ordering (Name / Changed / Kind), Bin, and options. */
 export function AtomsOptionsSheet({
+  anchorEl = null,
   onClose,
   onAbout,
   showAbout,
@@ -556,6 +558,8 @@ export function AtomsOptionsSheet({
   onLeaveFocus,
   onBin,
 }: AtomsOptionsSheetProps) {
+  const wide = atomsWide.value;
+  if (wide && anchorEl === null) return null;
   const order = atomsOrder.value;
   const shown = showSystemAtoms.value;
   const orderLabel = (by: AtomsOrder["by"], base: string) => {
@@ -564,93 +568,58 @@ export function AtomsOptionsSheet({
   };
   const changedLabel =
     order.by === "changed" ? `Last changed (${order.dir === "desc" ? "newest first" : "oldest first"})` : "Last changed";
+  const optionItems: ActionMenuGroup["items"] = [
+    ...(onFocus
+      ? [{ id: "focus", label: "Focus", onSelect: onFocus }]
+      : onLeaveFocus
+        ? [{ id: "leave-focus", label: "Leave Focus", onSelect: onLeaveFocus }]
+        : []),
+    ...(onSelect ? [{ id: "select", label: "Select", onSelect }] : []),
+    ...(showAbout && onAbout ? [{ id: "info", label: "Info", onSelect: onAbout }] : []),
+    {
+      id: "system",
+      label: shown ? "Hide system atoms" : "Show system atoms",
+      onSelect: () => {
+        void setShowSystemAtoms(!shown);
+      },
+    },
+  ];
+  const groups: ActionMenuGroup[] = [
+    {
+      id: "order",
+      heading: "Order by",
+      items: [
+        { id: "order-name", label: orderLabel("name", "Name"), radio: true, checked: order.by === "name", onSelect: () => changeOrder("name") },
+        { id: "order-changed", label: changedLabel, radio: true, checked: order.by === "changed", onSelect: () => changeOrder("changed") },
+        { id: "order-kind", label: orderLabel("kind", "Kind"), radio: true, checked: order.by === "kind", onSelect: () => changeOrder("kind") },
+      ],
+    },
+    ...(onBin ? [{ id: "bin", items: [{ id: "open-bin", label: "Bin", icon: wide ? <BinIcon /> : undefined, onSelect: onBin }] }] : []),
+    { id: "options", items: optionItems },
+  ];
   return (
-    <Sheet title="Options" titleHidden cancel="Cancel" onClose={onClose}>
-      <div class="sheet-group">
-        <h3 class="section-heading">Order by</h3>
-        <List label="Order by" inset>
-          <Row
-            title={orderLabel("name", "Name")}
-            checked={order.by === "name"}
-            onClick={() => {
-              onClose();
-              changeOrder("name");
-            }}
-          />
-          <Row
-            title={changedLabel}
-            checked={order.by === "changed"}
-            onClick={() => {
-              onClose();
-              changeOrder("changed");
-            }}
-          />
-          <Row
-            title={orderLabel("kind", "Kind")}
-            checked={order.by === "kind"}
-            onClick={() => {
-              onClose();
-              changeOrder("kind");
-            }}
-          />
-        </List>
-      </div>
-      {onBin ? (
-        <List label="Bin" inset>
-          <Row
-            title="Bin"
-            icon={<BinIcon />}
-            onClick={() => {
-              onClose();
-              onBin();
-            }}
-          />
-        </List>
-      ) : null}
-      <List label="Atoms options" inset>
-        {onFocus ? (
-          <Row
-            title="Focus"
-            onClick={() => {
-              onClose();
-              onFocus();
-            }}
-          />
-        ) : onLeaveFocus ? (
-          <Row
-            title="Leave Focus"
-            onClick={() => {
-              onClose();
-              onLeaveFocus();
-            }}
-          />
-        ) : null}
-        {onSelect ? (
-          <Row
-            title="Select"
-            onClick={() => {
-              onClose();
-              onSelect();
-            }}
-          />
-        ) : null}
-        {showAbout && onAbout ? (
-          <Row
-            title="Info"
-            onClick={() => {
-              onAbout();
-              onClose();
-            }}
-          />
-        ) : null}
-        <Row
-          title={shown ? "Hide system atoms" : "Show system atoms"}
-          onClick={() => {
-            onClose();
-            void setShowSystemAtoms(!shown);
-          }}
-        />
-      </List>
-    </Sheet>
+    <ActionMenu
+      label="More"
+      anchor={wide ? { el: anchorEl! } : "phone"}
+      phoneHeader={{ title: "More" }}
+      groups={groups}
+      onClose={(restore, reason) => {
+        onClose();
+        if (restore) {
+          const focusBack = () => {
+            const target = anchorEl?.isConnected
+              ? anchorEl
+              : !wide
+                ? document.querySelector<HTMLElement>('.top-bar button[aria-label="More"]')
+                : null;
+            target?.focus({ preventScroll: true });
+          };
+          if (wide) focusBack();
+          else setTimeout(focusBack);
+        } else if (reason === "anchor-gone") {
+          focusRow(null);
+        }
+      }}
+    />
   );
 }

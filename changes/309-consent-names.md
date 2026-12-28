@@ -1,0 +1,1 @@
+- The question whether an app may use your atoms shows names the same way as the rest of avioos.

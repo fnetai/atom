@@ -12,7 +12,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressFindKey, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -356,7 +356,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       const opt = document.querySelector('[role="option"]');
       return {
         detail: opt?.querySelector(".row-detail")?.textContent?.trim() ?? "",
-        hasKindIcon: Boolean(opt?.querySelector("svg.icon.kind")),
+        hasKindIcon: Boolean(opt?.querySelector("svg.atom-kind-icon")),
       };
     })()`);
     expect(reportRow).toEqual({ detail: "Document · My Atoms › Work", hasKindIcon: true });
@@ -368,7 +368,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Work")`)).toBe(true);
     const workRow = await page!.evaluate<{ detail: string; hasKindIcon: boolean }>(`(() => {
       const opt = [...document.querySelectorAll('[role="option"]')].find(e => e.querySelector(".row-title")?.textContent?.trim() === "Work");
-      return { detail: opt?.querySelector(".row-detail")?.textContent?.trim() ?? "", hasKindIcon: Boolean(opt?.querySelector("svg.icon.kind")) };
+      return { detail: opt?.querySelector(".row-detail")?.textContent?.trim() ?? "", hasKindIcon: Boolean(opt?.querySelector("svg.atom-kind-icon")) };
     })()`);
     expect(workRow).toEqual({ detail: "Folder · My Atoms", hasKindIcon: true });
 
@@ -830,4 +830,23 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(kept.search).toBe("");
     for (const leaked of ["lantern", "compas", "harbor"]) expect(kept.stored).not.toContain(leaked);
   }, 30_000);
+
+  test("UX10: Search renders markdown files with AtomKindIcon", async () => {
+    const md = await atom!.kernel.create({
+      parent_id: ids.work!,
+      doc: { name: "find-kind-unique.md", type: "atom.file.markdown", text: "# Search\n" },
+    });
+    try {
+      await page!.go(`${origin}/`);
+      expect(await page!.until(`document.querySelector(".shell") !== null`)).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      await typeInFind("find-kind-unique");
+      expect(await page!.until(`document.body.innerText.includes("find-kind-unique.md")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`Boolean(document.querySelector('[aria-labelledby="find-group-atoms"] .atom-kind-markdown'))`)).toBe(true);
+      await key("Escape");
+    } finally {
+      await atom!.kernel.remove(md.id);
+    }
+  }, 60_000);
 });

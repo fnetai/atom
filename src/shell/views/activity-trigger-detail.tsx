@@ -16,7 +16,7 @@ import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
 import { focusViewTitle, scheduleRefresh } from "../live";
 import { activity, activityTitle, me, notice, openFind } from "../state";
-import { AlertIcon, Banner, List, LiveBanner, Section, TopBar } from "../ui/components";
+import { AlertIcon, Banner, Button, List, LiveBanner, Section, TopBar } from "../ui/components";
 import { Row } from "../ui/row";
 import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
@@ -148,7 +148,6 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
     setRemoveError(outcome.text);
   };
 
-  const statusLabel = item.kind === "invalid" ? "Cannot be used" : item.off ? "Paused" : "On";
   const last = item.last;
   const lastInfo = last ? effectiveFiringInfo(last) : null;
   const lastWhy = last ? whySentence(last.why) : null;
@@ -175,10 +174,18 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
       <div class="activity-detail">
         {last?.missed === true ? <Banner tone="info">Some earlier changes may have been missed.</Banner> : null}
 
+        {item.can_edit === true ? (
+          <div class="ld-actions">
+            <Button kind="plain" busy={pauseBusy} onClick={() => void handleTogglePause()}>
+              {item.off ? "Resume trigger" : "Pause trigger"}
+            </Button>
+          </div>
+        ) : null}
+        {pauseError ? <Banner tone="failure">{pauseError}</Banner> : null}
+
           <KeyValue
             look="rows"
             entries={[
-              { key: "status", label: "Status", value: <>{statusLabel}</> },
               item.runs ? { key: "flow", label: "Flow", value: <bdi dir="auto">{plainShown(item.runs.flow)}</bdi> } : null,
               item.runs ? { key: "entry", label: "Package", value: <bdi dir="auto">{plainShown(item.runs.entry)}</bdi> } : null,
               item.runs
@@ -245,20 +252,6 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
             ]}
           />
 
-          {pauseError ? <Banner tone="failure">{pauseError}</Banner> : null}
-
-          {item.can_edit === true ? (
-            <List label="Trigger actions" inset>
-              <Row
-                action="accent"
-                title={item.off ? "Resume trigger" : "Pause trigger"}
-                waiting={pauseBusy}
-                disabled={pauseBusy}
-                onClick={() => void handleTogglePause()}
-              />
-            </List>
-          ) : null}
-
           {last?.came === "waiting" && last.run ? (
             <List label="Trigger run" inset>
               <Row
@@ -313,9 +306,11 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
           ) : null}
 
         {item.can_delete === true ? (
-          <List label="Remove trigger" inset>
-            <Row action="danger" title="Remove trigger" onClick={openRemove} />
-          </List>
+          <div class="ld-actions">
+            <Button kind="danger" onClick={openRemove}>
+              Remove trigger
+            </Button>
+          </div>
         ) : null}
       </div>
 

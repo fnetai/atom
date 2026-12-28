@@ -44,6 +44,8 @@ export interface ListDetailEntry<K extends string> {
   trailingAction?: ComponentChildren;
   /** Accessible label for the child `<ul>` of a group entry. */
   groupLabel?: string;
+  /** When true, `renderDetail` renders its own `.ld-detail-head` and title. */
+  ownDetailHead?: boolean;
   renderDetail: () => ComponentChildren;
 }
 
@@ -95,6 +97,7 @@ export function ListDetail<K extends string>({
   renderHead,
   selectedId,
   onSelect,
+  onReselect,
   onBackToList,
   phoneRootBack,
   phoneFooter,
@@ -133,6 +136,8 @@ export function ListDetail<K extends string>({
   renderHead?: (entry: ListDetailEntry<K>) => ComponentChildren;
   selectedId: K | null;
   onSelect: (id: K, replace?: boolean) => void;
+  /** Called on wide Enter when the already-active entry is chosen; return true to suppress focus moving to detail. */
+  onReselect?: (id: K) => boolean | void;
   onBackToList: () => void;
   phoneRootBack?: { label: string; onClick: () => void };
   phoneFooter?: ComponentChildren;
@@ -196,7 +201,7 @@ export function ListDetail<K extends string>({
   // Reload & Back focus recovery using the shared late-focus rule (PA7, UX4).
   const wantFocus = pendingFocusListDetail.value;
   useEffect(() => {
-    if (!wide || !wantFocus || deferFocus || activeId === null) return;
+    if (!wide || wantFocus !== true || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
     if (
       !canApplyLateFocus({
@@ -248,7 +253,7 @@ export function ListDetail<K extends string>({
   };
 
   const focusDetail = () => {
-    detailTitleRef.current?.focus({ preventScroll: true });
+    (detailTitleRef.current ?? detailRef.current?.querySelector<HTMLElement>(".ld-detail-title"))?.focus({ preventScroll: true });
   };
 
   const selectEntry = (id: K, replace = false) => {
@@ -280,8 +285,12 @@ export function ListDetail<K extends string>({
         return;
       }
       if (wide) {
-        if (chosen.entry.id !== activeId) selectEntry(chosen.entry.id, false);
-        setTimeout(() => focusDetail());
+        if (chosen.entry.id !== activeId) {
+          selectEntry(chosen.entry.id, false);
+          setTimeout(() => focusDetail());
+        } else if (onReselect?.(chosen.entry.id) !== true) {
+          setTimeout(() => focusDetail());
+        }
       } else {
         selectEntry(chosen.entry.id, false);
       }
@@ -357,7 +366,6 @@ export function ListDetail<K extends string>({
         <TopBar
           title={phoneTitleInBody ? "" : (active.titleContent ?? active.title)}
           heading={!phoneTitleInBody}
-          quiet={phoneTitleInBody}
           back={{ label: placeTitle, onClick: onBackToList }}
           search={openFind}
         />
@@ -376,7 +384,7 @@ export function ListDetail<K extends string>({
         >
           <div class="ld-detail-inner" data-ld-detail={active.id} ref={detailRef}>
             {topBanner}
-            {phoneTitleInBody ? (
+            {active.ownDetailHead ? null : phoneTitleInBody ? (
               renderDetailHead(active, true)
             ) : renderHead !== undefined ? (
               renderHead(active)
@@ -617,7 +625,7 @@ export function ListDetail<K extends string>({
           {active !== null ? (
             <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
-              {renderDetailHead(active, false)}
+              {active.ownDetailHead ? null : renderDetailHead(active, false)}
               {renderDetailBody(active)}
             </div>
           ) : detailEmpty !== undefined ? (
