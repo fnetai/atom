@@ -49,8 +49,8 @@ interface CarryOnPartState {
 }
 
 /** Today's date formatted in the shell's English locale with the browser's regional order. */
-export function todayTitle(now = new Date()): string {
-  return new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: "long" }).format(now);
+export function todayTitle(now = new Date(), compact = false): string {
+  return new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: compact ? "short" : "long" }).format(now);
 }
 
 /** Local start of yesterday in epoch ms, used for `GET /api/v1/me/home?since=`. */
@@ -323,8 +323,8 @@ export function Home() {
     );
   };
 
-  const title = todayTitle();
   const wide = sideBar.value;
+  const title = todayTitle(new Date(), !wide);
   // Wait for every lazy section the first payload needs (or its load failure) so Carry on never jumps on first paint,
   // then latch ready so live arrivals on a scrolled Home anchor smoothly without unmounting the page (AS14).
   const partsReady =
@@ -399,7 +399,6 @@ export function Home() {
   }, []);
 
   const canNewNote = ready && homeError === null && !showFirstDay && startInfo.can_create && directory !== null;
-  const showConnectAgent = ready && homeError === null && !showFirstDay && !startInfo.has_agent;
 
   return (
     <>
@@ -426,13 +425,6 @@ export function Home() {
       <Pane id="home" label={title} main print paneRef={paneRef}>
         <div class={showAway ? "home has-away" : "home"}>
           <LiveBanner />
-          {showConnectAgent ? (
-            <div class="home-actions">
-              <Button kind="plain" onClick={() => openSheet("agent")}>
-                Connect an agent
-              </Button>
-            </div>
-          ) : null}
 
           {recState.Comp !== null && recState.items.length > 0 ? (
             <recState.Comp
@@ -543,6 +535,11 @@ export function Home() {
                       {directory !== null ? (
                         <Button kind="plain" onClick={() => go({ place: "atoms", id: directory })}>
                           Open My Atoms
+                        </Button>
+                      ) : null}
+                      {!startInfo.has_agent ? (
+                        <Button kind="plain" onClick={() => openSheet("agent")}>
+                          Connect an agent
                         </Button>
                       ) : null}
                       <Button kind="quiet" onClick={() => openActivity("runs")}>

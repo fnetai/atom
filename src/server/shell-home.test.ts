@@ -709,7 +709,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       ).toBe(true);
 
       // Blocked home-sheets JS chunk: New note recovers when unblocked; Connect an agent is hidden while an agent is connected.
-      expect(await p2.evaluate<boolean>(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
+      expect(await p2.evaluate<boolean>(`[...document.querySelectorAll(".home button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
       blockedChunks.add("sheets");
       expect(await p2.press("New note")).toBe(true);
       expect(await p2.until(`Boolean(document.querySelector(".banner.failure"))`)).toBe(true);
@@ -785,7 +785,16 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       await setInput(p3, '.sign-in input[name="name"]', "Bob");
       await setInput(p3, '.sign-in input[name="password"]', bobPassword);
       await p3.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
-      expect(await p3.until(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+      expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+      expect(
+        await p3.evaluate<Array<{ text: string; kind: string }>>(
+          `[...document.querySelectorAll(".home-empty-day .home-foot button")].map(b => ({ text: b.textContent.trim(), kind: b.classList.contains("plain") ? "plain" : b.classList.contains("quiet") ? "quiet" : "other" }))`,
+        ),
+      ).toEqual([
+        { text: "Open My Atoms", kind: "plain" },
+        { text: "Connect an agent", kind: "plain" },
+        { text: "All activity", kind: "quiet" },
+      ]);
 
       holdNewFileFail = true;
       expect(await p3.press("New note")).toBe(true);
@@ -1306,14 +1315,15 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     ).toBeLessThanOrEqual(3);
     expect(after.scrollTop).toBeGreaterThan(0);
 
-    // Connect an agent is hidden while Ada has live agents, and returns once the last agent is removed.
-    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
+    // Connect an agent is never drawn on Home on a day with content, even after the last agent is removed.
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
     const liveAgents = ((await apiReq("GET", "/api/v1/me/agents", { cookie: adaCookie })).data.agents as Array<{ id: string }>) ?? [];
     for (const a of liveAgents) {
       expect((await apiReq("DELETE", `/api/v1/me/agents/${a.id}`, { cookie: adaCookie, guard: adaGuard, body: { current: ADA.password } })).status).toBe(200);
     }
     await p.go(`${origin}/`);
-    expect(await p.until(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-home-part="carry-on"]') !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
 
     // Standing at the top (above Waiting) keeps scrollTop === 0 when Waiting grows/shrinks; 2-line Carry-on names on phone & bigger text.
     const longNoteRes = await apiReq("POST", "/api/v1/atoms", {
@@ -1342,5 +1352,28 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     })()`);
     expect(twoLineBig).toEqual({ overflow: false, clamp: "2" });
     await p.evaluate(`document.documentElement.style.fontSize = ""`);
+
+    // Phone Home uses a short month so the longest weekday + month fits beside New note and Search at 390 and 360.
+    for (const width of [390, 360]) {
+      await resize(p, width, 844, true, "light");
+      const fit = await p.evaluate<{ live: string; fitsUs: boolean; fitsGb: boolean; endCount: number; usSw: number; usCw: number; gbSw: number; gbCw: number }>(`(() => {
+        const t = document.querySelector(".home-title");
+        const live = t.textContent.trim();
+        const endCount = document.querySelectorAll(".top-bar-end button").length;
+        const orig = t.textContent;
+        t.textContent = "Wednesday, Sep 30";
+        const usSw = t.scrollWidth;
+        const usCw = t.clientWidth;
+        t.textContent = "Wednesday, 30 Sept";
+        const gbSw = t.scrollWidth;
+        const gbCw = t.clientWidth;
+        t.textContent = orig;
+        return { live, fitsUs: usSw <= usCw + 0.5, fitsGb: gbSw <= gbCw + 0.5, endCount, usSw, usCw, gbSw, gbCw };
+      })()`);
+      expect(fit.live).not.toMatch(/\b(January|February|March|April|August|September|October|November|December)\b/);
+      expect(fit.endCount).toBe(2);
+      expect(fit.fitsUs, `width=${width} us ${fit.usSw}/${fit.usCw}`).toBe(true);
+      expect(fit.fitsGb, `width=${width} gb ${fit.gbSw}/${fit.gbCw}`).toBe(true);
+    }
   }, 60_000);
 });
