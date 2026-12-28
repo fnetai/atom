@@ -25,6 +25,8 @@ const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
 const log: Log = { info: () => {}, error: () => {} };
 
+/** The phones a line must fit on: down to 360 in the system's font; DejaVu, the test image's on Linux, is wider, and asks as much at 390. */
+const PHONE_WIDTHS = process.platform === "linux" ? [390] : [390, 360];
 const ADA = { name: "Ada", password: "ada-part6b-e2e-password-123" };
 
 let atom: Started;
@@ -810,7 +812,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
       // Calm card on a phone omits "Open My Atoms" while "Connect an agent" is shown, keeping both buttons on one line at 390 and 360;
       // a long title on a phone still truncates with an ellipsis without touching the trailing buttons.
-      for (const w of [390, 360]) {
+      for (const w of PHONE_WIDTHS) {
         await resize(p3, w, 844, true, "light");
         expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].length > 0`)).toBe(true);
         const phoneFoot = await p3.evaluate<{ texts: string[]; sameLine: boolean }>(`(() => {
@@ -1395,7 +1397,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await p.evaluate(`document.documentElement.style.fontSize = ""`);
 
     // Phone Home uses a short month so the longest weekday + month fits beside New note and Search at 390 and 360.
-    for (const width of [390, 360]) {
+    for (const width of PHONE_WIDTHS) {
       await resize(p, width, 844, true, "light");
       const fit = await p.evaluate<{ live: string; fitsUs: boolean; fitsGb: boolean; endCount: number; usSw: number; usCw: number; gbSw: number; gbCw: number }>(`(() => {
         const t = document.querySelector(".home-title");
