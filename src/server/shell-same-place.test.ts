@@ -301,8 +301,32 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.endsWith("/api/v1/bin")) {
-            if (sessionStorage.getItem("shared-bin") === "fail") {
+            const mode = sessionStorage.getItem("shared-bin");
+            if (mode === "fail") {
               return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            if (mode === "hold") {
+              return new Promise(resolve => {
+                window.__releaseSharedBin = () => resolve(new Response(JSON.stringify({
+                  entries: [{
+                    id: "shared-bin-align",
+                    owner_id: null,
+                    was_owner: null,
+                    by: null,
+                    from_parent: null,
+                    name: "SharedAlign.txt",
+                    root_id: "SharedAlignRoot",
+                    root_type: "atom.file.text",
+                    deleted_at: new Date(Date.now() - 86_400_000).toISOString(),
+                    expires_at: new Date(Date.now() + 29 * 86_400_000).toISOString(),
+                    atoms: 1,
+                    bytes: 10,
+                    share_count: 0,
+                  }],
+                  next: null,
+                  usage: { entries: 1, bytes: 10, max_entries: 1000, max_bytes: 1000000 },
+                }), { status: 200, headers: { "content-type": "application/json" } }));
+              });
             }
             return new Response(JSON.stringify({
               entries: [{
@@ -380,7 +404,8 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
           await p.evaluate(`sessionStorage.removeItem("own-bin")`);
         }
 
-        // 1f: empty own Bin while shared Bin failed shows the single line, not a tall empty view.
+        // 1f: empty own Bin while shared Bin failed shows the single line, not a tall empty view;
+        // pressing Try again keeps the shared section with Waiting, keeps own line steady, and keeps focus off body.
         if (w === 1280) {
           await p.evaluate(`sessionStorage.setItem("own-bin", "empty"); sessionStorage.setItem("shared-bin", "fail");`);
           try {
@@ -388,6 +413,36 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
             expect(await p.until(`document.querySelector(".atoms-bin-section .empty") !== null && document.querySelector(".banner.failure") !== null`)).toBe(true);
             expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(0);
             expect(await p.evaluate<string>(`document.querySelector(".atoms-bin-section .empty").textContent`)).toBe("Your Bin is empty.");
+            const ownRectBefore = await p.evaluate<{ top: number; height: number }>(`(() => { const r = document.querySelector('[data-bin-section="me"] .empty').getBoundingClientRect(); return { top: Math.round(r.top), height: Math.round(r.height) }; })()`);
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "hold"); window.__releaseSharedBin = null;`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="admin"] .banner.failure button')`, { focus: true })).toBe(true);
+            expect(await p.until(`typeof window.__releaseSharedBin === "function"`)).toBe(true);
+            const during = await p.evaluate<{ hasShared: boolean; hasWaiting: boolean; emptyViews: number; top: number; height: number; focusOnBody: boolean; focusInShared: boolean }>(`(() => {
+              const sec = document.querySelector('[data-bin-section="admin"]');
+              const r = document.querySelector('[data-bin-section="me"] .empty')?.getBoundingClientRect();
+              const a = document.activeElement;
+              return {
+                hasShared: sec !== null,
+                hasWaiting: sec?.querySelector(".waiting") !== null,
+                emptyViews: document.querySelectorAll(".empty-view").length,
+                top: r ? Math.round(r.top) : -1,
+                height: r ? Math.round(r.height) : -1,
+                focusOnBody: a === document.body || a === document.documentElement || a === null,
+                focusInShared: sec !== null && sec.contains(a),
+              };
+            })()`);
+            expect(during).toEqual({
+              hasShared: true,
+              hasWaiting: true,
+              emptyViews: 0,
+              top: ownRectBefore.top,
+              height: ownRectBefore.height,
+              focusOnBody: false,
+              focusInShared: true,
+            });
+            await p.evaluate(`window.__releaseSharedBin?.()`);
+            expect(await p.until(`document.querySelector('[data-bin-section="admin"] .atoms-bin-row') !== null`)).toBe(true);
+            expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(0);
           } finally {
             await p.evaluate(`sessionStorage.removeItem("own-bin"); sessionStorage.removeItem("shared-bin");`);
           }

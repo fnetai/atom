@@ -122,10 +122,11 @@ export function AtomsBin() {
   const fetchedParentsRef = useRef<Set<string>>(new Set());
   const inflightParentsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const retryFocusScopeRef = useRef<BinScope | null>(null);
   const [waited, setWaited] = useState(false);
   const drawnRef = useRef(false);
   const dualRef = useRef(false);
-  const sharedShown = shared.allowed && !shared.loading && (shared.entries.length > 0 || shared.failed !== null);
+  const sharedShown = shared.allowed && (shared.loading || shared.entries.length > 0 || shared.failed !== null);
   const ready = drawnRef.current || (!mine.loading && !shared.loading) || waited;
   if (ready && !drawnRef.current) {
     drawnRef.current = true;
@@ -164,9 +165,13 @@ export function AtomsBin() {
     }
   };
 
-  const loadSection = async (scope: BinScope) => {
+  const loadSection = async (scope: BinScope, fromRetry = false) => {
     const endpoint = scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     const set = scope === "me" ? setMine : setShared;
+    if (fromRetry) {
+      retryFocusScopeRef.current = scope;
+      document.querySelector<HTMLElement>(`[data-bin-section="${scope}"]`)?.focus({ preventScroll: true });
+    }
     set(s => ({ ...s, loading: true, failed: null }));
     const res = await api<BinListResponse>(endpoint, scope === "admin" ? { passive: true } : {});
     if (scope === "admin" && (res.status === 401 || res.status === 403 || res.status === 404 || (!res.ok && me.value?.admin === false))) {
@@ -182,6 +187,16 @@ export function AtomsBin() {
         failed: said(res.data?.error),
         allowed: true,
       });
+      if (fromRetry && retryFocusScopeRef.current === scope) {
+        retryFocusScopeRef.current = null;
+        requestAnimationFrame(() => {
+          const sec = document.querySelector<HTMLElement>(`[data-bin-section="${scope}"]`);
+          const cur = document.activeElement;
+          if (sec !== null && (cur === sec || cur === document.body || cur === document.documentElement)) {
+            sec.querySelector<HTMLElement>(".banner.failure button")?.focus({ preventScroll: true });
+          }
+        });
+      }
       return;
     }
     set({
@@ -192,6 +207,9 @@ export function AtomsBin() {
       failed: null,
       allowed: true,
     });
+    if (fromRetry && retryFocusScopeRef.current === scope) {
+      retryFocusScopeRef.current = null;
+    }
   };
 
   useEffect(() => {
@@ -339,10 +357,10 @@ export function AtomsBin() {
     const body = state.loading ? (
       <Waiting />
     ) : state.failed !== null ? (
-      <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadSection(scope) }}>
+      <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadSection(scope, true) }}>
         {state.failed}
       </Banner>
-    ) : state.entries.length === 0 && (hasAny || showShared) ? (
+    ) : state.entries.length === 0 && withHeading ? (
       <Empty>Your Bin is empty.</Empty>
     ) : state.entries.length === 0 ? (
       <EmptyView title="Your Bin is empty" sign="atoms">
@@ -427,7 +445,7 @@ export function AtomsBin() {
     }
 
     return (
-      <div class="atoms-bin-section">
+      <div class="atoms-bin-section" data-bin-section={scope} tabIndex={-1}>
         <Section
           id={`atoms-bin-${scope}`}
           title={heading}
