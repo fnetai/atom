@@ -1,4 +1,4 @@
 - In You, an agent now opens beside the list, as everything else there does, and *Who works for you* above its name takes you back to all your agents. On a phone it stands in the bar.
 - The `…` menu of Atoms opens at its button on a computer or a tablet; on a phone it comes from the bottom, like the other menus.
 - What you can do with a run, a trigger, an agent or a secret now stands in the same place everywhere: what you can take back at the top, what ends something for good at the foot, in red. A run and a trigger say their state once.
-- In Sites, the addresses under an address are plain rows below it instead of boxes in boxes, and an address that works no longer says the same thing twice.
+- In Sites, the addresses under an address are plain rows below it instead of boxes in boxes, an address that works no longer says the same thing twice, and one that follows the newest version says so.

@@ -1,1 +1,1 @@
-- The question whether an app may use your atoms keeps every name apart from its own words, also a name with invisible characters.
+- The question whether an app may use your atoms shows names the same way as the rest of avioos.

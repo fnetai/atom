@@ -144,7 +144,7 @@ function inSight(el: HTMLElement): boolean {
 }
 
 /**
- * MK11: ends a selection by hand (Escape, Clear, its last row pressed again). The chosen row is
+ * MK11: ends a selection by hand (Escape, Cancel, its last row pressed again). The chosen row is
  * then the one drawn as selected again, so the focus goes there too where it is in sight. Else it
  * stays on the row the person is at: ending a selection never scrolls. From a button that goes
  * away with the selection it goes to the title.

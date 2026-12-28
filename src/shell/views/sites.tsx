@@ -96,10 +96,16 @@ function plainComparator(token: string): string | null {
   return `version ${ver}`;
 }
 
+/** GW10: the version an address asks for, `*` when it says none; `null` when what it says is no version. */
+function askedVersion(said: unknown): string | null {
+  if (said === undefined) return "*";
+  return typeof said === "string" && said.trim() !== "" ? said.trim() : null;
+}
+
 /** UX6: turns a version or semver range into people's words (never raw `^1.0.0`, `>=1.0.0 <2.0.0`, or `*`). */
-function plainVersion(raw: string | undefined): string {
-  const trimmed = (raw ?? "").trim();
-  if (trimmed === "" || trimmed === "*" || trimmed.toLowerCase() === "x") return "always the newest version";
+function plainVersion(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "*" || trimmed.toLowerCase() === "x") return "always the newest version";
   const branches = trimmed.split(/\s*\|\|\s*/);
   const formattedBranches: string[] = [];
   for (const branch of branches) {
@@ -116,6 +122,12 @@ function plainVersion(raw: string | undefined): string {
   return formattedBranches.join(" or ");
 }
 
+/** A flow's address runs the highest version that may run (F4), so its newest is said with that. */
+function plainFlowVersion(raw: string): string {
+  const words = plainVersion(raw);
+  return words === "always the newest version" ? `${words} allowed to run` : words;
+}
+
 /** UX6: turns a flow identifier into people's words, omitting the default `main` flow and avoiding doubled "flow". */
 function plainFlowName(raw: string): string | null {
   const trimmed = raw.trim();
@@ -130,10 +142,10 @@ function configuredSummary(atom: AtomSeen, healthyLive = false, liveVersion?: st
   if (serves === null) return null;
   if (isObject(serves.files)) {
     const of = typeof serves.files.of === "string" ? serves.files.of.trim() : "";
-    const rawVer = typeof serves.files.version === "string" ? serves.files.version.trim() : "";
-    const ver = plainVersion(rawVer);
+    const rawVer = askedVersion(serves.files.version);
+    const ver = rawVer === null ? null : plainVersion(rawVer);
     const folder = typeof serves.files.folder === "string" ? serves.files.folder.trim() : "";
-    const showVer = !healthyLive || liveVersion === undefined || rawVer !== liveVersion;
+    const showVer = ver !== null && (!healthyLive || liveVersion === undefined || rawVer !== liveVersion);
     if (healthyLive) {
       if (!of && !showVer && !folder) return null;
       return (
@@ -192,9 +204,9 @@ function configuredSummary(atom: AtomSeen, healthyLive = false, liveVersion?: st
   }
   if (isObject(serves.flow)) {
     const of = typeof serves.flow.of === "string" ? serves.flow.of.trim() : "";
-    const rawVer = typeof serves.flow.version === "string" ? serves.flow.version.trim() : "";
-    const ver = plainVersion(rawVer);
-    const showVer = !healthyLive || liveVersion === undefined || rawVer !== liveVersion;
+    const rawVer = askedVersion(serves.flow.version);
+    const ver = rawVer === null ? null : plainFlowVersion(rawVer);
+    const showVer = ver !== null && (!healthyLive || liveVersion === undefined || rawVer !== liveVersion);
     if (healthyLive) {
       if (!of && !showVer) return null;
       return (

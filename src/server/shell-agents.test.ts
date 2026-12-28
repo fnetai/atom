@@ -1036,9 +1036,28 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       const goneId = String(goneRes.data.id);
       await p.go(`${origin}/you/agents/${goneId}`);
       expect(await p.until(`document.querySelector(".agent-page .ld-detail-title")?.textContent?.includes("Gone Focus Agent") === true`)).toBe(true);
+      // The page hears that the agent is gone before the answer to its own Remove: it is not news to the person who removed it.
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        const letGo = Promise.withResolvers();
+        window.__letRemoveGo = () => letGo.resolve();
+        window.__goneRead = false;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const res = await orig(input, init);
+          if (new URL(url, location.origin).pathname === "/api/v1/me/agents/${goneId}") {
+            if ((init?.method ?? "GET").toUpperCase() === "DELETE") await letGo.promise;
+            else if (res.status === 404) window.__goneRead = true;
+          }
+          return res;
+        };
+      })()`);
       expect(await clickWhen(p, `[...document.querySelectorAll(".agent-page > .ld-actions button")].find(b => b.textContent?.includes("Remove "))`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('dialog[open] button.danger')`)).toBe(true);
-      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector('[data-agent-id="${goneId}"]') === null`)).toBe(true);
+      expect(await p.until(`window.__goneRead === true`)).toBe(true);
+      await p.evaluate(`window.__letRemoveGo()`);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector('[data-agent-id="${goneId}"]') === null && document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.body.innerText.includes("That agent is no longer here.")`)).toBe(false);
       await expectFocus(p, `document.activeElement?.getAttribute("data-entry-id") === "agents"`, { label: "Removed agent falls back to Who works for you entry" });
       // Switching away and back does not replay the cleared row wish.
       expect(await clickWhen(p, `document.querySelector('.ld-list-pane [data-entry-id="account"]')`)).toBe(true);

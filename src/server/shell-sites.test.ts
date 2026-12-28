@@ -307,7 +307,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     // The shell never frames a site.
     expect(await page!.evaluate<number>(`document.querySelectorAll("iframe").length`)).toBe(0);
 
-    // Wildcard and omitted version spellings say "always the newest version"; exact pinned version matching live omits it.
+    // Wildcard and omitted version spellings say "always the newest version", for a flow the newest one allowed to run; exact pinned version matching live omits it.
     const tmpAddrIds: Id[] = [];
     const rootId = (await atom!.kernel.byUrn("user/root"))!.id;
     try {
@@ -325,7 +325,6 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
           tmpAddrIds.push((await tx.create({ parent_id: ids.beta!, doc: { name, type: "gateway.address", serves } })).id);
         }
       }, rootId);
-      // Empty string version is not valid in gateway readOf, so check healthy files/flow configured lines directly via UI on beta.localhost.
       await page!.go(`${origin}/sites/${encodeURIComponent(ids.beta!)}`);
       expect(await page!.until(`document.querySelector(".address-tree") !== null && document.querySelectorAll(".address-row").length >= 9`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".address-live")].every(el => !el.textContent.includes("Checking"))`)).toBe(true);
@@ -343,12 +342,12 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       }
       expect(byBeta["files-pinned"]!.configured).toBe("From @sites/web");
       for (const name of ["flow-star", "flow-x", "flow-omitted"]) {
-        expect(byBeta[name]!.configured).toBe("From @sites/api, always the newest version");
+        expect(byBeta[name]!.configured).toBe("From @sites/api, always the newest version allowed to run");
         expect(byBeta[name]!.live).toContain("Running version 1.0.0");
       }
       expect(byBeta["flow-pinned"]!.configured).toBe("From @sites/api");
 
-      // Also verify an empty-string version directly via an atom with a raw doc (simulating unvalidated/legacy empty version).
+      // An empty version is no version (GW10): the address serves nothing, and its line promises no newest one.
       const emptyId = (await atom!.kernel.create({
         parent_id: ids.beta!,
         doc: { name: "files-empty", type: "gateway.address", serves: { files: { of: "@sites/web", version: "" } } },
@@ -360,7 +359,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
         const row = [...document.querySelectorAll(".address-row")].find(r => r.querySelector(".address-name")?.textContent?.trim() === "files-empty");
         return row?.querySelector(".address-configured")?.textContent?.trim() ?? "";
       })()`);
-      expect(emptyCfg).toBe("Files from @sites/web, always the newest version");
+      expect(emptyCfg).toBe("Files from @sites/web");
     } finally {
       await atom!.kernel.transaction(async tx => {
         for (const id of tmpAddrIds) await tx.remove(id);

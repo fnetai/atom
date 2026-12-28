@@ -90,6 +90,8 @@ export function AgentDetailHost({
   const [actionErr, setActionErr] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const refreshGenRef = useRef(0);
+  // The person's own Remove is on its way: set by `handleRemove`, ended by a refusal or by leaving (the host unmounts).
+  const removingRef = useRef(false);
   const prevSeqRef = useRef(seq);
 
   // Synchronous wipe on unmount or id transition.
@@ -127,6 +129,8 @@ export function AgentDetailHost({
         return;
       }
       if (res.status === 404 || res.status === 403) {
+        if (removingRef.current) return;
+        pendingFocusListDetail.value = false;
         youAgent.value = null;
         youAgentTitle.value = null;
         replacePath("/you/agents", true);
@@ -252,7 +256,9 @@ export function AgentDetailHost({
     if (!agent || actionBusy || !who) return;
     setActionBusy(true);
     setActionErr(null);
+    removingRef.current = true;
     const res = await removeMyAgent(agent.id);
+    if (!res.ok) removingRef.current = false;
     if (!mountedRef.current || me.value?.id !== who || youAgent.value !== id) return;
     setActionBusy(false);
     if (res.status === 401) {
@@ -261,6 +267,7 @@ export function AgentDetailHost({
     }
     if (!res.ok) {
       setActionErr(said(res.status === 0 ? "network.failed" : res.data?.error));
+      void refresh(true);
       return;
     }
     refreshGenRef.current++;

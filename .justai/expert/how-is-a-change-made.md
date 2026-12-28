@@ -171,6 +171,7 @@ A test file that loads the shell's modules on a stand-in page puts the page up a
 
 The helpers are in `src/server/testing/`.
 - **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
+- **Chrome** is started by `openChrome` (`chrome.ts`): it fetches nothing of its own (no components, no default apps) and leaves nothing in the temp folder.
 - **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
 - **Sign out** with `signOut(page)` (`chrome.ts`) and expect `true`: it goes through You, on a wide screen, on a phone and out of Focus, and never presses a session's own Sign out.
 - **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (the place of **+ New** closes when making is refused); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
