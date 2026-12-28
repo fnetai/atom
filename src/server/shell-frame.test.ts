@@ -504,6 +504,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
   test("open sidebar aligns the person's name with Settings on touch screens", async () => {
     const touchPage = await openChrome(chrome!);
     try {
+      await touchPage.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       await resize(touchPage, { width: 1280, height: 800, mobile: true }, `innerWidth === 1280`);
       await touchPage.go(`${origin}/`);
       expect(await touchPage.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
