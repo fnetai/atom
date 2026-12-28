@@ -504,9 +504,9 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
   test("open sidebar aligns the person's name with Settings on touch screens", async () => {
     const touchPage = await openChrome(chrome!);
     try {
-      await resize(touchPage, { width: 1024, height: 768, mobile: true }, `innerWidth === 1024`);
+      await resize(touchPage, { width: 1280, height: 800, mobile: true }, `innerWidth === 1280`);
       await touchPage.go(`${origin}/`);
-      expect(await touchPage.until(shellReady(768))).toBe(true);
+      expect(await touchPage.until(shellReady(800))).toBe(true);
       if (await touchPage.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
         await showPasswordSignIn(touchPage);
         await touchPage.evaluate(`(() => {
@@ -517,12 +517,14 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
         })()`);
       }
       expect(await touchPage.until(`document.querySelector(".side-bar:not(.rail) .side-you .who") !== null && document.querySelector(".side-settings .side-place-label") !== null`)).toBe(true);
-      const touchAlign = await touchPage.evaluate<{ delta: number; avatarW: number }>(`(() => {
+      await touchPage.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const touchAlign = await touchPage.evaluate<{ delta: number; avatarW: number; hoverFine: boolean }>(`(() => {
         const who = document.querySelector(".side-you .who").getBoundingClientRect().left;
         const settings = document.querySelector(".side-settings .side-place-label").getBoundingClientRect().left;
         const avatarW = Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width);
-        return { delta: Math.abs(who - settings), avatarW };
+        return { delta: Math.abs(who - settings), avatarW, hoverFine: matchMedia("(hover: hover) and (pointer: fine)").matches };
       })()`);
+      expect(touchAlign.hoverFine).toBe(false);
       expect(touchAlign.delta).toBeLessThanOrEqual(0.5);
       expect(touchAlign.avatarW).toBe(24);
     } finally {
