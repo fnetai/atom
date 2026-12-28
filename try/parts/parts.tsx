@@ -1031,6 +1031,7 @@ const SPECIMENS: readonly Specimen[] = [
   { id: "chevron/default", part: "Chevron", state: "default", render: () => <div class="parts-row"><Chevron /><Chevron left /></div> },
   { id: "avatar/default", part: "Avatar", state: "default", render: () => <div class="parts-row"><Avatar name="Alex Rivera" /><Avatar name="Sam" /><Avatar name={undefined} /></div> },
   { id: "avatar/compact", part: "Avatar", state: "compact", render: () => <Avatar name="Alex Rivera" compact /> },
+  { id: "avatar/small", part: "Avatar", state: "small", render: () => <div class="parts-row"><Avatar name="Grace Baker" size="small" /><Avatar name={"E\u0301lodie"} size="small" /><Avatar name={"A" + "\u0301".repeat(40)} size="small" /><Avatar name="👨‍👩‍👧‍👦 Dev" size="small" /><Avatar name="ﬃnch" size="small" /></div> },
 
   // Fields
   { id: "field/default", part: "Field", state: "default", render: () => <Field label="Folder name" placeholder="Quarterly notes" /> },

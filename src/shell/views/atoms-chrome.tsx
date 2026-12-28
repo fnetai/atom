@@ -714,7 +714,7 @@ export function AtomsBar({
             ) : canMake ? (
               <button
                 type="button"
-                class={fullLabels ? "atoms-new-btn" : "atoms-tool-btn atoms-new-icon"}
+                class="atoms-new-btn"
                 aria-label="New"
                 title="New"
                 aria-haspopup="menu"
@@ -726,7 +726,7 @@ export function AtomsBar({
               </button>
             ) : newPending ? (
               <span
-                class={fullLabels ? "atoms-new-btn atoms-new-placeholder" : "atoms-tool-btn atoms-new-icon atoms-new-placeholder"}
+                class="atoms-new-btn atoms-new-placeholder"
                 aria-hidden="true"
               >
                 <PlusIcon />

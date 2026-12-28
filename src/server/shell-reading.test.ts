@@ -169,8 +169,8 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     await visit("ada", "/");
     expect(await page!.until(`document.querySelector(".home-title")?.textContent?.trim().length > 0`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".home-title").tagName`)).toBe("H1");
-    // On a wide screen no top bar above Home's title.
-    expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar")`)).toBe(true);
+    // On a wide screen Home's title lives in the top bar.
+    expect(await page!.evaluate<boolean>(`Boolean(document.querySelector(".main .top-bar .home-title"))`)).toBe(true);
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
     expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["Carry on"]);
     // The one ada may list and not get (`closed`) is silently omitted from Carry on.
@@ -216,8 +216,8 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     try {
       await visit("root", "/");
       expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
-      // UX12: on a phone, date and Search share one row at top (no empty 60px top bar above the date).
-      expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar") && !!document.querySelector('.home-title-row button[aria-label="Search"]')`)).toBe(true);
+      // On a phone, date and Search share the top bar row.
+      expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar .home-title") && !!document.querySelector('.main .top-bar button[aria-label="Search"]')`)).toBe(true);
       // Apps now live in Settings › Apps (SH7): letter tiles on --tile / --on-tile.
       await visit("root", "/settings/apps");
       expect(await page!.until(`document.querySelectorAll(".settings-app-tile").length >= 2`)).toBe(true);
@@ -388,7 +388,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     try {
       await size(390, 844, true);
       await visit("root", `/atoms/${ids.place}`);
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "memo") && document.querySelector(".phone-folder-title")?.textContent?.trim() === "bee@atom.test"`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "memo") && document.querySelector(".main .top-bar-title")?.textContent?.trim() === "bee@atom.test"`)).toBe(true);
       const listTitle = "bee@atom.test";
       // A document no app opens (`letter`): opens in PhoneRead with Inspector + "No app opens this type.".
       expect(await page!.press("letter")).toBe(true);
@@ -422,11 +422,26 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       if (await page!.evaluate<boolean>(`!!document.querySelector(".phone-read")`)) {
         await page!.evaluate("history.back()");
       }
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "memo") && document.querySelector(".phone-folder-title")?.textContent?.trim() === ${JSON.stringify(listTitle)}`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "memo") && document.querySelector(".main .top-bar-title")?.textContent?.trim() === ${JSON.stringify(listTitle)}`)).toBe(true);
 
       // Direct link to a document no app opens (`none`): opens PhoneRead showing Inspector with Info section.
       await page!.go(`${origin}/atoms/${ids.none}`);
       expect(await page!.until(`document.querySelector(".phone-read .inspector") && document.querySelectorAll(".inspector .fields.info .field-row").length >= 2`)).toBe(true);
+
+      // The heading is read and not drawn where the top bar shows the name whole, and drawn where the bar cuts it:
+      // for a document, and for a folder in More › Info.
+      const heading = () => page!.evaluate<{ name: string; drawn: boolean }>(`(() => { const h = document.querySelector(".inspector-name"); return { name: h.textContent.trim(), drawn: !h.classList.contains("visually-hidden") }; })()`);
+      expect(await heading()).toEqual({ name: "none", drawn: false });
+      const long = String((await atom!.kernel.get(ids.long!))!.doc.name);
+      await page!.go(`${origin}/atoms/${ids.long}`);
+      expect(await page!.until(`document.querySelector(".phone-read .inspector-name:not(.visually-hidden)") !== null`)).toBe(true);
+      expect(await heading()).toEqual({ name: long, drawn: true });
+      const folder = (await atom!.kernel.create({ parent_id: ids.long!, doc: { name: `${long}, a folder`, type: "atom.folder" } })).id;
+      await page!.go(`${origin}/atoms/${folder}`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Info")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atoms-stack .inspector-name:not(.visually-hidden)") !== null`)).toBe(true);
+      expect(await heading()).toEqual({ name: `${long}, a folder`, drawn: true });
 
       // An app that could not open a document pressed: PhoneRead shows failure banner and Inspector (UX6).
       await page!.go(`${origin}/atoms/${ids.place}`);
@@ -636,8 +651,8 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await motion();
       await page!.send("Page.resetNavigationHistory");
       await visit("root", `/atoms/${ids.place}`);
-      expect(await page!.until(`${list("sub")} && document.querySelector(".phone-folder-title")?.textContent?.trim() === "bee@atom.test"`)).toBe(true);
-      await page!.evaluate(WATCH_MOVES.replace(".main .top-bar-title", ".phone-folder-title"));
+      expect(await page!.until(`${list("sub")} && document.querySelector(".main .top-bar-title")?.textContent?.trim() === "bee@atom.test"`)).toBe(true);
+      await page!.evaluate(WATCH_MOVES);
       expect(await page!.evaluate<number>(`(v => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000))(getComputedStyle(document.documentElement).getPropertyValue("--push").trim())`)).toBe(300);
       // Down: one slide, "down", the new view from the trailing edge; up: one, "up", from the leading edge.
       expect(await page!.press("sub")).toBe(true);
@@ -672,7 +687,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       // A press during a slide ends it and acts: down and back within 100 ms lands on the list.
       await page!.go(`${origin}/atoms/${ids.place}`);
       expect(await page!.until(list("sub"))).toBe(true);
-      await page!.evaluate(WATCH_MOVES.replace(".main .top-bar-title", ".phone-folder-title"));
+      await page!.evaluate(WATCH_MOVES);
       const tap = async (selector: string) => {
         const at = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
         // mouse-at: the second tap comes while the page slides, within 100 ms; no time to press again

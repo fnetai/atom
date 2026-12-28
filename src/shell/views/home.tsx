@@ -14,7 +14,7 @@ import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
 import { homeWatchedAtomIds, me, notice, openFind, pendingOpenMode } from "../state";
-import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, PlusIcon, Section, TopBar, Waiting } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
 import { locale, saidWhen } from "../when";
@@ -49,8 +49,8 @@ interface CarryOnPartState {
 }
 
 /** Today's date formatted in the shell's English locale with the browser's regional order. */
-export function todayTitle(now = new Date()): string {
-  return new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: "long" }).format(now);
+export function todayTitle(now = new Date(), compact = false): string {
+  return new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: compact ? "short" : "long" }).format(now);
 }
 
 /** Local start of yesterday in epoch ms, used for `GET /api/v1/me/home?since=`. */
@@ -102,7 +102,6 @@ export function Home() {
   const waitingRef = useRef<HTMLDivElement>(null);
   const carryRef = useRef<HTMLDivElement>(null);
   const awayRef = useRef<HTMLDivElement>(null);
-  const titleRef = useRef<HTMLHeadingElement>(null);
   const prevWait = useRef<{ raw: number; total: number } | null>(null);
   const lastScrollRef = useRef<number | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -122,7 +121,6 @@ export function Home() {
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [sheet, setSheet] = useState<"note" | "agent" | null>(null);
   const [sheetErr, setSheetErr] = useState<string | null>(null);
-  const [scrolled, setScrolled] = useState(false);
   const [SheetsView, setSheetsView] = useState<SheetsComp | null>(() => cachedSheets);
 
   const [recState, setRecState] = useState<{
@@ -325,17 +323,8 @@ export function Home() {
     );
   };
 
-  // On a phone the floating scrolled bar appears only once the large date heading scrolls out of view (UX12).
-  useEffect(() => {
-    const title = titleRef.current;
-    if (!title || typeof IntersectionObserver === "undefined") return;
-    const watch = new IntersectionObserver(([entry]) => setScrolled(!entry!.isIntersecting));
-    watch.observe(title);
-    return () => watch.disconnect();
-  }, []);
-
-  const title = todayTitle();
   const wide = sideBar.value;
+  const title = todayTitle(new Date(), !wide);
   // Wait for every lazy section the first payload needs (or its load failure) so Carry on never jumps on first paint,
   // then latch ready so live arrivals on a scrolled Home anchor smoothly without unmounting the page (AS14).
   const partsReady =
@@ -409,50 +398,34 @@ export function Home() {
     setWaitingPart(prev => ({ ...prev, asks: prev.asks.filter(a => waitingId(a) !== id) }));
   }, []);
 
+  const canNewNote = ready && homeError === null && !showFirstDay && startInfo.can_create && directory !== null;
+  const showConnectAgent = !startInfo.has_agent;
+
   return (
     <>
-      {!wide && scrolled ? (
-        <div class="home-phone-bar">
-          <TopBar
-            title={title}
-            heading={false}
-            actions={
-              <IconButton label="Search" onClick={openFind}>
-                <SearchIcon />
+      <TopBar
+        title={title}
+        titleClass="home-title"
+        lead
+        place={!wide}
+        search={!wide ? openFind : undefined}
+        actions={
+          canNewNote ? (
+            wide ? (
+              <Button kind="primary" size="small" onClick={() => openSheet("note")}>
+                New note
+              </Button>
+            ) : (
+              <IconButton label="New note" onClick={() => openSheet("note")}>
+                <PlusIcon />
               </IconButton>
-            }
-          />
-        </div>
-      ) : null}
+            )
+          ) : undefined
+        }
+      />
       <Pane id="home" label={title} main print paneRef={paneRef}>
         <div class={showAway ? "home has-away" : "home"}>
           <LiveBanner />
-          <header class="home-head">
-            <div class="home-title-row">
-              <h1 class="home-title" tabindex={-1} ref={titleRef}>
-                {title}
-              </h1>
-              {!wide ? (
-                <IconButton label="Search" onClick={openFind}>
-                  <SearchIcon />
-                </IconButton>
-              ) : null}
-            </div>
-            {ready && homeError === null && !showFirstDay && ((startInfo.can_create && directory !== null) || !startInfo.has_agent) ? (
-              <div class="home-actions">
-                {startInfo.can_create && directory !== null ? (
-                  <Button kind="primary" onClick={() => openSheet("note")}>
-                    New note
-                  </Button>
-                ) : null}
-                {!startInfo.has_agent ? (
-                  <Button kind="plain" onClick={() => openSheet("agent")}>
-                    Connect an agent
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-          </header>
 
           {recState.Comp !== null && recState.items.length > 0 ? (
             <recState.Comp
@@ -560,9 +533,14 @@ export function Home() {
                   <div class="home-empty-day">
                     <p class="home-empty-day-text">Nothing waiting or open yet today.</p>
                     <div class="home-foot">
-                      {directory !== null ? (
+                      {directory !== null && (wide || !showConnectAgent) ? (
                         <Button kind="plain" onClick={() => go({ place: "atoms", id: directory })}>
                           Open My Atoms
+                        </Button>
+                      ) : null}
+                      {showConnectAgent ? (
+                        <Button kind="plain" onClick={() => openSheet("agent")}>
+                          Connect an agent
                         </Button>
                       ) : null}
                       <Button kind="quiet" onClick={() => openActivity("runs")}>

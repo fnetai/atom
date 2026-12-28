@@ -312,6 +312,21 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await finePage!.until(`document.querySelector('[data-split-name="parts-standalone-stuck"]') !== null`)).toBe(true);
       expect(await finePage!.evaluate<string | null>(`document.querySelector('[data-split-name="parts-standalone-stuck"]')?.getAttribute('aria-disabled') ?? null`)).toBe("true");
 
+      // Small avatar shows one whole grapheme (short clusters preserved, zalgo/ZWJ/ligatures bounded) inside a clipped 24 px circle.
+      await goHash(finePage!, "#avatar/small");
+      expect(await finePage!.until(`document.querySelectorAll('.avatar.small').length === 5`)).toBe(true);
+      expect(
+        await finePage!.evaluate<Array<{ text: string; w: number; overflow: string }>>(
+          `[...document.querySelectorAll('.avatar.small')].map(el => ({ text: el.textContent ?? '', w: Math.round(el.getBoundingClientRect().width), overflow: getComputedStyle(el).overflow }))`,
+        ),
+      ).toEqual([
+        { text: "G", w: 24, overflow: "hidden" },
+        { text: "E\u0301", w: 24, overflow: "hidden" },
+        { text: "A", w: 24, overflow: "hidden" },
+        { text: "👨", w: 24, overflow: "hidden" },
+        { text: "F", w: 24, overflow: "hidden" },
+      ]);
+
       // Unknown address says "No such part" with the link back to all parts.
       await goHash(finePage!, "#no-such-widget");
       expect(await finePage!.until(`document.querySelector('.parts-missing') !== null`)).toBe(true);
@@ -692,7 +707,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
                 let minDim = 43.5;
                 if (el.matches(".atom-menu-item, .row-dots-btn")) minDim = 29.5;
                 else if (el.matches(".atoms-bin-dots, .atoms-sel-btn, .bin-toast-undo, .button.small") || el.closest(".atoms-selection-bar, .bin-toast")) minDim = 31.5;
-                else if (el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar")) minDim = 29.5;
+                else if (el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .side-you, .draft-bar")) minDim = 29.5;
                 if (r.width < minDim || r.height < minDim) {
                   out.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height) + " (min " + minDim + ")");
                 }

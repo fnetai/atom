@@ -370,6 +370,45 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
         await p.go(`${origin}/atoms/bin`);
         expect(await p.until(`document.querySelector("#atoms-bin-me") !== null && document.querySelector("#atoms-bin-admin") !== null && document.querySelector(".atoms-bin-row .atom-kind-icon") !== null`)).toBe(true);
         await nextFrames(p, 2);
+        if (w === 1280) {
+          // Bin breadcrumbs stay whole at 1280, whole at 1000, and whole again after widening back to 1280.
+          const readCrumbs = () => p.evaluate<{ text: string; hasMore: boolean; titleW: number; hostW: number }>(`(() => {
+            const c = document.querySelector(".top-bar.lead .crumbs");
+            const t = document.querySelector(".top-bar.lead .top-bar-title");
+            const h = document.querySelector(".top-bar.lead .crumbs-host");
+            return {
+              text: c?.textContent?.replace(/\\s+/g, " ").trim() ?? "",
+              hasMore: c?.querySelector(".crumb-more") !== null,
+              titleW: Math.round(t?.getBoundingClientRect().width ?? 0),
+              hostW: Math.round(h?.getBoundingClientRect().width ?? 0),
+            };
+          })()`);
+          const c1280 = await readCrumbs();
+          expect(c1280.hasMore).toBe(false);
+          expect(c1280.text).toContain("Atoms");
+          expect(c1280.text).toContain("Bin");
+          expect(c1280.hostW).toBeGreaterThan(200);
+          await resize(p, { width: 1000, height: 800, mobile: false }, `innerWidth === 1000`);
+          await nextFrames(p, 3);
+          const c1000 = await readCrumbs();
+          expect(c1000.hasMore).toBe(false);
+          expect(c1000.text).toContain("Atoms");
+          expect(c1000.text).toContain("Bin");
+          await resize(p, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280`);
+          await nextFrames(p, 3);
+          const cBack = await readCrumbs();
+          expect(cBack.hasMore).toBe(false);
+          expect(cBack.text).toContain("Atoms");
+          expect(cBack.text).toContain("Bin");
+          // Individual crumb focus ring stays narrower than the crumbs container (not full bar width).
+          const crumbRing = await p.evaluate<{ crumbW: number; hostW: number }>(`(() => {
+            const b = document.querySelector(".top-bar.lead .crumbs button.crumb");
+            const h = document.querySelector(".top-bar.lead .crumbs-host");
+            return { crumbW: Math.round(b?.getBoundingClientRect().width ?? 0), hostW: Math.round(h?.getBoundingClientRect().width ?? 0) };
+          })()`);
+          expect(crumbRing.crumbW).toBeGreaterThan(0);
+          expect(crumbRing.crumbW).toBeLessThan(crumbRing.hostW - 100);
+        }
         const binAlign = await p.evaluate<{ meHeadingX: number; sharedHeadingX: number; rowIconX: number; paneLeft: number }>(`(() => {
           const pane = document.querySelector(".atoms-bin-pane");
           const paneLeft = pane.getBoundingClientRect().left;
@@ -459,10 +498,14 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
             expect(await clickWhen(p, `document.querySelector('[data-bin-section="admin"] .banner.failure button')`, { focus: true })).toBe(true);
             await expectFocus(p, `document.querySelector('[data-bin-section="admin"]') === null && document.activeElement?.closest(".top-bar-title") !== null`, { label: "the title, once the shared part is gone" });
 
-            // One's own Bin alone, as most people have it: Try again keeps the focus in the part.
+            // One's own Bin alone, as most people have it: a second failure puts focus back on Try again;
+            // a succeeding Try again keeps focus in the part.
             await p.evaluate(`sessionStorage.setItem("own-bin", "fail")`);
             await p.go(`${origin}/atoms/bin`);
             expect(await p.until(`document.querySelector('[data-bin-section="me"] .banner.failure button') !== null`)).toBe(true);
+            await p.evaluate(`sessionStorage.setItem("own-bin", "fail")`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="me"] .banner.failure button')`, { focus: true })).toBe(true);
+            await expectFocus(p, `document.activeElement === document.querySelector('[data-bin-section="me"] .banner.failure button')`, { label: "Try again after a second failure" });
             await p.evaluate(`sessionStorage.setItem("own-bin", "empty")`);
             expect(await clickWhen(p, `document.querySelector('[data-bin-section="me"] .banner.failure button')`, { focus: true })).toBe(true);
             await expectFocus(p, `document.querySelector(".empty-view") !== null && document.activeElement?.closest('[data-bin-section="me"]') != null`, { label: "one's own part after Try again" });
@@ -496,6 +539,16 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
     expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
 
     // 1d: Phone root omits Bin in More while its rows are still loading.
+    const tSpace4 = await p.evaluate<number>(`(() => { const el = document.createElement("div"); el.style.width = "var(--space-4)"; document.body.append(el); const v = Math.round(el.getBoundingClientRect().width); el.remove(); return v; })()`);
+    // All five phone tabs stand at the leading edge (--space-4) in one shared TopBar.
+    for (const tabPath of ["/", "/waiting", "/atoms", "/sites", "/you"]) {
+      await p.go(`${origin}${tabPath}`);
+      expect(await p.until(`document.querySelector(".top-bar.lead.place .top-bar-title") !== null`)).toBe(true);
+      await nextFrames(p, 2);
+      const x = await p.evaluate<number>(`Math.round(document.querySelector(".top-bar.lead.place .top-bar-title").getBoundingClientRect().left)`);
+      expect(Math.abs(x - tSpace4), `phone tab ${tabPath} title left ${x} vs ${tSpace4}`).toBeLessThanOrEqual(1);
+    }
+
     const rootHoldId = String((await p.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `(() => {
         const orig = window.fetch.bind(window);

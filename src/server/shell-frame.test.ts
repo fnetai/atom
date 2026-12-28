@@ -252,23 +252,25 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
 
-  test("UX20 Home is one pane, its large title with it, with no top bar; the side bar still; the keys scroll it with the focus on nothing", async () => {
+  test("UX20 Home is one pane under its top bar; the side bar still; the keys scroll it with the focus on nothing", async () => {
     await size(1280, 800);
     await page!.go(`${origin}/`);
-    expect(await page!.until(`document.querySelector('${pane("home")} .home-title')`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar")`)).toBe(false);
-    // With no top bar beside it, the side bar's head draws no line.
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
+    expect(await page!.until(`document.querySelector(".main .top-bar .home-title") && document.querySelector('${pane("home")}')`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`Math.round(document.querySelector(".main .top-bar").getBoundingClientRect().height) === Math.round(document.querySelector(".side-head").getBoundingClientRect().height)`)).toBe(true);
+    // With a top bar beside it, the side bar's head draws its hairline border.
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).not.toBe("rgba(0, 0, 0, 0)");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).overflowY`)).toBe("auto");
     // The view's only pane keeps its gutter on the trailing edge too: Home begins where the other places do.
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable");
     await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
     const side = await box(".side-bar");
+    const bar = await box(".main .top-bar");
     await page!.evaluate(`document.activeElement.blur()`);
     expect(await page!.evaluate<boolean>("document.activeElement === document.body")).toBe(true);
     await key("PageDown", "PageDown", 34);
     expect(await page!.until(`document.querySelector('${pane("home")}').scrollTop > 300`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".home-title").getBoundingClientRect().top < 0`)).toBe(true);
+    expect(await box(".main .top-bar")).toEqual(bar);
     expect(await box(".side-bar")).toEqual(side);
     expect(await page!.evaluate<number>("window.scrollY")).toBe(0);
   }, 30_000);
@@ -480,13 +482,62 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.evaluate(`document.querySelector(".side-you").click()`);
     expect(await page!.until(`location.pathname === "/you" && document.querySelector(".side-you").getAttribute("aria-current") === "page"`)).toBe(true);
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).toContain(ink.accent);
+    expect(await page!.evaluate<number>(`Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width)`)).toBe(32);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".side-you .avatar").classList.contains("small")`)).toBe(false);
     // You is drawn, its title taking the focus (UX4), before the button is pressed again.
     expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).not.toContain(ink.accent);
+    const desktopAlign = await page!.evaluate<{ delta: number; avatarW: number; isSmall: boolean }>(`(() => {
+      const who = document.querySelector(".side-you .who").getBoundingClientRect().left;
+      const settings = document.querySelector(".side-settings .side-place-label").getBoundingClientRect().left;
+      const av = document.querySelector(".side-you .avatar");
+      return { delta: Math.abs(who - settings), avatarW: Math.round(av.getBoundingClientRect().width), isSmall: av.classList.contains("small") };
+    })()`);
+    expect(desktopAlign.delta).toBeLessThanOrEqual(0.5);
+    expect(desktopAlign.avatarW).toBe(24);
+    expect(desktopAlign.isSmall).toBe(true);
     await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`);
     expect(await box(".side-toggle")).toEqual(where);
   }, 30_000);
+
+  test("open sidebar aligns the person's name with Settings on touch screens", async () => {
+    const touchPage = await openChrome(chrome!);
+    try {
+      await touchPage.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await resize(touchPage, { width: 1280, height: 800, mobile: true }, `innerWidth === 1280`);
+      await touchPage.go(`${origin}/`);
+      expect(await touchPage.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (await touchPage.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+        await showPasswordSignIn(touchPage);
+        await touchPage.evaluate(`(() => {
+          const inputs = [...document.querySelectorAll(".sign-in input")];
+          const set = (el, v) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          set(inputs[0], ${JSON.stringify(ADMIN.name)});
+          set(inputs[1], ${JSON.stringify(ADMIN.password)});
+        })()`);
+        expect(await touchPage.press("Sign in")).toBe(true);
+      }
+      expect(await touchPage.until(`document.querySelector(".side-bar:not(.rail) .side-you .who") !== null && document.querySelector(".side-settings .side-place-label") !== null`)).toBe(true);
+      await touchPage.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const touchAlign = await touchPage.evaluate<{ delta: number; avatarW: number; hoverFine: boolean }>(`(() => {
+        const who = document.querySelector(".side-you .who").getBoundingClientRect().left;
+        const settings = document.querySelector(".side-settings .side-place-label").getBoundingClientRect().left;
+        const avatarW = Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width);
+        return { delta: Math.abs(who - settings), avatarW, hoverFine: matchMedia("(hover: hover) and (pointer: fine)").matches };
+      })()`);
+      expect(touchAlign.hoverFine).toBe(false);
+      expect(touchAlign.delta).toBeLessThanOrEqual(0.5);
+      expect(touchAlign.avatarW).toBe(24);
+    } finally {
+      await touchPage.close();
+    }
+  }, 60_000);
 
   test("UX21 a hint names what a press would do now: on keyboard focus at once, on hover after a rest, from one control to the next at once; a press or Escape hides it; the rail never opens by hovering", async () => {
     await size(1280, 800);

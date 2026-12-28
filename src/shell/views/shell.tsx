@@ -99,7 +99,7 @@ const You = lazyView(
   undefined,
   (content, _props, state) => (
     <>
-      <TopBar title="You" lead={sideBar.value} search={sideBar.value ? undefined : openFind} />
+      <TopBar title="You" lead place={!sideBar.value} search={sideBar.value ? undefined : openFind} />
       <Pane id="you-loading" label="You" main>
         {content}
         {state !== "waiting" ? (

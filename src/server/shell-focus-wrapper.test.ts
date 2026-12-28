@@ -107,7 +107,7 @@ async function measure(p: Page): Promise<Snapshot> {
       sheetDisplay: sheet ? getComputedStyle(sheet).display : "missing",
       sheetSize: sr ? { width: sr.width, height: sr.height } : null,
       main: box(".main"),
-      bar: box(".top-bar") ?? box(".home-phone-bar"),
+      bar: box(".top-bar"),
       updateBanner: box(".shell-update-banner"),
       viewBanner: box(".focus-sheet .banner"),
       frameHost: box(".frame-host"),
@@ -151,7 +151,7 @@ async function unwrapAndMeasure(p: Page): Promise<Snapshot> {
       sheetDisplay: "unwrapped",
       sheetSize: null,
       main: box(".main"),
-      bar: box(".top-bar") ?? box(".home-phone-bar"),
+      bar: box(".top-bar"),
       updateBanner: box(".shell-update-banner"),
       viewBanner: box(".main .banner:not(.shell-update-banner .banner)"),
       frameHost: box(".frame-host"),
@@ -295,7 +295,7 @@ describe.skipIf(chrome === null)("Focus permanent wrapper box equality and banne
 
     const routes = [
       { name: "Home", path: "/", ready: `document.querySelector(".home-title") !== null` },
-      { name: "Atoms", path: `/atoms/${folderId}`, ready: `document.querySelector(".atoms-explorer, .atoms-list-pane, .atoms-columns, .atoms-tiles-pane, .phone-folder-title") !== null` },
+      { name: "Atoms", path: `/atoms/${folderId}`, ready: `document.querySelector(".atoms-explorer, .atoms-list-pane, .atoms-columns, .atoms-tiles-pane, .atoms-phone-list") !== null` },
       { name: "Open file", path: `/atoms/${fileId}`, ready: `document.querySelector(".explorer-content, .phone-read, .app-view") !== null` },
       { name: "Waiting", path: "/waiting", ready: `document.querySelector(".waiting-view, .waiting-empty, .pane[data-pane='waiting']") !== null` },
     ] as const;

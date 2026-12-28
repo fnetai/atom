@@ -905,6 +905,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     // 2. Back to Columns via mouse click -> focus lands on beta.md; pressing Space opens Explorer with focus on beta.md!
     await pressMouse(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`);
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+    // With a file chosen in Columns and Info open, the inspector keeps its actions plain (only the bar's New is filled).
+    expect(await page!.evaluate<{ infoPrimary: number; barNew: number }>(`(() => ({
+      infoPrimary: document.querySelectorAll(".inspector-open .button.primary").length,
+      barNew: document.querySelectorAll(".top-bar .atoms-new-btn").length,
+    }))()`)).toEqual({ infoPrimary: 0, barNew: 1 });
     await key(" ", "Space", 32);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);

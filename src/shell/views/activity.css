@@ -140,11 +140,6 @@
 .row-detail.act-tone-danger {
   color: var(--danger);
 }
-.row.focus .act-tone-accent,
-.row.focus .act-tone-soft,
-.row.focus .act-tone-danger {
-  color: var(--on-accent);
-}
 .process-row {
   min-height: var(--row);
   padding: var(--row-pad) var(--space-4);

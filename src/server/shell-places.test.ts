@@ -203,17 +203,17 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await phone();
     try {
       await visit("user", "/atoms");
-      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar .back")`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".phone-atom-name")].some(t => t.textContent === "trip")`)).toBe(true);
       // Its own address is /atoms, in the same step of the history, gone to and from a link.
       const directory = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, ids.user!))!.id;
       const length = await page!.evaluate<number>("history.length");
       await page!.evaluate(`history.pushState(null, "", "/atoms/${directory}"); dispatchEvent(new PopStateEvent("popstate"))`);
-      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       expect(await page!.evaluate<number>("history.length")).toBe(length + 1);
       await page!.go(`${origin}/atoms/${directory}`);
-      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       // A root shared with the person: the first level, My Atoms and the root (plus Bin last), and no System.
       await visit("sharer", "/atoms");
       expect(await page!.until(`document.querySelectorAll(".phone-atom-name").length === 3`)).toBe(true);
@@ -221,10 +221,10 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.evaluate<boolean>(`!document.querySelector(".section-heading")`)).toBe(true);
       // An atom in one's own directory, opened from a link: drawn from My Atoms, nothing above it asked.
       await visit("user", `/atoms/${ids.trip}`);
-      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "trip" && [...document.querySelectorAll(".phone-atom-name")].some(t => t.textContent === "photo")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "trip" && [...document.querySelectorAll(".phone-atom-name")].some(t => t.textContent === "photo")`)).toBe(true);
       // Its way back is called My Atoms, and goes to /atoms.
       expect(await page!.press("Back to My Atoms")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       // My Atoms empty, for one new to Atom: its own words.
       await visit("fresh", "/atoms");
       expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "My Atoms is empty" && document.querySelector(".empty-view .empty-sentence")?.textContent === "What you and your apps keep in avioos will be here."`)).toBe(true);
@@ -504,13 +504,13 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       // Deep link to system while hidden on Phone provides a clear way back.
       const sysId = (await atom!.kernel.byUrn("system"))!.id;
       await page!.go(`${origin}/atoms/${sysId}`);
-      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "system" && document.querySelector(".top-bar .back") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "system" && document.querySelector(".top-bar .back") !== null`)).toBe(true);
       // Toggling System OFF while inspecting a system atom clears stale overlay history.state and focuses the view title (no focus drop to body).
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
-      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "system"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "system"`)).toBe(true);
       await page!.evaluate(`history.replaceState({ ...(history.state || {}), about: true }, "", location.pathname)`);
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
-      expect(await page!.until(`location.pathname === "/atoms" && document.activeElement?.matches(".top-bar-title, .phone-folder-title")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
       expect(await page!.evaluate<boolean>(`history.state?.about === undefined`)).toBe(true);
 
       // FL2 with mineOnly === true (temporarily move Family under root's own directory so My Atoms is root's only visible root):
@@ -527,7 +527,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
         expect(await page!.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to My Atoms"`)).toBe(true);
         // Show System ON -> URL inside My Atoms is /atoms/<rootDir> -> toggle OFF -> URL normalizes back to /atoms.
         await page!.go(`${origin}/atoms`);
-        expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
+        expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
         await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
         expect(await page!.until(`location.pathname === "/atoms/${rootDir}"`)).toBe(true);
         await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);

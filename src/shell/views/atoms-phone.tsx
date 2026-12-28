@@ -194,7 +194,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     <div class="phone-read">
       <TopBar
         heading={!focusShown.value}
-        title={plainShown(nameOf(atom))}
+        title={<bdi dir="auto">{plainShown(nameOf(atom))}</bdi>}
         back={{ label: parentName, onClick: leaveOpenSurface }}
         actions={
           showDone ? (
@@ -238,7 +238,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           left ? (
             <div class="app-frame-left" role="status" hidden={state.kind === "waiting"}>
               <p class="app-frame-left-text">The app left its page.</p>
-              <Button busy={busy} onClick={() => void openAgain()}>
+              <Button kind="plain" busy={busy} onClick={() => void openAgain()}>
                 Open again
               </Button>
             </div>
@@ -248,7 +248,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
         ) : state.kind === "waiting" ? null : state.kind === "unconsented" && state.atom.id === atom.id ? (
           <div class="explorer-unconsented" role="status">
             <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
-            <Button busy={busy} onClick={() => void openUnconsented()}>
+            <Button kind="plain" busy={busy} onClick={() => void openUnconsented()}>
               {`Open with ${asWords(state.app.name)}`}
             </Button>
           </div>
@@ -367,7 +367,7 @@ export function AtomsPhone() {
     const step = history.state as { over?: string } | null;
     return (
       <>
-        <TopBar heading={!inFocus} title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
+        <TopBar heading={!inFocus} title={<bdi dir="auto">{plainShown(nameOf(target))}</bdi>} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
         <AtomsBanners />
         <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
           <Inspector key={target.id} atom={target} path={targetPath} stacked />
@@ -393,7 +393,7 @@ export function AtomsPhone() {
       <>
         <TopBar
           heading={!inFocus}
-          title={plainShown(nameOf(folder))}
+          title={<bdi dir="auto">{plainShown(nameOf(folder))}</bdi>}
           back={
             above !== undefined
               ? { label: nameOf(above), onClick: () => up({ place: "atoms", id: above.id }) }
@@ -425,8 +425,10 @@ export function AtomsPhone() {
   return (
     <>
       <TopBar
-        title=""
-        heading={false}
+        title={atFocusRoot ? "" : <bdi dir="auto">{plainShown(title)}</bdi>}
+        heading={!atFocusRoot && !inFocus}
+        lead={!atFocusRoot && !inFocus && back === undefined}
+        place={!atFocusRoot && !inFocus && back === undefined}
         back={back}
         search={openFind}
         actions={
@@ -488,15 +490,6 @@ export function AtomsPhone() {
         />
       ) : null}
       <Pane id={`phone:list:${folder?.id ?? "root"}`} label={title} main print class="atoms-phone-list" paneRef={scrollRef}>
-        {atFocusRoot ? null : inFocus ? (
-          <h2 class="phone-folder-title" tabindex={-1}>
-            <bdi dir="auto">{plainShown(title)}</bdi>
-          </h2>
-        ) : (
-          <h1 class="phone-folder-title" tabindex={-1}>
-            <bdi dir="auto">{plainShown(title)}</bdi>
-          </h1>
-        )}
         {pApp !== null ? (
           <ProtectedChildren
             listed={protectedState.listed}

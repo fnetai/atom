@@ -118,14 +118,23 @@ export function IconButton({
   );
 }
 
+/** What is cut where a top bar's title is too long: the name isolated in it (`<bdi>`), else the title itself. */
+export const TITLE_WORDS = ":is(.top-bar-title > bdi, .top-bar-title:not(:has(> bdi)))";
+
 /**
  * The bar at the top of a view: a way back where there is one, its title, what it does. A stack's
  * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
  * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
  */
-export function TopBar({ title, back, actions, search, quiet, heading = true, lead, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; ownHeading?: boolean }) {
+export function TopBar({ title, back, actions, search, quiet, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
   const barRef = useRef<HTMLElement>(null);
   const [chevronOnly, setChevronOnly] = useState(false);
+  const titleText =
+    typeof title === "string"
+      ? title
+      : title !== null && typeof title === "object" && "props" in title && typeof (title as { props?: { children?: unknown } }).props?.children === "string"
+        ? (title as { props: { children: string } }).props.children
+        : "";
 
   // If back label and title cannot both fit whole without ellipsis, show chevron alone (keeping aria-label).
   useLayoutEffect(() => {
@@ -136,7 +145,7 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
     }
     const check = () => {
       const lbl = bar.querySelector<HTMLElement>(".back-label");
-      const ttl = bar.querySelector<HTMLElement>(".top-bar-title");
+      const ttl = bar.querySelector<HTMLElement>(TITLE_WORDS);
       const wasHidden = bar.classList.contains("back-short");
       if (wasHidden) bar.classList.remove("back-short");
       const lblCut = lbl !== null && lbl.scrollWidth > lbl.clientWidth + 0.5;
@@ -149,16 +158,16 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
     const ro = new ResizeObserver(check);
     ro.observe(bar);
     return () => ro.disconnect();
-  }, [back?.label, typeof title === "string" ? title : "", lead]);
+  }, [back?.label, titleText, lead]);
 
   return (
-    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${chevronOnly ? " back-short" : ""}`}>
+    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
       <div class="top-bar-start">
         {back ? (
           <button class="back" type="button" onClick={back.onClick} aria-label={back.label === "Back" ? "Back" : `Back to ${back.label}`}>
             <Chevron left />
             {/* Where it would say the title again, it says "Back"; a reader of the screen still hears where. */}
-            <span class="back-label">{back.label === title ? "Back" : back.label}</span>
+            <span class="back-label">{back.label === titleText ? "Back" : back.label}</span>
           </button>
         ) : null}
       </div>
@@ -167,11 +176,11 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
       ) : lead && ownHeading ? (
         <div class="top-bar-lead">{title}</div>
       ) : heading ? (
-        <h1 class="top-bar-title" tabindex={-1}>
+        <h1 class={`top-bar-title${titleClass ? ` ${titleClass}` : ""}`} tabindex={-1}>
           {title}
         </h1>
       ) : (
-        <span class="top-bar-title">{title}</span>
+        <span class={`top-bar-title${titleClass ? ` ${titleClass}` : ""}`} tabindex={-1}>{title}</span>
       )}
       <div class="top-bar-end">
         {actions}
@@ -393,7 +402,7 @@ export function SideBar({
       </div>
       <div class="side-foot">
         <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
-          <Avatar name={you.name} />
+          <Avatar name={you.name} compact={Boolean(rail)} size={rail ? undefined : "small"} />
           <span class="who side-words" aria-hidden={rail ? "true" : undefined}>
             {you.name}
           </span>
@@ -602,18 +611,29 @@ export function LiveBanner() {
   );
 }
 
-/** The initials of who signed in, in a circle; `compact` for phone Home's top bar (AC8). */
-export function Avatar({ name, compact }: { name: string | undefined; compact?: boolean }) {
-  const initials =
-    String(name ?? "?")
-      .replace(/@.*/, "")
-      .split(/[ ._-]+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map(part => part[0]!.toUpperCase())
-      .join("") || "?";
+/** First whole character if short (else its first code point), re-picked after uppercasing so ligatures stay one letter. */
+function firstLetter(part: string): string {
+  const seg = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter("en", { granularity: "grapheme" }) : null;
+  const pick = (s: string): string => {
+    if (seg !== null) {
+      for (const item of seg.segment(s)) return item.segment.length <= 2 ? item.segment : Array.from(s)[0] ?? "";
+    }
+    return Array.from(s)[0] ?? "";
+  };
+  return pick(pick(part).toUpperCase());
+}
+
+/** The initials of who signed in, in a circle; `compact` for 32 px (rail / phone Home), `size="small"` for 24 px single initial (open side bar). */
+export function Avatar({ name, compact, size }: { name: string | undefined; compact?: boolean; size?: "small" }) {
+  const parts = String(name ?? "?")
+    .replace(/@.*/, "")
+    .split(/[ ._-]+/)
+    .filter(Boolean)
+    .slice(0, size === "small" ? 1 : 2);
+  const initials = parts.map(firstLetter).join("") || "?";
+  const cls = size === "small" ? "avatar small" : compact ? "avatar compact" : "avatar";
   return (
-    <span class={compact ? "avatar compact" : "avatar"} aria-hidden="true">
+    <span class={cls} aria-hidden="true">
       {initials}
     </span>
   );
@@ -701,6 +721,10 @@ export function SearchIcon() {
     "icon",
     1.75,
   );
+}
+
+export function PlusIcon() {
+  return iconSvg(<path d="M12 5v14M5 12h14" />, "icon small", 1.8, "round", "round");
 }
 
 /** UX21: the side bar's button: a window with its side bar. */

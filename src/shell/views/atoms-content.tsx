@@ -329,7 +329,7 @@ export function AtomsContent({
           left ? (
             <div class="app-frame-left" role="status" hidden={state.kind === "waiting"}>
               <p class="app-frame-left-text">The app left its page.</p>
-              <Button busy={busy} onClick={() => void openAgain()}>
+              <Button kind="plain" busy={busy} onClick={() => void openAgain()}>
                 Open again
               </Button>
             </div>
@@ -339,7 +339,7 @@ export function AtomsContent({
         ) : state.kind === "waiting" ? null : state.kind === "unconsented" && state.atom.id === atom.id ? (
           <div class="explorer-unconsented" role="status">
             <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
-            <Button busy={busy} onClick={() => void openUnconsented()}>
+            <Button kind="plain" busy={busy} onClick={() => void openUnconsented()}>
               {`Open with ${asWords(state.app.name)}`}
             </Button>
           </div>

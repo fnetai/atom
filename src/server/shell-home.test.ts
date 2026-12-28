@@ -25,6 +25,8 @@ const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
 const log: Log = { info: () => {}, error: () => {} };
 
+/** The phones a line must fit on: down to 360 in the system's font; DejaVu, the test image's on Linux, is wider, and asks as much at 390. */
+const PHONE_WIDTHS = process.platform === "linux" ? [390] : [390, 360];
 const ADA = { name: "Ada", password: "ada-part6b-e2e-password-123" };
 
 let atom: Started;
@@ -313,6 +315,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(desktopCheck.seeAllActivityButtons).toBe(0);
     expect(desktopCheck.hasConsequence).toBe(false);
     expect(desktopCheck.apiCount).toBeLessThanOrEqual(4);
+    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".button.primary")].map(b => b.textContent.trim())`)).toEqual(["New note"]);
     expect(desktopCheck.carryCount).toBe(6);
     expect(desktopCheck.awayCount).toBe(5);
     expect(desktopCheck.awayTimesCount).toBe(5);
@@ -349,10 +352,10 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // 3) Phone (390x844): UX12 date & Search on one row, 44 px buttons, exact text edge alignment, Phone tabs + Phone Activity back button.
     await resize(p, 390, 844, true, "light");
-    expect(await untilLaidOut(p, '.home-title-row button[aria-label="Search"]', { frames: 2 })).toBe(true);
+    expect(await untilLaidOut(p, '.main .top-bar button[aria-label="Search"]', { frames: 2 })).toBe(true);
     const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean; btnH: number; sayX: number; btnX: number }>(`(() => {
       const title = document.querySelector(".home-title").getBoundingClientRect();
-      const search = document.querySelector('.home-title-row button[aria-label="Search"]').getBoundingClientRect();
+      const search = document.querySelector('.main .top-bar button[aria-label="Search"]').getBoundingClientRect();
       const times = [...document.querySelectorAll(".ask-row-time")];
       const row = document.querySelector('[data-held-row="${delHc}"]');
       return {
@@ -709,7 +712,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       ).toBe(true);
 
       // Blocked home-sheets JS chunk: New note recovers when unblocked; Connect an agent is hidden while an agent is connected.
-      expect(await p2.evaluate<boolean>(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
+      expect(await p2.evaluate<boolean>(`[...document.querySelectorAll(".home button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
       blockedChunks.add("sheets");
       expect(await p2.press("New note")).toBe(true);
       expect(await p2.until(`Boolean(document.querySelector(".banner.failure"))`)).toBe(true);
@@ -785,7 +788,56 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       await setInput(p3, '.sign-in input[name="name"]', "Bob");
       await setInput(p3, '.sign-in input[name="password"]', bobPassword);
       await p3.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
-      expect(await p3.until(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+      expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+      expect(
+        await p3.evaluate<Array<{ text: string; kind: string }>>(
+          `[...document.querySelectorAll(".home-empty-day .home-foot button")].map(b => ({ text: b.textContent.trim(), kind: b.classList.contains("plain") ? "plain" : b.classList.contains("quiet") ? "quiet" : "other" }))`,
+        ),
+      ).toEqual([
+        { text: "Open My Atoms", kind: "plain" },
+        { text: "Connect an agent", kind: "plain" },
+        { text: "All activity", kind: "quiet" },
+      ]);
+
+      // Leading title box ends well before New note (focus ring hugs the words, not the full bar).
+      const titleBox = await p3.evaluate<{ gap: number; radius: string }>(`(() => {
+        const t = document.querySelector(".top-bar.lead .top-bar-title");
+        const nn = [...document.querySelectorAll(".top-bar-end button")].find(b => b.textContent.trim() === "New note");
+        const tr = t.getBoundingClientRect();
+        const nr = nn.getBoundingClientRect();
+        return { gap: nr.left - tr.right, radius: getComputedStyle(t).borderRadius };
+      })()`);
+      expect(titleBox.gap).toBeGreaterThan(200);
+      expect(parseFloat(titleBox.radius)).toBeGreaterThan(0);
+
+      // Calm card on a phone omits "Open My Atoms" while "Connect an agent" is shown, keeping both buttons on one line at 390 and 360;
+      // a long title on a phone still truncates with an ellipsis without touching the trailing buttons.
+      for (const w of PHONE_WIDTHS) {
+        await resize(p3, w, 844, true, "light");
+        expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].length > 0`)).toBe(true);
+        const phoneFoot = await p3.evaluate<{ texts: string[]; sameLine: boolean }>(`(() => {
+          const btns = [...document.querySelectorAll(".home-empty-day .home-foot button")];
+          const rects = btns.map(b => b.getBoundingClientRect());
+          const ys = rects.map(r => r.top + r.height / 2);
+          return { texts: btns.map(b => b.textContent.trim()), sameLine: ys.length === 2 && Math.abs(ys[0] - ys[1]) <= 2 };
+        })()`);
+        expect(phoneFoot, `phone calm foot at ${w}`).toEqual({ texts: ["Connect an agent", "All activity"], sameLine: true });
+      }
+      const phoneLong = await p3.evaluate<{ longCut: boolean; longClear: boolean }>(`(() => {
+        const t = document.querySelector(".top-bar.lead .top-bar-title");
+        const orig = t.textContent;
+        t.textContent = "A very long folder name that must end in an ellipsis on a phone screen";
+        const longTr = t.getBoundingClientRect();
+        const endLeft = document.querySelector(".top-bar-end").getBoundingClientRect().left;
+        const cs = getComputedStyle(t);
+        const longCut = t.scrollWidth > t.clientWidth && cs.textOverflow === "ellipsis";
+        const longClear = longTr.right <= endLeft + 0.5;
+        t.textContent = orig;
+        return { longCut, longClear };
+      })()`);
+      expect(phoneLong).toEqual({ longCut: true, longClear: true });
+      await resize(p3, 1280, 800, false, "light");
+      expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].length === 3`)).toBe(true);
 
       holdNewFileFail = true;
       expect(await p3.press("New note")).toBe(true);
@@ -977,7 +1029,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     // 1) Freshly loaded Home -> New note -> Create -> opens directly in Edit mode, focus inside `.cm-content`, real typing lands in text.
     const noteName = `Home-New-${Date.now()}.md`;
     await p.go(`${origin}/`);
-    expect(await untilLaidOut(p, ".home-actions .button.primary")).toBe(true);
+    expect(await untilLaidOut(p, ".main .top-bar .button.primary")).toBe(true);
     expect(await p.press("New note")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
     await setInput(p, "dialog[open] input", noteName);
@@ -1306,14 +1358,15 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     ).toBeLessThanOrEqual(3);
     expect(after.scrollTop).toBeGreaterThan(0);
 
-    // Connect an agent is hidden while Ada has live agents, and returns once the last agent is removed.
-    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
+    // Connect an agent is never drawn on Home on a day with content, even after the last agent is removed.
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
     const liveAgents = ((await apiReq("GET", "/api/v1/me/agents", { cookie: adaCookie })).data.agents as Array<{ id: string }>) ?? [];
     for (const a of liveAgents) {
       expect((await apiReq("DELETE", `/api/v1/me/agents/${a.id}`, { cookie: adaCookie, guard: adaGuard, body: { current: ADA.password } })).status).toBe(200);
     }
     await p.go(`${origin}/`);
-    expect(await p.until(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-home-part="carry-on"]') !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
 
     // Standing at the top (above Waiting) keeps scrollTop === 0 when Waiting grows/shrinks; 2-line Carry-on names on phone & bigger text.
     const longNoteRes = await apiReq("POST", "/api/v1/atoms", {
@@ -1342,5 +1395,28 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     })()`);
     expect(twoLineBig).toEqual({ overflow: false, clamp: "2" });
     await p.evaluate(`document.documentElement.style.fontSize = ""`);
+
+    // Phone Home uses a short month so the longest weekday + month fits beside New note and Search at 390 and 360.
+    for (const width of PHONE_WIDTHS) {
+      await resize(p, width, 844, true, "light");
+      const fit = await p.evaluate<{ live: string; fitsUs: boolean; fitsGb: boolean; endCount: number; usSw: number; usCw: number; gbSw: number; gbCw: number }>(`(() => {
+        const t = document.querySelector(".home-title");
+        const live = t.textContent.trim();
+        const endCount = document.querySelectorAll(".top-bar-end button").length;
+        const orig = t.textContent;
+        t.textContent = "Wednesday, Sep 30";
+        const usSw = t.scrollWidth;
+        const usCw = t.clientWidth;
+        t.textContent = "Wednesday, 30 Sept";
+        const gbSw = t.scrollWidth;
+        const gbCw = t.clientWidth;
+        t.textContent = orig;
+        return { live, fitsUs: usSw <= usCw + 0.5, fitsGb: gbSw <= gbCw + 0.5, endCount, usSw, usCw, gbSw, gbCw };
+      })()`);
+      expect(fit.live).not.toMatch(/\b(January|February|March|April|August|September|October|November|December)\b/);
+      expect(fit.endCount).toBe(2);
+      expect(fit.fitsUs, `width=${width} us ${fit.usSw}/${fit.usCw}`).toBe(true);
+      expect(fit.fitsGb, `width=${width} gb ${fit.gbSw}/${fit.gbCw}`).toBe(true);
+    }
   }, 60_000);
 });

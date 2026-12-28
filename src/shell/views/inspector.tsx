@@ -21,7 +21,7 @@ import { openIn, resolveAppsForAtom } from "../opening";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
 import { MoreButton } from "../ui/action-menu";
-import { Banner, Button, Chevron, List, Section } from "../ui/components";
+import { Banner, Button, Chevron, List, Section, TITLE_WORDS } from "../ui/components";
 import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
@@ -262,7 +262,7 @@ export function Inspector({
   const displayName = nameOf(shown);
   useLayoutEffect(() => {
     if (!stacked) return;
-    const title = document.querySelector<HTMLElement>(".main .top-bar-title");
+    const title = document.querySelector<HTMLElement>(`.main ${TITLE_WORDS}`);
     const measure = () => setCut(title === null || title.scrollWidth > title.clientWidth + 0.5);
     measure();
     if (title === null) return;
@@ -396,14 +396,14 @@ export function Inspector({
   ) : null;
   const openShown = canOpenProtected ? (
     <div class="inspector-open">
-      <Button liveId="inspector:open" onClick={() => openProtectedApp(protectedApp, !columns.value)}>
+      <Button kind="plain" liveId="inspector:open" onClick={() => openProtectedApp(protectedApp, !columns.value)}>
         {protectedOpenLabel(protectedApp)}
       </Button>
       {inlineActionsMenuBtn}
     </div>
   ) : preview && !folder && got ? (
     <div class="inspector-open inspector-preview-actions">
-      <Button liveId="inspector:open" onClick={preview.onOpen}>
+      <Button kind="plain" liveId="inspector:open" onClick={preview.onOpen}>
         Open
       </Button>
       {preview.onReadInExplorer ? (
@@ -425,7 +425,7 @@ export function Inspector({
     </div>
   ) : !hideOpen && first ? (
     <div class="inspector-open">
-      <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
+      <Button kind="plain" liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
       {others.length > 0 ? (
         <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
           Open with…

@@ -107,9 +107,6 @@
   color: var(--soft);
   overflow-wrap: anywhere;
 }
-.row.focus .find-passage {
-  color: var(--on-accent);
-}
 .find-hint {
   flex: none;
   margin: 0;
@@ -126,10 +123,6 @@
   font-weight: 600;
   border-radius: var(--space-1);
   padding: 0 var(--hairline);
-}
-.row.focus .mark {
-  background: var(--mark-focus);
-  color: var(--on-mark-focus);
 }
 @media (forced-colors: active) {
   .mark,

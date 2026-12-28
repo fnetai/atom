@@ -379,12 +379,12 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await resize(page, 390, 844, true, "light");
     await page.go(`${origin}/`);
     expect(await page.until(`document.querySelector(".tab-bar") && document.querySelector(".home-title")`)).toBe(true);
-    expect(await untilLaidOut(page, '.home-title-row button[aria-label="Search"]')).toBe(true);
+    expect(await untilLaidOut(page, '.main .top-bar button[aria-label="Search"]')).toBe(true);
     const phoneState = await page.evaluate<{ tabs: string[]; hasSearch: boolean; hasAvatar: boolean }>(`(() => {
       const tabs = [...document.querySelectorAll(".tab-bar .tab")].map(b => b.textContent.trim());
       return {
         tabs,
-        hasSearch: !!document.querySelector('.home-title-row button[aria-label="Search"]'),
+        hasSearch: !!document.querySelector('.main .top-bar button[aria-label="Search"]'),
         hasAvatar: !!document.querySelector(".top-bar-end .avatar.compact"),
       };
     })()`);

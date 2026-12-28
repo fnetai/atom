@@ -500,14 +500,69 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await phone();
     try {
       await visit("ada", `/atoms/${ids.long}`);
-      expect(await page!.until(`document.querySelector(".phone-folder-title") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
-      expect(await untilLaidOut(page!, ".phone-folder-title")).toBe(true);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".main .top-bar .top-bar-title")).toBe(true);
       const clear = await page!.evaluate<boolean>(`(() => {
-        const title = document.querySelector(".phone-folder-title").getBoundingClientRect();
-        const bar = document.querySelector(".main .top-bar").getBoundingClientRect();
-        return title.top >= bar.bottom - 1;
+        const title = document.querySelector(".main .top-bar .top-bar-title").getBoundingClientRect();
+        const end = document.querySelector(".main .top-bar .top-bar-end").getBoundingClientRect();
+        return title.right <= end.left + 1;
       })()`);
       expect(clear).toBe(true);
+
+      // Long right-to-left folder name at 390 px keeps its first letter inside the title box and uses <bdi dir="auto">.
+      const rtlName = "תמונות משפחה קיץ 2026 משותפות עם כולם ועוד הרבה מאוד מילים כדי לחתוך";
+      const rtlId = await make(ids.work!, rtlName);
+      await visit("ada", `/atoms/${rtlId}`);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title bdi[dir='auto']") !== null`)).toBe(true);
+      await nextFrames(page!, 2);
+      const rtlCheck = await page!.evaluate<{ firstInside: boolean; clipped: boolean; overflow: string }>(`(() => {
+        const bdi = document.querySelector(".main .top-bar .top-bar-title bdi");
+        const br = bdi.getBoundingClientRect();
+        const range = document.createRange();
+        const tn = bdi.firstChild;
+        range.setStart(tn, 0);
+        range.setEnd(tn, 1);
+        const fr = range.getBoundingClientRect();
+        const cs = getComputedStyle(bdi);
+        return {
+          firstInside: fr.left >= br.left - 1 && fr.right <= br.right + 1,
+          clipped: bdi.scrollWidth > bdi.clientWidth,
+          overflow: cs.overflowX,
+        };
+      })()`);
+      expect(rtlCheck.firstInside).toBe(true);
+      expect(rtlCheck.clipped).toBe(true);
+      expect(rtlCheck.overflow).toBe("hidden");
+
+      // Two folders sharing a long prefix stay whole inside New file and New folder (.sheet-under) at 390 px.
+      for (const fullName of [
+        "Family photos summer 2026 shared with everyone",
+        "Family photos summer 2026 only for me",
+      ]) {
+        const fid = await make(ids.work!, fullName);
+        await visit("ada", `/atoms/${fid}`);
+        expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+        for (const item of ["New file", "New folder"]) {
+          expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+          expect(await page!.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+          expect(await pressIn(item)).toBe(true);
+          expect(await page!.until(`document.querySelector("dialog[open] .sheet-under") !== null`)).toBe(true);
+          const underCheck = await page!.evaluate<{ text: string; fits: boolean; wrap: string }>(`(() => {
+            const el = document.querySelector("dialog[open] .sheet-under");
+            const s = document.querySelector("dialog[open] .sheet");
+            return {
+              text: el.textContent ?? "",
+              fits: el.getBoundingClientRect().right <= s.getBoundingClientRect().right + 1 && el.scrollWidth <= el.clientWidth + 1,
+              wrap: getComputedStyle(el).overflowWrap,
+            };
+          })()`);
+          expect(underCheck.text).toContain(fullName);
+          expect(underCheck.fits).toBe(true);
+          expect(underCheck.wrap).toBe("anywhere");
+          await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+          expect(await gone()).toBe(true);
+        }
+      }
     } finally {
       await wide();
     }

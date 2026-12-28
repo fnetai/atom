@@ -305,7 +305,7 @@ export function ListDetail<K extends string>({
     ) : wide ? (
       <TopBar title={topBarTitle ?? placeTitle} actions={topBarActions} lead />
     ) : (
-      <TopBar title={placeTitle} back={phoneRootBack} actions={topBarActions} search={openFind} />
+      <TopBar title={placeTitle} back={phoneRootBack} actions={topBarActions} search={openFind} lead={phoneRootBack === undefined} place={phoneRootBack === undefined} />
     );
 
   // Whole-pane loading, failed, denied, or empty state spanning both panes when nothing is active.

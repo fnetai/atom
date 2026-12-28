@@ -536,6 +536,11 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(rowAfterRead).toContain("Outbound signing key");
     await p.evaluate(`document.querySelector('[data-live-id="vault:service_key"]').click()`);
     expect(await p.until(`location.pathname === "/vault/service_key" && document.body.textContent.includes("@acme/vault-ui") && document.body.textContent.includes("Pinned to v1") && document.body.textContent.includes("leg 1")`)).toBe(true);
+    expect(
+      await p.evaluate<{ primaries: string[]; newVerPlain: boolean }>(
+        `(() => ({ primaries: [...document.querySelectorAll(".button.primary")].map(b => b.textContent.trim()), newVerPlain: Boolean([...document.querySelectorAll(".vault-actions button")].find(b => b.textContent.trim() === "New version")?.classList.contains("plain")) }))()`,
+      ),
+    ).toEqual({ primaries: ["New secret"], newVerPlain: true });
 
     // VT9: open `New version`, type a secret, press `history.back()` (popstate -> `/vault`) -> sheet closes & DOM textarea is cleared!
     expect(await p.press("New version")).toBe(true);

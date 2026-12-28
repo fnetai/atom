@@ -242,7 +242,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
   test("UX12, UX4, SH22: Home New note sheet title + unclipped focus ring + Save -> Done -> Home shows note in Carry on", async () => {
     await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector(".home-actions") !== null`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent?.trim() === "New note")`)).toBe(true);
 
     // UX12: Home opens "New note" sheet (NOT "New file").
     expect(await page.press("New note")).toBe(true);

@@ -748,7 +748,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
       expect(await p.until(`document.activeElement?.getAttribute("aria-label") === "New" || document.activeElement?.textContent?.trim() === "New"`)).toBe(true);
 
-      // Design should #3: Phone Bin the last remaining item in a folder -> focus lands on `.phone-folder-title` (never body).
+      // Design should #3: Phone Bin the last remaining item in a folder -> focus lands on the top bar title (never body).
       const soloFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "SoloBinDir", type: "atom.folder" } })).body.id as Id;
       const solo = (await adminAsk("POST", "/api/v1/atoms", { parent_id: soloFolder, doc: { name: "Only.md", type: "atom.file.markdown", text: "only" } })).body.id as Id;
       try {
@@ -758,7 +758,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
         expect(await clickWhen(p, `document.querySelector('[data-live-id="${solo}"]')?.closest(".phone-row-wrap")?.querySelector(".phone-row-dots")`)).toBe(true);
         expect(await clickWhen(p, `[...document.querySelectorAll("dialog.atom-phone-sheet [data-action='bin']")]?.[0]`)).toBe(true);
         expect(await p.until(`document.querySelector('[data-live-id="${solo}"]') === null`)).toBe(true);
-        expect(await p.until(`document.activeElement?.classList.contains("phone-folder-title") === true`)).toBe(true);
+        expect(await p.until(`document.activeElement?.classList.contains("top-bar-title") === true`)).toBe(true);
       } finally {
         await adminAsk("DELETE", `/api/v1/atoms/${soloFolder}`);
       }

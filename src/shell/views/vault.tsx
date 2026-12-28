@@ -12,7 +12,7 @@ import { focusViewTitle, useListFocus } from "../live";
 import { putBack } from "../panes-back";
 import { scrollTo, tries, vaultSecret } from "../state";
 import { Badge } from "../ui/badge";
-import { Banner, Button, List, Section, Waiting } from "../ui/components";
+import { Banner, Button, IconButton, List, PlusIcon, Section, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
 import { VaultIcon } from "../ui/vault-icon";
@@ -114,7 +114,7 @@ function SecretInspector({
       ) : null}
 
       <div class="vault-actions">
-        <Button onClick={onNewVersion}>New version</Button>
+        <Button kind="plain" onClick={onNewVersion}>New version</Button>
       </div>
 
       <div ref={versionsRef}>
@@ -381,9 +381,15 @@ export function Vault() {
   const isEmpty = state.status === "ready" && state.secrets.length === 0;
   const newBtn =
     state.status === "ready" && (wide || !isEmpty) ? (
-      <Button kind="quiet" onClick={() => setSheet({ kind: "new" })}>
-        New secret
-      </Button>
+      wide ? (
+        <Button kind="primary" size="small" onClick={() => setSheet({ kind: "new" })}>
+          New secret
+        </Button>
+      ) : (
+        <IconButton label="New secret" onClick={() => setSheet({ kind: "new" })}>
+          <PlusIcon />
+        </IconButton>
+      )
     ) : null;
 
   const wholeStateNode =
