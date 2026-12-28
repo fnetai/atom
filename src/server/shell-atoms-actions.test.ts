@@ -655,8 +655,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
       expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
-      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.bin-toast .bin-toast-undo').click()`);
+      expect(await clickWhen(page!, `document.querySelector('.bin-toast .bin-toast-undo')`, { focus: true })).toBe(true);
       expect(await page!.until(`typeof window.__releaseUndoChildren === "function"`)).toBe(true);
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
@@ -670,11 +669,10 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
       expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
-      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
-      await page!.evaluate(`(() => { const b = document.querySelector('.bin-toast .bin-toast-undo'); b.focus(); b.click(); })()`);
+      expect(await clickWhen(page!, `document.querySelector('.bin-toast .bin-toast-undo')`, { focus: true })).toBe(true);
       expect(await page!.until(`typeof window.__releaseUndoPost === "function"`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-live-id="${w.plan}"]')?.focus()`);
-      expect(await page!.evaluate<string>(`document.activeElement?.getAttribute("data-live-id") ?? ""`)).toBe(w.plan);
+      await expectFocus(page!, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.plan)}`, { label: "Plan.md focused before undo answered" });
       await page!.evaluate(`window.__undoMode = "normal"; window.__releaseUndoPost(); window.fetch = window.__origUndoFetch; delete window.__origUndoFetch;`);
       expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
       await nextFrames(page!, 4);
