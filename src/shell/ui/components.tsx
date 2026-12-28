@@ -399,7 +399,7 @@ export function SideBar({
       </div>
       <div class="side-foot">
         <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
-          <Avatar name={you.name} compact />
+          <Avatar name={you.name} compact={Boolean(rail)} size={rail ? undefined : "small"} />
           <span class="who side-words" aria-hidden={rail ? "true" : undefined}>
             {you.name}
           </span>
@@ -608,18 +608,25 @@ export function LiveBanner() {
   );
 }
 
-/** The initials of who signed in, in a circle; `compact` for phone Home's top bar (AC8). */
-export function Avatar({ name, compact }: { name: string | undefined; compact?: boolean }) {
-  const initials =
-    String(name ?? "?")
-      .replace(/@.*/, "")
-      .split(/[ ._-]+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map(part => part[0]!.toUpperCase())
-      .join("") || "?";
+/** First whole character (grapheme cluster), preserving combining marks and emoji. */
+function firstGrapheme(part: string): string {
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    for (const seg of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(part)) return seg.segment;
+  }
+  return Array.from(part)[0] ?? "";
+}
+
+/** The initials of who signed in, in a circle; `compact` for 32 px (rail / phone Home), `size="small"` for 24 px single initial (open side bar). */
+export function Avatar({ name, compact, size }: { name: string | undefined; compact?: boolean; size?: "small" }) {
+  const parts = String(name ?? "?")
+    .replace(/@.*/, "")
+    .split(/[ ._-]+/)
+    .filter(Boolean)
+    .slice(0, size === "small" ? 1 : 2);
+  const initials = parts.map(part => firstGrapheme(part).toUpperCase()).join("") || "?";
+  const cls = size === "small" ? "avatar small" : compact ? "avatar compact" : "avatar";
   return (
-    <span class={compact ? "avatar compact" : "avatar"} aria-hidden="true">
+    <span class={cls} aria-hidden="true">
       {initials}
     </span>
   );

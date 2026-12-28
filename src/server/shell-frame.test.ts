@@ -483,20 +483,22 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`location.pathname === "/you" && document.querySelector(".side-you").getAttribute("aria-current") === "page"`)).toBe(true);
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).toContain(ink.accent);
     expect(await page!.evaluate<number>(`Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width)`)).toBe(32);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".side-you .avatar").classList.contains("small")`)).toBe(false);
     // You is drawn, its title taking the focus (UX4), before the button is pressed again.
     expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
     await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).not.toContain(ink.accent);
-    const desktopAlign = await page!.evaluate<{ delta: number; avatarW: number }>(`(() => {
+    const desktopAlign = await page!.evaluate<{ delta: number; avatarW: number; isSmall: boolean }>(`(() => {
       const who = document.querySelector(".side-you .who").getBoundingClientRect().left;
       const settings = document.querySelector(".side-settings .side-place-label").getBoundingClientRect().left;
-      const avatarW = Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width);
-      return { delta: Math.abs(who - settings), avatarW };
+      const av = document.querySelector(".side-you .avatar");
+      return { delta: Math.abs(who - settings), avatarW: Math.round(av.getBoundingClientRect().width), isSmall: av.classList.contains("small") };
     })()`);
     expect(desktopAlign.delta).toBeLessThanOrEqual(0.5);
     expect(desktopAlign.avatarW).toBe(24);
+    expect(desktopAlign.isSmall).toBe(true);
     await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`);
     expect(await box(".side-toggle")).toEqual(where);
   }, 30_000);
