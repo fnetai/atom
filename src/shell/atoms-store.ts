@@ -535,7 +535,7 @@ function emptyFailedEntry(status: number, message: string, retryable: boolean): 
  * Loads page 1 (or up to 10 pages when sorting by Changed/Kind) of `folderId` using `?fields=light`.
  * Never fetches `doc` or `config` for any list. Awaits any already-running load for `folderId`.
  */
-export function ensureFolderLoaded(folderId: string, force = false): Promise<void> {
+export function ensureFolderLoaded(folderId: string, force = false, keepShown = false): Promise<void> {
   const existing = folderMap.get(folderId);
   const needsSortAll = needsClientSort(atomsOrder.value);
   if (!force) {
@@ -583,7 +583,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         sortLoaded: false,
         readAt: -1,
       };
-      folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, failedRetryable: false, failedStatus: 0, moreError: null });
+      folderMap.set(folderId, { ...baseEntry, loadingSort: !(keepShown && existing !== undefined && existing.failed === null), failed: null, failedRetryable: false, failedStatus: 0, moreError: null });
       bumpFolders();
 
       const collected: AtomSeen[] = [];
@@ -644,7 +644,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
     putFolderEntry(folderId, {
       atoms: existing?.atoms ?? [],
       next: existing?.next ?? null,
-      loading: existing === undefined || force,
+      loading: existing === undefined || (force && !(keepShown && existing.failed === null)),
       loadingSort: false,
       loadingMore: false,
       moreError: null,

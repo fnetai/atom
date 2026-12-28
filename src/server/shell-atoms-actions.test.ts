@@ -671,14 +671,15 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       })()`);
       expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.bin-toast .bin-toast-undo').click()`);
+      await page!.evaluate(`(() => { const b = document.querySelector('.bin-toast .bin-toast-undo'); b.focus(); b.click(); })()`);
       expect(await page!.until(`typeof window.__releaseUndoPost === "function"`)).toBe(true);
       await page!.evaluate(`document.querySelector('[data-live-id="${w.plan}"]')?.focus()`);
       expect(await page!.evaluate<string>(`document.activeElement?.getAttribute("data-live-id") ?? ""`)).toBe(w.plan);
       await page!.evaluate(`window.__undoMode = "normal"; window.__releaseUndoPost(); window.fetch = window.__origUndoFetch; delete window.__origUndoFetch;`);
       expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
       await nextFrames(page!, 4);
-      expect(await page!.evaluate<string>(`document.activeElement?.getAttribute("data-live-id") ?? ""`)).toBe(w.plan);
+      const afterHeldUndo = await page!.evaluate<{ tag: string; cls: string; id: string }>(`({ tag: document.activeElement?.tagName ?? "", cls: document.activeElement?.className ?? "", id: document.activeElement?.getAttribute("data-live-id") ?? "" })`);
+      expect(afterHeldUndo.id).toBe(w.plan);
 
       // Refused ?bin=required (409 bin.not_allowed) falls back cleanly to the permanent Delete sheet.
       await page!.evaluate(`(() => {

@@ -813,6 +813,7 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
   window.addEventListener("focusin", onFocusIn, true);
 
   return {
+    isCancelled: () => cancelled,
     finish: () => {
       if (applied) return;
       cancel();
@@ -902,7 +903,7 @@ export async function executeUndoBin(press: ActionPress = captureActionPress()):
         }
 
         if (!active.still()) return;
-        const refreshes = Promise.all([...parentsToRefresh].map(pid => ensureFolderLoaded(pid, true)));
+        const refreshes = Promise.all([...parentsToRefresh].map(pid => ensureFolderLoaded(pid, true, true)));
 
         if (restoredCount > 0 && failures.length === 0) {
           const msg =
@@ -919,7 +920,7 @@ export async function executeUndoBin(press: ActionPress = captureActionPress()):
               restoredParentId !== null &&
               openFolderId === restoredParentId &&
               document.querySelector(".explorer-folder-pane") !== null;
-            if (!wasFolderPane) {
+            if (!wasFolderPane && !wish.isCancelled()) {
               chosenId.value = lastAtom.id;
               chosenAtom.value = lastAtom;
             }
