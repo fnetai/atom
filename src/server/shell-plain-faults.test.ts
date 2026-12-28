@@ -239,9 +239,9 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       const li = ul?.querySelector("li");
       const btn = li?.querySelector("button");
       const probe = document.createElement("div");
-      probe.style.background = "var(--pane)";
+      probe.style.background = "var(--ground)";
       document.body.appendChild(probe);
-      const paneBg = getComputedStyle(probe).backgroundColor;
+      const groundBg = getComputedStyle(probe).backgroundColor;
       probe.remove();
       return {
         isCardList: ul?.classList.contains("ld-card-list") === true,
@@ -249,7 +249,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         listStyleType: ul ? getComputedStyle(ul).listStyleType : "",
         borderTopWidth: li ? getComputedStyle(li).borderTopWidth : "0px",
         cardBg: li ? getComputedStyle(li).backgroundColor : "",
-        groundBg: paneBg,
+        groundBg,
         removeLabel: btn?.getAttribute("aria-label") ?? null,
       };
     })()`);

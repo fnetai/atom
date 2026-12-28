@@ -12,7 +12,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressFindKey, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -839,7 +839,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     try {
       await page!.go(`${origin}/`);
       expect(await page!.until(`document.querySelector(".shell") !== null`)).toBe(true);
-      await key("k", { metaKey: true }, true);
+      await pressFindKey(page!);
       expect(await page!.until(`document.querySelector(".find-input") !== null`)).toBe(true);
       await typeInFind("find-kind-unique");
       expect(await page!.until(`document.body.innerText.includes("find-kind-unique.md")`)).toBe(true);

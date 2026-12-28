@@ -2393,11 +2393,13 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.go(`${origin}/atoms/bin`);
       expect(await page!.until(`document.querySelector(".empty-view") !== null`)).toBe(true);
       const emptyCheck = await page!.evaluate<{ ellipses: number; dx: number }>(`(() => {
-        const pane = document.querySelector(".atoms-bin-pane").getBoundingClientRect();
+        // The room inside the pane: the place kept for a classic scroll bar (Linux) is not part of it.
+        const pane = document.querySelector(".atoms-bin-pane");
+        const left = pane.getBoundingClientRect().left + pane.clientLeft;
         const empty = document.querySelector(".empty-view").getBoundingClientRect();
         return {
           ellipses: document.querySelectorAll(".empty-sign svg ellipse").length,
-          dx: Math.abs((empty.left + empty.right) / 2 - (pane.left + pane.right) / 2),
+          dx: Math.abs((empty.left + empty.right) / 2 - (left + pane.clientWidth / 2)),
         };
       })()`);
       expect(emptyCheck.ellipses).toBe(0);

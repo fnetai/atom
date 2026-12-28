@@ -601,8 +601,11 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       await nextFrames(p, 2);
       expect(await p.evaluate<number>(`document.querySelectorAll(".top-bar").length`)).toBe(1);
       expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+      // The heading that stands while the answer is awaited is the one that stays: a reader's place in it is not lost.
+      await p.evaluate(`(window.__waitingHead = document.querySelector("h1")).focus()`);
       await p.evaluate(`window.__releaseAgent?.()`);
-      expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Helper") === true`)).toBe(true);
+      expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Helper") === true && document.querySelector("#activity-agent-changes") !== null`)).toBe(true);
+      await expectFocus(p, `document.activeElement === window.__waitingHead && window.__waitingHead.isConnected`, { label: "The agent's heading keeps the focus when the answer comes" });
       expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
 
       await p.evaluate(`sessionStorage.setItem("agent-mode", "fail")`);
@@ -757,7 +760,9 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
     let mode: "hold" | "fail" | "pass" = "pass";
     let holdClassify = false;
     let releaseHold: (() => void) | null = null;
-    let releaseClassify: (() => void) | null = null;
+    // More than one question about the person may be on its way: each held answer is kept and let go.
+    const heldClassify: Array<() => void> = [];
+    const releaseClassify = () => heldClassify.splice(0).forEach(go => go());
     let held = false;
     let classifyHeld = false;
     const proxy = Bun.serve({
@@ -768,7 +773,7 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
         const u = new URL(req.url);
         if (holdClassify && u.pathname === "/api/v1/me") {
           classifyHeld = true;
-          await new Promise<void>(r => { releaseClassify = r; });
+          await new Promise<void>(r => heldClassify.push(r));
         }
         const headers = new Headers(req.headers);
         headers.set("host", `localhost:${atom.port}`);
@@ -871,8 +876,7 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       expect(await p2.until(`document.querySelectorAll(".you-sign-out-fallback button").length === 1`)).toBe(true);
 
       holdClassify = false;
-      (releaseClassify as (() => void) | null)?.();
-      releaseClassify = null;
+      releaseClassify();
       expect(await p2.until(`document.querySelector(".banner.failure") !== null && document.querySelector(".you-sign-out-fallback button") !== null`)).toBe(true);
 
       mode = "hold";
@@ -887,7 +891,8 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       expect(await p2.evaluate<number>(`document.querySelectorAll(".you-sign-out-fallback button").length`)).toBe(1);
     } finally {
       (releaseHold as (() => void) | null)?.();
-      (releaseClassify as (() => void) | null)?.();
+      holdClassify = false;
+      releaseClassify();
       await p2.close();
       proxy.stop(true);
     }
