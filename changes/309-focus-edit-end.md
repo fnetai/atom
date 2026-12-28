@@ -1,1 +1,0 @@
-- When you finish editing a file whose folder was deleted meanwhile, or that you can no longer see, avioos now takes you to the nearest folder that is still there. Before, it stayed on the missing one until something else changed.

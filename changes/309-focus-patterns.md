@@ -1,5 +1,0 @@
-- When you close a dialog or a menu, the keyboard focus returns to the button or row that opened it. After you rename an item or move it to the Bin, focus stays on that row or moves to the next one.
-- Every question before something is removed now has a title.
-- In Sites on a wide screen, choosing another site keeps the list where it was.
-- If avioos cannot find out which apps open a file, it says so and offers Try again, instead of saying that no app opens it.
-- After Open with from a row's menu, Back goes to the list you came from.

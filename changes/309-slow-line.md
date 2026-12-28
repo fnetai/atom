@@ -1,5 +1,0 @@
-- On a slow connection, going Back while a file is still opening no longer brings that file up afterwards, and the Back button names the folder the file is in, or just says "Back", never the file that was open before.
-- Opening a file that is gone shows one calm message, not two.
-- After Undo, the keyboard returns to the restored item once its folder is up to date. If you have gone on to something else, it stays where you are. The folder's list stays on the screen meanwhile.
-- When the Bin could not load, "Try again" no longer makes the page jump, and the keyboard stays where it was. An administrator now sees when "From shared places" could not load.
-- On a phone, the More menu no longer shows Bin for a moment and then takes it away while Atoms is loading, and on an agent's page Escape does the same as Back.

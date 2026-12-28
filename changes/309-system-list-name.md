@@ -1,1 +1,0 @@
-- Columns: a screen reader now says the name of the "System" list.

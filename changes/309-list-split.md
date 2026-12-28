@@ -1,1 +1,0 @@
-- With a mouse or trackpad, you can now make the list in You, Settings, Sites, Waiting, Activity and Vault wider or narrower: drag the line between the list and its detail, or select the line and use the arrow keys. The width you choose is used in all six. Double-click the line (or press Enter) to fit the longest name, and again to go back to the usual width.
