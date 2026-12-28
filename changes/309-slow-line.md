@@ -4,7 +4,8 @@
 
 - **Deleted file notice**: Opening a file that was deleted now shows one calm message saying it is no longer available, instead of pairing it with a second failure banner.
 - **Back label while loading**: While opening another file on a slow connection, the Back button names the folder it sits in if that folder is known, or simply says "Back" — never the file that was open before.
-- **Undo focus after moving to Bin**: Pressing Undo in the Bin toast waits until the restored item's folder finishes refreshing before moving keyboard focus back to the item. If the person clicks, presses a key, moves focus elsewhere, leaves the view, or signs out first — or if the refresh finishes without the row — focus is left alone.
-- **Bin in the phone menu while loading**: At the root of Atoms on a phone, the More menu waits until the folder's rows finish loading before offering Bin when it would not appear there afterward.
-- **Shared Bin failure**: When your own Bin is empty and the shared Bin could not load, the page keeps "Your Bin is empty." as one line and holds the shared section steady with its spinner and focus safe when you press "Try again".
-- **Escape on a phone agent page**: Pressing Escape on an agent's page on a phone steps back cleanly in history instead of adding another entry.
+- **Going Back while a file is opening**: Going Back while a file is still opening no longer brings that file up afterwards.
+- **Undo after moving to the Bin**: After Undo, the keyboard returns to the restored item once its folder is up to date. If you have gone on to something else, it stays where you are. The folder's list stays on the screen meanwhile.
+- **Bin in the phone's menu**: On a phone, the More menu no longer shows Bin for a moment and then takes it away while Atoms is loading.
+- **A Bin that could not load**: Pressing "Try again" no longer makes the page jump, and the keyboard stays where it was.
+- **Escape on an agent's page on a phone**: Escape now does the same as Back.

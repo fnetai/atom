@@ -565,6 +565,8 @@ export function ensureFolderLoaded(folderId: string, force = false, keepShown = 
   if (!isWatchedNow) unwatchedRead.add(folderId);
   else unwatchedRead.delete(folderId);
 
+  // Undo: the rows stay on the screen while the folder is asked again. A first load still running has none to keep.
+  const keepRows = keepShown && existing !== undefined && existing.failed === null && (!existing.loading || existing.atoms.length > 0);
   const task = (async () => {
     if (needsSortAll) {
       // Fetch up to 10 light pages sequentially, showing Waiting after 100 ms, then commit once.
@@ -583,7 +585,7 @@ export function ensureFolderLoaded(folderId: string, force = false, keepShown = 
         sortLoaded: false,
         readAt: -1,
       };
-      folderMap.set(folderId, { ...baseEntry, loadingSort: !(keepShown && existing !== undefined && existing.failed === null), failed: null, failedRetryable: false, failedStatus: 0, moreError: null });
+      folderMap.set(folderId, { ...baseEntry, loadingSort: !keepRows, failed: null, failedRetryable: false, failedStatus: 0, moreError: null });
       bumpFolders();
 
       const collected: AtomSeen[] = [];
@@ -644,7 +646,7 @@ export function ensureFolderLoaded(folderId: string, force = false, keepShown = 
     putFolderEntry(folderId, {
       atoms: existing?.atoms ?? [],
       next: existing?.next ?? null,
-      loading: existing === undefined || (force && !(keepShown && existing.failed === null)),
+      loading: existing === undefined || (force && !keepRows),
       loadingSort: false,
       loadingMore: false,
       moreError: null,

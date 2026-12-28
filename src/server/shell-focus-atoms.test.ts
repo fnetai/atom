@@ -665,6 +665,46 @@ describe("Focus Atoms integration", () => {
     }
   });
 
+  test("MK9: a folder asked again for Undo keeps the rows it shows, and says it is loading where it has none yet", async () => {
+    const prefsMod = (await import(PREFS_MOD)) as { atomsOrder: { value: { by: string; dir: string } } };
+    const storeMod = (await import(STORE_MOD)) as {
+      ensureFolderLoaded: (id: string, force?: boolean, keepShown?: boolean) => Promise<void>;
+      getFolderEntry: (id: string) => { atoms: unknown[]; loading: boolean; loadingSort: boolean } | undefined;
+    };
+    const prevOrder = prefsMod.atomsOrder.value;
+    const prevFetch = globalThis.fetch;
+    let answers: (() => void)[] = [];
+    globalThis.fetch = (() => new Promise<Response>(resolve => {
+      answers.push(() => resolve(new Response(JSON.stringify({ atoms: [folder], next: null }), { status: 200, headers: { "content-type": "application/json" } })));
+    })) as unknown as typeof fetch;
+    const answerAll = async (loads: Promise<void>[]) => {
+      await flush();
+      for (const answer of answers) answer();
+      answers = [];
+      await Promise.all(loads);
+    };
+    const waits = (id: string) => {
+      const entry = storeMod.getFolderEntry(id)!;
+      return { rows: entry.atoms.length, waiting: entry.loading || entry.loadingSort };
+    };
+    try {
+      for (const [by, id] of [["name", "Fol000000011"], ["changed", "Fol000000012"]] as const) {
+        prefsMod.atomsOrder.value = { by, dir: by === "name" ? "asc" : "desc" };
+        const first = storeMod.ensureFolderLoaded(id);
+        const early = storeMod.ensureFolderLoaded(id, true, true);
+        expect(waits(id), `${by}: the first load still runs`).toEqual({ rows: 0, waiting: true });
+        await answerAll([first, early]);
+        const undo = storeMod.ensureFolderLoaded(id, true, true);
+        expect(waits(id), `${by}: rows are shown`).toEqual({ rows: 1, waiting: false });
+        await answerAll([undo]);
+        expect(waits(id)).toEqual({ rows: 1, waiting: false });
+      }
+    } finally {
+      prefsMod.atomsOrder.value = prevOrder;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
   test("runFocusAction ignores chunk failure notice if navigation or sign-out happens during classifyChunkFailure", async () => {
     let releaseMe!: (res: Response) => void;
     const prevFetch = globalThis.fetch;

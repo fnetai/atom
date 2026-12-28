@@ -7,7 +7,7 @@ import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
@@ -305,6 +305,9 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
             if (mode === "fail") {
               return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
             }
+            if (mode === "refused") {
+              return new Response(JSON.stringify({ error: "auth.denied" }), { status: 403, headers: { "content-type": "application/json" } });
+            }
             if (mode === "hold") {
               return new Promise(resolve => {
                 window.__releaseSharedBin = () => resolve(new Response(JSON.stringify({
@@ -347,6 +350,9 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
               next: null,
               usage: { entries: 1, bytes: 10, max_entries: 1000, max_bytes: 1000000 },
             }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (url.endsWith("/api/v1/me/bin") && sessionStorage.getItem("own-bin") === "fail") {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
           }
           if (url.endsWith("/api/v1/me/bin") && sessionStorage.getItem("own-bin") === "empty") {
             return new Response(JSON.stringify({ entries: [], next: null, usage: { entries: 0, bytes: 0, max_entries: 1000, max_bytes: 1000000 } }), {
@@ -443,6 +449,36 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
             await p.evaluate(`window.__releaseSharedBin?.()`);
             expect(await p.until(`document.querySelector('[data-bin-section="admin"] .atoms-bin-row') !== null`)).toBe(true);
             expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(0);
+            expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-bin-section="me"] .empty').getBoundingClientRect().top)`), "one's own line stands still once the shared part is there").toBe(ownRectBefore.top);
+
+            // The shared part goes away on Try again (no longer allowed): the focus goes to the title, not to the page.
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "fail")`);
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector('[data-bin-section="admin"] .banner.failure button') !== null`)).toBe(true);
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "refused")`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="admin"] .banner.failure button')`, { focus: true })).toBe(true);
+            await expectFocus(p, `document.querySelector('[data-bin-section="admin"]') === null && document.activeElement?.closest(".top-bar-title") !== null`, { label: "the title, once the shared part is gone" });
+
+            // One's own Bin alone, as most people have it: Try again keeps the focus in the part.
+            await p.evaluate(`sessionStorage.setItem("own-bin", "fail")`);
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector('[data-bin-section="me"] .banner.failure button') !== null`)).toBe(true);
+            await p.evaluate(`sessionStorage.setItem("own-bin", "empty")`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="me"] .banner.failure button')`, { focus: true })).toBe(true);
+            await expectFocus(p, `document.querySelector(".empty-view") !== null && document.activeElement?.closest('[data-bin-section="me"]') != null`, { label: "one's own part after Try again" });
+
+            // The shared part comes after the page is drawn (1 s): nothing said twice, nothing moved.
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "hold"); window.__releaseSharedBin = null;`);
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector(".empty-view") !== null && typeof window.__releaseSharedBin === "function"`)).toBe(true);
+            const emptyTop = `Math.round(document.querySelector(".empty-view").getBoundingClientRect().top)`;
+            const topBefore = await p.evaluate<number>(emptyTop);
+            await p.evaluate(`window.__releaseSharedBin()`);
+            expect(await p.until(`document.querySelector('[data-bin-section="admin"] .atoms-bin-row') !== null`)).toBe(true);
+            expect(
+              await p.evaluate(`({ top: ${emptyTop}, said: document.querySelector(".atoms-bin-pane").textContent.split("stays here for 30 days").length - 1 })`),
+              "a late shared part",
+            ).toEqual({ top: topBefore, said: 1 });
           } finally {
             await p.evaluate(`sessionStorage.removeItem("own-bin"); sessionStorage.removeItem("shared-bin");`);
           }
