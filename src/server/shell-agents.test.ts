@@ -16,7 +16,7 @@ import type { HelperRequest, NotificationPermission } from "./notifications/maco
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, followWatch, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, watchReady, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AG13: CI has no Chrome to check Agents shell views");
@@ -142,6 +142,7 @@ beforeAll(async () => {
   aliceDir = (await atom.kernel.child(userdirs.id, aliceId))!.id;
 
   page = await openChrome(chrome);
+  await followWatch(page);
   await resize(page, 1280, 800, false, "light");
 }, 60_000);
 
@@ -561,6 +562,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await expectFocus(p, `document.activeElement?.matches(".activity-detail-pane .ld-detail-title") === true`, { label: "Activity Stop focuses agent title" });
 
     // Live removal by Alice while Admin views `/activity/agents/${helperId}` steps up calmly to `/activity/agents`!
+    expect(await watchReady(p)).toBe(true);
     expect((await apiReq("DELETE", `/api/v1/me/agents/${helperId}`, { cookie: aliceCookie, guard: aliceGuard })).status).toBe(200);
     expect(await p.until(`location.pathname === "/activity/agents"`)).toBe(true);
   }, 60_000);
@@ -1042,6 +1044,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       await p.go(`${origin}/you/agents/${goneId}`);
       expect(await p.until(`document.querySelector(".agent-page .ld-detail-title")?.textContent?.includes("Gone Focus Agent") === true`)).toBe(true);
       // The page hears that the agent is gone before the answer to its own Remove: it is not news to the person who removed it.
+      expect(await watchReady(p)).toBe(true);
       await p.evaluate(`(() => {
         const orig = window.fetch.bind(window);
         const letGo = Promise.withResolvers();
