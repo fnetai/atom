@@ -91,6 +91,16 @@ async function setInput(p: Page, selector: string, value: string): Promise<void>
   })()`);
 }
 
+async function waitLayoutSettled(p: Page): Promise<void> {
+  await nextFrames(p, 3);
+  expect(
+    await p.until(
+      `document.querySelector(".split-animating") === null && document.getAnimations().every(a => a.playState !== "running" || !(a instanceof CSSTransition))`,
+    ),
+    "layout transitions settled",
+  ).toBe(true);
+}
+
 async function measure(p: Page): Promise<Snapshot> {
   return await p.evaluate<Snapshot>(`(() => {
     const box = sel => {
@@ -305,7 +315,7 @@ describe.skipIf(chrome === null)("Focus permanent wrapper box equality and banne
         await p.go(`${origin}${route.path}`);
         await resize(p, { width: vp.width, height: vp.height, mobile: vp.mobile }, `document.querySelector(${JSON.stringify(vp.shellClass)}) !== null`);
         expect(await p.until(route.ready), `${route.name} ready at ${vp.width}x${vp.height}`).toBe(true);
-        await nextFrames(p, 3);
+        await waitLayoutSettled(p);
 
         const wrapped = await measure(p);
         expect(wrapped.deskDisplay, `${route.name} @ ${vp.width}x${vp.height} .focus-desk display`).toBe("flex");
@@ -328,7 +338,7 @@ describe.skipIf(chrome === null)("Focus permanent wrapper box equality and banne
     await resize(p, { width: 390, height: 844, mobile: true }, `document.querySelector(".shell.narrow") !== null`);
     expect(await p.until(`document.querySelectorAll(".phone-row-wrap").length >= 15`)).toBe(true);
     await p.evaluate(`window.scrollTo(0, 260)`);
-    await nextFrames(p, 3);
+    await waitLayoutSettled(p);
     const scrolledY = await p.evaluate<number>(`window.scrollY`);
     expect(scrolledY, "phone page scrolled down").toBeGreaterThan(0);
     const phoneScrolledWrapped = await measure(p);
@@ -343,7 +353,7 @@ describe.skipIf(chrome === null)("Focus permanent wrapper box equality and banne
     expect(await p.until(`document.querySelector(".atoms-explorer, .atoms-list-pane, .atoms-columns, .atoms-tiles-pane") !== null`)).toBe(true);
     await p.send("Emulation.setEmulatedMedia", { media: "print" });
     try {
-      await nextFrames(p, 3);
+      await waitLayoutSettled(p);
       const printWrapped = await measure(p);
       expect(printWrapped.deskDisplay, "print .focus-desk display").toBe("block");
       expect(printWrapped.sheetDisplay, "print .focus-sheet display").toBe("block");
@@ -364,7 +374,7 @@ describe.skipIf(chrome === null)("Focus permanent wrapper box equality and banne
     await p.go(`${origin}/atoms/MissingAtom01`);
     expect(await p.until(`document.querySelector(".focus-sheet .banner") !== null`)).toBe(true);
     await triggerRealUpdateBanner(p, "find");
-    await nextFrames(p, 3);
+    await waitLayoutSettled(p);
 
     const wrappedOff = await measure(p);
     expect(wrappedOff.deskDisplay).toBe("flex");
