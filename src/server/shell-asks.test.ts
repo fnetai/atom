@@ -3380,4 +3380,62 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await atom!.kernel.remove(uRes.body.id);
     }
   }, 60_000);
+
+  test("UX10 UX22: phone detail bar uses pane surface with bottom hairline, and Waiting/Held markdown items use AtomKindIcon", async () => {
+    const uPass = "kind-check-user-pass-123";
+    const uRes = await apiAs(adminCookie, adminGuard, "POST", "/api/v1/atoms", { parent_id: (await atom!.kernel.byUrn("users"))!.id, doc: { name: "kind-check@atom.test", type: "atom.user" } });
+    expect(uRes.status).toBe(201);
+    const uId = uRes.body.id as Id;
+    expect((await apiAs(adminCookie, adminGuard, "PUT", `/api/v1/users/${uId}/password`, { password: uPass, current: ADMIN.password })).status).toBe(200);
+    const uDir = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, uId))!.id;
+    const uSignIn = await fetch(`${origin}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+      body: JSON.stringify({ name: "kind-check@atom.test", password: uPass }),
+    });
+    const uCookie = uSignIn.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+    const uGuard = String((await (await fetch(`${origin}/api/v1/me`, { headers: { host: `localhost:${atom!.port}`, origin, cookie: uCookie } })).json() as { guard: string }).guard);
+    const uApi = (m: string, p: string, b?: unknown) => apiAs(uCookie, uGuard, m, p, b);
+    const mdAtom = (await uApi("POST", "/api/v1/atoms", { parent_id: uDir, doc: { name: "checklist.md", type: "atom.file.markdown", text: "# Check\n" } })).body;
+    const agRes = await uApi("POST", "/api/v1/me/agents", {
+      name: "KindCheckAgent",
+      permissions: ["atom.get", "atom.list", "atom.delete"],
+      atoms: [uDir],
+      until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      key_name: "k",
+      current: uPass,
+    });
+    expect(agRes.status).toBe(201);
+    const agKey = String((agRes.body.key as { token: string }).token);
+    const heldRes = await fetch(`${origin}/api/v1/atoms/${mdAtom.id}`, {
+      method: "DELETE",
+      headers: { host: `localhost:${atom!.port}`, authorization: `Bearer ${agKey}` },
+    });
+    expect(heldRes.status).toBe(202);
+    const heldBody = (await heldRes.json()) as { held_call?: { id: string }; id?: string };
+    const heldId = String(heldBody.held_call?.id ?? heldBody.id);
+    try {
+      await browserSignIn(page!, { name: "kind-check@atom.test", password: uPass });
+      await resize(page!, 390, 844, true, "light");
+      await page!.go(`${origin}/waiting/${encodeURIComponent(heldId)}`);
+      expect(await page!.until(`document.querySelector(".held-detail") !== null`)).toBe(true);
+      const check = await page!.evaluate<{ bg: string; borderW: string; borderC: string; hasMdIcon: boolean }>(`(() => {
+        const bar = document.querySelector(".main .top-bar");
+        const cs = bar ? getComputedStyle(bar) : null;
+        return {
+          bg: cs?.backgroundColor ?? "",
+          borderW: cs?.borderBottomWidth ?? "",
+          borderC: cs?.borderBottomColor ?? "",
+          hasMdIcon: Boolean(document.querySelector(".held-atom-ref .atom-kind-markdown")),
+        };
+      })()`);
+      expect(check.borderW).not.toBe("0px");
+      expect(check.borderC).not.toBe("rgba(0, 0, 0, 0)");
+      expect(check.bg).not.toBe("rgb(242, 242, 247)");
+      expect(check.hasMdIcon).toBe(true);
+    } finally {
+      await page!.go(`${origin}/`);
+      await atom!.kernel.remove(uId);
+    }
+  }, 60_000);
 });

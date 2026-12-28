@@ -22,14 +22,15 @@ export function triggerBackFromState(split: boolean): string | null {
   return null;
 }
 
-export function ClockIcon({ muted }: { muted?: boolean }) {
-  return (
-    <svg class={muted ? "icon act-tone-soft" : "icon act-tone-accent"} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M12 7.5v4.5l3 2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  );
-}
+const ring = (cls: string, body: ComponentChildren) => (
+  <svg class={cls} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8.5" />
+    {body}
+  </svg>
+);
+
+export const ClockIcon = ({ muted }: { muted?: boolean }) =>
+  ring(muted ? "icon act-tone-soft" : "icon act-tone-accent", <path d="M12 7.5v4.5l3 2" />);
 
 export function BoltIcon({ muted }: { muted?: boolean }) {
   return (
@@ -39,8 +40,13 @@ export function BoltIcon({ muted }: { muted?: boolean }) {
   );
 }
 
+const STATUS_D: Partial<Record<StatusIconKind, string>> = {
+  waiting: "M12 7.5v4.5l3 1.5",
+  finished: "M8.5 12.5l2.5 2.5 4.5-5",
+  cancelled: "M9 9l6 6M15 9l-6 6",
+};
+
 export function StatusIcon({ kind, tone }: { kind: StatusIconKind; tone: Tone }) {
-  const cls = `icon act-tone-${tone}`;
   if (kind === "problem") {
     return (
       <span class={`act-icon-wrap act-tone-${tone}`} aria-hidden="true">
@@ -48,36 +54,8 @@ export function StatusIcon({ kind, tone }: { kind: StatusIconKind; tone: Tone })
       </span>
     );
   }
-  if (kind === "waiting") {
-    return (
-      <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-        <path d="M12 7.5v4.5l3 1.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    );
-  }
-  if (kind === "finished") {
-    return (
-      <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-        <path d="M8.5 12.5l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    );
-  }
-  if (kind === "cancelled") {
-    return (
-      <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-        <path d="M9 9l6 6M15 9l-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-      </svg>
-    );
-  }
-  return (
-    <svg class={cls} viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M10 8.5l5.5 3.5-5.5 3.5z" fill="currentColor" />
-    </svg>
-  );
+  const d = STATUS_D[kind];
+  return ring(`icon act-tone-${tone}`, d ? <path d={d} /> : <path d="M10 8.5l5.5 3.5-5.5 3.5z" fill="currentColor" stroke="none" />);
 }
 
 export function isolatedJoin(items: readonly string[], sep = ", "): ComponentChildren {

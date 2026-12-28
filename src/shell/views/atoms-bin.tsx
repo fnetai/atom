@@ -366,7 +366,7 @@ export function AtomsBin() {
     ) : state.entries.length === 0 && withHeading ? (
       <Empty>Your Bin is empty.</Empty>
     ) : state.entries.length === 0 ? (
-      <EmptyView title="Your Bin is empty" sign="atoms">
+      <EmptyView title="Your Bin is empty" sign="bin">
         What you delete stays here for 30 days.
       </EmptyView>
     ) : (

@@ -15,7 +15,7 @@ import { Badge } from "../ui/badge";
 import { Banner, Button, IconButton, List, PlusIcon, Section, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
-import { VaultIcon } from "../ui/vault-icon";
+import { VaultIcon } from "../ui/folder-icon";
 import { sideBar } from "../ui/layout";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import {

@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { livePaused } from "../../src/shell/live";
 import { ActionMenu, MoreButton } from "../../src/shell/ui/action-menu";
 import { Badge } from "../../src/shell/ui/badge";
+import { DocumentIcon, FolderIcon } from "../../src/shell/ui/folder-icon";
 import {
   ActivityIcon,
   AlertIcon,
@@ -14,8 +15,6 @@ import {
   Banner,
   Button,
   Chevron,
-  DocumentIcon,
-  FolderIcon,
   Hint,
   HomeIcon,
   IconButton,

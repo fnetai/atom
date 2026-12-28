@@ -1,20 +1,49 @@
-/* Shared lazy UI part styles (UX7, UX10): kind icon colours, virtual list, segmented control. */
+/* Shared lazy UI part styles (UX7): row states, virtual list, and segmented control. */
 
-.atom-kind-folder {
-  color: var(--icon-folder);
+/* MK8: a row that does something: its word in the accent's ink, or --danger; a field row's height */
+.row.action {
+  min-height: var(--touch);
+  padding-block: var(--space-3);
+  color: var(--accent-ink);
 }
-.atom-kind-data {
-  color: var(--icon-data);
-}
-.atom-kind-text {
-  color: var(--icon-text);
-}
-.atom-kind-markdown,
-.atom-kind-document {
-  color: var(--icon-md);
-}
-.atom-kind-protected {
+/* A row shown and not pressable (the folder being moved, MK6) */
+.row[aria-disabled="true"] {
   color: var(--soft);
+  cursor: default;
+}
+.row.action.danger {
+  color: var(--danger);
+}
+.row.option {
+  cursor: pointer;
+}
+.row .spinner {
+  flex-shrink: 0;
+}
+.row.on {
+  background: var(--selected);
+}
+.row.focus {
+  background: var(--selected-row);
+  color: var(--ink);
+}
+.row.focus .row-title {
+  font-weight: 600;
+}
+.row.focus .row-detail,
+.row.focus .chevron {
+  color: var(--soft);
+}
+.row.focus:focus-visible {
+  outline-color: var(--focus);
+}
+.row .kind,
+.row.focus .kind {
+  flex: none;
+  color: var(--accent-ink);
+}
+.check-icon {
+  color: var(--accent-ink);
 }
 
 .vlist {
@@ -54,7 +83,7 @@
 .segmented-tab {
   min-width: 0;
   min-height: var(--touch);
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;

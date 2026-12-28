@@ -2365,4 +2365,55 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       });
     }
   }, 60_000);
+
+  test("UX10 UX15 PA7: Bin markdown sign, empty Bin sign & centering, and Escape from New file/folder restores focus to New", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      const mdRes = await apiAs(rootToken, "POST", "/api/v1/atoms", {
+        parent_id: w.work,
+        doc: { name: "bin-kind.md", type: "atom.file.markdown", text: "# Bin\n" },
+      });
+      expect(mdRes.status).toBe(201);
+      const mdId = mdRes.body!.id as Id;
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${mdId}`)).status).toBe(200);
+
+      // Bin row markdown icon uses --icon-md (.atom-kind-markdown), not accent override.
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.body.innerText.includes("bin-kind.md")`)).toBe(true);
+      const binIcon = await page!.evaluate<{ hasMd: boolean; color: string }>(`(() => {
+        const icon = document.querySelector(".atoms-bin-row-main .atom-kind-icon");
+        return { hasMd: Boolean(icon?.classList.contains("atom-kind-markdown")), color: icon ? getComputedStyle(icon).color : "" };
+      })()`);
+      expect(binIcon.hasMd).toBe(true);
+      expect(binIcon.color).not.toBe("rgb(0, 88, 184)");
+
+      // Empty Bin shows BinIcon (no ellipses) and is horizontally centered in its pane.
+      expect((await apiAs(rootToken, "DELETE", "/api/v1/me/bin")).status).toBe(200);
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelector(".empty-view") !== null`)).toBe(true);
+      const emptyCheck = await page!.evaluate<{ ellipses: number; dx: number }>(`(() => {
+        const pane = document.querySelector(".atoms-bin-pane").getBoundingClientRect();
+        const empty = document.querySelector(".empty-view").getBoundingClientRect();
+        return {
+          ellipses: document.querySelectorAll(".empty-sign svg ellipse").length,
+          dx: Math.abs((empty.left + empty.right) / 2 - (pane.left + pane.right) / 2),
+        };
+      })()`);
+      expect(emptyCheck.ellipses).toBe(0);
+      expect(emptyCheck.dx).toBeLessThanOrEqual(2);
+
+      // PA7: closing New file and New folder with Escape returns focus to + New button.
+      await page!.go(`${origin}/atoms/${w.work}`);
+      for (const itemLabel of ["New file", "New folder"]) {
+        expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] button')].find(b => b.textContent?.trim() === ${JSON.stringify(itemLabel)})`)).toBe(true);
+        expect(await page!.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "New"`);
+      }
+    });
+  }, 60_000);
 });

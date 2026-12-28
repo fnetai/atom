@@ -1617,6 +1617,45 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       proxy.stop(true);
     }
   }, 60_000);
+
+  test("UX22 UX2: phone Activity detail bar uses pane surface with bottom hairline, and Processes tab fits at 390 and 360", async () => {
+    if (!page) return;
+    await browserSignIn(page, ADMIN);
+    for (const w of [390, 360]) {
+      await resize(page, w, 844, true, "light");
+      await page.go(`${origin}/activity`);
+      expect(await page.until(`document.querySelectorAll(".segmented-tab").length === 4`)).toBe(true);
+      const fit = await page.evaluate<{ ok: boolean; sw: number; cw: number; padL: string }>(`(() => {
+        const tabs = [...document.querySelectorAll(".segmented-tab")];
+        const proc = tabs.find(t => t.textContent?.trim() === "Processes");
+        const cs = proc ? getComputedStyle(proc) : null;
+        return { ok: Boolean(proc && proc.scrollWidth <= proc.clientWidth + 0.5), sw: proc?.scrollWidth ?? 0, cw: proc?.clientWidth ?? 0, padL: cs?.paddingLeft ?? "" };
+      })()`);
+      expect([w, fit.ok, fit.sw, fit.cw, fit.padL]).toEqual([w, true, fit.sw, fit.cw, fit.padL]);
+    }
+    const wideFontFit = await page.evaluate<{ ok: boolean; sw: number; cw: number }>(`(() => {
+      const seg = document.querySelector(".segmented");
+      const prev = seg.style.fontFamily;
+      seg.style.fontFamily = '"DejaVu Sans", "Liberation Sans", Arial, sans-serif';
+      const proc = [...document.querySelectorAll(".segmented-tab")].find(t => t.textContent?.trim() === "Processes");
+      const out = { ok: Boolean(proc && proc.scrollWidth <= proc.clientWidth + 0.5), sw: proc?.scrollWidth ?? 0, cw: proc?.clientWidth ?? 0 };
+      seg.style.fontFamily = prev;
+      return out;
+    })()`);
+    expect([wideFontFit.ok, wideFontFit.sw, wideFontFit.cw]).toEqual([true, wideFontFit.sw, wideFontFit.cw]);
+
+    await resize(page, 390, 844, true, "light");
+    await page.go(`${origin}/activity/triggers/${timeTriggerId}`);
+    expect(await page.until(`document.querySelector(".activity-detail") !== null`)).toBe(true);
+    const bar = await page.evaluate<{ bg: string; borderW: string; borderC: string }>(`(() => {
+      const el = document.querySelector(".main .top-bar");
+      const cs = el ? getComputedStyle(el) : null;
+      return { bg: cs?.backgroundColor ?? "", borderW: cs?.borderBottomWidth ?? "", borderC: cs?.borderBottomColor ?? "" };
+    })()`);
+    expect(bar.borderW).not.toBe("0px");
+    expect(bar.borderC).not.toBe("rgba(0, 0, 0, 0)");
+    expect(bar.bg).not.toBe("rgb(242, 242, 247)");
+  }, 60_000);
 });
 
 describe("Activity plain-English vocabulary (AC10, AC11, UX6)", () => {

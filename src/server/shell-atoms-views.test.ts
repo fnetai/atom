@@ -2826,6 +2826,31 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
+
+  test("UX10: multi-select Info panel uses Cancel instead of Clear", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "MultiCancelDir", type: "atom.folder" } })).id;
+    const a = (await atom!.kernel.create({ parent_id: dir, doc: { name: "one.txt", type: "atom.file.text", text: "1" } })).id;
+    const b = (await atom!.kernel.create({ parent_id: dir, doc: { name: "two.txt", type: "atom.file.text", text: "2" } })).id;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await clickWhen(page!, `document.querySelector('[data-list-id="${a}"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-list-id="${b}"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-list-id="${b}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }))`);
+      expect(await page!.until(`document.querySelector("#atoms-info-pane") !== null || document.querySelector('button[aria-label="Info"]') !== null`)).toBe(true);
+      if (!(await page!.evaluate<boolean>(`document.querySelector("#atoms-info-pane") !== null`))) {
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
+      }
+      expect(await page!.until(`document.querySelector("#atoms-info-pane")?.textContent?.includes("2 selected") ?? false`)).toBe(true);
+      const labels = await page!.evaluate<string[]>(`[...document.querySelectorAll("#atoms-info-pane .row-title")].map(el => el.textContent?.trim() ?? "")`);
+      expect(labels).toContain("Cancel");
+      expect(labels).not.toContain("Clear");
+    } finally {
+      await leaveAndRemove(dir);
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+    }
+  }, 60_000);
 });
 
 test("UX10: personLabelOf handles confusable Cyrillic/Greek, combining marks, U+2800, and reserved labels", async () => {

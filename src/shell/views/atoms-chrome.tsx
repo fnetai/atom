@@ -792,7 +792,7 @@ export function MultiSelectInfoPanel() {
             }}
           />
         ))}
-        <Row title="Clear" action="accent" onClick={endSelection} />
+        <Row title="Cancel" action="accent" onClick={endSelection} />
         {dangerActions.map(a => (
           <Row
             key={a.id}

@@ -14,7 +14,7 @@ import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
 import { homeWatchedAtomIds, me, notice, openFind, pendingOpenMode } from "../state";
-import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, PlusIcon, Section, TopBar, Waiting } from "../ui/components";
+import { AtomKindIcon, Banner, Button, Chevron, IconButton, List, LiveBanner, Pane, PlusIcon, Section, TopBar, Waiting } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
 import { locale, saidWhen } from "../when";
@@ -59,6 +59,17 @@ function localSinceMs(now = new Date()): number {
 }
 
 const FOLDER_TYPES = new Set(["atom.folder", "atom.user.directory", "gateway", "registry", "triggers", "vault", "agents", "held", "runs"]);
+
+const carryIconKind = (t: string): "folder" | "markdown" | "data" | "text" | "document" =>
+  FOLDER_TYPES.has(t) || t.endsWith(".folder")
+    ? "folder"
+    : t === "atom.file.markdown"
+      ? "markdown"
+      : t === "atom.file.json" || t === "atom.file.yaml"
+        ? "data"
+        : t === "atom.file.text" || t === "atom.file"
+          ? "text"
+          : "document";
 
 const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
 
@@ -488,7 +499,6 @@ export function Home() {
                     >
                       <List labelledby="carry-on-heading" inset>
                         {carryOnPart.items.map(item => {
-                          const folder = FOLDER_TYPES.has(item.type) || item.type.endsWith(".folder");
                           const when = saidWhen(item.at);
                           return (
                             <li class="row-item" key={item.id}>
@@ -505,7 +515,7 @@ export function Home() {
                                   go({ place: "atoms", id: item.id });
                                 }}
                               >
-                                {folder ? <FolderIcon /> : <DocumentIcon />}
+                                <AtomKindIcon kind={carryIconKind(item.type)} />
                                 <span class="row-text">
                                   <span class="row-title">{iso(item.name)}</span>
                                   <span class="row-detail">

@@ -670,12 +670,31 @@ export function AtomsIcon() {
   );
 }
 
-export function FolderIcon({ plain }: { plain?: boolean } = {}) {
-  return iconSvg(<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z" />, plain ? "icon" : "icon kind", 1.6, undefined, "round");
-}
+const KIND_D = {
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  data: "M9 4H8a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M15 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1",
+  text: "M6 3h8l4 4v14H6zM14 3v4h4M9 11h6M9 14h6M9 17h6",
+  markdown: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4",
+  document: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4",
+};
 
-export function DocumentIcon() {
-  return iconSvg(<path d="M7 3.5h6.5L18 8v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z M13.5 3.5V8H18" />, "icon kind", 1.6, undefined, "round");
+/** UX10: kind-coded atom sign shared across Home, Waiting, Search, Atoms, and the Bin. */
+export function AtomKindIcon({ kind, large }: { kind: "protected" | "folder" | "markdown" | "data" | "text" | "document"; large?: boolean }) {
+  return iconSvg(
+    kind === "protected" ? (
+      <>
+        <rect x="4" y="10" width="16" height="10" rx="2" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+        <circle cx="12" cy="15" r="1.25" fill="currentColor" stroke="none" />
+      </>
+    ) : (
+      <path d={KIND_D[kind]} />
+    ),
+    `atom-kind-icon atom-kind-${kind}${large ? " large" : ""}`,
+    1.7,
+    "round",
+    "round",
+  );
 }
 
 export function AlertIcon({ small }: { small?: boolean } = {}) {

@@ -1,7 +1,8 @@
 // UX10, AC10, SR9, MK6, MK8: list row component and trailing check icon, kept outside Home's entry chunk (SH4).
 
 import type { ComponentChildren } from "preact";
-import { Chevron, DocumentIcon, FolderIcon } from "./components";
+import { Chevron } from "./components";
+import { DocumentIcon, FolderIcon } from "./folder-icon";
 
 /** AC10: trailing check mark for checked sheet rows. */
 export function CheckIcon() {

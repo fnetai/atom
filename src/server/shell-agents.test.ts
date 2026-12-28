@@ -614,6 +614,40 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(afterStop.data.error).toBe("token.ended");
   }, 60_000);
 
+  test("Stop all agents with one active agent asks to stop this agent with button Stop", async () => {
+    const p = page!;
+    const soloRes = await apiReq("POST", "/api/v1/me/agents", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: {
+        name: "Solo Agent",
+        permissions: ["atom.get", "atom.list"],
+        atoms: [aliceDir],
+        until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        key_name: "k",
+        current: ALICE.password,
+      },
+    });
+    expect(soloRes.status).toBe(201);
+    try {
+      await browserSignIn(p, ALICE);
+      await resize(p, 1280, 800, false, "light");
+      await p.go(`${origin}/you/agents`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-ld-detail="agents"] .ld-actions button')].find(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.stopAllButton)})`)).toBe(true);
+      expect(await p.until(`document.querySelector("dialog[open] .sheet-title") !== null`)).toBe(true);
+      const sheet = await p.evaluate<{ title: string; primary: string; body: string }>(`({
+        title: document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? "",
+        primary: document.querySelector("dialog[open] button.danger")?.textContent?.trim() ?? "",
+        body: document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? "",
+      })`);
+      expect(sheet.title).toBe("Stop this agent?");
+      expect(sheet.primary).toBe("Stop");
+      expect(sheet.body).not.toContain("these agents");
+    } finally {
+      await apiReq("DELETE", `/api/v1/me/agents/${soloRes.data.id}`, { cookie: aliceCookie, guard: aliceGuard });
+    }
+  }, 60_000);
+
   test("AG15: Waiting contextual notification prompt and You › Notifications toggle on local Mac profile", async () => {
     const p = page!;
     const tmpDir = mkdtempSync(join(tmpdir(), "avioos-shell-notif-"));

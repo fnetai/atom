@@ -31,13 +31,14 @@ import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, remove
 import { announce, plainShown } from "../announce";
 import { agentShown } from "../../shared/agent-shown";
 import { heldCallSentenceParts, waitingTitle } from "../held-copy";
-import { isFolder } from "../kinds";
+import { iconKindOf, isFolder } from "../kinds";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, nextSurvivingId } from "../live";
 import { nameOf } from "../names";
 import { remoteSignOut } from "../session";
 import { me, notice, openFind, seeking } from "../state";
 import {
+  AtomKindIcon,
   Banner,
   Button,
   IconButton,
@@ -451,7 +452,7 @@ function AskDetail({
                 <Row
                   title={<bdi dir="auto">{plainShown(nameOf(ask.about))}</bdi>}
                   detail={isFolder(ask.about) ? "Folder" : "Document"}
-                  kind={isFolder(ask.about) ? "folder" : "document"}
+                  icon={<AtomKindIcon kind={iconKindOf(ask.about)} />}
                   chevron
                   onClick={() => go({ place: "atoms", id: ask.about!.id }, {}, true, !split ? "down" : null)}
                 />

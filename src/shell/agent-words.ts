@@ -66,7 +66,7 @@ export const AGENT_WORDS = {
   stopAllLabel: "Stop all agents",
   stopAllTitle: (n: number) => (n === 1 ? "Stop this agent?" : `Stop all ${n} agents?`),
   stopAllBody: "Every key of these agents will stop working right away and any waiting requests won’t be allowed. You can start an agent again later with a new key.",
-  stopAllConfirm: "Stop All",
+  stopAllConfirm: (n: number) => (n === 1 ? "Stop" : "Stop All"),
   stopAllNone: "No active agents to stop.",
   stopAllDone: (n: number) => (n === 1 ? "Stopped 1 agent." : `Stopped all ${n} agents.`),
   stopOneTitle: (name: string) => `Stop “${name}”?`,

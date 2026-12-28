@@ -79,7 +79,7 @@ export function StopAllAgentsSheet() {
       primary={
         count === null || activeCount > 0
           ? {
-              label: AGENT_WORDS.stopAllConfirm,
+              label: AGENT_WORDS.stopAllConfirm(count ?? 0),
               danger: true,
               busy,
               disabled: count === null && !loadFailed,
@@ -91,6 +91,8 @@ export function StopAllAgentsSheet() {
     >
       {count !== null && activeCount === 0 ? (
         <p class="sheet-words">{AGENT_WORDS.stopAllNone}</p>
+      ) : activeCount === 1 ? (
+        <p class="sheet-words">{AGENT_WORDS.stopOneBody}</p>
       ) : (
         <p class="sheet-words">{AGENT_WORDS.stopAllBody}</p>
       )}

@@ -1419,4 +1419,32 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       expect(fit.fitsGb, `width=${width} gb ${fit.gbSw}/${fit.gbCw}`).toBe(true);
     }
   }, 60_000);
+
+  test("UX10: Home Carry on renders markdown files with AtomKindIcon", async () => {
+    const p = page!;
+    const mdRes = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: "carry-kind.md", type: "atom.file.markdown", text: "# Hi\n" } },
+    });
+    expect(mdRes.status).toBe(201);
+    const mdId = String(mdRes.data.id);
+    await atom!.kernel.recordOpened([{ userId: adaId, atomId: mdId as Id, at: Date.now() + 240_000 }]);
+    try {
+      await resize(p, 1280, 800, false, "light");
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (await p.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+        await showPasswordSignIn(p);
+        await setInput(p, '.sign-in input[name="name"]', ADA.name);
+        await setInput(p, '.sign-in input[name="password"]', ADA.password);
+        await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+        expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      }
+      expect(await p.until(`document.querySelector('[data-carry-id="${mdId}"]') !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('[data-carry-id="${mdId}"] .atom-kind-markdown'))`)).toBe(true);
+    } finally {
+      await atom!.kernel.remove(mdId);
+    }
+  }, 60_000);
 });

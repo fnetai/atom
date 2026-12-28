@@ -2,7 +2,8 @@
 // no agent is connected, and nothing is waiting). Zero bytes in steady-state Home.
 
 import { plainShown } from "../announce";
-import { Button, DocumentIcon } from "../ui/components";
+import { Button } from "../ui/components";
+import { DocumentIcon } from "../ui/folder-icon";
 import { AgentIcon } from "../ui/agent-icon";
 
 function firstNameOf(name: string | undefined): string {
