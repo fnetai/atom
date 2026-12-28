@@ -740,7 +740,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         const opts = [...document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]')];
         const m0 = getComputedStyle(opts[0].querySelector("mark.mark"));
         const m1 = getComputedStyle(opts[1].querySelector("mark.mark"));
-        const rowBg = getComputedStyle(opts[0]).backgroundColor;
+        const rowBg = getComputedStyle(opts[0].querySelector(".row.focus")).backgroundColor;
         const probe = document.createElement("div");
         probe.style.backgroundColor = "var(--selected-row)";
         document.body.append(probe);
