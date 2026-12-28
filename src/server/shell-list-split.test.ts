@@ -193,6 +193,17 @@ async function goAndWait(p: Page, path: string, selector: string): Promise<void>
 }
 
 /**
+ * On every page loaded from now on, the live connection stays "connecting" and never opens. This suite counts every request
+ * of the page, and it loads more than the 30 pages a minute one person may connect from (LV10): a refused connection makes the
+ * page ask who is signed in, at a moment of its own (LV8). What the page hears live is proved in `shell-live.test.ts`.
+ */
+async function withoutLiveNews(p: Page): Promise<void> {
+  await p.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `window.WebSocket = class extends EventTarget { readyState = 0; send() {} close() {} };`,
+  });
+}
+
+/**
  * Waits until every read a view makes by itself has ended, so that what is counted afterwards is only what the test's own
  * act sends. `since` leaves out the reads before it.
  */
@@ -366,6 +377,7 @@ beforeAll(async () => {
   expect((await adminAsk("PUT", "/api/v1/vault/very_long_outbound_signing_secret_name_for_fit_check", { value: "dummy-long-secret-value", description: "Fit check secret", current: ADMIN.password })).status).toBe(201);
 
   page = await openChrome(chrome, { finePointer: true });
+  await withoutLiveNews(page);
   await signInPage(page);
   await setDesktop(page, 1280, 800);
 }, 60_000);
