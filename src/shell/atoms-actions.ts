@@ -620,6 +620,7 @@ export async function executeBatchMove(
 function focusFolderPaneTarget(targetId: string | null): void {
   let tries = 0;
   const look = () => {
+    if (targetId !== null && undoFocusWish !== null) return;
     const pane = document.querySelector<HTMLElement>(".explorer-folder-pane");
     if (pane === null) return;
     if (targetId !== null) {
@@ -848,7 +849,7 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
               })
             ) {
               const row = wasFolderPane
-                ? document.querySelector<HTMLElement>(`.explorer-folder-pane [data-live-id="${CSS.escape(targetId)}"]`)
+                ? document.querySelector<HTMLElement>(`.explorer-folder-pane [data-list-id="${CSS.escape(targetId)}"]`)
                 : document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"], [data-tree-id="${CSS.escape(targetId)}"]`);
               if (row !== null) {
                 row.focus({ preventScroll: false });
