@@ -2,9 +2,9 @@
 // WebSocket. Used to check the shell as a person's browser draws it (UX8 of
 // the-shell-for-people.md). Nothing is installed: the Chrome of the machine is used, where there is one.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { spawn } from "../../process/spawn";
 
 const STATIC_PLACES = [
@@ -89,6 +89,16 @@ export function parseCpuRate(raw: string | undefined): number | null {
   return rate;
 }
 
+/** The folder of its own that a running Chrome keeps its lock's socket in, beside the temp files: one ended by a signal leaves it there. */
+function socketFolderOf(profile: string): string | null {
+  try {
+    const folder = dirname(readlinkSync(join(profile, "SingletonSocket")));
+    return /^(com\.google\.Chrome|org\.chromium\.Chromium)\.[A-Za-z0-9]{6}$/.test(basename(folder)) ? folder : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Stops a spawned Chrome subprocess cleanly, escalating to `SIGKILL` after `graceMs` and logging `caller` on stderr. */
 export async function terminateChromeProcess(
   proc: { kill: (sig?: NodeJS.Signals | number) => void; exited: Promise<number> },
@@ -96,6 +106,7 @@ export async function terminateChromeProcess(
   caller: string,
   graceMs = 2_000,
 ): Promise<boolean> {
+  const socketFolder = socketFolderOf(profile);
   proc.kill();
   let killTimer: Timer | undefined;
   const exitedEarly = await Promise.race([
@@ -115,6 +126,7 @@ export async function terminateChromeProcess(
     await proc.exited;
   }
   rmSync(profile, { recursive: true, force: true });
+  if (socketFolder !== null) rmSync(socketFolder, { recursive: true, force: true });
   return exitedEarly;
 }
 
@@ -154,6 +166,9 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
   // At each start Chrome on macOS makes a copy of its whole app (1,342 files) under the user's temp folder, and one that is
   // ended by a signal leaves it there: some thousands a day. A test needs no such copy.
   if (process.platform === "darwin") flags.push("--disable-features=MacAppCodeSignClone");
+  // A new profile fetches its default extensions and components at once, and a Chrome ended by a signal leaves them in the
+  // temp folder. A test needs neither them nor the network.
+  flags.push("--disable-background-networking", "--disable-component-update", "--disable-default-apps");
   // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
   // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell
@@ -176,6 +191,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
   const onExit = () => {
     if (ended) return;
     ended = true;
+    const socketFolder = socketFolderOf(profile);
     try {
       process_.kill();
     } catch {
@@ -183,6 +199,7 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
     }
     try {
       rmSync(profile, { recursive: true, force: true });
+      if (socketFolder !== null) rmSync(socketFolder, { recursive: true, force: true });
     } catch {
       // best effort
     }
