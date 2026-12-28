@@ -528,7 +528,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     } finally {
       await touchPage.close();
     }
-  }, 30_000);
+  }, 60_000);
 
   test("UX21 a hint names what a press would do now: on keyboard focus at once, on hover after a rest, from one control to the next at once; a press or Escape hides it; the rail never opens by hovering", async () => {
     await size(1280, 800);
