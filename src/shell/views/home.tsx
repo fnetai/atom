@@ -399,6 +399,7 @@ export function Home() {
   }, []);
 
   const canNewNote = ready && homeError === null && !showFirstDay && startInfo.can_create && directory !== null;
+  const showConnectAgent = !startInfo.has_agent;
 
   return (
     <>
@@ -532,12 +533,12 @@ export function Home() {
                   <div class="home-empty-day">
                     <p class="home-empty-day-text">Nothing waiting or open yet today.</p>
                     <div class="home-foot">
-                      {directory !== null ? (
+                      {directory !== null && (wide || !showConnectAgent) ? (
                         <Button kind="plain" onClick={() => go({ place: "atoms", id: directory })}>
                           Open My Atoms
                         </Button>
                       ) : null}
-                      {!startInfo.has_agent ? (
+                      {showConnectAgent ? (
                         <Button kind="plain" onClick={() => openSheet("agent")}>
                           Connect an agent
                         </Button>

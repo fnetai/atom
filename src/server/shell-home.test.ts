@@ -796,6 +796,46 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         { text: "All activity", kind: "quiet" },
       ]);
 
+      // Leading title box ends well before New note (focus ring hugs the words, not the full bar).
+      const titleBox = await p3.evaluate<{ gap: number; radius: string }>(`(() => {
+        const t = document.querySelector(".top-bar.lead .top-bar-title");
+        const nn = [...document.querySelectorAll(".top-bar-end button")].find(b => b.textContent.trim() === "New note");
+        const tr = t.getBoundingClientRect();
+        const nr = nn.getBoundingClientRect();
+        return { gap: nr.left - tr.right, radius: getComputedStyle(t).borderRadius };
+      })()`);
+      expect(titleBox.gap).toBeGreaterThan(200);
+      expect(parseFloat(titleBox.radius)).toBeGreaterThan(0);
+
+      // Calm card on a phone omits "Open My Atoms" while "Connect an agent" is shown, keeping both buttons on one line at 390 and 360;
+      // a long title on a phone still truncates with an ellipsis without touching the trailing buttons.
+      for (const w of [390, 360]) {
+        await resize(p3, w, 844, true, "light");
+        expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].length > 0`)).toBe(true);
+        const phoneFoot = await p3.evaluate<{ texts: string[]; sameLine: boolean }>(`(() => {
+          const btns = [...document.querySelectorAll(".home-empty-day .home-foot button")];
+          const rects = btns.map(b => b.getBoundingClientRect());
+          const ys = rects.map(r => r.top + r.height / 2);
+          return { texts: btns.map(b => b.textContent.trim()), sameLine: ys.length === 2 && Math.abs(ys[0] - ys[1]) <= 2 };
+        })()`);
+        expect(phoneFoot, `phone calm foot at ${w}`).toEqual({ texts: ["Connect an agent", "All activity"], sameLine: true });
+      }
+      const phoneLong = await p3.evaluate<{ longCut: boolean; longClear: boolean }>(`(() => {
+        const t = document.querySelector(".top-bar.lead .top-bar-title");
+        const orig = t.textContent;
+        t.textContent = "A very long folder name that must end in an ellipsis on a phone screen";
+        const longTr = t.getBoundingClientRect();
+        const endLeft = document.querySelector(".top-bar-end").getBoundingClientRect().left;
+        const cs = getComputedStyle(t);
+        const longCut = t.scrollWidth > t.clientWidth && cs.textOverflow === "ellipsis";
+        const longClear = longTr.right <= endLeft + 0.5;
+        t.textContent = orig;
+        return { longCut, longClear };
+      })()`);
+      expect(phoneLong).toEqual({ longCut: true, longClear: true });
+      await resize(p3, 1280, 800, false, "light");
+      expect(await p3.until(`[...document.querySelectorAll(".home-empty-day .home-foot button")].length === 3`)).toBe(true);
+
       holdNewFileFail = true;
       expect(await p3.press("New note")).toBe(true);
       for (const end = Date.now() + 4000; Date.now() < end && releaseNewFileFail === null; ) {
