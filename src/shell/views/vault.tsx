@@ -114,7 +114,7 @@ function SecretInspector({
       ) : null}
 
       <div class="vault-actions">
-        <Button onClick={onNewVersion}>New version</Button>
+        <Button kind="plain" onClick={onNewVersion}>New version</Button>
       </div>
 
       <div ref={versionsRef}>
