@@ -1820,11 +1820,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // Switch sort order to Changed via Options sheet.
       await p4.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
       const prefsBeforeSort = await p4.evaluate<number>(`performance.getEntriesByType("resource").length`);
-      expect(await clickWhen(p4, `[...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed"))`)).toBe(true);
+      expect(await clickWhen(p4, `[...document.querySelectorAll('[role="menu"] [aria-label="Order by"] [role="menuitemradio"]')].find(b => b.textContent?.includes("Last changed"))`)).toBe(true);
       await waitFor(
         () =>
           p4.evaluate<boolean>(
-            `!document.querySelector(".sheet") && (window.__inFlightFetches ?? 0) === 0 && performance.getEntriesByType("resource").slice(${prefsBeforeSort}).some(e => e.name.includes("/api/v1/me/prefs") && e.responseEnd > 0)`,
+            `!document.querySelector('[role="menu"]') && (window.__inFlightFetches ?? 0) === 0 && performance.getEntriesByType("resource").slice(${prefsBeforeSort}).some(e => e.name.includes("/api/v1/me/prefs") && e.responseEnd > 0)`,
           ),
         Boolean,
         5000,

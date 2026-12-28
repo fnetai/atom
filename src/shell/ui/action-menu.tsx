@@ -24,6 +24,8 @@ export interface ActionMenuItem {
   hint?: string;
   danger?: boolean;
   checked?: boolean;
+  radio?: boolean;
+  icon?: ComponentChildren;
   disabled?: boolean;
   keepOpen?: boolean;
   dataAction?: string;
@@ -37,6 +39,7 @@ export interface ActionMenuItem {
 
 export interface ActionMenuGroup {
   id: string;
+  heading?: string;
   items: readonly ActionMenuItem[];
 }
 
@@ -234,10 +237,10 @@ function DesktopActionMenu({
     const focusPreferred = () => {
       const menu = menuRef.current;
       if (menu === null) return;
-      const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')];
+      const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]')];
       const enabled = items.filter(el => el.getAttribute("aria-disabled") !== "true");
       const target =
-        enabled.find(el => el.getAttribute("role") === "menuitemcheckbox" && el.getAttribute("aria-checked") === "true") ??
+        enabled.find(el => (el.getAttribute("role") === "menuitemcheckbox" || el.getAttribute("role") === "menuitemradio") && el.getAttribute("aria-checked") === "true") ??
         enabled[0] ??
         items[0] ??
         null;
@@ -274,7 +277,7 @@ function DesktopActionMenu({
   }, [onClose]);
 
   const onMenuKeyDown = (ev: KeyboardEvent) => {
-    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]') ?? [])];
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]') ?? [])];
     if (items.length === 0) return;
     const cur = items.indexOf(document.activeElement as HTMLButtonElement);
     const focusItem = (el: HTMLButtonElement | undefined) => {
@@ -298,7 +301,7 @@ function DesktopActionMenu({
     }
   };
 
-  const hasChecks = groups.some(g => g.items.some(it => it.checked !== undefined || it.sub?.items.some(s => s.checked !== undefined)));
+  const hasChecks = groups.some(g => g.items.some(it => it.checked !== undefined || it.radio || it.icon !== undefined || it.sub?.items.some(s => s.checked !== undefined)));
 
   return (
     <div ref={layerRef} popover="manual" class="atom-menu-layer">
@@ -323,15 +326,13 @@ function DesktopActionMenu({
         onFocusIn={() => { hadFocusInsideRef.current = true; }}
         onKeyDown={onMenuKeyDown}
       >
-        {groups.map((group, gIdx) => (
-          <div key={group.id} role="none">
-            {gIdx > 0 ? <hr class="atom-menu-sep" role="separator" /> : null}
-            {group.items.map(item => (
+        {groups.map((group, gIdx) => {
+          const groupBody = group.items.map(item => (
               <div key={item.id} role="none">
                 <button
                   type="button"
-                  role={item.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
-                  aria-checked={item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
+                  role={item.radio ? "menuitemradio" : item.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
+                  aria-checked={item.radio || item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
                   aria-disabled={item.disabled ? "true" : undefined}
                   class={`atom-menu-item${item.danger ? " danger" : ""}${item.disabled ? " disabled" : ""}`}
                   data-action={item.dataAction}
@@ -343,7 +344,7 @@ function DesktopActionMenu({
                 >
                   {hasChecks ? (
                     <span class="atom-menu-check" aria-hidden="true">
-                      {item.checked ? <CheckIcon /> : null}
+                      {item.checked ? <CheckIcon /> : item.icon ?? null}
                     </span>
                   ) : null}
                   <span class="atom-menu-label"><bdi dir="auto">{item.label}</bdi></span>
@@ -384,9 +385,26 @@ function DesktopActionMenu({
                   </>
                 ) : null}
               </div>
-            ))}
-          </div>
-        ))}
+          ));
+          return (
+            <div key={group.id} role="none">
+              {gIdx > 0 ? <hr class="atom-menu-sep" role="separator" /> : null}
+              {group.heading ? (
+                <>
+                  <div class="atom-menu-heading" aria-hidden="true">
+                    {hasChecks ? <span class="atom-menu-check" /> : null}
+                    <span class="atom-menu-label">{group.heading}</span>
+                  </div>
+                  <div role="group" aria-label={group.heading}>
+                    {groupBody}
+                  </div>
+                </>
+              ) : (
+                groupBody
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -459,16 +477,16 @@ function PhoneActionMenu({
           <CloseIcon />
         </button>
       </div>
-      {groups.map(group => (
-        <div key={group.id} class="atom-phone-sheet-group">
-          {group.items.map(item => {
+      {groups.map(group => {
+        const groupHasRadio = group.items.some(it => it.radio);
+        const rows = group.items.map(item => {
             const expanded = expandedSubs[item.id] === true;
             return (
               <Fragment key={item.id}>
                 <button
                   type="button"
-                  role={item.checked !== undefined ? "checkbox" : undefined}
-                  aria-checked={item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
+                  role={item.radio ? "menuitemradio" : item.checked !== undefined ? "checkbox" : undefined}
+                  aria-checked={item.radio || item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
                   aria-disabled={item.disabled ? "true" : undefined}
                   class={`atom-phone-sheet-row${item.danger ? " danger" : ""}${item.disabled ? " disabled" : ""}`}
                   data-action={item.dataAction}
@@ -478,6 +496,7 @@ function PhoneActionMenu({
                     item.onSelect();
                   }}
                 >
+                  {item.icon ? <span class="atom-phone-sheet-icon" aria-hidden="true">{item.icon}</span> : null}
                   <span class="atom-menu-label"><bdi dir="auto">{item.label}</bdi></span>
                   {item.checked ? <CheckIcon /> : null}
                   {item.disabled && item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
@@ -519,9 +538,14 @@ function PhoneActionMenu({
                 ) : null}
               </Fragment>
             );
-          })}
-        </div>
-      ))}
+        });
+        return (
+          <div key={group.id} class="atom-phone-sheet-group" role={groupHasRadio ? "menu" : undefined} aria-label={groupHasRadio ? (group.heading ?? label) : undefined}>
+            {group.heading ? <h3 class="atom-phone-sheet-heading">{group.heading}</h3> : null}
+            {rows}
+          </div>
+        );
+      })}
     </dialog>
   );
 }

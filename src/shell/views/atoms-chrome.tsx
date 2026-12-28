@@ -486,7 +486,7 @@ export function AtomsBar({
   binVisible?: boolean;
   fallback?: boolean;
 }) {
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsMenuEl, setOptionsMenuEl] = useState<HTMLElement | null>(null);
   const [newMenuEl, setNewMenuEl] = useState<HTMLElement | null>(null);
   const currentView = atomsView.value;
   const fullLabels = columns.value;
@@ -701,9 +701,9 @@ export function AtomsBar({
               class="atoms-tool-btn"
               aria-label="More"
               title="More"
-              aria-haspopup="dialog"
-              aria-expanded={optionsOpen ? "true" : "false"}
-              onClick={() => setOptionsOpen(true)}
+              aria-haspopup="menu"
+              aria-expanded={optionsMenuEl !== null ? "true" : "false"}
+              onClick={ev => setOptionsMenuEl(cur => (cur !== null ? null : (ev.currentTarget as HTMLElement)))}
             >
               <DotsIcon />
             </button>
@@ -736,7 +736,7 @@ export function AtomsBar({
           </div>
         }
       />
-      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} onBin={inFocus || binVisible ? undefined : openBinPlace} /> : null}
+      {optionsMenuEl !== null ? <AtomsOptionsSheet anchorEl={optionsMenuEl} onClose={() => setOptionsMenuEl(null)} onBin={inFocus || binVisible ? undefined : openBinPlace} /> : null}
       {newMenuEl !== null ? (
         <LazyNewItemMenu
           anchorEl={newMenuEl}

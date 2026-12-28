@@ -310,8 +310,7 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
 
     // S4: Phone "…" More offers "Leave Focus" while in Focus.
     expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Leave Focus")`)).toBe(true);
-    expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Leave Focus")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].find(t => t.textContent.trim() === "Leave Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") === null && document.querySelector(".tab-bar") !== null`)).toBe(true);
 
     // Re-enter Focus via sessionStorage -> navigate back to Kitchen -> open Budget Plan.md on Phone -> single h1 (desk head).
@@ -393,16 +392,14 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector(".shell.narrow") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Focus")`)).toBe(true);
-    expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Focus")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].find(t => t.textContent.trim() === "Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector("h1.focus-title")?.textContent.trim() === "My Atoms"`)).toBe(true);
 
     await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
     await p.go(`${origin}/atoms/${renovationId}`);
     expect(await p.until(`document.querySelector(".shell.narrow") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
     expect(await clickWhen(p, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "Focus")`)).toBe(true);
-    expect(await clickWhen(p, `[...document.querySelectorAll("dialog .row-title")].find(t => t.textContent.trim() === "Focus")`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].find(t => t.textContent.trim() === "Focus")`)).toBe(true);
     expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".focus-title")?.textContent.trim() === "Renovation"`)).toBe(true);
 
     await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);

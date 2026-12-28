@@ -566,8 +566,8 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       await p.go(`${origin}/atoms/${adaDir}`);
       expect(await p.until(`typeof window.__releaseRoot === "function" && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
-      expect(await p.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
-      expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
+      expect(await p.until(`document.querySelector("dialog.atom-phone-sheet[open]") !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`[...document.querySelectorAll("dialog.atom-phone-sheet[open] .atom-menu-label")].some(el => el.textContent?.trim() === "Bin")`)).toBe(false);
       await p.evaluate(`window.__releaseRoot?.()`);
       expect(await p.until(`document.querySelector(".atoms-phone-list .phone-atom-row") !== null`)).toBe(true);
     } finally {

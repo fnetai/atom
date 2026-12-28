@@ -514,8 +514,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Returning order to Name ascending immediately clears TOO_MANY_SORT_SENTENCE!
     await page!.evaluate(`document.querySelector('.top-bar button[aria-label="More"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll('dialog [aria-label="Order by"] .row-title')].some(t => t.textContent?.startsWith("Name"))`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('dialog [aria-label="Order by"] .row')].find(r => r.textContent?.trim().startsWith("Name")).click()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [aria-label="Order by"] [role="menuitemradio"]')].find(r => r.textContent?.trim().startsWith("Name"))`)).toBe(true);
     expect(await page!.until(`!(document.querySelector(".banner.info")?.textContent ?? "").includes(${JSON.stringify(TOO_MANY_SORT_SENTENCE)})`)).toBe(true);
 
     // Switch to Explorer on 1,005-item folder: verify virtualized tree (< 80 treeitems) & aria-setsize="-1" while paginated.
@@ -997,8 +996,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       };
     })()`);
     await page!.evaluate(`document.querySelector('.top-bar button[aria-label="More"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll("dialog .row")].find(r => r.textContent?.includes("Show system atoms")).click()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find(r => r.textContent?.includes("Show system atoms"))`)).toBe(true);
     expect(await page!.until(`window.__sysPutDone === true`)).toBe(true);
     // timer-wait: confirm stale view/order in show_system_atoms response does not overwrite local choices
     await Bun.sleep(100);
@@ -1929,7 +1927,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
-    expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(i => i.textContent?.trim() === "Bin")`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] button')].find(i => i.textContent?.trim() === "Bin")`)).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/bin"`)).toBe(true);
 
     // 3. Crumbs "…" menu closes when viewport widens and effectiveFold drops to 0, restoring focus to title.
@@ -2555,7 +2553,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await page!.send("Network.enable");
       await page!.send("Network.setCacheDisabled", { cacheDisabled: true });
       for (const [from, view] of [["tiles", "explorer"], ["tiles", "columns"], ["tiles", "list"], ["list", "tiles"]] as const) {
-        for (const [name, opens] of [["Earlier steps", ".atom-menu .atom-menu-item"], ["New", ".atom-menu .atom-menu-item"], ["More", "dialog[open]"]] as const) {
+        for (const [name, opens] of [["Earlier steps", ".atom-menu .atom-menu-item"], ["New", ".atom-menu .atom-menu-item"], ["More", ".atom-menu .atom-menu-item"]] as const) {
           const at = `${from} to ${view}, ${name}`;
           expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: from, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
           await page!.go(`${origin}/atoms/${deep}`);
@@ -2849,6 +2847,63 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     } finally {
       await leaveAndRemove(dir);
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+    }
+  }, 60_000);
+
+  test("UX10 MK8: Atoms More menu is an anchored ActionMenu with menuitemradio on desktop/tablet and phone action sheet on phone", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "MoreMenuDir", type: "atom.folder" } })).id;
+    await atom!.kernel.create({ parent_id: dir, doc: { name: "alpha.txt", type: "atom.file.text", text: "a" } });
+    try {
+      for (const width of [1440, 820]) {
+        await setViewport(width, 900, { touch: false });
+        await page!.go(`${origin}/atoms/${dir}`);
+        expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atom-menu[role="menu"]') !== null`)).toBe(true);
+        const info = await page!.evaluate<{ hasDialog: boolean; radios: number; checked: string; anchored: boolean; items: string[] }>(`(() => {
+          const menu = document.querySelector('.atom-menu[role="menu"]');
+          const btn = document.querySelector('.top-bar button[aria-label="More"]').getBoundingClientRect();
+          const rc = menu.getBoundingClientRect();
+          const radios = [...menu.querySelectorAll('[role="menuitemradio"]')];
+          const checked = radios.find(el => el.getAttribute("aria-checked") === "true")?.textContent?.trim() ?? "";
+          return {
+            hasDialog: Boolean(document.querySelector('dialog.scrim[open]')),
+            radios: radios.length,
+            checked,
+            anchored: rc.top >= btn.bottom - 2 && Math.abs(rc.right - btn.right) <= 24,
+            items: [...menu.querySelectorAll('button')].map(b => b.textContent?.trim() ?? ""),
+          };
+        })()`);
+        expect([width, info.hasDialog, info.radios, info.anchored]).toEqual([width, false, 3, true]);
+        expect(info.checked).toContain("Name");
+        expect(info.items.some(t => t.includes("system atoms"))).toBe(true);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect(await page!.until(`document.querySelector('.atom-menu[role="menu"]') === null`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "More"`);
+      }
+
+      // Phone: same bottom action sheet as New and a row's "…".
+      await setViewport(390, 844, { touch: true });
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
+      const phoneInfo = await page!.evaluate<{ radios: number; checked: string }>(`(() => {
+        const dlg = document.querySelector('dialog.atom-phone-sheet[open]');
+        const radios = [...dlg.querySelectorAll('[role="menuitemradio"]')];
+        return {
+          radios: radios.length,
+          checked: radios.find(el => el.getAttribute("aria-checked") === "true")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      expect(phoneInfo.radios).toBe(3);
+      expect(phoneInfo.checked).toContain("Name");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);
+      await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "More"`);
+    } finally {
+      await leaveAndRemove(dir);
+      await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
 });

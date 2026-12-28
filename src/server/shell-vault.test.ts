@@ -269,7 +269,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
     expect(await p.press("More")).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await p.press("Show system atoms")).toBe(true);
     expect(await p.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
