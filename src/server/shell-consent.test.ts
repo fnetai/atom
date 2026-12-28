@@ -3029,15 +3029,16 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appB)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
 
     // File deleted before pressing Open with (phone & wide): shows one calm VIEW_GONE banner, never a failure banner or appB.
-    for (const vp of [
-      { width: 390, height: 844, mobile: true, label: "phone" },
-      { width: 1280, height: 800, mobile: false, label: "wide" },
-    ]) {
-      const goneId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: `Gone-${vp.label}.md`, type: "atom.file.markdown", text: "x" } })).body.id as Id;
-      const pGone = await openChrome(chrome!);
-      try {
-        await pGone.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile });
-        await browserSignIn(pGone, ADMIN);
+    const pGone = await openChrome(chrome!);
+    try {
+      await pGone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await browserSignIn(pGone, ADMIN);
+      for (const vp of [
+        { width: 390, height: 844, mobile: true, label: "phone" },
+        { width: 1280, height: 800, mobile: false, label: "wide" },
+      ]) {
+        if (!vp.mobile) await resize(pGone, vp, `document.body !== null`);
+        const goneId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: `Gone-${vp.label}.md`, type: "atom.file.markdown", text: "x" } })).body.id as Id;
         await pGone.go(`${origin}/atoms/${goneId}`);
         await waitFor(() => pGone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `${vp.label} notice shown`);
         expect((await adminAsk("DELETE", `/api/v1/atoms/${goneId}`)).status).toBe(200);
@@ -3063,9 +3064,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         );
         expect(await pGone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
         expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.info')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
-      } finally {
-        await pGone.close();
       }
+    } finally {
+      await pGone.close();
     }
 
     // Wide Edit on a deleted open file shows one calm VIEW_GONE banner, never a failure banner alongside it.
