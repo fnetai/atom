@@ -511,13 +511,28 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       expect(await p.until(`typeof window.__releaseAgent === "function"`)).toBe(true);
       await nextFrames(p, 2);
       expect(await p.evaluate<number>(`document.querySelectorAll(".top-bar").length`)).toBe(1);
+      expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
       await p.evaluate(`window.__releaseAgent?.()`);
       expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Helper") === true`)).toBe(true);
+      expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
 
       await p.evaluate(`sessionStorage.setItem("agent-mode", "fail")`);
       await p.go(`${origin}/activity/agents/${adaAgentId}`);
       expect(await p.until(`document.querySelector(".activity-detail .banner.failure") !== null`)).toBe(true);
       expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+
+      // Both lazy script and agent answer failing: still strictly one h1 on the phone agent page.
+      const actChunkSrc = await p.evaluate<string>(
+        `performance.getEntriesByType("resource").map(e => e.name).find(n => /activity-agents/i.test(n)) ?? ""`,
+      );
+      await p.send("Network.setBlockedURLs", { urls: actChunkSrc ? [actChunkSrc] : ["*activity-agents*"] });
+      try {
+        await p.go(`${origin}/activity/agents/${adaAgentId}`);
+        expect(await p.until(`document.querySelector(".top-bar") !== null && document.querySelector(".activity-view .banner.failure") !== null`)).toBe(true);
+        expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+      } finally {
+        await p.send("Network.setBlockedURLs", { urls: [] });
+      }
 
       await p.evaluate(`sessionStorage.setItem("agent-mode", "ok")`);
       await p.go(`${origin}/activity/agents`);

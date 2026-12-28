@@ -3028,25 +3028,68 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const appB = await publishOutsideApp("@cs", "err-500-b", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
     expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appB)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
 
-    // File deleted before pressing Open with: shows VIEW_GONE, never naming appB.
-    const pGone = await openChrome(chrome!);
+    // File deleted before pressing Open with (phone & wide): shows one calm VIEW_GONE banner, never a failure banner or appB.
+    for (const vp of [
+      { width: 390, height: 844, mobile: true, label: "phone" },
+      { width: 1280, height: 800, mobile: false, label: "wide" },
+    ]) {
+      const goneId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: `Gone-${vp.label}.md`, type: "atom.file.markdown", text: "x" } })).body.id as Id;
+      const pGone = await openChrome(chrome!);
+      try {
+        await pGone.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile });
+        await browserSignIn(pGone, ADMIN);
+        await pGone.go(`${origin}/atoms/${goneId}`);
+        await waitFor(() => pGone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `${vp.label} notice shown`);
+        expect((await adminAsk("DELETE", `/api/v1/atoms/${goneId}`)).status).toBe(200);
+        await pGone.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.__releaseGoneOpen = null;
+          window.fetch = (input, init) => {
+            const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (u.includes("/open") && (init?.method ?? "GET").toUpperCase() === "POST") {
+              return new Promise(resolve => { window.__releaseGoneOpen = () => resolve(orig(input, init)); });
+            }
+            return orig(input, init);
+          };
+        })()`);
+        expect(await clickWhen(pGone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+        await waitFor(() => pGone.evaluate<boolean>(`typeof window.__releaseGoneOpen === "function"`), Boolean, 5000, `${vp.label} /open held`);
+        await pGone.evaluate(`window.__releaseGoneOpen()`);
+        await waitFor(
+          () => pGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
+          Boolean,
+          5000,
+          `${vp.label} gone file shows VIEW_GONE instead of naming app`,
+        );
+        expect(await pGone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
+        expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.info')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
+      } finally {
+        await pGone.close();
+      }
+    }
+
+    // Wide Edit on a deleted open file shows one calm VIEW_GONE banner, never a failure banner alongside it.
+    const wideEditGone = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "WideEditGone.md", type: "atom.file.markdown", text: "edit me" } })).body.id as Id;
+    const oEdit = await adminAsk("POST", `/api/v1/apps/${encodeURIComponent(appB)}/open`, { atom: wideEditGone, mode: "read", consent: wideEditGone, grants: ["atom.get", "atom.edit"] });
+    expect(oEdit.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: oEdit.body.frame })).status).toBe(200);
+    const pEditGone = await openChrome(chrome!);
     try {
-      await pGone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-      await browserSignIn(pGone, ADMIN);
-      await pGone.go(`${origin}/atoms/${fileGone}`);
-      await waitFor(() => pGone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for fileGone");
-      expect((await adminAsk("DELETE", `/api/v1/atoms/${fileGone}`)).status).toBe(200);
-      expect(await clickWhen(pGone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await pEditGone.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pEditGone, ADMIN);
+      await pEditGone.go(`${origin}/atoms/${wideEditGone}`);
+      await waitFor(() => pEditGone.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')) && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`), Boolean, 5000, "wideEditGone open ready");
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${wideEditGone}`)).status).toBe(200);
+      expect(await clickWhen(pEditGone, `[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(
-        () => pGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
+        () => pEditGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
         Boolean,
         5000,
-        "gone file shows VIEW_GONE instead of naming app",
+        "wide Edit on deleted file shows VIEW_GONE",
       );
-      expect(await pGone.evaluate<boolean>(`document.querySelector('.banner.failure') === null`)).toBe(true);
-      expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.info')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
+      expect(await pEditGone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
     } finally {
-      await pGone.close();
+      await pEditGone.close();
     }
 
     // 500 on /open -> exactly ONE .banner.failure and one "Try again" on both desktop and phone;

@@ -322,7 +322,7 @@ export function AtomsContent({
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
       ) : null}
-      {failure && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
+      {failure && failure !== VIEW_GONE && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="explorer-body">
         {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (

@@ -2,6 +2,7 @@
 // `/activity/triggers`, `/activity/triggers/<id>`, `/activity/processes`).
 // Lazily loaded so Home stays within SH4's 150 KiB budget.
 
+import { signal } from "@preact/signals";
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
@@ -326,7 +327,7 @@ export default function ActivityView() {
       <div class="activity-view">
         <TopBar
           title={activeAgentActivity.value !== null ? "" : "Agents"}
-          heading={false}
+          heading={!agentsPanelLoaded.value}
           quiet={activeAgentActivity.value !== null}
           back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
           search={openFind}
@@ -871,9 +872,14 @@ export default function ActivityView() {
   );
 }
 
+const agentsPanelLoaded = signal(false);
 type AgentsPanelProps = { split: boolean; openId: string | null; listRef: RefObject<HTMLDivElement | null> };
 const LazyActivityAgents = lazyPart<AgentsPanelProps>({
-  load: () => import("./activity-agents").then(m => m.ActivityAgentsPanel),
+  load: () =>
+    import("./activity-agents").then(m => {
+      agentsPanelLoaded.value = true;
+      return m.ActivityAgentsPanel;
+    }),
   waiting: <Spinner />,
   frame: (content, { split }) =>
     split ? (
