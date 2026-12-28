@@ -258,9 +258,12 @@ export function reconcileFocusForWay(atomsWay: readonly AtomSeen[], opts?: { sil
   }
 }
 
+let openingMod: typeof import("./opening") | null = null;
+
 /** UX9, SC1, SC2: loads Atoms' first level and/or the way to an atom for `/atoms`, `/atoms/bin`, and `/atoms/<id>`. */
 export async function showAtoms(view: { place: "atoms"; id: string | null; bin?: boolean }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void, targetFocus?: FocusPair | null): Promise<void> {
   const alive = () => isCurrentNav(now, who);
+  if (step.app === undefined) openingMod?.cancelReopen();
   if (view.bin === true) {
     atomsBin.value = true;
     way.value = [];
@@ -437,7 +440,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
   });
   if (step.app !== undefined) {
     try {
-      const m = await import("./opening");
+      const m = (openingMod ??= await import("./opening"));
       if (alive()) m.reopen(step.app, target, () => _nav.isCurrent(now));
     } catch {
       if (alive()) notice.value = { text: said("network.failed"), tone: "failure" };

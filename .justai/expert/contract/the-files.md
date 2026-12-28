@@ -291,7 +291,7 @@ Click the **Properties** heading in the reader to fold them away; avioos remembe
 | Document & Rules | Amendment |
 | --- | --- |
 | `the-hierarchy.md` (`H17`) | Notes `FL11` MCP path normalization enforcing `H17`'s 64-level depth cap and hidden/protected tree presentation (`FL2`–`FL4`). |
-| `the-shell-for-people.md` (`UX9`, `UX10`, `UX11`, `UX15`, `UX17`, `UX22`) | `UX9`: system roots hidden by default behind `show_system_atoms` (`FL2`, `DI9` update row kept in `You`), duplicate Vault row removed in favor of `system/vault` (`FL4`). `UX10`/`UX17`: Inspector separates Info from Content via `UX16` `Section`s (`FL1`). `UX11`/`UX15`/`UX22`: protected folders draw locked (never empty) and open their apps (`FL4`). |
+| `the-shell-for-people.md` (`UX9`, `UX10`, `UX11`, `UX15`, `UX17`), `the-shell-frame.md` (`UX22`) | `UX9`: system roots hidden by default behind `show_system_atoms` (`FL2`, `DI9` update row kept in `You`), duplicate Vault row removed in favor of `system/vault` (`FL4`). `UX10`/`UX17`: Inspector separates Info from Content via `UX16` `Section`s (`FL1`). `UX11`/`UX15`/`UX22`: protected folders draw locked (never empty) and open their apps (`FL4`). |
 | `the-shell-screens.md` (`SC1`, `SC2`, `SC7`) | Notes `/vault` & `/vault/<name>` reached from `system/vault` (`FL4`), `system/agents` rows routing to `/activity/agents/<id>`, `"Vault"` added to `SC7` `⌘K` Places for admins, and deep links `/atoms/<id>` still opening readable system atoms while hidden with a clear escape back (`FL2`). |
 | `the-vault.md` (`VT11`) | Notes duplicate standalone Vault row in Atoms removed once `system/vault` opens Vault directly (`FL4`), keeping `/vault`, `/vault/<name>`, and `⌘K` Places. |
 | `the-registry.md` (`G22`) | Notes `@avioos` and its look-alikes (`alikeUrn === "registry/avioos"`) reserved as Atom's built-in app scope (`409 atom.kept`, `FL14`). |
@@ -342,7 +342,7 @@ Click the **Properties** heading in the reader to fold them away; avioos remembe
 - `the-search.md`: SR1 to SR13, `search: true` word indexing and W3/W14 safety
 - `the-store-and-its-upgrades.md`: ST1 to ST19, store formats 12 to 16, backups, and older-Atom refusal
 - `the-shell-and-its-apps.md`: SH1 to SH21, sandboxed app frames, tokens, consent, and one-program build
-- `the-shell-for-people.md` & `the-shell-screens.md`: UX1 to UX23, SC1 to SC13
+- `the-shell-for-people.md`, `the-shell-frame.md` & `the-shell-screens.md`: UX1 to UX19, UX20 to UX23, SC1 to SC13
 - `the-mcp-server.md`: MC1 to MC12, Streamable HTTP `/mcp`, `MC8` bans, `MC9` framing, `MC10` bounds
 - `the-agents.md`: AG1 to AG17, agent places, held calls, rates, and provenance
 - `the-vault.md`: VT1 to VT17, Vault secrets and admin authorization

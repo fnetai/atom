@@ -1,4 +1,4 @@
-// UX20 to UX22 (the-shell-for-people.md): the frame on a wide screen: it fits the window and each
+// UX20 to UX22 (the-shell-frame.md): the frame on a wide screen: it fits the window and each
 // pane scrolls on its own; the side bar can be made a rail; the way along is read from the
 // leading edge. In a Chrome with no window: in CI the browser must be there; elsewhere, without
 // one, the test is skipped.
@@ -858,6 +858,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await scrollTop(many())).toBe(0);
 
     // ArrowLeft moves focus from the `Many` column to its chosen parent row in the preceding column; ArrowRight moves back into `Many`.
+    expect(await page!.until(`[...document.querySelectorAll('.columns .column [data-col-id]')].some(el => el.closest('[data-pane]')?.dataset.pane !== 'column:${ids.many}' && el.querySelector('.col-row-name')?.textContent === 'Many')`)).toBe(true);
     await key("ArrowLeft", "ArrowLeft", 37);
     await expectFocus(page!, `document.activeElement?.closest('[data-pane]')?.dataset.pane !== 'column:${ids.many}' && document.activeElement?.querySelector(".col-row-name")?.textContent === "Many"`);
     await key("ArrowRight", "ArrowRight", 39);

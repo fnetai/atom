@@ -547,10 +547,14 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await goLive(p, `${origin}/atoms/${childId}`);
       expect(await clickWhen(p, `document.querySelector('button[aria-label="Columns"]')`)).toBe(true);
       await waitFor(
-        () => p.evaluate<boolean>(`document.querySelectorAll('.columns .column').length >= 3`),
+        () =>
+          p.evaluate<boolean>(`(() => {
+            const cols = document.querySelectorAll('.columns .column');
+            return cols.length >= 3 && cols[cols.length - 2].scrollHeight > cols[cols.length - 2].clientHeight + 200 && cols[cols.length - 1].scrollHeight > cols[cols.length - 1].clientHeight + 400;
+          })()`),
         Boolean,
         5000,
-        "Columns showing parent and child",
+        "Columns showing scrollable parent and child",
       );
       await nextFrames(p, 3);
       await p.evaluate(`(() => {

@@ -1361,7 +1361,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
 
-      await p3.evaluate(`document.querySelector('.top-bar button[aria-label="New"]')?.click()`);
+      expect(await clickWhen(p3, `document.querySelector('.top-bar button[aria-label="New"]')`, { timeoutMs: 5000 })).toBe(true);
       expect(await clickWhen(p3, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New file")`, { timeoutMs: 4000 })).toBe(true);
       expect(await clickWhen(p3, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent?.trim() === "Create")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsStarted === true && Boolean(document.querySelector('.open-surface')) && Boolean(document.querySelector('.view-switch-btn[data-view="explorer"]'))`), Boolean, 5000, "slow GET /apps?for= started and Open surface mounted");
@@ -2408,16 +2408,27 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return f !== null && getComputedStyle(f).visibility === "hidden" && f.inert === true && document.querySelector('.explorer-body .waiting') !== null;
       })()`), Boolean, 5000, "reopen waiting sign hides drawn frame");
 
-      // Press Back mid-wait, wait for popstate, then release the held response.
+      // Press Back mid-wait, wait for popstate, assert directly (no 5 s until) that Back did not blank the frame,
+      // then release the held response and confirm it stays visible.
       await p.evaluate(`(() => {
         window.__backPopped316 = false;
         window.addEventListener("popstate", () => { window.__backPopped316 = true; }, { once: true });
         history.back();
       })()`);
       await waitFor(() => p.evaluate<boolean>(`window.__backPopped316 === true`), Boolean, 5000, "popstate fired after Back");
+      await nextFrames(p, 2);
+      expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return {
+          sameSrc: f !== null && f.src === ${JSON.stringify(explorerSrc)},
+          visible: f !== null && getComputedStyle(f).visibility !== "hidden",
+          inert: f !== null && f.inert === true,
+          waiting: document.querySelector('.explorer-body .waiting') !== null,
+        };
+      })()`), "immediate Back state before releasing held response").toEqual({ sameSrc: true, visible: true, inert: false, waiting: false });
       await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
       await waitFor(() => p.evaluate<boolean>(`window.__appsDone316 === true`), Boolean, 5000, "held /apps?for= settled");
-      await nextFrames(p);
+      await nextFrames(p, 2);
       expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
         return {
@@ -3017,25 +3028,69 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const appB = await publishOutsideApp("@cs", "err-500-b", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
     expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appB)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
 
-    // File deleted before pressing Open with: shows VIEW_GONE, never naming appB.
+    // File deleted before pressing Open with (phone & wide): shows one calm VIEW_GONE banner, never a failure banner or appB.
     const pGone = await openChrome(chrome!);
     try {
       await pGone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
       await browserSignIn(pGone, ADMIN);
-      await pGone.go(`${origin}/atoms/${fileGone}`);
-      await waitFor(() => pGone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for fileGone");
-      expect((await adminAsk("DELETE", `/api/v1/atoms/${fileGone}`)).status).toBe(200);
-      expect(await clickWhen(pGone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
-      await waitFor(
-        () => pGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
-        Boolean,
-        5000,
-        "gone file shows VIEW_GONE instead of naming app",
-      );
-      expect(await pGone.evaluate<boolean>(`document.querySelector('.banner.failure') === null`)).toBe(true);
-      expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.info')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
+      for (const vp of [
+        { width: 390, height: 844, mobile: true, label: "phone" },
+        { width: 1280, height: 800, mobile: false, label: "wide" },
+      ]) {
+        if (!vp.mobile) await resize(pGone, vp, `document.body !== null`);
+        const goneId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: `Gone-${vp.label}.md`, type: "atom.file.markdown", text: "x" } })).body.id as Id;
+        await pGone.go(`${origin}/atoms/${goneId}`);
+        await waitFor(() => pGone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `${vp.label} notice shown`);
+        expect((await adminAsk("DELETE", `/api/v1/atoms/${goneId}`)).status).toBe(200);
+        await pGone.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.__releaseGoneOpen = null;
+          window.fetch = (input, init) => {
+            const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (u.includes("/open") && (init?.method ?? "GET").toUpperCase() === "POST") {
+              return new Promise(resolve => { window.__releaseGoneOpen = () => resolve(orig(input, init)); });
+            }
+            return orig(input, init);
+          };
+        })()`);
+        expect(await clickWhen(pGone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+        await waitFor(() => pGone.evaluate<boolean>(`typeof window.__releaseGoneOpen === "function"`), Boolean, 5000, `${vp.label} /open held`);
+        await pGone.evaluate(`window.__releaseGoneOpen()`);
+        await waitFor(
+          () => pGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
+          Boolean,
+          5000,
+          `${vp.label} gone file shows VIEW_GONE instead of naming app`,
+        );
+        expect(await pGone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
+        expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.info')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
+      }
     } finally {
       await pGone.close();
+    }
+
+    // Wide Edit on a deleted open file shows one calm VIEW_GONE banner, never a failure banner alongside it.
+    const wideEditGone = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "WideEditGone.md", type: "atom.file.markdown", text: "edit me" } })).body.id as Id;
+    const oEdit = await adminAsk("POST", `/api/v1/apps/${encodeURIComponent(appB)}/open`, { atom: wideEditGone, mode: "read", consent: wideEditGone, grants: ["atom.get", "atom.edit"] });
+    expect(oEdit.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: oEdit.body.frame })).status).toBe(200);
+    const pEditGone = await openChrome(chrome!);
+    try {
+      await pEditGone.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pEditGone, ADMIN);
+      await pEditGone.go(`${origin}/atoms/${wideEditGone}`);
+      await waitFor(() => pEditGone.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')) && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`), Boolean, 5000, "wideEditGone open ready");
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${wideEditGone}`)).status).toBe(200);
+      expect(await clickWhen(pEditGone, `[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(
+        () => pEditGone.evaluate<boolean>(`(document.querySelector('.banner.info')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
+        Boolean,
+        5000,
+        "wide Edit on deleted file shows VIEW_GONE",
+      );
+      expect(await pEditGone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
+    } finally {
+      await pEditGone.close();
     }
 
     // 500 on /open -> exactly ONE .banner.failure and one "Try again" on both desktop and phone;
@@ -3258,6 +3313,49 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect((await adminAsk("DELETE", `/api/v1/atoms/${docB}?bin=required`)).status).toBe(200);
       await p.evaluate(`history.go(2);`);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame[data-frame-state="shown"]') && Boolean(document.querySelector('.banner.info'))`), Boolean, 5000, "binned reopen shows notice and closes old frame");
+
+      // Unknown folder while opening over a drawn frame shows "Back" with aria-label "Back" (never "Back to Back" or the previous file).
+      const folderC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "FolderGamma", type: "atom.folder" } })).body.id as Id;
+      const docC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderC, doc: { name: "Gamma.md", type: "atom.file.markdown", text: "# C" } })).body.id as Id;
+      const openC = await adminAsk("POST", `/api/v1/apps/${appA}/open`, { atom: docC, mode: "read", consent: docC, grants: ["atom.get"] });
+      expect(openC.status).toBe(200);
+      expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: openC.body.frame })).status).toBe(200);
+      await p.go(`${origin}/atoms/${docA}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md ready for unknown-folder Back check");
+      await p.evaluate(`(() => {
+        history.replaceState({ pos: 0, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docC)} }, "", "/atoms/${docC}");
+        history.pushState({ pos: 1 }, "", "/");
+        history.pushState({ pos: 2, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}");
+      })()`);
+      await p.reload();
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md standalone ready");
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origGammaFetch = orig;
+        window.__releaseGammaApps = null;
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docC)}`)})) {
+            await new Promise(r => { window.__releaseGammaApps = r; });
+          }
+          if (u.endsWith(${JSON.stringify(`/api/v1/atoms/${docC}`)})) {
+            const res = await orig(input, init);
+            const data = await res.json();
+            return new Response(JSON.stringify({ ...data, parent_id: "missing-parent" }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      await p.evaluate(`history.go(-2);`);
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseGammaApps === "function" && Boolean(document.querySelector('.app-view .waiting'))`), Boolean, 5000, "Gamma.md waiting with mismatched parent");
+      const unknownBack = await p.evaluate<{ label: string; aria: string }>(`({
+        label: document.querySelector('.app-view .back')?.textContent?.trim() ?? "",
+        aria: document.querySelector('.app-view .back')?.getAttribute("aria-label") ?? "",
+      })`);
+      expect(unknownBack).toEqual({ label: "Back", aria: "Back" });
+      await p.evaluate(`window.fetch = window.__origGammaFetch; delete window.__origGammaFetch; window.__releaseGammaApps?.();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appA}/`)}))`), Boolean, 5000, "Gamma.md settled");
+      await adminAsk("DELETE", `/api/v1/atoms/${folderC}`);
     } finally {
       await p.close();
       await adminAsk("DELETE", `/api/v1/atoms/${folderA}`);
@@ -3526,6 +3624,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       );
       expect(await p.evaluate<boolean>(`[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`)).toBe(false);
       // C4 (E6): 404 steps up to the parent folder address.
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === ${JSON.stringify(`/atoms/${folder}`)}`), Boolean, 5000, "404 stepped up to parent folder");
       expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${folder}`);
 
       // Restore normal fetch and verify D6: after 500 keep + Don't allow closes drawn frame, Explorer ArrowDown works from chosen row.

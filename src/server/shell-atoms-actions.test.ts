@@ -629,6 +629,59 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       ).toBe(true);
       expect(await atom!.kernel.get(w.shopping)).not.toBeNull();
 
+      // Slow Undo focus: (a) bare Shift during held folder refresh does not cancel the wish;
+      // (b) focusing another row while POST /undo is held cancels the wish and leaves focus there.
+      await page!.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origUndoFetch = orig;
+        window.__undoMode = "hold-children";
+        // Only what is asked after Undo is held, all of it: the live update of the move to the Bin asks for the folder too.
+        window.__undoAsked = false;
+        window.__heldChildren = [];
+        window.__releaseUndoPost = null;
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const m = (init?.method ?? "GET").toUpperCase();
+          if (m === "POST" && u.endsWith("/undo")) window.__undoAsked = true;
+          if (window.__undoMode === "hold-children" && window.__undoAsked && m === "GET" && u.includes(${JSON.stringify(`/api/v1/atoms/${w.work}/children`)})) {
+            return new Promise(resolve => { window.__heldChildren.push(() => resolve(orig(input, init))); });
+          }
+          if (window.__undoMode === "hold-undo" && m === "POST" && u.endsWith("/undo")) {
+            return new Promise(resolve => { window.__releaseUndoPost = () => resolve(orig(input, init)); });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.bin-toast .bin-toast-undo')`, { focus: true })).toBe(true);
+      expect(await page!.until(`window.__heldChildren.length > 0 && document.querySelector(".bin-toast") === null`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+      await page!.evaluate(`window.__undoMode = "normal"; for (const answer of window.__heldChildren) answer();`);
+      expect(await page!.until(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.shopping)}`)).toBe(true);
+
+      await page!.evaluate(`window.__undoMode = "hold-undo"; window.__releaseUndoPost = null;`);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.bin-toast .bin-toast-undo')`, { focus: true })).toBe(true);
+      expect(await page!.until(`typeof window.__releaseUndoPost === "function"`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-live-id="${w.plan}"]')?.focus()`);
+      await expectFocus(page!, `document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.plan)}`, { label: "Plan.md focused before undo answered" });
+      await page!.evaluate(`window.__undoMode = "normal"; window.__releaseUndoPost(); window.fetch = window.__origUndoFetch; delete window.__origUndoFetch;`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+      await nextFrames(page!, 4);
+      const afterHeldUndo = await page!.evaluate<{ tag: string; cls: string; id: string }>(`({ tag: document.activeElement?.tagName ?? "", cls: document.activeElement?.className ?? "", id: document.activeElement?.getAttribute("data-live-id") ?? "" })`);
+      expect(afterHeldUndo.id).toBe(w.plan);
+
       // Refused ?bin=required (409 bin.not_allowed) falls back cleanly to the permanent Delete sheet.
       await page!.evaluate(`(() => {
         const orig = window.fetch.bind(window);

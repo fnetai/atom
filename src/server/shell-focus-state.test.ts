@@ -2166,6 +2166,8 @@ describe("Focus state and navigation traps", () => {
       await flush();
 
       atomsDb.set("DocFile00001", { ...docAtom, revision: 2 } as typeof docAtom & { revision: number } as never);
+      // Only the first answer is held: after another step the open file is asked for again.
+      atomGates.delete("DocFile00001");
       releaseDoc();
       const deadline = Date.now() + 1000;
       while (sawRevision !== 2 && Date.now() < deadline) {
@@ -2224,6 +2226,8 @@ describe("Focus state and navigation traps", () => {
       await flush();
 
       atomsDb.delete("DocFile00001");
+      // Only the first answer is held: after another step the open file is asked for again.
+      atomGates.delete("DocFile00001");
       releaseDoc();
       const deadline = Date.now() + 1000;
       while (!sawGone && Date.now() < deadline) {

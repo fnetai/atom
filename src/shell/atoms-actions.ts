@@ -4,7 +4,7 @@
 // keyboard shortcuts (F2, ⌘⌫ on Mac / Delete elsewhere with 500 ms focus-return guard), and the Information panel.
 
 import { signal } from "@preact/signals";
-import { addressOf, go } from "./address";
+import { addressOf, currentVisit, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
 import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, selectAtom, sortAtoms } from "./atoms-store";
 import {
@@ -28,6 +28,7 @@ export { actionDialog, atomMenu, type ActionDialogState, type AtomActionTarget, 
 import { focusOn } from "./focus";
 import { runFocusAction } from "./focus-load";
 import { canFocusFolder, isFolder, isProtectedFolder, readable } from "./kinds";
+import { canApplyLateFocus } from "./late-focus";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
@@ -619,6 +620,7 @@ export async function executeBatchMove(
 function focusFolderPaneTarget(targetId: string | null): void {
   let tries = 0;
   const look = () => {
+    if (targetId !== null && undoFocusWish !== null) return;
     const pane = document.querySelector<HTMLElement>(".explorer-folder-pane");
     if (pane === null) return;
     if (targetId !== null) {
@@ -764,75 +766,178 @@ export async function executeMoveToBin(
   );
 }
 
+let undoFocusWish: object | null = null;
+let undoFocusCleanup: (() => void) | null = null;
+onSignOutClean(() => {
+  undoFocusWish = null;
+  undoFocusCleanup?.();
+  undoFocusCleanup = null;
+});
+
+/**
+ * MK7, MK9: arms an Undo focus wish at the moment Undo is pressed (before the server answers).
+ * Each press owns its own wish object. A pointer press, a non-modifier key press (bare modifier
+ * keys are ignored for VoiceOver), moving focus away from the toast/start element, a newer Undo
+ * press, leaving the visit, or signing out cancels the wish. Once the refreshed folder arrives,
+ * the restored row is looked up once: if found and the wish still holds, focus moves to it;
+ * otherwise focus is left alone unless it was already lost to the page or the vanished toast,
+ * in which case focus falls back to the pane or view title.
+ */
+function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
+  undoFocusCleanup?.();
+  const wish = {};
+  undoFocusWish = wish;
+  let cancelled = false;
+  let applied = false;
+  const cancel = () => {
+    cancelled = true;
+    if (undoFocusWish === wish) undoFocusWish = null;
+    cleanup();
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === "Control" || ev.key === "Alt" || ev.key === "Shift" || ev.key === "Meta") return;
+    cancel();
+  };
+  const onFocusIn = (ev: FocusEvent) => {
+    const t = ev.target;
+    if (t instanceof Element && t !== startEl && t.closest(".bin-toast") === null) cancel();
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointerdown", cancel, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("focusin", onFocusIn, true);
+    if (undoFocusCleanup === cleanup) undoFocusCleanup = null;
+  };
+  undoFocusCleanup = cleanup;
+  window.addEventListener("pointerdown", cancel, true);
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("focusin", onFocusIn, true);
+
+  return {
+    isCancelled: () => cancelled,
+    finish: () => {
+      if (applied) return;
+      cancel();
+    },
+    apply: (targetId: string, wasFolderPane: boolean, refreshes: Promise<unknown>) => {
+      applied = true;
+      void refreshes.catch(() => undefined).then(() => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const valid =
+              !cancelled &&
+              undoFocusWish === wish &&
+              currentVisit() === startVisit &&
+              me.value !== null;
+            if (undoFocusWish === wish) undoFocusWish = null;
+            cleanup();
+            if (currentVisit() !== startVisit || me.value === null) return;
+            const cur = document.activeElement;
+            const focusLost =
+              cur === null ||
+              cur === document.body ||
+              cur === document.documentElement ||
+              !cur.isConnected ||
+              cur.closest(".bin-toast") !== null;
+            if (
+              valid &&
+              canApplyLateFocus({
+                fromStart: false,
+                allowed: active =>
+                  (startEl !== null && active === startEl) ||
+                  active.closest(".bin-toast") !== null,
+              })
+            ) {
+              const row = wasFolderPane
+                ? document.querySelector<HTMLElement>(`.explorer-folder-pane [data-list-id="${CSS.escape(targetId)}"]`)
+                : document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"], [data-tree-id="${CSS.escape(targetId)}"]`);
+              if (row !== null) {
+                row.focus({ preventScroll: false });
+                return;
+              }
+            }
+            if (focusLost) {
+              if (wasFolderPane) focusFolderPaneTarget(null);
+              else focusRow(null, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+            }
+          });
+        });
+      });
+    },
+  };
+}
+
 /** Undoes the active Bin toast entries sequentially via `POST /api/v1/bin/:id/undo`. */
 export async function executeUndoBin(press: ActionPress = captureActionPress()): Promise<void> {
   const toast = binToast.value;
   if (toast === null || toast.entries.length === 0 || !press.still()) return;
+  const startVisit = currentVisit();
+  const startEl = typeof document !== "undefined" ? document.activeElement : null;
+  const wish = beginUndoFocusWish(startVisit, startEl);
   const key = `undo:${toast.entries.map(e => e.binId).join(",")}`;
-  await withChangingActions(
-    key,
-    async ({ undoBin }, active) => {
-      dismissBinToast();
+  try {
+    await withChangingActions(
+      key,
+      async ({ undoBin }, active) => {
+        dismissBinToast();
 
-      const failures: string[] = [];
-      let restoredCount = 0;
-      let lastAtom: AtomSeen | null = null;
-      const parentsToRefresh = new Set<string>();
+        const failures: string[] = [];
+        let restoredCount = 0;
+        let lastAtom: AtomSeen | null = null;
+        const parentsToRefresh = new Set<string>();
 
-      for (const entry of toast.entries) {
-        if (!active.still()) return;
-        const res = await undoBin(entry.binId);
-        if (!active.still()) return;
-        if ("failed" in res) {
-          failures.push(`${plainShown(entry.name)}: ${res.failed.text}`);
-        } else {
-          restoredCount++;
-          lastAtom = res.atom;
-          const parentId = res.atom.parent_id ?? entry.parentId;
-          if (parentId) {
-            tell({ kind: "made", atom: res.atom, parent: parentId });
-            parentsToRefresh.add(parentId);
-          }
-        }
-      }
-
-      if (!active.still()) return;
-      for (const pid of parentsToRefresh) {
-        void ensureFolderLoaded(pid, true);
-      }
-
-      if (restoredCount > 0 && failures.length === 0) {
-        const msg =
-          restoredCount === 1 && lastAtom !== null
-            ? `Restored “${asShown(nameOf(lastAtom))}”.`
-            : `Restored ${restoredCount} items.`;
-        announce(msg);
-        if (lastAtom !== null) {
-          const restoredParentId = lastAtom.parent_id ?? toast.entries[toast.entries.length - 1]?.parentId ?? null;
-          const openFolderId =
-            chosenAtom.value !== null && isFolder(chosenAtom.value) ? chosenAtom.value.id : (way.value.at(-1)?.id ?? null);
-          const wasFolderPane =
-            toast.entries.some(e => e.inFolderPane === true) &&
-            restoredParentId !== null &&
-            openFolderId === restoredParentId &&
-            document.querySelector(".explorer-folder-pane") !== null;
-          if (wasFolderPane) {
-            focusFolderPaneTarget(lastAtom.id);
+        for (const entry of toast.entries) {
+          if (!active.still()) return;
+          const res = await undoBin(entry.binId);
+          if (!active.still()) return;
+          if ("failed" in res) {
+            failures.push(`${plainShown(entry.name)}: ${res.failed.text}`);
           } else {
-            chosenId.value = lastAtom.id;
-            chosenAtom.value = lastAtom;
-            // MK9: return keyboard focus directly to the restored row once the list draws it.
-            focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+            restoredCount++;
+            lastAtom = res.atom;
+            const parentId = res.atom.parent_id ?? entry.parentId;
+            if (parentId) {
+              tell({ kind: "made", atom: res.atom, parent: parentId });
+              parentsToRefresh.add(parentId);
+            }
           }
         }
-      } else if (failures.length > 0) {
-        notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
-      }
-    },
-    undefined,
-    "Could not undo: ",
-    press,
-  );
+
+        if (!active.still()) return;
+        const refreshes = Promise.all([...parentsToRefresh].map(pid => ensureFolderLoaded(pid, true, true)));
+
+        if (restoredCount > 0 && failures.length === 0) {
+          const msg =
+            restoredCount === 1 && lastAtom !== null
+              ? `Restored “${asShown(nameOf(lastAtom))}”.`
+              : `Restored ${restoredCount} items.`;
+          announce(msg);
+          if (lastAtom !== null) {
+            const restoredParentId = lastAtom.parent_id ?? toast.entries[toast.entries.length - 1]?.parentId ?? null;
+            const openFolderId =
+              chosenAtom.value !== null && isFolder(chosenAtom.value) ? chosenAtom.value.id : (way.value.at(-1)?.id ?? null);
+            const wasFolderPane =
+              toast.entries.some(e => e.inFolderPane === true) &&
+              restoredParentId !== null &&
+              openFolderId === restoredParentId &&
+              document.querySelector(".explorer-folder-pane") !== null;
+            if (!wasFolderPane && !wish.isCancelled()) {
+              chosenId.value = lastAtom.id;
+              chosenAtom.value = lastAtom;
+            }
+            wish.apply(lastAtom.id, wasFolderPane, refreshes);
+          }
+        } else if (failures.length > 0) {
+          notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
+        }
+      },
+      undefined,
+      "Could not undo: ",
+      press,
+    );
+  } finally {
+    wish.finish();
+  }
 }
 
 /** Dispatches an action selected from the desktop menu, phone sheet, or keyboard shortcut. */

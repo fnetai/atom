@@ -7,7 +7,7 @@ import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
@@ -22,6 +22,7 @@ let origin: string;
 let siteId: Id;
 let adaId: Id;
 let adaDir: Id;
+let adaAgentId: Id;
 let adaCookie = "";
 let adaGuard = "";
 
@@ -93,6 +94,7 @@ beforeAll(async () => {
     body: { name: "Helper", permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"], current: ADMIN.password },
   });
   expect(ag.status).toBe(201);
+  adaAgentId = String(ag.data.id) as Id;
   const key = await apiReq("POST", `/api/v1/me/agents/${String(ag.data.id)}/keys`, {
     cookie: adaCookie,
     guard: adaGuard,
@@ -299,6 +301,36 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.endsWith("/api/v1/bin")) {
+            const mode = sessionStorage.getItem("shared-bin");
+            if (mode === "fail") {
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            if (mode === "refused") {
+              return new Response(JSON.stringify({ error: "auth.denied" }), { status: 403, headers: { "content-type": "application/json" } });
+            }
+            if (mode === "hold") {
+              return new Promise(resolve => {
+                window.__releaseSharedBin = () => resolve(new Response(JSON.stringify({
+                  entries: [{
+                    id: "shared-bin-align",
+                    owner_id: null,
+                    was_owner: null,
+                    by: null,
+                    from_parent: null,
+                    name: "SharedAlign.txt",
+                    root_id: "SharedAlignRoot",
+                    root_type: "atom.file.text",
+                    deleted_at: new Date(Date.now() - 86_400_000).toISOString(),
+                    expires_at: new Date(Date.now() + 29 * 86_400_000).toISOString(),
+                    atoms: 1,
+                    bytes: 10,
+                    share_count: 0,
+                  }],
+                  next: null,
+                  usage: { entries: 1, bytes: 10, max_entries: 1000, max_bytes: 1000000 },
+                }), { status: 200, headers: { "content-type": "application/json" } }));
+              });
+            }
             return new Response(JSON.stringify({
               entries: [{
                 id: "shared-bin-align",
@@ -318,6 +350,9 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
               next: null,
               usage: { entries: 1, bytes: 10, max_entries: 1000, max_bytes: 1000000 },
             }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (url.endsWith("/api/v1/me/bin") && sessionStorage.getItem("own-bin") === "fail") {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
           }
           if (url.endsWith("/api/v1/me/bin") && sessionStorage.getItem("own-bin") === "empty") {
             return new Response(JSON.stringify({ entries: [], next: null, usage: { entries: 0, bytes: 0, max_entries: 1000, max_bytes: 1000000 } }), {
@@ -374,9 +409,181 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
         } finally {
           await p.evaluate(`sessionStorage.removeItem("own-bin")`);
         }
+
+        // 1f: empty own Bin while shared Bin failed shows the single line, not a tall empty view;
+        // pressing Try again keeps the shared section with Waiting, keeps own line steady, and keeps focus off body.
+        if (w === 1280) {
+          await p.evaluate(`sessionStorage.setItem("own-bin", "empty"); sessionStorage.setItem("shared-bin", "fail");`);
+          try {
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector(".atoms-bin-section .empty") !== null && document.querySelector(".banner.failure") !== null`)).toBe(true);
+            expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(0);
+            expect(await p.evaluate<string>(`document.querySelector(".atoms-bin-section .empty").textContent`)).toBe("Your Bin is empty.");
+            const ownRectBefore = await p.evaluate<{ top: number; height: number }>(`(() => { const r = document.querySelector('[data-bin-section="me"] .empty').getBoundingClientRect(); return { top: Math.round(r.top), height: Math.round(r.height) }; })()`);
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "hold"); window.__releaseSharedBin = null;`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="admin"] .banner.failure button')`, { focus: true })).toBe(true);
+            expect(await p.until(`typeof window.__releaseSharedBin === "function"`)).toBe(true);
+            const during = await p.evaluate<{ hasShared: boolean; hasWaiting: boolean; emptyViews: number; top: number; height: number; focusOnBody: boolean; focusInShared: boolean }>(`(() => {
+              const sec = document.querySelector('[data-bin-section="admin"]');
+              const r = document.querySelector('[data-bin-section="me"] .empty')?.getBoundingClientRect();
+              const a = document.activeElement;
+              return {
+                hasShared: sec !== null,
+                hasWaiting: sec?.querySelector(".waiting") !== null,
+                emptyViews: document.querySelectorAll(".empty-view").length,
+                top: r ? Math.round(r.top) : -1,
+                height: r ? Math.round(r.height) : -1,
+                focusOnBody: a === document.body || a === document.documentElement || a === null,
+                focusInShared: sec !== null && sec.contains(a),
+              };
+            })()`);
+            expect(during).toEqual({
+              hasShared: true,
+              hasWaiting: true,
+              emptyViews: 0,
+              top: ownRectBefore.top,
+              height: ownRectBefore.height,
+              focusOnBody: false,
+              focusInShared: true,
+            });
+            await p.evaluate(`window.__releaseSharedBin?.()`);
+            expect(await p.until(`document.querySelector('[data-bin-section="admin"] .atoms-bin-row') !== null`)).toBe(true);
+            expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(0);
+            expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-bin-section="me"] .empty').getBoundingClientRect().top)`), "one's own line stands still once the shared part is there").toBe(ownRectBefore.top);
+
+            // The shared part goes away on Try again (no longer allowed): the focus goes to the title, not to the page.
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "fail")`);
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector('[data-bin-section="admin"] .banner.failure button') !== null`)).toBe(true);
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "refused")`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="admin"] .banner.failure button')`, { focus: true })).toBe(true);
+            await expectFocus(p, `document.querySelector('[data-bin-section="admin"]') === null && document.activeElement?.closest(".top-bar-title") !== null`, { label: "the title, once the shared part is gone" });
+
+            // One's own Bin alone, as most people have it: Try again keeps the focus in the part.
+            await p.evaluate(`sessionStorage.setItem("own-bin", "fail")`);
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector('[data-bin-section="me"] .banner.failure button') !== null`)).toBe(true);
+            await p.evaluate(`sessionStorage.setItem("own-bin", "empty")`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="me"] .banner.failure button')`, { focus: true })).toBe(true);
+            await expectFocus(p, `document.querySelector(".empty-view") !== null && document.activeElement?.closest('[data-bin-section="me"]') != null`, { label: "one's own part after Try again" });
+
+            // The shared part comes after the page is drawn (1 s): nothing said twice, nothing moved.
+            await p.evaluate(`sessionStorage.setItem("shared-bin", "hold"); window.__releaseSharedBin = null;`);
+            await p.go(`${origin}/atoms/bin`);
+            expect(await p.until(`document.querySelector(".empty-view") !== null && typeof window.__releaseSharedBin === "function"`)).toBe(true);
+            const emptyTop = `Math.round(document.querySelector(".empty-view").getBoundingClientRect().top)`;
+            const topBefore = await p.evaluate<number>(emptyTop);
+            await p.evaluate(`window.__releaseSharedBin()`);
+            expect(await p.until(`document.querySelector('[data-bin-section="admin"] .atoms-bin-row') !== null`)).toBe(true);
+            expect(
+              await p.evaluate(`({ top: ${emptyTop}, said: document.querySelector(".atoms-bin-pane").textContent.split("stays here for 30 days").length - 1 })`),
+              "a late shared part",
+            ).toEqual({ top: topBefore, said: 1 });
+          } finally {
+            await p.evaluate(`sessionStorage.removeItem("own-bin"); sessionStorage.removeItem("shared-bin");`);
+          }
+        }
       }
     } finally {
       await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: binStubId });
+    }
+  }, 60_000);
+
+  test("slow-line: phone root omits Bin in More while loading, and phone agent has one TopBar, one h1 on failure, and Escape steps back", async () => {
+    const p = page!;
+    await p.go(`${origin}/`);
+    await resize(p, { width: 390, height: 844, mobile: true }, shellReady(844));
+    expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+    // 1d: Phone root omits Bin in More while its rows are still loading.
+    const rootHoldId = String((await p.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const orig = window.fetch.bind(window);
+        window.__releaseRoot = null;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/v1/atoms/${adaDir}/children")) {
+            return new Promise(resolve => { window.__releaseRoot = () => resolve(orig(input, init)); });
+          }
+          return orig(input, init);
+        };
+      })()`,
+    })).identifier);
+    try {
+      await p.go(`${origin}/atoms/${adaDir}`);
+      expect(await p.until(`typeof window.__releaseRoot === "function" && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
+      await p.evaluate(`window.__releaseRoot?.()`);
+      expect(await p.until(`document.querySelector(".atoms-phone-list .phone-atom-row") !== null`)).toBe(true);
+    } finally {
+      await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: rootHoldId });
+    }
+
+    // 1e, 1g, 1h: phone agent keeps one TopBar while held, one h1 when failed, and Escape pops history instead of pushing.
+    const agentHoldId = String((await p.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const orig = window.fetch.bind(window);
+        window.__releaseAgent = null;
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const mode = sessionStorage.getItem("agent-mode") ?? "hold";
+          if (url.includes("/api/v1/activity/agents/${adaAgentId}")) {
+            if (mode === "hold") {
+              return new Promise(resolve => { window.__releaseAgent = () => resolve(orig(input, init)); });
+            }
+            if (mode === "fail") {
+              return Promise.resolve(new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } }));
+            }
+          }
+          return orig(input, init);
+        };
+      })()`,
+    })).identifier);
+    try {
+      await p.evaluate(`sessionStorage.setItem("agent-mode", "hold")`);
+      await p.go(`${origin}/activity/agents/${adaAgentId}`);
+      expect(await p.until(`typeof window.__releaseAgent === "function"`)).toBe(true);
+      await nextFrames(p, 2);
+      expect(await p.evaluate<number>(`document.querySelectorAll(".top-bar").length`)).toBe(1);
+      expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+      await p.evaluate(`window.__releaseAgent?.()`);
+      expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Helper") === true`)).toBe(true);
+      expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+
+      await p.evaluate(`sessionStorage.setItem("agent-mode", "fail")`);
+      await p.go(`${origin}/activity/agents/${adaAgentId}`);
+      expect(await p.until(`document.querySelector(".activity-detail .banner.failure") !== null`)).toBe(true);
+      expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+
+      // Both lazy script and agent answer failing: still strictly one h1 on the phone agent page.
+      const actChunkSrc = await p.evaluate<string>(
+        `performance.getEntriesByType("resource").map(e => e.name).find(n => /activity-agents/i.test(n)) ?? ""`,
+      );
+      await p.send("Network.setBlockedURLs", { urls: actChunkSrc ? [actChunkSrc] : ["*activity-agents*"] });
+      try {
+        await p.go(`${origin}/activity/agents/${adaAgentId}`);
+        expect(await p.until(`document.querySelector(".top-bar") !== null && document.querySelector(".activity-view .banner.failure") !== null`)).toBe(true);
+        expect(await p.evaluate<number>(`document.querySelectorAll("h1").length`)).toBe(1);
+      } finally {
+        await p.send("Network.setBlockedURLs", { urls: [] });
+      }
+
+      await p.evaluate(`sessionStorage.setItem("agent-mode", "ok")`);
+      await p.go(`${origin}/activity/agents`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="agent:${adaAgentId}"]')`)).toBe(true);
+      expect(await p.until(`location.pathname === "/activity/agents/${adaAgentId}" && document.querySelector(".ld-detail-title") !== null`)).toBe(true);
+      await nextFrames(p, 2);
+      const posBefore = await p.evaluate<number>(`history.state?.pos ?? -1`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await p.until(`location.pathname === "/activity/agents"`)).toBe(true);
+      const posAfter = await p.evaluate<number>(`history.state?.pos ?? -1`);
+      expect(posAfter).toBe(posBefore - 1);
+    } finally {
+      await p.evaluate(`sessionStorage.removeItem("agent-mode")`);
+      await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: agentHoldId });
     }
   }, 60_000);
 
@@ -569,6 +776,17 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       expect(await timers.waiting()).toBeGreaterThanOrEqual(1);
       await timers.runOut();
       expect(await p2.until(`document.querySelectorAll(".you-sign-out-fallback button").length === 1`)).toBe(true);
+      const fallbackEdge = await p2.evaluate<{ btnLeft: number; space2: number }>(`(() => {
+        const probe = document.createElement("div");
+        probe.style.width = "var(--space-2)";
+        probe.style.position = "absolute";
+        document.body.append(probe);
+        const space2 = Math.round(probe.getBoundingClientRect().width);
+        probe.remove();
+        const sideRight = Math.round(document.querySelector(".side-bar").getBoundingClientRect().right);
+        return { btnLeft: Math.round(document.querySelector(".you-sign-out-fallback button").getBoundingClientRect().left - sideRight), space2 };
+      })()`);
+      expect(fallbackEdge.btnLeft).toBe(fallbackEdge.space2);
       await timers.release();
 
       (releaseHold as (() => void) | null)?.();

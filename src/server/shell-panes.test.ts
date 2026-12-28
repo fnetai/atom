@@ -919,7 +919,8 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     const tp = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tp.x, y: tp.y, button: "left", clickCount: 2 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tp.x, y: tp.y, button: "left", clickCount: 2 });
-    await nextFrames(page!, 4);
+    expect(await page!.until(`(() => { const row = [...document.querySelectorAll('.tree-row')].find(r => r.textContent?.includes("Very Long Quarterly Planning Note.md")); const d = row?.querySelector('.tree-draft')?.getBoundingClientRect(); return Boolean(d && Math.round(d.width) > 20); })()`)).toBe(true);
+    await nextFrames(page!, 2);
     const afterDotFit = await page!.evaluate<{ treeW: number; trunc: number; draftW: number; draftRight: number; dotsLeft: number }>(`(() => {
       const row = [...document.querySelectorAll('.tree-row')].find(r => r.textContent?.includes("Very Long Quarterly Planning Note.md"));
       const n = row.querySelector('.tree-name');

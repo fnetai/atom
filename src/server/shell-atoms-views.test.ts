@@ -548,7 +548,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     // 1. Live update while scrolled past page 5 in Huge folder does NOT move choice or jump scroll.
     await page!.go(`${origin}/atoms/${ids.huge}`);
     expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null && document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
     // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
     const rowH = await page!.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
     for (let step = 0; step < 12; step++) {
@@ -630,6 +631,39 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     expect((await adminAsk("DELETE", `/api/v1/atoms/${editVictim}`)).status).toBe(200);
     expect(await page!.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+
+    // 3b. Held live answer across a visit change on the same open edit file retries and still shows the deleted banner.
+    const editVisitVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-edit-visit.md", type: "atom.file.markdown", text: "keep across visit" } })).body.id as Id;
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-visit.md")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-visit.md").click()`);
+    expect(await clickWhen(page!, `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-edit-visit.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null && document.querySelector(".banner.failure") === null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const orig = window.fetch.bind(window);
+      window.__origVisitFetch = orig;
+      window.__releaseVisitAtom = null;
+      window.__visitAtomCalls = 0;
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const m = (init?.method ?? "GET").toUpperCase();
+        if (m === "GET" && u.endsWith(${JSON.stringify(`/api/v1/atoms/${editVisitVictim}`)})) {
+          window.__visitAtomCalls++;
+          if (window.__visitAtomCalls === 1) {
+            return new Promise(resolve => { window.__releaseVisitAtom = () => resolve(orig(input, init)); });
+          }
+        }
+        return orig(input, init);
+      };
+    })()`);
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${editVisitVictim}`)).status).toBe(200);
+    expect(await page!.until(`typeof window.__releaseVisitAtom === "function"`)).toBe(true);
+    // Bump visit on the exact same open folder/file/app (popstate at /atoms/<notes> does not refetch the file itself).
+    expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/atoms/${ids.notes}`);
+    await page!.evaluate(`window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }))`);
+    await nextFrames(page!, 2);
+    await page!.evaluate(`window.__releaseVisitAtom()`);
+    expect(await page!.until(`window.__visitAtomCalls >= 2 && (document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.")`)).toBe(true);
+    await page!.evaluate(`window.fetch = window.__origVisitFetch; delete window.__origVisitFetch;`);
 
     // 4. Local Move to Bin via Inspector moves choice to surviving neighbour and shows Undo toast.
     const localVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-local-victim.md", type: "atom.file.markdown", text: "local" } })).body.id as Id;
@@ -1408,7 +1442,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await page!.until(`document.querySelector('[data-list-id="${phoneBox}"]') !== null`)).toBe(true);
       await setViewport(390, 844, { touch: true });
       await page!.evaluate(`window.__denyNext = false;`);
-      expect(await clickWhen(page!, `document.querySelector('[data-live-id="${phoneBox}"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".atoms-phone-list") !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.atoms-phone-list [data-live-id="${phoneBox}"]')`)).toBe(true);
       expect(await page!.until(`window.__heldResolvers.length >= 1 && document.querySelector('.atoms-new-placeholder') !== null`)).toBe(true);
       const phoneBeforeX = await page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="Search"]').getBoundingClientRect().left * 10) / 10`);
       await page!.evaluate(`window.__heldResolvers.splice(0).forEach(fn => fn())`);

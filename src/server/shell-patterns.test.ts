@@ -741,7 +741,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       expect(await p.evaluate<number>(`document.querySelectorAll('.atoms-list-row[aria-selected="true"]').length`)).toBeLessThanOrEqual(1);
 
       // Design should #4: Desktop + New -> "New folder" -> Cancel returns focus to "New".
-      expect(await clickWhen(p, `document.querySelector('button[aria-label="New"], .atoms-new-btn')`, { focus: true })).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="New"]')`, { focus: true })).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find(x => x.textContent?.trim() === "New folder")`)).toBe(true);
       expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("New folder")`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector("dialog[open] .sheet-cancel")`)).toBe(true);

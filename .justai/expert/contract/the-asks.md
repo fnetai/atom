@@ -301,7 +301,7 @@ All fourteen rules (`AS1` to `AS14`) are built and tested across `src/server/ask
 - `the-live-updates.md`: WebSocket invalidations, `X-Atom-Passive: 1`, `W14` boundary (`LV1` to `LV10`)
 - `the-shell-and-its-apps.md`: shell bundle and Home request budgets (`SH3`, `SH4`, `SH18`)
 - `the-shell-screens.md`: addresses, `SC10` navigability, ⌘K (`SC1` to `SC10`)
-- `the-shell-for-people.md`: mobile-first design rules and the frame on a wide screen (`UX1` to `UX23`)
+- `the-shell-for-people.md`: mobile-first design rules (`UX1` to `UX19`); `the-shell-frame.md`: the frame on a wide screen (`UX20` to `UX23`)
 - `the-shell-changes-atoms.md`: shared `Sheet`, `Field`, `Button`, and BiDi text rules (`MK12`, `MK13`)
 - `the-activity.md`: 5-place shell navigation (`AC8`) and `"Open in Waiting"` handoff from Run detail (`AC10`), built
 - `the-agents.md`: agent requests interleaved in `/me/asks`, `watch: { asks: true }`, and Waiting (`AG14`)

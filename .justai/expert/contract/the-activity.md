@@ -97,7 +97,7 @@ and `src/server/runs/open.ts` / `memory.ts`) and **Part 2** (`AC8` to `AC12`: Ac
 built in `src/shell/views/activity.tsx`, `activity-agents.tsx`, `activity-run-detail.tsx`, `activity-trigger-detail.tsx`, `activity-shared.tsx`, `activity.css`, `src/shell/activity-data.ts`,
 `src/shell/activity-words.ts`, `src/shell/ui/segmented.tsx`, `src/shell/ui/empty-view.tsx`,
 `src/shell/ui/icons.tsx`, and `shell.tsx` / `home.tsx` / `you.tsx` / `address.ts` / `live.ts` /
-`find.tsx` on top of the wide-screen frame in `the-shell-for-people.md`, UX20 to UX22).
+`find.tsx` on top of the wide-screen frame in `the-shell-frame.md`, UX20 to UX22).
 
 Before Activity, Atom could run flows at gateway addresses (`the-flows-atom-runs.md`), fire
 flows by a time or a change (`the-triggers.md`, `the-triggers-by-a-change.md`), pause runs
@@ -180,7 +180,7 @@ Every successful answer carries `Cache-Control: no-store` and `X-Content-Type-Op
 
 ### Part 2 — Activity in the shell (`AC8` to `AC12`, built)
 
-Part 2 is built on top of the wide-screen frame (`the-shell-for-people.md`, UX20 to UX22, built: `100dvh`, each pane scrolling on its own, a side bar that becomes a rail, the split by the pane's width (`columns` in `ui/layout.ts`), leading-edge titles and `Crumbs`, and `/you` at every width).
+Part 2 is built on top of the wide-screen frame (`the-shell-frame.md`, UX20 to UX22, built: `100dvh`, each pane scrolling on its own, a side bar that becomes a rail, the split by the pane's width (`columns` in `ui/layout.ts`), leading-edge titles and `Crumbs`, and `/you` at every width).
 
 | Rule | |
 | --- | --- |
@@ -220,7 +220,7 @@ Part 2 (`AC8` to `AC12`, built):
 
 | Rule / Document | What it gained |
 | --- | --- |
-| `the-shell-for-people.md` (`UX1`, `UX4`, `UX6`, `UX12`, `UX15`, `UX18`, `UX20`, `UX22`) | 5-place parity (`Home · Waiting · Atoms · Sites · Activity`) in `TabBar`, `SideBar`, and collapsed rail; phone `You` avatar in Home's `TopBar` (`UX1`, `UX12`); `["danger", "ground", 4.5]` contrast check and Activity `document.title`s (`UX4`); `run.over` shell wording (`UX6`); Activity empty views (`UX15`); Activity & phone `You` stack slides (`UX18`); Activity Runs/Triggers/Agents split & leading-edge title across all segments (`UX20`, `UX22`) |
+| `the-shell-for-people.md` (`UX1`, `UX4`, `UX6`, `UX12`, `UX15`, `UX18`), `the-shell-frame.md` (`UX20`, `UX22`) | 5-place parity (`Home · Waiting · Atoms · Sites · Activity`) in `TabBar`, `SideBar`, and collapsed rail; phone `You` avatar in Home's `TopBar` (`UX1`, `UX12`); `["danger", "ground", 4.5]` contrast check and Activity `document.title`s (`UX4`); `run.over` shell wording (`UX6`); Activity empty views (`UX15`); Activity & phone `You` stack slides (`UX18`); Activity Runs/Triggers/Agents split & leading-edge title across all segments (`UX20`, `UX22`) |
 | `the-asks.md` (`AS11`) | phone `TabBar` updated from `Home · Waiting · Atoms · Sites · You` to `Home · Waiting · Atoms · Sites · Activity` |
 | `the-shell-screens.md` (`SC1`, `SC2`, `SC7`) | `/activity`, `/activity/runs/<id>`, `/activity/triggers`, `/activity/triggers/<id>`, `/activity/agents`, `/activity/agents/<id>`, `/activity/processes` addresses, `/you` and `/you/agents/<id>` valid at every width, deep-link rules, and ⌘K `Places` entry |
 | `the-live-updates.md` (`LV6`, `LV7`, `LV8`) | Activity quiet passive refresh, gone/demoted step-up, Cancel sheet `!busy` live close, and initial-open + reconnect refresh on `ready` |
@@ -249,6 +249,6 @@ Part 2 (`AC8` to `AC12`, built):
 - `the-processes.md`: process trees (`PT1`–`PT3`, `PT12`–`PT16`) and Processes, Part 3 (`PT7` server/End & enriched `AC5` built; `PT6` output and `PT7` shell UI next, #293)
 - `the-asks.md`: personal approvals and forms in Waiting (`AS1` to `AS14`)
 - `the-live-updates.md`: `GET /api/v1/watch`, cursors, budgets, and passive refreshes (`LV1` to `LV10`)
-- `the-shell-for-people.md` and `the-shell-screens.md`: shell layout, design system, wide-screen frame, addresses, Sites, and ⌘K (`UX1` to `UX23` built; `SC1` to `SC13`)
+- `the-shell-for-people.md`, `the-shell-frame.md` and `the-shell-screens.md`: shell layout, design system, wide-screen frame, addresses, Sites, and ⌘K (`UX1` to `UX23` built; `SC1` to `SC13`)
 - `the-shell-changes-atoms.md`: confirmation sheets, `MK2`, `MK7`–`MK13`
 - `the-api.md` and `who-is-asking.md`: HTTP boundary, `W3`, `W11`, `W13`, `W14`, `W22`, `A33`, `A34`, `A43`

@@ -9,6 +9,7 @@ import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import {
   chromeOf,
+  clickWhen,
   expectFocus,
   nextFrames,
   openChrome,
@@ -763,7 +764,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(await page!.until(`document.querySelector('.split-handle[data-split-name="column-2"]') !== null`)).toBe(true);
       await page!.evaluate(`document.querySelector('.split-handle[data-split-name="column-2"]').focus()`);
       await dispatchKey(page!, "ArrowRight", "ArrowRight", 39);
-      await nextFrames(page!, 2);
+      expect(await page!.until(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width) >= 238`)).toBe(true);
       const wRight = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width)`);
       expect(wRight).toBeGreaterThanOrEqual(238);
       await dispatchKey(page!, "ArrowLeft", "ArrowLeft", 37);
@@ -1078,7 +1079,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await nextFrames(p2, 1);
       expect(await p2.evaluate<boolean>(`document.querySelector('.columns').classList.contains("held") && document.body.classList.contains("split-dragging")`)).toBe(true);
       // Select Projects in column 0 so column 2 and its divider unmount while split-drag is still loading.
-      await p2.evaluate(`[...document.querySelectorAll('#atoms-col-0 .col-row')].find(el => el.textContent?.includes("Projects")).click()`);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('#atoms-col-0 .col-row')].find(el => el.textContent?.includes("Projects"))`)).toBe(true);
       expect(await p2.until(`document.querySelector('#atoms-col-2') === null`)).toBe(true);
       const afterUnmount = await p2.evaluate<{ held: boolean; stripHeld: string; bodyDrag: boolean }>(`(() => {
         const s = document.querySelector('.columns');
