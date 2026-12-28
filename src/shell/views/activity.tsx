@@ -149,15 +149,26 @@ export default function ActivityView() {
   const effectiveOpenId =
     openId ?? (wide ? (tab === "runs" ? firstRunId : tab === "triggers" ? firstTriggerId : tab === "agents" ? firstAgentId : null) : null);
 
-  // Cancel any in-flight detail/process requests when leaving Activity altogether.
+  // Cancel in-flight loads and clear revalidated Agents/Processes snapshots on leaving Activity
+  // so demoted/revoked users never flash stale data and Back waits for the fresh list before restoring scroll (UX5).
   useEffect(() => {
     return () => {
       cancelRunDetailLoad();
       cancelTriggerDetailLoad();
       cancelProcessesLoad();
       cancelAgentDetailLoad();
+      activityAgentsList.value = null;
+      processesData.value = null;
     };
   }, []);
+
+  // Clear Agents/Processes when leaving their tab so switching back waits for the fresh authorized list.
+  useEffect(() => {
+    return () => {
+      if (tab === "agents") activityAgentsList.value = null;
+      else if (tab === "processes") processesData.value = null;
+    };
+  }, [tab]);
 
   // Fetch active segment list on segment/filter/retry change; passively refresh when returning to an already-loaded segment.
   useEffect(() => {
@@ -221,13 +232,14 @@ export default function ActivityView() {
   }, [tab, effectiveOpenId, retryCount]);
 
   // UX5, UX20: restore saved per-pane / page scroll positions on Back once the visible list has rendered.
+  // Agents restores inside `ActivityAgentsPanel` once both its lazy chunk and fresh list are mounted.
   const listSettled =
     tab === "runs"
       ? runsList.value !== null
       : tab === "triggers"
         ? triggersList.value !== null
         : tab === "agents"
-          ? activityAgentsList.value !== null
+          ? false
           : processesData.value !== null;
   useLayoutEffect(() => {
     const saved = scrollTo.value;
@@ -308,13 +320,14 @@ export default function ActivityView() {
     nonAdminNoTriggers.value === true &&
     openId === null;
 
-  // Phone Agents pushed detail view uses a TopBar above LazyActivityAgents (ListDetail handles the detail pane).
+  // On a phone an agent's one bar is drawn here, so that it stands while the part under it loads; that part draws none.
   if (!wide && tab === "agents" && openId !== null) {
     return (
       <div class="activity-view">
         <TopBar
-          title="Agents"
-          heading={activeAgentActivityError.value !== null}
+          title={activeAgentActivity.value !== null ? "" : "Agents"}
+          heading={activeAgentActivity.value === null && activeAgentActivityError.value !== null}
+          quiet={activeAgentActivity.value !== null}
           back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
           search={openFind}
         />

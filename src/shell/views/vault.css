@@ -13,10 +13,6 @@
   }
 }
 
-.vault-list-pane {
-  padding: var(--space-3) var(--space-2);
-}
-
 .vault-stack {
   display: flex;
   flex-direction: column;

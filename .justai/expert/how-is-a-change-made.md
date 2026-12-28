@@ -33,6 +33,7 @@ queries:
   - "How do I write a browser test for the shell?"
   - "clickWhen"
   - "pressMouse"
+  - "signOut"
   - "holdTimers"
   - "watchReady"
   - "resize(page, viewport, ready)"
@@ -171,6 +172,7 @@ A test file that loads the shell's modules on a stand-in page puts the page up a
 The helpers are in `src/server/testing/`.
 - **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
 - **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
+- **Sign out** with `signOut(page)` (`chrome.ts`) and expect `true`: it goes through You, on a wide screen, on a phone and out of Focus, and never presses a session's own Sign out.
 - **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (the place of **+ New** closes when making is refused); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
 - **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
 - **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.

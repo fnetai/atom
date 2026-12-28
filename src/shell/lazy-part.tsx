@@ -31,7 +31,7 @@ export interface LazyPartOptions<P extends object> {
   /** Called after the component resolves and mounts (not called in quiet mode or when framed). */
   onReady?: () => void;
   /** Optional wrapper drawn while waiting and when failed (keeps TopBar, Back, and Pane). */
-  frame?: (content: ComponentChildren, props: P) => ComponentChildren;
+  frame?: (content: ComponentChildren, props: P, state: "waiting" | "slow" | "failed") => ComponentChildren;
   /** Optional fallback element while waiting (defaults to `<Waiting />`). */
   waiting?: ComponentChildren;
 }
@@ -60,9 +60,16 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
   const LazyPart = function LazyPart(props: P) {
     const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
     const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
+    const [slow, setSlow] = useState(false);
     const [attempt, setAttempt] = useState(0);
-    const prevFocusRef = useRef<Element | null>(null);
-    const retriedRef = useRef(false);
+    const prevRef = useRef<Element | null>(null);
+    const retryRef = useRef(false);
+
+    useEffect(() => {
+      if (Comp || slow) return;
+      const t = setTimeout(() => setSlow(true), 1000);
+      return () => clearTimeout(t);
+    }, [Comp, slow]);
 
     useEffect(() => {
       if (cached !== null) {
@@ -74,12 +81,13 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
       void ensureLoaded().then(
         loaded => {
           if (!gone) {
-            prevFocusRef.current = document.activeElement;
+            prevRef.current = document.activeElement;
             setComp(() => loaded);
           }
         },
         () => {
           if (gone) return;
+          setSlow(true);
           if (onFail !== undefined) {
             onFail();
           } else if (quiet) {
@@ -100,40 +108,39 @@ export function lazyPart<P extends object>(opts: LazyPartOptions<P>): LazyPartCo
     useEffect(() => {
       if (Comp === null || quiet) return;
       onReady?.();
-      const prev = prevFocusRef.current;
-      const retried = retriedRef.current;
-      prevFocusRef.current = null;
-      retriedRef.current = false;
-      const current = document.activeElement;
-      const replacedFocused = prev !== null && prev !== document.body && prev !== document.documentElement && !prev.isConnected;
-      if ((retried || replacedFocused) && (current === null || current === document.body || current === document.documentElement)) {
-        const target = findViewTitle() ?? document.querySelector<HTMLElement>(".main .top-bar .back");
-        target?.focus({ preventScroll: true });
+      const prev = prevRef.current;
+      const retried = retryRef.current;
+      prevRef.current = null;
+      retryRef.current = false;
+      const cur = document.activeElement;
+      const lost = prev !== null && prev !== document.body && prev !== document.documentElement && !prev.isConnected;
+      if ((retried || lost) && (cur === null || cur === document.body || cur === document.documentElement)) {
+        (findViewTitle() ?? document.querySelector<HTMLElement>(".main .top-bar .back"))?.focus({ preventScroll: true });
       }
     }, [Comp]);
 
     if (Comp !== null) return <Comp {...props} />;
     if (quiet) return null;
     if (failKind !== null) {
-      if (failKind === "updated" && !unreachedWrap) return frame !== undefined ? frame(null, props) : null;
+      if (failKind === "updated" && !unreachedWrap) return frame ? frame(null, props, "failed") : null;
       const tone = failKind === "updated" && updateReloadError.value === null ? "info" : "failure";
-      const banner = (
+      const b = (
         <Banner
           tone={tone}
           action={
             failKind === "updated"
               ? { label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }
-              : { label: "Try again", onClick: () => { retriedRef.current = true; setAttempt(a => a + 1); } }
+              : { label: "Try again", onClick: () => { retryRef.current = true; setAttempt(a => a + 1); } }
           }
         >
           {chunkFailureMessage(failKind)}
         </Banner>
       );
-      if (frame !== undefined) return frame(banner, props);
-      return unreachedWrap ? <main class="unreached">{banner}</main> : banner;
+      if (frame) return frame(b, props, "failed");
+      return unreachedWrap ? <main class="unreached">{b}</main> : b;
     }
-    const waitEl = waiting === undefined ? <Waiting /> : waiting;
-    return frame !== undefined ? frame(waitEl, props) : waitEl;
+    const w = waiting === undefined ? <Waiting /> : waiting;
+    return frame ? frame(w, props, slow ? "slow" : "waiting") : w;
   } as LazyPartComponent<P>;
 
   LazyPart.preload = () =>

@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, signOut as chromeSignOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -90,8 +90,7 @@ async function signIn(who: { name: string; password: string }): Promise<void> {
 }
 
 async function signOut(): Promise<void> {
-  await page!.go(`${origin}/you/account`);
-  expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out")`)).toBe(true);
+  expect(await chromeSignOut(page!)).toBe(true);
   expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
 }
 
@@ -261,8 +260,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // With no top bar beside it, the side bar's head draws no line.
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-head")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).overflowY`)).toBe("auto");
-    // The view's only pane keeps its gutter on both edges, so that what is centred stays in the middle.
-    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable both-edges");
+    // The view's only pane keeps its gutter on the trailing edge too: Home begins where the other places do.
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector('${pane("home")}')).scrollbarGutter`)).toBe("stable");
     await page!.evaluate(`document.querySelector('${pane("home")}').append(Object.assign(document.createElement("div"), { style: "height: 3000px; flex: none" }))`);
     const side = await box(".side-bar");
     await page!.evaluate(`document.activeElement.blur()`);
@@ -549,21 +548,29 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
   }, 30_000);
 
-  test("UX21 the whole side bar's way out is never cut: Sign out whole and pressable beside a long name, which shortens", async () => {
+  test("UX21 the whole side bar's foot is one row opening You with no Sign out, and a long name shortens", async () => {
     await forgetChoice();
     await size(1280, 800);
     await signIn(OTHER);
     try {
-      expect(await page!.until(`document.querySelector(".side-bar:not(.rail) .side-foot-rest .button")`)).toBe(true);
-      const foot = await page!.evaluate<{ inside: boolean; whole: boolean; hit: boolean; said: string; nameCut: boolean }>(`(() => {
-        const out = document.querySelector(".side-foot-rest .button");
+      expect(await page!.until(`document.querySelector(".side-bar:not(.rail) .side-you")`)).toBe(true);
+      const foot = await page!.evaluate<{ inside: boolean; hit: boolean; hasSignOut: boolean; buttonCount: number; nameCut: boolean }>(`(() => {
+        const you = document.querySelector(".side-you");
         const bar = document.querySelector(".side-bar").getBoundingClientRect();
-        const b = out.getBoundingClientRect();
+        const b = you.getBoundingClientRect();
         const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-        const who = document.querySelector(".who");
-        return { inside: b.left >= bar.left && b.right <= bar.right, whole: out.scrollWidth <= out.clientWidth, hit: hit === out || out.contains(hit), said: out.textContent.trim(), nameCut: who.scrollWidth > who.clientWidth && getComputedStyle(who).textOverflow === "ellipsis" };
+        const who = document.querySelector(".side-you .who");
+        return {
+          inside: b.left >= bar.left && b.right <= bar.right,
+          hit: hit === you || you.contains(hit),
+          hasSignOut: document.querySelector(".side-bar").textContent.includes("Sign out"),
+          buttonCount: document.querySelectorAll(".side-foot button").length,
+          nameCut: who.scrollWidth > who.clientWidth && getComputedStyle(who).textOverflow === "ellipsis",
+        };
       })()`);
-      expect(foot).toEqual({ inside: true, whole: true, hit: true, said: "Sign out", nameCut: true });
+      expect(foot).toEqual({ inside: true, hit: true, hasSignOut: false, buttonCount: 1, nameCut: true });
+      await page!.evaluate(`document.querySelector(".side-you").click()`);
+      expect(await page!.until(`location.pathname === "/you" && [...document.querySelectorAll(".you-sign-out button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
     } finally {
       await signIn(ADMIN);
     }

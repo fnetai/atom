@@ -11,10 +11,6 @@
   flex: 1;
   min-width: 0;
 }
-.shell.wide .activity-view > .pane,
-.shell.wide .activity-panel > .pane {
-  scrollbar-gutter: stable both-edges;
-}
 .activity-stack {
   width: 100%;
   max-width: var(--readable);
@@ -44,9 +40,6 @@
 .activity-split {
   flex: 1;
   min-height: 0;
-}
-.activity-list-pane {
-  padding: var(--space-3) var(--space-2);
 }
 .activity-title {
   margin: 0;

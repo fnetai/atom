@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, expectFocus, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, expectFocus, openChrome, requireChromeInCi, signOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 const silent: Log = { info: () => {}, error: () => {} };
@@ -106,8 +106,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.evaluate<string | null>(`sessionStorage.getItem("avioos.welcome")`)).toBeNull();
 
     // 3. Sign out -> Sign-in door offers passkey first & "Can't sign in?" disclosure!
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Sign out")`)).toBe(true);
-    expect(await page.press("Sign out")).toBe(true);
+    expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.includes("Sign in with a passkey"))`)).toBe(true);
     expect(await page.press("Can't sign in?")).toBe(true);
@@ -229,10 +228,10 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
   }, 30_000);
 
   test("OW9: Recovery door lists old passkey in 'These can still sign in', removes it within 60s without proof, and shows recovery Banner on Home", async () => {
-    // Sign out first so `/welcome#<token>` opens the recovery door.
+    // Sign out first so `/welcome#<token>` opens the recovery door. The page is still the closed approval, without the shell's bars.
     await page.go(`${atom.origin}/you`);
-    expect(await page.until(`document.body.textContent.includes("Sign out")`)).toBe(true);
-    expect(await page.press("Sign out")).toBe(true);
+    expect(await page.until(`document.querySelector(".side-you") !== null`)).toBe(true);
+    expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
 
     const rec = await socketPost("/api/v1/welcome", { recover: "Ada" });
@@ -265,9 +264,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.until(`document.querySelector(".banner")?.textContent?.includes("You got back into avioos from")`)).toBe(true);
 
     // Expired welcome link while avioos is set up -> redirects to Sign-in with expired Banner + "Can't sign in?" open (OW11)!
-    await page.go(`${atom.origin}/you`);
-    expect(await page.until(`document.body.textContent.includes("Sign out")`)).toBe(true);
-    expect(await page.press("Sign out")).toBe(true);
+    expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
     await page.go(`${atom.origin}/welcome#expiredToken1234567890`);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
@@ -298,9 +295,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".side-you")?.getAttribute("aria-label")?.includes("Ada")`)).toBe(true);
 
     // Sign out, sign back in with the pre-existing USB passkey, verify both "OK" and "This wasn't me" appear, and click "This wasn't me"!
-    await page.go(`${atom.origin}/you`);
-    expect(await page.until(`document.body.textContent.includes("Sign out")`)).toBe(true);
-    expect(await page.press("Sign out")).toBe(true);
+    expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
     // OW11: after password recovery, Sign-in remembers "password" as last choice; switch to passkey mode, then sign in with passkey!
     expect(await page.press("Sign in with a passkey")).toBe(true);

@@ -111,6 +111,20 @@
 }
 
 /* Carry on rows */
+.home .row {
+  height: auto;
+  min-height: var(--row);
+  padding-block: var(--row-pad);
+}
+
+.home .row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .home-draft-mark {
   color: var(--draft-ink);
   font-weight: 600;
@@ -154,4 +168,8 @@
 [data-pane="home"],
 .home {
   overflow-anchor: none;
+}
+
+[data-home-part]:empty {
+  display: none;
 }

@@ -18,21 +18,27 @@
   margin-bottom: var(--space-5);
 }
 
-.atoms-bin-section-head {
+.atoms-bin-section > .section > .section-head > :first-child {
+  padding-inline-start: 0;
+}
+
+.atoms-bin-section > .section > .section-head > .section-action {
+  padding-inline-end: 0;
+}
+
+/* UX15: one of the two parts with nothing in it says so in one line, under its heading. */
+.atoms-bin-section .empty {
+  margin: 0;
+  padding: var(--space-3) 0;
+}
+
+.atoms-bin-note-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-3);
-  padding-bottom: var(--space-2);
-  border-bottom: var(--hairline) solid var(--line);
-  margin-bottom: var(--space-2);
-}
-
-.atoms-bin-section-title {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
-  color: var(--ink);
+  margin-bottom: var(--space-3);
 }
 
 .atoms-bin-note {
@@ -41,19 +47,34 @@
   color: var(--soft);
 }
 
+.atoms-bin-note-row .atoms-bin-note {
+  margin: 0;
+}
+
 .atoms-bin-list {
   display: flex;
   flex-direction: column;
 }
 
 .atoms-bin-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   min-height: var(--row);
   padding: var(--space-2) 0;
-  border-bottom: var(--hairline) solid var(--line);
+}
+
+.atoms-bin-row::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--icon-small) + var(--space-3));
+  inset-inline-end: 0;
+  bottom: 0;
+  height: var(--hairline);
+  background: var(--line);
+  pointer-events: none;
 }
 
 .atoms-bin-row-main {
@@ -62,6 +83,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+}
+
+.atoms-bin-row-main .atom-kind-icon {
+  color: var(--accent-ink);
 }
 
 .atoms-bin-row-text {
@@ -73,7 +98,7 @@
 }
 
 .atoms-bin-row-name {
-  font-size: var(--text-control);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--ink);
   overflow: hidden;
@@ -96,48 +121,9 @@
   gap: var(--space-2);
 }
 
-.atoms-bin-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--toolbar-control);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--pane);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-control);
-  cursor: pointer;
-}
-
-.atoms-bin-btn:hover:not(:disabled) {
-  background: var(--selected);
-}
-
-.atoms-bin-btn.danger {
-  color: var(--danger);
-}
-
-.atoms-bin-btn:disabled {
-  opacity: var(--disabled);
-  cursor: default;
-}
-
-.atoms-bin-btn:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
-}
-
 .atoms-bin-row.menu-open .atoms-bin-dots {
   background: var(--selected);
   color: var(--ink);
-}
-
-@media (hover: none), (pointer: coarse) {
-  .atoms-bin-btn {
-    min-height: var(--touch);
-  }
 }
 
 /* Divider setting Bin apart at the bottom of the first level / Explorer tree */
@@ -153,13 +139,8 @@
     padding: var(--space-4);
   }
   .atoms-bin-row {
-    flex-direction: row;
-    align-items: flex-start;
     gap: var(--space-2);
     padding: var(--space-3) 0;
-  }
-  .atoms-bin-row-main {
-    align-items: flex-start;
   }
   .atoms-bin-row-meta {
     white-space: normal;

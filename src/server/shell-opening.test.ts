@@ -16,7 +16,7 @@ import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { digestOf, guardOf } from "./secrets";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 const ADMIN_PASS = "pass-p3-opening-chrome-2026";
@@ -712,7 +712,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready" && p.mode === "edit")`)).toBe(true);
     expect(await untilLaidOut(page, "iframe.app-frame", { minWidth: 400, minHeight: 200 })).toBe(true);
     expect(await untilLaidOut(page, ".app-frame-box", { minWidth: 400, minHeight: 200 })).toBe(true);
-    expect(await page.press("Sign out")).toBe(true);
+    expect(await signOut(page)).toBe(true);
     expect(await page.until(`document.querySelectorAll("iframe").length === 0 && !!document.querySelector(".sign-in")`)).toBe(true);
     expect(await waitUntil(() => atom.watch.openCount === 0)).toBe(true);
   }, 25_000);

@@ -1,5 +1,5 @@
 // Part 6a: Settings — shared List-Detail with Updates, Notifications (where supported),
-// Apps, Storage, and Advanced. Every entry says whether it is for you or for this avioos.
+// Apps, Storage, and Advanced. Only "For this avioos" is marked; "for you" is the usual case.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go, replacePath, replaceView, syncDocumentTitle, up } from "../address";
@@ -8,7 +8,7 @@ import { api } from "../api";
 import { AGENT_WORDS } from "../agent-words";
 import { signOutIfSessionEnded } from "../agents-data";
 import { chosenApp, me, notice, settingsEntry, type SettingsEntryId } from "../state";
-import { Banner, Button, Waiting } from "../ui/components";
+import { Banner, Button, Section, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { Toggle } from "../ui/form-controls";
 import { AppIcon, BellIcon, KeyIcon, StorageIcon, UpdateIcon } from "../ui/icons";
@@ -565,7 +565,6 @@ export function Settings() {
             id: "notifications" as const,
             icon: <BellIcon />,
             title: "Notifications",
-            scope: "For you" as const,
             stateLine: notifLine,
             sentence: "Notifications tell you on this Mac when an agent is waiting for your answer.",
             renderDetail: () => (
@@ -592,7 +591,6 @@ export function Settings() {
       id: "apps",
       icon: <AppIcon />,
       title: "Apps",
-      scope: "For you",
       stateLine: appsLine,
       loading: appsState.status === "loading",
       failed: appsState.status === "failed",
@@ -604,93 +602,89 @@ export function Settings() {
         ) : (
           <>
             {appErr ? <Banner tone="failure">{appErr}</Banner> : null}
-            <section class="ld-section" aria-labelledby="settings-apps-builtin">
-              <h3 id="settings-apps-builtin" class="ld-section-title">
-                Built in
-              </h3>
-              {builtinApps.length === 0 ? (
-                <Empty>No built-in apps.</Empty>
-              ) : (
-                <ul class="ld-card-list" aria-labelledby="settings-apps-builtin">
-                  {builtinApps.map(app => {
-                    const isChosen = chosenApp.value !== null && (chosenApp.value.id === app.entry || chosenApp.value.id === app.id);
-                    return (
-                      <li
-                        class={isChosen ? "ld-card chosen" : "ld-card"}
-                        key={app.entry}
-                        data-app-entry={app.entry}
-                        data-app-id={app.id}
-                        tabIndex={-1}
-                        aria-current={isChosen ? "true" : undefined}
-                      >
-                        <div class="settings-app-head">
-                          <AppTile app={app} />
-                          <div class="ld-card-text">
-                            <span class="ld-card-title">
-                              <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
-                            </span>
-                            <span class="ld-card-detail">{`Opens ${opensWords(app.opens)}.`}</span>
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-
-            <section class="ld-section" aria-labelledby="settings-apps-outside">
-              <h3 id="settings-apps-outside" class="ld-section-title">
-                From outside
-              </h3>
-              {outsideApps.length === 0 ? (
-                <Empty>No apps from outside.</Empty>
-              ) : (
-                <ul class="ld-card-list" aria-labelledby="settings-apps-outside">
-                  {outsideApps.map(app => {
-                    const markIds = new Set(allApps.filter(a => a.entry === app.entry).map(a => a.id));
-                    const consents = (appsState.data?.consents ?? []).filter(c => c.app === app.entry || markIds.has(c.app));
-                    const hasChoice = (appsState.data?.chosen ?? []).some(c => c.app === app.entry || markIds.has(c.app));
-                    const allowed = consents.length > 0 || hasChoice;
-                    const grantedPerms = [...new Set([...consents.flatMap(c => c.grants), ...app.grants])];
-                    const consentedPlaces = [...new Set(consents.map(c => c.place).filter((p): p is string => typeof p === "string" && p !== ""))];
-                    const appDisplayName = plainShown(asWords(app.name));
-                    const detailSentence = `Opens ${opensWords(app.opens)}. ${permissionsSentence(grantedPerms, "May read the atom you open.", consentedPlaces.length > 0 ? consentedPlaces : null)}`;
-                    const isChosen = chosenApp.value !== null && (chosenApp.value.id === app.entry || chosenApp.value.id === app.id);
-                    return (
-                      <li
-                        class={isChosen ? "ld-card chosen" : "ld-card"}
-                        key={app.entry}
-                        data-app-entry={app.entry}
-                        data-app-id={app.id}
-                        tabIndex={-1}
-                        aria-current={isChosen ? "true" : undefined}
-                      >
-                        <div class="settings-app-head">
-                          <AppTile app={app} />
-                          <div class="ld-card-text">
-                            <span class="ld-card-title">
-                              <bdi dir="auto">{appDisplayName}</bdi>
-                            </span>
-                            <span class="ld-card-detail">{detailSentence}</span>
-                          </div>
-                        </div>
-                        {allowed ? (
-                          <Button
-                            kind="danger"
-                            label={`Stop allowing ${appDisplayName}`}
-                            busy={revokingAppId === app.entry}
-                            onClick={() => void stopAllowingApp(app)}
+            {builtinApps.length === 0 && outsideApps.length === 0 ? (
+              <Empty>No apps.</Empty>
+            ) : (
+              <>
+                {builtinApps.length > 0 ? (
+                  <Section id="settings-apps-builtin" title="Built in">
+                    <ul class="ld-card-list" aria-labelledby="settings-apps-builtin">
+                      {builtinApps.map(app => {
+                        const isChosen = chosenApp.value !== null && (chosenApp.value.id === app.entry || chosenApp.value.id === app.id);
+                        return (
+                          <li
+                            class={isChosen ? "ld-card chosen" : "ld-card"}
+                            key={app.entry}
+                            data-app-entry={app.entry}
+                            data-app-id={app.id}
+                            tabIndex={-1}
+                            aria-current={isChosen ? "true" : undefined}
                           >
-                            Stop allowing
-                          </Button>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
+                            <div class="settings-app-head">
+                              <AppTile app={app} />
+                              <div class="ld-card-text">
+                                <span class="ld-card-title">
+                                  <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
+                                </span>
+                                <span class="ld-card-detail">{`Opens ${opensWords(app.opens)}.`}</span>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </Section>
+                ) : null}
+
+                {outsideApps.length > 0 ? (
+                  <Section id="settings-apps-outside" title="From outside">
+                    <ul class="ld-card-list" aria-labelledby="settings-apps-outside">
+                      {outsideApps.map(app => {
+                        const markIds = new Set(allApps.filter(a => a.entry === app.entry).map(a => a.id));
+                        const consents = (appsState.data?.consents ?? []).filter(c => c.app === app.entry || markIds.has(c.app));
+                        const hasChoice = (appsState.data?.chosen ?? []).some(c => c.app === app.entry || markIds.has(c.app));
+                        const allowed = consents.length > 0 || hasChoice;
+                        const grantedPerms = [...new Set([...consents.flatMap(c => c.grants), ...app.grants])];
+                        const consentedPlaces = [...new Set(consents.map(c => c.place).filter((p): p is string => typeof p === "string" && p !== ""))];
+                        const appDisplayName = plainShown(asWords(app.name));
+                        const detailSentence = `Opens ${opensWords(app.opens)}. ${permissionsSentence(grantedPerms, "May read the atom you open.", consentedPlaces.length > 0 ? consentedPlaces : null)}`;
+                        const isChosen = chosenApp.value !== null && (chosenApp.value.id === app.entry || chosenApp.value.id === app.id);
+                        return (
+                          <li
+                            class={isChosen ? "ld-card chosen" : "ld-card"}
+                            key={app.entry}
+                            data-app-entry={app.entry}
+                            data-app-id={app.id}
+                            tabIndex={-1}
+                            aria-current={isChosen ? "true" : undefined}
+                          >
+                            <div class="settings-app-head">
+                              <AppTile app={app} />
+                              <div class="ld-card-text">
+                                <span class="ld-card-title">
+                                  <bdi dir="auto">{appDisplayName}</bdi>
+                                </span>
+                                <span class="ld-card-detail">{detailSentence}</span>
+                              </div>
+                            </div>
+                            {allowed ? (
+                              <Button
+                                kind="danger"
+                                label={`Stop allowing ${appDisplayName}`}
+                                busy={revokingAppId === app.entry}
+                                onClick={() => void stopAllowingApp(app)}
+                              >
+                                Stop allowing
+                              </Button>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </Section>
+                ) : null}
+              </>
+            )}
           </>
         ),
     },
@@ -698,7 +692,6 @@ export function Settings() {
       id: "storage",
       icon: <StorageIcon />,
       title: "Storage",
-      scope: "For you",
       stateLine: storageLine,
       loading: storageState.status === "loading",
       failed: storageState.status === "failed",
@@ -747,7 +740,6 @@ export function Settings() {
       id: "advanced",
       icon: <KeyIcon />,
       title: "Advanced",
-      scope: "For you",
       stateLine: advancedLine,
       loading: keysState.status === "loading",
       failed: keysState.status === "failed",
@@ -756,33 +748,28 @@ export function Settings() {
       renderDetail: () =>
         keysState.status === "loading" || keys === null ? (
           <Waiting />
+        ) : keys.length === 0 ? (
+          <Empty>{AGENT_WORDS.noProgramKeys}</Empty>
         ) : (
-          <section class="ld-section" aria-labelledby="settings-program-keys">
-            <h3 id="settings-program-keys" class="ld-section-title">
-              {AGENT_WORDS.keysForProgramsTitle}
-            </h3>
-            {keys.length === 0 ? (
-              <Empty>{AGENT_WORDS.noProgramKeys}</Empty>
-            ) : (
-              <ul class="ld-card-list" aria-labelledby="settings-program-keys">
-                {keys.map(k => (
-                  <li class="ld-card" key={k.id}>
-                    <div class="ld-card-text">
-                      <span class="ld-card-title">
-                        <bdi dir="auto">{plainShown(k.name)}</bdi>
-                      </span>
-                      <span class="ld-card-detail">
-                        {`${permissionsSentence(k.permissions, "Has custom permissions.", k.atoms)} Works until ${formatDate(k.ends)}.`}
-                      </span>
-                    </div>
-                    <Button kind="danger" label={`Remove key ${plainShown(k.name)}`} onClick={() => setRemovingKey(k)}>
-                      Remove
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+          <Section id="settings-program-keys" title={AGENT_WORDS.keysForProgramsTitle}>
+            <ul class="ld-card-list" aria-labelledby="settings-program-keys">
+              {keys.map(k => (
+                <li class="ld-card" key={k.id}>
+                  <div class="ld-card-text">
+                    <span class="ld-card-title">
+                      <bdi dir="auto">{plainShown(k.name)}</bdi>
+                    </span>
+                    <span class="ld-card-detail">
+                      {`${permissionsSentence(k.permissions, "Has custom permissions.", k.atoms)} Works until ${formatDate(k.ends)}.`}
+                    </span>
+                  </div>
+                  <Button kind="danger" label={`Remove key ${plainShown(k.name)}`} onClick={() => setRemovingKey(k)}>
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </Section>
         ),
     },
   ];

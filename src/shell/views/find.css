@@ -65,12 +65,12 @@
   font-size: var(--text-body);
   padding: 0 var(--space-3) 0 calc(var(--space-3) + var(--space-5) + var(--space-2));
 }
-.find-input:focus {
-  outline: none;
-}
-.find-input:focus-visible {
+.find-field:focus-within {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
+}
+.find-input:focus {
+  outline: none;
 }
 .find-input::-webkit-search-cancel-button {
   -webkit-appearance: none;

@@ -13,9 +13,6 @@
   flex: 1;
   min-width: 0;
 }
-.shell.wide .waiting-view > .pane {
-  scrollbar-gutter: stable both-edges;
-}
 .waiting-view > .ld-split {
   flex: 1 1 0;
   min-height: 0;
@@ -47,10 +44,6 @@
 .waiting-split {
   flex: 1;
   min-height: 0;
-}
-
-.waiting-list-pane {
-  padding: var(--space-3) var(--space-2);
 }
 
 /* Ask detail & form (AS13) */

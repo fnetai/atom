@@ -189,6 +189,22 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     expect(found).toEqual([]);
   });
 
+  test("UX22 no stylesheet of a view sets padding on an ld- or list-detail pane", () => {
+    const viewsDir = join(SHELL, "views");
+    const bad: string[] = [];
+    for (const name of readdirSync(viewsDir).filter(f => f.endsWith(".css")).sort()) {
+      const css = readFileSync(join(viewsDir, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const sel = m[1]!.trim();
+        const body = m[2]!;
+        if (/(?:\.ld-[\w-]*pane|\.[a-z0-9-]+-(?:list|detail)-pane)(?![\w-])/.test(sel) && /\bpadding(?:-[a-z-]+)?\s*:/.test(body)) {
+          bad.push(`${name}: ${sel.replace(/\s+/g, " ")}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
   test("UX7 every class used by src/shell/ui/ is styled by ui/ CSS, and icon sizes live in components.css", () => {
     const readCss = (dir: string) =>
       readdirSync(dir)
@@ -360,7 +376,6 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       "activity-run-detail.tsx": { count: 1, reason: "inside-row link moved from activity.tsx" },
       "activity.tsx": { count: 1, reason: "filter reset" },
       "ask-row.tsx": { count: 1, reason: "rows" },
-      "atoms-bin.tsx": { count: 2, reason: "bin actions bar" },
       "atoms-chrome.tsx": { count: 6, reason: "bars and view switcher" },
       "atoms-columns.tsx": { count: 4, reason: "rows" },
       "atoms-content.tsx": { count: 3, reason: "bars and open-surface prev/next" },

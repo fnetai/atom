@@ -25,7 +25,7 @@
   min-height: 0;
   background: var(--ground);
   border-right: var(--hairline) solid var(--line);
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-3) var(--space-2);
 }
 
 .ld-detail-pane {
@@ -346,27 +346,6 @@
   color: var(--soft);
 }
 
-.ld-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.ld-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.ld-section-title {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
-  color: var(--ink);
-}
-
 /* Phone list & detail */
 .ld-phone-list-pane {
   padding: var(--space-4);
@@ -412,6 +391,9 @@
 .ld-phone-row:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
+}
+.ld-phone-row .ld-entry-icon {
+  padding-top: 0;
 }
 
 .ld-phone-dot {

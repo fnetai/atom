@@ -226,6 +226,7 @@ type Sig<T> = { value: T };
 const focus = (await import(FOCUS_MOD)) as {
   FOCUS_KEY: string;
   focusOn: Sig<{ id: string; who: string } | null>;
+  focusInside: { current: { id: string; place: { id: string; chosen: string | null; open: boolean } } | null };
   setFocus: (pair: readonly [string, string] | null) => void;
   validFocus: (raw: unknown, who: string | null) => readonly [string, string] | null;
   focusedAtomOn: <T extends { id: string }>(way: readonly T[]) => T | null;
@@ -301,6 +302,7 @@ const state = (await import(STATE_MOD)) as {
   seeking: Sig<boolean>;
   currentVisit: () => number;
   forget: () => void;
+  registerFrameHooks: (hooks: { cancelOpenings?: () => void }) => void;
 };
 
 const announce = (await import(ANNOUNCE_MOD)) as {
@@ -352,6 +354,208 @@ beforeEach(() => {
 });
 
 describe("Focus state and navigation traps", () => {
+  test("SC1: two quick Backs while navigating non-core routes preserve history steps", async () => {
+    const pluginScript = `
+      import { readFileSync } from "node:fs";
+      let releaseFirst;
+      let releaseSecond;
+      const firstGate = new Promise(r => { releaseFirst = r; });
+      const secondGate = new Promise(r => { releaseSecond = r; });
+      globalThis.__holdLazy = (name) => {
+        if (name === "other") return firstGate;
+        return secondGate;
+      };
+      globalThis.__releaseFirst = () => releaseFirst();
+      globalThis.__releaseSecond = () => releaseSecond();
+      Bun.plugin({
+        name: "hold-lazy-routes",
+        setup(build) {
+          build.onLoad({ filter: /src\\/shell\\/address-(other|routes)\\.ts$/ }, (args) => {
+            const kind = args.path.endsWith("address-other.ts") ? "other" : "routes";
+            const src = readFileSync(args.path, "utf8");
+            return { contents: "await globalThis.__holdLazy(" + JSON.stringify(kind) + ");\\n" + src, loader: "ts" };
+          });
+        },
+      });
+    `;
+    const runScript = `
+      import { defaultShellGlobals, installShellPage } from "./src/server/testing/shell-globals";
+      const entries = [
+        { state: { pos: 0 }, pathname: "/atoms/Folder000001", search: "", hash: "" },
+        { state: { pos: 1 }, pathname: "/sites/Host00000001", search: "", hash: "" },
+        { state: { pos: 2 }, pathname: "/activity", search: "", hash: "" },
+      ];
+      let histIndex = 2;
+      const popListeners = [];
+      const replaced = [];
+      const parsePath = (u) => new URL(String(u ?? entries[histIndex].pathname), "http://localhost:4280").pathname;
+      const loc = { get pathname() { return entries[histIndex].pathname; }, get search() { return ""; }, get hash() { return ""; }, origin: "http://localhost:4280" };
+      const hist = {
+        scrollRestoration: "auto",
+        get length() { return entries.length; },
+        get state() { return entries[histIndex].state; },
+        pushState(s, _t, u) { entries.splice(histIndex + 1); entries.push({ state: s, pathname: parsePath(u), search: "", hash: "" }); histIndex = entries.length - 1; },
+        replaceState(s, _t, u) { replaced.push({ at: histIndex, was: entries[histIndex].pathname, to: parsePath(u) }); entries[histIndex] = { state: s, pathname: parsePath(u), search: "", hash: "" }; },
+        back() { histIndex -= 1; const st = entries[histIndex].state; for (const fn of [...popListeners]) fn({ state: st }); },
+        go(d) { histIndex += d; const st = entries[histIndex].state; for (const fn of [...popListeners]) fn({ state: st }); },
+      };
+      const d = defaultShellGlobals();
+      installShellPage({
+        window: { ...d.window, location: loc, history: hist, addEventListener(t, fn) { if (t === "popstate") popListeners.push(fn); }, removeEventListener() {} },
+        document: { ...d.document, title: "", activeElement: null },
+      });
+      Object.defineProperty(globalThis, "history", { value: hist, configurable: true, writable: true });
+      Object.defineProperty(globalThis, "location", { value: loc, configurable: true, writable: true });
+      Object.defineProperty(globalThis, "fetch", {
+        value: async (input) => {
+          const url = new URL(typeof input === "string" ? input : input.url, "http://localhost:4280");
+          const ok = (b) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+          if (url.pathname === "/api/v1/atoms/Folder000001") return ok({ id: "Folder000001", name: "Renovation", type: "atom.folder", parent_id: "DirUser00001", path: ["DirUser00001", "Folder000001"] });
+          if (url.pathname === "/api/v1/atoms/DirUser00001") return ok({ id: "DirUser00001", name: "My Atoms", type: "atom.user.directory", parent_id: null, path: ["DirUser00001"] });
+          if (url.pathname === "/api/v1/urn/gateway") return ok({ id: "Gateway00001", name: "gateway", type: "folder", parent_id: null, path: ["Gateway00001"] });
+          if (url.pathname.endsWith("/children")) return ok({ atoms: [], next: null });
+          if (url.pathname === "/api/v1/roots") return ok({ atoms: [], next: null });
+          return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+        },
+        configurable: true,
+        writable: true,
+      });
+      const st = await import("./src/shell/state");
+      st.me.value = { id: "User00000001", name: "Ada", directory: "DirUser00001" };
+      const addr = await import("./src/shell/address");
+      addr.follow();
+      hist.back();
+      hist.back();
+      // Release the two held lazy module gates in separate macrotasks.
+      await new Promise(r => setTimeout(r, 0));
+      globalThis.__releaseFirst();
+      await new Promise(r => setTimeout(r, 10));
+      globalThis.__releaseSecond();
+      await new Promise(r => setTimeout(r, 20));
+      console.log(JSON.stringify({ replaced, entries: entries.map(e => e.pathname), path: loc.pathname, place: st.place.value }));
+    `;
+    const preloadPath = `${process.env.TMPDIR ?? "/tmp"}/atom-hold-lazy-${Date.now()}-${Math.random().toString(36).slice(2)}.ts`;
+    await Bun.write(preloadPath, pluginScript);
+    try {
+      const proc = Bun.spawn(["bun", "--preload", preloadPath, "-e", runScript], {
+        cwd: `${import.meta.dir}/../..`,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      expect(code, err).toBe(0);
+      const res = JSON.parse(out.trim().split("\n").at(-1)!) as {
+        replaced: Array<{ at: number; was: string; to: string }>;
+        entries: string[];
+        path: string;
+        place: string;
+      };
+      expect(res.replaced.filter(r => r.at === 0 && r.to === "/sites/Host00000001")).toEqual([]);
+      expect(res.entries[0]).toBe("/atoms/Folder000001");
+      expect(res.entries[1]).toBe("/sites/Host00000001");
+      expect(res.path).toBe("/atoms/Folder000001");
+      expect(res.place).toBe("atoms");
+    } finally {
+      await Bun.$`rm -f ${preloadPath}`.quiet();
+    }
+  });
+
+  test("UX11: going to Home, You, or Settings cancels an app still opening in flight", async () => {
+    let cancelCalls = 0;
+    state.registerFrameHooks({
+      cancelOpenings: () => {
+        cancelCalls++;
+      },
+    });
+    try {
+      state.opened.value = null;
+      address.go({ place: "home" });
+      await flush();
+      expect(cancelCalls).toBe(1);
+
+      address.go({ place: "you", entry: null, agent: null });
+      await flush();
+      expect(cancelCalls).toBe(2);
+
+      address.go({ place: "settings", entry: null });
+      await flush();
+      expect(cancelCalls).toBe(3);
+    } finally {
+      state.registerFrameHooks({ cancelOpenings: undefined });
+    }
+  });
+
+  test("SC1: Back and Forward out of Focus remember the last place inside it", async () => {
+    const pair: readonly [string, string] = ["Folder000001", "User00000001"];
+    const dir = atomsDb.get("DirUser00001")!;
+    const f1 = atomsDb.get("Folder000001")!;
+    const sub1 = atomsDb.get("SubFold00001")!;
+
+    // Back from SubFold00001 to /sites keeps SubFold00001 as Focus's remembered place.
+    entries.length = 0;
+    entries.push(
+      { state: { pos: 0, focus: pair }, pathname: "/sites", search: "", hash: "" },
+      { state: { pos: 1, focus: pair }, pathname: "/atoms/SubFold00001", search: "", hash: "" },
+      { state: { pos: 2, focus: pair }, pathname: "/activity", search: "", hash: "" },
+    );
+    histIndex = 1;
+    popListeners.length = 0;
+    address.forgetTrail();
+    address.follow();
+    focus.setFocus(pair);
+    focus.focusInside.current = null;
+    state.place.value = "atoms";
+    state.atomsBin.value = false;
+    state.way.value = [dir, f1, sub1];
+    state.chosenId.value = "DocFile00001";
+    state.atomsOpen.value = false;
+
+    historyMock.back();
+    await flush();
+    const afterBack = focus.focusInside.current as { id: string; place: { id: string; chosen: string | null; open: boolean } } | null;
+    expect(afterBack).toEqual({
+      id: "Folder000001",
+      place: { id: "SubFold00001", chosen: "DocFile00001", open: false },
+    });
+    address.go({ place: "atoms", id: null });
+    await flush();
+    expect(locationMock.pathname).toBe("/atoms/SubFold00001");
+
+    // Forward from SubFold00001 to /activity also keeps SubFold00001 as Focus's remembered place.
+    entries.length = 0;
+    entries.push(
+      { state: { pos: 0, focus: pair }, pathname: "/sites", search: "", hash: "" },
+      { state: { pos: 1, focus: pair }, pathname: "/atoms/SubFold00001", search: "", hash: "" },
+      { state: { pos: 2, focus: pair }, pathname: "/activity", search: "", hash: "" },
+    );
+    histIndex = 1;
+    popListeners.length = 0;
+    address.forgetTrail();
+    address.follow();
+    focus.setFocus(pair);
+    focus.focusInside.current = null;
+    state.place.value = "atoms";
+    state.atomsBin.value = false;
+    state.way.value = [dir, f1, sub1];
+    state.chosenId.value = "DocFile00001";
+    state.atomsOpen.value = false;
+
+    historyMock.go(1);
+    await flush();
+    const afterFwd = focus.focusInside.current as { id: string; place: { id: string; chosen: string | null; open: boolean } } | null;
+    expect(afterFwd).toEqual({
+      id: "Folder000001",
+      place: { id: "SubFold00001", chosen: "DocFile00001", open: false },
+    });
+    address.go({ place: "atoms", id: null });
+    await flush();
+    expect(locationMock.pathname).toBe("/atoms/SubFold00001");
+  });
+
   test("Trap 1: go pushes a new step when focus changes at the same address, and Back/Forward round-trip", async () => {
     resetHistory("/atoms/Folder000001", { pos: 0 });
     await address.showAddress();

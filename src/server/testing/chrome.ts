@@ -488,6 +488,22 @@ export async function holdTimers(page: Page, ms: number): Promise<HeldTimers> {
 }
 
 /**
+ * Stops the page's clock (`performance.now`) until the function it gives is called. A pause the page measures with it
+ * (the answer guard's 650 ms) then lasts as long as the test looks at it, however slow the machine is.
+ */
+export async function holdClock(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(`(() => {
+    if (window.__letClockGo) throw new Error("holdClock: this page's clock is held already");
+    const now = performance.now, at = performance.now();
+    performance.now = () => at;
+    window.__letClockGo = () => { performance.now = now; delete window.__letClockGo; };
+  })()`);
+  return async () => {
+    await page.evaluate(`window.__letClockGo?.()`);
+  };
+}
+
+/**
  * Presses the element `findExpression` gives with a real mouse press. What a page still loads can move the element
  * between measuring it and the press, or between press and release: what lands elsewhere is kept from the page, and
  * the press is made again until its click arrives.
@@ -733,4 +749,36 @@ const SHELL_SIDEBAR_MEDIA = "(min-width: 43.75em) and ((min-height: 31.25em) or 
 /** Ready predicate for `resize()` matching `sideBar` in `src/shell/ui/layout.ts`. */
 export function shellReady(height: number): string {
   return `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(matchMedia(${JSON.stringify(SHELL_SIDEBAR_MEDIA)}).matches ? ".shell.wide" : ".shell.narrow"))`;
+}
+
+/**
+ * Signs out from the current shell page through You (wide sidebar row, phone You tab, or Leave Focus -> You).
+ * Never matches per-session "Sign out <browser>" buttons.
+ */
+export async function signOut(page: Page): Promise<boolean> {
+  const findBtn = `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Sign out" && !b.closest("[data-session-id]"))`;
+  if (await page.evaluate<boolean>(`Boolean(${findBtn})`)) {
+    await page.evaluate(`(${findBtn}).click()`);
+    return true;
+  }
+  const hasYouNav = await page.evaluate<boolean>(
+    `Boolean(document.querySelector(".side-you") || [...document.querySelectorAll("nav button")].find(b => b.getAttribute("aria-label") === "You" || b.textContent?.trim() === "You"))`,
+  );
+  if (!hasYouNav) {
+    const leaveFocus = await page.evaluate<boolean>(
+      `(() => { const b = [...document.querySelectorAll("button")].find(el => el.textContent?.trim() === "Leave Focus"); if (!b) return false; b.click(); return true; })()`,
+    );
+    if (leaveFocus) {
+      await page.until(
+        `Boolean(document.querySelector(".side-you") || [...document.querySelectorAll("nav button")].find(b => b.getAttribute("aria-label") === "You" || b.textContent?.trim() === "You"))`,
+      );
+    }
+  }
+  const opened = await page.evaluate<boolean>(
+    `(() => { const b = document.querySelector(".side-you") || [...document.querySelectorAll("nav button")].find(el => el.getAttribute("aria-label") === "You" || el.textContent?.trim() === "You"); if (!b) return false; b.click(); return true; })()`,
+  );
+  if (!opened) return false;
+  if (!(await page.until(`Boolean(${findBtn})`))) return false;
+  await page.evaluate(`(${findBtn}).click()`);
+  return true;
 }

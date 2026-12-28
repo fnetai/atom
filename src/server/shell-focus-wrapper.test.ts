@@ -130,7 +130,6 @@ async function unwrapAndMeasure(p: Page): Promise<Snapshot> {
       if (!css) throw new Error("Missing same-origin stylesheet");
       for (const rule of [
         ".main > .pane { flex: 1; min-width: 0; }",
-        ".shell.wide .main > .pane { scrollbar-gutter: stable both-edges; }",
       ]) {
         addedRules.push([css, css.insertRule(rule, css.cssRules.length)]);
       }

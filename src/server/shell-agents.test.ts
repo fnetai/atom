@@ -515,9 +515,21 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
           expect(await untilLaidOut(p, ".main", { frames: 2 })).toBe(true);
           const overflow = await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`);
           expect([url, w, h, scheme, overflow]).toEqual([url, w, h, scheme, false]);
+          // UX22: a view has one top bar, also where a detail stands under a bar drawn before its part had loaded.
+          expect([url, w, await p.evaluate<number>(`document.querySelectorAll(".main .top-bar").length`)]).toEqual([url, w, 1]);
         }
       }
     }
+
+    // On a phone the bar's way back from an agent goes back a step, so that the phone's own Back does not open the agent again.
+    await resize(p, 390, 844, true, "light");
+    await p.go(`${origin}/activity/agents`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="agent:${rtlId}"]')`)).toBe(true);
+    expect(await p.until(`location.pathname === "/activity/agents/${rtlId}" && document.querySelector(".ld-detail-title")?.textContent?.includes("وكيل") === true`)).toBe(true);
+    const agentStep = await p.evaluate<number>(`history.state?.pos ?? -1`);
+    expect(await clickWhen(p, `document.querySelector(".main .top-bar .back")`)).toBe(true);
+    expect(await p.until(`location.pathname === "/activity/agents" && document.querySelector('[data-live-id="agent:${rtlId}"]') !== null`)).toBe(true);
+    expect(await p.evaluate<number>(`history.state?.pos ?? -1`)).toBe(agentStep - 1);
 
     // 3. #161, Part 6a: Settings › Advanced › Keys for programs AND You › Agents key row Remove both open RemoveKeySheet with #160 safety.
     await resize(p, 1280, 800, false, "light");

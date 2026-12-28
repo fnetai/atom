@@ -158,18 +158,20 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector('[data-home-first="1"]') !== null`)).toBe(true);
 
-    // 1) First day checks: greeting, lead, 2 cards, no "Add your phone", no "stays on this machine", "All activity" present.
+    // 1) First day checks: greeting, lead, 2 cards saying each action once on one large button, no "Add your phone", no "stays on this machine", "All activity" present.
     const firstDayCheck = await p.evaluate<{
       title: string;
       lead: string;
       cards: string[];
+      cardHeadings: number;
       body: string;
       hasAllActivity: boolean;
       leftX1280: number;
     }>(`({
       title: document.querySelector(".home-first-title")?.textContent?.trim() ?? "",
       lead: document.querySelector(".home-first-lead")?.textContent?.trim() ?? "",
-      cards: [...document.querySelectorAll(".home-first-card-title")].map(e => e.textContent.trim()),
+      cards: [...document.querySelectorAll(".home-first-card button")].map(e => e.textContent.trim()),
+      cardHeadings: document.querySelectorAll(".home-first-card h2, .home-first-card h3, .home-first-card h4").length,
       body: document.body.textContent ?? "",
       hasAllActivity: [...document.querySelectorAll(".home-foot button")].some(b => b.textContent.trim() === "All activity"),
       leftX1280: Math.round(document.querySelector(".home-title").getBoundingClientRect().left),
@@ -177,6 +179,9 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(firstDayCheck.title).toBe("This is your place, Ada.");
     expect(firstDayCheck.lead).toBe("In avioos everything is an atom: a note, a list, a folder.");
     expect(firstDayCheck.cards).toEqual(["Write a note", "Connect an agent"]);
+    expect(firstDayCheck.cardHeadings).toBe(0);
+    expect(firstDayCheck.body.split("Write a note").length - 1).toBe(1);
+    expect(firstDayCheck.body.split("Connect an agent").length - 1).toBe(1);
     expect(firstDayCheck.body).not.toContain("Add your phone");
     expect(firstDayCheck.body.toLowerCase()).not.toContain("stays on this machine");
     expect(firstDayCheck.hasAllActivity).toBe(true);
@@ -311,6 +316,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(desktopCheck.carryCount).toBe(6);
     expect(desktopCheck.awayCount).toBe(5);
     expect(desktopCheck.awayTimesCount).toBe(5);
+    // UX12: "While you were away" titles and sample names clamp to two lines at most.
+    const awayClamp = await p.evaluate<{ say: string[]; samples: string[] }>(`(() => ({
+      say: [...document.querySelectorAll('.home-away-say')].map(el => getComputedStyle(el).webkitLineClamp || getComputedStyle(el).lineClamp),
+      samples: [...document.querySelectorAll('.home-away-samples')].map(el => getComputedStyle(el).webkitLineClamp || getComputedStyle(el).lineClamp),
+    }))()`);
+    expect(awayClamp.say.length).toBe(5);
+    for (const c of awayClamp.say) expect(c).toBe("2");
+    for (const c of awayClamp.samples) expect(c).toBe("2");
 
     // Leading-edge alignment: inline action buttons start at the exact x of `.ask-row-say`.
     const align1280 = await p.evaluate<{ sayX: number; btnX: number }>(`(() => {
@@ -658,6 +671,8 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       },
     });
     const proxyOrigin = `http://localhost:${proxy.port}`;
+    let p2Done = false;
+    let bobPassword = "";
     const p2 = await openChrome(chrome!);
     try {
       await p2.send("Network.enable");
@@ -693,13 +708,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         ),
       ).toBe(true);
 
-      // Blocked home-sheets JS chunk: New note and Connect an agent recover when unblocked (never stay dead).
+      // Blocked home-sheets JS chunk: New note recovers when unblocked; Connect an agent is hidden while an agent is connected.
+      expect(await p2.evaluate<boolean>(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
       blockedChunks.add("sheets");
       expect(await p2.press("New note")).toBe(true);
       expect(await p2.until(`Boolean(document.querySelector(".banner.failure"))`)).toBe(true);
       expect(chunkSeen.sheets).toBeGreaterThanOrEqual(1);
       blockedChunks.clear();
-      // Hold the inner new-file-sheet chunk failure until Connect an agent has opened -> agent sheet stays open.
+      // Hold the inner new-file-sheet chunk failure and verify New note recovers cleanly when released.
       holdNewFileFail = true;
       expect(await p2.press("New note")).toBe(true);
       for (const end = Date.now() + 4000; Date.now() < end && releaseNewFileFail === null; ) {
@@ -707,9 +723,6 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         await Bun.sleep(15);
       }
       expect(releaseNewFileFail).not.toBeNull();
-      expect(await p2.press("Connect an agent")).toBe(true);
-      expect(await p2.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "New agent"`)).toBe(true);
-      // Release the held New note failure now that New agent is open -> wait for the failed response to be handled, then confirm New agent stays open and New note retries cleanly.
       const release = releaseNewFileFail as (() => void) | null;
       releaseNewFileFail = null;
       expect(release).not.toBeNull();
@@ -721,15 +734,88 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         ),
       ).toBe(true);
       await p2.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-      expect(await p2.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`)).toBe("New agent");
-      await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
-      expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
       expect(await p2.press("New note")).toBe(true);
       expect(await p2.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
       await p2.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
       expect(await p2.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+      // For a person with no agent (Bob, with one note so he is on Normal day), the New agent sheet stays open when a failing New note returns.
+      const usersId = (await atom.kernel.byUrn("users"))!.id;
+      bobPassword = "bob-home-password-123";
+      const bobRes = await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: usersId, doc: { name: "Bob", type: "atom.user" } },
+      });
+      expect(bobRes.status).toBe(201);
+      const bobId = String(bobRes.data.id) as Id;
+      expect(
+        (
+          await apiReq("PUT", `/api/v1/users/${bobId}/password`, {
+            cookie: adaCookie,
+            guard: adaGuard,
+            body: { password: bobPassword, current: ADA.password },
+          })
+        ).status,
+      ).toBe(200);
+      const bobDir = (await atom.kernel.reading(tx => directoryOf(tx, bobId)))!.id;
+      expect(
+        (
+          await apiReq("POST", "/api/v1/atoms", {
+            cookie: adaCookie,
+            guard: adaGuard,
+            body: { parent_id: bobDir, doc: { name: "Bob-Note.md", type: "atom.file.markdown", text: "# Bob\n" } },
+          })
+        ).status,
+      ).toBe(201);
+      p2Done = true;
     } finally {
       await p2.close();
+      if (!p2Done) proxy.stop(true);
+    }
+
+    const p3 = await openChrome(chrome!);
+    try {
+      await p3.send("Network.enable");
+      await p3.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p3.go(`${proxyOrigin}/`);
+      await resize(p3, 1280, 800, false, "light");
+      expect(await p3.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+      await showPasswordSignIn(p3);
+      await setInput(p3, '.sign-in input[name="name"]', "Bob");
+      await setInput(p3, '.sign-in input[name="password"]', bobPassword);
+      await p3.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+      expect(await p3.until(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+
+      holdNewFileFail = true;
+      expect(await p3.press("New note")).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && releaseNewFileFail === null; ) {
+        // timer-wait: wait for proxy to capture the inner new-file-sheet request
+        await Bun.sleep(15);
+      }
+      expect(releaseNewFileFail).not.toBeNull();
+      expect(await p3.press("Connect an agent")).toBe(true);
+      expect(await p3.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "New agent"`)).toBe(true);
+      const releaseBob = releaseNewFileFail as (() => void) | null;
+      releaseNewFileFail = null;
+      expect(releaseBob).not.toBeNull();
+      releaseBob!();
+      expect(failedNewFilePath.length).toBeGreaterThan(0);
+      expect(
+        await p3.until(
+          `performance.getEntriesByType("resource").some(e => e.name.includes(${JSON.stringify(failedNewFilePath)}) && e.responseEnd > 0)`,
+        ),
+      ).toBe(true);
+      await p3.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p3.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`)).toBe("New agent");
+      await p3.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
+      expect(await p3.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await p3.press("New note")).toBe(true);
+      expect(await p3.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
+      await p3.evaluate(`document.querySelector('dialog[open] .sheet-cancel')?.click()`);
+      expect(await p3.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    } finally {
+      await p3.close();
       proxy.stop(true);
     }
 
@@ -957,5 +1043,304 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     const typedDraft = await typeInFrame(p, evalFrame, " and kept typing");
     expect(typedDraft.text).toContain("and kept typing");
+  }, 60_000);
+
+  test("AS14: shrinking Waiting while scrolled near the end of Home pulls scroll back once (not twice), and never shifts when above Waiting or after scrolling back to the top", async () => {
+    const p = page!;
+    await resize(p, 1280, 420, false, "light");
+    await p.send("Network.clearBrowserCookies");
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+    await showPasswordSignIn(p);
+    await setInput(p, '.sign-in input[name="name"]', ADA.name);
+    await setInput(p, '.sign-in input[name="password"]', ADA.password);
+    await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+    // Clear existing asks and seed 3 held calls so Waiting shrinks substantially when cleared.
+    const existing = await apiReq("GET", "/api/v1/me/asks", { cookie: adaCookie });
+    for (const a of (existing.data.asks as Array<{ id: string }>) ?? []) {
+      await apiReq("POST", `/api/v1/held-calls/${a.id}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
+    }
+    const agRes = await apiReq("POST", "/api/v1/me/agents", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { name: "Scroll Probe", permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"], current: ADA.password },
+    });
+    expect(agRes.status).toBe(201);
+    const agId = String(agRes.data.id) as Id;
+    const keyRes = await apiReq("POST", `/api/v1/me/agents/${agId}/keys`, {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { name: "scroll-k", current: ADA.password },
+    });
+    const agKey = String(keyRes.data.token);
+    const archiveRes = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: `Scroll-Arch-${Date.now()}`, type: "atom.folder" } },
+    });
+    const archId = String(archiveRes.data.id) as Id;
+    const carryNotes: Id[] = [];
+    for (let i = 0; i < 6; i++) {
+      const nr = await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: adaDir, doc: { name: `Scroll-Carry-${i}-${Date.now()}.md`, type: "atom.file.markdown", text: "x\n" } },
+      });
+      carryNotes.push(String(nr.data.id) as Id);
+    }
+    await atom.kernel.recordOpened(carryNotes.map((id, i) => ({ userId: adaId, atomId: id, at: Date.now() - (i + 1) * 1000 })));
+    const heldIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const nr = await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: adaDir, doc: { name: `Scroll-Note-${i}-${Date.now()}.md`, type: "atom.file.markdown", text: "x\n" } },
+      });
+      const mv = await apiReq("POST", `/api/v1/atoms/${String(nr.data.id)}/move`, { bearer: agKey, body: { parent_id: archId } });
+      expect(mv.status).toBe(202);
+      heldIds.push(String((mv.data.held_call as { id: string }).id));
+    }
+
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelectorAll('[data-carry-id]').length >= 3`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+
+    // 0) SHOULD 4: force Carry on to arrive alone while Waiting is already shown and Away is present (hasNext: false -> true),
+    //    then shrink Waiting while scrolled near the bottom -> Carry on stays stationary and scroll pulls back by waitH - afterH.
+    const carryOrderId = String((await p.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const orig = window.fetch.bind(window);
+        let firstHome = true;
+        const fakeAway = { groups: [{ agent: { id: "fake-away", name: "Watcher" }, verb: "changed", at: new Date().toISOString(), count: 1, sample: [{ id: "fake-atom", name: "x.md", type: "atom.file.markdown" }] }], more: false };
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const res = await orig(input, init);
+          if (url.includes("/api/v1/me/home")) {
+            const data = await res.clone().json();
+            const away = data.away?.groups?.length > 0 ? data.away : fakeAway;
+            if (firstHome) {
+              firstHome = false;
+              return new Response(JSON.stringify({ ...data, carry_on: { items: [], more: false }, away }), { status: res.status, headers: { "content-type": "application/json" } });
+            }
+            return new Response(JSON.stringify({ ...data, away }), { status: res.status, headers: { "content-type": "application/json" } });
+          }
+          return res;
+        };
+      })()`,
+    })).identifier);
+    try {
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelector('[data-home-part="carry-on"]') === null && document.querySelector('[data-home-part="away"]') !== null`)).toBe(true);
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-pane="home"]').scrollTop)`)).toBe(0);
+      // Refresh Home so Carry on arrives alone while Waiting stays unchanged.
+      const touchRes = await apiReq("PATCH", `/api/v1/atoms/${carryNotes[0]}`, { cookie: adaCookie, guard: adaGuard, body: { doc: { name: `Scroll-Carry-0-live-${Date.now()}.md`, type: "atom.file.markdown", text: "y\n" } } });
+      expect(touchRes.status).toBe(200);
+      await p.evaluate(`window.dispatchEvent(new Event("online"))`);
+      expect(await p.until(`document.querySelectorAll('[data-carry-id]').length >= 3`)).toBe(true);
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-pane="home"]').scrollTop)`)).toBe(0);
+      const ordBefore = await p.evaluate<{ max: number; scrollTop: number; waitH: number; rowGap: number; carryTop: number; carryId: string }>(`(() => {
+        const pane = document.querySelector('[data-pane="home"]');
+        const main = document.querySelector('.home-main');
+        const max = pane.scrollHeight - pane.clientHeight;
+        pane.scrollTop = Math.max(0, max - 20);
+        pane.dispatchEvent(new Event("scroll"));
+        const carry = [...document.querySelectorAll("[data-carry-id]")].at(-1);
+        return {
+          max,
+          scrollTop: Math.round(pane.scrollTop),
+          waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
+          rowGap: parseFloat(getComputedStyle(main).rowGap) || 0,
+          carryTop: Math.round(carry.getBoundingClientRect().top),
+          carryId: carry.getAttribute("data-carry-id"),
+        };
+      })()`);
+      expect(ordBefore.scrollTop).toBeGreaterThan(0);
+      const ordHeld = heldIds.shift()!;
+      await apiReq("POST", `/api/v1/held-calls/${ordHeld}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
+      expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 2`)).toBe(true);
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const ordAfter = await p.evaluate<{ scrollTop: number; waitH: number; carryTop: number }>(`(() => {
+        const pane = document.querySelector('[data-pane="home"]');
+        const carry = document.querySelector('[data-carry-id="${ordBefore.carryId}"]');
+        return {
+          scrollTop: Math.round(pane.scrollTop),
+          waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
+          carryTop: Math.round(carry.getBoundingClientRect().top),
+        };
+      })()`);
+      expect(Math.abs(ordAfter.carryTop - ordBefore.carryTop)).toBeLessThanOrEqual(1);
+      expect(Math.abs(ordAfter.scrollTop - Math.max(0, ordBefore.scrollTop - (ordBefore.waitH - ordAfter.waitH)))).toBeLessThanOrEqual(3);
+      const reNote = await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: adaDir, doc: { name: `Scroll-Restore-${Date.now()}.md`, type: "atom.file.markdown", text: "x\n" } },
+      });
+      const reMv = await apiReq("POST", `/api/v1/atoms/${String(reNote.data.id)}/move`, { bearer: agKey, body: { parent_id: archId } });
+      expect(reMv.status).toBe(202);
+      heldIds.push(String((reMv.data.held_call as { id: string }).id));
+    } finally {
+      await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: carryOrderId });
+    }
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelectorAll('[data-carry-id]').length >= 3`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+
+    // 1) Standing at the top (above Waiting) keeps scrollTop === 0 when Waiting shrinks and grows.
+    await p.evaluate(`(() => {
+      const pane = document.querySelector('[data-pane="home"]');
+      pane.scrollTop = 0;
+      pane.dispatchEvent(new Event("scroll"));
+    })()`);
+    const topWaitBefore = await p.evaluate<number>(`document.querySelector('[data-home-part="waiting"]').offsetHeight`);
+    expect(topWaitBefore).toBeGreaterThan(0);
+    // Answer one held call while standing above Waiting -> scrollTop stays 0.
+    const firstHeld = heldIds.shift()!;
+    await apiReq("POST", `/api/v1/held-calls/${firstHeld}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 2`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-pane="home"]').scrollTop)`)).toBe(0);
+    // Add one held call back while standing above Waiting -> scrollTop stays 0.
+    const growNote = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: `Scroll-Grow-${Date.now()}.md`, type: "atom.file.markdown", text: "x\n" } },
+    });
+    const growMv = await apiReq("POST", `/api/v1/atoms/${String(growNote.data.id)}/move`, { bearer: agKey, body: { parent_id: archId } });
+    expect(growMv.status).toBe(202);
+    heldIds.push(String((growMv.data.held_call as { id: string }).id));
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-pane="home"]').scrollTop)`)).toBe(0);
+
+    // 2) After a user scrolls from near the bottom back to the top, shrinking Waiting never shifts back down.
+    await p.evaluate(`(() => {
+      const pane = document.querySelector('[data-pane="home"]');
+      const max = pane.scrollHeight - pane.clientHeight;
+      pane.scrollTop = Math.max(0, max - 20);
+      pane.dispatchEvent(new Event("scroll"));
+    })()`);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    await p.evaluate(`(() => {
+      const pane = document.querySelector('[data-pane="home"]');
+      pane.scrollTop = 0;
+      pane.dispatchEvent(new Event("scroll"));
+    })()`);
+    const backTopHeld = heldIds.shift()!;
+    await apiReq("POST", `/api/v1/held-calls/${backTopHeld}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 2`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-pane="home"]').scrollTop)`)).toBe(0);
+
+    // Re-add one held call so 3 rows are ready for the near-bottom single-clamp check.
+    const refillNote = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: `Scroll-Refill-${Date.now()}.md`, type: "atom.file.markdown", text: "x\n" } },
+    });
+    const refillMv = await apiReq("POST", `/api/v1/atoms/${String(refillNote.data.id)}/move`, { bearer: agKey, body: { parent_id: archId } });
+    expect(refillMv.status).toBe(202);
+    heldIds.push(String((refillMv.data.held_call as { id: string }).id));
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+
+    // 3) State lifecycle for Home's remembered scroll offset (`lastScrollRef`):
+    // - set by the passive scroll listener on the pane (wide) or window (phone) and right after our adjustment;
+    // - cleared on unmount, wide/narrow change, or while `!ready`;
+    // - if no Waiting height change ever comes, it stays a plain ref with zero timers or side effects.
+    const before = await p.evaluate<{ max: number; scrollTop: number; waitH: number; rowGap: number; carryTop: number; carryId: string; mainH: number; asideH: number }>(`(() => {
+      const pane = document.querySelector('[data-pane="home"]');
+      const main = document.querySelector('.home-main');
+      const aside = document.querySelector('.home-aside');
+      const max = pane.scrollHeight - pane.clientHeight;
+      pane.scrollTop = Math.max(0, max - 20);
+      pane.dispatchEvent(new Event("scroll"));
+      const carry = [...document.querySelectorAll("[data-carry-id]")].at(-1);
+      return {
+        max,
+        scrollTop: Math.round(pane.scrollTop),
+        waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
+        rowGap: parseFloat(getComputedStyle(main).rowGap) || 0,
+        carryTop: Math.round(carry.getBoundingClientRect().top),
+        carryId: carry.getAttribute("data-carry-id"),
+        mainH: Math.round(main?.getBoundingClientRect().height ?? 0),
+        asideH: Math.round(aside?.getBoundingClientRect().height ?? 0),
+      };
+    })()`);
+    expect(before.scrollTop).toBeGreaterThan(0);
+
+    // Answer all 3 held calls via API so Waiting shrinks completely while standing near the bottom of Home.
+    for (const id of heldIds) {
+      await apiReq("POST", `/api/v1/held-calls/${id}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
+    }
+    expect(await p.until(`document.querySelector('[data-home-part="waiting"]').offsetHeight < ${before.waitH - 100}`)).toBe(true);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+
+    const after = await p.evaluate<{ maxNow: number; scrollTop: number; waitH: number; carryTop: number; mainH: number; asideH: number }>(`(() => {
+      const pane = document.querySelector('[data-pane="home"]');
+      const main = document.querySelector('.home-main');
+      const aside = document.querySelector('.home-aside');
+      const carry = document.querySelector('[data-carry-id="${before.carryId}"]');
+      return {
+        maxNow: pane.scrollHeight - pane.clientHeight,
+        scrollTop: Math.round(pane.scrollTop),
+        waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
+        carryTop: Math.round(carry.getBoundingClientRect().top),
+        mainH: Math.round(main?.getBoundingClientRect().height ?? 0),
+        asideH: Math.round(aside?.getBoundingClientRect().height ?? 0),
+      };
+    })()`);
+    // Near the bottom (max - 20), shrinking Waiting keeps Carry on stationary and pulls scroll back once (never double-pulled).
+    expect(after.maxNow).toBeLessThan(before.scrollTop);
+    const expectedScroll = Math.max(0, before.scrollTop - (before.waitH + before.rowGap));
+    expect(
+      Math.abs(after.carryTop - before.carryTop),
+      `carryTop ${before.carryTop} -> ${after.carryTop} (main ${before.mainH}->${after.mainH}, aside ${before.asideH}->${after.asideH}, wait ${before.waitH}->${after.waitH}, gap ${before.rowGap}, scroll ${before.scrollTop}/${before.max}->${after.scrollTop}/${after.maxNow})`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(after.scrollTop - expectedScroll),
+      `before=${before.scrollTop}/${before.max} after=${after.scrollTop}/${after.maxNow} expected=${expectedScroll} (main ${before.mainH}->${after.mainH}, aside ${before.asideH}->${after.asideH})`,
+    ).toBeLessThanOrEqual(3);
+    expect(after.scrollTop).toBeGreaterThan(0);
+
+    // Connect an agent is hidden while Ada has live agents, and returns once the last agent is removed.
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(false);
+    const liveAgents = ((await apiReq("GET", "/api/v1/me/agents", { cookie: adaCookie })).data.agents as Array<{ id: string }>) ?? [];
+    for (const a of liveAgents) {
+      expect((await apiReq("DELETE", `/api/v1/me/agents/${a.id}`, { cookie: adaCookie, guard: adaGuard, body: { current: ADA.password } })).status).toBe(200);
+    }
+    await p.go(`${origin}/`);
+    expect(await p.until(`[...document.querySelectorAll(".home-actions button")].some(b => b.textContent.trim() === "Connect an agent")`)).toBe(true);
+
+    // Standing at the top (above Waiting) keeps scrollTop === 0 when Waiting grows/shrinks; 2-line Carry-on names on phone & bigger text.
+    const longNoteRes = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: "Quarterly Planning Notes for Product and Engineering Team Alignment.md", type: "atom.file.markdown", text: "hi\n" } },
+    });
+    const longNoteId = String(longNoteRes.data.id) as Id;
+    await atom.kernel.recordOpened([{ userId: adaId, atomId: longNoteId, at: Date.now() + 120_000 }]);
+    await resize(p, 390, 844, true, "light");
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelector('[data-carry-id="${longNoteId}"]') !== null`)).toBe(true);
+    const twoLinePhone = await p.evaluate<{ clamp: string; lines: number }>(`(() => {
+      const el = document.querySelector('[data-carry-id="${longNoteId}"] .row-title');
+      const cs = getComputedStyle(el);
+      return { clamp: cs.webkitLineClamp || cs.lineClamp, lines: Math.round(el.getBoundingClientRect().height / parseFloat(cs.lineHeight || "20")) };
+    })()`);
+    expect(twoLinePhone.clamp).toBe("2");
+    expect(twoLinePhone.lines).toBeGreaterThanOrEqual(2);
+    await p.evaluate(`document.documentElement.style.fontSize = "24px"`);
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const twoLineBig = await p.evaluate<{ overflow: boolean; clamp: string }>(`(() => {
+      const el = document.querySelector('[data-carry-id="${longNoteId}"] .row-title');
+      const cs = getComputedStyle(el);
+      return { overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1, clamp: cs.webkitLineClamp || cs.lineClamp };
+    })()`);
+    expect(twoLineBig).toEqual({ overflow: false, clamp: "2" });
+    await p.evaluate(`document.documentElement.style.fontSize = ""`);
   }, 60_000);
 });
