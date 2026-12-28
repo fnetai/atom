@@ -393,7 +393,7 @@ export function AtomsPhone() {
       <>
         <TopBar
           heading={!inFocus}
-          title={plainShown(nameOf(folder))}
+          title={<bdi dir="auto">{plainShown(nameOf(folder))}</bdi>}
           back={
             above !== undefined
               ? { label: nameOf(above), onClick: () => up({ place: "atoms", id: above.id }) }
@@ -425,7 +425,7 @@ export function AtomsPhone() {
   return (
     <>
       <TopBar
-        title={atFocusRoot ? "" : plainShown(title)}
+        title={atFocusRoot ? "" : <bdi dir="auto">{plainShown(title)}</bdi>}
         heading={!atFocusRoot && !inFocus}
         lead={!atFocusRoot && !inFocus && back === undefined}
         place={!atFocusRoot && !inFocus && back === undefined}

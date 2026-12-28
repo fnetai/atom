@@ -126,6 +126,12 @@ export function IconButton({
 export function TopBar({ title, back, actions, search, quiet, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
   const barRef = useRef<HTMLElement>(null);
   const [chevronOnly, setChevronOnly] = useState(false);
+  const titleText =
+    typeof title === "string"
+      ? title
+      : title !== null && typeof title === "object" && "props" in title && typeof (title as { props?: { children?: unknown } }).props?.children === "string"
+        ? (title as { props: { children: string } }).props.children
+        : "";
 
   // If back label and title cannot both fit whole without ellipsis, show chevron alone (keeping aria-label).
   useLayoutEffect(() => {
@@ -149,7 +155,7 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
     const ro = new ResizeObserver(check);
     ro.observe(bar);
     return () => ro.disconnect();
-  }, [back?.label, typeof title === "string" ? title : "", lead]);
+  }, [back?.label, titleText, lead]);
 
   return (
     <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
@@ -158,7 +164,7 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
           <button class="back" type="button" onClick={back.onClick} aria-label={back.label === "Back" ? "Back" : `Back to ${back.label}`}>
             <Chevron left />
             {/* Where it would say the title again, it says "Back"; a reader of the screen still hears where. */}
-            <span class="back-label">{back.label === title ? "Back" : back.label}</span>
+            <span class="back-label">{back.label === titleText ? "Back" : back.label}</span>
           </button>
         ) : null}
       </div>
