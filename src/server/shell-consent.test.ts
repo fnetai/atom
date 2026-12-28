@@ -2408,26 +2408,27 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return f !== null && getComputedStyle(f).visibility === "hidden" && f.inert === true && document.querySelector('.explorer-body .waiting') !== null;
       })()`), Boolean, 5000, "reopen waiting sign hides drawn frame");
 
-      // Press Back mid-wait, wait for popstate, then release the held response.
+      // Press Back mid-wait, wait for popstate, assert directly (no 5 s until) that Back did not blank the frame,
+      // then release the held response and confirm it stays visible.
       await p.evaluate(`(() => {
         window.__backPopped316 = false;
         window.addEventListener("popstate", () => { window.__backPopped316 = true; }, { once: true });
         history.back();
       })()`);
       await waitFor(() => p.evaluate<boolean>(`window.__backPopped316 === true`), Boolean, 5000, "popstate fired after Back");
+      await nextFrames(p, 2);
+      expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return {
+          sameSrc: f !== null && f.src === ${JSON.stringify(explorerSrc)},
+          visible: f !== null && getComputedStyle(f).visibility !== "hidden",
+          inert: f !== null && f.inert === true,
+          waiting: document.querySelector('.explorer-body .waiting') !== null,
+        };
+      })()`), "immediate Back state before releasing held response").toEqual({ sameSrc: true, visible: true, inert: false, waiting: false });
       await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
       await waitFor(() => p.evaluate<boolean>(`window.__appsDone316 === true`), Boolean, 5000, "held /apps?for= settled");
-      await waitFor(
-        () =>
-          p.evaluate<boolean>(`(() => {
-            const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
-            return f !== null && f.src === ${JSON.stringify(explorerSrc)} && getComputedStyle(f).visibility !== "hidden" && !f.inert && document.querySelector('.explorer-body .waiting') === null;
-          })()`),
-        Boolean,
-        5000,
-        "Back restored drawn frame",
-      );
-      await nextFrames(p);
+      await nextFrames(p, 2);
       expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
         const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
         return {
@@ -3268,6 +3269,43 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect((await adminAsk("DELETE", `/api/v1/atoms/${docB}?bin=required`)).status).toBe(200);
       await p.evaluate(`history.go(2);`);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame[data-frame-state="shown"]') && Boolean(document.querySelector('.banner.info'))`), Boolean, 5000, "binned reopen shows notice and closes old frame");
+
+      // Unknown folder while opening over a drawn frame shows "Back" with aria-label "Back" (never "Back to Back" or the previous file).
+      const folderC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "FolderGamma", type: "atom.folder" } })).body.id as Id;
+      const docC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderC, doc: { name: "Gamma.md", type: "atom.file.markdown", text: "# C" } })).body.id as Id;
+      const openC = await adminAsk("POST", `/api/v1/apps/${appA}/open`, { atom: docC, mode: "read", consent: docC, grants: ["atom.get"] });
+      expect(openC.status).toBe(200);
+      expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: openC.body.frame })).status).toBe(200);
+      await p.go(`${origin}/atoms/${docA}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md ready for unknown-folder Back check");
+      await p.evaluate(`(() => {
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docC)} }, "", "/atoms/${docC}");
+        const orig = window.fetch.bind(window);
+        window.__origGammaFetch = orig;
+        window.__releaseGammaApps = null;
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docC)}`)})) {
+            await new Promise(r => { window.__releaseGammaApps = r; });
+          }
+          if (u.endsWith(${JSON.stringify(`/api/v1/atoms/${docC}`)})) {
+            const res = await orig(input, init);
+            const data = await res.json();
+            return new Response(JSON.stringify({ ...data, parent_id: "missing-parent" }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      await p.evaluate(`history.back(); history.forward();`);
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseGammaApps === "function" && Boolean(document.querySelector('.app-view .waiting'))`), Boolean, 5000, "Gamma.md waiting with mismatched parent");
+      const unknownBack = await p.evaluate<{ label: string; aria: string }>(`({
+        label: document.querySelector('.app-view .back')?.textContent?.trim() ?? "",
+        aria: document.querySelector('.app-view .back')?.getAttribute("aria-label") ?? "",
+      })`);
+      expect(unknownBack).toEqual({ label: "Back", aria: "Back" });
+      await p.evaluate(`window.fetch = window.__origGammaFetch; delete window.__origGammaFetch; window.__releaseGammaApps?.();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appA}/`)}))`), Boolean, 5000, "Gamma.md settled");
+      await adminAsk("DELETE", `/api/v1/atoms/${folderC}`);
     } finally {
       await p.close();
       await adminAsk("DELETE", `/api/v1/atoms/${folderA}`);

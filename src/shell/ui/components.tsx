@@ -155,7 +155,7 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
     <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${chevronOnly ? " back-short" : ""}`}>
       <div class="top-bar-start">
         {back ? (
-          <button class="back" type="button" onClick={back.onClick} aria-label={`Back to ${back.label}`}>
+          <button class="back" type="button" onClick={back.onClick} aria-label={back.label === "Back" ? "Back" : `Back to ${back.label}`}>
             <Chevron left />
             {/* Where it would say the title again, it says "Back"; a reader of the screen still hears where. */}
             <span class="back-label">{back.label === title ? "Back" : back.label}</span>

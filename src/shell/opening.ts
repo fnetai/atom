@@ -208,9 +208,8 @@ const syncSignedIn = () => { if (me.value !== null && !ownerState.signedIn) disp
 const folderBefore = (atom: AtomSeen): AtomSeen | undefined => {
   const wayLast = way.value.at(-1);
   const candidate = wayLast?.id === atom.id ? way.value.at(-2) : wayLast;
-  return candidate !== undefined && isFolder(candidate) && (atom.parent_id == null || candidate.id === atom.parent_id)
-    ? candidate
-    : undefined;
+  if (candidate === undefined) return undefined;
+  return atom.parent_id != null ? (candidate.id === atom.parent_id ? candidate : undefined) : isFolder(candidate) ? candidate : undefined;
 };
 const backLabelFor = (atom: AtomSeen, app: App, keepCurrent: boolean): string => {
   if (keepCurrent && opened.value !== null && opened.value.atom.id === atom.id) return opened.value.back;
@@ -641,7 +640,7 @@ export function reopen(id: string, atom: AtomSeen, still: () => boolean, afterLo
   seekingLoadingVisit = null;
   remember(atom);
   const from = (history.state as { from?: string } | null)?.from;
-  const parent = way.value.at(-1)?.id === atom.id ? way.value.at(-2) : way.value.at(-1);
+  const parent = folderBefore(atom);
   const list = from !== undefined && from !== location.pathname ? parent : undefined;
   startOwner(
     { type: "request-reopen", atomId: atom.id, appId: id, ...(fromLoading ? { afterLoading: true } : {}) },
