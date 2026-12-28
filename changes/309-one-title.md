@@ -1,6 +1,7 @@
 - Home on wide screens and the five main tabs on phones now show their title in the same top bar from the leading edge, keeping the layout steady as you move between places.
 - On a phone, Home uses a short month name (such as "Wednesday, Sep 30") so the date fits beside the top-bar buttons, and folder names in the phone's bar keep their own reading direction so right-to-left names are cut at their own end.
 - Each place has at most one filled button: creating something new sits in the top bar (such as "New note" on Home, "New" in Atoms, and "New secret" in Vault), while actions inside a detail stay plain.
-- On Home, "Connect an agent" sits with "Open My Atoms" and "All activity" inside the calm-day card instead of at the top of every day, and is not drawn on a day with items (First day and You › Who works for you still offer it).
+- On Home, "Connect an agent" sits with "All activity" inside the calm-day card instead of at the top of every day (and beside "Open My Atoms" on wide screens; phones omit "Open My Atoms" there while "Connect an agent" is shown so both fit on one line). Days with items keep it off Home (First day and You › Who works for you still offer it).
 - The chosen row in Search uses the same soft highlight as chosen rows elsewhere in the shell, keeping text contrast clear in both light and dark modes.
-- With the sidebar open, your name begins at the same edge as "Settings" on both mouse and touch screens. Folded to a rail, your initials stay at 32 px with a ring when You is open.
+- The focus ring around a page title now hugs the title words instead of stretching across the top bar.
+- With the sidebar open, your name begins at the same edge as "Settings" on both mouse and touch screens beside a single-initial 24 px avatar. Folded to a rail, your two initials stay at 32 px with a ring when You is open.
