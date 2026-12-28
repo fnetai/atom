@@ -1,1 +1,1 @@
-- A name with invisible characters that turn the writing direction can no longer mix with the words of the question whether an app may use your atoms.
+- The question whether an app may use your atoms keeps every name apart from its own words, also a name with invisible characters.

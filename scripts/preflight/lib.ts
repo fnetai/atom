@@ -398,6 +398,18 @@ export function parseBunTestOutput(output: string): {
   return { pass, fail, skip, files };
 }
 
+/** The totals of an output that holds several runs of `bun test`, each with a summary of its own. */
+export function sumBunTestRuns(output: string): { pass: number; fail: number; skip: number } {
+  const all = { pass: 0, fail: 0, skip: 0 };
+  for (const run of Bun.stripANSI(output).split(/^bun test v/m)) {
+    const one = parseBunTestOutput(run);
+    all.pass += one.pass;
+    all.fail += one.fail;
+    all.skip += one.skip;
+  }
+  return all;
+}
+
 /** Extracts each failed test's file, full title, and first error line from `bun test` output. */
 export function parseFailedTests(output: string): FailedTestEntry[] {
   const clean = Bun.stripANSI(output);

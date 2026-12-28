@@ -417,7 +417,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.gonelive", type: "atom.type" } })).status).toBe(201);
     const srcFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "MoveSrc", type: "atom.folder" } })).body.id as Id;
     const dstFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "MoveDst\u202e", type: "atom.folder" } })).body.id as Id;
-    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: srcFolder, doc: { name: "consent-doc", type: "cs.ui" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: srcFolder, doc: { name: "consent-doc\u202e", type: "cs.ui" } })).body.id as Id;
     const appId = await publishOutsideApp("@cs", "ui-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit", "atom.delete"], ["cs.ui"]);
 
     await browserSignIn(p, ADMIN);
@@ -488,6 +488,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     // The 500 ms in which Allow cannot be pressed wait for the test, not for the clock.
     const guard = await holdTimers(p, 500);
     await openSheet();
+
+    // MK13: the atom's own name stays apart from the question too, on the screen and for a reader of it.
+    expect(await p.evaluate<string>(`document.querySelector('.consent-title')?.textContent ?? ""`)).toBe("Let @cs/ui-app 1.0.0 into “\u2068consent-doc‹U+202E›\u2069”?");
+    expect(await p.evaluate<string>(`document.querySelector('dialog[open]')?.getAttribute("aria-label") ?? document.querySelector('dialog[open] .sheet-title')?.textContent ?? ""`)).toBe("Let Ui app into \u2068consent-doc‹U+202E›\u2069?");
 
     // 1. (B5, B7) Folder note wording & computed styling (body size + ink colour, never caption/soft) + "and" before last grant.
     const folderStyle = await p.evaluate<{ text: string; copyText: string; noteSize: string; copySize: string; noteColor: string; copyColor: string }>(`(() => {
