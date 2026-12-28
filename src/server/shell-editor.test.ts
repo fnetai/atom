@@ -768,6 +768,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
             const back = document.querySelector(".top-bar .back");
             const backLabel = document.querySelector(".top-bar .back-label");
             const title = document.querySelector(".top-bar .top-bar-title");
+            const titleText = title.querySelector(":scope > bdi") ?? title;
             const end = document.querySelector(".top-bar-end");
             const action = [...document.querySelectorAll(".top-bar button, .phone-read-bar button")].find(b => b.textContent.trim() === ${JSON.stringify(actionLabel)});
             const r = el => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, width: b.width, height: b.height }; };
@@ -776,8 +777,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
               backRect: r(back),
               backLabelDisplay: backLabel ? getComputedStyle(backLabel).display : "none",
               titleRect: r(title),
-              titleOverflow: getComputedStyle(title).textOverflow,
-              titleEllipsis: title.scrollWidth > title.clientWidth,
+              titleOverflow: getComputedStyle(titleText).textOverflow,
+              titleEllipsis: titleText.scrollWidth > titleText.clientWidth,
               endRect: r(end),
               actionRect: r(action),
               hasTabBar: !!document.querySelector(".tab-bar"),
