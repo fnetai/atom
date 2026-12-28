@@ -391,7 +391,11 @@ async function runGatedClusterLeg(mode: "pg" | "cluster"): Promise<GatedLegResul
       : ["run", "test:cluster"];
   process.stderr.write(`[${mode}] running bun ${args.join(" ")}...\n`);
   const res = await runSimple(["bun", ...args], { streamStderr: true, trackChild: true });
-  const parsed = parseBunTestOutput(`${res.stdout}\n${res.stderr}`);
+  // Each file runs in a process of its own (`scripts/test-cluster.ts`), so there is one summary per file.
+  const parsed = `${res.stdout}\n${res.stderr}`
+    .split(/^bun test v/m)
+    .map(parseBunTestOutput)
+    .reduce((all, one) => ({ pass: all.pass + one.pass, fail: all.fail + one.fail, skip: all.skip + one.skip }), { pass: 0, fail: 0, skip: 0 });
   return {
     name: mode,
     ok: res.code === 0,

@@ -416,7 +416,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.ui", type: "atom.type" } })).status).toBe(201);
     expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.gonelive", type: "atom.type" } })).status).toBe(201);
     const srcFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "MoveSrc", type: "atom.folder" } })).body.id as Id;
-    const dstFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "MoveDst", type: "atom.folder" } })).body.id as Id;
+    const dstFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "MoveDst\u202e", type: "atom.folder" } })).body.id as Id;
     const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: srcFolder, doc: { name: "consent-doc", type: "cs.ui" } })).body.id as Id;
     const appId = await publishOutsideApp("@cs", "ui-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit", "atom.delete"], ["cs.ui"]);
 
@@ -497,7 +497,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       const cs = getComputedStyle(copy);
       return { text: note?.textContent ?? "", copyText: copy?.textContent ?? "", noteSize: ns.fontSize, copySize: cs.fontSize, noteColor: ns.color, copyColor: cs.color };
     })()`);
-    expect(folderStyle.text).toBe("“Allow in MoveSrc” lets it do this with everything in that folder, now and later.");
+    expect(folderStyle.text).toBe("“Allow in \u2068MoveSrc\u2069” lets it do this with everything in that folder, now and later.");
     expect(folderStyle.copyText).toBe("It may read it and change it, and reach what lies below it.");
     expect(folderStyle.noteSize).toBe(folderStyle.copySize);
     expect(folderStyle.noteColor).toBe(folderStyle.copyColor);
@@ -805,7 +805,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await adminAsk("POST", `/api/v1/atoms/${doc}/move`, { parent_id: dstFolder })).status).toBe(200);
     await waitFor(
       () => p.evaluate<string>(`document.querySelector('.consent-status')?.textContent ?? ""`),
-      t => t === "It now also asks to remove things in it. It moved to “MoveDst”.",
+      t => t === "It now also asks to remove things in it. It moved to “\u2068MoveDst‹U+202E›\u2069”.",
       5000,
       "both grant growth and move announced with grants first",
     );
@@ -870,7 +870,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       5000,
       "consent updated parent to MoveDst",
     );
-    expect(await p.evaluate<string>(`document.querySelector('.consent-status')?.textContent ?? ""`)).toBe("It moved to “MoveDst”.");
+    expect(await p.evaluate<string>(`document.querySelector('.consent-status')?.textContent ?? ""`)).toBe("It moved to “\u2068MoveDst‹U+202E›\u2069”.");
     expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
 
     // 6b. (C) Live app-gone closes open Consent sheet cleanly!
@@ -1241,8 +1241,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         note: document.querySelector('.consent-folder-note')?.textContent ?? "",
         btn: [...document.querySelectorAll('dialog[open] .sheet-actions button')][1]?.textContent ?? "",
       })`);
-      expect(info.note).toBe("“Allow in My Atoms” lets it do this with everything in My Atoms, now and later.");
-      expect(info.btn).toBe("Allow in My Atoms");
+      expect(info.note).toBe("“Allow in \u2068My Atoms\u2069” lets it do this with everything in My Atoms, now and later.");
+      expect(info.btn).toBe("Allow in \u2068My Atoms\u2069");
       expect(info.note).not.toContain(adminDir);
       expect(info.btn).not.toContain(adminDir);
     } finally {

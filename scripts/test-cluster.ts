@@ -42,6 +42,26 @@ async function runChecked(cmd: string[]): Promise<{ code: number; stdout: string
   return { code, stdout, stderr };
 }
 
+/**
+ * Runs each test file in a process of its own, one after the other, and answers the first exit
+ * code that is not 0. In Bun 1.5.0 a query of `Bun.SQL` in the second file of one process is
+ * never answered when the files have modules of their own (`--isolate=modules`).
+ */
+async function runEach(targets: string[], env: NodeJS.ProcessEnv, started: (proc: ReturnType<typeof Bun.spawn>) => void): Promise<number> {
+  const failed: string[] = [];
+  let code = 0;
+  for (const target of targets) {
+    const proc = Bun.spawn(["bun", "run", "test", target], { stdout: "inherit", stderr: "inherit", env });
+    started(proc);
+    const exited = await proc.exited;
+    if (exited === 0) continue;
+    failed.push(target);
+    code ||= exited;
+  }
+  if (failed.length > 0) console.error(`Failed: ${failed.join(", ")}`);
+  return code;
+}
+
 async function main(): Promise<void> {
   const extraArgs = process.argv.slice(2);
   const testTargets =
@@ -51,12 +71,7 @@ async function main(): Promise<void> {
 
   // Allow reusing an explicitly provided PostgreSQL URL if the caller already has one running.
   if (process.env.AVIOOS_TEST_POSTGRES && process.env.AVIOOS_TEST_POSTGRES.trim() !== "") {
-    const child = Bun.spawn(["bun", "run", "test", ...testTargets], {
-      stdout: "inherit",
-      stderr: "inherit",
-      env: { ...process.env, AVIOOS_TEST_CLUSTER: "1" },
-    });
-    process.exit(await child.exited);
+    process.exit(await runEach(testTargets, { ...process.env, AVIOOS_TEST_CLUSTER: "1" }, () => {}));
   }
 
   const dockerCheck = await runChecked(["docker", "info", "--format", "{{.ServerVersion}}"]);
@@ -160,17 +175,8 @@ async function main(): Promise<void> {
         if (logs.stderr.trim()) console.error(logs.stderr.trim());
         exitCode = 1;
       } else {
-        const testProc = Bun.spawn(["bun", "run", "test", ...testTargets], {
-          stdout: "inherit",
-          stderr: "inherit",
-          env: {
-            ...process.env,
-            AVIOOS_TEST_POSTGRES: pgUrl,
-            AVIOOS_TEST_CLUSTER: "1",
-          },
-        });
-        activeTestProc = testProc;
-        exitCode = await testProc.exited;
+        const env = { ...process.env, AVIOOS_TEST_POSTGRES: pgUrl, AVIOOS_TEST_CLUSTER: "1" };
+        exitCode = await runEach(testTargets, env, proc => (activeTestProc = proc));
         activeTestProc = null;
       }
     }
