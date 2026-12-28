@@ -635,13 +635,16 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const orig = window.fetch.bind(window);
         window.__origUndoFetch = orig;
         window.__undoMode = "hold-children";
-        window.__releaseUndoChildren = null;
+        // Only what is asked after Undo is held, all of it: the live update of the move to the Bin asks for the folder too.
+        window.__undoAsked = false;
+        window.__heldChildren = [];
         window.__releaseUndoPost = null;
         window.fetch = (input, init) => {
           const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           const m = (init?.method ?? "GET").toUpperCase();
-          if (window.__undoMode === "hold-children" && m === "GET" && u.includes(${JSON.stringify(`/api/v1/atoms/${w.work}/children`)})) {
-            return new Promise(resolve => { window.__releaseUndoChildren = () => resolve(orig(input, init)); });
+          if (m === "POST" && u.endsWith("/undo")) window.__undoAsked = true;
+          if (window.__undoMode === "hold-children" && window.__undoAsked && m === "GET" && u.includes(${JSON.stringify(`/api/v1/atoms/${w.work}/children`)})) {
+            return new Promise(resolve => { window.__heldChildren.push(() => resolve(orig(input, init))); });
           }
           if (window.__undoMode === "hold-undo" && m === "POST" && u.endsWith("/undo")) {
             return new Promise(resolve => { window.__releaseUndoPost = () => resolve(orig(input, init)); });
@@ -656,10 +659,10 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       })()`);
       expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
       expect(await clickWhen(page!, `document.querySelector('.bin-toast .bin-toast-undo')`, { focus: true })).toBe(true);
-      expect(await page!.until(`typeof window.__releaseUndoChildren === "function"`)).toBe(true);
+      expect(await page!.until(`window.__heldChildren.length > 0 && document.querySelector(".bin-toast") === null`)).toBe(true);
       await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
-      await page!.evaluate(`const r = window.__releaseUndoChildren; window.__releaseUndoChildren = null; r();`);
+      await page!.evaluate(`window.__undoMode = "normal"; for (const answer of window.__heldChildren) answer();`);
       expect(await page!.until(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.shopping)}`)).toBe(true);
 
       await page!.evaluate(`window.__undoMode = "hold-undo"; window.__releaseUndoPost = null;`);
