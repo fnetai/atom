@@ -226,7 +226,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
 
     // 3. Open agent detail page `/you/agents/<id>`, test blur/beforeprint/pagehide/⌘K wipe triggers on New key.
     expect(await clickWhen(p, `document.querySelector(".you-agent-item .ld-link-row")`)).toBe(true);
-    expect(await p.until(`location.pathname.startsWith("/you/agents/") && document.querySelector(".agent-title") !== null`)).toBe(true);
+    expect(await p.until(`location.pathname.startsWith("/you/agents/") && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
     const agentId = (await p.evaluate<string>(`location.pathname`)).slice("/you/agents/".length);
     expect(await p.evaluate<string>(`document.title`)).toBe("Code Agent – You – avioos");
 
@@ -645,6 +645,123 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(sheet.body).not.toContain("these agents");
     } finally {
       await apiReq("DELETE", `/api/v1/me/agents/${soloRes.data.id}`, { cookie: aliceCookie, guard: aliceGuard });
+    }
+  }, 60_000);
+
+  test("UX22 AG4: You › agent stays inside ListDetail at 1440/820, uses Who works for you Back on phone, and wipes revealed key on section switch", async () => {
+    const p = page!;
+    const agRes = await apiReq("POST", "/api/v1/me/agents", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: {
+        name: "Detail Layout Agent",
+        permissions: ["atom.get", "atom.list"],
+        atoms: [aliceDir],
+        until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        key_name: "k",
+        current: ALICE.password,
+      },
+    });
+    expect(agRes.status).toBe(201);
+    const agId = String(agRes.data.id);
+    const ag2Res = await apiReq("POST", "/api/v1/me/agents", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: {
+        name: "Sibling Layout Agent",
+        permissions: ["atom.get", "atom.list"],
+        atoms: [aliceDir],
+        until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        key_name: "k2",
+        current: ALICE.password,
+      },
+    });
+    expect(ag2Res.status).toBe(201);
+    const ag2Id = String(ag2Res.data.id);
+    try {
+      await browserSignIn(p, ALICE);
+      // Compare exact detail title left edge across /you/account and /you/agents/<id> at 1440 and 820.
+      for (const w of [1440, 820]) {
+        await resize(p, w, 900, false, "light");
+        await p.go(`${origin}/you/account`);
+        expect(await p.until(`document.querySelector(".ld-list-pane") !== null && document.querySelector(".ld-detail-title") !== null`)).toBe(true);
+        const refRect = await p.evaluate<{ left: number; top: number }>(`(() => {
+          const r = document.querySelector(".ld-detail-title").getBoundingClientRect();
+          return { left: r.left, top: r.top };
+        })()`);
+
+        await p.go(`${origin}/you/agents/${agId}`);
+        expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+        const agInfo = await p.evaluate<{ hasList: boolean; current: string; titleLeft: number; titleTop: number; hasSignOut: boolean }>(`(() => {
+          const list = document.querySelector(".ld-list-pane");
+          const cur = list?.querySelector('[aria-current="page"]')?.textContent ?? "";
+          const title = document.querySelector(".agent-page .ld-detail-title");
+          const r = title?.getBoundingClientRect() ?? { left: -999, top: -999 };
+          return {
+            hasList: Boolean(list),
+            current: cur,
+            titleLeft: r.left,
+            titleTop: r.top,
+            hasSignOut: Boolean(list?.textContent?.includes("Sign out")),
+          };
+        })()`);
+        expect([w, agInfo.hasList, agInfo.hasSignOut, agInfo.current.includes("Who works for you")]).toEqual([w, true, true, true]);
+        expect(Math.abs(agInfo.titleLeft - refRect.left)).toBeLessThanOrEqual(32);
+        expect(Math.abs(agInfo.titleTop - refRect.top)).toBeLessThanOrEqual(4);
+
+        // Clicking "Who works for you" in the left list returns to /you/agents.
+        expect(await clickWhen(p, `document.querySelector('.ld-list-pane [data-entry-id="agents"]')`)).toBe(true);
+        expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+      }
+
+      // One-time key wipe when switching to another agent beside it.
+      await resize(p, 1440, 900, false, "light");
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === ${JSON.stringify(AGENT_WORDS.newKeyButton)})`)).toBe(true);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-new-key-name") !== null`)).toBe(true);
+      await setInput(p, "dialog[open] #agent-new-key-name", "SiblingWipeKey");
+      await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+      await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-revealed-key") !== null`)).toBe(true);
+      const siblingToken = await p.evaluate<string>(`document.querySelector("dialog[open] #agent-revealed-key").value`);
+      expect(siblingToken.length).toBeGreaterThan(10);
+      await p.evaluate(`window.__siblingWipeTa = document.querySelector("dialog[open] #agent-revealed-key")`);
+      await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1 }, "", "/you/agents/${ag2Id}"); dispatchEvent(new PopStateEvent("popstate", { state: history.state }));`);
+      expect(await p.until(`location.pathname === "/you/agents/${ag2Id}" && document.querySelector("#agent-revealed-key") === null && document.querySelector(".agent-page .ld-detail-title")?.textContent?.includes("Sibling Layout Agent")`)).toBe(true);
+      expect(await p.evaluate<string>(`window.__siblingWipeTa.value`)).toBe("");
+      expect(await p.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(siblingToken)})`)).toBe(false);
+
+      // One-time key wipe when switching to another section in You's list.
+      await resize(p, 1440, 900, false, "light");
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === ${JSON.stringify(AGENT_WORDS.newKeyButton)})`)).toBe(true);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-new-key-name") !== null`)).toBe(true);
+      await setInput(p, "dialog[open] #agent-new-key-name", "SwitchWipeKey");
+      await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+      await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-revealed-key") !== null`)).toBe(true);
+      const token = await p.evaluate<string>(`document.querySelector("dialog[open] #agent-revealed-key").value`);
+      expect(token.length).toBeGreaterThan(10);
+      await p.evaluate(`window.__switchWipeTa = document.querySelector("dialog[open] #agent-revealed-key")`);
+      // Simulate switching section directly via popstate while the key is revealed.
+      await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1 }, "", "/you/account"); dispatchEvent(new PopStateEvent("popstate", { state: history.state }));`);
+      expect(await p.until(`location.pathname === "/you/account" && document.querySelector("#agent-revealed-key") === null`)).toBe(true);
+      expect(await p.evaluate<string>(`window.__switchWipeTa.value`)).toBe("");
+      expect(await p.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(token)})`)).toBe(false);
+
+      // Phone: Back says "Who works for you" and steps back to /you/agents.
+      await resize(p, 390, 844, true, "light");
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      const backLabel = await p.evaluate<string>(`document.querySelector(".top-bar .back-label")?.textContent?.trim() ?? ""`);
+      expect(backLabel).toBe("Who works for you");
+      expect(await clickWhen(p, `document.querySelector(".top-bar .back")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
+    } finally {
+      await apiReq("DELETE", `/api/v1/me/agents/${ag2Id}`, { cookie: aliceCookie, guard: aliceGuard });
+      await apiReq("DELETE", `/api/v1/me/agents/${agId}`, { cookie: aliceCookie, guard: aliceGuard });
     }
   }, 60_000);
 

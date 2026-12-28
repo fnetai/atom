@@ -3,7 +3,7 @@
 // Preserves `/you/agents/<id>` for one agent's page.
 
 import type { ComponentType } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go, replaceView, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
@@ -23,9 +23,9 @@ import { isFolder } from "../kinds";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
-import { me, notice, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
+import { me, notice, openFind, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
 import { Badge } from "../ui/badge";
-import { ActivityIcon, Avatar, Banner, Button, Chevron, Pane, Section, SettingsIcon, Waiting } from "../ui/components";
+import { ActivityIcon, Avatar, Banner, Button, Chevron, Section, SettingsIcon, TopBar, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { AgentIcon } from "../ui/agent-icon";
@@ -250,11 +250,11 @@ function LazyAgentDetail({ id }: { id: string }) {
   if (Comp !== null) return <Comp key={id} id={id} />;
   if (failed) {
     return (
-      <Pane id={`you:agent:${id}`} label="Agent" main print>
+      <div class="agent-page">
         <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
           {NETWORK_FAILED}
         </Banner>
-      </Pane>
+      </div>
     );
   }
   return <Waiting />;
@@ -422,14 +422,13 @@ function AddPasskeySheet({ onClose, onAdded }: { onClose: () => void; onAdded: (
 }
 
 export function You() {
-  const selectedAgent = youAgent.value;
-  if (selectedAgent !== null) return <LazyAgentDetail key={selectedAgent} id={selectedAgent} />;
   return <YouPlaces />;
 }
 
 function YouPlaces() {
   const wide = sideBar.value;
-  const selected = youEntry.value;
+  const selectedAgent = youAgent.value;
+  const selected = selectedAgent !== null ? "agents" : youEntry.value;
   const user = me.value;
   const noticeVal = notice.value;
   const agents = myAgentsList.value;
@@ -458,6 +457,13 @@ function YouPlaces() {
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [extendingAgent, setExtendingAgent] = useState<AgentSummary | null>(null);
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
+
+  // Wipe any revealed one-time key synchronously whenever the user switches You section or agent.
+  useLayoutEffect(() => {
+    setRevealedKey(null);
+    const el = document.querySelector<HTMLTextAreaElement>("#agent-revealed-key");
+    if (el !== null) el.value = "";
+  }, [selected, selectedAgent]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -807,8 +813,12 @@ function YouPlaces() {
       failed: agentsFailed,
       onRetry: () => void loadMyAgents(false),
       sentence: "An agent is a program that reads and changes atoms for you. It reaches only what you gave it, and you can stop it at any time.",
-      renderDetail: () => (
-        <>
+      ownDetailHead: selectedAgent !== null,
+      renderDetail: () =>
+        selectedAgent !== null ? (
+          <LazyAgentDetail key={selectedAgent} id={selectedAgent} />
+        ) : (
+          <>
           <div class="ld-actions">
             <Button
               kind="primary"
@@ -876,8 +886,8 @@ function YouPlaces() {
               })}
             </ul>
           )}
-        </>
-      ),
+          </>
+        ),
     },
     {
       id: "shares",
@@ -996,7 +1006,24 @@ function YouPlaces() {
             ? replaceView({ place: "you", entry: id, agent: null }, {}, false)
             : go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")
         }
-        onBackToList={() => up({ place: "you", entry: null, agent: null }, true)}
+        onBackToList={() =>
+          selectedAgent !== null
+            ? up({ place: "you", entry: "agents", agent: null }, true)
+            : up({ place: "you", entry: null, agent: null }, true)
+        }
+        phoneDetailTopBar={
+          selectedAgent !== null
+            ? () => (
+                <TopBar
+                  title=""
+                  heading={false}
+                  quiet
+                  back={{ label: "Who works for you", onClick: () => up({ place: "you", entry: "agents", agent: null }, true) }}
+                  search={openFind}
+                />
+              )
+            : undefined
+        }
         phoneFooter={phoneFooter}
         listFooter={
           <div class="you-sign-out">

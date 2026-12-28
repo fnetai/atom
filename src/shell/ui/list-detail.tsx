@@ -44,6 +44,8 @@ export interface ListDetailEntry<K extends string> {
   trailingAction?: ComponentChildren;
   /** Accessible label for the child `<ul>` of a group entry. */
   groupLabel?: string;
+  /** When true, `renderDetail` renders its own `.ld-detail-head` and title. */
+  ownDetailHead?: boolean;
   renderDetail: () => ComponentChildren;
 }
 
@@ -248,7 +250,7 @@ export function ListDetail<K extends string>({
   };
 
   const focusDetail = () => {
-    detailTitleRef.current?.focus({ preventScroll: true });
+    (detailTitleRef.current ?? detailRef.current?.querySelector<HTMLElement>(".ld-detail-title"))?.focus({ preventScroll: true });
   };
 
   const selectEntry = (id: K, replace = false) => {
@@ -376,7 +378,7 @@ export function ListDetail<K extends string>({
         >
           <div class="ld-detail-inner" data-ld-detail={active.id} ref={detailRef}>
             {topBanner}
-            {phoneTitleInBody ? (
+            {active.ownDetailHead ? null : phoneTitleInBody ? (
               renderDetailHead(active, true)
             ) : renderHead !== undefined ? (
               renderHead(active)
@@ -617,7 +619,7 @@ export function ListDetail<K extends string>({
           {active !== null ? (
             <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
-              {renderDetailHead(active, false)}
+              {active.ownDetailHead ? null : renderDetailHead(active, false)}
               {renderDetailBody(active)}
             </div>
           ) : detailEmpty !== undefined ? (

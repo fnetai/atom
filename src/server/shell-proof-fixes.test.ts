@@ -667,14 +667,14 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.press("Cancel")).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed" + uniform row style & height across all groups.
+    // MK7 & UX10: open … options menu on desktop -> separate Bin group + "Order by Last changed" + uniform item style & height across all groups.
     expect(await clickWhen(page, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
-    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+    expect(await page.until(`document.querySelector('.atom-menu[role="menu"]') !== null`)).toBe(true);
     let desktopRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
     expect(
       await waitUntil(async () => {
         desktopRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
-          const rows = [...document.querySelectorAll("dialog[open] .row")];
+          const rows = [...document.querySelectorAll('.atom-menu[role="menu"] [role="menuitem"], .atom-menu[role="menu"] [role="menuitemradio"]')];
           return {
             colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
             heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
@@ -685,15 +685,16 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         return desktopRowStyles.count >= 4 && desktopRowStyles.heights.every(h => h > 0);
       }),
     ).toBe(true);
-    const optsText = await page.evaluate<string>(`document.querySelector("dialog[open]")?.textContent ?? ""`);
+    const optsText = await page.evaluate<string>(`document.querySelector('.atom-menu[role="menu"]')?.textContent ?? ""`);
     expect(optsText).toContain("Last changed");
     // In Explorer with the tree open, Bin already stands on the page so Options omits it.
-    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') === null`)).toBe(true);
+    expect(await page.evaluate<boolean>(`[...document.querySelectorAll('.atom-menu[role="menu"] [role="menuitem"]')].some(el => el.textContent?.trim() === "Bin")`)).toBe(false);
     expect(desktopRowStyles.hasActionClass).toBe(false);
     expect(desktopRowStyles.colors.length).toBe(1);
     expect(desktopRowStyles.heights.length).toBe(1);
-    await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
-    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    expect(await page.until(`document.querySelector('.atom-menu[role="menu"]') === null`)).toBe(true);
 
     // FL16 & SH22: click Tasks.md in Explorer -> check GFM task list has list-style-type: none in read AND split preview, and Tasks.md appears in Home Carry on!
     expect(
@@ -860,21 +861,21 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     await resize(page, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     await page.go(`${origin}/atoms/${adaDir}`);
     expect(await clickWhen(page, `document.querySelector(".atoms-phone-list .phone-atom-row") !== null ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
-    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
-    await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
-    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await page.until(`document.querySelector("dialog.atom-phone-sheet[open]") !== null`)).toBe(true);
+    expect(await page.evaluate<boolean>(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] .atom-phone-sheet-row')].some(el => el.textContent?.trim() === "Bin")`)).toBe(false);
+    await page.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-cancel, dialog.atom-phone-sheet[open] button[aria-label="Close"]')?.click() || document.querySelector("dialog.atom-phone-sheet[open]")?.close()`);
+    expect(await page.until(`document.querySelector("dialog.atom-phone-sheet[open]") === null`)).toBe(true);
 
     await page.go(`${origin}/atoms/${subFolderId}`);
     expect(await clickWhen(page, `document.body.textContent.includes("Inside.md") ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
-    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(true);
-    // Phone options sheet: Select, About, and Show system atoms all share one uniform row style and height.
+    expect(await page.until(`document.querySelector("dialog.atom-phone-sheet[open]") !== null`)).toBe(true);
+    expect(await page.evaluate<boolean>(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] .atom-phone-sheet-row')].some(el => el.textContent?.trim() === "Bin")`)).toBe(true);
+    // Phone options action sheet: Select, Info, and Show system atoms all share one uniform item style and height.
     let phoneRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
     expect(
       await waitUntil(async () => {
         phoneRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
-          const rows = [...document.querySelectorAll("dialog[open] .row")];
+          const rows = [...document.querySelectorAll('dialog.atom-phone-sheet[open] .atom-phone-sheet-row')];
           return {
             colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
             heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
@@ -889,8 +890,8 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(phoneRowStyles.hasActionClass).toBe(false);
     expect(phoneRowStyles.colors.length).toBe(1);
     expect(phoneRowStyles.heights.length).toBe(1);
-    await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
-    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    await page.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-cancel, dialog.atom-phone-sheet[open] button[aria-label="Close"]')?.click() || document.querySelector("dialog.atom-phone-sheet[open]")?.close()`);
+    expect(await page.until(`document.querySelector("dialog.atom-phone-sheet[open]") === null`)).toBe(true);
 
     // Restore desktop viewport for stale-build tests.
     await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);

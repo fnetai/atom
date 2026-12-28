@@ -21,9 +21,9 @@ import {
   type AgentDetail as AgentDetailData,
 } from "../agents-data";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
-import { me, notice, openFind, youAgent, youAgentTitle } from "../state";
+import { me, notice, youAgent, youAgentTitle } from "../state";
 import { Badge } from "../ui/badge";
-import { Banner, Button, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, List, Section, Waiting } from "../ui/components";
 import { AgentIcon } from "../ui/agent-icon";
 import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
@@ -224,33 +224,29 @@ export function AgentDetailView({ id }: { id: string }) {
 
   const stopped = agent !== null && agent.stopped !== null;
   const expiring = agent !== null && !stopped && isExpiringWithinDays(agent.until);
+  const TitleTag = wide ? "h2" : "h1";
 
   return (
     <>
-      <TopBar
-        title={agent ? <bdi dir="auto">{plainShown(agent.name)}</bdi> : "Agent"}
-        heading={false}
-        back={{ label: "You", onClick: () => up({ place: "you", entry: "agents", agent: null }, true) }}
-        search={wide ? undefined : openFind}
-      />
-      <LiveBanner />
-      <Pane id={`you:agent:${id}`} label={agent ? plainShown(agent.name) : "Agent"} main print>
-        <div class="agent-page">
+      <div class="agent-page">
           {loading ? (
             <Waiting />
           ) : error && agent === null ? (
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => void refresh(false) }}>
-              {error}
-            </Banner>
+            <>
+              {!wide ? <h1 class="ld-detail-title" tabindex={-1}>Agent</h1> : null}
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => void refresh(false) }}>
+                {error}
+              </Banner>
+            </>
           ) : agent !== null ? (
             <>
               {error ? <Banner tone="failure">{error}</Banner> : null}
-              <div class="agent-head">
-                <div class="agent-head-row">
+              <div class="ld-detail-head">
+                <div class="ld-detail-title-row">
                   <AgentIcon />
-                  <h1 class="agent-title" tabindex={-1}>
+                  <TitleTag class="ld-detail-title" tabindex={-1}>
                     <bdi dir="auto">{plainShown(agent.name)}</bdi>
-                  </h1>
+                  </TitleTag>
                   <Badge tone={stopped ? "quiet" : expiring ? "notice" : "strong"} padded class="agent-pill">
                     {stopped
                       ? AGENT_WORDS.statusStopped
@@ -370,8 +366,7 @@ export function AgentDetailView({ id }: { id: string }) {
               </div>
             </>
           ) : null}
-        </div>
-      </Pane>
+      </div>
 
       {editing && agent ? (
         <EditAgentSheet
