@@ -303,7 +303,7 @@
 .side-you {
   width: 100%;
   min-height: var(--touch);
-  padding: 0 calc((var(--touch) - var(--space-6)) / 2);
+  padding: 0 calc((var(--touch) - var(--icon)) / 2);
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;
@@ -319,6 +319,11 @@
 }
 .side-you .avatar {
   flex: none;
+}
+.side-bar:not(.rail) .side-you .avatar {
+  width: var(--space-5);
+  height: var(--space-5);
+  margin-inline: calc((var(--icon) - var(--space-5)) / 2);
 }
 .who {
   flex: 1;

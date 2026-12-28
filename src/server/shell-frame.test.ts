@@ -482,13 +482,52 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.evaluate(`document.querySelector(".side-you").click()`);
     expect(await page!.until(`location.pathname === "/you" && document.querySelector(".side-you").getAttribute("aria-current") === "page"`)).toBe(true);
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).toContain(ink.accent);
+    expect(await page!.evaluate<number>(`Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width)`)).toBe(32);
     // You is drawn, its title taking the focus (UX4), before the button is pressed again.
     expect(await page!.until(`document.querySelector(".you") && document.activeElement?.matches(".top-bar-title")`)).toBe(true);
     await page!.evaluate(`document.querySelector(".side-toggle").focus(); document.querySelector(".side-toggle").click()`);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
+    await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".side-you .avatar")).boxShadow`)).not.toContain(ink.accent);
+    const desktopAlign = await page!.evaluate<{ delta: number; avatarW: number }>(`(() => {
+      const who = document.querySelector(".side-you .who").getBoundingClientRect().left;
+      const settings = document.querySelector(".side-settings .side-place-label").getBoundingClientRect().left;
+      const avatarW = Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width);
+      return { delta: Math.abs(who - settings), avatarW };
+    })()`);
+    expect(desktopAlign.delta).toBeLessThanOrEqual(0.5);
+    expect(desktopAlign.avatarW).toBe(24);
     await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`);
     expect(await box(".side-toggle")).toEqual(where);
+  }, 30_000);
+
+  test("open sidebar aligns the person's name with Settings on touch screens", async () => {
+    const touchPage = await openChrome(chrome!);
+    try {
+      await resize(touchPage, { width: 1024, height: 768, mobile: true }, `innerWidth === 1024`);
+      await touchPage.go(`${origin}/`);
+      expect(await shellReady(touchPage)).toBe(true);
+      if (await touchPage.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+        await showPasswordSignIn(touchPage);
+        await touchPage.evaluate(`(() => {
+          const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+          set(document.querySelector('.sign-in input[name="name"]'), ${JSON.stringify(ADMIN.name)});
+          set(document.querySelector('.sign-in input[name="password"]'), ${JSON.stringify(ADMIN.password)});
+          document.querySelector('.sign-in button[type="submit"]').click();
+        })()`);
+      }
+      expect(await touchPage.until(`document.querySelector(".side-bar:not(.rail) .side-you .who") !== null && document.querySelector(".side-settings .side-place-label") !== null`)).toBe(true);
+      const touchAlign = await touchPage.evaluate<{ delta: number; avatarW: number }>(`(() => {
+        const who = document.querySelector(".side-you .who").getBoundingClientRect().left;
+        const settings = document.querySelector(".side-settings .side-place-label").getBoundingClientRect().left;
+        const avatarW = Math.round(document.querySelector(".side-you .avatar").getBoundingClientRect().width);
+        return { delta: Math.abs(who - settings), avatarW };
+      })()`);
+      expect(touchAlign.delta).toBeLessThanOrEqual(0.5);
+      expect(touchAlign.avatarW).toBe(24);
+    } finally {
+      await touchPage.close();
+    }
   }, 30_000);
 
   test("UX21 a hint names what a press would do now: on keyboard focus at once, on hover after a rest, from one control to the next at once; a press or Escape hides it; the rail never opens by hovering", async () => {
