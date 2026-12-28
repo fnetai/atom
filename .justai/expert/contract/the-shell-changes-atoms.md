@@ -223,7 +223,7 @@ and above the keyboard, `aria-describedby`; MK13's isolation in labels and Banne
 
 ## Related
 
-- `the-shell-for-people.md`: the shell's rules for people, UX1 to UX23
+- `the-shell-for-people.md`: the shell's rules for people, UX1 to UX19; `the-shell-frame.md`: its frame on a wide screen, UX20 to UX23
 - `the-shell-screens.md`: its addresses (SC1, SC2)
 - `the-api.md`: the requests the shell makes, W8's revisions
 - `the-hierarchy.md`: names among siblings, moves, deletes

@@ -1,4 +1,4 @@
-// UX20 to UX22 (the-shell-for-people.md): the frame on a wide screen: it fits the window and each
+// UX20 to UX22 (the-shell-frame.md): the frame on a wide screen: it fits the window and each
 // pane scrolls on its own; the side bar can be made a rail; the way along is read from the
 // leading edge. In a Chrome with no window: in CI the browser must be there; elsewhere, without
 // one, the test is skipped.

@@ -26,7 +26,7 @@ summary: |
   restart (`contract/the-runs-that-wait.md`). The interface, step 7, is well under way: the shell
   and its apps (`contract/the-shell-and-its-apps.md`), its screens — addresses, Sites and ⌘K
   (`contract/the-shell-screens.md`), the shell made for people (`contract/the-shell-for-people.md`,
-  UX1 to UX23, the frame on a wide screen and resizable side panes among them), live updates (`contract/the-live-updates.md`, LV1 to LV10), making, renaming,
+  UX1 to UX19) and its frame on a wide screen with resizable side panes (`contract/the-shell-frame.md`, UX20 to UX23), live updates (`contract/the-live-updates.md`, LV1 to LV10), making, renaming,
   moving and deleting atoms in the shell (`contract/the-shell-changes-atoms.md`, MK1 to MK13),
   and Asks (`contract/the-asks.md`, AS1 to AS14: `context.wait({ ask })`, `/api/v1/me/asks`,
   `/api/v1/runs/<id>/answer`, `watch: { asks: true }`, and Waiting in the shell) and Activity
