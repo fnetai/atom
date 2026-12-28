@@ -1,7 +1,0 @@
-- Waiting, Activity, Sites and Vault now have the same look as You and Settings: on a computer or a tablet the list stands beside what you choose; on a phone one follows the other.
-- On Home, an agent's request offers *Review* and *Don't Allow*. You allow it only in Waiting, once the whole request is there.
-- An opened request says in plain words what it does: where, what kind, and for a changed text the lines that change. The rest is under *Details*, with the raw request.
-- Waiting opens no request by itself. After an answer it says what you answered; on a computer or a tablet also how many wait, with *Next request*.
-- Buttons that answer ignore a press for a moment after an answer, or when the list has just moved, so a double press never answers the next request.
-- If something inside a folder changed after an agent asked to move it, allowing it is refused and nothing is moved.
-- Renaming from a row's menu now says when someone else renamed it meanwhile, instead of writing over their name.

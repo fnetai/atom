@@ -1,6 +1,0 @@
-- A note's properties, the lines between `---` at its top, are now shown as a table above the note and in Information.
-- Fold them away in the reader, and avioos remembers it. Information always shows them.
-- If those lines hold a mistake, avioos says so and still shows the note.
-- Information says how big a file is. Its encoding, content type and SHA-256 are under More.
-- In a narrow Information panel, each name now stands above its value.
-- If you go back to beta.11 and change another preference there, avioos forgets whether Properties was folded.

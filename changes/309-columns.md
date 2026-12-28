@@ -1,3 +1,0 @@
-- With a mouse or trackpad, you can now make each column in Columns wider or narrower: drag the line at its right edge, or select the line and use the arrow keys.
-- Double-click the line (or press Enter) to fit the longest name, and again to go back to the usual width; in a protected folder it goes back to the usual width.
-- Your browser remembers the widths of the first eight columns by their place, not by folder.
