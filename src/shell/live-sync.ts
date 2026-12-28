@@ -270,12 +270,7 @@ export function handleNotice(ev: LiveNotice): void {
     const hitSelf = reset || atomsHit(opened.value.atom.id);
     const hitAtom = hitSelf || way.value.some(a => atomsHit(a.id));
     const hitApps = reset || Boolean(ev.apps);
-    const visit = currentVisit();
-    if (hitAtom || hitApps) {
-      void apps_().then(module => {
-        if (currentVisit() === visit) module.refreshOpened(who, hitAtom, hitApps, hitSelf);
-      });
-    }
+    if (hitAtom || hitApps) void apps_().then(module => module.refreshOpened(who, hitAtom, hitApps, hitSelf));
   }
   if (place.value === "atoms" && (opened.value === null || opened.value.embedded === true)) {
     if (reset || ev.roots) refreshRoots(who);

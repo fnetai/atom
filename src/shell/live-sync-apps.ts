@@ -50,7 +50,12 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
     ]);
     // Re-check state after awaits.
     const still = opened.value;
-    if (me.value?.id !== who || currentVisit() !== visit || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
+    if (me.value?.id !== who || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
+    if (currentVisit() !== visit) {
+      // Only retries when the visit moved while the same file and app stayed open.
+      refreshOpened(who, checkAtom, checkApps, checkSelf);
+      return;
+    }
 
     const closeGoneAtom = async () => {
       // Embedded frame inside Explorer / Open / PhoneRead:
