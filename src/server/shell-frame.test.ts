@@ -506,15 +506,19 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     try {
       await resize(touchPage, { width: 1280, height: 800, mobile: true }, `innerWidth === 1280`);
       await touchPage.go(`${origin}/`);
-      expect(await touchPage.until(shellReady(800))).toBe(true);
+      expect(await touchPage.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
       if (await touchPage.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
         await showPasswordSignIn(touchPage);
         await touchPage.evaluate(`(() => {
-          const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
-          set(document.querySelector('.sign-in input[name="name"]'), ${JSON.stringify(ADMIN.name)});
-          set(document.querySelector('.sign-in input[name="password"]'), ${JSON.stringify(ADMIN.password)});
-          document.querySelector('.sign-in button[type="submit"]').click();
+          const inputs = [...document.querySelectorAll(".sign-in input")];
+          const set = (el, v) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          set(inputs[0], ${JSON.stringify(ADMIN.name)});
+          set(inputs[1], ${JSON.stringify(ADMIN.password)});
         })()`);
+        expect(await touchPage.press("Sign in")).toBe(true);
       }
       expect(await touchPage.until(`document.querySelector(".side-bar:not(.rail) .side-you .who") !== null && document.querySelector(".side-settings .side-place-label") !== null`)).toBe(true);
       await touchPage.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
