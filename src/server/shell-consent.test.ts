@@ -3279,7 +3279,13 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.go(`${origin}/atoms/${docA}`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md ready for unknown-folder Back check");
       await p.evaluate(`(() => {
-        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docC)} }, "", "/atoms/${docC}");
+        history.replaceState({ pos: 0, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docC)} }, "", "/atoms/${docC}");
+        history.pushState({ pos: 1 }, "", "/");
+        history.pushState({ pos: 2, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}");
+      })()`);
+      await p.reload();
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md standalone ready");
+      await p.evaluate(`(() => {
         const orig = window.fetch.bind(window);
         window.__origGammaFetch = orig;
         window.__releaseGammaApps = null;
@@ -3296,7 +3302,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
           return orig(input, init);
         };
       })()`);
-      await p.evaluate(`history.back(); history.forward();`);
+      await p.evaluate(`history.go(-2);`);
       await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseGammaApps === "function" && Boolean(document.querySelector('.app-view .waiting'))`), Boolean, 5000, "Gamma.md waiting with mismatched parent");
       const unknownBack = await p.evaluate<{ label: string; aria: string }>(`({
         label: document.querySelector('.app-view .back')?.textContent?.trim() ?? "",

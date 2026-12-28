@@ -560,6 +560,9 @@ export const cancelOpenings = () => {
   queuedHookCalls = [];
   dispatch({ type: "cancel" });
 };
+export const cancelReopen = () => {
+  if (ownerState.current?.kind === "reopen") cancelOpenings();
+};
 export const closeOpened = () => dispatch({ type: "close-opened" });
 
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
