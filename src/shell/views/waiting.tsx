@@ -1150,7 +1150,6 @@ export default function WaitingView() {
           <TopBar
             title=""
             heading={false}
-            quiet
             back={{ label: backFromHome ? "Home" : "Waiting", onClick: handleBackToList }}
             actions={stopBarActions}
             search={!wide ? openFind : undefined}

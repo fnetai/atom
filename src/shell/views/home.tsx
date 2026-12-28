@@ -61,7 +61,7 @@ function localSinceMs(now = new Date()): number {
 const FOLDER_TYPES = new Set(["atom.folder", "atom.user.directory", "gateway", "registry", "triggers", "vault", "agents", "held", "runs"]);
 
 // Kept separate from kinds.ts so Home's entry chunk stays within the 150 KiB payload budget.
-const carryIconKind = (t: string): "folder" | "markdown" | "data" | "text" | "document" =>
+export const carryIconKind = (t: string): "folder" | "markdown" | "data" | "text" | "document" =>
   FOLDER_TYPES.has(t) || t.endsWith(".folder")
     ? "folder"
     : t === "atom.file.markdown"

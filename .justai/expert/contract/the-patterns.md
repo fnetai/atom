@@ -60,6 +60,7 @@ and records what is **not yet** true.
 Guidance for anyone building a screen (no rule ids; parts are checked in `shell-atoms-views.test.ts`, `shell-frame.test.ts`, `shell-focus-views.test.ts`, `shell-editor.test.ts`, and `shell-places.test.ts`):
 
 1. **Each fact is said once in a view.**
+2. **In a detail, what a person can take back or start again stands under the head, plain; what ends the thing for good stands alone at the foot, in danger.**
 2. **What is usual is not marked.**
 3. **Nothing goes that is the only place where something is said.** A reader of the screen still hears every name.
 

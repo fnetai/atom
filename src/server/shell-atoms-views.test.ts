@@ -2882,21 +2882,30 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         await expectFocus(page!, `document.activeElement?.getAttribute("aria-label") === "More"`);
       }
 
-      // Phone: same bottom action sheet as New and a row's "…".
+      // Phone: same bottom action sheet as New and a row's "…" (radiogroup/radio, no menu role, no Bin icon).
       await setViewport(390, 844, { touch: true });
       await page!.go(`${origin}/atoms/${dir}`);
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
-      const phoneInfo = await page!.evaluate<{ radios: number; checked: string }>(`(() => {
+      const phoneInfo = await page!.evaluate<{ hasMenuRole: boolean; hasRadioGroup: boolean; radios: number; checked: string; binHasIcon: boolean }>(`(() => {
         const dlg = document.querySelector('dialog.atom-phone-sheet[open]');
-        const radios = [...dlg.querySelectorAll('[role="menuitemradio"]')];
+        const radios = [...dlg.querySelectorAll('[role="radio"]')];
+        const binBtn = [...dlg.querySelectorAll('button')].find(b => b.textContent?.trim() === "Bin");
         return {
+          hasMenuRole: dlg.querySelector('[role="menu"]') !== null,
+          hasRadioGroup: dlg.querySelector('[role="radiogroup"]') !== null,
           radios: radios.length,
           checked: radios.find(el => el.getAttribute("aria-checked") === "true")?.textContent?.trim() ?? "",
+          binHasIcon: Boolean(binBtn?.querySelector('.atom-phone-sheet-icon')),
         };
       })()`);
-      expect(phoneInfo.radios).toBe(3);
-      expect(phoneInfo.checked).toContain("Name");
+      expect(phoneInfo).toEqual({
+        hasMenuRole: false,
+        hasRadioGroup: true,
+        radios: 3,
+        checked: expect.stringContaining("Name"),
+        binHasIcon: false,
+      });
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);

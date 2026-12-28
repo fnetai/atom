@@ -273,6 +273,9 @@ function AgentActivityDetailBody({
     bumpAgentsChanged();
     void loadAsks();
     scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, "agents", agent.id));
+    setTimeout(() => {
+      document.querySelector<HTMLElement>(".activity-detail-pane .ld-detail-title")?.focus({ preventScroll: true });
+    });
   };
 
   const isStopped = agent.stopped !== null;
@@ -282,7 +285,7 @@ function AgentActivityDetailBody({
       {trail_usage?.full ? <Banner tone="info">{AGENT_WORDS.trailFullBanner}</Banner> : null}
       {putBackNotice ? <Banner tone={putBackNotice.tone}>{putBackNotice.text}</Banner> : null}
 
-      <div class="agent-actions-row">
+      <div class="ld-actions">
         {agent.is_owner ? (
           <Button kind="plain" onClick={() => go({ place: "you", agent: agent.id })}>
             {AGENT_WORDS.manageInYou}
@@ -290,7 +293,7 @@ function AgentActivityDetailBody({
         ) : null}
         {!isStopped ? (
           <Button
-            kind="danger"
+            kind="plain"
             onClick={() => {
               setStopErr(null);
               setStopOpen(true);

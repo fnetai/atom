@@ -49,7 +49,7 @@ import {
   protectedOpenLabel,
   type ProtectedListed,
 } from "../protected";
-import { asking, atomsOpen, chosenAtom, chosenId, findViewTitle, finding, me, notice, openFind, seeking, way, type AtomSeen } from "../state";
+import { asking, atomsOpen, chosenAtom, chosenId, findViewTitle, finding, me, notice, openFind, seeking, sheetOpener, way, type AtomSeen } from "../state";
 import { AgentIcon } from "../ui/agent-icon";
 import { Banner, Button, IconButton, InfoIcon, List, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
 import { Row } from "../ui/row";
@@ -788,7 +788,10 @@ export function MultiSelectInfoPanel() {
             action="accent"
             onClick={() => {
               if (a.id === "duplicate") void executeDuplicate(targets);
-              else if (a.id === "move") actionDialog.value = { kind: "batch-move", targets };
+              else if (a.id === "move") {
+                sheetOpener.current = null;
+                actionDialog.value = { kind: "batch-move", targets };
+              }
             }}
           />
         ))}

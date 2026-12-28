@@ -1081,6 +1081,31 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       expect(await p.until(`document.querySelector('.vault-list-pane [data-entry-id="${page2Name}"][aria-current]') !== null`)).toBe(true);
       await p.evaluate(`new Promise(done => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(done, 0)), 0)))`);
       expect(await p.evaluate<number>(`document.querySelector(".vault-list-pane").scrollTop`)).toBe(180);
+
+      // D8 / D4: At 768x1024, Vault version rows stay wrapped cleanly without squeezing into 4 narrow lines, and .vault-danger-zone is retired.
+      expect((await apiReq("PUT", "/api/v1/vault/wrap_768_key", { cookie: adminCookie, guard: adminGuard, body: { value: "wrap-768-secret-value", current: ADMIN.password } })).status).toBe(201);
+      try {
+        await setViewport(p, 768, 1024, "light");
+        await p.go(`${origin}/vault/wrap_768_key`);
+        expect(await p.until(`document.querySelector(".vault-ver-row") !== null`)).toBe(true);
+        const vault768 = await p.evaluate<{ hasDangerZone: boolean; hasLdActions: boolean; maxRowHeight: number; actionsBelowInfo: boolean }>(`(() => {
+          const row = document.querySelector(".vault-ver-row");
+          const info = row.querySelector(".vault-ver-info").getBoundingClientRect();
+          const actions = row.querySelector(".vault-ver-actions").getBoundingClientRect();
+          return {
+            hasDangerZone: document.querySelector(".vault-danger-zone") !== null,
+            hasLdActions: document.querySelector(".vault-stack .ld-actions .button.danger") !== null,
+            maxRowHeight: Math.round(row.getBoundingClientRect().height),
+            actionsBelowInfo: actions.top >= info.bottom - 1,
+          };
+        })()`);
+        expect(vault768.hasDangerZone).toBe(false);
+        expect(vault768.hasLdActions).toBe(true);
+        expect(vault768.actionsBelowInfo).toBe(true);
+        expect(vault768.maxRowHeight).toBeLessThanOrEqual(160);
+      } finally {
+        await apiReq("DELETE", "/api/v1/vault/wrap_768_key", { cookie: adminCookie, guard: adminGuard, body: { current: ADMIN.password } });
+      }
     } finally {
       await p.close();
       await atom!.kernel.transaction(async tx => {

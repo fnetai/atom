@@ -788,11 +788,35 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(viewerText).not.toContain("Resume trigger");
     expect(viewerText).not.toContain("Remove trigger");
 
-    // 3. Back as Admin: Pause -> Resume -> Remove via destructive Sheet (focus="cancel", non-submit danger button).
+    // 3. Back as Admin: Pause (keeps focus while busy, no real disabled) -> Resume -> Remove via destructive Sheet.
     await browserSignIn(page, ADMIN);
     await page.go(`${origin}/activity/triggers/${starId}`);
     expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Pause trigger")`)).toBe(true);
-    expect(await page.press("Pause trigger")).toBe(true);
+    await page.evaluate(`(() => {
+      window.__releasePause = null;
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if ((init?.method ?? "GET").toUpperCase() === "PATCH" && url.includes("/api/v1/atoms/")) {
+          window.fetch = orig;
+          const res = await orig(input, init);
+          await new Promise(r => { window.__releasePause = r; });
+          return res;
+        }
+        return orig(input, init);
+      };
+      const btn = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger");
+      btn.focus();
+      btn.click();
+    })()`);
+    expect(await page.until(`window.__releasePause !== null`)).toBe(true);
+    const pauseBusyInfo = await page.evaluate<{ disabled: boolean; busy: string | null; focusedText: string }>(`({
+      disabled: Boolean([...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger")?.disabled),
+      busy: [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pause trigger")?.getAttribute("aria-busy") ?? null,
+      focusedText: document.activeElement?.textContent?.trim() ?? "",
+    })`);
+    expect(pauseBusyInfo).toEqual({ disabled: false, busy: "true", focusedText: "Pause trigger" });
+    await page.evaluate(`window.__releasePause(); window.__releasePause = null;`);
     expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Resume trigger") && document.querySelector(".activity-status-line")?.textContent.includes("Paused")`)).toBe(true);
     expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Trigger paused.");
 
@@ -877,18 +901,18 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector("#activity-tab-runs").click()`);
     expect(await page.until(`location.pathname === "/activity" && !document.querySelector(".activity-filter-bar")`)).toBe(true);
 
-    // 5. Offline deep link keeps `/activity/runs/<id>` with failure banner and "Try again", recovering when online (AC12, UX5).
+    // 5. Blocked run request keeps `/activity/runs/<id>` with failure banner and "Try again", keeping live connected (AC12, UX5).
     const retryRunId = await startRunAt("plain-wait");
     await page.send("Network.enable");
-    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await page.send("Network.setBlockedURLs", { urls: [`*/api/v1/activity/runs/${retryRunId}*`] });
     try {
       await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
       expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
     } finally {
-      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await page.send("Network.setBlockedURLs", { urls: [] });
     }
     expect(await page.press("Try again")).toBe(true);
-    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".ld-detail-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".ld-detail-title") && document.querySelector(".ld-detail-title").textContent.includes("plain-wait")`)).toBe(true);
 
     // 6. Live admin demotion while viewing /activity/processes (403 on passive refresh) silently redirects to /activity and hides Processes (AC12).
     // Promote VIEWER temporarily to administrator, sign in as VIEWER, open /activity/processes, then demote VIEWER live!

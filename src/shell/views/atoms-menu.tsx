@@ -594,7 +594,7 @@ export function AtomsOptionsSheet({
         { id: "order-kind", label: orderLabel("kind", "Kind"), radio: true, checked: order.by === "kind", onSelect: () => changeOrder("kind") },
       ],
     },
-    ...(onBin ? [{ id: "bin", items: [{ id: "open-bin", label: "Bin", icon: <BinIcon />, onSelect: onBin }] }] : []),
+    ...(onBin ? [{ id: "bin", items: [{ id: "open-bin", label: "Bin", icon: wide ? <BinIcon /> : undefined, onSelect: onBin }] }] : []),
     { id: "options", items: optionItems },
   ];
   return (

@@ -366,7 +366,6 @@ export function ListDetail<K extends string>({
         <TopBar
           title={phoneTitleInBody ? "" : (active.titleContent ?? active.title)}
           heading={!phoneTitleInBody}
-          quiet={phoneTitleInBody}
           back={{ label: placeTitle, onClick: onBackToList }}
           search={openFind}
         />

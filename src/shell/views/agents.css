@@ -70,25 +70,6 @@
   flex: none;
   color: var(--accent-ink);
 }
-.agent-page .ld-card,
-.agent-page .list.inset {
-  background: var(--pane);
-}
-
-.agent-back {
-  align-self: flex-start;
-}
-
-.agent-back .button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding-inline-start: 0;
-}
-
-.agent-back .chevron {
-  color: currentColor;
-}
 
 .agent-desc,
 .agent-meta,
@@ -100,7 +81,7 @@
 }
 
 .agent-card {
-  background: var(--pane);
+  background: var(--ground);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
@@ -122,23 +103,6 @@
 
 .agent-card .agent-sheet-heading {
   padding-top: var(--space-2);
-}
-
-.agent-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding-top: var(--space-2);
-}
-
-.agent-foot-danger {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  padding-top: var(--space-2);
-  border-top: var(--hairline) solid var(--line);
 }
 
 .agent-sheet-fields {

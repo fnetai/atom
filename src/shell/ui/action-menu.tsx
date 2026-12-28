@@ -485,7 +485,7 @@ function PhoneActionMenu({
               <Fragment key={item.id}>
                 <button
                   type="button"
-                  role={item.radio ? "menuitemradio" : item.checked !== undefined ? "checkbox" : undefined}
+                  role={item.radio ? "radio" : item.checked !== undefined ? "checkbox" : undefined}
                   aria-checked={item.radio || item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
                   aria-disabled={item.disabled ? "true" : undefined}
                   class={`atom-phone-sheet-row${item.danger ? " danger" : ""}${item.disabled ? " disabled" : ""}`}
@@ -540,7 +540,7 @@ function PhoneActionMenu({
             );
         });
         return (
-          <div key={group.id} class="atom-phone-sheet-group" role={groupHasRadio ? "menu" : undefined} aria-label={groupHasRadio ? (group.heading ?? label) : undefined}>
+          <div key={group.id} class="atom-phone-sheet-group" role={groupHasRadio ? "radiogroup" : undefined} aria-label={groupHasRadio ? (group.heading ?? label) : undefined}>
             {group.heading ? <h3 class="atom-phone-sheet-heading">{group.heading}</h3> : null}
             {rows}
           </div>

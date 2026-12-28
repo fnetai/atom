@@ -176,7 +176,7 @@ export function TriggerDetail({ item, split }: { item: ActivityTriggerItem; spli
 
         {item.can_edit === true ? (
           <div class="ld-actions">
-            <Button kind="plain" busy={pauseBusy} disabled={pauseBusy} onClick={() => void handleTogglePause()}>
+            <Button kind="plain" busy={pauseBusy} onClick={() => void handleTogglePause()}>
               {item.off ? "Resume trigger" : "Pause trigger"}
             </Button>
           </div>

@@ -216,8 +216,8 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     const byLabel = Object.fromEntries(rows.map(r => [r.name, r]));
     const port = atom!.port;
 
-    // Root `/`: healthy files omit repeated "Files" and version range from configured line, keeping package source and folder once.
-    expect(byLabel["/"]!.configured).toBe("From @sites/web · folder package/dist/app/esm");
+    // Root `/`: healthy files keep asked range when it differs from served version (`^1.0.0` vs `1.2.0`).
+    expect(byLabel["/"]!.configured).toBe("From @sites/web, version 1.0.0 or newer · folder package/dist/app/esm");
     expect(byLabel["/"]!.configured).not.toContain("Files");
     expect(byLabel["/"]!.configured).not.toContain("^1.0.0");
     expect(byLabel["/"]!.live).toContain("Serving version 1.2.0");
@@ -241,8 +241,8 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(byLabel["v1"]!.problem).toBe(false);
     expect(byLabel["v1"]!.href).toBe(`http://alpha.localhost:${port}/api/v1`);
 
-    // `review` nested named flow (`ask`, `^1.0.0`): healthy flow mentions package source once; live line says flow & version in people's words.
-    expect(byLabel["review"]!.configured).toBe("From @sites/api");
+    // `review` nested named flow (`ask`, `^1.0.0`): keeps asked range because `^1.0.0` != literal served `1.0.0`.
+    expect(byLabel["review"]!.configured).toBe("From @sites/api, version 1.0.0 or newer");
     expect(byLabel["review"]!.configured).not.toContain("Ask flow");
     expect(byLabel["review"]!.configured).not.toContain("^1.0.0");
     expect(byLabel["review"]!.configured).not.toContain("ask");

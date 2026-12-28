@@ -480,7 +480,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await p.evaluate(`(() => {
         document.querySelector('button[aria-label="More"]').click();
       })()`);
-      expect(await clickWhen(p, `[...document.querySelectorAll('dialog.atom-phone-sheet [aria-label="Order by"] [role="menuitemradio"]')].find(r => r.textContent?.includes("Last changed"))`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog.atom-phone-sheet [aria-label="Order by"] [role="radio"]')].find(r => r.textContent?.includes("Last changed"))`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.sheet')`), Boolean, 5000, "Phone order sheet closed");
       await nextFrames(p, 2);
       await p.evaluate(`window.scrollTo({ top: 900, behavior: "instant" }); window.dispatchEvent(new Event("scroll"));`);
@@ -515,7 +515,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
 
       // Phone changing order resets window scroll to 0.
       await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
-      expect(await clickWhen(p, `[...document.querySelectorAll('dialog.atom-phone-sheet [aria-label="Order by"] [role="menuitemradio"]')].find(r => r.textContent?.trim().startsWith("Name"))`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog.atom-phone-sheet [aria-label="Order by"] [role="radio"]')].find(r => r.textContent?.trim().startsWith("Name"))`)).toBe(true);
       await waitFor(() => p.evaluate<number>(`window.scrollY`), y => y === 0, 5000, "Phone order change reset window scroll to 0");
       expect(await p.evaluate<number>(`window.scrollY`)).toBe(0);
     } finally {

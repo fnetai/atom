@@ -9,7 +9,7 @@ import { signal } from "@preact/signals";
 export function findViewTitle(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>(
-      ".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-page .ld-detail-title, .main h1.ld-detail-title",
+      ".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main h1.ld-detail-title",
     ) ??
     document.querySelector<HTMLElement>(".main .top-bar-title") ??
     document.querySelector<HTMLElement>(".main .focus-title-btn, .main .focus-title:not(:has(.focus-title-btn))")

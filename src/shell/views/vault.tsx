@@ -234,7 +234,7 @@ function SecretInspector({
         </Section>
       </div>
 
-      <div class="vault-danger-zone">
+      <div class="ld-actions">
         <Button kind="danger" onClick={onDeleteSecret}>
           Delete secret
         </Button>
@@ -500,7 +500,7 @@ export function Vault() {
           </Banner>
         ) : null}
         {state.next !== null ? (
-          <Button kind="quiet" busy={state.loadingMore} disabled={state.loadingMore} onClick={() => void loadMore()}>
+          <Button kind="quiet" busy={state.loadingMore} onClick={() => void loadMore()}>
             Load more
           </Button>
         ) : null}

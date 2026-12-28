@@ -229,17 +229,49 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`location.pathname.startsWith("/you/agents/") && document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
     const agentId = (await p.evaluate<string>(`location.pathname`)).slice("/you/agents/".length);
     expect(await p.evaluate<string>(`document.title`)).toBe("Code Agent – You – avioos");
-    const detailActions = await p.evaluate<{ removeIsDanger: boolean; activityRowTitle: string; activityRowDetail: string }>(`(() => {
-      const removeBtn = [...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent?.includes("Remove "));
+    const detailActions = await p.evaluate<{
+      removeIsDanger: boolean;
+      stopIsPlainUnderHead: boolean;
+      hasOldClasses: boolean;
+      cardBg: string;
+      listBg: string;
+      backWeight: string;
+      activityRowTitle: string;
+      activityRowDetail: string;
+    }>(`(() => {
+      const head = document.querySelector(".agent-page .ld-detail-head");
+      const stopBtn = [...document.querySelectorAll(".agent-page .ld-actions button")].find(b => b.textContent?.includes("Stop "));
+      const removeBtn = [...document.querySelectorAll(".agent-page > .ld-actions button")].find(b => b.textContent?.includes("Remove "));
       const row = document.querySelector('[aria-labelledby="agent-activity-link"] .row');
+      const card = document.querySelector(".agent-page .agent-card");
+      const listCard = document.querySelector(".agent-page .list.inset");
+      const back = document.querySelector(".agent-page .back");
+      const stopAfterHead = Boolean(head && stopBtn && (head.compareDocumentPosition(stopBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       return {
         removeIsDanger: Boolean(removeBtn?.classList.contains("button") && removeBtn?.classList.contains("danger")),
+        stopIsPlainUnderHead: Boolean(stopBtn?.classList.contains("button") && stopBtn?.classList.contains("plain") && stopAfterHead),
+        hasOldClasses: document.querySelector(".agent-foot-danger, .agent-actions-row") !== null,
+        cardBg: card ? getComputedStyle(card).backgroundColor : "",
+        listBg: listCard ? getComputedStyle(listCard).backgroundColor : "",
+        backWeight: back ? getComputedStyle(back).fontWeight : "",
         activityRowTitle: row?.querySelector(".row-title")?.textContent?.trim() ?? "",
         activityRowDetail: row?.querySelector(".row-detail")?.textContent?.trim() ?? "",
       };
     })()`);
-    expect(detailActions).toEqual({
+    expect(detailActions.cardBg).toBe(detailActions.listBg);
+    expect(detailActions.cardBg).not.toBe("rgb(255, 255, 255)");
+    expect({
+      removeIsDanger: detailActions.removeIsDanger,
+      stopIsPlainUnderHead: detailActions.stopIsPlainUnderHead,
+      hasOldClasses: detailActions.hasOldClasses,
+      backWeight: detailActions.backWeight,
+      activityRowTitle: detailActions.activityRowTitle,
+      activityRowDetail: detailActions.activityRowDetail,
+    }).toEqual({
       removeIsDanger: true,
+      stopIsPlainUnderHead: true,
+      hasOldClasses: false,
+      backWeight: "400",
       activityRowTitle: "Open in Activity",
       activityRowDetail: "Changes, requests, and reads",
     });
@@ -288,8 +320,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // 5. Stop agent sheet: focus=cancel, Enter closes WITHOUT stopping; explicit Stop stops it; Start again works with proof.
-    await p.evaluate(`[...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent.includes("Stop")).click()`);
+    // 5. Stop agent sheet: focus=cancel, Enter closes WITHOUT stopping; explicit Stop stops it and focuses Start again; Start again works with proof.
+    await p.evaluate(`[...document.querySelectorAll(".agent-page .ld-actions button")].find(b => b.textContent.includes("Stop")).click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
@@ -297,15 +329,16 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector(".agent-pill").textContent.trim()`)).toBe("Active");
 
-    // Explicit Stop -> Stopped.
-    await p.evaluate(`[...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent.includes("Stop")).click()`);
+    // Explicit Stop -> Stopped, focus moves to Start again (never body).
+    await p.evaluate(`[...document.querySelectorAll(".agent-page .ld-actions button")].find(b => b.textContent.includes("Stop")).click()`);
     expect(await p.until(`document.querySelector('dialog[open] button.danger') !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Start again"`, { label: "Stop focuses Start again" });
 
     // Start again with proof -> Active again!
-    await p.evaluate(`[...document.querySelectorAll(".agent-card button")].find(b => b.textContent.trim() === "Start again").click()`);
+    await p.evaluate(`[...document.querySelectorAll(".agent-page .ld-actions button")].find(b => b.textContent.trim() === "Start again").click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
@@ -467,12 +500,21 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.go(`${origin}/activity/agents/${helperId}`);
     expect(await p.until(`document.querySelector(".ld-detail-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
 
-    // Admin stops Alice's agent via confirmation sheet.
-    expect(await clickWhen(p, `[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop"))`)).toBe(true);
+    // Admin stops Alice's agent via plain Stop button in .ld-actions -> confirmation sheet -> focus moves to title.
+    const adminStopCheck = await p.evaluate<{ isPlain: boolean; hasOldClass: boolean }>(`(() => {
+      const btn = [...document.querySelectorAll(".activity-detail .ld-actions button")].find(b => b.textContent.includes("Stop"));
+      return {
+        isPlain: Boolean(btn?.classList.contains("button") && btn?.classList.contains("plain")),
+        hasOldClass: document.querySelector(".agent-actions-row") !== null,
+      };
+    })()`);
+    expect(adminStopCheck).toEqual({ isPlain: true, hasOldClass: false });
+    expect(await clickWhen(p, `[...document.querySelectorAll(".activity-detail .ld-actions button")].find(b => b.textContent.includes("Stop"))`)).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     await expectFocus(p, `document.activeElement?.textContent?.trim() === "Cancel"`);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".ld-detail-inner .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.matches(".activity-detail-pane .ld-detail-title") === true`, { label: "Activity Stop focuses agent title" });
 
     // Live removal by Alice while Admin views `/activity/agents/${helperId}` steps up calmly to `/activity/agents`!
     expect((await apiReq("DELETE", `/api/v1/me/agents/${helperId}`, { cookie: aliceCookie, guard: aliceGuard })).status).toBe(200);
@@ -710,7 +752,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
           const list = document.querySelector(".ld-list-pane");
           const cur = list?.querySelector('[aria-current="page"]')?.textContent ?? "";
           const title = document.querySelector(".agent-page .ld-detail-title");
-          const back = document.querySelector(".agent-page .agent-back");
+          const back = document.querySelector(".agent-page .back");
           const r = title?.getBoundingClientRect() ?? { left: -999, top: -999 };
           const br = back?.getBoundingClientRect() ?? { top: -999, bottom: -999 };
           return {
@@ -733,19 +775,20 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
         expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
       }
 
-      // Wide screen: title focus once loaded, quiet Back control, Escape in detail, and Enter on highlighted "Who works for you".
+      // Wide screen: fresh load puts focus on "Who works for you" (no blue ring on title); pressing an agent row focuses title.
       await resize(p, 1440, 900, false, "light");
       await p.go(`${origin}/you/agents/${agId}`);
       expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
-      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`);
-      expect(await p.evaluate<string>(`document.querySelector(".agent-back")?.textContent?.trim() ?? ""`)).toBe("Who works for you");
-      expect(await clickWhen(p, `document.querySelector(".agent-back button")`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.getAttribute("data-entry-id") === "agents"`, { label: "Wide fresh load focuses Who works for you" });
+      expect(await p.evaluate<string>(`document.querySelector(".agent-page .back")?.textContent?.trim() ?? ""`)).toBe("Who works for you");
+      expect(await clickWhen(p, `document.querySelector(".agent-page .back")`)).toBe(true);
       expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
       await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${agId}"]') !== null`);
 
-      await p.go(`${origin}/you/agents/${agId}`);
+      // Clicking the agent row focuses its title once loaded.
+      expect(await clickWhen(p, `document.querySelector('[data-agent-id="${agId}"] .ld-link-row')`)).toBe(true);
       expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
-      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`);
+      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`, { label: "Pressing agent row focuses title" });
       await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
@@ -758,6 +801,100 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       expect(await p.until(`location.pathname === "/you/agents" && document.querySelector(".agent-page") === null`)).toBe(true);
       await expectFocus(p, `document.activeElement?.closest('[data-agent-id="${agId}"]') !== null`);
+
+      // Width crossing (1280 -> 390 -> 1280) keeps half-typed New key sheet & revealed key with zero extra GET.
+      await resize(p, 1280, 900, false, "light");
+      await p.go(`${origin}/you/agents/${agId}`);
+      expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
+      const agGetsBefore = await p.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/me/agents/${agId}")).length`);
+      expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === ${JSON.stringify(AGENT_WORDS.newKeyButton)})`)).toBe(true);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-new-key-name") !== null`)).toBe(true);
+      await setInput(p, "dialog[open] #agent-new-key-name", "CrossWidthKey");
+      await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+      await resize(p, 390, 844, true, "light");
+      expect(await p.evaluate<{ name: string; pwLen: number; inDialog: boolean }>(`({
+        name: document.querySelector("dialog[open] #agent-new-key-name")?.value ?? "",
+        pwLen: (document.querySelector("dialog[open] #vault-proof-password")?.value ?? "").length,
+        inDialog: Boolean(document.querySelector("dialog[open]")?.contains(document.activeElement)),
+      })`)).toEqual({ name: "CrossWidthKey", pwLen: ALICE.password.length, inDialog: true });
+      await resize(p, 1280, 900, false, "light");
+      const agGetsAfter = await p.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/me/agents/${agId}")).length`);
+      expect(agGetsAfter).toBe(agGetsBefore);
+      await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-revealed-key") !== null`)).toBe(true);
+      const crossToken = await p.evaluate<string>(`document.querySelector("dialog[open] #agent-revealed-key").value`);
+      expect(crossToken.length).toBeGreaterThan(10);
+      await resize(p, 390, 844, true, "light");
+      expect(await p.evaluate<{ token: string; inDialog: boolean }>(`({
+        token: document.querySelector("dialog[open] #agent-revealed-key")?.value ?? "",
+        inDialog: Boolean(document.querySelector("dialog[open]")?.contains(document.activeElement)),
+      })`)).toEqual({ token: crossToken, inDialog: true });
+      await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
+      expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+      // Failed /me/agents list (503) still renders /you/agents/<id> and Stop button.
+      await resize(p, 1280, 900, false, "light");
+      const { identifier: failListScript } = await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const orig = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if ((init?.method ?? "GET").toUpperCase() === "GET" && new URL(url, location.origin).pathname === "/api/v1/me/agents") {
+              return new Response(JSON.stringify({ error: "store.busy" }), { status: 503, headers: { "content-type": "application/json" } });
+            }
+            return orig(input, init);
+          };
+        })()`,
+      });
+      try {
+        await p.go(`${origin}/you/agents/${agId}`);
+        expect(await p.until(`document.querySelector(".agent-page .ld-detail-title")?.textContent?.includes("Detail Layout Agent") === true`)).toBe(true);
+        expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".agent-page .ld-actions button")].some(b => b.textContent?.includes("Stop "))`)).toBe(true);
+      } finally {
+        await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: failListScript });
+      }
+
+      // Create-agent key reveal via YouPlaces wipes synchronously when switching section.
+      await p.go(`${origin}/you/agents`);
+      expect(await p.until(`document.querySelector(".you-agent-item") !== null`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Connect an agent")`)).toBe(true);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-create-name") !== null`)).toBe(true);
+      await setInput(p, "dialog[open] #agent-create-name", "CreateWipeAgent");
+      await setInput(p, "dialog[open] #agent-create-key-name", "CreateWipeKey");
+      await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+      await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-revealed-key") !== null`)).toBe(true);
+      const createToken = await p.evaluate<string>(`document.querySelector("dialog[open] #agent-revealed-key").value`);
+      await p.evaluate(`window.__createWipeTa = document.querySelector("dialog[open] #agent-revealed-key")`);
+      await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1 }, "", "/you/account"); dispatchEvent(new PopStateEvent("popstate", { state: history.state }));`);
+      expect(await p.until(`location.pathname === "/you/account" && document.querySelector("#agent-revealed-key") === null`)).toBe(true);
+      expect(await p.evaluate<string>(`window.__createWipeTa.value`)).toBe("");
+      expect(await p.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(createToken)})`)).toBe(false);
+
+      // Expiring agent Extend sheet closes on Back/Forward section change.
+      const soonRes = await apiReq("POST", "/api/v1/me/agents", {
+        cookie: aliceCookie,
+        guard: aliceGuard,
+        body: {
+          name: "Expiring Layout Agent",
+          permissions: ["atom.get"],
+          atoms: [aliceDir],
+          until: new Date(Date.now() + 3 * 86400_000).toISOString(),
+          key_name: "k",
+          current: ALICE.password,
+        },
+      });
+      expect(soonRes.status).toBe(201);
+      const soonId = String(soonRes.data.id);
+      try {
+        await p.go(`${origin}/you/agents`);
+        expect(await clickWhen(p, `document.querySelector('[data-agent-id="${soonId}"] .you-agent-extend button')`)).toBe(true);
+        expect(await p.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+        await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1 }, "", "/you/account"); dispatchEvent(new PopStateEvent("popstate", { state: history.state }));`);
+        expect(await p.until(`location.pathname === "/you/account" && document.querySelector("dialog[open]") === null`)).toBe(true);
+      } finally {
+        await apiReq("DELETE", `/api/v1/me/agents/${soonId}`, { cookie: aliceCookie, guard: aliceGuard });
+      }
 
       // One-time key wipe when switching to another agent beside it.
       await resize(p, 1440, 900, false, "light");
@@ -796,11 +933,11 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.evaluate<string>(`window.__switchWipeTa.value`)).toBe("");
       expect(await p.evaluate<boolean>(`document.body.innerText.includes(${JSON.stringify(token)})`)).toBe(false);
 
-      // Phone: title focus once loaded, Back says "Who works for you", and steps back to /you/agents.
+      // Phone: fresh load leaves focus off title; Back says "Who works for you", and steps back to /you/agents.
       await resize(p, 390, 844, true, "light");
       await p.go(`${origin}/you/agents/${agId}`);
       expect(await p.until(`document.querySelector(".agent-page .ld-detail-title") !== null`)).toBe(true);
-      await expectFocus(p, `document.activeElement?.matches(".agent-page .ld-detail-title") === true`);
+      expect(await p.evaluate<boolean>(`document.activeElement === document.body`)).toBe(true);
       const backLabel = await p.evaluate<string>(`document.querySelector(".top-bar .back-label")?.textContent?.trim() ?? ""`);
       expect(backLabel).toBe("Who works for you");
       expect(await clickWhen(p, `document.querySelector(".top-bar .back")`)).toBe(true);

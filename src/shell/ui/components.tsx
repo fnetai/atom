@@ -121,12 +121,22 @@ export function IconButton({
 /** What is cut where a top bar's title is too long: the name isolated in it (`<bdi>`), else the title itself. */
 export const TITLE_WORDS = ":is(.top-bar-title > bdi, .top-bar-title:not(:has(> bdi)))";
 
+/** Shared back link matching the phone TopBar back control (weight 400, leading chevron). */
+export function BackLink({ label, ariaLabel, onClick }: { label: string; ariaLabel?: string; onClick: () => void }) {
+  return (
+    <button class="back" type="button" onClick={onClick} aria-label={ariaLabel ?? (label === "Back" ? "Back" : `Back to ${label}`)}>
+      <Chevron left />
+      <span class="back-label">{label}</span>
+    </button>
+  );
+}
+
 /**
  * The bar at the top of a view: a way back where there is one, its title, what it does. A stack's
  * title is in the middle, as a phone's; `lead`: a view in panes side by side, its title or its
  * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
  */
-export function TopBar({ title, back, actions, search, quiet, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
+export function TopBar({ title, back, actions, search, heading = true, lead, place, titleClass, ownHeading = false }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; heading?: boolean; lead?: boolean; place?: boolean; titleClass?: string; ownHeading?: boolean }) {
   const barRef = useRef<HTMLElement>(null);
   const [chevronOnly, setChevronOnly] = useState(false);
   const titleText =
@@ -161,14 +171,14 @@ export function TopBar({ title, back, actions, search, quiet, heading = true, le
   }, [back?.label, titleText, lead]);
 
   return (
-    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
+    <header ref={barRef} class={`top-bar${lead ? " lead" : ""}${place ? " place" : ""}${chevronOnly ? " back-short" : ""}`}>
       <div class="top-bar-start">
         {back ? (
-          <button class="back" type="button" onClick={back.onClick} aria-label={back.label === "Back" ? "Back" : `Back to ${back.label}`}>
-            <Chevron left />
-            {/* Where it would say the title again, it says "Back"; a reader of the screen still hears where. */}
-            <span class="back-label">{back.label === titleText ? "Back" : back.label}</span>
-          </button>
+          <BackLink
+            label={back.label === titleText ? "Back" : back.label}
+            ariaLabel={back.label === "Back" ? "Back" : `Back to ${back.label}`}
+            onClick={back.onClick}
+          />
         ) : null}
       </div>
       {title === "" || title === null || title === undefined ? (

@@ -1045,7 +1045,10 @@ export function handleAtomsActionKey(
     if (!changeable(t.path) || isProtectedFolder(t.atom, t.path.at(-2))) return false;
     ev.preventDefault();
     void can(t.atom.id, "atom.edit").then(ok => {
-      if (ok && press.still()) actionDialog.value = { kind: "rename", target: t };
+      if (ok && press.still()) {
+        sheetOpener.current = null;
+        actionDialog.value = { kind: "rename", target: t };
+      }
     });
     return true;
   }

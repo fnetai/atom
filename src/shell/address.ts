@@ -520,7 +520,7 @@ async function runShow(
     if (youAgent.value !== nextAgent) youAgentTitle.value = null;
     youAgent.value = nextAgent;
     youEntry.value = nextEntry;
-    if (sideBar.value && nextAgent === null && (now === 1 || fromPop)) {
+    if (sideBar.value && (now === 1 || fromPop)) {
       pendingFocusListDetail.value = true;
     } else if (focus) {
       pendingFocusListDetail.value = false;

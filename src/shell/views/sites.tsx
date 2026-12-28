@@ -125,27 +125,32 @@ function plainFlowName(raw: string): string | null {
 }
 
 /** Structured human summary of what an atom says it serves (GW6, UX6, MK13), for an address row. */
-function configuredSummary(atom: AtomSeen, healthyLive = false): ComponentChildren | null {
+function configuredSummary(atom: AtomSeen, healthyLive = false, liveVersion?: string): ComponentChildren | null {
   const serves = servesDoc(atom);
   if (serves === null) return null;
   if (isObject(serves.files)) {
     const of = typeof serves.files.of === "string" ? serves.files.of.trim() : "";
-    const ver = typeof serves.files.version === "string" ? plainVersion(serves.files.version) : null;
+    const rawVer = typeof serves.files.version === "string" ? serves.files.version.trim() : "";
+    const ver = rawVer ? plainVersion(rawVer) : null;
     const folder = typeof serves.files.folder === "string" ? serves.files.folder.trim() : "";
+    const showVer = ver !== null && (!healthyLive || liveVersion === undefined || rawVer !== liveVersion);
     if (healthyLive) {
-      if (!of && !folder) return null;
+      if (!of && !showVer && !folder) return null;
       return (
         <>
           {of ? (
             <>
               From <bdi dir="auto">{plainShown(of)}</bdi>
             </>
+          ) : showVer ? (
+            <>{ver![0]!.toUpperCase() + ver!.slice(1)}</>
           ) : (
             <>
               Folder <bdi dir="auto">{plainShown(folder)}</bdi>
             </>
           )}
-          {of && folder ? (
+          {of && showVer ? <>, {ver}</> : null}
+          {(of || showVer) && folder ? (
             <>
               {" "}
               · folder <bdi dir="auto">{plainShown(folder)}</bdi>
@@ -187,14 +192,24 @@ function configuredSummary(atom: AtomSeen, healthyLive = false): ComponentChildr
   }
   if (isObject(serves.flow)) {
     const of = typeof serves.flow.of === "string" ? serves.flow.of.trim() : "";
+    const rawVer = typeof serves.flow.version === "string" ? serves.flow.version.trim() : "";
+    const ver = rawVer ? plainVersion(rawVer) : null;
+    const showVer = ver !== null && (!healthyLive || liveVersion === undefined || rawVer !== liveVersion);
     if (healthyLive) {
-      return of ? (
+      if (!of && !showVer) return null;
+      return (
         <>
-          From <bdi dir="auto">{plainShown(of)}</bdi>
+          {of ? (
+            <>
+              From <bdi dir="auto">{plainShown(of)}</bdi>
+            </>
+          ) : (
+            <>{ver![0]!.toUpperCase() + ver!.slice(1)}</>
+          )}
+          {of && showVer ? <>, {ver}</> : null}
         </>
-      ) : null;
+      );
     }
-    const ver = typeof serves.flow.version === "string" ? plainVersion(serves.flow.version) : null;
     const flowLabel = typeof serves.flow.flow === "string" ? plainFlowName(serves.flow.flow) : null;
     return (
       <>
@@ -884,8 +899,10 @@ function HostAddresses({ host }: { host: SiteAtom }) {
 
 function AddressItem({ host, node, served, depth }: { host: string; node: AddressNode; served: Map<string, ServedState>; depth: number }) {
   const hasServes = servesDoc(node.atom) !== null;
-  const live = hasServes ? liveSummary(served.get(node.atom.id)) : null;
-  const configured = configuredSummary(node.atom, live !== null && !live.problem);
+  const servedState = hasServes ? served.get(node.atom.id) : undefined;
+  const live = hasServes ? liveSummary(servedState) : null;
+  const liveVersion = servedState?.kind === "answered" ? servedState.data.version : undefined;
+  const configured = configuredSummary(node.atom, live !== null && !live.problem, liveVersion);
   const href = hasServes ? siteUrl(host, node.encodedPath) : null;
   const label = depth === 0 ? "/" : node.atom.name;
   return (
