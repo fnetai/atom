@@ -724,7 +724,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // Compute real WCAG AA contrast ratio (>= 4.5) in Chrome for BOTH focused row (opt 0) and unfocused row (opt 1) in light and dark mode
     const markContrasts = async () =>
-      page!.evaluate<{ focused: number; unfocused: number; focusedBg: string; unfocusedBg: string }>(`(() => {
+      page!.evaluate<{ focused: number; unfocused: number; focusedBg: string; unfocusedBg: string; rowBg: string; selectedToken: string }>(`(() => {
         const parse = (rgb) => {
           const m = rgb.match(/\\d+/g).map(Number);
           return m.slice(0, 3);
@@ -740,11 +740,19 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         const opts = [...document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]')];
         const m0 = getComputedStyle(opts[0].querySelector("mark.mark"));
         const m1 = getComputedStyle(opts[1].querySelector("mark.mark"));
+        const rowBg = getComputedStyle(opts[0]).backgroundColor;
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = "var(--selected-row)";
+        document.body.append(probe);
+        const selectedToken = getComputedStyle(probe).backgroundColor;
+        probe.remove();
         return {
           focused: ratio(m0.color, m0.backgroundColor),
           unfocused: ratio(m1.color, m1.backgroundColor),
           focusedBg: m0.backgroundColor,
           unfocusedBg: m1.backgroundColor,
+          rowBg,
+          selectedToken,
         };
       })()`);
     await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
@@ -757,6 +765,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(darkRatios.focused).toBeGreaterThanOrEqual(4.5);
     expect(darkRatios.unfocused).toBeGreaterThanOrEqual(4.5);
     expect(lightRatios.unfocusedBg).not.toBe(darkRatios.unfocusedBg);
+    expect(lightRatios.rowBg).toBe(lightRatios.selectedToken);
+    expect(darkRatios.rowBg).toBe(darkRatios.selectedToken);
 
     // 4. Near match alone: "comapss" (swap typo for "compass") marks "compass", says "near", under single Atoms heading
     await typeInFind("comapss");

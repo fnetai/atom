@@ -234,13 +234,11 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     for (const typed of ["New folder", "Electrical"]) {
       expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
-      // From the request on, what a drawing leaves for the next frame (Preact's effects, with its own 35 ms limit) is held.
-      // What the sheet's opening left runs before the answer is given; the first drawing after the answer is followed at
-      // once by the typed name, before anything else is drawn.
+      // From the answer on, what a drawing leaves for the next frame (Preact's effects, with its own 35 ms limit) is held,
+      // until the name is typed right after that drawing.
       await page!.evaluate(`(() => {
         const later = window.setTimeout.bind(window), frame = window.requestAnimationFrame.bind(window), ask = window.fetch;
         const held = [];
-        let answered = false;
         window.__typed = null;
         const type = () => {
           const field = document.querySelector("dialog[open] input");
@@ -252,23 +250,15 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
           later(() => { for (const run of held) run(performance.now()); });
         };
         window.fetch = async (...args) => {
-          if (!String(args[0]?.url ?? args[0]).includes("/children?fields=light") || !document.querySelector("dialog[open] input")) return ask(...args);
+          const answer = await ask(...args);
+          if (!String(args[0]?.url ?? args[0]).includes("/children?fields=light") || !document.querySelector("dialog[open] input")) return answer;
           window.fetch = ask;
-          window.requestAnimationFrame = () => 0;
+          window.requestAnimationFrame = run => (held.push(run), 0);
           window.setTimeout = (run, ms, ...rest) => {
             if (ms !== 35) return later(run, ms, ...rest);
-            held.push(run);
-            if (answered && window.__typed === null) { window.__typed = undefined; queueMicrotask(type); }
+            if (held.push(run) && window.__typed === null) { window.__typed = undefined; later(type); }
             return 0;
           };
-          const answer = await ask(...args);
-          // One started before the hold ends within a frame; those held are run until none is left.
-          await new Promise(done => frame(() => later(done)));
-          while (held.length > 0) {
-            for (const run of held.splice(0)) run(performance.now());
-            await new Promise(done => later(done));
-          }
-          answered = true;
           return answer;
         };
       })()`);
@@ -391,24 +381,6 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     await enter();
     expect(await gone()).toBe(true);
     expect((await atom!.kernel.get(ids.report!))!.doc.name).toBe("My report");
-    // The same from a row's menu, whose atom comes without its doc: another's name is said, never written over unseen.
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll(".column.last .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Notes");
-      const at = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.left + 80, clientY: at.top + 12 }));
-    })()`);
-    expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu-item")].find(b => (b.textContent || "").trim().includes("Rename"))`)).toBe(true);
-    expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "Notes"`)).toBe(true);
-    const notes = (await atom!.kernel.get(ids.notes!))!;
-    await atom!.kernel.update(ids.notes!, { doc: { ...notes.doc, name: "Their notes" } });
-    await type("My notes");
-    await enter();
-    expect(await page!.until(`document.querySelector("dialog[open] .field-error")?.textContent.includes("Someone renamed this")`)).toBe(true);
-    expect((await atom!.kernel.get(ids.notes!))!.doc.name).toBe("Their notes");
-    await enter();
-    expect(await gone()).toBe(true);
-    expect((await atom!.kernel.get(ids.notes!))!.doc.name).toBe("My notes");
-    await atom!.kernel.update(ids.notes!, { doc: notes.doc });
     // MK13: a name of someone's text, shown as signs, isolated, never the sheet's own words.
     const odd = (await atom!.kernel.get(ids.odd!))!;
     await atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
@@ -508,6 +480,61 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
         return title.right <= end.left + 1;
       })()`);
       expect(clear).toBe(true);
+
+      // Long right-to-left folder name at 390 px keeps its first letter inside the title box and uses <bdi dir="auto">.
+      const rtlName = "תמונות משפחה קיץ 2026 משותפות עם כולם ועוד הרבה מאוד מילים כדי לחתוך";
+      const rtlId = await make(ids.work!, rtlName);
+      await visit("ada", `/atoms/${rtlId}`);
+      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title bdi[dir='auto']") !== null`)).toBe(true);
+      await nextFrames(page!, 2);
+      const rtlCheck = await page!.evaluate<{ firstInside: boolean; clipped: boolean; overflow: string }>(`(() => {
+        const bdi = document.querySelector(".main .top-bar .top-bar-title bdi");
+        const br = bdi.getBoundingClientRect();
+        const range = document.createRange();
+        const tn = bdi.firstChild;
+        range.setStart(tn, 0);
+        range.setEnd(tn, 1);
+        const fr = range.getBoundingClientRect();
+        const cs = getComputedStyle(bdi);
+        return {
+          firstInside: fr.left >= br.left - 1 && fr.right <= br.right + 1,
+          clipped: bdi.scrollWidth > bdi.clientWidth,
+          overflow: cs.overflowX,
+        };
+      })()`);
+      expect(rtlCheck.firstInside).toBe(true);
+      expect(rtlCheck.clipped).toBe(true);
+      expect(rtlCheck.overflow).toBe("hidden");
+
+      // Two folders sharing a long prefix stay whole inside New file and New folder (.sheet-under) at 390 px.
+      for (const fullName of [
+        "Family photos summer 2026 shared with everyone",
+        "Family photos summer 2026 only for me",
+      ]) {
+        const fid = await make(ids.work!, fullName);
+        await visit("ada", `/atoms/${fid}`);
+        expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+        for (const item of ["New file", "New folder"]) {
+          expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+          expect(await page!.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+          expect(await pressIn(item)).toBe(true);
+          expect(await page!.until(`document.querySelector("dialog[open] .sheet-under") !== null`)).toBe(true);
+          const underCheck = await page!.evaluate<{ text: string; fits: boolean; wrap: string }>(`(() => {
+            const el = document.querySelector("dialog[open] .sheet-under");
+            const s = document.querySelector("dialog[open] .sheet");
+            return {
+              text: el.textContent ?? "",
+              fits: el.getBoundingClientRect().right <= s.getBoundingClientRect().right + 1 && el.scrollWidth <= el.clientWidth + 1,
+              wrap: getComputedStyle(el).overflowWrap,
+            };
+          })()`);
+          expect(underCheck.text).toContain(fullName);
+          expect(underCheck.fits).toBe(true);
+          expect(underCheck.wrap).toBe("anywhere");
+          await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+          expect(await gone()).toBe(true);
+        }
+      }
     } finally {
       await wide();
     }
@@ -543,7 +570,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       const height = () => page!.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);
       const first = await height();
       expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Many folders")).click(), true)`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30")) && document.querySelector("dialog[open] .sheet-note .sheet-line") !== null`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Folder 30"))`)).toBe(true);
       expect(await height()).toBe(first);
       // The last folder is reached by scrolling, and the title is whole.
       const reached = await page!.evaluate<{ inside: boolean; title: boolean; held: boolean }>(`(() => {

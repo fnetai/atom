@@ -312,17 +312,19 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await finePage!.until(`document.querySelector('[data-split-name="parts-standalone-stuck"]') !== null`)).toBe(true);
       expect(await finePage!.evaluate<string | null>(`document.querySelector('[data-split-name="parts-standalone-stuck"]')?.getAttribute('aria-disabled') ?? null`)).toBe("true");
 
-      // Small avatar shows one whole grapheme (combining mark and emoji preserved) inside a 24 px circle.
+      // Small avatar shows one whole grapheme (short clusters preserved, zalgo/ZWJ/ligatures bounded) inside a clipped 24 px circle.
       await goHash(finePage!, "#avatar/small");
-      expect(await finePage!.until(`document.querySelectorAll('.avatar.small').length === 3`)).toBe(true);
+      expect(await finePage!.until(`document.querySelectorAll('.avatar.small').length === 5`)).toBe(true);
       expect(
-        await finePage!.evaluate<Array<{ text: string; w: number }>>(
-          `[...document.querySelectorAll('.avatar.small')].map(el => ({ text: el.textContent ?? '', w: Math.round(el.getBoundingClientRect().width) }))`,
+        await finePage!.evaluate<Array<{ text: string; w: number; overflow: string }>>(
+          `[...document.querySelectorAll('.avatar.small')].map(el => ({ text: el.textContent ?? '', w: Math.round(el.getBoundingClientRect().width), overflow: getComputedStyle(el).overflow }))`,
         ),
       ).toEqual([
-        { text: "G", w: 24 },
-        { text: "E\u0301", w: 24 },
-        { text: "👩‍💻", w: 24 },
+        { text: "G", w: 24, overflow: "hidden" },
+        { text: "E\u0301", w: 24, overflow: "hidden" },
+        { text: "A", w: 24, overflow: "hidden" },
+        { text: "👨", w: 24, overflow: "hidden" },
+        { text: "F", w: 24, overflow: "hidden" },
       ]);
 
       // Unknown address says "No such part" with the link back to all parts.

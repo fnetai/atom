@@ -313,6 +313,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(desktopCheck.seeAllActivityButtons).toBe(0);
     expect(desktopCheck.hasConsequence).toBe(false);
     expect(desktopCheck.apiCount).toBeLessThanOrEqual(4);
+    expect(await p.evaluate<string[]>(`[...document.querySelectorAll(".button.primary")].map(b => b.textContent.trim())`)).toEqual(["New note"]);
     expect(desktopCheck.carryCount).toBe(6);
     expect(desktopCheck.awayCount).toBe(5);
     expect(desktopCheck.awayTimesCount).toBe(5);
