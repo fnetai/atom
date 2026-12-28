@@ -506,7 +506,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     try {
       await resize(touchPage, { width: 1024, height: 768, mobile: true }, `innerWidth === 1024`);
       await touchPage.go(`${origin}/`);
-      expect(await shellReady(touchPage)).toBe(true);
+      expect(await touchPage.until(shellReady(768))).toBe(true);
       if (await touchPage.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
         await showPasswordSignIn(touchPage);
         await touchPage.evaluate(`(() => {
