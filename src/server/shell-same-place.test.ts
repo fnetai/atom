@@ -459,10 +459,14 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
             expect(await clickWhen(p, `document.querySelector('[data-bin-section="admin"] .banner.failure button')`, { focus: true })).toBe(true);
             await expectFocus(p, `document.querySelector('[data-bin-section="admin"]') === null && document.activeElement?.closest(".top-bar-title") !== null`, { label: "the title, once the shared part is gone" });
 
-            // One's own Bin alone, as most people have it: Try again keeps the focus in the part.
+            // One's own Bin alone, as most people have it: a second failure puts focus back on Try again;
+            // a succeeding Try again keeps focus in the part.
             await p.evaluate(`sessionStorage.setItem("own-bin", "fail")`);
             await p.go(`${origin}/atoms/bin`);
             expect(await p.until(`document.querySelector('[data-bin-section="me"] .banner.failure button') !== null`)).toBe(true);
+            await p.evaluate(`sessionStorage.setItem("own-bin", "fail")`);
+            expect(await clickWhen(p, `document.querySelector('[data-bin-section="me"] .banner.failure button')`, { focus: true })).toBe(true);
+            await expectFocus(p, `document.activeElement === document.querySelector('[data-bin-section="me"] .banner.failure button')`, { label: "Try again after a second failure" });
             await p.evaluate(`sessionStorage.setItem("own-bin", "empty")`);
             expect(await clickWhen(p, `document.querySelector('[data-bin-section="me"] .banner.failure button')`, { focus: true })).toBe(true);
             await expectFocus(p, `document.querySelector(".empty-view") !== null && document.activeElement?.closest('[data-bin-section="me"]') != null`, { label: "one's own part after Try again" });
