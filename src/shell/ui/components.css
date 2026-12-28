@@ -155,6 +155,11 @@
   white-space: nowrap;
   min-width: 0;
 }
+.top-bar-title > bdi {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* UX22: a view in panes side by side: its title or its crumbs from the bar's leading edge, above its panes' */
 .top-bar.lead {
   grid-template-columns: minmax(0, 1fr) minmax(max-content, auto);
@@ -172,6 +177,10 @@
   width: auto;
   max-width: 100%;
   text-align: start;
+}
+.top-bar.lead .top-bar-title:has(> .crumbs-host) {
+  justify-self: stretch;
+  width: 100%;
 }
 .top-bar.lead .top-bar-lead {
   justify-self: stretch;
@@ -825,6 +834,7 @@
   width: var(--touch);
   height: var(--touch);
   flex: none;
+  overflow: hidden;
   border-radius: 50%;
   /* UX19: one quiet monogram in the light and the dark, never a white disc */
   background: var(--monogram);

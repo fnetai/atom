@@ -194,7 +194,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     <div class="phone-read">
       <TopBar
         heading={!focusShown.value}
-        title={plainShown(nameOf(atom))}
+        title={<bdi dir="auto">{plainShown(nameOf(atom))}</bdi>}
         back={{ label: parentName, onClick: leaveOpenSurface }}
         actions={
           showDone ? (
@@ -367,7 +367,7 @@ export function AtomsPhone() {
     const step = history.state as { over?: string } | null;
     return (
       <>
-        <TopBar heading={!inFocus} title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
+        <TopBar heading={!inFocus} title={<bdi dir="auto">{plainShown(nameOf(target))}</bdi>} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
         <AtomsBanners />
         <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
           <Inspector key={target.id} atom={target} path={targetPath} stacked />

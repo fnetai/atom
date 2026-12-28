@@ -396,14 +396,14 @@ export function Inspector({
   ) : null;
   const openShown = canOpenProtected ? (
     <div class="inspector-open">
-      <Button liveId="inspector:open" onClick={() => openProtectedApp(protectedApp, !columns.value)}>
+      <Button kind="plain" liveId="inspector:open" onClick={() => openProtectedApp(protectedApp, !columns.value)}>
         {protectedOpenLabel(protectedApp)}
       </Button>
       {inlineActionsMenuBtn}
     </div>
   ) : preview && !folder && got ? (
     <div class="inspector-open inspector-preview-actions">
-      <Button liveId="inspector:open" onClick={preview.onOpen}>
+      <Button kind="plain" liveId="inspector:open" onClick={preview.onOpen}>
         Open
       </Button>
       {preview.onReadInExplorer ? (
@@ -425,7 +425,7 @@ export function Inspector({
     </div>
   ) : !hideOpen && first ? (
     <div class="inspector-open">
-      <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
+      <Button kind="plain" liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
       {others.length > 0 ? (
         <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
           Open with…

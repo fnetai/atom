@@ -608,12 +608,16 @@ export function LiveBanner() {
   );
 }
 
-/** First whole character (grapheme cluster), preserving combining marks and emoji. */
-function firstGrapheme(part: string): string {
-  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
-    for (const seg of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(part)) return seg.segment;
-  }
-  return Array.from(part)[0] ?? "";
+/** First whole character if short (else its first code point), re-picked after uppercasing so ligatures stay one letter. */
+function firstLetter(part: string): string {
+  const seg = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter("en", { granularity: "grapheme" }) : null;
+  const pick = (s: string): string => {
+    if (seg !== null) {
+      for (const item of seg.segment(s)) return item.segment.length <= 2 ? item.segment : Array.from(s)[0] ?? "";
+    }
+    return Array.from(s)[0] ?? "";
+  };
+  return pick(pick(part).toUpperCase());
 }
 
 /** The initials of who signed in, in a circle; `compact` for 32 px (rail / phone Home), `size="small"` for 24 px single initial (open side bar). */
@@ -623,7 +627,7 @@ export function Avatar({ name, compact, size }: { name: string | undefined; comp
     .split(/[ ._-]+/)
     .filter(Boolean)
     .slice(0, size === "small" ? 1 : 2);
-  const initials = parts.map(part => firstGrapheme(part).toUpperCase()).join("") || "?";
+  const initials = parts.map(firstLetter).join("") || "?";
   const cls = size === "small" ? "avatar small" : compact ? "avatar compact" : "avatar";
   return (
     <span class={cls} aria-hidden="true">
