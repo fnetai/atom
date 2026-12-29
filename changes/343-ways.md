@@ -1,1 +1,2 @@
-- Ways to sign in now names new passkeys after the browser and system (or "Phone or security key"), lets you rename passkeys with proof, shows when each was last used and which one is in use here, and lets you set, change, or remove your password.
+- In You, under *Who you are*, *Ways to sign in* now shows when each passkey was last used and which one is in use here. You can rename a passkey, and set, change or remove your password, after you confirm it's you.
+- A new passkey you do not name is called after your browser and system, such as "Chrome on Mac", or "Phone or security key". The passkeys you have keep their names.

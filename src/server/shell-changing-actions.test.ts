@@ -853,4 +853,78 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
       restoreGlobals();
     }
   });
+
+  test("SC3: an answer that comes after a sign-out keeps nothing of who left: neither the first level nor what was held", async () => {
+    // What Preact needs of a page to draw a part that draws nothing.
+    const node = (): Record<string, unknown> => ({
+      childNodes: [],
+      firstChild: null,
+      nodeType: 1,
+      localName: "div",
+      namespaceURI: "http://www.w3.org/1999/xhtml",
+      insertBefore() {},
+      removeChild() {},
+      contains: () => false,
+      addEventListener() {},
+    });
+    const restoreGlobals = installShellGlobals({
+      document: { createElement: node, createElementNS: node, createTextNode: node, documentElement: node(), addEventListener() {} },
+    });
+    const preactPath: string = "preact";
+    const { h, render } = (await import(preactPath)) as { h: (part: () => null, props: null) => unknown; render: (what: unknown, root: unknown) => void };
+    const firstLevelModPath = "../shell/first-level";
+    const announceModPath = "../shell/announce";
+    const { firstLevel, levels } = (await import(firstLevelModPath)) as {
+      firstLevel: () => Promise<{ others: { id: string }[] } | "unreachable">;
+      levels: SignalLike<{ others: { id: string }[] } | null>;
+    };
+    const { forgetShellNotices } = (await import(announceModPath)) as { forgetShellNotices: () => void };
+    const { me } = (await import(STATE_MOD)) as { me: SignalLike<{ id: string; directory: string | null } | null> };
+    const prevMe = me.value;
+    const { askCan, useHeld } = (await import(CHANGING_MOD)) as {
+      askCan: (id: string, permission: string) => Promise<boolean | null>;
+      useHeld: (id: string, permissions: readonly string[]) => Record<string, boolean>;
+    };
+    const origFetch = globalThis.fetch;
+    const prevLevels = levels.value;
+    const letGo = deferred<void>();
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    let whose = "first";
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const of = whose;
+        if (of === "first") await letGo.promise;
+        if (u.includes("/api/v1/roots")) return json(200, { atoms: [{ id: `root-${of}`, name: of, type: "atom.folder" }], next: null });
+        if (u.includes("/can/")) return json(200, { held: of === "first" });
+        return json(404, {});
+      }) as unknown as typeof fetch;
+
+      me.value = { id: "first", directory: null };
+      const late = firstLevel();
+      const lateHeld = askCan("an-atom", "atom.update");
+      me.value = null;
+      forgetShellNotices();
+      whose = "second";
+      me.value = { id: "second", directory: null };
+      expect(await askCan("an-atom", "atom.update")).toBe(false);
+      letGo.resolve();
+      expect(await late).toBe("unreachable");
+      await lateHeld;
+      expect(levels.value).toBeNull();
+      // What the first held is not offered to the second, not even until their own answer is in.
+      const drawn: Record<string, boolean>[] = [];
+      render(h(() => (drawn.push(useHeld("an-atom", ["atom.update"])), null), null), node());
+      expect(drawn[0]).toEqual({});
+
+      expect(await firstLevel()).not.toBe("unreachable");
+      expect(levels.value?.others.map(a => a.id)).toEqual(["root-second"]);
+    } finally {
+      globalThis.fetch = origFetch;
+      levels.value = prevLevels;
+      me.value = prevMe;
+      restoreGlobals();
+    }
+  });
 });

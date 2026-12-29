@@ -20,7 +20,7 @@
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(10rem, 40rem) 12.5rem 9rem 7rem var(--row-tree);
+  grid-template-columns: minmax(10rem, 40rem) calc(var(--text-control) * 17) 9rem 7rem var(--row-tree);
   align-items: center;
   gap: var(--space-3);
   min-height: var(--row-list);
@@ -55,7 +55,7 @@
 }
 .atoms-list-row {
   display: grid;
-  grid-template-columns: minmax(10rem, 40rem) 12.5rem 9rem 7rem var(--row-tree);
+  grid-template-columns: minmax(10rem, 40rem) calc(var(--text-control) * 17) 9rem 7rem var(--row-tree);
   align-items: center;
   gap: var(--space-3);
   min-height: var(--row-list);
@@ -67,7 +67,7 @@
   cursor: pointer;
   user-select: none;
 }
-@container (max-width: 48rem) {
+@container (max-width: 51rem) {
   .atoms-list-header,
   .atoms-list-row {
     grid-template-columns: minmax(10rem, 40rem) 10.5rem 9rem var(--row-tree);

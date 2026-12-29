@@ -963,17 +963,30 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       await goOnline(page);
     }
 
+    // The list again, without the banner of the run before: the next banner can only be the next run's.
+    await page.evaluate(`history.pushState(null, "", "/activity"); window.dispatchEvent(new PopStateEvent("popstate"));`);
+    expect(await page.until(`location.pathname === "/activity" && !document.querySelector(".banner.failure") && !!document.querySelector(".ld-detail-title")?.textContent?.trim()`)).toBe(true);
+
     // 5b. Blocked run request keeps `/activity/runs/<id>` with failure banner and recovers on "Try again" with live connected (AC12, UX5).
+    // The live news of the new run makes the page ask again by itself (LV6), and the banner goes with the first answer.
+    // So the page may ask again only from the press on: the block ends in the same step as the press.
+    await page.evaluate(`(() => {
+      const real = window.fetch;
+      window.__letRunsPass = () => { window.fetch = real; };
+      window.fetch = (input, init) => String(input).includes("/api/v1/activity/runs/") ? Promise.reject(new TypeError("blocked by the test")) : real(input, init);
+    })()`);
     const retryRunId = await startRunAt("plain-wait");
-    await page.send("Network.setBlockedURLs", { urls: [`*/api/v1/activity/runs/${retryRunId}*`] });
-    try {
-      await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
-      expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
-    } finally {
-      await page.send("Network.setBlockedURLs", { urls: [] });
-    }
-    expect(await page.press("Try again")).toBe(true);
-    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".ld-detail-title") && document.querySelector(".ld-detail-title").textContent.includes("plain-wait")`)).toBe(true);
+    await page.evaluate(`history.pushState(null, "", "/activity/runs/${retryRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
+    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !!document.querySelector(".banner.failure button")`)).toBe(true);
+    expect(
+      await page.evaluate<boolean>(`(() => {
+        const again = [...document.querySelectorAll(".banner.failure button")].find(b => b.textContent.trim() === "Try again");
+        window.__letRunsPass();
+        again?.click();
+        return again !== undefined;
+      })()`),
+    ).toBe(true);
+    expect(await page.until(`location.pathname === "/activity/runs/${retryRunId}" && !document.querySelector(".banner.failure") && document.querySelector(".ld-detail-title")?.textContent.includes("plain-wait")`)).toBe(true);
 
     // 6. Live admin demotion while viewing /activity/processes (403 on passive refresh) silently redirects to /activity and hides Processes (AC12).
     // Promote VIEWER temporarily to administrator, sign in as VIEWER, open /activity/processes, then demote VIEWER live!

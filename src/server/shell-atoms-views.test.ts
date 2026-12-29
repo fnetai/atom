@@ -2990,6 +2990,16 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await page!.go(`${origin}/atoms/${dir}`);
       expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Beta.md"))`)).toBe(true);
       expect(await page!.until(`document.querySelector('.atoms-list-row.selected') !== null`)).toBe(true);
+      // The longest date with its time stands in the Changed column, uncut, in any machine's own font.
+      const [dateWidth, dateSeen] = await page!.evaluate<[number, number]>(`(() => {
+        const cell = document.querySelector('.atoms-list-row .col-changed');
+        const kept = cell.firstChild.data;
+        cell.firstChild.data = "September 28, 2026 at 10:48 AM";
+        const seen = [cell.scrollWidth, cell.clientWidth];
+        cell.firstChild.data = kept;
+        return seen;
+      })()`);
+      expect(dateWidth).toBeLessThanOrEqual(dateSeen);
       await page!.evaluate(`document.querySelector('.atoms-list-row.selected').focus()`);
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });

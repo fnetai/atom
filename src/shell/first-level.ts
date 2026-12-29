@@ -38,23 +38,24 @@ onSignOutClean(() => {
   levels.value = null;
 });
 
-/** Asks the first level anew; "unreachable" where Atom was not. Passive refreshes never wipe existing levels on error (LV6). */
+/** Asks the first level anew; "unreachable" where Atom was not, or where its answer is of someone who left. Passive refreshes never wipe existing levels on error (LV6). */
 export async function firstLevel(passive = false): Promise<Levels | "unreachable"> {
-  const directory = me.value?.directory ?? null;
-  const opts = passive ? { passive: true } : {};
+  const who = me.value;
+  const directory = who?.directory ?? null;
+  const opts = { passive };
   const [roots, mine, vault] = await Promise.all([
     api<{ atoms: AtomSeen[]; next?: string | null }>("/api/v1/roots?fields=light", opts),
     directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`, opts),
     api("/api/v1/vault?limit=1", { passive: true }),
     ensurePrefs(passive),
   ]);
+  // Signed out meanwhile: this answer is of who left (SC3).
+  if (me.value?.id !== who?.id) return "unreachable";
   if (roots.status === 0 || mine?.status === 0) return "unreachable";
   if (passive && (!roots.ok || (mine !== null && !mine.ok && mine.status !== 404))) return "unreachable";
   const all = roots.ok ? roots.data!.atoms : [];
-  const moreRoots = roots.ok ? (roots.data!.next ?? null) !== null : false;
-  const seeded = (atom: AtomSeen) => atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
-  const canVault = vault.ok ? true : vault.status === 0 ? (levels.value?.vault ?? false) : false;
-  const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded), vault: canVault, moreRoots };
-  levels.value = found;
-  return found;
+  const moreRoots = roots.ok && (roots.data!.next ?? null) !== null;
+  const seeded = (atom: AtomSeen) => SEED_ROOTS.includes(atom.urn ?? "");
+  const canVault = vault.ok || (vault.status === 0 && levels.value?.vault === true);
+  return (levels.value = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded), vault: canVault, moreRoots });
 }

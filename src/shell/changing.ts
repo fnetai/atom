@@ -53,10 +53,7 @@ export type CanAnswer = boolean | null;
 const asked = new Map<string, Promise<CanAnswer>>();
 const knownHeld = new Map<string, boolean>();
 // What was held may not be held after a change of anyone's: asked again then.
-onLiveNotice(() => {
-  asked.clear();
-  knownHeld.clear();
-});
+onLiveNotice(() => askAgain());
 
 /** Whether the one who signed in holds `permission` on the atom (`can`), returning null on network/5xx failure. */
 export function askCan(id: string, permission: string): Promise<CanAnswer> {
@@ -68,7 +65,8 @@ export function askCan(id: string, permission: string): Promise<CanAnswer> {
       key,
       (held = api<{ held: boolean }>(`/api/v1/atoms/${enc(id)}/can/${enc(permission)}`).then(a => {
         const s: CanAnswer = a.ok ? a.data?.held === true : a.status === 0 || a.status > 499 ? null : false;
-        s ? knownHeld.set(key, true) : (knownHeld.delete(key), asked.delete(key));
+        // An answer to what was forgotten since (a sign-out, a change) is not kept (SC3).
+        if (asked.get(key) === held) s ? knownHeld.set(key, true) : (knownHeld.delete(key), asked.delete(key));
         return s;
       })),
     );
@@ -369,8 +367,7 @@ export const marked = signal<string | null>(null);
 export function forgetChanges(): void {
   signOutGen++;
   if (actionsLoaded === null) actionsPromise = null;
-  asked.clear();
-  knownHeld.clear();
+  askAgain();
   listedOf.clear();
   movedBanner.value = null;
   announced.value = null;

@@ -89,7 +89,7 @@ export const CLI_WORDS = {
   setupDone: (name: string, where: string) =>
     `avioos is yours, ${name}. If you ever forget your password, run avioos recover on ${where}.`,
   setupPasskeyHint: (origin: string) =>
-    `To sign in with a passkey, open ${origin} and add one in You › Signing in.`,
+    `To sign in with a passkey, open ${origin} and add one in You › Who you are.`,
   setupStartFirst: "avioos isn't running yet. Start it first with: avioos start",
   setupNotNeeded: "avioos is already set up.",
   setupNamePrompt: (suggested: string | null) => (suggested ? `Your name (${suggested}): ` : "Your name: "),
@@ -103,7 +103,7 @@ export const CLI_WORDS = {
   recoverLinux: "To get back in, open this link in your browser. It works once, for 10 minutes:",
   recoverTerminalDone: (name: string) => `You can now sign in as ${name} with your new password.`,
   recoverTerminalStays: (name: string, list: string) =>
-    `These can still sign in as ${name}: ${list}. Remove them in You › Signing in.`,
+    `These can still sign in as ${name}: ${list}. Remove passkeys and sign-in providers in You › Who you are, and keys in Settings › Advanced.`,
   recoverWayEnabled: (way: "password" | "passkey") =>
     way === "password"
       ? "Signing in with a password was turned off and is now turned back on."
@@ -121,7 +121,7 @@ export const CLI_WORDS = {
     `The command line is signed in as ${name} (${permissions.join(", ")}).`,
   keyCreated: (name: string) => `Here is the key for "${name}". It's shown only once:`,
   keyListEmpty: "You have no keys.",
-  keyListHint: "View and manage your keys in avioos under You › Keys for programs, or run: avioos key list --approve (or --password)",
+  keyListHint: "View and manage your keys in avioos in Settings › Advanced, or run: avioos key list --approve (or --password)",
   keyRevoked: (id: string) => `Removed key ${id}.`,
 
   // AG6, AG16: `avioos agent create`, `avioos agent connect`, and `avioos mcp --agent`
