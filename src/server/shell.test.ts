@@ -199,9 +199,15 @@ describe("the shell (SH1, SH3, SH4)", () => {
     const atomsKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/views/atoms.tsx"))!;
     const activityKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/views/activity.tsx"))!;
     const asksMoreKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/asks-more.ts"))!;
+    const mainKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/main.tsx"))!;
+    const liveTransportKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/live-transport.ts"))!;
+    const watchBudgetKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/watch-budget.ts"))!;
     expect(Boolean(atomsKey && activityKey && asksMoreKey)).toBe(true);
+    expect(Boolean(mainKey && liveTransportKey && watchBudgetKey)).toBe(true);
     expect([...staticReach(atomsKey)].includes(asksMoreKey)).toBe(false);
     expect([...staticReach(activityKey)].includes(asksMoreKey)).toBe(false);
+    expect([...staticReach(mainKey)].includes(liveTransportKey)).toBe(false);
+    expect([...staticReach(mainKey)].includes(watchBudgetKey)).toBe(false);
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");
     expect([none.status, none.headers.get("content-type"), none.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-cache"]);

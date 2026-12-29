@@ -6,7 +6,7 @@ import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { setFocus } from "./focus";
-import { noteFirstRead, onLiveReconnect, startLive, stopLive } from "./live";
+import { noteFirstRead, onLiveReconnect, preloadLiveTransport, startLive, stopLive } from "./live";
 import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
 import { clearStaleBuild, registerStaleBuildHooks } from "./stale-build";
 import { SESSION_ENDED } from "./common-words";
@@ -58,6 +58,7 @@ function loadLiveSync(gen: number, alsoStartWs: boolean): void {
 
 function beginLive(): void {
   clearLiveSyncRetry();
+  preloadLiveTransport();
   loadLiveSync(++liveSyncGen, true);
 }
 
@@ -108,7 +109,7 @@ export function remoteSignOut(): void {
   refreshGuestSetup();
 }
 
-registerStaleBuildHooks({ onSignedOut: remoteSignOut, isSignedIn: () => me.value !== null });
+registerStaleBuildHooks({ onSignedOut: remoteSignOut, isSignedIn: () => me.value !== null, currentUserId: () => me.value?.id ?? null });
 
 /**
  * Who is signed in, asked of Atom: another user than the one drawn for keeps nothing of the one
