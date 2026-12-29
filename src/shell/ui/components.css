@@ -170,7 +170,8 @@
 .side-you,
 .side-place,
 .banner,
-.banner-actions {
+.banner-actions,
+.row {
   display: flex;
   align-items: center;
 }
@@ -606,7 +607,8 @@
 
 /* UX20: a part of a view that scrolls on its own on a wide screen (the frame: views/shell.css;
    a pane beside others is sized by its view's stylesheet) */
-.pane:focus-visible {
+.pane:focus-visible,
+.row:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
 }
@@ -627,22 +629,28 @@
 .row-item {
   position: relative;
 }
-.row-item + .row-item {
+.row-item + .row-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: var(--row-line, var(--space-4)) 0;
+  height: 0;
   border-top: var(--hairline) solid var(--line);
+  pointer-events: none;
+}
+.row-item:has(> .row > .icon:first-child) {
+  --row-line: calc(var(--space-4) + var(--icon) + var(--space-3));
+}
+.row-item:has(> .row > .atom-kind-icon) {
+  --row-line: calc(var(--space-4) + var(--icon-small) + var(--space-3));
 }
 .row {
   width: 100%;
   min-height: var(--row);
   padding: var(--row-pad) var(--space-4);
   color: var(--ink);
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
   text-align: left;
-}
-.row:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
 }
 .row-text {
   flex: 1;
@@ -697,7 +705,6 @@
   line-height: var(--line-height);
 }
 .banner .icon {
-  flex: none;
   margin-top: 0.1em;
 }
 .banner-text {
@@ -719,10 +726,8 @@
   min-width: var(--touch);
   margin: calc(-1 * var(--space-2)) 0;
   padding: 0 var(--space-2);
-  font: inherit;
   font-weight: 600;
   color: var(--accent-ink);
-  cursor: pointer;
 }
 .banner-action.danger {
   color: var(--danger);
@@ -784,10 +789,8 @@
 }
 .section-action {
   padding: 0 var(--space-4);
-  font: inherit;
   font-size: var(--text-small);
   color: var(--accent-ink);
-  cursor: pointer;
 }
 .section-action.danger {
   color: var(--danger);

@@ -27,12 +27,6 @@
   background: linear-gradient(to right, transparent, var(--row-ground) var(--space-5));
   pointer-events: none;
 }
-@media (forced-colors: active) {
-  .tree-row .row-dots-btn::before {
-    inset-inline-start: 0;
-    background: Canvas;
-  }
-}
 .tree-row .tree-draft {
   margin-inline-end: var(--row-tree);
 }
@@ -56,15 +50,6 @@
     text-indent: var(--space-4);
   }
 }
-@media (forced-colors: active) {
-  @container tree (max-width: 14rem) {
-    .tree-row .tree-draft {
-      forced-color-adjust: none;
-      background: CanvasText;
-    }
-  }
-}
-
 @media (hover: hover) and (pointer: fine) {
   .row-dots-btn {
     opacity: 0;
@@ -134,7 +119,7 @@
 .col-row-wrap {
   display: flex;
   align-items: center;
-  border-radius: var(--radius-small);
+  border-radius: 0;
 }
 
 .col-row-wrap:hover {
@@ -153,6 +138,10 @@
   flex: 1;
   min-width: 0;
   background: transparent;
+}
+.col-row-wrap:has(> .col-row:focus-visible) {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 /* A narrow column: keep the name readable and float "…" over its trailing end with the row's fade. */
@@ -228,26 +217,14 @@
     }
   }
 }
-@media (forced-colors: active) {
-  @container col (max-width: 12.75rem) {
-    .col-row .tree-draft {
-      forced-color-adjust: none;
-      background: CanvasText;
-    }
-    .col-row-wrap .row-dots-btn::before {
-      inset-inline-start: 0;
-      background: Canvas;
-    }
-  }
-}
-
 .tree-bin-foot {
   flex: none;
-  padding: 0 var(--space-2) calc(var(--space-2) + var(--foot-height, 0rem));
+  padding: 0 0 calc(var(--space-2) + var(--foot-height, 0rem));
 }
 
 .tree-bin-row {
   width: 100%;
+  padding-inline: var(--space-3);
   border: 0;
   background: transparent;
   font: inherit;
@@ -266,9 +243,20 @@
   inset-inline-start: calc(var(--space-4) + var(--icon-small) + var(--space-3));
   inset-inline-end: 0;
   bottom: 0;
-  height: var(--hairline);
-  background: var(--line);
+  height: 0;
+  border-top: var(--hairline) solid var(--line);
   pointer-events: none;
+}
+.phone-row-wrap:has(.phone-select-box)::after {
+  inset-inline-start: calc(var(--space-4) + var(--space-5) + var(--space-3) + var(--icon-small) + var(--space-3));
+}
+.vlist-item:last-child > .phone-row-wrap::after {
+  inset-inline-start: 0;
+}
+.phone-row-wrap.selected::after,
+.phone-row-wrap:has(+ .phone-row-wrap.selected)::after,
+.vlist-item:has(+ .vlist-item > .phone-row-wrap.selected) > .phone-row-wrap::after {
+  display: none;
 }
 
 .phone-row-wrap.selected {
@@ -303,4 +291,58 @@
 .phone-select-box.checked {
   border-color: var(--accent);
   background: var(--accent);
+}
+/* Keep forced-colors last so equal-specificity rules cannot override it. */
+@media (forced-colors: active) {
+  .tree-row .row-dots-btn::before {
+    inset-inline-start: 0;
+    background: Canvas;
+  }
+  @container tree (max-width: 14rem) {
+    .tree-row .tree-draft {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+  }
+  @container col (max-width: 12.75rem) {
+    .col-row .tree-draft {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+    .col-row-wrap .row-dots-btn::before {
+      inset-inline-start: 0;
+      background: Canvas;
+    }
+  }
+  .col-row-wrap.selected,
+  .phone-row-wrap.selected {
+    forced-color-adjust: none;
+    background: SelectedItem;
+    color: SelectedItemText;
+  }
+  .col-row-wrap.selected *,
+  .phone-row-wrap.selected * {
+    color: SelectedItemText;
+  }
+  .phone-row-wrap.selected .phone-select-box {
+    background: SelectedItemText;
+    border-color: SelectedItemText;
+  }
+  .phone-row-wrap.selected .phone-select-box,
+  .phone-row-wrap.selected .phone-select-box * {
+    color: SelectedItem;
+  }
+  .tree-row.selected .row-dots-btn::before,
+  .col-row-wrap.selected .row-dots-btn::before {
+    background: SelectedItem;
+  }
+  .col-row-wrap.selected .row-dots-btn {
+    background: SelectedItem;
+    color: SelectedItemText;
+  }
+  .col-row-wrap.selected:has(> .col-row:focus-visible),
+  .phone-row-wrap.selected .phone-atom-row:focus-visible {
+    outline: var(--focus-ring) solid SelectedItemText;
+    outline-offset: calc(-1 * var(--focus-ring));
+  }
 }

@@ -790,7 +790,7 @@ export function AtomsExplorer() {
                       aria-selected={selected ? "true" : "false"}
                       data-tree-id={node.atom.id}
                       data-live-id={node.atom.id}
-                      style={{ paddingInlineStart: `calc(var(--space-2) + ${node.level - 1} * var(--space-4))` }}
+                      style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
                       onClick={ev => {
                         if (consumeLongPress()) return;
                         if (ev.metaKey || ev.ctrlKey) {

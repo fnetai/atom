@@ -2915,6 +2915,248 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await setViewport(1280, 800, { touch: false });
     }
   }, 60_000);
+
+  test("UX4, UX7: Explorer, Columns, and List chosen rows fill edge to edge square with zero dividers and visible inset focus ring", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "chosen-row-views", type: "atom.folder" } })).id;
+    try {
+      await atom!.kernel.create({ parent_id: dir, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "a" } });
+      const beta = (await atom!.kernel.create({ parent_id: dir, doc: { name: "Beta.md", type: "atom.file.markdown", text: "b" } })).id;
+      await atom!.kernel.create({ parent_id: dir, doc: { name: "Gamma.md", type: "atom.file.markdown", text: "c" } });
+
+      await setViewport(1280, 800, { touch: false });
+
+      // 1) Explorer tree
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${beta}`);
+      expect(await page!.until(`document.querySelector('.tree-row.selected[data-tree-id="${beta}"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.tree-row.selected[data-tree-id="${beta}"]').focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.until(`document.activeElement?.matches('.tree-row.selected') === true`)).toBe(true);
+      const tree = await page!.evaluate<{ radius: string; bt: string; bb: string; before: string; leftDiff: number; rightDiff: number; outlineStyle: string; outlineWidth: string; outlineOffset: string }>(`(() => {
+        const row = document.querySelector('.tree-row.selected');
+        const pane = row.closest('.vlist');
+        const box = pane.getBoundingClientRect();
+        const innerLeft = box.left + pane.clientLeft;
+        const innerRight = innerLeft + pane.clientWidth;
+        const r = row.getBoundingClientRect();
+        const cs = getComputedStyle(row);
+        return {
+          radius: cs.borderRadius, bt: cs.borderTopWidth, bb: cs.borderBottomWidth,
+          before: getComputedStyle(row, '::before').content,
+          leftDiff: Math.abs(r.left - innerLeft),
+          rightDiff: Math.abs(r.right - innerRight),
+          outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset,
+        };
+      })()`);
+      expect(tree.radius).toBe("0px");
+      expect(tree.bt).toBe("0px");
+      expect(tree.bb).toBe("0px");
+      expect(tree.before).toBe("none");
+      expect(tree.leftDiff).toBeLessThanOrEqual(1);
+      expect(tree.rightDiff).toBeLessThanOrEqual(1);
+      expect([tree.outlineStyle, tree.outlineWidth, tree.outlineOffset]).toEqual(["solid", "3px", "-3px"]);
+
+      // 2) Columns
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("Beta.md"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.col-row-wrap.selected') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.col-row-wrap.selected .col-row').focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.until(`document.activeElement?.closest('.col-row-wrap.selected') !== null`)).toBe(true);
+      const col = await page!.evaluate<{ wrapRadius: string; rowRadius: string; bt: string; bb: string; before: string; outlineStyle: string; outlineWidth: string; outlineOffset: string }>(`(() => {
+        const wrap = document.querySelector('.col-row-wrap.selected');
+        const row = wrap.querySelector('.col-row');
+        const ws = getComputedStyle(wrap);
+        const rs = getComputedStyle(row);
+        return {
+          wrapRadius: ws.borderRadius, rowRadius: rs.borderRadius, bt: ws.borderTopWidth, bb: ws.borderBottomWidth,
+          before: getComputedStyle(wrap, '::before').content,
+          outlineStyle: ws.outlineStyle, outlineWidth: ws.outlineWidth, outlineOffset: ws.outlineOffset,
+        };
+      })()`);
+      expect(col.wrapRadius).toBe("0px");
+      expect(col.rowRadius).toBe("0px");
+      expect(col.bt).toBe("0px");
+      expect(col.bb).toBe("0px");
+      expect(col.before).toBe("none");
+      expect([col.outlineStyle, col.outlineWidth, col.outlineOffset]).toEqual(["solid", "3px", "-3px"]);
+
+      // 3) List
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Beta.md"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-list-row.selected') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.atoms-list-row.selected').focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.until(`document.activeElement?.matches('.atoms-list-row.selected') === true`)).toBe(true);
+      const list = await page!.evaluate<{ radius: string; bt: string; bb: string; before: string; leftDiff: number; rightDiff: number; outlineStyle: string; outlineWidth: string; outlineOffset: string }>(`(() => {
+        const row = document.querySelector('.atoms-list-row.selected');
+        const pane = row.closest('.vlist');
+        const box = pane.getBoundingClientRect();
+        const innerLeft = box.left + pane.clientLeft;
+        const innerRight = innerLeft + pane.clientWidth;
+        const r = row.getBoundingClientRect();
+        const cs = getComputedStyle(row);
+        return {
+          radius: cs.borderRadius, bt: cs.borderTopWidth, bb: cs.borderBottomWidth,
+          before: getComputedStyle(row, '::before').content,
+          leftDiff: Math.abs(r.left - innerLeft),
+          rightDiff: Math.abs(r.right - innerRight),
+          outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset,
+        };
+      })()`);
+      expect(list.radius).toBe("0px");
+      expect(list.bt).toBe("0px");
+      expect(list.bb).toBe("0px");
+      expect(list.before).toBe("none");
+      expect(list.leftDiff).toBeLessThanOrEqual(1);
+      expect(list.rightDiff).toBeLessThanOrEqual(1);
+      expect([list.outlineStyle, list.outlineWidth, list.outlineOffset]).toEqual(["solid", "3px", "-3px"]);
+
+      // 4) Forced colors + dark: Explorer, Columns, and List chosen rows use SelectedItem / SelectedItemText (incl. dots & ring).
+      await page!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "dark" },
+          { name: "forced-colors", value: "active" },
+        ],
+      });
+      try {
+        const readFc = (sel: string, ringSel: string) =>
+          page!.evaluate<{ expBg: string; expFg: string; bg: string; fg: string; ring: string; dotsFg: string; dotsBg: string }>(`(() => {
+            const p = document.createElement("span");
+            p.style.cssText = "forced-color-adjust:none;background:SelectedItem;color:SelectedItemText";
+            document.body.append(p);
+            const ps = getComputedStyle(p);
+            const expBg = ps.backgroundColor, expFg = ps.color;
+            p.remove();
+            const row = document.querySelector(${JSON.stringify(sel)});
+            const rs = getComputedStyle(row);
+            const ringEl = document.querySelector(${JSON.stringify(ringSel)}) || row;
+            const dots = row.querySelector(".row-dots-btn");
+            const ds = dots ? getComputedStyle(dots) : null;
+            return {
+              expBg, expFg,
+              bg: rs.backgroundColor, fg: rs.color,
+              ring: getComputedStyle(ringEl).outlineColor,
+              dotsFg: ds ? ds.color : expFg,
+              dotsBg: ds ? ds.backgroundColor : expBg,
+            };
+          })()`);
+
+        // List (already open)
+        const listFc = await readFc(".atoms-list-row.selected", ".atoms-list-row.selected");
+        expect([listFc.bg, listFc.fg, listFc.ring, listFc.dotsFg]).toEqual([listFc.expBg, listFc.expFg, listFc.expFg, listFc.expFg]);
+
+        // Explorer
+        expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${beta}`);
+        expect(await page!.until(`document.querySelector('.tree-row.selected[data-tree-id="${beta}"]') !== null`)).toBe(true);
+        await page!.evaluate(`document.querySelector('.tree-row.selected[data-tree-id="${beta}"]').focus()`);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+        expect(await page!.until(`document.activeElement?.matches('.tree-row.selected') === true`)).toBe(true);
+        const treeFc = await readFc(".tree-row.selected", ".tree-row.selected");
+        expect([treeFc.bg, treeFc.fg, treeFc.ring, treeFc.dotsFg]).toEqual([treeFc.expBg, treeFc.expFg, treeFc.expFg, treeFc.expFg]);
+
+        // Columns (ring goes round .col-row-wrap)
+        expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${dir}`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("Beta.md"))`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.col-row-wrap.selected') !== null`)).toBe(true);
+        await page!.evaluate(`document.querySelector('.col-row-wrap.selected .col-row').focus()`);
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+        expect(await page!.until(`document.activeElement?.closest('.col-row-wrap.selected') !== null`)).toBe(true);
+        const colFc = await readFc(".col-row-wrap.selected", ".col-row-wrap.selected");
+        expect([colFc.bg, colFc.fg, colFc.ring, colFc.dotsFg]).toEqual([colFc.expBg, colFc.expFg, colFc.expFg, colFc.expFg]);
+      } finally {
+        await page!.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: "light" },
+            { name: "forced-colors", value: "none" },
+          ],
+        });
+      }
+    } finally {
+      await leaveAndRemove(dir);
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("UX4, UX7: Columns first level (system atoms shown) fills chosen row, keeps ring on row and Bin, and stays readable in dark forced-colors", async () => {
+    await setViewport(1280, 800, { touch: false });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" }, show_system_atoms: true })).status).toBe(200);
+    try {
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelector('.first-level .col-row') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.first-level .col-row').focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.until(`document.activeElement?.matches('.first-level .col-row.selected') === true`)).toBe(true);
+      const norm = await page!.evaluate<{ bg: string; selBg: string; style: string; width: string; offset: string }>(`(() => {
+        const probe = document.createElement("span");
+        probe.style.background = "var(--selected-row)";
+        document.body.append(probe);
+        const selBg = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const row = document.querySelector(".first-level .col-row.selected");
+        const cs = getComputedStyle(row);
+        return { bg: cs.backgroundColor, selBg, style: cs.outlineStyle, width: cs.outlineWidth, offset: cs.outlineOffset };
+      })()`);
+      expect(norm.bg).toBe(norm.selBg);
+      expect([norm.style, norm.width, norm.offset]).toEqual(["solid", "3px", "-3px"]);
+
+      // Tab to Bin in first level and confirm ring is visible there too.
+      const binRow = await page!.evaluate<{ found: boolean }>(`(() => {
+        const b = [...document.querySelectorAll('.first-level .col-row')].find(el => el.textContent?.trim() === "Bin");
+        return { found: Boolean(b) };
+      })()`);
+      expect(binRow.found).toBe(true);
+      for (let i = 0; i < 16; i++) {
+        if (await page!.evaluate<boolean>(`document.activeElement?.textContent?.trim() === "Bin"`)) break;
+        await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      }
+      await expectFocus(page!, `document.activeElement?.textContent?.trim() === "Bin"`, { label: "Tab reaches Bin in Columns first level" });
+      expect(await page!.evaluate<string[]>(`(() => { const el = [...document.querySelectorAll('.first-level .col-row')].find(r => r.textContent?.trim() === "Bin"); const cs = getComputedStyle(el); return [cs.outlineStyle, cs.outlineWidth, cs.outlineOffset]; })()`)).toEqual(["solid", "3px", "-3px"]);
+
+      // Re-focus chosen row and verify dark forced-colors fill, text, and ring.
+      await page!.evaluate(`document.querySelector('.first-level .col-row.selected').focus()`);
+      await page!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "dark" },
+          { name: "forced-colors", value: "active" },
+        ],
+      });
+      try {
+        const fc = await page!.evaluate<{ expBg: string; expFg: string; bg: string; fg: string; ring: string }>(`(() => {
+          const p = document.createElement("span");
+          p.style.cssText = "forced-color-adjust:none;background:SelectedItem;color:SelectedItemText";
+          document.body.append(p);
+          const ps = getComputedStyle(p);
+          const expBg = ps.backgroundColor, expFg = ps.color;
+          p.remove();
+          const row = document.querySelector(".first-level .col-row.selected");
+          const cs = getComputedStyle(row);
+          return { expBg, expFg, bg: cs.backgroundColor, fg: cs.color, ring: cs.outlineColor };
+        })()`);
+        expect([fc.bg, fc.fg, fc.ring]).toEqual([fc.expBg, fc.expFg, fc.expFg]);
+      } finally {
+        await page!.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: "light" },
+            { name: "forced-colors", value: "none" },
+          ],
+        });
+      }
+    } finally {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" }, show_system_atoms: false });
+    }
+  }, 45_000);
 });
 
 test("UX10: personLabelOf handles confusable Cyrillic/Greek, combining marks, U+2800, and reserved labels", async () => {

@@ -217,7 +217,7 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
       const rowSel = mobile ? ".ld-phone-row" : ".ld-entry";
       const iconSel = ".ld-entry-icon svg, .ld-entry-icon";
       const nameSel = ".ld-entry-title";
-      const expectedLeadX = mobile ? tok.space4 + 1 + tok.space4 : tok.space2 + tok.space3;
+      const expectedLeadX = mobile ? tok.space4 + 1 + tok.space4 : tok.space4;
       let seenSecondLine = 0;
 
       for (const [name, path] of places) {
@@ -242,7 +242,7 @@ describe.skipIf(chrome === null)("UX22: shared leading edges, loading You bar, a
           if (m.detailBg !== null) expect(m.detailBg, `${name} detail pane bg`).toBe(tok.pane);
         }
         if (name === "you") {
-          const expectedSignOut = mobile ? tok.space4 : tok.space2;
+          const expectedSignOut = tok.space4;
           expect(m.signOutX, `Sign out left X at ${w}`).toBe(expectedSignOut);
         }
       }

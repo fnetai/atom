@@ -11,7 +11,7 @@
   background: var(--pane);
 }
 .atoms-list-grid {
-  padding: 0 var(--space-3) calc(var(--space-4) + var(--foot-height, 0rem));
+  padding: 0 0 calc(var(--space-4) + var(--foot-height, 0rem));
   scroll-padding-bottom: calc(var(--space-4) + var(--foot-height, 0rem));
 }
 .atoms-list-header {
@@ -24,7 +24,7 @@
   align-items: center;
   gap: var(--space-3);
   min-height: var(--row-list);
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-4);
   border-bottom: var(--hairline) solid var(--line);
   background: var(--pane);
 }
@@ -60,8 +60,8 @@
   gap: var(--space-3);
   min-height: var(--row-list);
   height: var(--row-list);
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-small);
+  padding: 0 var(--space-4);
+  border-radius: 0;
   color: var(--ink);
   font-size: var(--text-control);
   cursor: pointer;
@@ -234,9 +234,14 @@
   inset-inline-start: calc(var(--space-4) + var(--icon-small) + var(--space-3));
   inset-inline-end: 0;
   bottom: 0;
-  height: var(--hairline);
-  background: var(--line);
+  height: 0;
+  border-top: var(--hairline) solid var(--line);
   pointer-events: none;
+}
+.phone-atom-row:last-child::after,
+.phone-atom-row:has(+ .bin-nav-sep)::after,
+.phone-atom-row:has(+ .section)::after {
+  display: none;
 }
 .phone-atom-row:active {
   background: var(--selected);
@@ -385,4 +390,23 @@
 .protected-empty .icon {
   flex: none;
   margin-top: var(--space-1);
+}
+/* Keep forced-colors last so equal-specificity rules cannot override it. */
+@media (forced-colors: active) {
+  .atoms-list-row.selected {
+    forced-color-adjust: none;
+    background: SelectedItem;
+    color: SelectedItemText;
+  }
+  .atoms-list-row.selected * {
+    color: SelectedItemText;
+  }
+  .atoms-list-row.selected .row-dots-btn {
+    background: SelectedItem;
+    color: SelectedItemText;
+  }
+  .atoms-list-row.selected:focus-visible {
+    outline: var(--focus-ring) solid SelectedItemText;
+    outline-offset: calc(-1 * var(--focus-ring));
+  }
 }

@@ -520,17 +520,20 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await setEnv(390, 844, true);
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`document.querySelector('.phone-row-dots') !== null`)).toBe(true);
-      const phoneHairline = await page!.evaluate<{ wrapBorderBottom: string; afterHeight: string; innerAfterDisplay: string }>(`(() => {
+      const phoneHairline = await page!.evaluate<{ wrapBorderBottom: string; afterBorderTop: string; afterBg: string; innerAfterDisplay: string }>(`(() => {
         const wrap = document.querySelector('.phone-row-wrap');
         const btn = wrap.querySelector('.phone-atom-row');
+        const after = getComputedStyle(wrap, "::after");
         return {
           wrapBorderBottom: getComputedStyle(wrap).borderBottomWidth,
-          afterHeight: getComputedStyle(wrap, "::after").height,
+          afterBorderTop: after.borderTopWidth,
+          afterBg: after.backgroundColor,
           innerAfterDisplay: getComputedStyle(btn, "::after").display,
         };
       })()`);
       expect(phoneHairline.wrapBorderBottom).toBe("0px");
-      expect(phoneHairline.afterHeight).toBe("1px");
+      expect(phoneHairline.afterBorderTop).toBe("1px");
+      expect(phoneHairline.afterBg).toBe("rgba(0, 0, 0, 0)");
       expect(phoneHairline.innerAfterDisplay).toBe("none");
 
       await page!.evaluate(`(() => {
@@ -1838,6 +1841,64 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         expect(state.barText).toContain("1 selected");
         expect(state.checkedCount).toBe(1);
         expect(state.pressedNames).toEqual(["Shopping.txt"]);
+
+        // UX4, UX7: in select mode, dividers stay aligned under the atom name and hide beside the selected row.
+        const selDiv = await page!.evaluate<{ prevAfter: string; selAfter: string; otherAfterDisplay: string; otherNameDiff: number }>(`(() => {
+          const wraps = [...document.querySelectorAll('.phone-row-wrap')];
+          const idx = wraps.findIndex(el => el.classList.contains('selected'));
+          const otherIdx = wraps.findIndex((_, i) => i < idx - 1 || i > idx);
+          const other = wraps[otherIdx];
+          const oAfter = other ? getComputedStyle(other, '::after') : null;
+          const oName = other ? other.querySelector('.phone-atom-name').getBoundingClientRect() : null;
+          const oRect = other ? other.getBoundingClientRect() : null;
+          return {
+            prevAfter: idx > 0 ? getComputedStyle(wraps[idx - 1], '::after').display : 'none',
+            selAfter: getComputedStyle(wraps[idx], '::after').display,
+            otherAfterDisplay: oAfter ? oAfter.display : 'none',
+            otherNameDiff: oAfter && oName && oRect ? Math.abs(oRect.left + (parseFloat(oAfter.left) || 0) - oName.left) : 0,
+          };
+        })()`);
+        expect(selDiv.prevAfter).toBe("none");
+        expect(selDiv.selAfter).toBe("none");
+        expect(selDiv.otherAfterDisplay).not.toBe("none");
+        expect(selDiv.otherNameDiff).toBeLessThanOrEqual(2);
+
+        // UX4: dark forced-colors keeps phone select row ground and inverted tick readable.
+        await page!.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: "dark" },
+            { name: "forced-colors", value: "active" },
+          ],
+        });
+        try {
+          const fcPhone = await page!.evaluate<{ expBg: string; expFg: string; rowBg: string; boxBg: string; boxBorder: string; boxColor: string }>(`(() => {
+            const p = document.createElement("span");
+            p.style.cssText = "forced-color-adjust:none;background:SelectedItem;color:SelectedItemText";
+            document.body.append(p);
+            const ps = getComputedStyle(p);
+            const expBg = ps.backgroundColor, expFg = ps.color;
+            p.remove();
+            const wrap = document.querySelector(".phone-row-wrap.selected");
+            const box = wrap.querySelector(".phone-select-box");
+            const bs = getComputedStyle(box);
+            return {
+              expBg, expFg,
+              rowBg: getComputedStyle(wrap).backgroundColor,
+              boxBg: bs.backgroundColor,
+              boxBorder: bs.borderTopColor,
+              boxColor: bs.color,
+            };
+          })()`);
+          expect(fcPhone.rowBg).toBe(fcPhone.expBg);
+          expect([fcPhone.boxBg, fcPhone.boxBorder, fcPhone.boxColor]).toEqual([fcPhone.expFg, fcPhone.expFg, fcPhone.expBg]);
+        } finally {
+          await page!.send("Emulation.setEmulatedMedia", {
+            features: [
+              { name: "prefers-color-scheme", value: "light" },
+              { name: "forced-colors", value: "none" },
+            ],
+          });
+        }
       } finally {
         await setEnv(1280, 800, false);
       }
