@@ -3,13 +3,13 @@
 // removal + Home recovery Banner + OK / This wasn't me, /approve door, and You › Signing in).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, expectFocus, openChrome, requireChromeInCi, signOut, type Page } from "./testing/chrome";
+import { chromeOf, expectFocus, openChrome, requireChromeInCi, resize, signOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 const silent: Log = { info: () => {}, error: () => {} };
@@ -306,5 +306,300 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".banner-action")].some(b => b.textContent?.trim() === "OK")`)).toBe(true);
     expect(await page.press("This wasn't me")).toBe(true);
     expect(await page.until(`![...document.querySelectorAll(".banner-action")].some(b => b.textContent?.trim() === "This wasn't me")`)).toBe(true);
+  }, 30_000);
+
+  test("OW10: Door renders flat 1fr 1fr split from 900 px with clipped half mark, phone flat mark, sticky low window, RTL, forced-colors, zero CSP errors, and 503 fallback", async () => {
+    const flatSvg = readFileSync(join(import.meta.dir, "../../assets/atom-mark-flat.svg"), "utf8");
+    expect(flatSvg).not.toContain("<filter");
+    expect(flatSvg).not.toContain("<linearGradient");
+    expect(flatSvg).toContain("prefers-color-scheme:dark");
+
+    expect(await signOut(page)).toBe(true);
+    await resize(page, { width: 1440, height: 900, mobile: false }, `innerWidth === 1440`);
+    await page.send("Log.enable");
+    await page.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        window.__cspErrors = [];
+        document.addEventListener("securitypolicyviolation", e => window.__cspErrors.push(e.violatedDirective + ":" + e.blockedURI));
+        window.__maskFrames = [];
+        const recordMask = () => {
+          const pm = document.querySelector(".door-panel-mark");
+          if (pm) {
+            const cs = getComputedStyle(pm);
+            window.__maskFrames.push(cs.maskImage || cs.webkitMaskImage || "");
+          }
+        };
+        const obs = new MutationObserver(() => recordMask());
+        obs.observe(document, { childList: true, subtree: true });
+        requestAnimationFrame(() => { recordMask(); requestAnimationFrame(recordMask); });
+      })()`,
+    });
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`document.querySelector(".door-panel-mark") !== null && document.querySelector("h1.door-title") !== null`)).toBe(true);
+
+    // D1/C1: no drawn frame ever has mask-image: none (no grey square flash before paint).
+    const maskFrames = await page.evaluate<string[]>(`window.__maskFrames ?? []`);
+    expect(maskFrames.length).toBeGreaterThan(0);
+    for (const mf of maskFrames) {
+      expect(mf).not.toBe("none");
+      expect(mf).not.toBe("");
+    }
+
+    // Wide 1440x900: 1fr 1fr split, form left, decorative panel right, flat (no shadow/border), mark centred on divider.
+    const wide = await page.evaluate<{
+      mains: number;
+      h1s: number;
+      ariaHidden: string | null;
+      formLeft: number;
+      formRight: number;
+      panelLeft: number;
+      panelRight: number;
+      panelOverflow: string;
+      panelBg: string;
+      sideToken: string;
+      pmBg: string;
+      expectedTone: string;
+      leadColor: string;
+      softToken: string;
+      borders: string[];
+      shadows: string[];
+      markDisplay: string;
+      pmHeight: number;
+      pmCenterX: number;
+      titleOutline: string;
+      maskSet: boolean;
+      csp: string[];
+      hostText: string;
+    }>(`(() => {
+      const toRgb = (cssColor, prop = "backgroundColor") => {
+        const probe = document.createElement("div");
+        probe.style[prop] = cssColor;
+        probe.style.display = "none";
+        document.body.appendChild(probe);
+        const val = getComputedStyle(probe)[prop];
+        probe.remove();
+        return val;
+      };
+      const form = document.querySelector(".door-form");
+      const panel = document.querySelector(".door-panel");
+      const card = document.querySelector(".door-card");
+      const smallMark = document.querySelector(".door-mark");
+      const pm = document.querySelector(".door-panel-mark");
+      const title = document.querySelector("h1.door-title");
+      const lead = document.querySelector(".door-lead");
+      const fr = form.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      const mr = pm.getBoundingClientRect();
+      const pcs = getComputedStyle(panel);
+      const fcs = getComputedStyle(form);
+      const ccs = getComputedStyle(card);
+      const smcs = getComputedStyle(smallMark);
+      const pmcs = getComputedStyle(pm);
+      const tcs = getComputedStyle(title);
+      const lcs = getComputedStyle(lead);
+      return {
+        mains: document.querySelectorAll("main").length,
+        h1s: document.querySelectorAll("h1").length,
+        ariaHidden: panel.getAttribute("aria-hidden"),
+        formLeft: Math.round(fr.left),
+        formRight: Math.round(fr.right),
+        panelLeft: Math.round(pr.left),
+        panelRight: Math.round(pr.right),
+        panelOverflow: pcs.overflow,
+        panelBg: pcs.backgroundColor,
+        sideToken: toRgb("var(--side)"),
+        pmBg: pmcs.backgroundColor,
+        expectedTone: toRgb("color-mix(in srgb, var(--line) 70%, var(--side))"),
+        leadColor: lcs.color,
+        softToken: toRgb("var(--soft)", "color"),
+        borders: [fcs.borderTopStyle, fcs.borderRightStyle, fcs.borderBottomStyle, fcs.borderLeftStyle, pcs.borderTopStyle, pcs.borderRightStyle, pcs.borderBottomStyle, pcs.borderLeftStyle, ccs.borderTopStyle, ccs.borderRightStyle, ccs.borderBottomStyle, ccs.borderLeftStyle],
+        shadows: [fcs.boxShadow, pcs.boxShadow, ccs.boxShadow],
+        markDisplay: smcs.display,
+        pmHeight: Math.round(mr.height),
+        pmCenterX: Math.round(mr.left + mr.width / 2),
+        titleOutline: tcs.outlineStyle,
+        maskSet: (pmcs.maskImage || pmcs.webkitMaskImage || "").includes("atom-mark-flat"),
+        csp: window.__cspErrors ?? [],
+        hostText: lead?.textContent?.trim() ?? "",
+      };
+    })()`);
+    expect(wide.mains).toBe(1);
+    expect(wide.h1s).toBe(1);
+    expect(wide.ariaHidden).toBe("true");
+    expect(wide.formLeft).toBe(0);
+    expect(wide.formRight).toBe(720);
+    expect(wide.panelLeft).toBe(720);
+    expect(wide.panelRight).toBe(1440);
+    expect(wide.panelOverflow).toBe("hidden");
+    expect(wide.panelBg).toBe(wide.sideToken);
+    expect(wide.pmBg).toBe(wide.expectedTone);
+    expect(wide.leadColor).toBe(wide.softToken);
+    expect(wide.borders.every(b => b === "none")).toBe(true);
+    expect(wide.shadows.every(s => s === "none")).toBe(true);
+    expect(wide.markDisplay).toBe("none");
+    expect(Math.abs(wide.pmHeight - Math.round(900 * 0.88))).toBeLessThanOrEqual(2);
+    expect(Math.abs(wide.pmCenterX - 720)).toBeLessThanOrEqual(2);
+    expect(wide.titleOutline).toBe("none");
+    expect(wide.maskSet).toBe(true);
+    expect(wide.csp).toEqual([]);
+    expect(wide.hostText).toBe(`localhost:${atom.port}`);
+
+    // Dark theme panel ground & mark tone mix check.
+    await page.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: "dark" }],
+    });
+    const dark = await page.evaluate<{ panelBg: string; sideToken: string; pmBg: string; expectedTone: string }>(`(() => {
+      const toRgb = cssColor => {
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = cssColor;
+        probe.style.display = "none";
+        document.body.appendChild(probe);
+        const val = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return val;
+      };
+      return {
+        panelBg: getComputedStyle(document.querySelector(".door-panel")).backgroundColor,
+        sideToken: toRgb("var(--side)"),
+        pmBg: getComputedStyle(document.querySelector(".door-panel-mark")).backgroundColor,
+        expectedTone: toRgb("color-mix(in srgb, var(--line) 41%, var(--side))"),
+      };
+    })()`);
+    expect(dark.panelBg).toBe(dark.sideToken);
+    expect(dark.pmBg).toBe(dark.expectedTone);
+    await page.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: "light" }],
+    });
+
+    // Exact 899 px vs 900 px split breakpoint.
+    await resize(page, { width: 899, height: 800, mobile: false }, `innerWidth === 899`);
+    expect(await page.evaluate<string>(`getComputedStyle(document.querySelector(".door-panel")).display`)).toBe("none");
+    await resize(page, { width: 900, height: 800, mobile: false }, `innerWidth === 900`);
+    expect(await page.evaluate<string>(`getComputedStyle(document.querySelector(".door-panel")).display`)).toBe("block");
+    await resize(page, { width: 1440, height: 900, mobile: false }, `innerWidth === 1440`);
+
+    // RTL: form stands on the right half, panel on the left, mark stays centred on divider and unmirrored.
+    await page.evaluate(`document.documentElement.dir = "rtl"`);
+    const rtl = await page.evaluate<{ formLeft: number; panelRight: number; pmCenterX: number; pmTransform: string }>(`(() => {
+      const fr = document.querySelector(".door-form").getBoundingClientRect();
+      const pr = document.querySelector(".door-panel").getBoundingClientRect();
+      const pm = document.querySelector(".door-panel-mark");
+      const mr = pm.getBoundingClientRect();
+      return {
+        formLeft: Math.round(fr.left),
+        panelRight: Math.round(pr.right),
+        pmCenterX: Math.round(mr.left + mr.width / 2),
+        pmTransform: getComputedStyle(pm).transform,
+      };
+    })()`);
+    expect(rtl.formLeft).toBe(720);
+    expect(rtl.panelRight).toBe(720);
+    expect(Math.abs(rtl.pmCenterX - 720)).toBeLessThanOrEqual(2);
+    expect(rtl.pmTransform).not.toContain("-1");
+    await page.evaluate(`document.documentElement.dir = ""`);
+
+    // forced-colors: CanvasText dividing edge on form, panel mark hidden, quiet buttons zero negative margins.
+    await page.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "forced-colors", value: "active" },
+      ],
+    });
+    const forced = await page.evaluate<{ pmDisplay: string; borderStyle: string; footMargin: string }>(`(() => {
+      const qb = document.querySelector(".door-foot > .button.quiet");
+      return {
+        pmDisplay: getComputedStyle(document.querySelector(".door-panel-mark")).display,
+        borderStyle: getComputedStyle(document.querySelector(".door-form")).borderRightStyle,
+        footMargin: qb ? getComputedStyle(qb).marginLeft : "0px",
+      };
+    })()`);
+    expect(forced.pmDisplay).toBe("none");
+    expect(forced.borderStyle).toBe("solid");
+    expect(forced.footMargin).toBe("0px");
+    await page.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "forced-colors", value: "none" },
+      ],
+    });
+
+    // Low window (1280x500): panel stays sticky while form scrolls.
+    await resize(page, { width: 1280, height: 500, mobile: false }, `innerWidth === 1280 && innerHeight === 500`);
+    const lowWin = await page.evaluate<{ pos: string; panelH: number }>(`(() => {
+      const panel = document.querySelector(".door-panel");
+      return { pos: getComputedStyle(panel).position, panelH: Math.round(panel.getBoundingClientRect().height) };
+    })()`);
+    expect(lowWin.pos).toBe("sticky");
+    expect(lowWin.panelH).toBe(500);
+
+    // Narrow phone (390x844), long 63-char host label wrapping (S1), and short keyboard-open height (390x480).
+    await resize(page, { width: 390, height: 844, mobile: true }, `innerWidth === 390`);
+    const phone = await page.evaluate<{ panelDisplay: string; markW: number; markBottom: number; titleTop: number; longOverflow: boolean }>(`(() => {
+      const panel = document.querySelector(".door-panel");
+      const mark = document.querySelector(".door-mark");
+      const title = document.querySelector("h1.door-title");
+      const lead = document.querySelector(".door-lead");
+      const oldLead = lead.textContent;
+      lead.textContent = "a".repeat(63) + ".example.com";
+      const longOverflow = document.documentElement.scrollWidth > window.innerWidth;
+      lead.textContent = oldLead;
+      const mr = mark.getBoundingClientRect();
+      const tr = title.getBoundingClientRect();
+      return {
+        panelDisplay: getComputedStyle(panel).display,
+        markW: Math.round(mr.width),
+        markBottom: Math.round(mr.bottom),
+        titleTop: Math.round(tr.top),
+        longOverflow,
+      };
+    })()`);
+    expect(phone.panelDisplay).toBe("none");
+    expect(phone.markW).toBe(56);
+    expect(phone.markBottom).toBeLessThanOrEqual(phone.titleTop);
+    expect(phone.longOverflow).toBe(false);
+
+    await resize(page, { width: 390, height: 480, mobile: true }, `innerHeight === 480`);
+    const kb = await page.evaluate<{ btnBottom: number }>(`(() => ({
+      btnBottom: Math.round(document.querySelector(".door-body .button").getBoundingClientRect().bottom),
+    }))()`);
+    expect(kb.btnBottom).toBeLessThanOrEqual(480);
+
+    // Missing atom-mark-flat.svg fallback (503): no broken <img> on narrow phone, and wide panel stays an even --side.
+    const markPath = await page.evaluate<string>(`new URL(document.querySelector(".door-mark").src).pathname`);
+    const fbSrv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async req => {
+        const u = new URL(req.url);
+        if (u.pathname === markPath) return new Response("unavailable", { status: 503 });
+        const res = await fetch(`${atom.origin}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers: { host: `localhost:${atom.port}` },
+        });
+        return new Response(res.body, { status: res.status, headers: res.headers });
+      },
+    });
+    try {
+      await resize(page, { width: 390, height: 844, mobile: true }, `innerWidth === 390`);
+      await page.go(`http://localhost:${fbSrv.port}/`);
+      expect(await page.until(`document.querySelector("h1.door-title") !== null`)).toBe(true);
+      expect(await page.until(`document.querySelector(".door-mark") === null`)).toBe(true);
+      await resize(page, { width: 1440, height: 900, mobile: false }, `innerWidth === 1440`);
+      const fbWide = await page.evaluate<{ panelBg: string; sideToken: string; panelDisplay: string }>(`(() => {
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = "var(--side)";
+        probe.style.display = "none";
+        document.body.appendChild(probe);
+        const sideToken = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const panel = document.querySelector(".door-panel");
+        const pcs = getComputedStyle(panel);
+        return { panelBg: pcs.backgroundColor, sideToken, panelDisplay: pcs.display };
+      })()`);
+      expect(fbWide.panelDisplay).toBe("block");
+      expect(fbWide.panelBg).toBe(fbWide.sideToken);
+    } finally {
+      fbSrv.stop(true);
+    }
   }, 30_000);
 });

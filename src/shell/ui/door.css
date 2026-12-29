@@ -1,16 +1,28 @@
-/* OW10: shared Door and Command styles (tokens only — UX7). */
+/* OW10: shared Door and Command styles (tokens only — UX7). Flat, no line, no shadow. */
 .door {
+  --door-tone: color-mix(in srgb, var(--line) 70%, var(--side));
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  background: var(--pane);
+  color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  .door {
+    --door-tone: color-mix(in srgb, var(--line) 41%, var(--side));
+  }
+}
+.door-form {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
   justify-content: center;
-  padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-4) max(var(--space-5), env(safe-area-inset-bottom));
+  padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-5) max(var(--space-5), env(safe-area-inset-bottom));
 }
 .door-card,
 .door-body,
 .door-body form,
-.door-foot,
 .door-list,
 .door-list-text,
 .door-help,
@@ -21,38 +33,42 @@
 }
 .door-card {
   width: 100%;
-  max-width: 26rem;
-  gap: var(--space-4);
-  padding: var(--space-6) var(--space-5);
-  border-radius: var(--radius-large);
-  background: var(--pane);
-  box-shadow: var(--shadow);
+  max-width: 21.25rem;
+  margin-inline: auto;
+  text-align: start;
 }
 .door-mark {
   width: var(--icon-large);
   height: var(--icon-large);
-  align-self: center;
+  margin-bottom: var(--space-5);
+  align-self: flex-start;
+}
+.door-panel {
+  display: none;
 }
 .door-title {
-  text-align: center;
-  font-size: var(--text-title);
-  line-height: 1.25;
+  margin: 0;
+  font-size: var(--text-door);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 .door-title:focus,
 .door-title:focus-visible {
   outline: none;
 }
-@media (forced-colors: active) {
-  .door-card {
-    border: var(--hairline) solid CanvasText;
-  }
-  .door-title:focus-visible {
-    outline: var(--focus-ring) solid Highlight;
-    outline-offset: var(--space-1);
-    border-radius: var(--radius-small);
-  }
+.door-who {
+  font-weight: 600;
+  margin: var(--space-2) 0 0;
+  overflow-wrap: anywhere;
 }
-.door-lead,
+.door-lead {
+  color: var(--soft);
+  font-size: var(--text-control);
+  line-height: 1.45;
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+}
 .door-note,
 .door-agent-desc {
   color: var(--soft);
@@ -60,27 +76,45 @@
   line-height: 1.45;
   margin: 0;
 }
-.door-lead,
-.door-note {
-  text-align: center;
+.door-body {
+  margin-top: var(--space-6);
+  gap: var(--space-3);
 }
-.door-body,
 .door-body form {
   gap: var(--space-3);
 }
-.door-foot,
+.door-body > .button,
+.door-body form > .button,
+.door-actions > .button:not(.quiet) {
+  width: 100%;
+  min-height: var(--touch);
+}
+.door-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.door-foot > .button.quiet {
+  padding-inline: var(--space-2);
+  margin-inline: calc(-1 * var(--space-2));
+  text-align: start;
+}
+.door-actions > .button.quiet {
+  align-self: flex-start;
+  padding-inline: var(--space-2);
+  margin-inline-start: calc(-1 * var(--space-2));
+  text-align: start;
+}
 .door-list,
 .door-help,
 .door-actions,
 .door-perm-list {
   gap: var(--space-2);
 }
-.door-foot {
-  align-items: center;
-  padding-top: var(--space-1);
-}
 .door-error {
-  min-height: var(--text-body);
   color: var(--danger);
   font-size: var(--text-small);
   margin: 0;
@@ -131,21 +165,19 @@
   font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
-.door-who {
-  text-align: center;
-  font-weight: 600;
-  margin: 0;
-}
 .door-help {
+  flex: 1 0 100%;
   width: 100%;
-  padding-top: var(--space-2);
+  padding-top: var(--space-3);
+  margin-top: var(--space-1);
   border-top: var(--hairline) solid var(--line);
 }
 .door-card .banner,
 .door-card .section {
   margin: 0;
 }
-.door-card .section-head {
+.door-card .section-head,
+.door-card .section-heading {
   padding-inline: 0;
 }
 .door-title,
@@ -163,4 +195,87 @@
   font-size: var(--text-small);
   line-height: 1.4;
   margin: var(--space-2) 0 0;
+}
+/* Short phone / keyboard open: keep the title and main button comfortably reachable. */
+@media (max-height: 36em) and (max-width: 56.24em) {
+  .door-form {
+    justify-content: flex-start;
+    padding-block: max(var(--space-3), env(safe-area-inset-top)) var(--space-4);
+  }
+  .door-mark {
+    width: 2.5rem;
+    height: 2.5rem;
+    margin-bottom: var(--space-3);
+  }
+  .door-body {
+    margin-top: var(--space-4);
+  }
+}
+/* Split layout from 900 px (56.25em): form on the start half, decorative tone-on-tone panel on the end half. */
+@media (min-width: 56.25em) {
+  .door {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  .door-mark {
+    display: none;
+  }
+  .door-form {
+    overflow-y: auto;
+    padding: var(--space-6) var(--space-5);
+  }
+  .door-panel {
+    display: block;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--side);
+  }
+  .door-panel-mark {
+    position: absolute;
+    inset-inline-start: 0;
+    top: 50%;
+    width: 88vh;
+    width: 88dvh;
+    height: 88vh;
+    height: 88dvh;
+    transform: translate(-50%, -50%);
+    background: var(--door-tone);
+    -webkit-mask-image: linear-gradient(transparent, transparent);
+    mask-image: linear-gradient(transparent, transparent);
+    -webkit-mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    -webkit-mask-size: contain;
+    mask-repeat: no-repeat;
+    mask-position: center;
+    mask-size: contain;
+  }
+  /* In RTL the panel sits on the left half; keep the mark's centre on the dividing line without mirroring it. */
+  :dir(rtl) .door-panel-mark {
+    transform: translate(50%, -50%);
+  }
+}
+@media (forced-colors: active) {
+  .door-panel-mark {
+    display: none;
+  }
+  .door-foot > .button.quiet,
+  .door-actions > .button.quiet {
+    margin-inline: 0;
+    padding-inline: var(--space-2);
+  }
+  .door-title:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: 0;
+    border-radius: var(--radius-small);
+  }
+}
+@media (min-width: 56.25em) and (forced-colors: active) {
+  .door-form {
+    border-inline-end: var(--hairline) solid CanvasText;
+  }
 }
