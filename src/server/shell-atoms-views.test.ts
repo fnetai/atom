@@ -2217,7 +2217,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent?.includes("UndoOtherDir"))`)).toBe(true);
       expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "UndoOtherDir"`)).toBe(true);
       expect(await clickWhen(page!, `[...document.querySelectorAll(".bin-toast button")].find(b => b.textContent?.trim() === "Undo")`)).toBe(true);
-      expect(await page!.until(`document.querySelector(".bin-toast") === null`)).toBe(true);
+      // The message closes at the press, before the file is back: wait for the word that it is.
+      expect(await page!.until(`document.querySelector(".bin-toast") === null && document.querySelector('[role="status"]')?.textContent?.includes("Restored") === true`)).toBe(true);
       const restored = await atom!.kernel.get(movable);
       expect(restored?.parent_id).toBe(undoDir);
     } finally {

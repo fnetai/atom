@@ -93,7 +93,12 @@
   justify-content: flex-end;
   overflow: visible;
 }
-.atoms-list-row:hover {
+@media (hover: hover) {
+  .atoms-list-row:hover {
+    background: var(--row-hover);
+  }
+}
+.atoms-list-row:active:not(.selected, :has(button:active)) {
   background: var(--selected);
 }
 .atoms-list-row.selected {
@@ -160,7 +165,12 @@
   cursor: pointer;
   user-select: none;
 }
-.atom-tile:hover {
+@media (hover: hover) {
+  .atom-tile:hover {
+    background: var(--row-hover);
+  }
+}
+.atom-tile:active:not(.selected, :has(button:active)) {
   background: var(--selected);
 }
 .atom-tile.selected {

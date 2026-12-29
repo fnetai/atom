@@ -118,17 +118,26 @@
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .ld-entry:not(:has(.ld-entry-state)) {
   align-items: center;
 }
-.ld-entry:hover,
-.ld-group-bar:has(> .ld-entry):hover {
-  background: color-mix(in srgb, var(--selected) 55%, transparent);
+@media (hover: hover) {
+  .ld-entry:hover,
+  .ld-group-bar:has(> .ld-entry):hover {
+    background: var(--row-hover);
+  }
+  .ld-group-bar .ld-entry:hover {
+    background: transparent;
+  }
 }
-.ld-group-bar .ld-entry:hover {
+.ld-entry:active,
+.ld-group-bar:has(> .ld-entry:active) {
+  background: var(--selected);
+}
+.ld-group-bar .ld-entry:active {
   background: transparent;
 }
 .ld-entry[aria-current="page"] {
@@ -403,10 +412,15 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
-.ld-link-row:hover {
+@media (hover: hover) {
+  .ld-link-row:hover {
+    background: var(--row-hover);
+  }
+}
+.ld-link-row:active {
   background: var(--selected);
 }
 .ld-link-row:focus-visible {
@@ -492,7 +506,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .ld-phone-row:active {

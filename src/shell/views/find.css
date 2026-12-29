@@ -111,9 +111,6 @@
 .find-results .row-item[aria-selected="true"] + .row-item::before {
   display: none;
 }
-.find-results .row.option:not(.focus):hover {
-  background: color-mix(in srgb, var(--selected) 55%, transparent);
-}
 .find-app-icon {
   width: 1.375rem;
   height: 1.375rem;

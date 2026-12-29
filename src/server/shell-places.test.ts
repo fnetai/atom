@@ -502,14 +502,14 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.press("More")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet .atom-menu-label")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
       expect(await page!.press("Hide system atoms")).toBe(true);
-      await nextFrames(page!);
+      expect(await page!.until(`document.querySelector('[role="status"]')?.textContent?.includes("System atoms hidden.") === true`)).toBe(true);
       // Deep link to system while hidden on Phone provides a clear way back.
       const sysId = (await atom!.kernel.byUrn("system"))!.id;
       await page!.go(`${origin}/atoms/${sysId}`);
       expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "system" && document.querySelector(".top-bar .back") !== null`)).toBe(true);
       // Toggling System OFF while inspecting a system atom clears stale overlay history.state and focuses the view title (no focus drop to body).
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
-      expect(await page!.until(`document.querySelector(".main .top-bar .top-bar-title")?.textContent?.trim() === "system"`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[role="status"]')?.textContent?.includes("System atoms shown.") === true`)).toBe(true);
       await page!.evaluate(`history.replaceState({ ...(history.state || {}), about: true }, "", location.pathname)`);
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
       expect(await page!.until(`location.pathname === "/atoms" && document.activeElement?.matches(".top-bar-title")`)).toBe(true);

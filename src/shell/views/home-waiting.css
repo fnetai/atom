@@ -6,6 +6,20 @@
   flex-direction: column;
   background: var(--pane);
 }
+@media (hover: hover) {
+  .home-held-item:has(> .row:hover:not(.on, .focus, [aria-disabled="true"])) {
+    background: var(--row-hover);
+  }
+  .home-held-item > .row:hover:not(.on, .focus, [aria-disabled="true"]) {
+    background: transparent;
+  }
+}
+.home-held-item:has(> .row:active:not(.on, .focus, [aria-disabled="true"])) {
+  background: var(--selected);
+}
+.home-held-item > .row:active:not(.on, .focus, [aria-disabled="true"]) {
+  background: transparent;
+}
 
 .home-held-item + .home-held-item::before,
 .row-item + .home-held-item::before,

@@ -455,4 +455,165 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
+
+  test("UX4 a trusted Tab while a late view chunk loads keeps focus where the person moved it; without Tab the title gets it", async () => {
+    let holdSites = false;
+    let sitesHeld = false;
+    let releaseSites: (() => void) | null = null;
+    const proxy = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const u = new URL(req.url);
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom!.port}`);
+        if (headers.has("origin")) headers.set("origin", origin);
+        const res = await fetch(`http://127.0.0.1:${atom!.port}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (!u.pathname.endsWith(".js")) return res;
+        const body = await res.text();
+        if (holdSites && body.includes("sites-list-pane")) {
+          holdSites = false;
+          sitesHeld = true;
+          await new Promise<void>(r => { releaseSites = r; });
+        }
+        const next = new Headers(res.headers);
+        next.set("cache-control", "no-store");
+        next.delete("etag");
+        next.delete("content-encoding");
+        next.delete("content-length");
+        return new Response(body, { status: res.status, headers: next });
+      },
+    });
+    const proxyOrigin = `http://localhost:${proxy.port}`;
+    const p = await openChrome(chrome!);
+    try {
+      await p.send("Network.enable");
+      await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await resize(p, { width: 1280, height: 800, mobile: false }, `innerHeight === 800`);
+      await p.go(`${proxyOrigin}/`);
+      if (!(await p.evaluate<boolean>(`document.querySelector(".home-title") !== null`))) {
+        expect(await p.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+        if (await p.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+          await showPasswordSignIn(p);
+          await p.evaluate(`(() => {
+            const set = (el, v) => {
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            };
+            set(document.querySelector('.sign-in input[name="name"]'), ${JSON.stringify(ADMIN.name)});
+            set(document.querySelector('.sign-in input[name="password"]'), ${JSON.stringify(ADMIN.password)});
+            document.querySelector('.sign-in button[type="submit"]').click();
+          })()`);
+          expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+        }
+      }
+
+      // Case 1: Hold lazy Sites chunk, click Sites, press real trusted Tab, release chunk -> focus must stay where Tab moved it.
+      holdSites = true;
+      expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Sites")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/sites"`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && !sitesHeld; ) {
+        // timer-wait: wait for proxy to hold the lazy sites chunk
+        await Bun.sleep(15);
+      }
+      expect(sitesHeld).toBe(true);
+      await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await nextFrames(p, 2);
+      const afterTab = await p.evaluate<{ tag: string; text: string; isTitle: boolean }>(`(() => {
+        const el = document.activeElement;
+        return { tag: el?.tagName ?? "", text: (el?.textContent ?? "").trim(), isTitle: el?.tagName === "H1" };
+      })()`);
+      expect(afterTab.tag).not.toBe("BODY");
+      expect(afterTab.isTitle).toBe(false);
+      (releaseSites as (() => void) | null)?.();
+      releaseSites = null;
+      expect(await p.until(`document.querySelector(".sites-list-pane, .main h1") !== null && !document.querySelector(".main .waiting")`)).toBe(true);
+      await nextFrames(p, 4);
+      const afterRelease = await p.evaluate<{ tag: string; text: string; isTitle: boolean }>(`(() => {
+        const el = document.activeElement;
+        return { tag: el?.tagName ?? "", text: (el?.textContent ?? "").trim(), isTitle: el?.tagName === "H1" };
+      })()`);
+      expect(afterRelease.isTitle).toBe(false);
+      expect(afterRelease.tag).toBe(afterTab.tag);
+      expect(afterRelease.text).toBe(afterTab.text);
+
+      // Case 2: Fresh load of Home -> hold lazy Sites chunk -> click Sites WITHOUT Tab -> release -> title gets focus as today.
+      sitesHeld = false;
+      await p.go(`${proxyOrigin}/`);
+      expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      holdSites = true;
+      expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Sites")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/sites"`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && !sitesHeld; ) {
+        // timer-wait: wait for proxy to hold the lazy sites chunk
+        await Bun.sleep(15);
+      }
+      expect(sitesHeld).toBe(true);
+      (releaseSites as (() => void) | null)?.();
+      releaseSites = null;
+      expect(await p.until(`document.querySelector(".sites-list-pane, .main h1") !== null && !document.querySelector(".main .waiting")`)).toBe(true);
+      expect(await p.until(`document.activeElement?.tagName === "H1"`)).toBe(true);
+
+      // Case 3: Fresh load -> hold lazy Sites chunk -> click Sites -> trusted touch/tap on empty space -> release -> title STILL gets focus.
+      sitesHeld = false;
+      await p.go(`${proxyOrigin}/`);
+      expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      holdSites = true;
+      expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Sites")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/sites"`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && !sitesHeld; ) {
+        // timer-wait: wait for proxy to hold the lazy sites chunk
+        await Bun.sleep(15);
+      }
+      expect(sitesHeld).toBe(true);
+      // mouse-at: empty space at bottom-center of main pane during held load; tapping empty ground must move no focus
+      await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 900, y: 700, button: "left", clickCount: 1 });
+      await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 900, y: 700, button: "left", clickCount: 1 });
+      await nextFrames(p, 2);
+      (releaseSites as (() => void) | null)?.();
+      releaseSites = null;
+      expect(await p.until(`document.querySelector(".sites-list-pane, .main h1") !== null && !document.querySelector(".main .waiting")`)).toBe(true);
+      expect(await p.until(`document.activeElement?.tagName === "H1"`)).toBe(true);
+
+      // Case 4: Fresh load -> hold lazy Sites chunk -> click Sites -> trusted press on another control (.side-toggle) -> release -> focus STAYS there.
+      sitesHeld = false;
+      await p.go(`${proxyOrigin}/`);
+      expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      holdSites = true;
+      expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Sites")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/sites"`)).toBe(true);
+      for (const end = Date.now() + 4000; Date.now() < end && !sitesHeld; ) {
+        // timer-wait: wait for proxy to hold the lazy sites chunk
+        await Bun.sleep(15);
+      }
+      expect(sitesHeld).toBe(true);
+      const togglePt = await p.evaluate<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector(".side-toggle").getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      // mouse-at: static .side-toggle button measured while sidebar sits at rest during held Sites load
+      await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: togglePt.x, y: togglePt.y, button: "left", clickCount: 1 });
+      await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: togglePt.x, y: togglePt.y, button: "left", clickCount: 1 });
+      await nextFrames(p, 2);
+      expect(await p.until(`document.activeElement?.classList.contains("side-toggle") === true`)).toBe(true);
+      (releaseSites as (() => void) | null)?.();
+      releaseSites = null;
+      expect(await p.until(`document.querySelector(".sites-list-pane, .main h1") !== null && !document.querySelector(".main .waiting")`)).toBe(true);
+      await nextFrames(p, 4);
+      const stayedOnToggle = await p.evaluate<boolean>(`document.activeElement?.classList.contains("side-toggle") === true`);
+      expect(stayedOnToggle).toBe(true);
+      // Restore expanded sidebar so later tests aren't affected.
+      await p.evaluate(`document.querySelector(".side-toggle")?.click()`);
+    } finally {
+      (releaseSites as (() => void) | null)?.();
+      await p.close();
+      proxy.stop(true);
+    }
+  }, 60_000);
 });

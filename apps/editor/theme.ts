@@ -391,7 +391,7 @@ button.pill:active:not(:disabled) {
   font-family: var(--font-ui);
   font-size: 0.9375rem;
   line-height: 1.25;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -748,7 +748,6 @@ button.pill:active:not(:disabled) {
 
 @media (max-width: 24em) {
   .toolbar {
-    padding-inline: 0.5rem;
     gap: 0.125rem;
   }
 
@@ -763,6 +762,16 @@ button.pill:active:not(:disabled) {
 
   .toolbar .btn:not(.menu-btn) {
     padding-inline: 0.5rem;
+  }
+}
+
+@media (max-width: 22em) {
+  .toolbar {
+    padding-inline: 0.5rem;
+  }
+
+  .mode-tab {
+    padding: 0 0.25rem;
   }
 }
 

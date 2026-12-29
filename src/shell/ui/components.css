@@ -374,7 +374,7 @@
 .side-place {
   color: var(--ink);
   gap: var(--space-3);
-  text-align: left;
+  text-align: start;
 }
 .side-you {
   width: 100%;
@@ -419,7 +419,7 @@
   gap: var(--space-3);
   /* The sign at the middle of a 44 by 44 control, whole or a rail */
   padding: 0 calc((var(--touch) - 1.375rem) / 2 - var(--hairline));
-  text-align: left;
+  text-align: start;
   overflow: hidden;
   white-space: nowrap;
   transition: opacity var(--quick) var(--ease);
@@ -651,7 +651,15 @@
   padding: var(--row-pad) var(--space-4);
   color: var(--ink);
   gap: var(--space-3);
-  text-align: left;
+  text-align: start;
+}
+@media (hover: hover) {
+  .row:hover:not(.on, .focus, [aria-disabled="true"]) {
+    background: var(--row-hover);
+  }
+}
+.row:active:not(.on, .focus, [aria-disabled="true"]) {
+  background: var(--selected);
 }
 .row-text {
   flex: 1;

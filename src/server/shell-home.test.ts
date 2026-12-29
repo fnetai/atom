@@ -20,7 +20,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { installShellGlobals } from "./testing/shell-globals";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, pressFindKey, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
@@ -1444,6 +1444,224 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       }
       expect(await p.until(`document.querySelector('[data-live-id="carry:${mdId}"]') !== null`)).toBe(true);
       expect(await p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="carry:${mdId}"] .atom-kind-markdown'))`)).toBe(true);
+    } finally {
+      await atom!.kernel.remove(mdId);
+    }
+  }, 60_000);
+
+  test("UX7: a row that opens something gets --row-hover on hover and --selected while pressed; a row that opens nothing gets neither", async () => {
+    const p = page!;
+    const mdRes = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adaCookie,
+      guard: adaGuard,
+      body: { parent_id: adaDir, doc: { name: "hover-check.md", type: "atom.file.markdown", text: "# Hover\n" } },
+    });
+    expect(mdRes.status).toBe(201);
+    const mdId = String(mdRes.data.id);
+    await atom!.kernel.recordOpened([{ userId: adaId, atomId: mdId as Id, at: Date.now() + 300_000 }]);
+    try {
+      await p.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "hover" },
+          { name: "pointer", value: "fine" },
+          { name: "prefers-color-scheme", value: "light" },
+        ],
+      });
+      await resize(p, 1280, 800, false, "light");
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelector(".sign-in") !== null || document.querySelector(".home-title") !== null`)).toBe(true);
+      if (await p.evaluate<boolean>(`document.querySelector(".sign-in") !== null`)) {
+        await showPasswordSignIn(p);
+        await setInput(p, '.sign-in input[name="name"]', ADA.name);
+        await setInput(p, '.sign-in input[name="password"]', ADA.password);
+        await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+        expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+      }
+      expect(await p.until(`document.querySelector('[data-live-id="carry:${mdId}"]') !== null`)).toBe(true);
+      await nextFrames(p, 3);
+
+      const tokens = await p.evaluate<{ hover: string; selected: string }>(`(() => {
+        const probe = (v) => {
+          const el = document.createElement("div");
+          el.style.background = v;
+          document.body.appendChild(el);
+          const bg = getComputedStyle(el).backgroundColor;
+          el.remove();
+          return bg;
+        };
+        return { hover: probe("var(--row-hover)"), selected: probe("var(--selected)") };
+      })()`);
+      expect(tokens.hover).not.toBe("rgba(0, 0, 0, 0)");
+      expect(tokens.hover).not.toBe(tokens.selected);
+
+      const rowPoint = await p.evaluate<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector('[data-live-id="carry:${mdId}"]').getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rowPoint.x, y: rowPoint.y });
+      await nextFrames(p, 2);
+      const rowHoverBg = await p.evaluate<string>(`getComputedStyle(document.querySelector('[data-live-id="carry:${mdId}"]')).backgroundColor`);
+      expect(rowHoverBg).toBe(tokens.hover);
+
+      // mouse-at: static Carry on row measured after frames at rest; holding press to read :active before releasing off-element
+      await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rowPoint.x, y: rowPoint.y, button: "left", clickCount: 1 });
+      await nextFrames(p, 2);
+      const rowActiveBg = await p.evaluate<string>(`getComputedStyle(document.querySelector('[data-live-id="carry:${mdId}"]')).backgroundColor`);
+      await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
+      expect(rowActiveBg).toBe(tokens.selected);
+
+      // Row that opens nothing: Ways to sign in card on /you/account.
+      await p.go(`${origin}/you/account`);
+      expect(await p.until(`document.querySelector('ul[aria-labelledby="you-signing-in"] li.row-item.ld-card') !== null`)).toBe(true);
+      await nextFrames(p, 3);
+      const cardRest = await p.evaluate<string>(`getComputedStyle(document.querySelector('ul[aria-labelledby="you-signing-in"] li.row-item.ld-card')).backgroundColor`);
+      const cardPoint = await p.evaluate<{ x: number; y: number }>(`(() => {
+        const card = document.querySelector('ul[aria-labelledby="you-signing-in"] li.row-item.ld-card .ld-card-text');
+        const r = card.getBoundingClientRect();
+        return { x: Math.round(r.left + Math.min(20, r.width / 2)), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cardPoint.x, y: cardPoint.y });
+      await nextFrames(p, 2);
+      const cardHover = await p.evaluate<string>(`getComputedStyle(document.querySelector('ul[aria-labelledby="you-signing-in"] li.row-item.ld-card')).backgroundColor`);
+      // mouse-at: static Ways to sign in card text measured after frames at rest; holding press to read :active
+      await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: cardPoint.x, y: cardPoint.y, button: "left", clickCount: 1 });
+      await nextFrames(p, 2);
+      const cardActive = await p.evaluate<string>(`getComputedStyle(document.querySelector('ul[aria-labelledby="you-signing-in"] li.row-item.ld-card')).backgroundColor`);
+      await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: cardPoint.x, y: cardPoint.y, button: "left", clickCount: 1 });
+      expect(cardHover).toBe(cardRest);
+      expect(cardActive).toBe(cardRest);
+      expect(cardHover).not.toBe(tokens.hover);
+      expect(cardActive).not.toBe(tokens.selected);
+
+      // Helper for hover -> active checks on any row selector.
+      const checkHoverAndActive = async (sel: string, label: string, useParentBg = false): Promise<void> => {
+        await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+        await nextFrames(p, 2);
+        const pt = await p.evaluate<{ x: number; y: number; rest: string }>(`(() => {
+          const el = document.querySelector(${JSON.stringify(sel)});
+          el.scrollIntoView({ block: "nearest" });
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.left + Math.min(80, r.width / 2)), y: Math.round(r.top + r.height / 2), rest: getComputedStyle(el).backgroundColor };
+        })()`);
+        await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+        await nextFrames(p, 2);
+        const hov = await p.evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+        expect([label, "hover", hov]).toEqual([label, "hover", tokens.hover]);
+        // mouse-at: static row measured after scrollIntoView + frames at rest; holding press to read :active before releasing off-element
+        await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+        await nextFrames(p, 2);
+        const act = await p.evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+        await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+        await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
+        expect([label, "active", act]).toEqual([label, "active", tokens.selected]);
+        if (useParentBg) expect(pt.rest).not.toBe(tokens.selected);
+      };
+
+      // One .ld-entry row (non-current entry in You list).
+      await checkHoverAndActive('button.ld-entry:not([aria-current="page"])', "ld-entry");
+
+      // One disabled .row on Home (must keep neither hover nor pressed ground).
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelector('[data-home-part="carry-on"] .list') !== null`)).toBe(true);
+      await p.evaluate(`(() => {
+        const li = document.createElement("li");
+        li.className = "row-item";
+        li.id = "tmp-disabled-row";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "row";
+        btn.setAttribute("aria-disabled", "true");
+        btn.textContent = "Disabled check";
+        li.appendChild(btn);
+        document.querySelector('[data-home-part="carry-on"] .list').appendChild(li);
+      })()`);
+      await nextFrames(p, 2);
+      const disPt = await p.evaluate<{ x: number; y: number; rest: string }>(`(() => {
+        const el = document.querySelector("#tmp-disabled-row .row");
+        el.scrollIntoView({ block: "nearest" });
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), rest: getComputedStyle(el).backgroundColor };
+      })()`);
+      await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: disPt.x, y: disPt.y });
+      await nextFrames(p, 2);
+      const disHov = await p.evaluate<string>(`getComputedStyle(document.querySelector("#tmp-disabled-row .row")).backgroundColor`);
+      // mouse-at: static disabled row measured after frames at rest; holding press to read :active
+      await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: disPt.x, y: disPt.y, button: "left", clickCount: 1 });
+      await nextFrames(p, 2);
+      const disAct = await p.evaluate<string>(`getComputedStyle(document.querySelector("#tmp-disabled-row .row")).backgroundColor`);
+      await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: disPt.x, y: disPt.y, button: "left", clickCount: 1 });
+      expect(["disabled-row", "hover", disHov]).toEqual(["disabled-row", "hover", disPt.rest]);
+      expect(["disabled-row", "active", disAct]).toEqual(["disabled-row", "active", disPt.rest]);
+      await p.evaluate(`document.querySelector("#tmp-disabled-row")?.remove()`);
+
+      // One Search row (non-.focus .find-results .row.option).
+      await pressFindKey(p);
+      expect(await p.until(`document.querySelectorAll('.find-results .row.option:not(.focus)').length >= 1`)).toBe(true);
+      await nextFrames(p, 2);
+      await checkHoverAndActive('.find-results .row.option:not(.focus)', "search-option");
+      await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await p.until(`document.querySelector(".find-results") === null`)).toBe(true);
+
+      // One Atoms row (.tree-row in Explorer at /atoms) plus chosen row keeping --selected-row while pressed.
+      const sibRes = await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: adaDir, doc: { name: "hover-sibling.md", type: "atom.file.markdown", text: "# Sib\n" } },
+      });
+      expect(sibRes.status).toBe(201);
+      const sibId = String(sibRes.data.id);
+      try {
+        await p.go(`${origin}/atoms`);
+        expect(await p.until(`document.querySelectorAll('.tree-row:not(.selected)').length >= 1`)).toBe(true);
+        await nextFrames(p, 2);
+        await checkHoverAndActive('.tree-row:not(.selected)', "atoms-tree-row");
+
+        // Chosen .tree-row keeps --selected-row while pressed.
+        const selectedRowToken = await p.evaluate<string>(`(() => {
+          const el = document.createElement("div");
+          el.style.background = "var(--selected-row)";
+          document.body.appendChild(el);
+          const bg = getComputedStyle(el).backgroundColor;
+          el.remove();
+          return bg;
+        })()`);
+        const checkSelectedActive = async (sel: string, label: string): Promise<void> => {
+          const pt = await p.evaluate<{ x: number; y: number }>(`(() => {
+            const el = document.querySelector(${JSON.stringify(sel)});
+            el.scrollIntoView({ block: "nearest" });
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + Math.min(80, r.width / 2)), y: Math.round(r.top + r.height / 2) };
+          })()`);
+          // mouse-at: static chosen row measured after scrollIntoView + frames at rest; holding press to verify --selected-row stays
+          await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+          await nextFrames(p, 2);
+          const act = await p.evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+          await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+          await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
+          expect([label, "selected-active", act]).toEqual([label, "selected-active", selectedRowToken]);
+        };
+        expect(await clickWhen(p, `document.querySelector('.tree-row')`)).toBe(true);
+        expect(await p.until(`document.querySelector('.tree-row.selected') !== null`)).toBe(true);
+        await nextFrames(p, 2);
+        await checkSelectedActive('.tree-row.selected', "atoms-tree-selected");
+
+        // List view: unchosen row gets --selected while pressed; chosen row keeps --selected-row while pressed.
+        expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
+        expect(await p.until(`document.querySelectorAll('.atoms-list-row').length >= 2`)).toBe(true);
+        await nextFrames(p, 2);
+        // Choose the first row by clicking it so a .atoms-list-row.selected is present.
+        expect(await clickWhen(p, `document.querySelector('.atoms-list-row')`)).toBe(true);
+        expect(await p.until(`document.querySelector('.atoms-list-row.selected') !== null && document.querySelector('.atoms-list-row:not(.selected)') !== null`)).toBe(true);
+        await nextFrames(p, 2);
+        await checkSelectedActive('.atoms-list-row.selected', "atoms-list-selected");
+        await checkHoverAndActive('.atoms-list-row:not(.selected)', "atoms-list-unchosen");
+      } finally {
+        await atom!.kernel.remove(sibId);
+        // Restore Explorer default for any subsequent test.
+        await apiReq("PUT", "/api/v1/me/prefs", { cookie: adaCookie, guard: adaGuard, body: { atoms_view: "explorer" } });
+      }
     } finally {
       await atom!.kernel.remove(mdId);
     }

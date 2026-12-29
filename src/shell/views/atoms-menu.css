@@ -4,7 +4,12 @@
 .tree-row {
   --row-ground: var(--tree-bg);
 }
-.tree-row:hover {
+@media (hover: hover) {
+  .tree-row:hover {
+    --row-ground: color-mix(in srgb, var(--selected) 55%, var(--tree-bg));
+  }
+}
+.tree-row:active:not(.selected, :has(button:active)) {
   --row-ground: var(--selected);
 }
 .tree-row.selected {
@@ -122,7 +127,13 @@
   border-radius: 0;
 }
 
-.col-row-wrap:hover {
+@media (hover: hover) {
+  .col-row-wrap:hover {
+    background: var(--row-hover);
+  }
+}
+
+.col-row-wrap:not(.selected):has(> .col-row:active) {
   background: var(--selected);
 }
 
@@ -134,7 +145,8 @@
   background: var(--selected);
 }
 
-.col-row-wrap .col-row {
+.col-row-wrap .col-row,
+.col-row-wrap .col-row:active {
   flex: 1;
   min-width: 0;
   background: transparent;
@@ -153,7 +165,14 @@
     position: relative;
     --row-ground: var(--pane);
   }
-  .col-row-wrap:hover,
+  @media (hover: hover) {
+    .col-row-wrap:hover {
+      --row-ground: color-mix(in srgb, var(--selected) 55%, var(--pane));
+    }
+  }
+  .col-row-wrap:not(.selected):has(> .col-row:active) {
+    --row-ground: var(--selected);
+  }
   .col-row-wrap.ancestor {
     --row-ground: var(--selected);
   }

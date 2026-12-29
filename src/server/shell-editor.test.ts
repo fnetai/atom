@@ -1515,7 +1515,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         const bar = document.querySelector(".top-bar");
         return {
           paneBg: probe("backgroundColor", "var(--pane)"),
-          line: probe("borderBottomColor", "1px solid var(--line)").replace(/^.*(rgba?\\([^)]+\\)).*$/, "$1"),
+          line: probe("borderBottomColor", "var(--line)"),
           segmentOn: probe("backgroundColor", "var(--segment-on)"),
           raised: probe("backgroundColor", "var(--raised)"),
           accent: probe("backgroundColor", "var(--accent)"),
@@ -1689,7 +1689,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           toolbarBorderBottom: bar.borderBottomColor,
           toolbarH: Math.round(barEl.getBoundingClientRect().height),
           paneVar: probe("backgroundColor", "var(--bg)"),
-          borderVar: probe("borderBottomColor", "1px solid var(--border)").replace(/^.*(rgba?\\([^)]+\\)).*$/, "$1"),
+          borderVar: probe("borderBottomColor", "var(--border)"),
         };
       })()`);
       await evalIn(`document.querySelector(".menu-btn")?.click()`);
@@ -1832,7 +1832,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           { name: "prefers-color-scheme", value: "light" },
         ],
       });
-      for (const width of [390, 375, 360] as const) {
+      for (const width of [390, 375, 360, 320] as const) {
         await resize(page, { width, height: 800, mobile: true }, shellReady(800));
         expect(await waitUntil(() => evalInAppFrame<boolean>(`!matchMedia("(hover: hover) and (pointer: fine)").matches && window.innerWidth <= ${width}`))).toBe(true);
         const fit = await evalInAppFrame<{
@@ -1841,7 +1841,11 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           overlaps: boolean;
           saveSqueezed: boolean;
           barH: number;
+          padLeft: number;
+          padRight: number;
         }>(`(() => {
+          const bar = document.querySelector(".toolbar");
+          const barCs = getComputedStyle(bar);
           const tabs = document.querySelector(".mode-tabs").getBoundingClientRect();
           const more = document.querySelector(".menu-btn").getBoundingClientRect();
           const save = document.querySelector(".btn-primary");
@@ -1863,9 +1867,18 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
             moreLeft: Math.round(more.left),
             overlaps,
             saveSqueezed: saveR.width + 1 < textW + pad,
-            barH: Math.round(document.querySelector(".toolbar").getBoundingClientRect().height),
+            barH: Math.round(bar.getBoundingClientRect().height),
+            padLeft: Math.round(parseFloat(barCs.paddingLeft)),
+            padRight: Math.round(parseFloat(barCs.paddingRight)),
           };
         })()`);
+        if (width === 360) {
+          const shellPad = await page.evaluate<{ pl: number; pr: number }>(`(() => {
+            const cs = getComputedStyle(document.querySelector(".top-bar"));
+            return { pl: Math.round(parseFloat(cs.paddingLeft)), pr: Math.round(parseFloat(cs.paddingRight)) };
+          })()`);
+          expect([fit.padLeft, fit.padRight]).toEqual([shellPad.pl, shellPad.pr]);
+        }
         expect({ width, fit }).toEqual({
           width,
           fit: {
@@ -1874,6 +1887,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
             overlaps: false,
             saveSqueezed: false,
             barH: fit.barH,
+            padLeft: fit.padLeft,
+            padRight: fit.padRight,
           },
         });
         expect(fit.tabsRight, `${width} tabsRight <= moreLeft`).toBeLessThanOrEqual(fit.moreLeft);
