@@ -14,12 +14,14 @@ import { AtomError, type Atom, type Id, type Model } from "../../contract/model"
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
-import { asModel, FIND_READS, Kernel, SqliteKernel } from "./kernel";
+import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
+import { registerSearchPlacesTests } from "./search-places-tests";
 import { SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
-import { backfillSortKeysPg } from "./postgres";
+import { backfillSortKeysPg, buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST, pgSearchSql } from "./postgres";
+import { nearPiecesOf, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { FORMAT } from "./store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
@@ -774,7 +776,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
             WHERE id = ANY(ARRAY['id-1','id-2']::text[])
               AND tsv @@ '''word123'''::tsquery
             ORDER BY seq DESC
-            LIMIT 1001
+            LIMIT 2
           `;
           const tbiNodes = collectNodeTypes(pTextByIds!["QUERY PLAN"][0]!.Plan);
           expect(tbiNodes.some(t => t.includes("Index Scan"))).toBe(true);
@@ -2515,7 +2517,7 @@ try {
           rmSync(parityDir, { recursive: true, force: true });
         }
 
-        // 3) Search bounds: 1,000 visible matches, 2,000 index rows.
+        // 3) Search bounds follow SR11.
         const hidBox = await k.create({ parent_id: null, doc: { name: "PgHidBox", type: "atom.folder" } }, rootUser);
         const visBox = await k.create({ parent_id: null, doc: { name: "PgVisBox", type: "atom.folder" } }, rootUser);
         await allowOnly(hidBox.id, rootUser);
@@ -2543,8 +2545,8 @@ try {
         const visMatch = await k.create({ parent_id: visBox.id, doc: { name: "visprobe-found", type: "atom.file.text", text: "visprobe needle" } }, rootUser);
         const visRes = await k.findAs(alice, "atom.get", "visprobe", 20);
         expect(visRes.atoms.map(a => a.id)).toEqual([visMatch.id]);
-        // On the index road, 1,005 hidden matches across begins + word hit the shared 2,000 index-row bound.
-        expect(visRes.more).toBe(true);
+        // Alice's places hold at most PLACES_MOST atoms, so hidden rows outside them do not stop her search.
+        expect(visRes.more).toBe(false);
         const visTextRes = await k.findAs(alice, "atom.get", "visprobe", 20, undefined, undefined, "text");
         expect(visTextRes.atoms.map(a => a.id)).toEqual([visMatch.id]);
         expect(visTextRes.more).toBe(false);
@@ -2563,10 +2565,10 @@ try {
         const capVisText = await k.create({ parent_id: visBox.id, doc: { name: "cap-unrelated-note", type: "atom.file.text", text: "captext" } }, rootUser);
         const capRes = await k.findAs(alice, "atom.get", "capprobe", 20, undefined, undefined, "names");
         expect(capRes.atoms.map(a => a.id)).toEqual([capVisName.id]);
-        expect(capRes.more).toBe(true);
+        expect(capRes.more).toBe(false);
         const capTextRes = await k.findAs(alice, "atom.get", "captext", 20, undefined, undefined, "text");
         expect(capTextRes.atoms.map(a => a.id)).toEqual([capVisText.id]);
-        expect(capTextRes.more).toBe(true);
+        expect(capTextRes.more).toBe(false);
 
         // 3b) Adaptive path-walk batch step reads far fewer rows across closed folders, and maxVisited stops without limit.
         const closedRoot = await k.create({ parent_id: null, doc: { name: "PgClosedWalk", type: "atom.folder" } }, rootUser);
@@ -2696,4 +2698,272 @@ try {
       }
     });
   }, 60_000);
+});
+
+describe("search counts only asker's places (PostgreSQL)", () => {
+  const pgTest = PG_URL !== "" ? test : test.skip;
+  registerSearchPlacesTests({
+    name: "postgres",
+    testFn: (title, fn, timeout) => pgTest(title, fn, timeout),
+    open: async openOpts => {
+      const db = await createTempDatabase(PG_URL);
+      const kernel = await Kernel.open(db.url, { durability: "normal", ...openOpts });
+      return {
+        kernel,
+        async close() {
+          try {
+            await kernel.close();
+          } finally {
+            await db.drop();
+          }
+        },
+      };
+    },
+  });
+
+  pgTest("CL4 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON): 500 tops after ANALYZE never Seq Scan any search table", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { durability: "normal" });
+      const raw = new SQL(parsePostgresUrl(url));
+      let closedK = false;
+      try {
+        const seed = await readSnapshot(seedFile);
+        await loadSnapshot(asModel(k), seed);
+        // Realistic ~2% selectivity: 5,800 filler atoms + 200 `plword` atoms + 500 top folders (10 children each).
+        const other = await k.create({ parent_id: null, doc: { name: "OtherPlan", type: "atom.folder" } });
+        await k.transaction(async tx => {
+          for (let i = 0; i < 5800; i++) {
+            await tx.create({ parent_id: other.id, doc: { name: `filler item ${i}`, type: "atom.file.text", text: `filler body ${i}` } });
+          }
+          for (let i = 0; i < 200; i++) {
+            await tx.create({ parent_id: other.id, doc: { name: `plword item ${i}`, type: "atom.file.text", text: `plword body ${i}` } });
+          }
+        });
+        const roots: string[] = [];
+        for (let b = 0; b < 5; b++) {
+          await k.transaction(async tx => {
+            for (let r = 0; r < 100; r++) {
+              const folder = await tx.create({ parent_id: null, doc: { name: `ptop-${b * 100 + r}`, type: "atom.folder" } });
+              roots.push(folder.path[0]!);
+              for (let c = 0; c < 10; c++) {
+                await tx.create({ parent_id: folder.id, doc: { name: `pchild-${c}`, type: "atom.file.text", text: `child text ${c}` } });
+              }
+            }
+          });
+        }
+        await k.close();
+        closedK = true;
+        await raw`VACUUM ANALYZE atom, name_key, name_text, name_del, atom_text`;
+
+        const loArr = roots.flatMap(r => [r, `${r}/`]);
+        const hiArr = roots.flatMap(r => [`${r}\u0001`, `${r}0`]);
+        const allFive = ["atom", "name_key", "name_text", "name_del", "atom_text"] as const;
+        const walkPlan = (
+          node: Record<string, unknown>,
+          forbiddenTables: readonly string[],
+          out: { seqTables: string[]; maxAtomLoops: number },
+        ) => {
+          if (
+            node["Node Type"] === "Seq Scan" &&
+            typeof node["Relation Name"] === "string" &&
+            forbiddenTables.includes(node["Relation Name"])
+          ) {
+            out.seqTables.push(node["Relation Name"]);
+          }
+          if (node["Relation Name"] === "atom" && typeof node["Actual Loops"] === "number") {
+            out.maxAtomLoops = Math.max(out.maxAtomLoops, node["Actual Loops"] as number);
+          }
+          if (Array.isArray(node.Plans)) {
+            for (const child of node.Plans) walkPlan(child as Record<string, unknown>, forbiddenTables, out);
+          }
+        };
+        const assertNoSeq = (label: string, jsonRows: unknown[], maxLoops: number) => {
+          const plan = ((jsonRows[0] as Record<string, unknown>)["QUERY PLAN"] as Array<Record<string, unknown>>)[0]!.Plan as Record<string, unknown>;
+          const info = { seqTables: [] as string[], maxAtomLoops: 0 };
+          walkPlan(plan, allFive, info);
+          expect([label, info.seqTables]).toEqual([label, []]);
+          expect([label, info.maxAtomLoops <= maxLoops]).toEqual([label, true]);
+        };
+
+        await raw`SELECT set_config('jit', 'off', false)`;
+        const sizeQ = pgSearchSql.countPlaces(loArr, hiArr, 20_001);
+        assertNoSeq("size 500 tops", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sizeQ.sql}`, sizeQ.params), 1000);
+
+        const baseFilter = {
+          everywhere: false,
+          rootNames: roots,
+          ownExact: "",
+          loBound: "",
+          hiBound: "",
+          outLo: "",
+          outHi: "",
+          closedPermRanges: [] as [string, string][],
+        };
+        for (const budget of [100, MATCHES_MOST, ROOTS_MATCHES_MOST]) {
+          const qNameKey = pgSearchSql.tierPage(
+            pgSearchSql.nameKey(3, "plword", false, "plword", "", "plword\u{10FFFF}"),
+            baseFilter,
+            budget,
+            FIND_READS + 1,
+          );
+          assertNoSeq(`name_key 500 tops (budget ${budget})`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qNameKey.sql}`, qNameKey.params), budget);
+
+          const qText = pgSearchSql.tierPage(pgSearchSql.text("'plword'", null), baseFilter, budget, FIND_READS + 1);
+          assertNoSeq(`atom_text 500 tops (budget ${budget})`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qText.sql}`, qText.params), budget);
+
+          const qHolds = pgSearchSql.tierPage(pgSearchSql.holds(false, ["plw", "lwo", "wor", "ord"], "plword", ""), baseFilter, budget, FIND_READS + 1);
+          assertNoSeq(`name_text holds 500 tops (budget ${budget})`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qHolds.sql}`, qHolds.params), budget);
+
+          const qNear = pgSearchSql.tierPage(pgSearchSql.near("lword", ""), baseFilter, budget, FIND_READS + 1);
+          assertNoSeq(`name_del 500 tops (budget ${budget})`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qNear.sql}`, qNear.params), budget);
+        }
+
+        // Common word (`filler`, present on 5,800 atoms) must still never Seq Scan `atom`.
+        const qCommon = pgSearchSql.tierPage(pgSearchSql.text("'filler'", null), baseFilter, 100, FIND_READS + 1);
+        assertNoSeq("common word atom_text 500 tops (budget 100)", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qCommon.sql}`, qCommon.params), 100);
+
+        // Pin `scoreCandidates`'s `id = ANY(ids) AND tsv @@ q` plan: must not be led by the word index (`atom_text_ix_tsv`).
+        const scoreSampleIds = (await raw<{ id: string }[]>`SELECT id FROM atom_text LIMIT 5`).map(r => r.id);
+        const pScoreText = await raw.unsafe(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id FROM atom_text WHERE id = ANY($1::text[]) AND tsv @@ $2::tsquery ORDER BY seq DESC LIMIT $3`,
+          [scoreSampleIds, "'filler'", scoreSampleIds.length],
+        );
+        const scorePlanJson = JSON.stringify(pScoreText);
+        expect(scorePlanJson).not.toContain("atom_text_ix_tsv");
+        assertNoSeq("scoreCandidates text lookup (common word)", pScoreText, scoreSampleIds.length);
+
+        const nearPieces = nearPiecesOf("plword");
+        const placesQ50 = buildPgPlacesQuerySql({
+          loArr: loArr.slice(0, 100),
+          hiArr: hiArr.slice(0, 100),
+          outLo: "",
+          outHi: "",
+          includeNames: true,
+          accented: false,
+          qComp: "plword",
+          nearPieces,
+          includeText: true,
+          tsQuery: "'plword':*",
+        });
+        assertNoSeq("places lead 50 tops", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${placesQ50.sql}`, placesQ50.params), 1000);
+
+        const placesQ = buildPgPlacesQuerySql({
+          loArr,
+          hiArr,
+          outLo: "",
+          outHi: "",
+          includeNames: true,
+          accented: false,
+          qComp: "plword",
+          nearPieces,
+          includeText: true,
+          tsQuery: "'plword':*",
+        });
+        assertNoSeq("places lead 500 tops", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${placesQ.sql}`, placesQ.params), 1000);
+      } finally {
+        await raw.close();
+        if (!closedK) await k.close();
+      }
+    });
+  }, 120_000);
+
+  pgTest("CL4 index road skips closed folder subtree after page 1", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { durability: "normal" });
+      try {
+        const seed = await readSnapshot(seedFile);
+        await loadSnapshot(asModel(k), seed);
+        const users = (await k.byUrn("users"))!;
+        const roles = (await k.byUrn("roles"))!;
+        const rbac = (await k.byUrn("rbac"))!;
+        const permGet = (await k.byUrn("permission/atom.get"))!;
+        const alice = await k.create({ parent_id: users.id, doc: { name: "alice@skip.test", type: "atom.user" } });
+        const role = await k.create({ parent_id: roles.id, doc: { name: "skip-reader", type: "atom.role" } });
+        await k.create({ parent_id: role.id, doc: { name: permGet.id, type: "atom.role.permission" } });
+        const shared = await k.create({ parent_id: null, doc: { name: "SharedSkip", type: "atom.folder" } });
+        const list = await k.create({ parent_id: rbac.id, doc: { name: shared.id, type: "atom.rbac" } });
+        await k.create({ parent_id: list.id, doc: { name: alice.id, type: "atom.rbac.user", role_id: role.id } });
+        const closed = await k.create({ parent_id: shared.id, doc: { name: "ClosedSkip", type: "atom.folder" } });
+        await k.create({ parent_id: rbac.id, doc: { name: closed.id, type: "atom.rbac" } });
+
+        for (let b = 0; b < 4; b++) {
+          await k.transaction(async tx => {
+            for (let i = 0; i < 1000; i++) {
+              await tx.create({ parent_id: closed.id, doc: { name: `skp-${String(b * 1000 + i).padStart(5, "0")}`, type: "atom" } });
+            }
+          });
+        }
+        // Add 1,005 visible non-matching atoms so Fast Path A truncates (> FIND_READS) and the index road runs.
+        await k.transaction(async tx => {
+          for (let i = 0; i < 1005; i++) {
+            await tx.create({ parent_id: shared.id, doc: { name: `pad-${String(i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+        const hit = await k.create({ parent_id: shared.id, doc: { name: "skp-99999", type: "atom" } });
+        const { result, work } = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 0, matchesMost: 50_000 }, () =>
+            k.findAs(alice.id, "atom.get", "skp", 20, undefined, shared.id, "names", { under: shared.id }),
+          ),
+        );
+        expect(result.atoms.map(a => a.id)).toEqual([hit.id]);
+        expect(result.more).toBe(false);
+        // Always runs page 1 on empty equal/word tiers (8 + 2 = 10 statements, 9,006 rowsRead).
+        expect(work.statements).toBe(10);
+        expect(work.rowsRead).toBe(9_006);
+      } finally {
+        await k.close();
+      }
+    });
+  }, 120_000);
+
+  pgTest("CL4 closed leaf atoms do not fill the closed-folder skip list", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { durability: "normal" });
+      try {
+        const seed = await readSnapshot(seedFile);
+        await loadSnapshot(asModel(k), seed);
+        const users = (await k.byUrn("users"))!;
+        const roles = (await k.byUrn("roles"))!;
+        const rbac = (await k.byUrn("rbac"))!;
+        const permGet = (await k.byUrn("permission/atom.get"))!;
+        const alice = await k.create({ parent_id: users.id, doc: { name: "alice@leaf.test", type: "atom.user" } });
+        const role = await k.create({ parent_id: roles.id, doc: { name: "leaf-reader", type: "atom.role" } });
+        await k.create({ parent_id: role.id, doc: { name: permGet.id, type: "atom.role.permission" } });
+        const shared = await k.create({ parent_id: null, doc: { name: "SharedLeaf", type: "atom.folder" } });
+        const list = await k.create({ parent_id: rbac.id, doc: { name: shared.id, type: "atom.rbac" } });
+        await k.create({ parent_id: list.id, doc: { name: alice.id, type: "atom.rbac.user", role_id: role.id } });
+        const closed = await k.create({ parent_id: shared.id, doc: { name: "ClosedAfterLeaves", type: "atom.folder" } });
+        await k.create({ parent_id: rbac.id, doc: { name: closed.id, type: "atom.rbac" } });
+
+        // Put CLOSED_FOLDER_SKIP_MOST + 6 closed leaf atoms sorted BEFORE the closed folder's matches.
+        await k.transaction(async tx => {
+          for (let i = 0; i < CLOSED_FOLDER_SKIP_MOST + 6; i++) {
+            const leaf = await tx.create({ parent_id: shared.id, doc: { name: `lfq-0-${String(i).padStart(3, "0")}`, type: "atom" } });
+            await tx.create({ parent_id: rbac.id, doc: { name: leaf.id, type: "atom.rbac" } });
+          }
+          for (let i = 0; i < 1005; i++) {
+            await tx.create({ parent_id: shared.id, doc: { name: `lpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+        for (let b = 0; b < 4; b++) {
+          await k.transaction(async tx => {
+            for (let i = 0; i < 1000; i++) {
+              await tx.create({ parent_id: closed.id, doc: { name: `lfq-1-${String(b * 1000 + i).padStart(5, "0")}`, type: "atom" } });
+            }
+          });
+        }
+        const hit = await k.create({ parent_id: shared.id, doc: { name: "lfq-9-hit", type: "atom" } });
+        const { result, work } = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 0, matchesMost: 50_000 }, () =>
+            k.findAs(alice.id, "atom.get", "lfq", 20, undefined, shared.id, "names", { under: shared.id }),
+          ),
+        );
+        expect(result.atoms.map(a => a.id)).toEqual([hit.id]);
+        expect(result.more).toBe(false);
+        expect(work.statements).toBe(10);
+      } finally {
+        await k.close();
+      }
+    });
+  }, 120_000);
 });

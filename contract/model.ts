@@ -224,7 +224,7 @@ export interface Model {
    * SC8 to SC11, SR1 to SR3, SR6, SR7, SR11: the atoms found by their names and/or text, on which
    * the user holds the permission and on every atom above them, outside the folders kept out of the
    * index; best first, at most `limit` (1 to 50, 20 when not said), and whether there may be more.
-   * At most 1,000 atoms the user may see are collected, from at most 2,000 index rows. `from`, the user's own directory where the caller found one
+   * Follows SR11's bounds. `from`, the user's own directory where the caller found one
    * (UX9, SR3): for an atom in it, what is above it is not asked, and it comes first within each
    * tier. `within`: `"names"`, `"text"`, or `"all"` (default `"all"`). The kernel's alone: the old
    * Atom has no search.

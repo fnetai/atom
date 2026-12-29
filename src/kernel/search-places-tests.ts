@@ -1,0 +1,885 @@
+// Shared search-places test suite run on both SQLite (`src/kernel/find.test.ts`) and PostgreSQL
+// (`src/kernel/postgres.test.ts`). Tests the place-bounded search invariants (SR11, SR12, SR13, CL4).
+
+import { expect } from "bun:test";
+import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
+import type { Atom, SearchIn } from "../../contract/model";
+import {
+  asModel,
+  FIND_READS,
+  LIST_LOOK_AT_MOST,
+  MATCHES_MOST,
+  PLACES_MOST,
+  ROOTS_MATCHES_MOST,
+  type FindPlace,
+  type Kernel,
+} from "./kernel";
+import { drawSearchBudget, withSearchBounds, withSearchWorkCounter, nearPiecesOf, nearWordIn } from "./search-rank";
+import { strip } from "./fold";
+
+const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
+
+async function seedKernel(k: Kernel): Promise<void> {
+  const seed = await readSnapshot(seedFile);
+  await loadSnapshot(asModel(k), seed);
+}
+
+async function grantViewer(k: Kernel, atom: Atom, user: Atom): Promise<void> {
+  const roles = (await k.byUrn("roles"))!;
+  let role = await k.child(roles.id, "search-places-reader");
+  if (!role) {
+    role = await k.create({ parent_id: roles.id, doc: { name: "search-places-reader", type: "atom.role" } });
+    await k.create({ parent_id: role.id, doc: { name: (await k.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+  }
+  const rbac = (await k.byUrn("rbac"))!;
+  const list = (await k.child(rbac.id, atom.id)) ?? (await k.create({ parent_id: rbac.id, doc: { name: atom.id, type: "atom.rbac" } }));
+  await k.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: role.id } });
+}
+
+async function makeClosed(k: Kernel, atom: Atom): Promise<void> {
+  const rbac = (await k.byUrn("rbac"))!;
+  await k.create({ parent_id: rbac.id, doc: { name: atom.id, type: "atom.rbac" } });
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Registers the shared search-places tests against any kernel factory (`open` returns a fresh
+ * unseeded kernel; `close` closes and removes its storage).
+ */
+export function registerSearchPlacesTests(opts: {
+  name: string;
+  testFn: (title: string, fn: () => Promise<void>, timeout?: number) => void;
+  open: (openOpts?: { unindexed?: string[] }) => Promise<{ kernel: Kernel; close: () => Promise<void> }>;
+}): void {
+  const { name, testFn, open } = opts;
+
+  testFn(`${name}: SR11 constants hold their documented values`, async () => {
+    expect(PLACES_MOST).toBe(20_000);
+    expect(MATCHES_MOST).toBe(50_000);
+    expect(ROOTS_MATCHES_MOST).toBe(10_000);
+    expect(FIND_READS).toBe(1_000);
+    expect(LIST_LOOK_AT_MOST).toBe(2_000);
+  });
+
+  testFn(`${name}: a search's answer and work depend only on what lies in the asker's places`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@places.test", type: "atom.user" } });
+      const aliceDir = await kernel.create({ parent_id: null, doc: { name: "AlicePlaces", type: "atom.folder" } });
+      await grantViewer(kernel, aliceDir, alice);
+      const otherDir = await kernel.create({ parent_id: null, doc: { name: "OtherPlaces", type: "atom.folder" } });
+      await makeClosed(kernel, otherDir);
+
+      // Over FIND_READS (1,000) atoms in Alice's folder so the places road runs directly.
+      const rbac = (await kernel.byUrn("rbac"))!;
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 1005; i++) {
+          await tx.create({ parent_id: aliceDir.id, doc: { name: `vis-${i}`, type: "atom.folder" } });
+        }
+        await tx.create({ parent_id: aliceDir.id, doc: { name: "plc own item", type: "atom.file.text", text: "plc unique" } });
+        for (let i = 0; i < 1999; i++) {
+          const h = await tx.create({ parent_id: aliceDir.id, doc: { name: `plc-pad-${i}`, type: "atom.file.text", text: "plc pad" } });
+          await tx.create({ parent_id: rbac.id, doc: { name: h.id, type: "atom.rbac" } });
+        }
+      });
+
+      const queries: Array<[string, SearchIn, FindPlace | undefined, number]> = [
+        ["plc", "names", undefined, 20],
+        ["plc", "text", undefined, 20],
+        ["plc", "all", undefined, 20],
+        ["plc", "all", { under: aliceDir.id }, 20],
+        ["plc", "names", undefined, 1],
+        ["plc", "all", undefined, 50],
+      ];
+      const snapshot = async () => {
+        const answers: unknown[] = [];
+        const works: Array<{ statements: number; rowsRead: number }> = [];
+        for (const [q, within, place, limit] of queries) {
+          const { result, work } = await withSearchWorkCounter(() =>
+            kernel.findAs(alice.id, "atom.get", q, limit, undefined, aliceDir.id, within, place),
+          );
+          answers.push({ ids: result.atoms.map(a => a.id), more: result.more });
+          works.push(work);
+        }
+        return { answers, works };
+      };
+
+      const before = await snapshot();
+
+      // Another user writes 1 row outside Alice's places.
+      await kernel.create({ parent_id: otherDir.id, doc: { name: "plc other 0", type: "atom.file.text", text: "plc other entry" } });
+      const after1 = await snapshot();
+      expect(after1.answers).toEqual(before.answers);
+      expect(after1.works).toEqual(before.works);
+
+      // Another user writes 6,000 more rows outside Alice's places.
+      for (let batch = 0; batch < 6; batch++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 1000; i++) {
+            await tx.create({
+              parent_id: otherDir.id,
+              doc: { name: `plc other ${batch * 1000 + i + 1}`, type: "atom.file.text", text: "plc other bulk" },
+            });
+          }
+        });
+      }
+      const after6k = await snapshot();
+      expect(after6k.answers).toEqual(before.answers);
+      expect(after6k.works).toEqual(before.works);
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: own hit stays found inside places road alongside other rows`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@many.test", type: "atom.user" } });
+      const aliceDir = await kernel.create({ parent_id: null, doc: { name: "AliceMany", type: "atom.folder" } });
+      await grantViewer(kernel, aliceDir, alice);
+      const otherDir = await kernel.create({ parent_id: null, doc: { name: "OtherMany", type: "atom.folder" } });
+      await makeClosed(kernel, otherDir);
+
+      const own = await kernel.create({
+        parent_id: aliceDir.id,
+        doc: { name: "matchword-own", type: "atom.file.text", text: "matchword body" },
+      });
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: aliceDir.id, doc: { name: `pad-${i}`, type: "atom" } });
+        }
+        for (let i = 0; i < 200; i++) {
+          await tx.create({
+            parent_id: otherDir.id,
+            doc: { name: `matchword-${i}`, type: "atom.file.text", text: "matchword other body" },
+          });
+        }
+      });
+
+      await withSearchBounds({ placesMost: 2_000, matchesMost: 50 }, async () => {
+        for (const within of ["names", "text", "all"] as const) {
+          const res = await kernel.findAs(alice.id, "atom.get", "matchword", 20, undefined, aliceDir.id, within);
+          expect(res.atoms.map(a => a.id)).toEqual([own.id]);
+          expect(res.more).toBe(false);
+        }
+      });
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: index road and places road agree on seeded random store including a secret folder below a readable root`, async () => {
+    const { kernel, close } = await open({ unindexed: ["secret-sub"] });
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@rand.test", type: "atom.user" } });
+      const ownDir = await kernel.create({ parent_id: null, doc: { name: "AliceRand", type: "atom.folder" } });
+      await grantViewer(kernel, ownDir, alice);
+      const shared = await kernel.create({ parent_id: null, doc: { name: "SharedRand", type: "atom.folder" } });
+      await grantViewer(kernel, shared, alice);
+      const subOpen = await kernel.create({ parent_id: shared.id, doc: { name: "OpenSub", type: "atom.folder" } });
+      const subClosed = await kernel.create({ parent_id: shared.id, doc: { name: "ClosedSub", type: "atom.folder" } });
+      await makeClosed(kernel, subClosed);
+      const secretSub = await kernel.create({ parent_id: shared.id, urn: "secret-sub", doc: { name: "alpha secret-sub", type: "atom.folder" } });
+      await kernel.create({ parent_id: secretSub.id, doc: { name: "alpha bravo secret-child", type: "atom.file.text", text: "alpha bravo secret body" } });
+      const otherDir = await kernel.create({ parent_id: null, doc: { name: "OtherRand", type: "atom.folder" } });
+      await makeClosed(kernel, otherDir);
+
+      const rng = mulberry32(0x5ea2c4);
+      const words = ["alpha", "bravo", "charlie", "delta", "café", "notes"];
+      const hiddenIds = new Set<string>([subClosed.id, secretSub.id, otherDir.id]);
+      const parents = [ownDir, shared, subOpen, subClosed, otherDir];
+
+      const seenExact = new Set<string>();
+      await kernel.transaction(async tx => {
+        // Exceed FIND_READS (1,000) so both the places road and index road run directly.
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: shared.id, doc: { name: `zpad-${i}`, type: "atom" } });
+        }
+        for (let i = 0; i < 120; i++) {
+          const parent = parents[Math.floor(rng() * parents.length)]!;
+          const w1 = words[Math.floor(rng() * words.length)]!;
+          const w2 = words[Math.floor(rng() * words.length)]!;
+          const exactKey = `${parent.id}:${w1}`;
+          const useExact = rng() < 0.2 && !seenExact.has(exactKey);
+          if (useExact) seenExact.add(exactKey);
+          const item = await tx.create({
+            parent_id: parent.id,
+            doc: {
+              name: useExact ? w1 : `${w1} ${w2} ${i}`,
+              type: "atom.file.text",
+              text: `${w1} ${w2} doc ${i}`,
+            },
+          });
+          if (parent.id === subClosed.id || parent.id === otherDir.id) hiddenIds.add(item.id);
+          else if (rng() < 0.15) {
+            hiddenIds.add(item.id);
+            const rbac = (await tx.byUrn("rbac"))!;
+            await tx.create({ parent_id: rbac.id, doc: { name: item.id, type: "atom.rbac" } });
+          }
+        }
+      });
+
+      const queries = ["alpha", "bravo", "charl", "cafe", "café", "alpha bravo", "notex"];
+      const withins: SearchIn[] = ["names", "text", "all"];
+      const places: (FindPlace | undefined)[] = [undefined, { under: shared.id }, { outside: subOpen.id }];
+      const limits = [1, 5, 50];
+
+      for (const q of queries) {
+        for (const within of withins) {
+          for (const place of places) {
+            for (const limit of limits) {
+              const rPlaces = await withSearchBounds({ placesMost: 20_000 }, () =>
+                kernel.findAs(alice.id, "atom.get", q, limit, undefined, ownDir.id, within, place),
+              );
+              const rIndex = await withSearchBounds({ placesMost: 0 }, () =>
+                kernel.findAs(alice.id, "atom.get", q, limit, undefined, ownDir.id, within, place),
+              );
+              const shape = (r: typeof rPlaces) => ({
+                ids: r.atoms.map(a => a.id),
+                found: r.atoms.map(a => a.found),
+                matched: r.atoms.map(a => a.matched),
+                more: r.more,
+              });
+              expect(shape(rIndex)).toEqual(shape(rPlaces));
+              for (const id of rPlaces.atoms.map(a => a.id)) expect(hiddenIds.has(id)).toBe(false);
+            }
+          }
+        }
+      }
+      // Explicitly verify the secret folder itself and its child never appear even under `shared`.
+      const secCheck = await kernel.findAs(alice.id, "atom.get", "alpha", 50, undefined, ownDir.id, "all", { under: shared.id });
+      for (const a of secCheck.atoms) {
+        expect(a.name).not.toContain("secret-sub");
+        expect(a.name).not.toContain("secret-child");
+      }
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: exact PLACES_MOST boundary switches from exact places road to bounded index road`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@bound.test", type: "atom.user" } });
+      const aliceDir = await kernel.create({ parent_id: null, doc: { name: "AliceBound", type: "atom.folder" } });
+      await grantViewer(kernel, aliceDir, alice);
+      const otherDir = await kernel.create({ parent_id: null, doc: { name: "OtherBound", type: "atom.folder" } });
+      await makeClosed(kernel, otherDir);
+
+      // > FIND_READS (1,000) so Fast Path A is skipped and the exact `placesMost` boundary is tested.
+      let ownHit!: Atom;
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 18; i++) await tx.create({ parent_id: aliceDir.id, doc: { name: `pad-${i}`, type: "atom" } });
+        ownHit = await tx.create({ parent_id: aliceDir.id, doc: { name: "bnd-target", type: "atom" } });
+        for (let i = 0; i < 60; i++) await tx.create({ parent_id: otherDir.id, doc: { name: `bnd-${i}`, type: "atom" } });
+      });
+
+      await withSearchBounds({ placesMost: FIND_READS + 20, matchesMost: 10 }, async () => {
+        await kernel.create({ parent_id: aliceDir.id, doc: { name: "pad-1018", type: "atom" } });
+        const exactAt = await kernel.findAs(alice.id, "atom.get", "bnd", 20, undefined, aliceDir.id, "names", { under: aliceDir.id });
+        expect([exactAt.atoms.map(a => a.id), exactAt.more]).toEqual([[ownHit.id], false]);
+
+        await kernel.create({ parent_id: aliceDir.id, doc: { name: "pad-1019", type: "atom" } });
+        const pastByOne = await kernel.findAs(alice.id, "atom.get", "bnd", 20, undefined, aliceDir.id, "names", { under: aliceDir.id });
+        // Past placesMost (1,021 > 1,020): index road only, bounded by matchesMost=10 over 61 matches -> more: true.
+        expect(pastByOne.more).toBe(true);
+      });
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: one closed folder with 3,000 matching descendants costs one closed answer`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@closed.test", type: "atom.user" } });
+      const aliceDir = await kernel.create({ parent_id: null, doc: { name: "AliceClosed", type: "atom.folder" } });
+      await grantViewer(kernel, aliceDir, alice);
+      const closedSub = await kernel.create({ parent_id: aliceDir.id, doc: { name: "Closed3k", type: "atom.folder" } });
+      await makeClosed(kernel, closedSub);
+
+      const sibHit = await kernel.create({ parent_id: aliceDir.id, doc: { name: "cl3k-visible", type: "atom" } });
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: aliceDir.id, doc: { name: `pad-${i}`, type: "atom" } });
+        }
+      });
+      for (let b = 0; b < 3; b++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 1000; i++) {
+            await tx.create({ parent_id: closedSub.id, doc: { name: `cl3k-h-${b * 1000 + i}`, type: "atom" } });
+          }
+        });
+      }
+
+      // Index road walking 3,000 hidden descendants inside one closed folder.
+      await withSearchBounds({ placesMost: 2_000, matchesMost: 30_000 }, async () => {
+        const res = await kernel.findAs(alice.id, "atom.get", "cl3k", 20, undefined, aliceDir.id, "names", { under: aliceDir.id });
+        expect(res.atoms.map(a => a.id)).toEqual([sibHit.id]);
+        expect(res.more).toBe(false);
+      });
+
+      // Places road directly.
+      await withSearchBounds({ placesMost: 5_000 }, async () => {
+        const res = await kernel.findAs(alice.id, "atom.get", "cl3k", 20, undefined, aliceDir.id, "names", { under: aliceDir.id });
+        expect(res.atoms.map(a => a.id)).toEqual([sibHit.id]);
+        expect(res.more).toBe(false);
+      });
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: more than 1,000 visible matches in few places returns best first`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@rank.test", type: "atom.user" } });
+      const aliceDir = await kernel.create({ parent_id: null, doc: { name: "AliceRank", type: "atom.folder" } });
+      await grantViewer(kernel, aliceDir, alice);
+
+      let shortHit!: Atom;
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 50; i++) {
+          await tx.create({ parent_id: aliceDir.id, doc: { name: `rankword-a-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+        // Same `begins` tier, shorter name (ranks first), sorted after all 1,050 `rankword-a-*` rows.
+        shortHit = await tx.create({ parent_id: aliceDir.id, doc: { name: "rankword-z", type: "atom" } });
+      });
+
+      const res = await kernel.findAs(alice.id, "atom.get", "rankword", 5, undefined, aliceDir.id, "names", { under: aliceDir.id });
+      expect(res.atoms[0]?.id).toBe(shortHit.id);
+      expect(res.atoms[0]?.found).toBe("name");
+      expect(res.more).toBe(true);
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: own hit in a home below a closed root stays found at 1,999 / 2,000 / 2,001 closed roots`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@roots.test", type: "atom.user" } });
+      const closedParent = await kernel.create({ parent_id: null, doc: { name: "HomesBox", type: "atom.folder" } });
+      await makeClosed(kernel, closedParent);
+      const ownDir = await kernel.create({ parent_id: closedParent.id, doc: { name: "AliceHome", type: "atom.folder" } });
+      await grantViewer(kernel, ownDir, alice);
+      const ownHit = await kernel.create({ parent_id: ownDir.id, doc: { name: "roothit-own", type: "atom" } });
+
+      // Count how many existing roots exist so we hit exact closed-root totals of 1,999 / 2,000 / 2,001.
+      const existingRoots = (await kernel.children(null, { limit: 100 })).atoms.length;
+      let createdRoots = 0;
+      const growToClosedRoots = async (target: number) => {
+        const need = target - (existingRoots + createdRoots);
+        for (let b = 0; b < need; b += 500) {
+          const chunk = Math.min(500, need - b);
+          await kernel.transaction(async tx => {
+            for (let i = 0; i < chunk; i++) {
+              await tx.create({ parent_id: null, doc: { name: `croot-${String(createdRoots + i).padStart(4, "0")}`, type: "atom.folder" } });
+            }
+          });
+          createdRoots += chunk;
+        }
+      };
+
+      for (const total of [1999, 2000, 2001]) {
+        await growToClosedRoots(total);
+        const res = await kernel.findAs(alice.id, "atom.get", "roothit", 20, undefined, ownDir.id, "names");
+        expect([total, res.atoms.map(a => a.id), res.more]).toEqual([total, [ownHit.id], false]);
+      }
+
+      // Past 2,000 roots, verify `rootsMatchesMost` stops the scan with `[]`, `more: true`.
+      for (let b = 0; b < 3; b++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 400; i++) {
+            await tx.create({ parent_id: closedParent.id, doc: { name: `rmbound-${String(b * 400 + i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+      }
+      await withSearchBounds({ rootsMatchesMost: 1_000 }, async () => {
+        const capped = await kernel.findAs(alice.id, "atom.get", "rmbound", 20, undefined, ownDir.id, "names");
+        expect(capped.atoms).toEqual([]);
+        expect(capped.more).toBe(true);
+      });
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: index road stops at 2,000 closed permission answers and keeps earlier hits with more: true`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const rbac = (await kernel.byUrn("rbac"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@cap2k.test", type: "atom.user" } });
+      const shared = await kernel.create({ parent_id: null, doc: { name: "SharedCap2k", type: "atom.folder" } });
+      await grantViewer(kernel, shared, alice);
+      const capDir = await kernel.create({ parent_id: shared.id, doc: { name: "capdir", type: "atom.folder" } });
+
+      for (let start = 0; start < 2_005; start += 500) {
+        const end = Math.min(2_005, start + 500);
+        await kernel.transaction(async tx => {
+          for (let i = start; i < end; i++) {
+            const x = await tx.create({
+              parent_id: capDir.id,
+              doc: { name: `capprobe ${String(i).padStart(5, "0")}`, type: "atom.file.text", text: "captext" },
+            });
+            await tx.create({ parent_id: rbac.id, doc: { name: x.id, type: "atom.rbac", system: true } });
+          }
+        });
+      }
+      const capVisName = await kernel.create({ parent_id: capDir.id, doc: { name: "capprobe !", type: "atom" } });
+      const capVisText = await kernel.create({ parent_id: capDir.id, doc: { name: "unrelated-note", type: "atom.file.text", text: "captext" } });
+
+      await withSearchBounds({ placesMost: 0 }, async () => {
+        const rNames = await kernel.findAs(alice.id, "atom.get", "capprobe", 20, undefined, shared.id, "names");
+        expect(rNames.more).toBe(true);
+        expect(rNames.atoms.map(a => a.id)).toEqual([capVisName.id]);
+
+        const rText = await kernel.findAs(alice.id, "atom.get", "captext", 20, undefined, shared.id, "text");
+        expect(rText.more).toBe(true);
+        expect(rText.atoms.map(a => a.id)).toEqual([capVisText.id]);
+      });
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: SR13 text lookup reads the asker's rows even with no match (0 vs 1 hidden row)`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@s1.test", type: "atom.user" } });
+      const aliceDir = await kernel.create({ parent_id: null, doc: { name: "AliceS1", type: "atom.folder" } });
+      await grantViewer(kernel, aliceDir, alice);
+      const otherDir = await kernel.create({ parent_id: null, doc: { name: "OtherS1", type: "atom.folder" } });
+      await makeClosed(kernel, otherDir);
+
+      // >= 120 text atoms in Alice's places, none holding `s1absentword`.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 120; i++) {
+          await tx.create({ parent_id: aliceDir.id, doc: { name: `note-${i}`, type: "atom.file.text", text: `ordinary filler ${i}` } });
+        }
+      });
+
+      const run = () =>
+        withSearchWorkCounter(() =>
+          kernel.findAs(alice.id, "atom.get", "s1absentword", 20, undefined, aliceDir.id, "text"),
+        );
+      const w0 = await run();
+      expect(w0.result.atoms).toEqual([]);
+      expect(w0.result.more).toBe(false);
+      // On SQLite, `countPlaces` (121) + `scanPlaces` (121) + `atomTextRowsByIds` (120) = 362 rows read
+      // even when no row matches; `rowsRead >= 360` is the line that holds the rule.
+      if (kernel.kind === "sqlite") expect(w0.work.rowsRead).toBeGreaterThanOrEqual(360);
+
+      // Add 1 hidden row holding `s1absentword` outside Alice's places.
+      await kernel.create({ parent_id: otherDir.id, doc: { name: "secret-note", type: "atom.file.text", text: "s1absentword" } });
+      const w1 = await run();
+      expect(w1.result.atoms).toEqual([]);
+      expect(w1.result.more).toBe(false);
+      expect(w1.work).toEqual(w0.work);
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: SR11 SR13 home below closed folder below open root stays found across all roads (with and without first_in)`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@k23.test", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "TeamK23", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      const homes = await kernel.create({ parent_id: team.id, doc: { name: "HomesK23", type: "atom.folder" } });
+      await makeClosed(kernel, homes);
+      const aliceHome = await kernel.create({ parent_id: homes.id, doc: { name: "alice-home", type: "atom.folder" } });
+      await grantViewer(kernel, aliceHome, alice);
+      const bobHome = await kernel.create({ parent_id: homes.id, doc: { name: "bob-home", type: "atom.folder" } });
+      await makeClosed(kernel, bobHome);
+
+      const ownHit = await kernel.create({ parent_id: aliceHome.id, doc: { name: "report zz mine", type: "atom" } });
+      // Fill Bob's closed home with 600 matches so Fast Path A runs first when placesMost=500.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 600; i++) {
+          await tx.create({ parent_id: bobHome.id, doc: { name: `report aa ${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      // 1) Places road & 2) Fast Path A (size=604 > placesMost=500, visible <= FIND_READS).
+      for (const placesMost of [20_000, 500]) {
+        for (const place of [undefined, { under: team.id }] as const) {
+          const res = await withSearchBounds({ placesMost }, () =>
+            kernel.findAs(alice.id, "atom.get", "report", 20, undefined, aliceHome.id, "names", place),
+          );
+          expect([placesMost, place, res.atoms.map(a => a.id), res.more]).toEqual([placesMost, place, [ownHit.id], false]);
+        }
+      }
+
+      // Grow Bob's home to 2,000 matches + add 1,005 visible pad atoms in Team so Fast Path A truncates
+      // and the index road spans > 1 full page (1,001 rows) of closed Bob matches before Alice's hit.
+      for (let b = 0; b < 2; b++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 700; i++) {
+            await tx.create({ parent_id: bobHome.id, doc: { name: `report ab ${String(b * 700 + i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+      }
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `tpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      // 3) Index road (with and without first_in).
+      for (const place of [undefined, { under: team.id }] as const) {
+        const res = await withSearchBounds({ placesMost: 0, matchesMost: 50_000 }, () =>
+          kernel.findAs(alice.id, "atom.get", "report", 20, undefined, aliceHome.id, "names", place),
+        );
+        expect([place, res.atoms.map(a => a.id), res.more]).toEqual([place, [ownHit.id], false]);
+      }
+
+      // 4) Index road with > 2,000 roots (everywhere=true).
+      const existingRoots = (await kernel.children(null, { limit: 100 })).atoms.length;
+      const needRoots = 2_005 - existingRoots;
+      for (let b = 0; b < needRoots; b += 500) {
+        const chunk = Math.min(500, needRoots - b);
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < chunk; i++) {
+            await tx.create({ parent_id: null, doc: { name: `k2root-${String(b + i).padStart(4, "0")}`, type: "atom.folder" } });
+          }
+        });
+      }
+      // Default `rootsMatchesMost` (10,000) is exceeded by 2,000 Bob matches across begins + holds + 7 near deletion keys,
+      // so it still finds `ownHit` with `more: true`; with a higher budget, `more` is `false`.
+      const resRootsCapped = await withSearchBounds({ placesMost: 0, rootsMatchesMost: 10_000 }, () =>
+        kernel.findAs(alice.id, "atom.get", "report", 20, undefined, aliceHome.id, "names"),
+      );
+      expect([resRootsCapped.atoms.map(a => a.id), resRootsCapped.more]).toEqual([[ownHit.id], true]);
+      const resRoots = await withSearchBounds({ placesMost: 0, rootsMatchesMost: 50_000 }, () =>
+        kernel.findAs(alice.id, "atom.get", "report", 20, undefined, aliceHome.id, "names"),
+      );
+      expect([resRoots.atoms.map(a => a.id), resRoots.more]).toEqual([[ownHit.id], false]);
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: SR2 nearPiecesOf catches every one-edit neighbor (random parity check)`, async () => {
+    const rng = mulberry32(0x53f1e9);
+    const alpha = "abcdefghijéüışçğö";
+    const pick = () => alpha[Math.floor(rng() * alpha.length)]!;
+    const randomWord = (len: number) => Array.from({ length: len }, pick).join("");
+    const mutateOne = (w: string): string => {
+      const chars = [...w];
+      const op = Math.floor(rng() * 4);
+      if (op === 0 && chars.length > 4) {
+        chars.splice(Math.floor(rng() * chars.length), 1);
+      } else if (op === 1) {
+        chars.splice(Math.floor(rng() * (chars.length + 1)), 0, pick());
+      } else if (op === 2) {
+        chars[Math.floor(rng() * chars.length)] = pick();
+      } else if (chars.length >= 2) {
+        const i = Math.floor(rng() * (chars.length - 1));
+        [chars[i], chars[i + 1]] = [chars[i + 1]!, chars[i]!];
+      }
+      return chars.join("");
+    };
+
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@s3.test", type: "atom.user" } });
+      const dir = await kernel.create({ parent_id: null, doc: { name: "AliceS3", type: "atom.folder" } });
+      await grantViewer(kernel, dir, alice);
+
+      let checked = 0;
+      const storeQueries: string[] = [];
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: dir.id, doc: { name: `p-${i}`, type: "atom" } });
+        }
+        for (let i = 0; i < 60; i++) {
+          const base = randomWord(4 + (i % 15));
+          const neighbor = mutateOne(base);
+          await tx.create({ parent_id: dir.id, doc: { name: neighbor, type: "atom" } });
+          if (i < 15) storeQueries.push(base);
+        }
+      });
+
+      for (let i = 0; i < 2000; i++) {
+        const q = strip(randomWord(4 + Math.floor(rng() * 21)));
+        const cand = strip(mutateOne(q));
+        if (!nearWordIn(cand, [...q])) continue;
+        checked++;
+        const pieces = nearPiecesOf(q);
+        expect(pieces).not.toBeNull();
+        expect(pieces!.some(p => cand.includes(p))).toBe(true);
+      }
+      expect(checked).toBeGreaterThan(1500);
+
+      for (const q of storeQueries) {
+        const rPlaces = await withSearchBounds({ placesMost: 20_000 }, () =>
+          kernel.findAs(alice.id, "atom.get", q, 20, undefined, dir.id, "names"),
+        );
+        const rIndex = await withSearchBounds({ placesMost: 0 }, () =>
+          kernel.findAs(alice.id, "atom.get", q, 20, undefined, dir.id, "names"),
+        );
+        expect(rPlaces.atoms.map(a => ({ id: a.id, found: a.found, matched: a.matched }))).toEqual(
+          rIndex.atoms.map(a => ({ id: a.id, found: a.found, matched: a.matched })),
+        );
+      }
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: SR11 index road stops at 1,000 visible matches`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@c8.test", type: "atom.user" } });
+      const dir = await kernel.create({ parent_id: null, doc: { name: "AliceC8", type: "atom.folder" } });
+      await grantViewer(kernel, dir, alice);
+
+      for (let b = 0; b < 5; b++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 500; i++) {
+            await tx.create({ parent_id: dir.id, doc: { name: `stopword-a-${String(b * 500 + i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+      }
+      await kernel.create({ parent_id: dir.id, doc: { name: "stopword-z", type: "atom" } });
+
+      const { result, work } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, matchesMost: 50_000 }, () =>
+          kernel.findAs(alice.id, "atom.get", "stopword", 20, undefined, dir.id, "names"),
+        ),
+      );
+      expect(result.more).toBe(true);
+      expect(result.atoms).toHaveLength(20);
+      // Expect count (2,502) + 1 page (1,001) = 3,503 rows read, never reading pages 2+.
+      expect(work.rowsRead).toBe(3_503);
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: SR11 CL4 index road with placesMost 0 runs equal statements for 0 vs 1 hidden atom (name and text)`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@p0.test", type: "atom.user" } });
+      const dir = await kernel.create({ parent_id: null, doc: { name: "AliceP0", type: "atom.folder" } });
+      await grantViewer(kernel, dir, alice);
+      const other = await kernel.create({ parent_id: null, doc: { name: "OtherP0", type: "atom.folder" } });
+      await makeClosed(kernel, other);
+      // Add > FIND_READS visible non-matching atoms so Fast Path A truncates and the index road runs.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: dir.id, doc: { name: `p0pad-${i}`, type: "atom.file.text", text: "ordinary words" } });
+        }
+      });
+
+      for (const within of ["names", "text"] as const) {
+        const w0 = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 0, matchesMost: 50_000 }, () =>
+            kernel.findAs(alice.id, "atom.get", "absentp0word", 20, undefined, dir.id, within),
+          ),
+        );
+        const hidden = await kernel.create({
+          parent_id: other.id,
+          doc: {
+            name: within === "names" ? "absentp0word" : "hidden-text",
+            type: "atom.file.text",
+            text: within === "text" ? "absentp0word" : "filler",
+          },
+        });
+        const w1 = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 0, matchesMost: 50_000 }, () =>
+            kernel.findAs(alice.id, "atom.get", "absentp0word", 20, undefined, dir.id, within),
+          ),
+        );
+        await kernel.remove(hidden.id);
+        expect([within, w0.result.atoms, w1.result.atoms]).toEqual([within, [], []]);
+        expect([within, w1.work.statements]).toEqual([within, w0.work.statements]);
+      }
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: SR11 index row budget uses HMAC Laplace near nine tenths for user, in, and ordered folded words`, async () => {
+    for (const cap of [MATCHES_MOST, ROOTS_MATCHES_MOST]) {
+      const min = Math.floor(cap * 0.8);
+      const middle = 0.9 * cap;
+      const scale = 0.008 * cap;
+
+      const base = drawSearchBudget(cap, null, "alice", "names", ["Alpha", "beta"]);
+      expect(base).toBeGreaterThanOrEqual(min);
+      expect(base).toBeLessThanOrEqual(cap);
+      expect(Number.isFinite(base)).toBe(true);
+      // Same user, `in`, and ordered folded words (case folded, accents kept).
+      expect(drawSearchBudget(cap, null, "alice", "names", ["alpha", "BETA"])).toBe(base);
+
+      // `in`, word order, repetition, and accents each count.
+      expect(
+        Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "beta"]) !== drawSearchBudget(cap, null, `u${i}`, "text", ["alpha", "beta"])).some(Boolean),
+      ).toBe(true);
+      expect(
+        Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "beta"]) !== drawSearchBudget(cap, null, `u${i}`, "names", ["beta", "alpha"])).some(Boolean),
+      ).toBe(true);
+      expect(
+        Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "beta"]) !== drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "alpha", "beta"])).some(Boolean),
+      ).toBe(true);
+      expect(
+        Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["cafe"]) !== drawSearchBudget(cap, null, `u${i}`, "names", ["café"])).some(Boolean),
+      ).toBe(true);
+
+      // Over 2,000 users: all numbers lie in [0.8 * cap, cap] and more than half within 1.5 scales of the middle.
+      const samples = Array.from({ length: 2_000 }, (_, i) => drawSearchBudget(cap, null, `user-${i}`, "all", ["needle"]));
+      expect(samples.every(v => Number.isFinite(v) && v >= min && v <= cap)).toBe(true);
+      const nearMiddle = samples.filter(v => Math.abs(v - middle) <= 1.5 * scale).length;
+      expect(nearMiddle).toBeGreaterThan(samples.length / 2);
+      expect(new Set(samples).size).toBeGreaterThan(100);
+    }
+
+    expect(drawSearchBudget(MATCHES_MOST, 1234, "alice", "all", ["alpha"])).toBe(1234);
+  });
+
+  testFn(`${name}: SR11 index row budget applies through findAs below MATCHES_MOST and stays fixed across limit and first_in`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@budget.test", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "TeamBudget", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      const aliceHome = await kernel.create({ parent_id: team.id, doc: { name: "alice-budget-home", type: "atom.folder" } });
+      await grantViewer(kernel, aliceHome, alice);
+      const bob = await kernel.create({ parent_id: team.id, doc: { name: "BobBudget", type: "atom.folder" } });
+      await makeClosed(kernel, bob);
+
+      let word = "";
+      for (let i = 0; i < 26; i++) {
+        const candidate = `bghjklmnpqrstvw${String.fromCharCode(97 + i)}`;
+        if (drawSearchBudget(MATCHES_MOST, null, alice.id, "names", [candidate]) <= MATCHES_MOST - 1_000) {
+          word = candidate;
+          break;
+        }
+      }
+      expect(word.length).toBe(16);
+
+      // 2,700 matches of a 16-char distinct-letter word yield 1 begins + 1 holds + 17 near = 19 index rows each (51,300 > MATCHES_MOST).
+      for (let b = 0; b < 27; b++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 100; i++) {
+            await tx.create({ parent_id: bob.id, doc: { name: `${word} ${String(b * 100 + i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+      }
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `bpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      const run1 = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, matchesMost: null }, () =>
+          kernel.findAs(alice.id, "atom.get", word, 20, undefined, undefined, "names", { under: team.id }),
+        ),
+      );
+      const run2 = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, matchesMost: null }, () =>
+          kernel.findAs(alice.id, "atom.get", word.toUpperCase(), 5, undefined, aliceHome.id, "names", { under: team.id }),
+        ),
+      );
+      const runCap = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, matchesMost: MATCHES_MOST }, () =>
+          kernel.findAs(alice.id, "atom.get", word, 20, undefined, undefined, "names", { under: team.id }),
+        ),
+      );
+
+      expect(run1.result.more).toBe(true);
+      expect(run2.result.more).toBe(true);
+      expect(run1.work.rowsRead).toBe(run2.work.rowsRead);
+      expect(run1.work.rowsRead).toBeLessThan(runCap.work.rowsRead);
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  testFn(`${name}: SR11 CL4 home inside a closed folder skips the rest of that closed folder beside 5,000 closed matches`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@cut.test", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "TeamCut", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      const homes = await kernel.create({ parent_id: team.id, doc: { name: "HomesCut", type: "atom.folder" } });
+      await makeClosed(kernel, homes);
+      const aliceHome = await kernel.create({ parent_id: homes.id, doc: { name: "alice-home", type: "atom.folder" } });
+      await grantViewer(kernel, aliceHome, alice);
+      const bobHome = await kernel.create({ parent_id: homes.id, doc: { name: "bob-home", type: "atom.folder" } });
+      await makeClosed(kernel, bobHome);
+
+      const ownHit = await kernel.create({ parent_id: aliceHome.id, doc: { name: "cutneedle xx zz mine", type: "atom" } });
+      for (let b = 0; b < 5; b++) {
+        await kernel.transaction(async tx => {
+          for (let i = 0; i < 1000; i++) {
+            await tx.create({ parent_id: bobHome.id, doc: { name: `cutneedle xx aa ${String(b * 1000 + i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+      }
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 5; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `cpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      const { result, work } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, matchesMost: 100_000 }, () =>
+          kernel.findAs(alice.id, "atom.get", "cutneedle xx", 20, undefined, aliceHome.id, "names", { under: team.id }),
+        ),
+      );
+      expect(result.atoms.map(a => a.id)).toEqual([ownHit.id]);
+      expect(result.more).toBe(false);
+      // On PostgreSQL, cutting Alice's home out of the closed `homes` span skips the remaining closed matches.
+      if (kernel.kind === "postgres") {
+        expect(work.statements).toBe(10);
+        expect(work.rowsRead).toBe(11_006);
+      }
+    } finally {
+      await close();
+    }
+  }, 120_000);
+}

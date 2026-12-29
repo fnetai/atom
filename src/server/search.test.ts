@@ -664,7 +664,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
     }
   });
 
-  test("SC10, SC11: search bounds index scans at 2,000 rows and sets more when stopped", async () => {
+  test("SC10, SC11: search follows SR11's bounds and keeps hits when stopped", async () => {
     const typesId = (await kernel.byUrn("types"))!.id;
     const rbacId = (await kernel.byUrn("rbac"))!.id;
     const roleId = (await kernel.byUrn("role/owner"))!.id;
@@ -719,7 +719,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
         await kernel.remove(secQ.id);
       }
 
-      // c) Beyond the 2,000 index-row scan bound: keeps partial hits and sets more: true (names and text).
+      // c) More than 2,000 closed permission answers in Alice's places stops the scan with more: true while keeping visible hits (also tested on both kernels in search-places-tests.ts).
       const capDir = await kernel.create({ parent_id: shared.id, doc: { name: "capdir", type: "atom.folder" } });
       try {
         for (let start = 0; start < 2_005; start += 500) {

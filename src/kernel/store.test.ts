@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, PAGE_LIMIT, type ErrorCode, type Id } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
-import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
+import { ASK_AT_MOST, asModel, Kernel, sqliteSearchSql, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
 import { SORTING } from "./fold";
 import { Marks } from "./mark";
@@ -314,25 +314,31 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.forget)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
     // C7: the oldest and the newest are each one search of the key: no change is read for them
     for (const sql of [STATEMENTS.firstChange, STATEMENTS.lastChange]) expect(plan(sql)).toBe("SEARCH change");
-    // SR5, SR7: keyset-paged search tiers read in index order without TEMP B-TREE; sweep and type scans use their indexes without TEMP B-TREE.
+    // SR5, SR7, SR11: keyset-paged search queries read in index order without TEMP B-TREE; sweep and type scans use their indexes without TEMP B-TREE.
+    const eq = sqliteSearchSql.nameKey(2, "alpha", true);
+    const bg = sqliteSearchSql.nameKey(2, "alpha", false);
+    const wd = sqliteSearchSql.nameKey(3, "alpha", false, "");
+    const hl = sqliteSearchSql.holds(false, "alpha");
+    const tx = sqliteSearchSql.text('"alpha"');
+    const nr = sqliteSearchSql.near("lpha");
     for (const sql of [
-      STATEMENTS.findEqualPage,
-      STATEMENTS.findBegins,
-      STATEMENTS.findBeginsAfter,
-      STATEMENTS.findWords,
-      STATEMENTS.findHolds,
-      STATEMENTS.findHoldsAfter,
-      STATEMENTS.findText,
-      STATEMENTS.findTextBefore,
-      STATEMENTS.findNearKey,
+      sqliteSearchSql.tierPage(eq, false, false),
+      sqliteSearchSql.tierPage(bg, false, false),
+      sqliteSearchSql.tierPage(bg, false, true),
+      sqliteSearchSql.tierPage(wd, false, false),
+      sqliteSearchSql.tierPage(hl, false, false),
+      sqliteSearchSql.tierPage(hl, false, true),
+      sqliteSearchSql.tierPage(tx, false, false),
+      sqliteSearchSql.tierPage(tx, false, true),
+      sqliteSearchSql.tierPage(nr, false, false),
       STATEMENTS.sweepSlice,
       STATEMENTS.typeChildren,
       STATEMENTS.typeSearchList,
     ]) {
       expect(plan(sql)).not.toContain("TEMP B-TREE");
     }
-    expect(plan(STATEMENTS.findText)).toContain("USING COVERING INDEX atom_ix_text_row");
-    expect(plan(STATEMENTS.findTextBefore)).toContain("USING COVERING INDEX atom_ix_text_row");
+    expect(plan(sqliteSearchSql.tierPage(tx, false, false))).toContain("USING COVERING INDEX atom_ix_text_row");
+    expect(plan(sqliteSearchSql.tierPage(tx, false, true))).toContain("USING COVERING INDEX atom_ix_text_row");
     expect(plan(STATEMENTS.sweepSlice)).toContain("USING INDEX atom_ix_type_at");
     // CL6 (ST8): exportBatch keyset-paginates strictly by path index with no TEMP B-TREE.
     expect(plan(STATEMENTS.exportBatch)).toContain("USING INDEX atom_ix_path");
