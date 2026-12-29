@@ -28,6 +28,7 @@ import { asking, atomsOpen, finding, sheetOpener, stopAllOpen, way, type AtomSee
 import { ActionMenu, type ActionMenuGroup } from "../ui/action-menu";
 import { AgentIcon } from "../ui/agent-icon";
 import { Chevron, List, Waiting } from "../ui/components";
+import { FolderIcon } from "../ui/folder-icon";
 import { Row } from "../ui/row";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { finePointer } from "../ui/atoms-layout";
@@ -184,9 +185,9 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
         <List label={`Folders in ${at === null ? heading : asShown(heading)}`} inset>
           {folders.map(folder =>
             movingIds.has(folder.id) ? (
-              <Row key={folder.id} title={asShown(nameOf(folder))} detail="Selected to move" kind="folder" disabled onClick={() => {}} />
+              <Row key={folder.id} title={asShown(nameOf(folder))} detail="Selected to move" icon={<FolderIcon />} disabled onClick={() => {}} />
             ) : (
-              <Row key={folder.id} title={asShown(nameOf(folder))} kind="folder" chevron onClick={() => setTrail([...trail, folder])} />
+              <Row key={folder.id} title={asShown(nameOf(folder))} icon={<FolderIcon />} chevron onClick={() => setTrail([...trail, folder])} />
             ),
           )}
         </List>

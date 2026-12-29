@@ -392,7 +392,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await resize(p, 1280, 860, false, "light");
     await p.go(`${origin}/settings/storage`);
     expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on")`)).toBe(true);
-    expect(await p.until(`location.pathname === "/" && document.querySelector('[data-carry-id="${notes[0]}"]') !== null`)).toBe(true);
+    expect(await p.until(`location.pathname === "/" && document.querySelector('[data-live-id="carry:${notes[0]}"]') !== null`)).toBe(true);
 
     // 5) AG14 & UX4: Home never says yes — every held call shows plain Review (first) and Don't Allow (second).
     // Review opens /waiting/<delHc> where the Bin consequence lives; real mouse double-clicks on Don't Allow
@@ -596,14 +596,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       { userId: adaId, atomId: nestedBinNote, at: tNest + 4000 },
     ]);
     await p.go(`${origin}/`);
-    expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan.md" && document.querySelector('[data-carry-id="${nestedBinNote}"]') !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-live-id="carry:${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan.md" && document.querySelector('[data-live-id="carry:${nestedBinNote}"]') !== null`)).toBe(true);
 
     // Rename nested atom -> Home updates live without reload!
     expect((await apiReq("PATCH", `/api/v1/atoms/${nestedNote}`, { cookie: adaCookie, guard: adaGuard, body: { doc: { name: "Nested-Plan-v2.md", type: "atom.file.markdown", text: "# v2\n" } } })).status).toBe(200);
-    expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v2.md"`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-live-id="carry:${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v2.md"`)).toBe(true);
     // Move second nested atom to Bin -> disappears live from Home without reload!
     expect((await apiReq("DELETE", `/api/v1/atoms/${nestedBinNote}?bin=required`, { cookie: adaCookie, guard: adaGuard })).status).toBe(200);
-    expect(await p.until(`document.querySelector('[data-carry-id="${nestedBinNote}"]') === null`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-live-id="carry:${nestedBinNote}"]') === null`)).toBe(true);
 
     // Pointer-down deferral: while pointerdown is held, a live rename does NOT mutate rows until pointerup!
     const homeReqsBefore = await p.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/me/home")).length`);
@@ -618,9 +618,9 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     // timer-wait: confirm pointerdown does not let live rename mutate rows before pointerup
     await Bun.sleep(150);
-    expect(await p.evaluate<string>(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() ?? ""`)).toBe("Nested-Plan-v2.md");
+    expect(await p.evaluate<string>(`document.querySelector('[data-live-id="carry:${nestedNote}"] .row-title')?.textContent?.trim() ?? ""`)).toBe("Nested-Plan-v2.md");
     await p.evaluate(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))`);
-    expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v3.md"`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-live-id="carry:${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v3.md"`)).toBe(true);
 
     // 7) Blocked lazy scripts: proxy intercepts the real hashed JS chunks (matched by content, never filename glob).
     const moveF = await mk(adaDir, "Move-F.md");
@@ -657,7 +657,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         const body = await res.text();
         let kind: "waiting" | "away" | "sheets" | "newFile" | null = null;
         if (body.includes("home-held-settled")) kind = "waiting";
-        else if (body.includes("home-away-row")) kind = "away";
+        else if (body.includes("home-away-say")) kind = "away";
         else if (body.includes("New note") && body.length < 10_000) kind = "sheets";
         else if (body.includes("Untitled.md") && body.includes("New file")) kind = "newFile";
         if (kind === "newFile" && holdNewFileFail) {
@@ -888,20 +888,20 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     ] as const) {
       await resize(p, w, h, mobile, "light");
       await p.go(`${origin}/`);
-      expect(await p.until(`document.querySelectorAll('[data-carry-id]').length >= 3 && document.querySelector('[data-home-part="waiting"] li') === null`)).toBe(true);
+      expect(await p.until(`document.querySelectorAll('[data-live-id^="carry:"]').length >= 3 && document.querySelector('[data-home-part="waiting"] li') === null`)).toBe(true);
       expect(await p.evaluate<boolean>(`document.querySelector(".shell.wide") !== null`), `a side bar at ${w}x${h}`).toBe(w === 1280);
       const anchor = await p.evaluate<{ id: string; top: number; scrolled: number }>(`(() => {
         const pane = document.querySelector(".focus-sheet > .pane");
         const usePane = pane && pane.scrollHeight > pane.clientHeight + 2;
         if (usePane) pane.scrollTop = Math.max(1, Math.floor((pane.scrollHeight - pane.clientHeight) / 2));
         else window.scrollTo(0, Math.max(1, Math.floor((document.documentElement.scrollHeight - window.innerHeight) / 2)));
-        const rows = [...document.querySelectorAll("[data-carry-id]")];
+        const rows = [...document.querySelectorAll('[data-live-id^="carry:"]')];
         const picked = rows.find(r => {
           const rect = r.getBoundingClientRect();
           return rect.top >= 60 && rect.bottom <= window.innerHeight - 20;
         }) ?? rows.at(-1);
         return {
-          id: picked.getAttribute("data-carry-id"),
+          id: picked.getAttribute("data-live-id").slice("carry:".length),
           top: Math.round(picked.getBoundingClientRect().top),
           scrolled: Math.round(usePane ? pane.scrollTop : window.scrollY),
         };
@@ -920,7 +920,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
           : Math.round(document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
       })()`);
       expect(roomBelow, `room left below at ${w}x${h}: the page could scroll as far as it had to`).toBeGreaterThan(0);
-      const afterTop = await p.evaluate<number>(`Math.round(document.querySelector('[data-carry-id="${anchor.id}"]').getBoundingClientRect().top)`);
+      const afterTop = await p.evaluate<number>(`Math.round(document.querySelector('[data-live-id="carry:${anchor.id}"]').getBoundingClientRect().top)`);
       expect(Math.abs(afterTop - anchor.top), `Carry on jump at ${w}x${h}: ${anchor.top} -> ${afterTop}`).toBeLessThanOrEqual(1);
 
       // Single waiting ask answered with passive refresh NOT held: "You didn’t allow it." stays visible and focus never falls to body.
@@ -1005,7 +1005,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
           });
           expect(renamedCarry.status).toBe(200);
           await p.evaluate(`window.__stickyHold = false; window.__stickyRelease();`);
-          expect(await p.until(`document.querySelector('[data-carry-id="${anchor.id}"] .row-title')?.textContent?.trim() === "Sticky-Refresh-Marker.md"`)).toBe(true);
+          expect(await p.until(`document.querySelector('[data-live-id="carry:${anchor.id}"] .row-title')?.textContent?.trim() === "Sticky-Refresh-Marker.md"`)).toBe(true);
           await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
           expect(await p.evaluate<boolean>(`document.querySelector('[data-held-row="${stickyId}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.") === true`)).toBe(true);
           await p.evaluate(`document.querySelector('[data-held-row="${stickyId}"] button').click()`);
@@ -1077,9 +1077,9 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     });
 
     await p.go(`${origin}/`);
-    expect(await untilLaidOut(p, `[data-carry-id="${draftNote}"]`)).toBe(true);
-    expect(await p.evaluate<string>(`document.querySelector('[data-carry-id="${draftNote}"] .home-draft-mark')?.textContent?.trim() ?? ""`)).toBe("Unsaved draft");
-    await p.evaluate(`document.querySelector('[data-carry-id="${draftNote}"]').click()`);
+    expect(await untilLaidOut(p, `[data-live-id="carry:${draftNote}"]`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector('[data-live-id="carry:${draftNote}"] .home-draft-mark')?.textContent?.trim() ?? ""`)).toBe("Unsaved draft");
+    await p.evaluate(`document.querySelector('[data-live-id="carry:${draftNote}"]').click()`);
 
     expect(await untilLaidOut(p, "iframe.app-frame", { minWidth: 200, minHeight: 100 })).toBe(true);
     expect(await untilFrameLaidOut(p, evalFrame, ".cm-content")).toBe(true);
@@ -1157,7 +1157,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     }
 
     await p.go(`${origin}/`);
-    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelectorAll('[data-carry-id]').length >= 3`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelectorAll('[data-live-id^="carry:"]').length >= 3`)).toBe(true);
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
 
     // 0) SHOULD 4: force Carry on to arrive alone while Waiting is already shown and Away is present (hasNext: false -> true),
@@ -1192,7 +1192,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       const touchRes = await apiReq("PATCH", `/api/v1/atoms/${carryNotes[0]}`, { cookie: adaCookie, guard: adaGuard, body: { doc: { name: `Scroll-Carry-0-live-${Date.now()}.md`, type: "atom.file.markdown", text: "y\n" } } });
       expect(touchRes.status).toBe(200);
       await p.evaluate(`window.dispatchEvent(new Event("online"))`);
-      expect(await p.until(`document.querySelectorAll('[data-carry-id]').length >= 3`)).toBe(true);
+      expect(await p.until(`document.querySelectorAll('[data-live-id^="carry:"]').length >= 3`)).toBe(true);
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
       expect(await p.evaluate<number>(`Math.round(document.querySelector('[data-pane="home"]').scrollTop)`)).toBe(0);
       const ordBefore = await p.evaluate<{ max: number; scrollTop: number; waitH: number; rowGap: number; carryTop: number; carryId: string }>(`(() => {
@@ -1201,14 +1201,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         const max = pane.scrollHeight - pane.clientHeight;
         pane.scrollTop = Math.max(0, max - 20);
         pane.dispatchEvent(new Event("scroll"));
-        const carry = [...document.querySelectorAll("[data-carry-id]")].at(-1);
+        const carry = [...document.querySelectorAll('[data-live-id^="carry:"]')].at(-1);
         return {
           max,
           scrollTop: Math.round(pane.scrollTop),
           waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
           rowGap: parseFloat(getComputedStyle(main).rowGap) || 0,
           carryTop: Math.round(carry.getBoundingClientRect().top),
-          carryId: carry.getAttribute("data-carry-id"),
+          carryId: carry.getAttribute("data-live-id").slice("carry:".length),
         };
       })()`);
       expect(ordBefore.scrollTop).toBeGreaterThan(0);
@@ -1218,7 +1218,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
       const ordAfter = await p.evaluate<{ scrollTop: number; waitH: number; carryTop: number }>(`(() => {
         const pane = document.querySelector('[data-pane="home"]');
-        const carry = document.querySelector('[data-carry-id="${ordBefore.carryId}"]');
+        const carry = document.querySelector('[data-live-id="carry:${ordBefore.carryId}"]');
         return {
           scrollTop: Math.round(pane.scrollTop),
           waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
@@ -1239,7 +1239,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: carryOrderId });
     }
     await p.go(`${origin}/`);
-    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelectorAll('[data-carry-id]').length >= 3`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 3 && document.querySelectorAll('[data-live-id^="carry:"]').length >= 3`)).toBe(true);
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
 
     // 1) Standing at the top (above Waiting) keeps scrollTop === 0 when Waiting shrinks and grows.
@@ -1311,14 +1311,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       const max = pane.scrollHeight - pane.clientHeight;
       pane.scrollTop = Math.max(0, max - 20);
       pane.dispatchEvent(new Event("scroll"));
-      const carry = [...document.querySelectorAll("[data-carry-id]")].at(-1);
+      const carry = [...document.querySelectorAll('[data-live-id^="carry:"]')].at(-1);
       return {
         max,
         scrollTop: Math.round(pane.scrollTop),
         waitH: document.querySelector('[data-home-part="waiting"]').offsetHeight,
         rowGap: parseFloat(getComputedStyle(main).rowGap) || 0,
         carryTop: Math.round(carry.getBoundingClientRect().top),
-        carryId: carry.getAttribute("data-carry-id"),
+        carryId: carry.getAttribute("data-live-id").slice("carry:".length),
         mainH: Math.round(main?.getBoundingClientRect().height ?? 0),
         asideH: Math.round(aside?.getBoundingClientRect().height ?? 0),
       };
@@ -1336,7 +1336,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
       const pane = document.querySelector('[data-pane="home"]');
       const main = document.querySelector('.home-main');
       const aside = document.querySelector('.home-aside');
-      const carry = document.querySelector('[data-carry-id="${before.carryId}"]');
+      const carry = document.querySelector('[data-live-id="carry:${before.carryId}"]');
       return {
         maxNow: pane.scrollHeight - pane.clientHeight,
         scrollTop: Math.round(pane.scrollTop),
@@ -1379,9 +1379,9 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await atom.kernel.recordOpened([{ userId: adaId, atomId: longNoteId, at: Date.now() + 120_000 }]);
     await resize(p, 390, 844, true, "light");
     await p.go(`${origin}/`);
-    expect(await p.until(`document.querySelector('[data-carry-id="${longNoteId}"]') !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-live-id="carry:${longNoteId}"]') !== null`)).toBe(true);
     const twoLinePhone = await p.evaluate<{ clamp: string; lines: number }>(`(() => {
-      const el = document.querySelector('[data-carry-id="${longNoteId}"] .row-title');
+      const el = document.querySelector('[data-live-id="carry:${longNoteId}"] .row-title');
       const cs = getComputedStyle(el);
       return { clamp: cs.webkitLineClamp || cs.lineClamp, lines: Math.round(el.getBoundingClientRect().height / parseFloat(cs.lineHeight || "20")) };
     })()`);
@@ -1390,7 +1390,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     await p.evaluate(`document.documentElement.style.fontSize = "24px"`);
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
     const twoLineBig = await p.evaluate<{ overflow: boolean; clamp: string }>(`(() => {
-      const el = document.querySelector('[data-carry-id="${longNoteId}"] .row-title');
+      const el = document.querySelector('[data-live-id="carry:${longNoteId}"] .row-title');
       const cs = getComputedStyle(el);
       return { overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1, clamp: cs.webkitLineClamp || cs.lineClamp };
     })()`);
@@ -1442,8 +1442,8 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
         expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
       }
-      expect(await p.until(`document.querySelector('[data-carry-id="${mdId}"]') !== null`)).toBe(true);
-      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('[data-carry-id="${mdId}"] .atom-kind-markdown'))`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-live-id="carry:${mdId}"]') !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="carry:${mdId}"] .atom-kind-markdown'))`)).toBe(true);
     } finally {
       await atom!.kernel.remove(mdId);
     }
