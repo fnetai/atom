@@ -96,7 +96,7 @@ const ActivityView = lazyView(() => import("./activity").then(m => m.default), [
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [...ldCss, badgeCss, crumbsCss, actionMenuCss, vaultCss, proofFieldsCss]);
 const You = lazyView(
   () => import("./you").then(m => m.You),
-  [...ldCss, badgeCss, youCss, proofFieldsCss, agentsCss],
+  [...ldCss, badgeCss, actionMenuCss, doorCss, youCss, proofFieldsCss, agentsCss],
   undefined,
   undefined,
   (content, _props, state) => (

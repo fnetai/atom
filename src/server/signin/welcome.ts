@@ -11,7 +11,7 @@ import { digestOf } from "../secrets";
 import { addressOf, answer, type Handler, isSocketRequest, peerAddressOf } from "../serve";
 import { isLoopback } from "../settings";
 import { everyOne, folderOf, iso, PASSKEY, SESSION, TOKEN } from "../store/folders";
-import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
+import { cleanPasskeyLabel, defaultPasskeyLabel, keepPasskey, passkeyIdsOf } from "../store/passkeys";
 import { checkPassword, hashOf, keepPassword, removePassword } from "../store/passwords";
 import { LINK, linkHolds } from "../store/providers";
 import { removeSecondStep } from "../store/second-step";
@@ -302,7 +302,8 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
 
   let passwordHash: string | null = null;
   let passkeyMade: Awaited<ReturnType<typeof madePasskey>> | null = null;
-  let passkeyLabel = "Passkey";
+  let passkeyLabel: string | undefined;
+  let passkeyDefaultLabel = "Passkey";
   let passkeyHandle: string | undefined;
 
   if (kind === "password") {
@@ -310,11 +311,8 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
     passwordHash = await hashOf(gate.key, password);
   } else {
     if (!passkeysOffered(gate.origin)) throw new AtomError("sign_in.way_off");
-    const labelRaw = wayObj.name === undefined ? "Passkey" : wayObj.name;
-    if (typeof labelRaw !== "string" || labelRaw.trim() === "" || [...labelRaw].length > 100 || hasControlOrBidi(labelRaw)) {
-      throw new AtomError("input.invalid", "way.name");
-    }
-    passkeyLabel = labelRaw.trim();
+    if (wayObj.name !== undefined) passkeyLabel = cleanPasskeyLabel(wayObj.name);
+    passkeyDefaultLabel = defaultPasskeyLabel(req.headers.get("user-agent"), wayObj.authenticatorAttachment);
     const response = (wayObj.response ?? {}) as Record<string, unknown>;
     const clientDataJSON = bytesOf(response.clientDataJSON);
     const entry = await takeChallenge(gate, clientDataJSON);
@@ -346,7 +344,7 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
           const at = await keepPassword(tx, userId, passwordHash!);
           sessionWay = { way_id: "password", way_at: at };
         } else {
-          const pk = await keepPasskey(tx, userId, { ...passkeyMade!, label: passkeyLabel, handle: passkeyHandle });
+          const pk = await keepPasskey(tx, userId, { ...passkeyMade!, label: passkeyLabel, defaultLabel: passkeyDefaultLabel, handle: passkeyHandle });
           sessionWay = { way_id: pk.id, way_at: String(pk.doc.at) };
         }
         return userId;
@@ -368,7 +366,7 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
         wayId = "password";
       } else {
         await removePassword(tx, userId);
-        const pk = await keepPasskey(tx, userId, { ...passkeyMade!, label: passkeyLabel, handle: passkeyHandle });
+        const pk = await keepPasskey(tx, userId, { ...passkeyMade!, label: passkeyLabel, defaultLabel: passkeyDefaultLabel, handle: passkeyHandle });
         wayId = pk.id;
         wayAt = String(pk.doc.at);
       }

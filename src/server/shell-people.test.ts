@@ -234,9 +234,9 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
           await check("activity");
           expect(await press("You")).toBe(true);
           expect(await until(`document.querySelector(".you.ld-phone-list-pane")`)).toBe(true);
-          // Open "Who you are" detail step on Phone -> shows name & Remove danger buttons on sign-in ways.
+          // Open "Who you are" detail step on Phone -> shows name & MoreButton action triggers on sign-in ways.
           expect(await press("Who you are")).toBe(true);
-          expect(await until(`document.querySelector(".you-name") && document.querySelectorAll(".ld-card .button.danger").length >= 2`)).toBe(true);
+          expect(await until(`document.querySelector(".you-name") && document.querySelectorAll(".ld-card .phone-row-dots").length >= 2`)).toBe(true);
           expect(await until(`document.title === "Who you are \u2013 You \u2013 avioos"`)).toBe(true);
           expect(await titleFocused()).toBe(true);
           await check("you-account");

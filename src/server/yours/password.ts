@@ -8,6 +8,7 @@ import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { folderOf, PASSKEY } from "../store/folders";
 import { checkPassword, hashOf, keepPassword } from "../store/passwords";
+import { waysOn } from "./kept";
 import { proven } from "./proof";
 import { endAll } from "./sessions";
 import { withSession } from "./shared";
@@ -33,16 +34,18 @@ export async function newPassword(kernel: KernelWriter, user: Id, hash: string, 
   return { ended, tokens, passkeys };
 }
 
-/** A27, A28: one's new password, with proof. */
+/** A27, A28, A44: one's new password, with proof; refused with `sign_in.way_off` while passwords are off. */
 export const setOwnPassword = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+  if (!(await kernel.reading(tx => waysOn(tx))).password) throw new AtomError("sign_in.way_off");
   const password = checkPassword(body.password);
   await proven(gate, req, asker.user, body);
   const hash = await hashOf(gate.key, password);
   return answer(
     await writingAs(kernel, asker, async tx => {
+      if (!(await waysOn(tx)).password) throw new AtomError("sign_in.way_off");
       return newPassword(tx, asker.user, hash, asker.session ?? null);
     }),
   );

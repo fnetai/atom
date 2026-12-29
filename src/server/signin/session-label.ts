@@ -18,7 +18,7 @@ function systemName(ua: string): string | null {
   if (/\biPad\b/i.test(ua)) return "iPad";
   if (/\bAndroid\b/i.test(ua)) return "Android";
   if (/\bCrOS\b/i.test(ua)) return "ChromeOS";
-  if (/\b(Macintosh|Mac OS X)\b/i.test(ua)) return "macOS";
+  if (/\b(Macintosh|Mac OS X)\b/i.test(ua)) return "Mac";
   if (/\bWindows\b/i.test(ua)) return "Windows";
   if (/\bLinux\b/i.test(ua)) return "Linux";
   return null;
@@ -26,7 +26,7 @@ function systemName(ua: string): string | null {
 
 /**
  * Extracts a short family-and-system display hint from a User-Agent header (e.g. `"Safari on iPhone"`,
- * `"Chrome on macOS"`). Returns `undefined` when nothing recognizable is present so callers omit the
+ * `"Chrome on Mac"`). Returns `undefined` when nothing recognizable is present so callers omit the
  * field and display `"A browser"`.
  */
 export function sessionLabelFromUserAgent(ua: string | null | undefined): string | undefined {
@@ -37,8 +37,8 @@ export function sessionLabelFromUserAgent(ua: string | null | undefined): string
   const sample = trimmed.slice(0, 512);
   const family = browserFamily(sample);
   const system = systemName(sample);
-  // iPadOS Safari sends a Macintosh User-Agent by default, so Safari + macOS cannot tell a Mac from an iPad.
-  if (family === "Safari" && system === "macOS") return "Safari on a Mac or iPad";
+  // iPadOS Safari sends a Macintosh User-Agent by default, so Safari + Mac cannot tell a Mac from an iPad.
+  if (family === "Safari" && system === "Mac") return "Safari on a Mac or iPad";
   if (family !== null && system !== null) return `${family} on ${system}`;
   if (family !== null) return family;
   if (system !== null) return `Browser on ${system}`;

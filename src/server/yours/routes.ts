@@ -15,7 +15,7 @@ import { endOneSession, endSessions, listSessions } from "./sessions";
 import type { ListingGate } from "../list-gate";
 import { listMyShares } from "./shares";
 import { endAllOwnTokens, endOneToken, listTokens, makeOwnToken } from "./tokens";
-import { addApp, addPasskey, confirmOwnApp, linkProvider, listWays, passkeyOptions, removeOwnWay, renewRecovery } from "./ways";
+import { addApp, addPasskey, confirmOwnApp, linkProvider, listWays, passkeyOptions, removeOwnWay, renameOwnWay, renewRecovery } from "./ways";
 
 export function yourRoutes(gate: Gate, askerOf?: AskerOf, listGate?: ListingGate): Routes {
   return {
@@ -34,7 +34,7 @@ export function yourRoutes(gate: Gate, askerOf?: AskerOf, listGate?: ListingGate
     "/api/v1/me/ways/passkey/options": { POST: passkeyOptions(gate) },
     "/api/v1/me/ways/passkey": { POST: addPasskey(gate) },
     "/api/v1/me/ways/provider/:id": { POST: linkProvider(gate) },
-    "/api/v1/me/ways/:id": { DELETE: removeOwnWay(gate) },
+    "/api/v1/me/ways/:id": { PATCH: renameOwnWay(gate), DELETE: removeOwnWay(gate) },
     "/api/v1/me/password": { PUT: setOwnPassword(gate) },
     "/api/v1/me/prefs": { GET: getPrefs(gate, askerOf), PUT: putPrefs(gate, askerOf) },
     "/api/v1/me/proof/passkey/options": { POST: passkeyProofOptions(gate) },

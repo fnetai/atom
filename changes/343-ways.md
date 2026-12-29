@@ -1,0 +1,1 @@
+- Ways to sign in now names new passkeys after the browser and system (or "Phone or security key"), lets you rename passkeys with proof, shows when each was last used and which one is in use here, and lets you set, change, or remove your password.

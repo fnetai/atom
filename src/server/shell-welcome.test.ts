@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, expectFocus, openChrome, requireChromeInCi, resize, signOut, type Page } from "./testing/chrome";
+import { chromeOf, expectFocus, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 const silent: Log = { info: () => {}, error: () => {} };
@@ -254,7 +254,8 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.until(`document.querySelector("h1")?.textContent === "These can still sign in as Ada"`)).toBe(true);
     expect(await page.evaluate<number>(`document.querySelectorAll(".door-list-item").length`)).toBe(1);
 
-    // Remove the old passkey with 60s no-proof removal!
+    // Remove the old passkey with 60s no-proof removal (assert explicit aria-label, OW9)!
+    expect(await page.evaluate<string>(`document.querySelector(".door-list-item button")?.getAttribute("aria-label") ?? ""`)).toMatch(/^Remove passkey “.+”$/);
     expect(await page.press("Remove")).toBe(true);
     expect(await page.until(`document.querySelectorAll(".door-list-item").length === 0`)).toBe(true);
 
@@ -505,17 +506,24 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
         { name: "forced-colors", value: "active" },
       ],
     });
-    const forced = await page.evaluate<{ pmDisplay: string; borderStyle: string; footMargin: string }>(`(() => {
+    const forced = await page.evaluate<{ pmDisplay: string; borderStyle: string; footMargin: string; bannerBorder: string }>(`(() => {
       const qb = document.querySelector(".door-foot > .button.quiet");
+      const probe = document.createElement("div");
+      probe.className = "banner info";
+      document.body.appendChild(probe);
+      const bannerBorder = getComputedStyle(probe).borderTopStyle;
+      probe.remove();
       return {
         pmDisplay: getComputedStyle(document.querySelector(".door-panel-mark")).display,
         borderStyle: getComputedStyle(document.querySelector(".door-form")).borderRightStyle,
         footMargin: qb ? getComputedStyle(qb).marginLeft : "0px",
+        bannerBorder,
       };
     })()`);
     expect(forced.pmDisplay).toBe("none");
     expect(forced.borderStyle).toBe("solid");
     expect(forced.footMargin).toBe("0px");
+    expect(forced.bannerBorder).toBe("solid");
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "light" },
@@ -600,6 +608,98 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
       expect(fbWide.panelBg).toBe(fbWide.sideToken);
     } finally {
       fbSrv.stop(true);
+    }
+  }, 30_000);
+
+  test("OW11: step-2 wrong code shows exact message, selects code, and Start over keeps name while clearing password and code", async () => {
+    const { codeAt, stepOf } = await import("./steps");
+    const { hashOf, keepPassword, passwordAtomOf } = await import("./store/passwords");
+    const stepPassword = "step-test-password-2026!";
+    // "This wasn't me" in OW9 removed the recovery password; set a fresh password for Ada so we can enroll TOTP and test step 2.
+    const adaId = await atom.kernel.transaction(async tx => {
+      const ada = (await tx.child((await tx.byUrn("users"))!.id, "Ada"))!;
+      await keepPassword(tx, ada.id, await hashOf(atom.gate.key, stepPassword));
+      return ada.id;
+    });
+    const pwRes = await fetch(`${atom.origin}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { host: `localhost:${atom.port}`, origin: atom.origin, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Ada", password: stepPassword }),
+    });
+    expect(pwRes.status).toBe(200);
+    const pwData = (await pwRes.json()) as { guard: string };
+    const sessCookie = pwRes.headers.getSetCookie().find(c => c.startsWith(`avioos-session-${atom.port}=`))!.split(";")[0]!;
+    const hdrs = { host: `localhost:${atom.port}`, origin: atom.origin, "content-type": "application/json", cookie: sessCookie, "x-atom-guard": pwData.guard };
+    const appRes = await fetch(`${atom.origin}/api/v1/me/ways/app`, { method: "POST", headers: hdrs, body: JSON.stringify({ current: stepPassword }) });
+    expect(appRes.status).toBe(201);
+    const appData = (await appRes.json()) as { secret: string };
+    const secret = Buffer.from(
+      appData.secret
+        .split("")
+        .map(c => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0"))
+        .join("")
+        .match(/.{8}/g)!
+        .map(b => parseInt(b, 2)),
+    );
+    const confRes = await fetch(`${atom.origin}/api/v1/me/ways/app/confirm`, {
+      method: "POST",
+      headers: hdrs,
+      body: JSON.stringify({ code: codeAt(secret, stepOf(Date.now())) }),
+    });
+    expect(confRes.status).toBe(200);
+    const waysRes = await fetch(`${atom.origin}/api/v1/me/ways`, { headers: { host: `localhost:${atom.port}`, origin: atom.origin, cookie: sessCookie } });
+    const appId = ((await waysRes.json()) as { ways: { id: string; kind: string }[] }).ways.find(w => w.kind === "app")!.id;
+    try {
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280`);
+      await page.go(`${atom.origin}/`);
+      if (await page.evaluate<boolean>(`document.querySelector(".side-you") !== null`)) {
+        expect(await signOut(page)).toBe(true);
+      }
+      expect(await page.until(`document.querySelector("h1")?.textContent === "Sign in to avioos"`)).toBe(true);
+      await showPasswordSignIn(page);
+      expect(await page.until(`document.querySelector('input[name="password"]') !== null`)).toBe(true);
+      await page.evaluate(`(() => {
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(document.querySelector('input[name="name"]'), "Ada");
+        set(document.querySelector('input[name="password"]'), ${JSON.stringify(stepPassword)});
+      })()`);
+      expect(await page.press("Sign in")).toBe(true);
+      expect(await page.until(`document.querySelector('input[name="code"]') !== null && !document.querySelector('input[name="code"]').closest('[hidden]')`)).toBe(true);
+
+      // Wrong code -> exact message, code focused & selected.
+      await page.evaluate(`(() => {
+        const el = document.querySelector('input[name="code"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "000000");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      expect(await page.press("Sign in")).toBe(true);
+      expect(await page.until(`document.querySelector(".door-error")?.textContent === "That code doesn't match. Try again, or start over."`)).toBe(true);
+      await expectFocus(page, `document.activeElement === document.querySelector('input[name="code"]')`);
+      const codeSel = await page.evaluate<{ start: number | null; end: number | null }>(`(() => {
+        const el = document.querySelector('input[name="code"]');
+        return { start: el?.selectionStart ?? null, end: el?.selectionEnd ?? null };
+      })()`);
+      expect(codeSel).toEqual({ start: 0, end: 6 });
+
+      // "Start over" quiet button in foot keeps name, clears password & code, focuses password.
+      expect(await page.evaluate<boolean>(`document.querySelector(".door-foot button.quiet")?.textContent?.trim() === "Start over"`)).toBe(true);
+      expect(await page.press("Start over")).toBe(true);
+      expect(await page.until(`document.querySelector('input[name="password"]')?.value === "" && document.querySelector('input[name="name"]')?.value === "Ada"`)).toBe(true);
+      await expectFocus(page, `document.activeElement === document.querySelector('input[name="password"]')`);
+      expect(await page.evaluate<string>(`document.querySelector('input[name="code"]').value`)).toBe("");
+    } finally {
+      await fetch(`${atom.origin}/api/v1/me/ways/${appId}`, {
+        method: "DELETE",
+        headers: hdrs,
+        body: JSON.stringify({ current: stepPassword, code: codeAt(secret, stepOf(Date.now()) + 1) }),
+      });
+      await atom.kernel.transaction(async tx => {
+        const pw = await passwordAtomOf(tx, adaId);
+        if (pw !== null) await tx.remove(pw.id);
+      });
     }
   }, 30_000);
 });

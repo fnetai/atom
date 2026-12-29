@@ -367,6 +367,31 @@
   overflow-wrap: anywhere;
 }
 
+.list.inset:has(> .row-item.ld-card > .you-way-icon) {
+  container-type: inline-size;
+  container-name: ld-icon-list;
+}
+.list.inset > .row-item.ld-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.list.inset > .row-item.ld-card + .row-item.ld-card::before {
+  inset-inline-start: var(--space-4);
+}
+.list.inset > .row-item.ld-card + .row-item.ld-card:has(> .you-way-icon)::before {
+  inset-inline-start: calc(var(--space-4) + var(--icon) + var(--space-3));
+}
+@container ld-icon-list (max-width: 30rem) {
+  .row-item.ld-card:has(> .you-way-icon) {
+    flex-wrap: wrap;
+  }
+  .row-item.ld-card:has(> .you-way-icon) > .you-way-actions:not(:empty):not(:has(> .phone-row-dots)) {
+    flex-basis: 100%;
+    padding-inline-start: calc(var(--icon) + var(--space-3));
+  }
+}
+
 .ld-link-row {
   width: 100%;
   min-height: var(--row);

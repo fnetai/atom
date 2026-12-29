@@ -17,6 +17,7 @@ import { passkeyIdsOf, passkeyOf, passkeyUsed } from "../store/passkeys";
 import { passwordHolds, passwordOf } from "../store/passwords";
 import { LINK, linkHolds, providerOf } from "../store/providers";
 import { secondStepOf, takeStep } from "../store/second-step";
+import { stillStands } from "../store/standing";
 import { addressKey, triesOf } from "../throttle";
 import { withSession } from "./shared";
 
@@ -105,6 +106,7 @@ export const proveWithPasskey = (gate: Gate): Handler => async req => {
   if (found === null || found.user.id !== asker.user) throw new AtomError("sign_in.refused");
   const counter = await usedPasskey({ clientDataJSON, authenticatorData: bytesOf(response.authenticatorData), signature: bytesOf(response.signature) }, gate.origin, found.key);
   await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     const passkey = await tx.get(found.passkey.id);
     if (passkey === null || passkey.parent_id !== found.passkey.parent_id) throw new AtomError("sign_in.refused");
     await passkeyUsed(tx, passkey, counter);

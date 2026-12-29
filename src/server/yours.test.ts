@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
+import { keepPasskey } from "./store/passkeys";
 import { hashOf, keepPassword, passwordOf } from "./store/passwords";
 import { makeSession, SESSIONS_AT_MOST } from "./store/sessions";
 import type { Log } from "./serve";
@@ -674,6 +675,11 @@ describe("server: what is yours", () => {
     expect((await ask("POST", `/api/v1/me/agents/${made.body.id}/stop`, { session: agent })).status).toBe(200);
     const asked = await ask("POST", "/api/v1/approvals", { body: { kind: "key", name: "late" } });
     expect(asked.status).toBe(201);
+    const pkPair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const pkJwk = (await crypto.subtle.exportKey("jwk", pkPair.publicKey)) as Record<string, string>;
+    const pk = await kernel.transaction(tx =>
+      keepPasskey(tx, ids[user]!, { id: crypto.getRandomValues(new Uint8Array(16)), key: { jwk: pkJwk, alg: -7 }, counter: 0, label: "original-key" }),
+    );
     const rows: { who: { name: string; password: string }; method: string; path: string; body?: () => Record<string, unknown>; before?: (session: Session) => Promise<void> }[] = [
       {
         who: plain,
@@ -688,6 +694,8 @@ describe("server: what is yours", () => {
         body: () => ({ code: codeAt(secret, stepOf(Date.now())) }),
       },
       { who: plain, method: "POST", path: "/api/v1/me/ways/app", body: () => ({ current: PASSWORD }) },
+      { who: plain, method: "PATCH", path: `/api/v1/me/ways/${pk.id}`, body: () => ({ name: "late-name", current: PASSWORD }) },
+      { who: plain, method: "PUT", path: "/api/v1/me/password", body: () => ({ password: "a-late-replacement-password", current: PASSWORD }) },
       { who: plain, method: "POST", path: "/api/v1/me/tokens", body: () => ({ name: "late", permissions: ["atom.get"], current: PASSWORD }) },
       { who: plain, method: "POST", path: "/api/v1/me/agents", body: () => ({ name: "late", permissions: ["atom.get"], current: PASSWORD }) },
       { who: plain, method: "PATCH", path: `/api/v1/me/agents/${made.body.id}`, body: () => ({ name: "renamed" }) },
@@ -726,6 +734,7 @@ describe("server: what is yours", () => {
     expect(agents[0]!.stopped).not.toBeNull();
     expect(await kernel.child(members, ids["other@atom.test"]!)).toBeNull();
     expect(await kernel.child(users, "late@atom.test")).toBeNull();
+    expect((await kernel.get(pk.id))?.doc.label).toBe("original-key");
     // Whoever it was about signs in as before.
     await signIn("other@atom.test");
   });

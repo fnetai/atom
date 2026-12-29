@@ -62,6 +62,7 @@ export interface CreationOptionsJson {
 export async function createPasskeyResponse(options: CreationOptionsJson): Promise<{
   id: string;
   rawId: string;
+  authenticatorAttachment?: AuthenticatorAttachment | null;
   response: { clientDataJSON: string; attestationObject: string };
 } | null> {
   const publicKey: PublicKeyCredentialCreationOptions = {
@@ -84,9 +85,14 @@ export async function createPasskeyResponse(options: CreationOptionsJson): Promi
   const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
   if (cred === null) return null;
   const resp = cred.response as AuthenticatorAttestationResponse;
+  const attachment =
+    cred.authenticatorAttachment === "platform" || cred.authenticatorAttachment === "cross-platform"
+      ? cred.authenticatorAttachment
+      : null;
   return {
     id: cred.id,
     rawId: toBase64Url(cred.rawId),
+    ...(attachment !== null ? { authenticatorAttachment: attachment } : {}),
     response: {
       clientDataJSON: toBase64Url(resp.clientDataJSON),
       attestationObject: toBase64Url(resp.attestationObject),

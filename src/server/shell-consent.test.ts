@@ -4030,6 +4030,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       // G2: make appId default, open docG2 in Atoms Explorer (mode: read), move docG2 out of folder1 to folder2,
       // press Edit in Atoms -> consent closes the read frame (endDrawnFrame + detachBox) -> Allow with keyboard -> edit iframe gets focus!
       expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+      // The person presses Edit before the page has heard of the move: once it has, Atoms goes to the folder and Edit is gone.
+      await withoutLiveNews(p);
       await p.go(`${origin}/atoms/${folder1}`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docG2}"]'))`), Boolean, 5000, "G2 folder1 listed");
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docG2}"]')`)).toBe(true);

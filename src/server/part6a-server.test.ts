@@ -25,7 +25,7 @@ describe("Part 6a: sessionLabelFromUserAgent", () => {
       sessionLabelFromUserAgent(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36",
       ),
-    ).toBe("Chrome on macOS");
+    ).toBe("Chrome on Mac");
     expect(
       sessionLabelFromUserAgent(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
@@ -175,7 +175,7 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
     expect(res.status).toBe(200);
     const { sessions } = (await res.json()) as { sessions: Array<{ id: Id; label: string; this: boolean; how: string }> };
     const current = sessions.find(s => s.this)!;
-    expect(current.label).toBe("Chrome on macOS");
+    expect(current.label).toBe("Chrome on Mac");
     expect(sessions.find(s => s.id === legacy.session.id)?.label).toBe("A browser");
     expect(sessions.find(s => s.id === iphone.session.id)?.label).toBe("Safari on iPhone");
 

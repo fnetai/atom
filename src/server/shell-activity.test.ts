@@ -949,17 +949,16 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(await page.until(`location.pathname === "/activity" && !document.querySelector(".activity-filter-bar")`)).toBe(true);
 
     // 5a. Offline deep link stays offline through all assertions: keeps `/activity/runs/<id>` with failure banner and "Try again" (AC12, UX5).
-    const offlineRunId = await startRunAt("plain-wait");
+    // The run shown by itself is there before, and the new one begins once the page is offline: the banner can only be the new one's.
+    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() && document.querySelector(".activity-detail")`)).toBe(true);
     await goOffline(page);
     try {
+      const offlineRunId = await startRunAt("plain-wait");
       await page.evaluate(`history.pushState(null, "", "/activity/runs/${offlineRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
-      expect(await page.until(`location.pathname === "/activity/runs/${offlineRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
-      const offlineState = await page.evaluate<{ path: string; hasFailure: boolean; hasTryAgain: boolean }>(`({
-        path: location.pathname,
-        hasFailure: !!document.querySelector(".banner.failure"),
-        hasTryAgain: [...document.querySelectorAll(".banner.failure button")].some(b => b.textContent?.trim() === "Try again"),
-      })`);
-      expect(offlineState).toEqual({ path: `/activity/runs/${offlineRunId}`, hasFailure: true, hasTryAgain: true });
+      expect(
+        await page.until(`location.pathname === "/activity/runs/${offlineRunId}" && [...document.querySelectorAll(".banner.failure button")].some(b => b.textContent?.trim() === "Try again")`),
+      ).toBe(true);
+      expect(await page.evaluate<string>("location.pathname")).toBe(`/activity/runs/${offlineRunId}`);
     } finally {
       await goOnline(page);
     }

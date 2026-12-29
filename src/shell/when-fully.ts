@@ -65,24 +65,40 @@ export function saidUntilFully(iso: string, now = new Date()): string {
   return `${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
 }
 
+function calendarDays(iso: string, now: Date): { at: string; then: Date; days: number } | null {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return null;
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return { at: locale(), then, days: Math.round((day(now) - day(then)) / 86_400_000) };
+}
+
+const fullDate = (d: Date, at: string, year = true) =>
+  d.toLocaleDateString(at, year ? { day: "numeric", month: "long", year: "numeric" } : { day: "numeric", month: "long" });
+
 /**
  * UX14, OW9, OW13: `iso` said inside a sentence ("today at 21:20", "yesterday at 21:20",
- * "on Friday at 23:20", "on 11 December 2026 at 23:20").
+ * "on Friday at 23:20", "on 11 December 2026 at 23:20"), with no-break space inside the time.
  */
 export function saidWhenInSentence(iso: string, now = new Date()): string {
-  const at = locale();
-  const then = new Date(iso);
-  if (Number.isNaN(then.getTime())) return "";
-  const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((day(now) - day(then)) / 86_400_000);
-  const time = then.toLocaleTimeString(at, { timeStyle: "short" });
-  if (then.getTime() > now.getTime()) {
-    return `on ${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+  const c = calendarDays(iso, now);
+  if (!c) return "";
+  const time = c.then.toLocaleTimeString(c.at, { timeStyle: "short" }).replace(/\s+/g, "\u00a0");
+  if (c.then.getTime() > now.getTime()) return `on ${fullDate(c.then, c.at)} at ${time}`;
+  if (c.days === 0) return `today at ${time}`;
+  if (c.days === 1) return `yesterday at ${time}`;
+  if (c.days <= 6) return `on ${c.then.toLocaleDateString(c.at, { weekday: "long" })} at ${time}`;
+  return `on ${fullDate(c.then, c.at)} at ${time}`;
+}
+
+/** UX14, OW16: day only for "Added …" and "Set …" ("today", "yesterday", "December 20", with year for another year). */
+export function saidDayInSentence(iso: string, now = new Date()): string {
+  const c = calendarDays(iso, now);
+  if (!c) return "";
+  if (c.then.getTime() <= now.getTime()) {
+    if (c.days === 0) return "today";
+    if (c.days === 1) return "yesterday";
   }
-  if (days === 0) return `today at ${time}`;
-  if (days === 1) return `yesterday at ${time}`;
-  if (days <= 6) return `on ${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
-  return `on ${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+  return fullDate(c.then, c.at, c.then.getFullYear() !== now.getFullYear());
 }
 
 /** UX17: a date written as ISO 8601 (`2027-03-02`) said as a date with its year, in the shell's language. */

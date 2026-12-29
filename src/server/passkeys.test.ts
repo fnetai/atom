@@ -398,7 +398,7 @@ describe("server: passkeys", () => {
     expect((await ask("POST", "/api/v1/me/ways/passkey", { session: other, body: await device.create(again0.body) })).status).toBe(401);
     // Spent by that try.
     expect((await ask("POST", "/api/v1/me/ways/passkey", { session, body: made })).status).toBe(401);
-    // A name of 1 to 100 characters; one not given is "a passkey".
+    // A name of 1 to 100 trimmed visible characters; an omitted name gets the browser/OS default.
     for (const name of ["", " ", "x".repeat(101), 7]) {
       const named = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
       expect(await ask("POST", "/api/v1/me/ways/passkey", { session, body: { ...(await (await new Device().ready()).create(named.body)), name } })).toMatchObject({ status: 400, body: { error: "input.invalid" } });
@@ -679,4 +679,463 @@ describe("server: passkeys", () => {
     expect(atom.gate.proofs.has("waiting 0")).toBe(false);
     atom.gate.proofs.clear();
   });
+
+  test("OW16 A18 A27 A30: default passkey naming, validation, PATCH rename (proof, guards, race, way_off), this: true, and concurrent last-way removal", async () => {
+    const { Counted } = await import("./throttle");
+    const { cleanPasskeyLabel, defaultPasskeyLabel, keepPasskey } = await import("./store/passkeys");
+    const { folderOf, PASSKEY, PASSWORD: PW_TYPE } = await import("./store/folders");
+    const { ALGORITHMS } = await import("./passkeys");
+
+    // Unit checks for default labels, gap numbering, attachment hint, and label validation.
+    expect(defaultPasskeyLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36", "platform")).toBe("Chrome on Mac");
+    expect(defaultPasskeyLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", "platform")).toBe("Safari on a Mac or iPad");
+    expect(defaultPasskeyLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0", "cross-platform")).toBe("Phone or security key");
+    expect(defaultPasskeyLabel("", undefined)).toBe("Passkey");
+
+    for (const bad of ["", "   ", "a".repeat(101), "hi\n", "hi\u202E", "\uFEFF", "a\u2028b", "a\u2029b", "\u200B\u200C", "\uD800", "\u3164", "\u2800", "\u115F", "\uFFA0"]) {
+      expect(() => cleanPasskeyLabel(bad)).toThrow();
+    }
+    expect(cleanPasskeyLabel("  " + "a".repeat(100) + "  ")).toBe("a".repeat(100));
+
+    // Create fresh users `ways@atom.test` and `other-ways@atom.test` via admin API.
+    const adminSess = await signIn("admin@atom.test", ADMIN_PASSWORD);
+    const people = (await kernel.byUrn("users"))!.id;
+    const makeUser = async (name: string) => {
+      const made = await ask("POST", "/api/v1/atoms", { session: adminSess, body: { parent_id: people, doc: { name, type: "atom.user" } } });
+      expect(made.status).toBe(201);
+      expect((await ask("PUT", `/api/v1/users/${made.body.id}/password`, { session: adminSess, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
+      return made.body.id as string;
+    };
+    const uid = await makeUser("ways@atom.test");
+    await makeUser("other-ways@atom.test");
+    const pwSess = await signIn("ways@atom.test");
+    const otherSess = await signIn("other-ways@atom.test");
+    const macUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
+
+    // Helper: create a passkey via HTTP with optional name & attachment.
+    const enroll = async (sess: Session, opts: { name?: string; attachment?: string; ua?: string } = {}) => {
+      const dev = await new Device().ready();
+      const optBody: Record<string, unknown> = { current: PASSWORD };
+      if (opts.name !== undefined) optBody.name = opts.name;
+      const opt = await ask("POST", "/api/v1/me/ways/passkey/options", { session: sess, body: optBody, headers: { "user-agent": opts.ua ?? macUA } });
+      expect(opt.status).toBe(200);
+      const made = await dev.create({ challenge: opt.body.challenge, rp: { id: opt.body.rp.id }, user: { id: Buffer.from(uid).toString("base64url") } });
+      const saveBody: Record<string, unknown> = { response: made.response };
+      if (opts.name !== undefined) saveBody.name = opts.name;
+      if (opts.attachment !== undefined) saveBody.authenticatorAttachment = opts.attachment;
+      const saved = await ask("POST", "/api/v1/me/ways/passkey", { session: sess, body: saveBody, headers: { "user-agent": opts.ua ?? macUA } });
+      return { dev, saved };
+    };
+
+    // Bad name rejected at options step BEFORE proof is checked (doesn't burn tries).
+    atom.gate.names = new Counted();
+    from = "127.0.59.80";
+    const badOpt = await ask("POST", "/api/v1/me/ways/passkey/options", { session: pwSess, body: { name: "bad\u202E", current: "wrong-pw" } });
+    expect(badOpt.status).toBe(400);
+    expect(badOpt.body.error).toBe("input.invalid");
+
+    // Default naming & lowest unused gap ("X", "X (3)" -> "X (2)"), old "This Mac" kept.
+    const pk1 = await enroll(pwSess);
+    expect(pk1.saved.status).toBe(201);
+    expect(pk1.saved.body.name).toBe("Chrome on Mac");
+
+    const pk2 = await enroll(pwSess);
+    expect(pk2.saved.status).toBe(201);
+    expect(pk2.saved.body.name).toBe("Chrome on Mac (2)");
+
+    const pkOld = await enroll(pwSess, { name: "This Mac" });
+    expect(pkOld.saved.body.name).toBe("This Mac");
+
+    const pkPhone = await enroll(pwSess, { attachment: "cross-platform" });
+    expect(pkPhone.saved.body.name).toBe("Phone or security key");
+
+    // Gap fill: keep "Gap" and "Gap (3)", next default "Gap" -> "Gap (2)".
+    const pkGap1 = await enroll(pwSess, { name: "Gap" });
+    const pkGap3 = await enroll(pwSess, { name: "Gap (3)" });
+    expect(pkGap1.saved.status).toBe(201);
+    expect(pkGap3.saved.status).toBe(201);
+    const gapFilled = await kernel.transaction(async tx => {
+      const dummyDev = await new Device().ready();
+      return keepPasskey(tx, uid, {
+        id: dummyDev.id,
+        key: { jwk: { kty: "EC", crv: "P-256", x: "AA", y: "BB" }, alg: ALGORITHMS[0]! },
+        counter: 0,
+        defaultLabel: "Gap",
+      });
+    });
+    expect(gapFilled.doc.label).toBe("Gap (2)");
+
+    // GET /api/v1/me/ways marks `this: true` on password session, and reports `removable`, `can_add_passkey`, `can_set_password`.
+    const listPw = await ask("GET", "/api/v1/me/ways", { session: pwSess });
+    expect(listPw.status).toBe(200);
+    expect(listPw.body.can_add_passkey).toBe(true);
+    expect(listPw.body.can_set_password).toBe(true);
+    // Passkeys turned off reports `can_add_passkey: false`.
+    const signInSettings = (await kernel.byUrn("settings/sign-in"))!;
+    const prevSignInDoc = signInSettings.doc;
+    try {
+      await kernel.update(signInSettings.id, { doc: { ...prevSignInDoc, ways: { ...(prevSignInDoc.ways as object), passkey: false } } });
+      const listNoPk = await ask("GET", "/api/v1/me/ways", { session: pwSess });
+      expect(listNoPk.status).toBe(200);
+      expect(listNoPk.body.can_add_passkey).toBe(false);
+    } finally {
+      await kernel.update(signInSettings.id, { doc: prevSignInDoc });
+    }
+    const pwRow = listPw.body.ways.find((w: { kind: string }) => w.kind === "password");
+    expect(pwRow.this).toBe(true);
+    expect(pwRow.removable).toBe(true);
+    expect(listPw.body.ways.find((w: { id: string }) => w.id === pk1.saved.body.id).this).toBeUndefined();
+
+    // Sign in with pk1 -> `this: true` moves to pk1!
+    const pkSign = await passkeySignIn(pk1.dev);
+    expect(pkSign.status).toBe(200);
+    const pkSess: Session = { cookie: first(pkSign.cookies, `avioos-session-${atom.port}`)!, guard: pkSign.body.guard };
+    const listPk = await ask("GET", "/api/v1/me/ways", { session: pkSess });
+    expect(listPk.body.ways.find((w: { id: string }) => w.id === pk1.saved.body.id).this).toBe(true);
+    expect(listPk.body.ways.find((w: { kind: string }) => w.kind === "password").this).toBeUndefined();
+
+    // Admin view (`seeTheirSignIn`) never includes `this`.
+    const adminSee = await ask("GET", `/api/v1/users/${uid}/sign-in`, { session: adminSess });
+    expect(adminSee.status).toBe(200);
+    expect(adminSee.body.ways.every((w: { this?: boolean }) => w.this === undefined)).toBe(true);
+
+    // `this: true` also works for a recovery session and for a linked provider session.
+    const { makeSession } = await import("./store/sessions");
+    const { LINK } = await import("./store/providers");
+    const recSessObj = await kernel.transaction(tx => makeSession(tx, uid, "passkey", { way_id: pk1.saved.body.id, recovery_id: "rec-test" }));
+    const recList = await ask("GET", "/api/v1/me/ways", { session: { cookie: `avioos-session-${atom.port}=${recSessObj.token}`, guard: "unused" } });
+    expect(recList.status).toBe(200);
+    expect(recList.body.ways.find((w: { id: string }) => w.id === pk1.saved.body.id).this).toBe(true);
+    expect(recList.body.ways.find((w: { kind: string }) => w.kind === "password").this).toBeUndefined();
+
+    const idpLink = await kernel.transaction(async tx => {
+      const folder = await folderOf(tx, "sign-in", uid, true);
+      return tx.create({ parent_id: folder.id, doc: { name: "idp-test", type: LINK, label: "Acme SSO", email: "ways@acme.test", at: new Date().toISOString() } });
+    });
+    const idpSessObj = await kernel.transaction(tx => makeSession(tx, uid, "provider", { way_id: idpLink.id }));
+    const idpList = await ask("GET", "/api/v1/me/ways", { session: { cookie: `avioos-session-${atom.port}=${idpSessObj.token}`, guard: "unused" } });
+    expect(idpList.status).toBe(200);
+    expect(idpList.body.ways.find((w: { id: string }) => w.id === idpLink.id).this).toBe(true);
+    expect(idpList.body.ways.find((w: { id: string }) => w.id === pk1.saved.body.id).this).toBeUndefined();
+    await kernel.remove(idpLink.id);
+
+    // PATCH rename checks — missing guard (403), wrong guard (403), token (401), wrong proof (401 + counted -> 429), other user/apps/prefs (404), own non-passkey (400), >limit (413).
+    from = "127.0.59.81";
+    atom.gate.names = new Counted();
+    const pk1Id = pk1.saved.body.id as string;
+    const missingGuardRes = await fetch(`http://127.0.0.1:${atom.port}/api/v1/me/ways/${pk1Id}`, {
+      method: "PATCH",
+      headers: { host: `localhost:${atom.port}`, origin: atom.origin, "x-forwarded-for": from, "content-type": "application/json", cookie: pwSess.cookie },
+      body: JSON.stringify({ name: "New", current: PASSWORD }),
+    });
+    expect([missingGuardRes.status, ((await missingGuardRes.json()) as { error: string }).error]).toEqual([403, "request.forged"]);
+    expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "New", current: PASSWORD }, headers: { "x-atom-guard": "wrong" } })).body.error).toBe("request.forged");
+    const realTok = await ask("POST", "/api/v1/me/tokens", { session: pwSess, body: { name: "ren-tok", permissions: ["atom.get"], current: PASSWORD } });
+    expect(realTok.status).toBe(201);
+    const tokRen = await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: undefined, body: { name: "New", current: PASSWORD }, headers: { authorization: `Bearer ${realTok.body.token}` } });
+    expect([tokRen.status, tokRen.body.error]).toEqual([401, "session.unknown"]);
+    expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: undefined, body: { name: "New" }, headers: { authorization: "Bearer badtoken" } })).status).toBe(401);
+    expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "New", current: "wrong" } })).body.error).toBe("sign_in.again");
+    // 4 more wrong proofs (5 total) -> 6th returns 429 sign_in.too_many.
+    for (let i = 0; i < 4; i++) {
+      expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "New", current: `wrong-${i}` } })).status).toBe(401);
+    }
+    expect(await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "New", current: PASSWORD } })).toMatchObject({ status: 429, body: { error: "sign_in.too_many" } });
+    // Fresh IP + cleared name throttle for subsequent checks.
+    from = "127.0.59.85";
+    atom.gate.names = new Counted();
+    expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: otherSess, body: { name: "Steal", current: PASSWORD } })).status).toBe(404);
+    expect((await ask("PATCH", `/api/v1/me/ways/missing12345`, { session: pwSess, body: { name: "Nope", current: PASSWORD } })).status).toBe(404);
+    expect((await ask("PATCH", `/api/v1/me/ways/${pwRow.id}`, { session: pwSess, body: { name: "Pw", current: PASSWORD } })).status).toBe(400);
+    expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "x".repeat(70_000), current: PASSWORD } })).status).toBe(413);
+
+    // `apps` / `prefs` folders inside sign-in folder return 404.
+    const signInFolder = await kernel.reading(tx => folderOf(tx, "sign-in", uid, false));
+    const appsFolder = await kernel.create({ parent_id: signInFolder!.id, doc: { name: "apps", type: "atom.folder" } });
+    expect((await ask("PATCH", `/api/v1/me/ways/${appsFolder.id}`, { session: pwSess, body: { name: "Hack", current: PASSWORD } })).status).toBe(404);
+    await kernel.remove(appsFolder.id);
+
+    // Rename succeeds with password proof AND with passkey proof ticket (passkey proof updates `used`).
+    from = "127.0.59.82";
+    atom.gate.names = new Counted();
+    const ren1 = await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "Work Mac", current: PASSWORD } });
+    expect(ren1.status).toBe(200);
+    expect(ren1.body).toEqual({ id: pk1Id, kind: "passkey", name: "Work Mac" });
+    const oldStill = (await ask("GET", "/api/v1/me/ways", { session: pwSess })).body.ways.find((w: { id: string }) => w.id === pkOld.saved.body.id);
+    expect(oldStill.name).toBe("This Mac");
+
+    // Passkey proof ticket updates `used` and works for rename.
+    const usedBeforeProof = (await kernel.get(pk1Id))!.doc.used as string | null;
+    setSystemTime(new Date(Date.now() + 2000));
+    const prOpt = await ask("POST", "/api/v1/me/proof/passkey/options", { session: pkSess, body: {} });
+    pk1.dev.counter += 5;
+    const prDone = await ask("POST", "/api/v1/me/proof/passkey", { session: pkSess, body: await pk1.dev.get({ challenge: prOpt.body.challenge, rpId: prOpt.body.rpId }) });
+    expect(prDone.status).toBe(200);
+    const usedAfterProof = (await kernel.get(pk1Id))!.doc.used as string | null;
+    expect(usedAfterProof).not.toBeNull();
+    expect(usedAfterProof).not.toBe(usedBeforeProof);
+    const ren2 = await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pkSess, body: { name: "Home Mac", proof: prDone.body.proof } });
+    expect(ren2.status).toBe(200);
+    expect(ren2.body.name).toBe("Home Mac");
+
+    // Forced-order race — a passkey sign-in between proof check and write keeps the new counter and `used`.
+    setSystemTime(new Date(Date.now() + 2000));
+    const racedCounterBefore = (await kernel.get(pk1Id))!.doc.counter as number;
+    let racedOnce = false;
+    let racedCounterAfter = -1;
+    let racedUsedAfter: string | null = null;
+    const origRun = atom.gate.atOnce.run.bind(atom.gate.atOnce);
+    const raceSpy = spyOn(atom.gate.atOnce, "run").mockImplementation(async <T>(fn: () => Promise<T>) => {
+      const res = await origRun(fn);
+      if (!racedOnce) {
+        racedOnce = true;
+        pk1.dev.counter = racedCounterBefore + 7;
+        const ch = await ask("POST", "/api/v1/sign-in/passkey/challenge", { body: {} });
+        const signed = await ask("POST", "/api/v1/sign-in/passkey", {
+          body: await pk1.dev.get({ challenge: ch.body.challenge, rpId: ch.body.rpId }),
+          headers: { cookie: ch.cookies.join("; "), "user-agent": macUA },
+        });
+        expect(signed.status).toBe(200);
+        const mid = (await kernel.get(pk1Id))!;
+        racedCounterAfter = mid.doc.counter as number;
+        racedUsedAfter = mid.doc.used as string;
+      }
+      return res;
+    });
+    try {
+      expect((await ask("PATCH", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { name: "Preserved", current: PASSWORD } })).status).toBe(200);
+    } finally {
+      raceSpy.mockRestore();
+    }
+    expect(racedOnce).toBe(true);
+    expect(racedCounterAfter).toBeGreaterThan(racedCounterBefore);
+    expect(racedUsedAfter).not.toBe(usedAfterProof);
+    const afterRen = (await kernel.get(pk1Id))!;
+    expect(afterRen.doc.label).toBe("Preserved");
+    expect(afterRen.doc.counter).toBe(racedCounterAfter);
+    expect(afterRen.doc.used).toBe(racedUsedAfter);
+
+    // PUT /api/v1/me/password refuses 403 sign_in.way_off while passwords are off.
+    const settings = (await kernel.byUrn("settings/sign-in"))!;
+    await kernel.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } });
+    try {
+      const pwOff = await ask("PUT", "/api/v1/me/password", { session: pkSess, body: { password: "new-password-1234", current: PASSWORD } });
+      expect(pwOff.status).toBe(403);
+      expect(pwOff.body.error).toBe("sign_in.way_off");
+      const listOff = await ask("GET", "/api/v1/me/ways", { session: pkSess });
+      expect(listOff.body.can_set_password).toBe(false);
+      expect(listOff.body.ways.find((w: { kind: string }) => w.kind === "password").active).toBe(false);
+      expect(listOff.body.ways.find((w: { id: string }) => w.id === pk1Id).active).toBe(true);
+    } finally {
+      await kernel.update(settings.id, { doc: settings.doc });
+    }
+
+    // In-write switch checks: PUT /me/password and POST /me/ways/passkey refuse 403 sign_in.way_off if switched off right before the write (`by` is given only by a write in someone's name, not when a session is noted as used).
+    {
+      const origTx = kernel.transaction.bind(kernel);
+      let flipped = false;
+      const spy = spyOn(kernel, "transaction").mockImplementation(async (work, by) => {
+        if (!flipped && by !== undefined) {
+          flipped = true;
+          await origTx(tx => tx.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), password: false } } }));
+        }
+        return origTx(work, by);
+      });
+      try {
+        const res = await ask("PUT", "/api/v1/me/password", { session: pwSess, body: { password: "new-password-1234", current: PASSWORD } });
+        expect([res.status, res.body.error]).toEqual([403, "sign_in.way_off"]);
+      } finally {
+        spy.mockRestore();
+        await origTx(tx => tx.update(settings.id, { doc: settings.doc }));
+      }
+    }
+    {
+      const optPk = await ask("POST", "/api/v1/me/ways/passkey/options", { session: pwSess, body: { current: PASSWORD }, headers: { "user-agent": macUA } });
+      expect(optPk.status).toBe(200);
+      const devPk = await new Device().ready();
+      const madePk = await devPk.create({ challenge: optPk.body.challenge, rp: { id: optPk.body.rp.id }, user: { id: Buffer.from(uid).toString("base64url") } });
+      const origTx = kernel.transaction.bind(kernel);
+      let flipped = false;
+      const spy = spyOn(kernel, "transaction").mockImplementation(async (work, by) => {
+        if (!flipped && by !== undefined) {
+          flipped = true;
+          await origTx(tx => tx.update(settings.id, { doc: { ...settings.doc, ways: { ...(settings.doc.ways as object), passkey: false } } }));
+        }
+        return origTx(work, by);
+      });
+      try {
+        const res = await ask("POST", "/api/v1/me/ways/passkey", { session: pwSess, body: { response: madePk.response }, headers: { "user-agent": macUA } });
+        expect([res.status, res.body.error]).toEqual([403, "sign_in.way_off"]);
+      } finally {
+        spy.mockRestore();
+        await origTx(tx => tx.update(settings.id, { doc: settings.doc }));
+      }
+    }
+
+    // Concurrent last-way removal: keep exactly 2 ways (`pk1` and `password`), delete both in parallel -> 1x 200, 1x 400.
+    const allNow = (await ask("GET", "/api/v1/me/ways", { session: pwSess })).body.ways.filter((w: { kind: string }) => w.kind === "passkey" || w.kind === "password");
+    for (const w of allNow) {
+      if (w.id !== pk1Id && w.kind === "passkey") {
+        expect((await ask("DELETE", `/api/v1/me/ways/${w.id}`, { session: pwSess, body: { current: PASSWORD } })).status).toBe(200);
+      }
+    }
+    const [remA, remB] = await Promise.all([
+      ask("DELETE", `/api/v1/me/ways/${pk1Id}`, { session: pwSess, body: { current: PASSWORD } }),
+      ask("DELETE", `/api/v1/me/ways/${pwRow.id}`, { session: pwSess, body: { current: PASSWORD } }),
+    ]);
+    expect([remA.status, remB.status].sort()).toEqual([200, 400]);
+    const leftCount = await kernel.reading(async tx => {
+      const f = await folderOf(tx, "sign-in", uid, false);
+      return (await tx.children(f!.id, { limit: 50 })).atoms.filter(a => a.type === PASSKEY || a.type === PW_TYPE).length;
+    });
+    expect(leftCount).toBe(1);
+
+    // Last way reports `removable: false` and `active: true` via GET /api/v1/me/ways.
+    const afterLast = await signIn("ways@atom.test");
+    const listLast = await ask("GET", "/api/v1/me/ways", { session: afterLast });
+    expect(listLast.status).toBe(200);
+    const activeWays = listLast.body.ways.filter((w: { kind: string }) => w.kind === "passkey" || w.kind === "password");
+    expect(activeWays.length).toBe(1);
+    expect(activeWays[0].removable).toBe(false);
+    expect(activeWays[0].active).toBe(true);
+
+    // Concurrent default naming: force "Chrome on Mac" to be kept just before the second write transaction so the name chosen inside the write is "(2)".
+    const cUser = await makeUser("concurrent-ways@atom.test");
+    const cSess = await signIn("concurrent-ways@atom.test");
+    const cOpt2 = await ask("POST", "/api/v1/me/ways/passkey/options", { session: cSess, body: { current: PASSWORD }, headers: { "user-agent": macUA } });
+    const [cDev1, cDev2] = await Promise.all([new Device().ready(), new Device().ready()]);
+    const cMade2 = await cDev2.create({ challenge: cOpt2.body.challenge, rp: { id: cOpt2.body.rp.id }, user: { id: Buffer.from(cUser).toString("base64url") } });
+    const origTxForRace = kernel.transaction.bind(kernel);
+    let insertedBeforeWrite = false;
+    let cSaved1!: Awaited<ReturnType<typeof ask>>;
+    const namingRaceSpy = spyOn(kernel, "transaction").mockImplementation(async (work, by) => {
+      if (!insertedBeforeWrite && by !== undefined) {
+        insertedBeforeWrite = true;
+        cSaved1 = await origTxForRace(async tx => {
+          const kept = await keepPasskey(tx, cUser, {
+            id: cDev1.id,
+            key: { jwk: { kty: "EC", crv: "P-256", x: "AA", y: "BB" }, alg: ALGORITHMS[0]! },
+            counter: 0,
+            defaultLabel: "Chrome on Mac",
+          });
+          return { status: 201, cookies: [], body: { id: kept.id, name: kept.doc.label } };
+        });
+      }
+      return origTxForRace(work, by);
+    });
+    let cSaved2: Awaited<ReturnType<typeof ask>>;
+    try {
+      cSaved2 = await ask("POST", "/api/v1/me/ways/passkey", { session: cSess, body: { response: cMade2.response }, headers: { "user-agent": macUA } });
+    } finally {
+      namingRaceSpy.mockRestore();
+      expect(insertedBeforeWrite).toBe(true);
+    }
+    expect([cSaved1.status, cSaved2.status]).toEqual([201, 201]);
+    expect([cSaved1.body.name, cSaved2.body.name]).toEqual(["Chrome on Mac", "Chrome on Mac (2)"]);
+
+    // Session ended before write (A28): POST /me/proof/passkey, POST /me/ways/passkey, DELETE /me/ways/:id.
+    const { endSession } = await import("./store/sessions");
+    const { digestOf } = await import("./secrets");
+    const endRightBeforeTx = async (sessCookie: string, run: () => Promise<{ status: number; body: Record<string, unknown> }>) => {
+      const token = sessCookie.slice(sessCookie.indexOf("=") + 1);
+      const sessAtom = await kernel.byUrn(`session/${digestOf(token)}`);
+      expect(sessAtom).not.toBeNull();
+      const origTx = kernel.transaction.bind(kernel);
+      let ended = false;
+      const spy = spyOn(kernel, "transaction").mockImplementation(async (work, by) => {
+        if (!ended && by !== undefined) {
+          ended = true;
+          await origTx(tx => endSession(tx, sessAtom!, "test-end"));
+        }
+        return origTx(work, by);
+      });
+      try {
+        return await run();
+      } finally {
+        spy.mockRestore();
+        expect(ended).toBe(true);
+      }
+    };
+
+    // 1) POST /api/v1/me/proof/passkey
+    const cPkSign = await passkeySignIn(cDev2);
+    expect(cPkSign.status).toBe(200);
+    const cPkSess: Session = { cookie: first(cPkSign.cookies, `avioos-session-${atom.port}`)!, guard: cPkSign.body.guard };
+    const prOptEnd = await ask("POST", "/api/v1/me/proof/passkey/options", { session: cPkSess, body: {} });
+    const cPkUsedBefore = (await kernel.get(cSaved2.body.id))!.doc.used;
+    cDev2.counter += 3;
+    const prEndBody = await cDev2.get({ challenge: prOptEnd.body.challenge, rpId: prOptEnd.body.rpId });
+    const prEndRes = await endRightBeforeTx(cPkSess.cookie, () =>
+      ask("POST", "/api/v1/me/proof/passkey", { session: cPkSess, body: prEndBody }),
+    );
+    expect([prEndRes.status, prEndRes.body.error]).toEqual([401, "session.ended"]);
+    expect((await kernel.get(cSaved2.body.id))!.doc.used).toBe(cPkUsedBefore);
+
+    // 2) POST /api/v1/me/ways/passkey
+    const cSess2 = await signIn("concurrent-ways@atom.test");
+    const addOptEnd = await ask("POST", "/api/v1/me/ways/passkey/options", { session: cSess2, body: { current: PASSWORD }, headers: { "user-agent": macUA } });
+    const addDevEnd = await new Device().ready();
+    const addMadeEnd = await addDevEnd.create({ challenge: addOptEnd.body.challenge, rp: { id: addOptEnd.body.rp.id }, user: { id: Buffer.from(cUser).toString("base64url") } });
+    const addEndRes = await endRightBeforeTx(cSess2.cookie, () =>
+      ask("POST", "/api/v1/me/ways/passkey", { session: cSess2, body: { response: addMadeEnd.response, name: "should-not-save" }, headers: { "user-agent": macUA } }),
+    );
+    expect([addEndRes.status, addEndRes.body.error]).toEqual([401, "session.ended"]);
+
+    // 3) DELETE /api/v1/me/ways/:id
+    const cSess3 = await signIn("concurrent-ways@atom.test");
+    const delEndRes = await endRightBeforeTx(cSess3.cookie, () =>
+      ask("DELETE", `/api/v1/me/ways/${cSaved1.body.id}`, { session: cSess3, body: { current: PASSWORD } }),
+    );
+    expect([delEndRes.status, delEndRes.body.error]).toEqual([401, "session.ended"]);
+    expect(await kernel.get(cSaved1.body.id)).not.toBeNull();
+    const cSessCheck = await signIn("concurrent-ways@atom.test");
+    const cListCheck = await ask("GET", "/api/v1/me/ways", { session: cSessCheck });
+    expect(cListCheck.body.ways.some((w: { name?: string }) => w.name === "should-not-save")).toBe(false);
+
+    // Single-pass listWays: reading 2 ways vs 200 ways executes the same constant number of kernel `children` calls.
+    const countListChildren = async (sess: Session) => {
+      let childrenCalls = 0;
+      const origReading = kernel.reading.bind(kernel);
+      const spy = spyOn(kernel, "reading").mockImplementation(work =>
+        origReading(tx =>
+          work(
+            new Proxy(tx, {
+              get(target, prop, recv) {
+                if (prop === "children") {
+                  return (...args: Parameters<typeof tx.children>) => {
+                    childrenCalls++;
+                    return target.children(...args);
+                  };
+                }
+                const val = Reflect.get(target, prop, recv);
+                return typeof val === "function" ? val.bind(target) : val;
+              },
+            }),
+          ),
+        ),
+      );
+      try {
+        const res = await ask("GET", "/api/v1/me/ways", { session: sess });
+        expect(res.status).toBe(200);
+        return { childrenCalls, count: res.body.ways.length as number };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const r2 = await countListChildren(cSessCheck);
+    await kernel.transaction(async tx => {
+      for (let i = 0; i < 198; i++) {
+        await keepPasskey(tx, cUser, {
+          id: crypto.getRandomValues(new Uint8Array(16)),
+          key: { jwk: { kty: "EC", crv: "P-256", x: "AA", y: "BB" }, alg: ALGORITHMS[0]! },
+          counter: 0,
+          label: `Bulk ${i}`,
+        });
+      }
+    });
+    const r200 = await countListChildren(cSessCheck);
+    expect(r200.count).toBeGreaterThanOrEqual(200);
+    expect(r200.childrenCalls).toBe(r2.childrenCalls);
+    expect(r200.childrenCalls).toBeLessThanOrEqual(2);
+  }, 30_000);
 });
