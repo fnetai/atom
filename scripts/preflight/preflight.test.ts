@@ -20,12 +20,15 @@ import {
   MIN_DOCKER_FREE_MB,
   NEAR_LIMIT_ADVICE,
   parseBunTestOutput,
+  parseJunitFileTimings,
   parseJunitPassedTests,
   readSuiteDefaultTimeoutMs,
   readTestLimitFromSource,
+  shardFileTimings,
   sumBunTestRuns,
   tryCheckTestsNearLimit,
   tryReadJunitPassedTests,
+  tryReadJunitReport,
   parseDockerFreeMb,
   parseFailedTests,
   parseIdleOutput,
@@ -710,4 +713,65 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("slowestFiles reads per-file timings from JUnit even when CLAUDECODE/AGENT quiet stdout suppresses per-test lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "av-junit-files-"));
+    try {
+      const testFile = join(dir, "sample-quiet.test.ts");
+      const xmlPath = join(dir, "junit.xml");
+      writeFileSync(
+        testFile,
+        [
+          'import { describe, expect, test } from "bun:test";',
+          'describe("quiet mode", () => {',
+          '  test("waits briefly", async () => { await Bun.sleep(25); expect(1).toBe(1); });',
+          '  test("instant", () => { expect(true).toBe(true); });',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const run = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", xmlPath, testFile], {
+        cwd: dir,
+        env: { ...process.env, CLAUDECODE: "1", AGENT: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run.exitCode).toBe(0);
+      const combined = new TextDecoder().decode(run.stdout) + "\n" + new TextDecoder().decode(run.stderr);
+      const parsed = parseBunTestOutput(combined);
+      expect(parsed.files).toEqual([]);
+
+      const report = tryReadJunitReport(xmlPath);
+      expect(report.ok).toBe(true);
+      if (report.ok) {
+        const top = topSlowestFiles(shardFileTimings(report, parsed.files), 10);
+        expect(top.length).toBe(1);
+        expect(top[0]!.tests).toBe(2);
+        expect(top[0]!.ms).toBeGreaterThanOrEqual(20);
+      }
+
+      // Multi-file XML sums passed and failed testcases per file and skips <skipped>.
+      const multiXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<testsuites name="bun test" tests="4" failures="1" skipped="1">',
+        '  <testsuite name="suite" tests="4">',
+        '    <testcase name="a1" file="src/a.test.ts" time="0.125" />',
+        '    <testcase name="a2" file="src/a.test.ts" time="0.25"><failure message="boom"/></testcase>',
+        '    <testcase name="a3" file="src/a.test.ts" time="9.99"><skipped/></testcase>',
+        '    <testcase name="b1" file="src/b.test.ts" time="0.5" />',
+        "  </testsuite>",
+        "</testsuites>",
+      ].join("\n");
+      expect(topSlowestFiles(parseJunitFileTimings(multiXml), 10)).toEqual([
+        { file: "src/b.test.ts", ms: 500, tests: 1 },
+        { file: "src/a.test.ts", ms: 375, tests: 2 },
+      ]);
+
+      // Fallback to stdout timings only when JUnit XML is missing/unreadable.
+      const fallback = [{ file: "src/fallback.test.ts", ms: 42, tests: 1 }];
+      expect(shardFileTimings({ ok: false, reason: "missing" }, fallback)).toEqual(fallback);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

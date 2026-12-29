@@ -25,11 +25,13 @@ import {
   parseIdleOutput,
   parseInnerArgs,
   readSuiteDefaultTimeoutMs,
+  shardFileTimings,
   shardTestFiles,
   shortTmpRoot,
   topSlowestFiles,
   tryCheckTestsNearLimit,
   tryReadJunitPassedTests,
+  tryReadJunitReport,
   trySaveFailedShardLog,
   type FailedShardLog,
   type FailedTestEntry,
@@ -264,7 +266,7 @@ async function main(): Promise<void> {
         });
         const combined = combineOutput(res.stdout, res.stderr);
         const parsed = parseBunTestOutput(combined);
-        const junitRead = tryReadJunitPassedTests(junitPath);
+        const junitRead = tryReadJunitReport(junitPath);
         let failedTests: FailedTestEntry[] = [];
         let failedLog: FailedShardLog | null = null;
         const shardLabel = `suite shard ${idx + 1}/${shards.length}`;
@@ -298,7 +300,7 @@ async function main(): Promise<void> {
   let suiteOk = true;
   let suiteExitCode = 0;
   for (const item of shardOutputs) {
-    allTimings.push(...item.parsed.files);
+    allTimings.push(...shardFileTimings(item.junitRead, item.parsed.files));
     if (item.junitRead.ok) {
       allPassedTests.push(...item.junitRead.tests);
     } else if (item.res.code === 0) {

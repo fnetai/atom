@@ -652,19 +652,90 @@ export function parseJunitPassedTests(xml: string): PassedTestTiming[] {
   return passed;
 }
 
-/** Never-red wrapper for reading and parsing a JUnit XML report from disk. */
-export function tryReadJunitPassedTests(
+/**
+ * Parses Bun's `--reporter=junit` XML output and aggregates per-file timings for executed
+ * (passed or failed, non-skipped) testcases so both macOS and Linux report the same source
+ * regardless of Bun's quiet/agent stdout mode (`CLAUDECODE` / `AGENT`).
+ * Throws on malformed or truncated XML so callers can turn parse errors into non-fatal warnings.
+ */
+export function parseJunitFileTimings(xml: string): FileTiming[] {
+  if (!xml.includes("<testsuite")) {
+    throw new Error("malformed JUnit XML report (missing <testsuite>)");
+  }
+  const byFile = new Map<string, { ms: number; tests: number }>();
+  let sawSuite = false;
+  let depth = 0;
+  const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)|<testsuite\b([^>]*?)(\/?)>|<\/testsuite>/g;
+  for (const match of xml.matchAll(re)) {
+    if (match[0] === "</testsuite>") {
+      if (depth === 0) {
+        throw new Error("malformed JUnit XML report (unexpected </testsuite>)");
+      }
+      depth -= 1;
+      continue;
+    }
+    if (match[3] !== undefined) {
+      sawSuite = true;
+      if (match[4] !== "/") depth += 1;
+      continue;
+    }
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/<skipped\b/.test(body)) continue;
+    const file = readXmlAttr(attrs, "file");
+    const rawTime = readXmlAttr(attrs, "time");
+    if (!file || rawTime === null) continue;
+    const sec = Number(rawTime);
+    if (!Number.isFinite(sec)) continue;
+    const entry = byFile.get(file) ?? { ms: 0, tests: 0 };
+    entry.ms += sec * 1000;
+    entry.tests += 1;
+    byFile.set(file, entry);
+  }
+  if (!sawSuite || depth !== 0) {
+    throw new Error("malformed JUnit XML report (unclosed <testsuite>)");
+  }
+  return [...byFile.entries()].map(([file, stat]) => ({
+    file,
+    ms: Math.round(stat.ms * 100) / 100,
+    tests: stat.tests,
+  }));
+}
+
+/** Never-red wrapper for reading passed testcases and per-file timings from a JUnit XML report. */
+export function tryReadJunitReport(
   junitPath: string,
-): { ok: true; tests: PassedTestTiming[] } | { ok: false; reason: string } {
+): { ok: true; tests: PassedTestTiming[]; files: FileTiming[] } | { ok: false; reason: string } {
   try {
     if (!existsSync(junitPath)) return { ok: false, reason: "did not produce junit.xml" };
     const xml = readFileSync(junitPath, "utf8");
     if (xml.trim() === "") return { ok: false, reason: "empty junit.xml report" };
-    return { ok: true, tests: parseJunitPassedTests(xml) };
+    return {
+      ok: true,
+      tests: parseJunitPassedTests(xml),
+      files: parseJunitFileTimings(xml),
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: `could not read junit.xml: ${msg}` };
   }
+}
+
+/** Never-red wrapper for reading and parsing a JUnit XML report from disk. */
+export function tryReadJunitPassedTests(
+  junitPath: string,
+): { ok: true; tests: PassedTestTiming[] } | { ok: false; reason: string } {
+  const report = tryReadJunitReport(junitPath);
+  if (!report.ok) return report;
+  return { ok: true, tests: report.tests };
+}
+
+/** Picks per-file timings from the JUnit report when available, falling back to stdout timings only if unreadable. */
+export function shardFileTimings(
+  junit: { ok: true; files: FileTiming[] } | { ok: false; reason: string },
+  parsedFiles: readonly FileTiming[],
+): FileTiming[] {
+  return junit.ok ? junit.files : [...parsedFiles];
 }
 
 function parseTimeoutArg(raw: string | null, defaultLimitMs: number): TestLimitResult {
