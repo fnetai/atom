@@ -231,13 +231,8 @@
   z-index: 4;
   box-shadow: var(--shadow);
 }
-@media (forced-colors: active) {
-  .explorer-tree-pane.overlay {
-    border: var(--hairline) solid CanvasText;
-  }
-}
 .explorer-tree {
-  padding: var(--space-2) var(--space-1);
+  padding: var(--space-2) 0;
 }
 .tree-row {
   position: relative;
@@ -246,8 +241,8 @@
   gap: var(--space-1);
   min-height: var(--row-tree);
   height: var(--row-tree);
-  padding-inline-end: var(--space-2);
-  border-radius: var(--radius-small);
+  padding-inline-end: var(--space-3);
+  border-radius: 0;
   color: var(--ink);
   font-size: var(--text-control);
   cursor: pointer;
@@ -472,7 +467,7 @@
 }
 .col-list,
 .col-vlist {
-  padding: var(--space-2) var(--space-1) calc(var(--space-2) + var(--foot-height, 0rem));
+  padding: var(--space-2) 0 calc(var(--space-2) + var(--foot-height, 0rem));
 }
 .col-row {
   display: flex;
@@ -481,9 +476,9 @@
   width: 100%;
   min-height: var(--row-tree);
   height: var(--row-tree);
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-3);
   border: 0;
-  border-radius: var(--radius-small);
+  border-radius: 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
@@ -498,12 +493,15 @@
 .col-row.ancestor {
   background: var(--selected);
 }
-.col-row.selected {
+.first-level .col-row.selected {
   background: var(--selected-row);
 }
-.col-row:focus-visible {
+.first-level .col-row:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
+}
+.col-row:focus-visible {
+  outline: none;
 }
 .col-row-name {
   flex: 1;
@@ -547,11 +545,6 @@
   border-radius: var(--radius-pill);
   box-shadow: var(--shadow);
 }
-@media (forced-colors: active) {
-  .actions-waiting-overlay {
-    border: var(--hairline) solid CanvasText;
-  }
-}
 /* Phone: keep the waiting sign on the trailing edge. */
 .shell.narrow .actions-waiting-overlay {
   inset-inline-start: auto;
@@ -593,5 +586,27 @@
     width: auto;
     height: auto;
     overflow: visible;
+  }
+}
+/* Keep forced-colors last so equal-specificity rules cannot override it. */
+@media (forced-colors: active) {
+  .explorer-tree-pane.overlay,
+  .actions-waiting-overlay {
+    border: var(--hairline) solid CanvasText;
+  }
+  .tree-row.selected,
+  .first-level .col-row.selected {
+    forced-color-adjust: none;
+    background: SelectedItem;
+    color: SelectedItemText;
+  }
+  .tree-row.selected *,
+  .first-level .col-row.selected * {
+    color: SelectedItemText;
+  }
+  .tree-row.selected:focus-visible,
+  .first-level .col-row.selected:focus-visible {
+    outline: var(--focus-ring) solid SelectedItemText;
+    outline-offset: calc(-1 * var(--focus-ring));
   }
 }

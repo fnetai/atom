@@ -1,15 +1,22 @@
 /* Part 6b (AG14, UX3, UX4): Home inline held-call Waiting rows. Lazily loaded only when Waiting has items. */
 
 .home-held-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: var(--pane);
 }
 
-.home-held-item + .home-held-item,
-.row-item + .home-held-item,
-.home-held-item + .row-item {
+.home-held-item + .home-held-item::before,
+.row-item + .home-held-item::before,
+.home-held-item + .row-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: calc(var(--space-4) + var(--icon) + var(--space-3)) 0;
+  height: 0;
   border-top: var(--hairline) solid var(--line);
+  pointer-events: none;
 }
 
 .home-held-actions {

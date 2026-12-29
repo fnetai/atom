@@ -134,6 +134,7 @@
   gap: var(--space-3);
 }
 .trigger-recent-row {
+  --row-line: calc(var(--space-4) + var(--icon) + var(--space-3));
   min-height: var(--row);
   padding: var(--row-pad) var(--space-4);
   display: flex;

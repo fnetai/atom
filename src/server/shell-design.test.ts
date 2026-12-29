@@ -169,7 +169,7 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       expect(contrast(edVals["warn-ink"]!, edVals["warn-bg"]!)).toBeGreaterThanOrEqual(4.5);
     }
 
-    // Blend translucent button fills over every surface they stand on (UX4, item 5).
+    // Blend translucent button fills over every surface they stand on (UX4).
     const blendHex = (fgHex: string, bgHex: string, alpha: number) => {
       const ch = (h: string, at: number) => parseInt(h.slice(at, at + 2), 16);
       const hex2 = (n: number) => Math.round(n).toString(16).padStart(2, "0");

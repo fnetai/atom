@@ -164,6 +164,7 @@
 
 /* Activity › Agents changes & requests */
 .agent-change-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -171,10 +172,16 @@
   min-width: 0;
 }
 
-.agent-change-item + .agent-change-item,
-.row-item + .agent-change-item,
-.agent-change-item + .row-item {
+.agent-change-item + .agent-change-item::before,
+.row-item + .agent-change-item::before,
+.agent-change-item + .row-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: var(--space-4) 0;
+  height: 0;
   border-top: var(--hairline) solid var(--line);
+  pointer-events: none;
 }
 
 .agent-change-top {

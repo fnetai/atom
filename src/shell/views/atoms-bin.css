@@ -93,8 +93,8 @@
   inset-inline-start: calc(var(--icon-small) + var(--space-3));
   inset-inline-end: 0;
   bottom: 0;
-  height: var(--hairline);
-  background: var(--line);
+  height: 0;
+  border-top: var(--hairline) solid var(--line);
   pointer-events: none;
 }
 

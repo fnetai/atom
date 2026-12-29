@@ -1,0 +1,1 @@
+- A chosen row in lists, Atoms and Search fills edge to edge with square corners, and faint lines between rows begin under the words and stay off beside the chosen row.

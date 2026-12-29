@@ -1,6 +1,7 @@
 // Focused browser test for shared ListDetail additions: `sections`, `listBar`, and `renderHead`.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
 
@@ -10,6 +11,7 @@ requireChromeInCi(chrome, "ListDetail: CI has no Chrome to check shared UI behav
 let server: ReturnType<typeof Bun.serve> | null = null;
 let page: Page | null = null;
 let bundleJs = "";
+let bundleCss = "";
 let origin = "";
 
 describe.skipIf(chrome === null)("UX4, UX7: shared ListDetail extensions (sections, listBar, renderHead)", () => {
@@ -25,12 +27,81 @@ import { sideBar } from "./ui/layout";
 
 function Harness() {
   const [selected, setSelected] = useState<string | null>("a1");
+  const [rowSel, setRowSel] = useState<string | null>(new URLSearchParams(location.search).get("sel") ?? "r1");
   const [phoneStep, setPhoneStep] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<boolean>(false);
   const [loadMoreClicks, setLoadMoreClicks] = useState(0);
   const [refuseClicks, setRefuseClicks] = useState(0);
   const mode = new URLSearchParams(location.search).get("mode") ?? "custom";
   const isPhone = !sideBar.value;
+  if (mode === "chevronlist") {
+    return (
+      <div class="shell wide">
+        <main class="main" style={{ padding: "16px" }}>
+          <ul class="list inset">
+            <li class="row-item"><button type="button" class="row"><span class="row-text"><span class="row-title">First</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg></button></li>
+            <li class="row-item"><button type="button" class="row"><span class="row-text"><span class="row-title">Second</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg></button></li>
+          </ul>
+        </main>
+      </div>
+    );
+  }
+  if (mode === "icongroup" || mode === "icongroupend") {
+    const ic = <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>;
+    const entries = [
+      {
+        id: "g1",
+        icon: ic,
+        title: "Grouped Agent",
+        scope: "2 waiting",
+        stateLine: "Hide requests",
+        expanded: true,
+        onToggle: () => {},
+        groupLabel: "Grouped Agent",
+        trailingAction: <button type="button" class="demo-trailing-btn">Refuse all</button>,
+        children: [
+          { id: "c1", icon: ic, title: "Child One", stateLine: "Waiting", renderDetail: () => <p class="custom-body">Body C1</p> },
+          { id: "c2", icon: ic, title: "Child Two", stateLine: "Waiting", renderDetail: () => <p class="custom-body">Body C2</p> },
+        ],
+        renderDetail: () => null,
+      },
+      ...(mode === "icongroupend" ? [] : [{ id: "s1", icon: ic, title: "Solo Row", stateLine: "Ready", renderDetail: () => <p class="custom-body">Body S1</p> }]),
+    ];
+    return (
+      <div class="shell wide">
+        <main class="main">
+          <ListDetail placeId="demo-ig" placeTitle="Demo IG" entries={entries} selectedId={rowSel} onSelect={id => setRowSel(id)} onBackToList={() => {}} />
+        </main>
+      </div>
+    );
+  }
+  if (mode === "rows" || mode === "plainrows") {
+    const withIcons = mode === "rows";
+    const entries = [0, 1, 2, 3].map(i => ({
+      id: \`r\${i}\`,
+      ...(withIcons ? { icon: <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg> } : {}),
+      title: \`Row \${i}\`,
+      stateLine: \`Detail \${i}\`,
+      renderDetail: () => <p class="custom-body">Body R\${i}</p>,
+    }));
+    return (
+      <div class={isPhone ? "shell narrow" : "shell wide"}>
+        <main class="main">
+          <ListDetail
+            placeId="demo-rows"
+            placeTitle="Demo rows"
+            entries={entries}
+            selectedId={isPhone ? phoneStep : rowSel}
+            onSelect={id => {
+              if (isPhone) setPhoneStep(id);
+              else setRowSel(id);
+            }}
+            onBackToList={() => setPhoneStep(null)}
+          />
+        </main>
+      </div>
+    );
+  }
   if (mode === "empty") {
     return (
       <div class={isPhone ? "shell narrow" : "shell wide"}>
@@ -162,6 +233,16 @@ render(<Harness />, document.getElementById("root")!);
     });
     expect(built.success).toBe(true);
     bundleJs = await built.outputs[0]!.text();
+    bundleCss = [
+      "ui/tokens.css",
+      "ui/base.css",
+      "ui/components.css",
+      "ui/split.css",
+      "ui/list-detail.css",
+      "views/shell.css",
+    ]
+      .map(rel => readFileSync(join(shellDir, rel), "utf8"))
+      .join("\n");
 
     server = Bun.serve({
       port: 0,
@@ -171,8 +252,11 @@ render(<Harness />, document.getElementById("root")!);
         if (url.pathname === "/app.js") {
           return new Response(bundleJs, { headers: { "content-type": "text/javascript; charset=utf-8" } });
         }
+        if (url.pathname === "/app.css") {
+          return new Response(bundleCss, { headers: { "content-type": "text/css; charset=utf-8" } });
+        }
         return new Response(
-          `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
+          `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
           { headers: { "content-type": "text/html; charset=utf-8" } },
         );
       },
@@ -342,6 +426,243 @@ render(<Harness />, document.getElementById("root")!);
     expect(await page!.until(`document.querySelector(".ld-phone-list-pane .demo-load-more")?.getAttribute("data-clicks") === "1"`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('[data-entry-id="g1"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('[data-entry-id="g1"]')?.getAttribute("aria-expanded") === "true"`)).toBe(true);
+  }, 30_000);
+
+  test("UX4, UX7: chosen row fills edge to edge square, hairlines align under words and hide beside chosen row, focus ring stays visible", async () => {
+    await resize(page!, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280`);
+
+    // 1) Icon rows: r1 chosen (middle), check square edge-to-edge fill, hidden dividers above/below r1, inset divider on r3.
+    await page!.go(`${origin}/?mode=rows&sel=r1`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="r1"][aria-current="page"]') !== null`)).toBe(true);
+    const desk = await page!.evaluate<{
+      radius: string;
+      leftDiff: number;
+      rightDiff: number;
+      r1Before: string;
+      r2Before: string;
+      r3BeforeDisplay: string;
+      r3BeforeHeight: string;
+      r3BeforeTitleDiff: number;
+      listBottomColor: string;
+    }>(`(() => {
+      const paneEl = document.querySelector(".ld-list-pane");
+      const pane = paneEl.getBoundingClientRect();
+      const innerLeft = pane.left + paneEl.clientLeft;
+      const innerRight = innerLeft + paneEl.clientWidth;
+      const list = document.querySelector(".ld-list");
+      const items = [...list.querySelectorAll(":scope > li")];
+      const r1 = items[1].querySelector(".ld-entry");
+      const r1Rect = r1.getBoundingClientRect();
+      const r3Before = getComputedStyle(items[3], "::before");
+      const r3Title = items[3].querySelector(".ld-entry-title").getBoundingClientRect();
+      const r3ItemRect = items[3].getBoundingClientRect();
+      const beforeLeft = r3ItemRect.left + (parseFloat(r3Before.left) || 0);
+      return {
+        radius: getComputedStyle(r1).borderRadius,
+        leftDiff: Math.abs(r1Rect.left - innerLeft),
+        rightDiff: Math.abs(r1Rect.right - innerRight),
+        r1Before: getComputedStyle(items[1], "::before").display,
+        r2Before: getComputedStyle(items[2], "::before").display,
+        r3BeforeDisplay: r3Before.display,
+        r3BeforeHeight: r3Before.height,
+        r3BeforeTitleDiff: Math.abs(beforeLeft - r3Title.left),
+        listBottomColor: getComputedStyle(list).borderBottomColor,
+      };
+    })()`);
+    expect(desk.radius).toBe("0px");
+    expect(desk.leftDiff).toBeLessThanOrEqual(1);
+    expect(desk.rightDiff).toBeLessThanOrEqual(1);
+    expect(desk.r1Before).toBe("none");
+    expect(desk.r2Before).toBe("none");
+    expect(desk.r3BeforeDisplay).not.toBe("none");
+    expect(desk.r3BeforeHeight).toBe("1px");
+    expect(desk.r3BeforeTitleDiff).toBeLessThanOrEqual(1.5);
+    expect(desk.listBottomColor).not.toBe("rgba(0, 0, 0, 0)");
+
+    // 1b) Classic 15 px vertical scrollbar (Linux Chromium): chosen row ends at inner scrollport right edge.
+    const classic = await page!.evaluate<{ sbWidth: number; leftDiff: number; rightDiff: number }>(`(() => {
+      const style = document.createElement("style");
+      style.id = "classic-sb-test";
+      style.textContent = ".ld-list-pane { overflow-y: scroll !important; } .ld-list-pane::-webkit-scrollbar { width: 15px; } .ld-list-pane::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.3); }";
+      document.head.appendChild(style);
+      const paneEl = document.querySelector(".ld-list-pane");
+      void paneEl.offsetWidth;
+      const pane = paneEl.getBoundingClientRect();
+      const csPane = getComputedStyle(paneEl);
+      const bwL = parseFloat(csPane.borderLeftWidth) || 0;
+      const bwR = parseFloat(csPane.borderRightWidth) || 0;
+      const innerLeft = pane.left + paneEl.clientLeft;
+      const innerRight = innerLeft + paneEl.clientWidth;
+      const r1Rect = document.querySelector('[data-entry-id="r1"]').getBoundingClientRect();
+      const sbWidth = paneEl.offsetWidth - paneEl.clientWidth - bwL - bwR;
+      const leftDiff = Math.abs(r1Rect.left - innerLeft);
+      const rightDiff = Math.abs(r1Rect.right - innerRight);
+      style.remove();
+      return { sbWidth, leftDiff, rightDiff };
+    })()`);
+    expect(classic.sbWidth).toBeGreaterThanOrEqual(12);
+    expect(classic.leftDiff).toBeLessThanOrEqual(1);
+    expect(classic.rightDiff).toBeLessThanOrEqual(1);
+
+    // 2) Keyboard focus ring stays visible on chosen row, including in forced-colors.
+    await page!.evaluate(`document.querySelector('[data-entry-id="r1"]').focus()`);
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "r2" && document.activeElement?.getAttribute("aria-current") === "page"`)).toBe(true);
+    const ring = await page!.evaluate<{ style: string; width: string; offset: string }>(`(() => {
+      const cs = getComputedStyle(document.activeElement);
+      return { style: cs.outlineStyle, width: cs.outlineWidth, offset: cs.outlineOffset };
+    })()`);
+    expect(ring).toEqual({ style: "solid", width: "3px", offset: "-3px" });
+
+    await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+    try {
+      const fcRing = await page!.evaluate<{ style: string; width: string }>(`(() => {
+        const cs = getComputedStyle(document.activeElement);
+        return { style: cs.outlineStyle, width: cs.outlineWidth };
+      })()`);
+      expect(fcRing).toEqual({ style: "solid", width: "3px" });
+    } finally {
+      await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "none" }] });
+    }
+
+    // 3) Last row chosen hides list's bottom hairline without shifting height.
+    await page!.go(`${origin}/?mode=rows&sel=r3`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="r3"][aria-current="page"]') !== null`)).toBe(true);
+    expect(await page!.evaluate<string>(`getComputedStyle(document.querySelector(".ld-list")).borderBottomColor`)).toBe("rgba(0, 0, 0, 0)");
+
+    // 4) Plain rows (no icons): hairline aligns with title text at --space-4.
+    await page!.go(`${origin}/?mode=plainrows&sel=r0`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="r0"][aria-current="page"]') !== null`)).toBe(true);
+    const plainDiff = await page!.evaluate<number>(`(() => {
+      const items = [...document.querySelectorAll(".ld-list > li")];
+      const before = getComputedStyle(items[2], "::before");
+      const title = items[2].querySelector(".ld-entry-title").getBoundingClientRect();
+      const itemRect = items[2].getBoundingClientRect();
+      return Math.abs(itemRect.left + (parseFloat(before.left) || 0) - title.left);
+    })()`);
+    expect(plainDiff).toBeLessThanOrEqual(1.5);
+
+    // 5) Phone rows: no borderTop, hairline via ::before aligned under words.
+    await resize(page!, { width: 390, height: 844, mobile: true }, `innerWidth === 390`);
+    await page!.go(`${origin}/?mode=rows`);
+    expect(await page!.until(`document.querySelectorAll(".ld-phone-item").length === 4`)).toBe(true);
+    const phoneRow = await page!.evaluate<{ borderTop: string; beforeBorderTop: string; beforeBg: string; titleDiff: number }>(`(() => {
+      const items = [...document.querySelectorAll(".ld-phone-item")];
+      const cs = getComputedStyle(items[1]);
+      const before = getComputedStyle(items[1], "::before");
+      const title = items[1].querySelector(".ld-entry-title").getBoundingClientRect();
+      const itemRect = items[1].getBoundingClientRect();
+      return {
+        borderTop: cs.borderTopWidth,
+        beforeBorderTop: before.borderTopWidth,
+        beforeBg: before.backgroundColor,
+        titleDiff: Math.abs(itemRect.left + (parseFloat(before.left) || 0) - title.left),
+      };
+    })()`);
+    expect(phoneRow.borderTop).toBe("0px");
+    expect(phoneRow.beforeBorderTop).toBe("1px");
+    expect(phoneRow.beforeBg).toBe("rgba(0, 0, 0, 0)");
+    expect(phoneRow.titleDiff).toBeLessThanOrEqual(1.5);
+
+    // 6) Forced colors + dark: chosen ListDetail row uses SelectedItem background and SelectedItemText foreground/ring.
+    await resize(page!, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280`);
+    await page!.go(`${origin}/?mode=rows&sel=r1`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="r1"][aria-current="page"]') !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-entry-id="r1"]').focus()`);
+    await page!.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "dark" },
+        { name: "forced-colors", value: "active" },
+      ],
+    });
+    try {
+      const fc = await page!.evaluate<{
+        expectedBg: string; expectedFg: string; bg: string; fg: string; titleFg: string; stateFg: string; iconFg: string; outlineFg: string;
+        dividerBorderTop: string; dividerBg: string;
+      }>(`(() => {
+        const probe = document.createElement("span");
+        probe.style.cssText = "forced-color-adjust:none;background:SelectedItem;color:SelectedItemText";
+        document.body.append(probe);
+        const exp = getComputedStyle(probe);
+        const expectedBg = exp.backgroundColor;
+        const expectedFg = exp.color;
+        probe.remove();
+        const row = document.querySelector('[data-entry-id="r1"][aria-current="page"]');
+        const cs = getComputedStyle(row);
+        const div = getComputedStyle(document.querySelectorAll(".ld-list > li")[3], "::before");
+        return {
+          expectedBg, expectedFg,
+          bg: cs.backgroundColor,
+          fg: cs.color,
+          titleFg: getComputedStyle(row.querySelector(".ld-entry-title")).color,
+          stateFg: getComputedStyle(row.querySelector(".ld-entry-state")).color,
+          iconFg: getComputedStyle(row.querySelector(".ld-entry-icon")).color,
+          outlineFg: cs.outlineColor,
+          dividerBorderTop: div.borderTopWidth,
+          dividerBg: div.backgroundColor,
+        };
+      })()`);
+      expect(fc.bg).toBe(fc.expectedBg);
+      expect(fc.fg).toBe(fc.expectedFg);
+      expect(fc.titleFg).toBe(fc.expectedFg);
+      expect(fc.stateFg).toBe(fc.expectedFg);
+      expect(fc.iconFg).toBe(fc.expectedFg);
+      expect(fc.outlineFg).toBe(fc.expectedFg);
+      expect(fc.dividerBorderTop).toBe("1px");
+      expect(fc.dividerBg).toBe("rgba(0, 0, 0, 0)");
+    } finally {
+      await page!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "forced-colors", value: "none" },
+        ],
+      });
+    }
+
+    // 7) Open group with icons: child divider aligns under child words; last child chosen hides lines on both sides.
+    await page!.go(`${origin}/?mode=icongroup&sel=c2`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="c2"][aria-current="page"]') !== null`)).toBe(true);
+    const grp = await page!.evaluate<{ c2Before: string; soloBefore: string }>(`(() => {
+      const children = [...document.querySelectorAll(".ld-list.ld-group-children > li")];
+      const solo = document.querySelector(".ld-list > li:has(> [data-entry-id='s1'])");
+      return {
+        c2Before: getComputedStyle(children[1], "::before").display,
+        soloBefore: getComputedStyle(solo, "::before").display,
+      };
+    })()`);
+    expect(grp.c2Before).toBe("none");
+    expect(grp.soloBefore).toBe("none");
+    await page!.go(`${origin}/?mode=icongroupend&sel=c2`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="c2"][aria-current="page"]') !== null`)).toBe(true);
+    const outerBottom = await page!.evaluate<string>(`getComputedStyle(document.querySelector(".ld-list:not(.ld-group-children)")).borderBottomColor`);
+    expect(outerBottom).toBe("rgba(0, 0, 0, 0)");
+    await page!.go(`${origin}/?mode=icongroup&sel=s1`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="s1"][aria-current="page"]') !== null`)).toBe(true);
+    const childLineDiff = await page!.evaluate<number>(`(() => {
+      const c2Item = document.querySelectorAll(".ld-list.ld-group-children > li")[1];
+      const before = getComputedStyle(c2Item, "::before");
+      const title = c2Item.querySelector(".ld-entry-title").getBoundingClientRect();
+      return Math.abs(c2Item.getBoundingClientRect().left + (parseFloat(before.left) || 0) - title.left);
+    })()`);
+    expect(childLineDiff).toBeLessThanOrEqual(1.5);
+
+    // 8) Chevron-only List Row: hairline aligns under words (not shifted by trailing chevron) and uses border-top.
+    await page!.go(`${origin}/?mode=chevronlist`);
+    expect(await page!.until(`document.querySelectorAll(".row-item").length === 2`)).toBe(true);
+    const chev = await page!.evaluate<{ diff: number; borderTop: string; bg: string }>(`(() => {
+      const second = document.querySelectorAll(".row-item")[1];
+      const before = getComputedStyle(second, "::before");
+      const title = second.querySelector(".row-title").getBoundingClientRect();
+      return {
+        diff: Math.abs(second.getBoundingClientRect().left + (parseFloat(before.left) || 0) - title.left),
+        borderTop: before.borderTopWidth,
+        bg: before.backgroundColor,
+      };
+    })()`);
+    expect(chev.diff).toBeLessThanOrEqual(1.5);
+    expect(chev.borderTop).toBe("1px");
+    expect(chev.bg).toBe("rgba(0, 0, 0, 0)");
   }, 30_000);
 });
 

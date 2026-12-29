@@ -849,4 +849,109 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       await atom!.kernel.remove(md.id);
     }
   }, 60_000);
+
+  test("UX4, UX7: Search chosen option is square edge to edge with word-aligned dividers hidden beside it", async () => {
+    await page!.go(`${origin}/`);
+    expect(await page!.until(`document.querySelector(".shell") !== null`)).toBe(true);
+    await pressFindKey(page!);
+    expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length >= 5`)).toBe(true);
+    await key("ArrowDown");
+    await key("ArrowDown");
+    const places = await page!.evaluate<{
+      radius: string;
+      bg: string;
+      selRowBg: string;
+      activeBefore: string;
+      nextBefore: string;
+      laterBeforeDisplay: string;
+      laterBeforeBorderTop: string;
+      laterBeforeBg: string;
+      laterTitleDiff: number;
+    }>(`(() => {
+      const opts = [...document.querySelectorAll('#find-listbox [role="option"]')];
+      const active = opts[2];
+      const row = active.querySelector('.row.option.focus');
+      const probe = document.createElement('span');
+      probe.style.background = 'var(--selected-row)';
+      document.body.append(probe);
+      const selRowBg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      const laterBefore = getComputedStyle(opts[4], '::before');
+      const laterTitle = opts[4].querySelector('.row-title').getBoundingClientRect();
+      const laterRect = opts[4].getBoundingClientRect();
+      return {
+        radius: getComputedStyle(row).borderRadius,
+        bg: getComputedStyle(row).backgroundColor,
+        selRowBg,
+        activeBefore: getComputedStyle(active, '::before').display,
+        nextBefore: getComputedStyle(opts[3], '::before').display,
+        laterBeforeDisplay: laterBefore.display,
+        laterBeforeBorderTop: laterBefore.borderTopWidth,
+        laterBeforeBg: laterBefore.backgroundColor,
+        laterTitleDiff: Math.abs(laterRect.left + (parseFloat(laterBefore.left) || 0) - laterTitle.left),
+      };
+    })()`);
+    expect(places.radius).toBe("0px");
+    expect(places.bg).toBe(places.selRowBg);
+    expect(places.activeBefore).toBe("none");
+    expect(places.nextBefore).toBe("none");
+    expect(places.laterBeforeDisplay).not.toBe("none");
+    expect(places.laterBeforeBorderTop).toBe("1px");
+    expect(places.laterBeforeBg).toBe("rgba(0, 0, 0, 0)");
+    expect(places.laterTitleDiff).toBeLessThanOrEqual(2);
+
+    // Atom rows (--icon-small): hairline aligns under .row-title.
+    await typeInFind("bulk-match-");
+    expect(await page!.until(`document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]').length >= 3`)).toBe(true);
+    const atomDiff = await page!.evaluate<number>(`(() => {
+      const opts = [...document.querySelectorAll('[aria-labelledby="find-group-atoms"] [role="option"]')];
+      const target = opts[2];
+      const before = getComputedStyle(target, '::before');
+      const title = target.querySelector('.row-title').getBoundingClientRect();
+      const rect = target.getBoundingClientRect();
+      return Math.abs(rect.left + (parseFloat(before.left) || 0) - title.left);
+    })()`);
+    expect(atomDiff).toBeLessThanOrEqual(2);
+
+    // Forced colors + dark: chosen Search option uses SelectedItem / SelectedItemText while .mark keeps Mark / MarkText.
+    await page!.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "dark" },
+        { name: "forced-colors", value: "active" },
+      ],
+    });
+    try {
+      const fc = await page!.evaluate<{ expBg: string; expFg: string; expMarkBg: string; expMarkFg: string; bg: string; fg: string; titleFg: string; detailFg: string; markBg: string; markFg: string }>(`(() => {
+        const p = document.createElement("span");
+        p.style.cssText = "forced-color-adjust:none;background:SelectedItem;color:SelectedItemText";
+        document.body.append(p);
+        const expBg = getComputedStyle(p).backgroundColor, expFg = getComputedStyle(p).color;
+        p.style.cssText = "forced-color-adjust:none;background:Mark;color:MarkText";
+        const expMarkBg = getComputedStyle(p).backgroundColor, expMarkFg = getComputedStyle(p).color;
+        p.remove();
+        const row = document.querySelector("#find-listbox .row.option.focus");
+        const cs = getComputedStyle(row);
+        const mark = row.querySelector(".mark");
+        const ms = mark ? getComputedStyle(mark) : null;
+        return {
+          expBg, expFg, expMarkBg, expMarkFg,
+          bg: cs.backgroundColor, fg: cs.color,
+          titleFg: getComputedStyle(row.querySelector(".row-title")).color,
+          detailFg: getComputedStyle(row.querySelector(".row-detail")).color,
+          markBg: ms ? ms.backgroundColor : expMarkBg,
+          markFg: ms ? ms.color : expMarkFg,
+        };
+      })()`);
+      expect([fc.bg, fc.fg, fc.titleFg, fc.detailFg]).toEqual([fc.expBg, fc.expFg, fc.expFg, fc.expFg]);
+      expect([fc.markBg, fc.markFg]).toEqual([fc.expMarkBg, fc.expMarkFg]);
+    } finally {
+      await page!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "forced-colors", value: "none" },
+        ],
+      });
+    }
+    await key("Escape");
+  }, 60_000);
 });

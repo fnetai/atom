@@ -16,6 +16,11 @@
 }
 .row.option {
   cursor: pointer;
+  border-radius: 0;
+}
+.row-item:has(> .row.focus)::before,
+.row-item:has(> .row.focus) + .row-item::before {
+  display: none;
 }
 .row .spinner {
   flex-shrink: 0;
@@ -35,7 +40,8 @@
   color: var(--soft);
 }
 .row.focus:focus-visible {
-  outline-color: var(--focus);
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 .row .kind,
 .row.focus .kind {
@@ -66,6 +72,9 @@
 .vlist-spacer {
   flex: none;
   pointer-events: none;
+}
+.vlist-item {
+  position: relative;
 }
 
 .segmented {
