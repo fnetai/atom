@@ -531,4 +531,129 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       ).toBe(true);
     }
   });
+
+  test("FL15 UX7 built-in editor shares the shell's token values, imports nothing from src/shell, and keeps syntax colours at AA contrast", () => {
+    const parseCssVars = (css: string): { light: Record<string, string>; dark: Record<string, string>; fine: Record<string, string> } => {
+      const read = (block: string) =>
+        Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name!, value!.trim()]));
+      const firstMedia = css.indexOf("@media");
+      const light = read(firstMedia >= 0 ? css.slice(0, firstMedia) : css);
+      const darkAt = css.indexOf("prefers-color-scheme: dark");
+      const darkSlice = darkAt >= 0 ? css.slice(darkAt) : "";
+      const dark = darkSlice ? read(darkSlice.slice(0, darkSlice.indexOf("}\n}"))) : {};
+      const fineMatch = css.match(/@media\s+\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)\s*\{([\s\S]*?)\n\}/);
+      const fine = fineMatch ? read(fineMatch[1]!) : {};
+      return { light, dark, fine };
+    };
+    const shell = parseCssVars(readFileSync(join(SHELL, "ui", "tokens.css"), "utf8"));
+    const editorSrc = readFileSync(join(ROOT, "apps/editor/theme.ts"), "utf8");
+    const editorCss = editorSrc.slice(editorSrc.indexOf("`") + 1, editorSrc.lastIndexOf("`"));
+    const editor = parseCssVars(editorCss);
+    const shellDark = { ...shell.light, ...shell.dark };
+    const editorDark = { ...editor.light, ...editor.dark };
+
+    // Pairwise mapping: [editor var, shell var]. Every :root token in apps/editor/theme.ts must
+    // appear here or in EDITOR_ONLY_TOKENS with a reason so new unshared tokens cannot slip in.
+    const shared: ReadonlyArray<readonly [string, string]> = [
+      ["bg", "pane"],
+      ["surface", "tile-bg"],
+      ["surface-2", "selected"],
+      ["raised", "raised"],
+      ["side", "side"],
+      ["segment-on", "segment-on"],
+      ["border", "line"],
+      ["control-border", "control-off"],
+      ["ink", "ink"],
+      ["muted", "soft"],
+      ["accent", "accent"],
+      ["on-accent", "on-accent"],
+      ["accent-ink", "accent-ink"],
+      ["focus", "focus"],
+      ["focus-ring", "focus-ring"],
+      ["danger", "danger"],
+      ["danger-bg", "notice-failure"],
+      ["danger-ink", "danger"],
+      ["warn-bg", "notice-warning"],
+      ["warn-border", "draft-ink"],
+      ["warn-ink", "draft-ink"],
+      ["btn-fill", "btn-fill"],
+      ["btn-hover", "btn-hover"],
+      ["btn-active", "btn-active"],
+      ["btn-primary-hover", "btn-primary-hover"],
+      ["btn-primary-active", "btn-primary-active"],
+      ["btn-danger", "btn-danger"],
+      ["btn-danger-hover", "btn-danger-hover"],
+      ["btn-danger-active", "btn-danger-active"],
+      ["disabled", "disabled"],
+      ["scrim", "scrim"],
+      ["hairline", "hairline"],
+      ["shadow-menu", "shadow-menu"],
+      ["radius-control", "radius-control"],
+      ["radius-small", "radius-small"],
+      ["radius", "radius"],
+      ["font-ui", "font"],
+      ["font-mono", "mono"],
+      ["quick", "quick"],
+      ["ease", "ease"],
+    ];
+    const EDITOR_ONLY_TOKENS: Record<string, string> = {
+      sel: "code editor selection highlight",
+      "tok-key": "syntax highlighting token",
+      "tok-str": "syntax highlighting token",
+      "tok-num": "syntax highlighting token",
+      "tok-bool": "syntax highlighting token",
+      "tok-null": "syntax highlighting token",
+      "tok-comment": "syntax highlighting token",
+      "tok-punct": "syntax highlighting token",
+    };
+
+    const mapped = new Set(shared.map(([edKey]) => edKey));
+    const allRootVars = [...editorCss.matchAll(/:root\s*\{([^}]*)\}/g)].flatMap(m =>
+      [...m[1]!.matchAll(/--([a-z0-9-]+):\s*[^;]+;/g)].map(v => v[1]!),
+    );
+    const allEditorVars = new Set([...Object.keys(editor.light), ...Object.keys(editor.dark), ...Object.keys(editor.fine), ...allRootVars]);
+    const unmapped = [...allEditorVars].filter(k => !mapped.has(k) && !(k in EDITOR_ONLY_TOKENS)).sort();
+    expect(unmapped, "Every editor :root token must be mapped to a shell token or listed in EDITOR_ONLY_TOKENS").toEqual([]);
+
+    const normalize = (v: string) => v.replace(/var\(--border\)/g, "var(--line)");
+    for (const [edKey, shKey] of shared) {
+      expect(editor.light[edKey], `editor light --${edKey} defined`).toBeDefined();
+      expect(shell.light[shKey], `shell light --${shKey} defined`).toBeDefined();
+      expect(editorDark[edKey], `editor dark --${edKey} defined`).toBeDefined();
+      expect(shellDark[shKey], `shell dark --${shKey} defined`).toBeDefined();
+      expect([`light:${edKey}`, normalize(editor.light[edKey]!)]).toEqual([`light:${edKey}`, normalize(shell.light[shKey]!)]);
+      expect([`dark:${edKey}`, normalize(editorDark[edKey]!)]).toEqual([`dark:${edKey}`, normalize(shellDark[shKey]!)]);
+    }
+
+    // Fine-pointer density sizes and touch target match tokens.css @media (hover: hover) and (pointer: fine).
+    expect(shell.light.touch).toBe("2.75rem");
+    expect(shell.fine["btn-height"]).toBe("2.25rem");
+    expect(shell.fine["toolbar-control"]).toBe("2rem");
+    expect(shell.fine["row-tree"]).toBe("1.875rem");
+    expect(shell.fine["text-control"]).toBe("0.875rem");
+    const fineBlock = editorCss.match(/@media\s+\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(editorCss).toContain(`min-height: ${shell.light.touch};`);
+    expect(fineBlock).toContain(`min-height: ${shell.fine["btn-height"]};`);
+    expect(fineBlock).toContain(`min-height: ${shell.fine["toolbar-control"]};`);
+    expect(fineBlock).toContain(`min-height: ${shell.fine["row-tree"]};`);
+    expect(fineBlock).toContain(`font-size: ${shell.fine["text-control"]};`);
+    expect(fineBlock).toContain(`font-size: ${shell.light["text-body"] === "1.0625rem" ? "0.9375rem" : shell.light["text-body"]};`);
+
+    // Zero imports (static, bare, or dynamic) from src/shell anywhere inside apps/editor/.
+    const editorDir = join(ROOT, "apps/editor");
+    for (const name of readdirSync(editorDir).filter(f => /\.(ts|tsx|js)$/.test(f))) {
+      const txt = readFileSync(join(editorDir, name), "utf8");
+      expect(txt, `apps/editor/${name}`).not.toMatch(/(?:from|import\s*\(|^\s*import)\s*["'][^"']*src\/shell/m);
+    }
+
+    // Syntax --tok-* colours stay >= 4.5:1 on both --bg and --surface in light and dark schemes.
+    const tokKeys = ["tok-key", "tok-str", "tok-num", "tok-bool", "tok-null", "tok-comment", "tok-punct"];
+    for (const [schemeName, map] of [["light", editor.light], ["dark", editorDark]] as const) {
+      for (const tk of tokKeys) {
+        for (const ground of ["bg", "surface"] as const) {
+          expect(contrast(map[tk]!, map[ground]!), `${schemeName} ${tk} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
 });

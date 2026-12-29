@@ -1447,4 +1447,509 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 45_000);
+
+  test("UX3, UX4, UX7: drawn button, segment, menu, hover/press, danger/disabled, unified bar height and phone bar fit match the shell", async () => {
+    const evalOn = async <T>(targetPage: Page, expression: string, withTouch: boolean): Promise<T> => {
+      const shownSrc = await targetPage.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+      if (!shownSrc) throw new Error("No shown iframe.app-frame");
+      const { targetInfos } = (await targetPage.send("Target.getTargets")) as {
+        targetInfos: Array<{ targetId: string; type: string; url: string }>;
+      };
+      const target = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+      if (target) {
+        const { sessionId } = (await targetPage.send("Target.attachToTarget", { targetId: target.targetId, flatten: true })) as { sessionId: string };
+        try {
+          if (withTouch) await targetPage.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
+          const res = (await targetPage.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as {
+            result?: { value: T };
+            exceptionDetails?: { text: string; exception?: { description?: string } };
+          };
+          if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+          return res.result!.value;
+        } finally {
+          await targetPage.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+        }
+      }
+      const tree = (await targetPage.send("Page.getFrameTree")) as {
+        frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
+      };
+      const frame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
+      if (!frame) throw new Error("No iframe found");
+      const world = (await targetPage.send("Page.createIsolatedWorld", { frameId: frame.frame.id, worldName: "probe", grantUniveralAccess: false })) as {
+        executionContextId: number;
+      };
+      const res = (await targetPage.send("Runtime.evaluate", { contextId: world.executionContextId, expression, returnByValue: true, awaitPromise: true })) as {
+        result?: { value: T };
+        exceptionDetails?: { text: string; exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+      return res.result!.value;
+    };
+
+    const shellProbeOn = (targetPage: Page, cScheme: string) =>
+      targetPage.evaluate<{
+        paneBg: string;
+        line: string;
+        segmentOn: string;
+        raised: string;
+        accent: string;
+        btnRadius: string;
+        btnFill: string;
+        menuShadow: string;
+        ink: string;
+        btnDanger: string;
+        danger: string;
+        disabled: string;
+        barBorderBottom: string;
+        barH: number;
+        scheme: string;
+      }>(`(() => {
+        const probe = (prop, v) => {
+          const e = document.createElement("span");
+          e.style[prop] = v;
+          document.body.append(e);
+          const out = getComputedStyle(e)[prop];
+          e.remove();
+          return out;
+        };
+        const bar = document.querySelector(".top-bar");
+        return {
+          paneBg: probe("backgroundColor", "var(--pane)"),
+          line: probe("borderBottomColor", "1px solid var(--line)").replace(/^.*(rgba?\\([^)]+\\)).*$/, "$1"),
+          segmentOn: probe("backgroundColor", "var(--segment-on)"),
+          raised: probe("backgroundColor", "var(--raised)"),
+          accent: probe("backgroundColor", "var(--accent)"),
+          btnRadius: probe("borderRadius", "var(--radius-control)"),
+          btnFill: probe("backgroundColor", "var(--btn-fill)"),
+          menuShadow: probe("boxShadow", "var(--shadow-menu)"),
+          ink: probe("color", "var(--ink)"),
+          btnDanger: probe("backgroundColor", "var(--btn-danger)"),
+          danger: probe("color", "var(--danger)"),
+          disabled: probe("opacity", "var(--disabled)"),
+          barBorderBottom: getComputedStyle(bar).borderBottomColor,
+          barH: Math.round(bar.getBoundingClientRect().height),
+          scheme: ${JSON.stringify(cScheme)},
+        };
+      })()`);
+
+    const openReadOn = async (targetPage: Page, atomId: Id): Promise<void> => {
+      const targetPath = `/atoms/${atomId}`;
+      if ((await targetPage.evaluate<string>(`location.pathname`)) === targetPath) {
+        await targetPage.go(`${atom.origin}/`);
+        expect(await targetPage.until(`!!document.querySelector(".home-title")`)).toBe(true);
+      }
+      await targetPage.go(`${atom.origin}${targetPath}`);
+      expect(await targetPage.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
+    };
+
+    const clickEditOn = async (targetPage: Page, withTouch: boolean): Promise<void> => {
+      const before = await targetPage.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
+      expect(await clickWhen(targetPage, `[...document.querySelectorAll(".atoms-bar-actions button, .phone-read-bar button, .top-bar button")].find(b => b.textContent.trim() === "Edit" || b.textContent.trim() === "Continue draft")`)).toBe(true);
+      expect(await targetPage.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(before)}`)).toBe(true);
+      expect(await waitUntil(() => evalOn<boolean>(targetPage, `!!document.querySelector(".cm-content") && !!document.querySelector("[data-role='save']")`, withTouch))).toBe(true);
+    };
+
+    const checkCase = async (
+      targetPage: Page,
+      c: { label: string; width: number; height: number; touch: boolean; scheme: "light" | "dark"; barBtnH: number; otherBtnH: number; segH: number; menuH: number; barFont: string; otherFont: string },
+    ) => {
+      const evalIn = <T>(expr: string) => evalOn<T>(targetPage, expr, c.touch);
+      if (targetPage === page) {
+        frameTouch = c.touch;
+        await targetPage.send("Emulation.setTouchEmulationEnabled", c.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+      }
+      await targetPage.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: c.touch ? "none" : "hover" },
+          { name: "pointer", value: c.touch ? "coarse" : "fine" },
+          { name: "prefers-color-scheme", value: c.scheme },
+        ],
+      });
+      await resize(targetPage, { width: c.width, height: c.height, mobile: c.touch }, shellReady(c.height));
+      const shell = await shellProbeOn(targetPage, c.scheme);
+      expect(await waitUntil(() => evalIn<boolean>(`(() => {
+        if (!matchMedia("(prefers-color-scheme: ${c.scheme})").matches) return false;
+        if (${c.touch ? "" : "!"}matchMedia("(hover: hover) and (pointer: fine)").matches) return false;
+        return getComputedStyle(document.querySelector(".btn-primary")).backgroundColor === ${JSON.stringify(shell.accent)};
+      })()`))).toBe(true);
+
+      // Open menu so popover and item styles are measured live.
+      await evalIn(`document.querySelector(".menu-btn")?.click()`);
+      expect(await untilFrameLaidOut(targetPage, evalIn, ".menu-popover .menu-item")).toBe(true);
+
+      const drawn = await evalIn<{
+        btnBorder: string;
+        btnRadius: string;
+        btnWeight: string;
+        btnBg: string;
+        btnColor: string;
+        btnH: number;
+        btnFont: string;
+        dotsSvg: boolean;
+        primBg: string;
+        primColor: string;
+        primH: number;
+        primFont: string;
+        plainRadius: string;
+        plainBg: string;
+        otherBtnH: number;
+        otherBtnFont: string;
+        dangerBg: string;
+        dangerColor: string;
+        disabledOpacity: string;
+        tabTrackBorder: string;
+        tabTrackRadius: string;
+        activeTabBg: string;
+        activeTabShadow: string;
+        activeTabH: number;
+        activeTabFont: string;
+        menuBg: string;
+        menuRadius: string;
+        menuShadow: string;
+        menuItemH: number;
+        menuItemRadius: string;
+        menuItemFont: string;
+        toolbarBg: string;
+        toolbarBorderBottom: string;
+        toolbarH: number;
+        paneVar: string;
+        borderVar: string;
+      }>(`(() => {
+        const cs = s => getComputedStyle(document.querySelector(s));
+        const probe = (prop, v) => { const e = document.createElement("span"); e.style[prop] = v; document.body.append(e); const c = getComputedStyle(e)[prop]; e.remove(); return c; };
+        const btnEl = document.querySelector(".menu-btn");
+        const btn = getComputedStyle(btnEl);
+        const primEl = document.querySelector(".btn-primary");
+        const prim = getComputedStyle(primEl);
+        const track = cs(".mode-tabs");
+        const activeTabEl = document.querySelector('.mode-tab[aria-selected="true"]');
+        const activeTab = getComputedStyle(activeTabEl);
+        const menu = cs(".menu-popover");
+        const itemEl = document.querySelector(".menu-popover .menu-item");
+        const item = getComputedStyle(itemEl);
+        const barEl = document.querySelector(".toolbar");
+        const bar = getComputedStyle(barEl);
+
+        // Probe non-toolbar buttons (.btn, .btn-danger, disabled .btn) inside .workspace.
+        const holder = document.createElement("div");
+        const plain = document.createElement("button");
+        plain.className = "btn";
+        plain.textContent = "Reload";
+        const danger = document.createElement("button");
+        danger.className = "btn btn-danger";
+        danger.textContent = "Discard";
+        const off = document.createElement("button");
+        off.className = "btn";
+        off.textContent = "Disabled";
+        off.disabled = true;
+        holder.append(plain, danger, off);
+        document.querySelector(".app-root").append(holder);
+        const plainRadius = getComputedStyle(plain).borderRadius;
+        const plainBg = getComputedStyle(plain).backgroundColor;
+        const otherBtnH = Math.round(plain.getBoundingClientRect().height);
+        const otherBtnFont = getComputedStyle(plain).fontSize;
+        const dangerBg = getComputedStyle(danger).backgroundColor;
+        const dangerColor = getComputedStyle(danger).color;
+        const disabledOpacity = getComputedStyle(off).opacity;
+        holder.remove();
+
+        return {
+          btnBorder: btn.borderTopWidth,
+          btnRadius: btn.borderRadius,
+          btnWeight: btn.fontWeight,
+          btnBg: btn.backgroundColor,
+          btnColor: btn.color,
+          btnH: Math.round(btnEl.getBoundingClientRect().height),
+          btnFont: btn.fontSize,
+          dotsSvg: btnEl.querySelector("svg path")?.getAttribute("d") === "M6 12h.01M12 12h.01M18 12h.01",
+          primBg: prim.backgroundColor,
+          primColor: prim.color,
+          primH: Math.round(primEl.getBoundingClientRect().height),
+          primFont: prim.fontSize,
+          plainRadius,
+          plainBg,
+          otherBtnH,
+          otherBtnFont,
+          dangerBg,
+          dangerColor,
+          disabledOpacity,
+          tabTrackBorder: track.borderTopWidth,
+          tabTrackRadius: track.borderRadius,
+          activeTabBg: activeTab.backgroundColor,
+          activeTabShadow: activeTab.boxShadow,
+          activeTabH: Math.round(activeTabEl.getBoundingClientRect().height),
+          activeTabFont: activeTab.fontSize,
+          menuBg: menu.backgroundColor,
+          menuRadius: menu.borderRadius,
+          menuShadow: menu.boxShadow,
+          menuItemH: Math.round(itemEl.getBoundingClientRect().height),
+          menuItemRadius: item.borderRadius,
+          menuItemFont: item.fontSize,
+          toolbarBg: bar.backgroundColor,
+          toolbarBorderBottom: bar.borderBottomColor,
+          toolbarH: Math.round(barEl.getBoundingClientRect().height),
+          paneVar: probe("backgroundColor", "var(--bg)"),
+          borderVar: probe("borderBottomColor", "1px solid var(--border)").replace(/^.*(rgba?\\([^)]+\\)).*$/, "$1"),
+        };
+      })()`);
+      await evalIn(`document.querySelector(".menu-btn")?.click()`);
+
+      expect([c.label, drawn.btnBorder, drawn.btnRadius, drawn.btnWeight, drawn.dotsSvg]).toEqual([c.label, "0px", "6px", "500", true]);
+      expect([c.label, drawn.btnBg, drawn.btnColor]).toEqual([c.label, "rgba(0, 0, 0, 0)", shell.ink]);
+      expect([c.label, drawn.btnH, drawn.primH, drawn.otherBtnH, drawn.activeTabH, drawn.menuItemH]).toEqual([
+        c.label,
+        c.barBtnH,
+        c.barBtnH,
+        c.otherBtnH,
+        c.segH,
+        c.menuH,
+      ]);
+      expect([c.label, drawn.primFont, drawn.otherBtnFont, drawn.activeTabFont, drawn.menuItemFont]).toEqual([
+        c.label,
+        c.barFont,
+        c.otherFont,
+        c.barFont,
+        c.barFont,
+      ]);
+      expect([c.label, drawn.plainRadius, drawn.plainBg]).toEqual([c.label, shell.btnRadius, shell.btnFill]);
+      expect([c.label, drawn.primBg, drawn.primColor]).toEqual([c.label, shell.accent, "rgb(255, 255, 255)"]);
+      expect([c.label, drawn.dangerBg, drawn.dangerColor, drawn.disabledOpacity]).toEqual([c.label, shell.btnDanger, shell.danger, shell.disabled]);
+      expect([c.label, drawn.tabTrackBorder, drawn.tabTrackRadius]).toEqual([c.label, "0px", "6px"]);
+      expect([c.label, drawn.activeTabBg]).toEqual([c.label, shell.segmentOn]);
+      expect(drawn.activeTabShadow).not.toBe("none");
+      expect([c.label, drawn.menuBg, drawn.menuRadius, drawn.menuItemRadius]).toEqual([c.label, shell.raised, "8px", "0px"]);
+      expect([c.label, drawn.menuShadow]).toEqual([c.label, shell.menuShadow]);
+      expect([c.label, drawn.toolbarBg, drawn.toolbarBorderBottom]).toEqual([c.label, shell.paneBg, shell.barBorderBottom]);
+      expect([c.label, drawn.paneVar, drawn.borderVar]).toEqual([c.label, shell.paneBg, shell.line]);
+      if (c.touch) {
+        expect([c.label, drawn.toolbarH]).toEqual([c.label, shell.barH]);
+      }
+
+      // Desktop: real mouse hover and press on Save (.btn-primary), plain (.btn), and danger (.btn-danger) must yield three distinct fills (:active after :hover).
+      if (!c.touch) {
+        const shownSrc = await targetPage.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+        const { targetInfos } = (await targetPage.send("Target.getTargets")) as {
+          targetInfos: Array<{ targetId: string; type: string; url: string }>;
+        };
+        const oopif = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+        const sid = oopif
+          ? ((await targetPage.send("Target.attachToTarget", { targetId: oopif.targetId, flatten: true })) as { sessionId: string }).sessionId
+          : undefined;
+        try {
+          if (sid) {
+            await targetPage.send("Emulation.setEmulatedMedia", {
+              features: [
+                { name: "hover", value: "hover" },
+                { name: "pointer", value: "fine" },
+                { name: "prefers-color-scheme", value: c.scheme },
+              ],
+            }, sid);
+          }
+          const pt = await targetPage.evaluate<{ x: number; y: number } | null>(`(() => {
+            const ifr = document.querySelector("iframe.app-frame");
+            if (!ifr) return null;
+            const r = ifr.getBoundingClientRect();
+            return { x: r.left, y: r.top };
+          })()`);
+          await evalIn(`(() => {
+            const holder = document.createElement("div");
+            holder.id = "hover-probes";
+            holder.style.cssText = "position:fixed;top:8px;left:8px;z-index:99;display:flex;gap:8px;";
+            const plain = document.createElement("button");
+            plain.type = "button";
+            plain.className = "btn";
+            plain.dataset.hoverProbe = "plain";
+            plain.textContent = "Plain";
+            const danger = document.createElement("button");
+            danger.type = "button";
+            danger.className = "btn btn-danger";
+            danger.dataset.hoverProbe = "danger";
+            danger.textContent = "Danger";
+            holder.append(plain, danger);
+            document.querySelector(".app-root").append(holder);
+          })()`);
+          const sendIn = (method: string, params: Record<string, unknown>) =>
+            sid ? targetPage.send(method, params, sid) : targetPage.send(method, params);
+          try {
+            for (const sel of [".btn-primary", '[data-hover-probe="plain"]', '[data-hover-probe="danger"]']) {
+              await sendIn("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+              // timer-wait: past the 160 ms guard confirm rest colour settles before reading
+              await Bun.sleep(220);
+              const inner = await evalIn<{ x: number; y: number; bg: string }>(`(() => {
+                const b = document.querySelector(${JSON.stringify(sel)});
+                const r = b.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2, bg: getComputedStyle(b).backgroundColor };
+              })()`);
+              const mx = sid ? inner.x : pt!.x + inner.x;
+              const my = sid ? inner.y : pt!.y + inner.y;
+              await sendIn("Input.dispatchMouseEvent", { type: "mouseMoved", x: mx, y: my });
+              // timer-wait: past the 160 ms guard confirm hover colour settles before reading
+              await Bun.sleep(220);
+              const hoverBg = await evalIn<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+              await sendIn("Input.dispatchMouseEvent", { type: "mousePressed", x: mx, y: my, button: "left", clickCount: 1 });
+              // timer-wait: past the 160 ms guard confirm press colour settles before reading
+              await Bun.sleep(220);
+              const activeBg = await evalIn<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+              // Move off before releasing so clicking Save does not save and disable the button.
+              await sendIn("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+              await sendIn("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
+              expect(hoverBg, `${c.label} ${sel} hover != rest`).not.toBe(inner.bg);
+              expect(activeBg, `${c.label} ${sel} active != hover`).not.toBe(hoverBg);
+              expect(activeBg, `${c.label} ${sel} active != rest`).not.toBe(inner.bg);
+            }
+          } finally {
+            await evalIn(`document.getElementById("hover-probes")?.remove()`).catch(() => {});
+          }
+        } finally {
+          if (sid) await targetPage.send("Target.detachFromTarget", { sessionId: sid }).catch(() => {});
+        }
+      }
+    };
+
+    const deskPage = await openChrome(chrome!, { finePointer: true });
+    try {
+      await openRead(mdId);
+      await clickEdit();
+      expect(await untilFrameLaidOut(page, evalInAppFrame, ".menu-btn")).toBe(true);
+      await replaceEditorText("# Heading\n\nEdited look.");
+      expect(await untilFrameLaidOut(page, evalInAppFrame, "[data-role='save']")).toBe(true);
+
+      // Touch phone cases on the touch-capable page.
+      for (const c of [
+        { label: "phone-light", width: 390, height: 844, touch: true, scheme: "light" as const, barBtnH: 44, otherBtnH: 44, segH: 44, menuH: 44, barFont: "15px", otherFont: "15px" },
+        { label: "phone-dark", width: 390, height: 844, touch: true, scheme: "dark" as const, barBtnH: 44, otherBtnH: 44, segH: 44, menuH: 44, barFont: "15px", otherFont: "15px" },
+      ]) {
+        await checkCase(page, c);
+      }
+
+      // Touch phone Markdown toolbar fit at 390, 375, and 360: segment ends before More, zero overlap, Save unsqueezed.
+      frameTouch = true;
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "none" },
+          { name: "pointer", value: "coarse" },
+          { name: "prefers-color-scheme", value: "light" },
+        ],
+      });
+      for (const width of [390, 375, 360] as const) {
+        await resize(page, { width, height: 800, mobile: true }, shellReady(800));
+        expect(await waitUntil(() => evalInAppFrame<boolean>(`!matchMedia("(hover: hover) and (pointer: fine)").matches && window.innerWidth <= ${width}`))).toBe(true);
+        const fit = await evalInAppFrame<{
+          tabsRight: number;
+          moreLeft: number;
+          overlaps: boolean;
+          saveSqueezed: boolean;
+          barH: number;
+        }>(`(() => {
+          const tabs = document.querySelector(".mode-tabs").getBoundingClientRect();
+          const more = document.querySelector(".menu-btn").getBoundingClientRect();
+          const save = document.querySelector(".btn-primary");
+          const saveR = save.getBoundingClientRect();
+          const els = [...document.querySelectorAll(".mode-tabs, .menu-btn, .btn-primary")].map(el => el.getBoundingClientRect());
+          let overlaps = false;
+          for (let i = 0; i < els.length; i++) {
+            for (let j = i + 1; j < els.length; j++) {
+              const a = els[i], b = els[j];
+              if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) overlaps = true;
+            }
+          }
+          const range = document.createRange();
+          range.selectNodeContents(save);
+          const textW = range.getBoundingClientRect().width;
+          const pad = parseFloat(getComputedStyle(save).paddingLeft) + parseFloat(getComputedStyle(save).paddingRight);
+          return {
+            tabsRight: Math.round(tabs.right),
+            moreLeft: Math.round(more.left),
+            overlaps,
+            saveSqueezed: saveR.width + 1 < textW + pad,
+            barH: Math.round(document.querySelector(".toolbar").getBoundingClientRect().height),
+          };
+        })()`);
+        expect({ width, fit }).toEqual({
+          width,
+          fit: {
+            tabsRight: fit.tabsRight,
+            moreLeft: fit.moreLeft,
+            overlaps: false,
+            saveSqueezed: false,
+            barH: fit.barH,
+          },
+        });
+        expect(fit.tabsRight, `${width} tabsRight <= moreLeft`).toBeLessThanOrEqual(fit.moreLeft);
+      }
+
+      // Desktop fine-pointer cases and unified bar height run on their own fine-pointer page so headless
+      // Linux also satisfies `(hover: hover) and (pointer: fine)` without calling setTouchEmulationEnabled.
+      await resize(deskPage, { width: 1440, height: 900, mobile: false }, shellReady(900));
+      await deskPage.go(`${atom.origin}/`);
+      expect(await deskPage.until(`!!document.querySelector(".sign-in")`)).toBe(true);
+      await showPasswordSignIn(deskPage);
+      await deskPage.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], "admin@atom.test");
+        set(inputs[1], ${JSON.stringify(ADMIN_PASS)});
+      })()`);
+      expect(await deskPage.press("Sign in")).toBe(true);
+      expect(await deskPage.until(`!!document.querySelector(".home-title")`)).toBe(true);
+
+      await openReadOn(deskPage, mdId);
+      await clickEditOn(deskPage, false);
+      await deskPage.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
+      await evalOn(deskPage, `(() => {
+        const content = document.querySelector(".cm-content");
+        content.focus();
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(content);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand("insertText", false, "# Heading\\n\\nEdited look.");
+      })()`, false);
+      expect(await untilFrameLaidOut(deskPage, expr => evalOn(deskPage, expr, false), "[data-role='save']")).toBe(true);
+      for (const c of [
+        { label: "desktop-light", width: 1440, height: 900, touch: false, scheme: "light" as const, barBtnH: 32, otherBtnH: 36, segH: 32, menuH: 30, barFont: "14px", otherFont: "15px" },
+        { label: "desktop-dark", width: 1440, height: 900, touch: false, scheme: "dark" as const, barBtnH: 32, otherBtnH: 36, segH: 32, menuH: 30, barFont: "14px", otherFont: "15px" },
+      ]) {
+        await checkCase(deskPage, c);
+      }
+
+      // Discard temporary Markdown draft cleanly.
+      await req(atom, "DELETE", `/api/v1/atoms/${mdId}/draft`, { session: admin });
+
+      // Unified bar height across Markdown, JSON, YAML, and plain text (53 px on fine pointer).
+      await deskPage.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "hover" },
+          { name: "pointer", value: "fine" },
+          { name: "prefers-color-scheme", value: "light" },
+        ],
+      });
+      await resize(deskPage, { width: 1440, height: 900, mobile: false }, shellReady(900));
+      const barHeights: Record<string, number> = {};
+      for (const [kind, id] of [["markdown", mdId], ["json", jsonId], ["yaml", yamlId], ["text", textId]] as const) {
+        await openReadOn(deskPage, id);
+        await clickEditOn(deskPage, false);
+        expect(await untilFrameLaidOut(deskPage, expr => evalOn(deskPage, expr, false), ".toolbar")).toBe(true);
+        barHeights[kind] = await evalOn<number>(deskPage, `Math.round(document.querySelector(".toolbar").getBoundingClientRect().height)`, false);
+      }
+      expect(barHeights).toEqual({ markdown: 53, json: 53, yaml: 53, text: 53 });
+    } finally {
+      await deskPage.close();
+      frameTouch = false;
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "hover" },
+          { name: "pointer", value: "fine" },
+          { name: "prefers-color-scheme", value: "light" },
+        ],
+      }).catch(() => {});
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
+    }
+  }, 90_000);
 });
