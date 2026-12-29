@@ -5,7 +5,8 @@ import { Fragment, type RefObject } from "preact";
 import { go } from "../address";
 import { isAnswerGuarded } from "../answer-guard-core";
 import { plainShown } from "../announce";
-import { Chevron, List, Section } from "../ui/components";
+import { List, Section } from "../ui/components";
+import { Row } from "../ui/row";
 import { AgentIcon } from "../ui/agent-icon";
 import { sideBar } from "../ui/layout";
 import { saidWhen } from "../when";
@@ -99,32 +100,28 @@ export function HomeAwaySection({
             const samples = awaySampleText(group);
             const when = saidWhen(group.at);
             return (
-              <li class="row-item" key={`${group.agent.id}:${group.at}:${idx}`}>
-                <button
-                  class="row home-away-row"
-                  type="button"
-                  data-live-id={`away:${group.agent.id}:${idx}`}
-                  onClick={() => {
-                    if (isAnswerGuarded()) return;
-                    if (group.count === 1 && group.count_more !== true && group.sample[0] !== undefined) {
-                      go({ place: "atoms", id: group.sample[0].id });
-                    } else {
-                      openAgentsActivity();
-                    }
-                  }}
-                >
-                  <AgentIcon kind />
-                  <span class="row-text">
-                    <span class="home-away-say">
-                      {!/\bagent\b/i.test(group.agent.name) ? <span class="visually-hidden">agent </span> : null}
-                      {awaySentence(group)}
-                    </span>
-                    {samples !== null ? <span class="home-away-samples">{samples}</span> : null}
-                    {when ? <span class="home-away-time">{when}</span> : null}
+              <Row
+                key={`${group.agent.id}:${group.at}:${idx}`}
+                liveId={`away:${group.agent.id}:${idx}`}
+                icon={<AgentIcon kind />}
+                title={
+                  <span class="home-away-say">
+                    {!/\bagent\b/i.test(group.agent.name) ? <span class="visually-hidden">agent </span> : null}
+                    {awaySentence(group)}
                   </span>
-                  <Chevron />
-                </button>
-              </li>
+                }
+                detail={samples !== null ? <span class="home-away-samples">{samples}</span> : undefined}
+                below={when ? <span class="home-away-time">{when}</span> : undefined}
+                chevron
+                onClick={() => {
+                  if (isAnswerGuarded()) return;
+                  if (group.count === 1 && group.count_more !== true && group.sample[0] !== undefined) {
+                    go({ place: "atoms", id: group.sample[0].id });
+                  } else {
+                    openAgentsActivity();
+                  }
+                }}
+              />
             );
           })}
         </List>

@@ -854,8 +854,8 @@ const SPECIMENS: readonly Specimen[] = [
     render: () => (
       <div class="parts-list-box">
         <List label="Sample list">
-          <Row title="First item" detail="Updated today" kind="document" chevron onClick={noop} />
-          <Row title="Second folder" detail="Folder" kind="folder" chevron onClick={noop} />
+          <Row title="First item" detail="Updated today" icon={<DocumentIcon />} chevron onClick={noop} />
+          <Row title="Second folder" detail="Folder" icon={<FolderIcon />} chevron onClick={noop} />
         </List>
       </div>
     ),
@@ -885,8 +885,8 @@ const SPECIMENS: readonly Specimen[] = [
     render: () => (
       <div class="parts-list-box">
         <List label="Row states">
-          <Row title="Normal document" detail="Markdown" kind="document" chevron onClick={noop} />
-          <Row title="Selected row" state="on" kind="folder" chevron onClick={noop} />
+          <Row title="Normal document" detail="Markdown" icon={<DocumentIcon />} chevron onClick={noop} />
+          <Row title="Selected row" state="on" icon={<FolderIcon />} chevron onClick={noop} />
           <Row title="Checked row" checked onClick={noop} />
           <Row title="Waiting row" waiting onClick={noop} />
           <Row title="Accent action" action="accent" onClick={noop} />
@@ -905,7 +905,7 @@ const SPECIMENS: readonly Specimen[] = [
     render: () => (
       <div class="parts-list-box">
         <List label="Long row">
-          <Row title={LONG_NAME} detail="Updated by Alex Rivera in Regional Planning Archive" kind="document" chevron onClick={noop} />
+          <Row title={LONG_NAME} detail="Updated by Alex Rivera in Regional Planning Archive" icon={<DocumentIcon />} chevron onClick={noop} />
         </List>
       </div>
     ),

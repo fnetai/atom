@@ -273,7 +273,7 @@ The rules: how it looks UX1, UX4, UX18, UX20; its address, a reload and what end
 `ui/` the design system (tokens in `tokens.css`, `base.css`, core components in `components.tsx`:
 `Button`, `IconButton`, `BackLink`, `TopBar`, `TabBar`, `SideBar`, `List`, `Waiting`, `Section`,
 `Banner`, `Avatar`, `Pane` and `Hint` (UX20, UX21) and icons (`WaitingIcon`, `ActivityIcon`,
-`SideBarIcon`), `agent-icon.tsx` (`AgentIcon`), plus lazy-loaded `row.tsx` (`Row`, `CheckIcon`), `folder-icon.tsx` (`FolderIcon`, `DocumentIcon`, `BinIcon`, `VaultIcon`), `vault-icon.tsx` (`VaultIcon`), `sheet.tsx` (`Sheet`), `field.tsx` (`Field`),
+`SideBarIcon`), `agent-icon.tsx` (`AgentIcon`), `row.tsx` (`Row`, `CheckIcon`; in Home's entry, SH4), plus lazy-loaded `folder-icon.tsx` (`FolderIcon`, `DocumentIcon`, `BinIcon`, `VaultIcon`), `vault-icon.tsx` (`VaultIcon`), `sheet.tsx` (`Sheet`), `field.tsx` (`Field`),
 `form-controls.tsx` (`Toggle`, `RadioGroup`, `PickerField`), `empty-view.tsx` (`Empty`, `EmptyView`),
 `badge.tsx` (`Badge`: a short state, not a bar's count; `quiet`, `strong`, `notice`, `mono`, `padded`), `draft-bar.tsx` (`DraftBar`: a notice above a file with one sentence and at most one action; a failure uses `Banner`),
 `key-value.tsx` (`KeyValue`: a name and its value — `rows` for Information and Activity, `compact` for held calls; every entry takes either `label`, a trusted string, or `labelContent`, caller-rendered content, never both, and never a raw string `value`; callers isolate untrusted text, MK13), `text-diff.tsx` (`TextDiff` with `text-diff-core.ts` and `text-diff.css`: line-by-line diff in hunks with one unchanged line around each),
@@ -303,15 +303,12 @@ with `--minify` or `--production` (even with `--keep-names`, Bun's identifier mi
 shortens server function names in error stack traces, so identifiers stay unminified while
 `--splitting` keeps Home's compiled payload within SH4's 150 KiB budget and `--public-path /` keeps
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
-Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-27, as the
-compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): the page, Home's script and the stylesheet
-153,548 bytes of SH4's 153,600 (52 bytes of room); Preact and its signals about
-8.5 KB of it. What only later pages use does not stand in a module of the entry. What Home does not need on first paint is loaded lazily with what uses it: the
-non-Home views (`sign-in`, `waiting`, `waiting-stop`, `atoms`, `sites`, `activity`, `activity-agents`, `activity-run-detail`, `activity-trigger-detail`, `activity-shared`, `vault`, `vault-sheets`, `version-runs`,
+Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-29, as the
+compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): 150,338 bytes of SH4's 153,600 (3,262 free); Preact and signals ~8.5 KB. What only later pages use stays out of the entry. Lazy: non-Home views (`sign-in`, `waiting`, `waiting-stop`, `atoms`, `sites`, `activity`, `activity-agents`, `activity-run-detail`, `activity-trigger-detail`, `activity-shared`, `vault`, `vault-sheets`, `version-runs`,
 `proof-fields`, `you`, `settings`, `app-view`, `find`, and the consent sheet),
 Home's conditional lazy sections and sheets (`home-first`, `home-waiting`, `home-away`, `home-sheets`,
 `new-file-sheet`, `held-answer`, `held-copy`),
-`ui/sheet.tsx`, `ui/row.tsx`, `ui/vault-icon.tsx`, `ui/field.tsx` (with `field.css`), `ui/form-controls.tsx`, `ui/crumbs.tsx` (with `crumbs.css`), `ui/empty-view.tsx` (with `empty-view.css`), `ui/badge.tsx` (with `badge.css`), `ui/draft-bar.tsx` (with `draft-bar.css`), `ui/key-value.tsx` (with `key-value.css`), `ui/text-diff.tsx` (with `text-diff.css`), `ui/text-diff-core.ts`, `views/inspector-properties.tsx` (with `inspector-properties.css`), `bytes.ts`,
+`ui/sheet.tsx`, `ui/vault-icon.tsx`, `ui/field.tsx` (with `field.css`), `ui/form-controls.tsx`, `ui/crumbs.tsx` (with `crumbs.css`), `ui/empty-view.tsx` (with `empty-view.css`), `ui/badge.tsx` (with `badge.css`), `ui/draft-bar.tsx` (with `draft-bar.css`), `ui/key-value.tsx` (with `key-value.css`), `ui/text-diff.tsx` (with `text-diff.css`), `ui/text-diff-core.ts`, `views/inspector-properties.tsx` (with `inspector-properties.css`), `bytes.ts`,
 `ui/icons.tsx`, `ui/row-focus.ts`, `ui/segmented.tsx`, `ui/action-menu.tsx` (with `action-menu.css`), `ui/selection-bar.tsx`, `ui/split.tsx` (with `split.css`), `ui/split-drag.ts`, `ui/undo-toast.tsx`, `ui/list-detail.tsx`, `ui/agent-icon.tsx`, `ui/atoms-layout.ts`, `ui/focus.tsx` (with `focus.css`), `ui/door.tsx` (`Door`, `Command`, OW10), `focus-load.ts`, `address-routes.ts`, `first-level.ts`, `asks-more.ts`, `answer-guard.ts` (its small core, `answer-guard-core.ts`, is in Home's first script), `src/shared/agent-shown.ts`,
 `opening.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `words.ts` (door and permission words, with `common-words.ts` for Home), `webauthn.ts`,
 `vault-data.ts`, `update-data.tsx`, `live-sync.ts`, and `live-sync-apps.ts` — alongside lazy views `welcome`, `approve`, and `recovery-banners`.

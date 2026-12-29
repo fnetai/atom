@@ -429,10 +429,25 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       const graph = reaches(e.target);
       const label = `${e.source} -> ${e.target.slice(SHELL.length + 1)}`;
       for (const [targetFile, cssName] of requiredCss) {
+        // SH4: Home and home-away.tsx draw plain rows only (held below), whose rules are in components.css; parts.css has the states.
+        if (cssName === "partsCss" && e.target.endsWith(join("views", "home-away.tsx")) && targetFile.endsWith(join("ui", "row.tsx"))) continue;
         if (graph.has(targetFile) && !e.styles.includes(cssName)) missing.push(`${label} missing ${cssName}`);
       }
     }
     expect(missing).toEqual([]);
+
+    // A state of a row (checked, disabled, action...) on Home would be drawn without its look: parts.css is not loaded there.
+    const plain = ["key", "id", "liveId", "title", "detail", "below", "chevron", "icon", "tabIndex", "onClick"];
+    for (const name of ["home.tsx", "home-away.tsx"]) {
+      const src = readFileSync(join(viewsDir, name), "utf8");
+      const rows = [...src.matchAll(/^( *)<Row\n([\s\S]*?)\n\1\/>/gm)];
+      expect([name, rows.length]).toEqual([name, [...src.matchAll(/<Row\b/g)].length]);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const [, indent, body] of rows) {
+        const props = body!.split("\n").filter(l => l.startsWith(`${indent}  `) && l[indent!.length + 2] !== " ").map(l => /^ *([\w.{]+)/.exec(l)?.[1]);
+        expect([name, props.filter(p => p !== undefined && !plain.includes(p))]).toEqual([name, []]);
+      }
+    }
   });
 
   test("UX7 shared parts in src/shell/ui/ never import from src/shell/views/ or domain modules", () => {
@@ -473,8 +488,6 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       "atoms-menu.tsx": { count: 1, reason: "Move sheet Back trigger" },
       "atoms-phone.tsx": { count: 7, reason: "rows and phone bars" },
       "changes.tsx": { count: 1, reason: "move-sheet back trigger" },
-      "home-away.tsx": { count: 1, reason: "rows" },
-      "home.tsx": { count: 1, reason: "rows" },
       "inspector.tsx": { count: 1, reason: "inside-row link" },
       "vault-sheets.tsx": { count: 1, reason: "Show/Hide of a field" },
       "you.tsx": { count: 4, reason: "rows and disclosure buttons" },

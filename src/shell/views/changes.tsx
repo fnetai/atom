@@ -14,6 +14,7 @@ import { nameOf } from "../names";
 import { scrolled } from "../panes";
 import { way, type AtomSeen } from "../state";
 import { Banner, Chevron, List, Waiting } from "../ui/components";
+import { FolderIcon } from "../ui/folder-icon";
 import { Row } from "../ui/row";
 import { Field } from "../ui/field";
 import { Sheet } from "../ui/sheet";
@@ -250,9 +251,9 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
         <List label={`Folders in ${at === null ? heading : asShown(heading)}`} inset>
           {folders.map(folder =>
             folder.id === atom.id ? (
-              <Row key={folder.id} title={asShown(nameOf(folder))} detail="The one you are moving" kind="folder" disabled onClick={() => {}} />
+              <Row key={folder.id} title={asShown(nameOf(folder))} detail="The one you are moving" icon={<FolderIcon />} disabled onClick={() => {}} />
             ) : (
-              <Row key={folder.id} title={asShown(nameOf(folder))} kind="folder" chevron onClick={() => setTrail([...trail, folder])} />
+              <Row key={folder.id} title={asShown(nameOf(folder))} icon={<FolderIcon />} chevron onClick={() => setTrail([...trail, folder])} />
             ),
           )}
         </List>

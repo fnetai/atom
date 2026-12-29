@@ -1,8 +1,7 @@
-// UX10, AC10, SR9, MK6, MK8: list row component and trailing check icon, kept outside Home's entry chunk (SH4).
+// UX10, AC10, SR9, MK6, MK8: shared list row component (in Home's entry chunk, SH4) and trailing check icon.
 
 import type { ComponentChildren } from "preact";
 import { Chevron } from "./components";
-import { DocumentIcon, FolderIcon } from "./folder-icon";
 
 /** AC10: trailing check mark for checked sheet rows. */
 export function CheckIcon() {
@@ -27,7 +26,6 @@ export function Row({
   chevron,
   checked,
   state,
-  kind,
   icon,
   option,
   waiting,
@@ -47,7 +45,6 @@ export function Row({
   /** AC10: selected choice in a filter/option sheet (trailing check in `--accent-ink` + `aria-current="true"`). */
   checked?: boolean;
   state?: "on" | "focus";
-  kind?: "folder" | "document";
   icon?: ComponentChildren;
   option?: boolean;
   /** Pressed, and what it opens is still asked for: a spinner at its end (UX5, UX13). */
@@ -60,7 +57,7 @@ export function Row({
   tabIndex?: number;
   onClick: () => void;
 }) {
-  const leading = action ? null : (icon ?? (kind === "folder" ? <FolderIcon /> : kind === "document" ? <DocumentIcon /> : null));
+  const leading = action ? null : icon;
   const body = (
     <>
       {leading}

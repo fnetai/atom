@@ -2672,7 +2672,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
       expect((await adminAsk("PUT", `/api/v1/atoms/${far}/draft`, { text: "far draft", revision: 1, base: null })).status).toBe(200);
       await page!.go(`${origin}/`);
-      expect(await clickWhen(page!, `document.querySelector('[data-carry-id="${far}"]')`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('[data-live-id="carry:${far}"]')`)).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${far}" && ${rowInSight}`)).toBe(true);
     } finally {
       await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: forced.identifier }).catch(() => {});
@@ -2695,9 +2695,9 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       // 1a. From Home Carry on draft -> opens inside Explorer in Edit mode (Done + iframe focused), Back returns to Home.
       expect((await adminAsk("PUT", `/api/v1/atoms/${fileA}/draft`, { text: "alpha draft body", revision: 1, base: null })).status).toBe(200);
       await page!.go(`${origin}/`);
-      const carried = await page!.until(`document.querySelector('[data-carry-id="${fileA}"]') !== null`);
+      const carried = await page!.until(`document.querySelector('[data-live-id="carry:${fileA}"]') !== null`);
       expect(carried ? "" : await page!.evaluate<string>(`location.pathname + " " + document.querySelector(".main")?.innerText`), "Home shows the draft under Carry on").toBe("");
-      expect(await clickWhen(page!, `document.querySelector('[data-carry-id="${fileA}"]')`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('[data-live-id="carry:${fileA}"]')`)).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${fileA}" && document.querySelector(".atoms-explorer") !== null && document.querySelector(".explorer-tree-pane") !== null && !document.querySelector(".open-surface")`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
       await expectFocus(page!, `document.activeElement === document.querySelector("iframe.app-frame")`, { label: "draft opened from Home focuses editor frame" });

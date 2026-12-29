@@ -3352,17 +3352,17 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(awayCreated.status).toBe(201);
       const awayNoteId = String(awayCreated.body.id);
       await page!.go(`${origin}/`);
-      expect(await page!.until(`(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-carry-id="${carryNoteId}"]') !== null && document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ; })()`)).toBe(true);
+      expect(await page!.until(`(() => { const btns = document.querySelectorAll("[data-held-row] .home-held-actions button"); return document.querySelector('[data-live-id="carry:${carryNoteId}"]') !== null && document.querySelector('[data-live-id^="away:"]') !== null && btns[1] && btns[1].getAttribute("aria-disabled") !== "true" ; })()`)).toBe(true);
       const letFirstHomeClockGo = await holdClock(page!);
       expect(await clickWhen(page!, `document.querySelectorAll("[data-held-row] .home-held-actions button")[1]`)).toBe(true);
       expect(await page!.until(`document.querySelector(".home-held-actions button")?.getAttribute("aria-disabled") === "true"`)).toBe(true);
-      await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
+      await page!.evaluate(`document.querySelector('[data-live-id="carry:${carryNoteId}"]').click()`);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
       await page!.evaluate(`document.querySelector('[data-live-id^="away:"]').click()`);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe("/");
       await letFirstHomeClockGo();
       expect(await page!.until(`(() => { const b = document.querySelector(".home-held-actions button"); return b !== null && b.getAttribute("aria-disabled") !== "true"; })()`)).toBe(true);
-      await page!.evaluate(`document.querySelector('[data-carry-id="${carryNoteId}"]').click()`);
+      await page!.evaluate(`document.querySelector('[data-live-id="carry:${carryNoteId}"]').click()`);
       expect(await page!.until(`location.pathname === "/atoms/${carryNoteId}"`)).toBe(true);
 
       // While you were away also navigates once settled after its own post-answer pause.

@@ -42,7 +42,6 @@ interface FindItem {
   title: ComponentChildren;
   detail?: ComponentChildren;
   below?: ComponentChildren;
-  kind?: "folder" | "document";
   icon?: ComponentChildren;
   open: () => void;
 }
@@ -547,7 +546,6 @@ export function Find() {
                       title={item.title}
                       detail={item.detail}
                       below={item.below}
-                      kind={item.kind}
                       icon={item.icon}
                       state={index === safeActive ? "focus" : undefined}
                       onClick={() => choose(item)}

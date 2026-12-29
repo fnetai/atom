@@ -3880,8 +3880,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await setupFailedForward();
       await p.evaluate(`window.__f1Fail = false;`);
       expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-carry-id="${docB}"]'))`), Boolean, 5000, "F1(b) docB on Home Carry on");
-      expect(await clickWhen(p, `document.querySelector('[data-carry-id="${docB}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="carry:${docB}"]'))`), Boolean, 5000, "F1(b) docB on Home Carry on");
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="carry:${docB}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appId}/`)}))`), Boolean, 5000, "F1(b) Home opened docB");
 
       // F4 (wide): after failed Forward to B, pressing row B opens B AND clears the red failure banner.

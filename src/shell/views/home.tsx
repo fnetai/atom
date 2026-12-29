@@ -14,7 +14,8 @@ import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
 import { homeWatchedAtomIds, me, notice, openFind, pendingOpenMode } from "../state";
-import { AtomKindIcon, Banner, Button, Chevron, IconButton, List, LiveBanner, Pane, PlusIcon, Section, TopBar, Waiting } from "../ui/components";
+import { AtomKindIcon, Banner, Button, IconButton, List, LiveBanner, Pane, PlusIcon, Section, TopBar, Waiting } from "../ui/components";
+import { Row } from "../ui/row";
 import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
 import { locale, saidWhen } from "../when";
@@ -502,37 +503,30 @@ export function Home() {
                         {carryOnPart.items.map(item => {
                           const when = saidWhen(item.at);
                           return (
-                            <li class="row-item" key={item.id}>
-                              <button
-                                class="row"
-                                type="button"
-                                data-live-id={`carry:${item.id}`}
-                                data-carry-id={item.id}
-                                onClick={() => {
-                                  if (isAnswerGuarded()) return;
-                                  if (item.kind === "draft") {
-                                    pendingOpenMode.value = { id: item.id, mode: "edit", caret: "end", origin: document.activeElement };
-                                  }
-                                  go({ place: "atoms", id: item.id });
-                                }}
-                              >
-                                <AtomKindIcon kind={carryIconKind(item.type)} />
-                                <span class="row-text">
-                                  <span class="row-title">{iso(item.name)}</span>
-                                  <span class="row-detail">
-                                    {item.kind === "draft" ? (
-                                      <>
-                                        <span class="home-draft-mark">Unsaved draft</span>
-                                        {when ? ` · ${when}` : null}
-                                      </>
-                                    ) : (
-                                      `Opened${when ? ` ${when}` : ""}`
-                                    )}
-                                  </span>
-                                </span>
-                                <Chevron />
-                              </button>
-                            </li>
+                            <Row
+                              key={item.id}
+                              liveId={`carry:${item.id}`}
+                              icon={<AtomKindIcon kind={carryIconKind(item.type)} />}
+                              title={iso(item.name)}
+                              detail={
+                                item.kind === "draft" ? (
+                                  <>
+                                    <span class="home-draft-mark">Unsaved draft</span>
+                                    {when ? ` · ${when}` : null}
+                                  </>
+                                ) : (
+                                  `Opened${when ? ` ${when}` : ""}`
+                                )
+                              }
+                              chevron
+                              onClick={() => {
+                                if (isAnswerGuarded()) return;
+                                if (item.kind === "draft") {
+                                  pendingOpenMode.value = { id: item.id, mode: "edit", caret: "end", origin: document.activeElement };
+                                }
+                                go({ place: "atoms", id: item.id });
+                              }}
+                            />
                           );
                         })}
                       </List>

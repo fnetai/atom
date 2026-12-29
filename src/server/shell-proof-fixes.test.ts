@@ -366,7 +366,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         await waitUntil(async () => {
           if (await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)) return true;
           if (await page.evaluate<boolean>(`location.pathname !== "/"`)) return false;
-          const row = `document.querySelector('[data-carry-id="${longDraftId}"]')`;
+          const row = `document.querySelector('[data-live-id="carry:${longDraftId}"]')`;
           if (!(await page.evaluate<boolean>(`(${row}?.getBoundingClientRect().height ?? 0) > 0`))) return false;
           await pressMouse(page, row);
           // timer-wait: polling interval waiting for Home to unmount or iframe to appear after clicking Carry-on
@@ -1570,7 +1570,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
   test("SH11, UX12: focus handover keeps focus when user clicks elsewhere before editor-ready, and rejects untrusted editor-ready/focus-editor messages", async () => {
     // 1) User moves focus to a shell control before `editor-ready` arrives -> shell must NOT steal focus.
     await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    expect(await page.until(`document.querySelector('[data-live-id="carry:${longDraftId}"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
       window.__heldEditorReady = null;
       window.__editorReadyCount = 0;
@@ -1585,7 +1585,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     })()`);
     try {
       expect(
-        await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`),
+        await clickWhen(page, `document.querySelector('[data-live-id="carry:${longDraftId}"]')`),
       ).toBe(true);
       expect(await page.until(`window.__heldEditorReady !== null && document.querySelector('iframe[data-frame-state="shown"]') !== null`)).toBe(true);
       // Focus the non-navigating "Home" sidebar control while `editor-ready` is held.
@@ -1636,7 +1636,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // 3) E4: while a real edit focus request IS actively pending (held `editor-ready`), forged `editor-ready`
     // from a spare frame, wrong origin, or null source must NOT move focus or consume the request.
     await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    expect(await page.until(`document.querySelector('[data-live-id="carry:${longDraftId}"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
       window.__heldEditorReady2 = null;
       window.__d8Interceptor2 = (ev) => {
@@ -1648,7 +1648,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       window.addEventListener("message", window.__d8Interceptor2, true);
     })()`);
     try {
-      expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
+      expect(await clickWhen(page, `document.querySelector('[data-live-id="carry:${longDraftId}"]')`)).toBe(true);
       expect(await page.until(`window.__heldEditorReady2 !== null && document.querySelector('iframe[data-frame-state="shown"]') !== null && document.querySelector('iframe.app-frame-spare') !== null`)).toBe(true);
       const forgedWithPending = await page.evaluate<{ stayedOnBody: boolean }>(`(() => {
         if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
@@ -1686,7 +1686,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
   test("E3: pressing ⌘K while a Home Carry-on draft atom lookup is still loading keeps focus and typed text in the search field", async () => {
     await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    expect(await page.until(`document.querySelector('[data-live-id="carry:${longDraftId}"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
       window.__releaseDraftAtom = null;
       window.__iframeFocusCallsE3 = 0;
@@ -1707,7 +1707,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       };
     })()`);
     try {
-      expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
+      expect(await clickWhen(page, `document.querySelector('[data-live-id="carry:${longDraftId}"]')`)).toBe(true);
       expect(await page.until(`typeof window.__releaseDraftAtom === "function"`)).toBe(true);
       // Open search by its shortcut before GET /api/v1/atoms/<id> finishes (before requestFocusEditFrame is called!), and type into it.
       await pressFindKey(page);
@@ -1739,7 +1739,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
   test("F2: failed Home Carry-on draft opening clears pending edit focus so the next place title takes focus", async () => {
     await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    expect(await page.until(`document.querySelector('[data-live-id="carry:${longDraftId}"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
       window.__failDraftOpenF2 = true;
       const orig = window.fetch.bind(window);
@@ -1754,7 +1754,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       };
     })()`);
     try {
-      expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
+      expect(await clickWhen(page, `document.querySelector('[data-live-id="carry:${longDraftId}"]')`)).toBe(true);
       expect(await page.until(`Boolean(document.querySelector('.banner.failure'))`)).toBe(true);
       // Navigate to Settings via sidebar: its title heading MUST take focus (pending edit focus was cleared on failed open).
       expect(await clickWhen(page, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Settings")`)).toBe(true);
