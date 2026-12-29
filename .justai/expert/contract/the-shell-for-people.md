@@ -301,7 +301,7 @@ shortens server function names in error stack traces, so identifiers stay unmini
 `--splitting` keeps Home's compiled payload within SH4's 150 KiB budget and `--public-path /` keeps
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-29, as the
-compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): 150,915 bytes of SH4's 153,600 (2,685 free). What only later pages use stays out of the entry. Lazy: non-Home views (`sign-in`, `waiting`, `waiting-stop`, `atoms`, `sites`, `activity`, `activity-agents`, `activity-run-detail`, `activity-trigger-detail`, `activity-shared`, `vault`, `vault-sheets`, `version-runs`,
+compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): 152,539 bytes of SH4's 153,600 (1,061 free). What only later pages use stays out of the entry. Lazy: non-Home views (`sign-in`, `waiting`, `waiting-stop`, `atoms`, `sites`, `activity`, `activity-agents`, `activity-run-detail`, `activity-trigger-detail`, `activity-shared`, `vault`, `vault-sheets`, `version-runs`,
 `proof-fields`, `you`, `settings`, `app-view`, `find`, and the consent sheet),
 Home's conditional lazy sections and sheets (`home-first`, `home-waiting`, `home-away`, `home-sheets`,
 `new-file-sheet`, `held-answer`, `held-copy`),

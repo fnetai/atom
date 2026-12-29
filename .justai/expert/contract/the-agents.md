@@ -107,6 +107,7 @@ queries:
   - "kill switch"
   - "agent audit"
   - "You › Agents"
+  - "Who works for you"
   - "Activity › Agents"
   - "avioos agent create"
   - "avioos agent connect"
