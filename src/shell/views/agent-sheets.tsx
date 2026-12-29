@@ -20,6 +20,7 @@ import {
   type PermissionPreset,
 } from "../agent-words";
 import {
+  bumpAgentsChanged,
   createMyAgent,
   createMyAgentKey,
   patchMyAgent,
@@ -30,6 +31,7 @@ import {
   type CreatedAgentResult,
   type MintedAgentKey,
 } from "../agents-data";
+export { bumpAgentsChanged };
 import { finding, me } from "../state";
 import { Banner, Button } from "../ui/components";
 import { Field } from "../ui/field";

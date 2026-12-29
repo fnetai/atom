@@ -1,27 +1,37 @@
-// ⌘K (SC6, SC7 in the-shell-screens.md): one dialog over any view that finds places, apps and
-// atoms by their names. Arrow keys move through the list, Enter opens the chosen item, and Esc,
-// Cancel or a click outside closes the box and returns focus where it was. Nothing typed or found
-// is kept anywhere, also not in the browser.
+// ⌘K (SC6, SC7 in the-shell-screens.md): one dialog over any view that finds places, commands,
+// apps and atoms. Arrow keys move through the list, Enter opens the chosen item, and Esc, Cancel
+// or a click outside closes the box and returns focus where it was. Typing `>` shows commands only
+// with no search request. Nothing typed or found is kept anywhere, also not in the browser.
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { endFocusGone } from "../address-routes";
 import { plainShown } from "../announce";
 import { api } from "../api";
 import { askBadge } from "../asks";
+import { atomCommands } from "../commands/atom";
+import { avioosCommands, STOP_ALL_TITLE, stopAllDetail } from "../commands/avioos";
+import { GROUP_LABELS, matchesCommand, type Command, type CommandShortcut, type CommandSnapshot } from "../commands/command";
+import { createCommands } from "../commands/create";
+import { commandIcon } from "../commands/icons";
+import { viewCommands } from "../commands/view";
+import { selectionTargets, type AtomActionTarget } from "../changing";
 import { levels } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
 import { DIRECTORY, iconKindOf, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
-import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, way, type App } from "../state";
+import { atomsView, showSystemAtoms } from "../prefs";
+import { apps, atomsBin, atomsOpen, chosenApp, chosenAtom, chosenId, closeFind, focusApp, me, place, seeking, sheetOpener, stopAllOpen, takeBeforeFind, way, type App } from "../state";
 import { ActivityIcon, AtomKindIcon, AtomsIcon, Banner, Button, HomeIcon, IconButton, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { FolderIcon } from "../ui/folder-icon";
 import { Row } from "../ui/row";
 import { Empty } from "../ui/empty-view";
 import { AgentIcon } from "../ui/agent-icon";
 import { AppIcon, BinIcon, CloseIcon, VaultIcon } from "../ui/icons";
+import { finePointer } from "../ui/atoms-layout";
+import { atomsWide, rail, sideBar } from "../ui/layout";
 import { said } from "../words";
 import { asWords } from "../wording";
 
@@ -36,14 +46,30 @@ interface SearchAtom {
   passage?: string;
 }
 
+type FindGroup =
+  | "places"
+  | "commands"
+  | "actions"
+  | "apps"
+  | "atoms"
+  | "inside"
+  | "everywhere"
+  | "cmd-atom"
+  | "cmd-create"
+  | "cmd-view"
+  | "cmd-avioos";
+
 interface FindItem {
   key: string;
-  group: "places" | "actions" | "apps" | "atoms" | "inside" | "everywhere";
+  group: FindGroup;
   title: ComponentChildren;
   detail?: ComponentChildren;
   below?: ComponentChildren;
   icon?: ComponentChildren;
-  open: () => void;
+  shortcut?: CommandShortcut;
+  careful?: boolean;
+  focusMode?: "sheet" | "restore" | "own";
+  open: (opener: HTMLElement | null) => void;
 }
 
 const FOUND_WORDS: Record<SearchAtom["found"], string> = {
@@ -93,6 +119,10 @@ function foldLocal(text: string): string {
   return text.normalize("NFC").replace(/[İIı]/g, "i").toLowerCase();
 }
 
+function isMacNow(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
 /** Display name of a search result atom via `nameOf` (UX9: never an id). */
 function atomTitle(atom: SearchAtom): string {
   const parent_id = atom.path.length >= 2 ? atom.path[atom.path.length - 2]! : null;
@@ -122,11 +152,70 @@ function atomWay(atom: SearchAtom, userDirs: string | null): ComponentChildren |
   ));
 }
 
+function captureTargets(): AtomActionTarget[] {
+  if (place.value !== "atoms" || atomsBin.value || seeking.value) return [];
+  const pub = selectionTargets.value;
+  if (pub !== null && pub.length >= 2) return [...pub];
+  const target = chosenAtom.value ?? way.value.at(-1) ?? null;
+  if (target === null) return [];
+  const targetPath =
+    way.value.at(-1)?.id === target.id
+      ? way.value
+      : way.value.some(a => a.id === target.id)
+        ? way.value.slice(0, way.value.findIndex(a => a.id === target.id) + 1)
+        : [...way.value, target];
+  return [{ atom: target, path: targetPath }];
+}
+
+function captureSnapshot(): CommandSnapshot {
+  const wide = atomsWide.value;
+  return {
+    place: place.value,
+    way: way.value,
+    targets: captureTargets(),
+    chosenId: chosenId.value,
+    chosenAtom: chosenAtom.value,
+    atomsOpen: atomsOpen.value,
+    bin: atomsBin.value,
+    seeking: seeking.value,
+    wide,
+    sideBar: sideBar.value,
+    rail: rail.value,
+    inFocus: focusShown.value,
+    focusedFolder: focusShown.value ? focusedAtomOn(way.value) : null,
+    showShortcuts: wide && finePointer.value,
+    isMac: isMacNow(),
+    directory: me.value?.directory ?? null,
+    atomsView: atomsView.value,
+    showSystemAtoms: showSystemAtoms.value,
+    infoOpen: false,
+    activeAgentCount: 0,
+  };
+}
+
+function shortcutNode(shortcut: CommandShortcut | undefined): ComponentChildren | undefined {
+  if (!shortcut) return undefined;
+  return (
+    <>
+      <kbd class="find-shortcut" aria-hidden="true">
+        {shortcut.shown}
+      </kbd>
+      <span class="visually-hidden">{`, ${shortcut.spoken}`}</span>
+    </>
+  );
+}
+
 export function Find() {
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
-  // LV6: freeze the apps list while ⌘K is open so live updates never shift items under the cursor.
+  // SC7, LV6: freeze the apps list and command context when ⌘K opens so live updates never shift targets under the cursor.
   const [frozenApps, setFrozenApps] = useState<App[] | null>(() => apps.value);
+  const [snapshot] = useState<CommandSnapshot>(() => captureSnapshot());
+  const [infoOpenNow, setInfoOpenNow] = useState(false);
+  const [atomCmds, setAtomCmds] = useState<Command[]>([]);
+  const [createCmds, setCreateCmds] = useState<Command[]>([]);
+  const [commandsLoaded, setCommandsLoaded] = useState(false);
+  const [atomsHeldDone, setAtomsHeldDone] = useState(false);
   const [activeAgentCount, setActiveAgentCount] = useState<number>(0);
   const [canVault, setCanVault] = useState<boolean>(() => levels.value?.vault === true);
   const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
@@ -137,9 +226,9 @@ export function Find() {
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
-  // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none yet for these words, so the first.
+  // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none chosen.
   const [chosen, setChosen] = useState<string | null>(null);
-  // How it was chosen: with the arrow keys; as the first; or as the first of the atoms still shown of the words before, until the answer to these comes.
+  // How it was chosen: with the arrow keys; as the first non-careful item; or as the first of older atoms still shown.
   const how = useRef<"keys" | "first" | "older">("first");
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -175,6 +264,34 @@ export function Find() {
       }
     };
   }, []);
+
+  // Load atom/create commands and current Info panel state from the frozen snapshot (zero static atoms-store import).
+  useEffect(() => {
+    const who = me.value?.id ?? null;
+    let gone = false;
+    void Promise.all([
+      atomCommands(snapshot),
+      createCommands(snapshot),
+      snapshot.place === "atoms" && !snapshot.bin && !snapshot.seeking && snapshot.wide
+        ? import("../atoms-actions").then(a => a.isAtomsInfoOpen(snapshot.atomsView, snapshot.atomsOpen))
+        : Promise.resolve(false),
+    ]).then(
+      ([aList, cList, infoState]) => {
+        if (gone || me.value === null || me.value.id !== who) return;
+        setAtomCmds(aList);
+        setCreateCmds(cList);
+        setInfoOpenNow(infoState);
+        setCommandsLoaded(true);
+      },
+      () => {
+        if (gone || me.value === null || me.value.id !== who) return;
+        setCommandsLoaded(true);
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [snapshot]);
 
   // Ensure apps are loaded if the user opened ⌘K before visiting Home.
   useEffect(() => {
@@ -218,13 +335,29 @@ export function Find() {
   }, []);
 
   const trimmed = query.trim();
-  const focusedFolder = focusShown.value ? focusedAtomOn(way.value) : null;
-  const firstInId = focusedFolder?.id ?? null;
+  const commandOnly = trimmed.startsWith(">");
+  const commandQuery = commandOnly ? trimmed.slice(1).trim() : trimmed;
+  const focusedFolder = snapshot.focusedFolder;
+  const liveFocusedFolder = focusShown.value ? focusedAtomOn(way.value) : null;
+  const atomsHeld = trimmed !== "" && !commandOnly && !commandsLoaded && !atomsHeldDone;
+
+  // SC7: hold atom rows up to 500 ms after search answers if commands have not arrived yet, so late
+  // commands never push rows down under a finger tapping an atom.
+  useEffect(() => {
+    if (commandsLoaded || commandOnly || trimmed === "" || foundFor !== trimmed) {
+      setAtomsHeldDone(false);
+      return;
+    }
+    if (atomsHeldDone) return;
+    const t = setTimeout(() => setAtomsHeldDone(true), 500);
+    return () => clearTimeout(t);
+  }, [commandsLoaded, commandOnly, trimmed, foundFor, atomsHeldDone]);
+  const firstInId = liveFocusedFolder?.id ?? null;
   const [foundFolderName, setFoundFolderName] = useState<string | null>(null);
 
-  // SC7, SR11-SR13: search atoms via POST /api/v1/search after 120 ms rest, aborting any superseded request.
+  // SC7, SR11-SR13: search atoms via POST /api/v1/search after 120 ms rest, skipped entirely in `>` command-only mode.
   useEffect(() => {
-    if (trimmed === "") {
+    if (trimmed === "" || commandOnly) {
       setFoundAtoms([]);
       setFoundInside(null);
       setFoundFolderName(null);
@@ -248,7 +381,7 @@ export function Find() {
     let controller: AbortController | null = null;
     const who = me.value?.id ?? null;
     const searchFirstIn = firstInId;
-    const searchFolderName = focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : null;
+    const searchFolderName = liveFocusedFolder !== null ? plainShown(nameOf(liveFocusedFolder)) : null;
     setBusy(true);
     setError(null);
     const delay = attempt > 0 ? 0 : DEBOUNCE_MS;
@@ -294,130 +427,177 @@ export function Find() {
       clearTimeout(timer);
       controller?.abort();
     };
-  }, [trimmed, attempt, firstInId]);
+  }, [trimmed, commandOnly, attempt, firstInId]);
+
+  const viewCmds = useMemo(() => viewCommands({ ...snapshot, infoOpen: infoOpenNow }), [snapshot, infoOpenNow]);
+  const avioosCmds = useMemo(() => avioosCommands({ ...snapshot, activeAgentCount }), [snapshot, activeAgentCount]);
+  const allCommands = useMemo(() => [...atomCmds, ...createCmds, ...viewCmds, ...avioosCmds], [atomCmds, createCmds, viewCmds, avioosCmds]);
 
   const folded = foldLocal(trimmed);
   const myDir = me.value?.directory ?? null;
   const knownApps = frozenApps ?? [];
   const userDirs = foundAtoms.some(atom => atom.path.length > 1) ? userDirectoriesId() : null;
 
-  // Build flat ordered list across Places, Apps, and Atoms directly in render so `nameOf` signals re-render when resolved.
-  const items: FindItem[] = [];
-  const { findDetail } = askBadge();
-  const placeEntries: Array<{ key: string; title: string; detail?: string; icon: ComponentChildren; open: () => void }> = [
-    {
-      key: "place:home",
-      title: "Home",
-      icon: <HomeIcon />,
-      open: () => {
-        chosenApp.value = null;
-        go({ place: "home" });
+  const pushCommand = (cmd: Command, group: FindGroup) => {
+    items.push({
+      key: `cmd:${cmd.id}`,
+      group,
+      title: cmd.titleNode ?? cmd.title,
+      detail: commandOnly ? (cmd.detailNode ?? cmd.detail) : (cmd.outsideDetail ?? cmd.detailNode ?? cmd.detail),
+      icon: commandIcon(cmd.icon),
+      shortcut: snapshot.showShortcuts ? cmd.shortcut : undefined,
+      careful: cmd.careful,
+      focusMode: cmd.focusMode,
+      open: opener => {
+        void cmd.run({ opener });
       },
-    },
-    { key: "place:waiting", title: "Waiting", detail: findDetail, icon: <WaitingIcon />, open: () => go({ place: "waiting", id: null }) },
-    ...(myDir !== null ? [{ key: "place:mine", title: MY_ATOMS, icon: <FolderIcon plain />, open: () => go({ place: "atoms", id: myDir }) }] : []),
-    { key: "place:atoms", title: "Atoms", icon: <AtomsIcon />, open: () => go({ place: "atoms", id: null }) },
-    { key: "place:bin", title: "Bin", icon: <BinIcon large />, open: () => go({ place: "atoms", id: null, bin: true }) },
-    { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
-    { key: "place:activity", title: "Activity", icon: <ActivityIcon />, open: () => go({ place: "activity", tab: "runs", id: null }) },
-    ...(canVault ? [{ key: "place:vault", title: "Vault", detail: "Secrets for flows", icon: <VaultIcon plain />, open: () => go({ place: "vault", name: null }) }] : []),
-    { key: "place:settings", title: "Settings", icon: <SettingsIcon />, open: () => go({ place: "settings", entry: null }) },
-  ];
-  for (const p of placeEntries) {
-    if (folded === "" || foldLocal(p.title).includes(folded)) {
-      items.push({ key: p.key, group: "places", title: p.title, detail: p.detail, icon: p.icon, open: p.open });
+    });
+  };
+
+  // Build flat ordered list across modes:
+  // - Empty box: Places, Actions (Stop all agents), Apps
+  // - `>` prefix: wait until commandsLoaded before showing any groups or choosing anything
+  // - Words typed: Places, Commands, Apps, Atoms (or focused folder + Everywhere else)
+  const items: FindItem[] = [];
+  if (commandOnly) {
+    if (commandsLoaded) {
+      for (const cmd of allCommands) {
+        if (matchesCommand(cmd, commandQuery, true)) {
+          const g: FindGroup =
+            cmd.group === "atom" ? "cmd-atom" : cmd.group === "create" ? "cmd-create" : cmd.group === "view" ? "cmd-view" : "cmd-avioos";
+          pushCommand(cmd, g);
+        }
+      }
     }
-  }
-  if (activeAgentCount > 0) {
-    const stopTitle = "Stop all agents";
-    if (folded === "" || foldLocal(stopTitle).includes(folded)) {
-      items.push({
-        key: "action:stop-all-agents",
-        group: "actions",
-        title: stopTitle,
-        detail: activeAgentCount === 1 ? "1 active agent" : `${activeAgentCount} active agents`,
-        icon: <AgentIcon />,
+  } else {
+    const { findDetail } = askBadge();
+    const placeEntries: Array<{ key: string; title: string; detail?: string; icon: ComponentChildren; open: () => void }> = [
+      {
+        key: "place:home",
+        title: "Home",
+        icon: <HomeIcon />,
         open: () => {
-          stopAllOpen.value = true;
+          chosenApp.value = null;
+          go({ place: "home" });
         },
-      });
+      },
+      { key: "place:waiting", title: "Waiting", detail: findDetail, icon: <WaitingIcon />, open: () => go({ place: "waiting", id: null }) },
+      ...(myDir !== null ? [{ key: "place:mine", title: MY_ATOMS, icon: <FolderIcon plain />, open: () => go({ place: "atoms", id: myDir }) }] : []),
+      { key: "place:atoms", title: "Atoms", icon: <AtomsIcon />, open: () => go({ place: "atoms", id: null }) },
+      { key: "place:bin", title: "Bin", icon: <BinIcon large />, open: () => go({ place: "atoms", id: null, bin: true }) },
+      { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
+      { key: "place:activity", title: "Activity", icon: <ActivityIcon />, open: () => go({ place: "activity", tab: "runs", id: null }) },
+      ...(canVault ? [{ key: "place:vault", title: "Vault", detail: "Secrets for flows", icon: <VaultIcon plain />, open: () => go({ place: "vault", name: null }) }] : []),
+      { key: "place:settings", title: "Settings", icon: <SettingsIcon />, open: () => go({ place: "settings", entry: null }) },
+    ];
+    for (const p of placeEntries) {
+      if (folded === "" || foldLocal(p.title).includes(folded)) {
+        items.push({ key: p.key, group: "places", title: p.title, detail: p.detail, icon: p.icon, focusMode: "own", open: () => p.open() });
+      }
     }
-  }
-  for (const app of knownApps) {
-    if (folded === "" || foldLocal(app.name).includes(folded)) {
-      items.push({
-        key: `app:${app.id}`,
-        group: "apps",
-        title: asWords(app.name),
-        detail: app.scope,
-        icon: app.icon ? <img class="find-app-icon" src={app.icon} alt="" /> : <AppIcon />,
-        open: () => {
-          focusApp(app.entry ?? app.id);
-          go({ place: "settings", entry: "apps" }, {}, false);
-        },
-      });
+    if (trimmed === "") {
+      if (activeAgentCount > 0) {
+        items.push({
+          key: "action:stop-all-agents",
+          group: "actions",
+          title: STOP_ALL_TITLE,
+          detail: stopAllDetail(activeAgentCount),
+          icon: <AgentIcon />,
+          careful: true,
+          focusMode: "sheet",
+          open: opener => {
+            sheetOpener.current = opener;
+            stopAllOpen.value = true;
+          },
+        });
+      }
+    } else if (commandsLoaded) {
+      for (const cmd of allCommands) {
+        if (matchesCommand(cmd, trimmed, false)) {
+          pushCommand(cmd, "commands");
+        }
+      }
     }
-  }
-  if (trimmed !== "") {
-    const pushAtom = (atom: SearchAtom, group: "atoms" | "inside" | "everywhere") => {
-      const way = atomWay(atom, userDirs);
-      const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
-      const shownTitle = atomTitle(atom);
-      const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
-      const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;
-      items.push({
-        key: `atom:${atom.id}`,
-        group,
-        title: markTitle ? <Marked text={shownTitle} ranges={atom.matched} /> : <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
-        detail: way ? (
-          <>
-            {kindWord}
-            {" · "}
-            {way}
-          </>
-        ) : (
-          kindWord
-        ),
-        below: (
-          <>
-            <span class="visually-hidden">{` ${reason} `}</span>
-            {atom.found === "text" && atom.passage ? (
-              <span class="find-passage">
-                <Marked text={atom.passage} ranges={atom.matched} />
-              </span>
-            ) : null}
-          </>
-        ),
-        icon: <AtomKindIcon kind={iconKindOf({ id: atom.id, name: atom.name, type: atom.type })} />,
-        open: () => go({ place: "atoms", id: atom.id }),
-      });
-    };
-    if (foundInside !== null) {
-      const split = Math.max(0, Math.min(foundAtoms.length, foundInside));
-      for (const atom of foundAtoms.slice(0, split)) pushAtom(atom, "inside");
-      for (const atom of foundAtoms.slice(split)) pushAtom(atom, "everywhere");
-    } else {
-      for (const atom of foundAtoms) pushAtom(atom, "atoms");
+    for (const app of knownApps) {
+      if (folded === "" || foldLocal(app.name).includes(folded)) {
+        items.push({
+          key: `app:${app.id}`,
+          group: "apps",
+          title: asWords(app.name),
+          detail: app.scope,
+          icon: app.icon ? <img class="find-app-icon" src={app.icon} alt="" /> : <AppIcon />,
+          focusMode: "own",
+          open: () => {
+            focusApp(app.entry ?? app.id);
+            go({ place: "settings", entry: "apps" }, {}, false);
+          },
+        });
+      }
+    }
+    if (trimmed !== "" && !atomsHeld) {
+      const pushAtom = (atom: SearchAtom, group: "atoms" | "inside" | "everywhere") => {
+        const wayText = atomWay(atom, userDirs);
+        const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
+        const shownTitle = atomTitle(atom);
+        const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
+        const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;
+        items.push({
+          key: `atom:${atom.id}`,
+          group,
+          title: markTitle ? <Marked text={shownTitle} ranges={atom.matched} /> : <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
+          detail: wayText ? (
+            <>
+              {kindWord}
+              {" · "}
+              {wayText}
+            </>
+          ) : (
+            kindWord
+          ),
+          below: (
+            <>
+              <span class="visually-hidden">{` ${reason} `}</span>
+              {atom.found === "text" && atom.passage ? (
+                <span class="find-passage">
+                  <Marked text={atom.passage} ranges={atom.matched} />
+                </span>
+              ) : null}
+            </>
+          ),
+          icon: <AtomKindIcon kind={iconKindOf({ id: atom.id, name: atom.name, type: atom.type })} />,
+          focusMode: "own",
+          open: () => go({ place: "atoms", id: atom.id }),
+        });
+      };
+      if (foundInside !== null) {
+        const split = Math.max(0, Math.min(foundAtoms.length, foundInside));
+        for (const atom of foundAtoms.slice(0, split)) pushAtom(atom, "inside");
+        for (const atom of foundAtoms.slice(split)) pushAtom(atom, "everywhere");
+      } else {
+        for (const atom of foundAtoms) pushAtom(atom, "atoms");
+      }
     }
   }
 
-  // SC7: what is shown as chosen stays chosen while the list changes around it, also the first that nobody chose with a key: an
-  // answer that comes late never takes Enter from it. Only a first atom of the words typed before gives way: to the first atom
-  // of the answer to these, and to nothing else. Where the chosen item itself goes, the first is chosen.
+  // SC7: what is shown as chosen stays chosen while the list changes around it; careful items are
+  // never auto-chosen outside or inside `>`. If only careful items match, nothing is chosen and Enter does nothing.
   const isAtomGroup = (g: FindItem["group"]) => g === "atoms" || g === "inside" || g === "everywhere";
-  const placeOf = (key: string | null) => Math.max(0, items.findIndex(item => item.key === key));
+  const placeOf = (key: string | null) => (key === null ? -1 : items.findIndex(item => item.key === key));
   const safeActive = items.length > 0 ? placeOf(chosen) : -1;
   useLayoutEffect(() => {
     const answered = how.current === "older" && foundFor === trimmed;
     if (chosen !== null && !answered && items.some(item => item.key === chosen)) return;
-    const first = (answered ? items.find(item => isAtomGroup(item.group)) : undefined) ?? items[0];
+    const pickable = (item: FindItem) => !item.careful;
+    const first =
+      (answered ? items.find(item => isAtomGroup(item.group) && pickable(item)) : undefined) ??
+      items.find(pickable);
     how.current = first !== undefined && isAtomGroup(first.group) && foundFor !== trimmed ? "older" : "first";
-    if ((first?.key ?? null) !== chosen) setChosen(first?.key ?? null);
+    const nextKey = first?.key ?? null;
+    if (nextKey !== chosen) setChosen(nextKey);
   });
   const activeId = safeActive >= 0 ? optionId(items[safeActive]!) : undefined;
 
-  // Keep the chosen option in view: when another is chosen, and, where the arrow keys chose it, when others come or go before
-  // it. A list scrolled by hand while the first is chosen is not scrolled back to it.
+  // Keep the chosen option in view when another is chosen or arrow-chosen items shift.
   const shown = useRef<string | undefined>(undefined);
   useEffect(() => {
     const another = shown.current !== activeId;
@@ -426,16 +606,25 @@ export function Find() {
     document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId, safeActive]);
 
-  /** SC7: other words choose the first again. */
+  /** SC7: other words choose the first non-careful item again. */
   const chooseFirst = () => {
     how.current = "first";
     setChosen(null);
   };
 
   const choose = (item: FindItem) => {
-    navigatedRef.current = true;
+    const opener = beforeRef.current;
+    const mode = item.focusMode ?? "own";
+    if (mode === "sheet") {
+      navigatedRef.current = true;
+      sheetOpener.current = opener;
+    } else if (mode === "restore") {
+      navigatedRef.current = false;
+    } else {
+      navigatedRef.current = true;
+    }
     closeFind();
-    item.open();
+    item.open(opener);
   };
 
   const onInputKeyDown = (event: KeyboardEvent) => {
@@ -443,12 +632,18 @@ export function Find() {
       if (items.length === 0) return;
       event.preventDefault();
       how.current = "keys";
-      setChosen(key => items[(placeOf(key) + 1) % items.length]!.key);
+      setChosen(key => {
+        const cur = placeOf(key);
+        return items[cur < 0 ? 0 : (cur + 1) % items.length]!.key;
+      });
     } else if (event.key === "ArrowUp") {
       if (items.length === 0) return;
       event.preventDefault();
       how.current = "keys";
-      setChosen(key => items[(placeOf(key) - 1 + items.length) % items.length]!.key);
+      setChosen(key => {
+        const cur = placeOf(key);
+        return items[cur < 0 ? items.length - 1 : (cur - 1 + items.length) % items.length]!.key;
+      });
     } else if (event.key === "Enter") {
       if (safeActive >= 0 && items[safeActive]) {
         event.preventDefault();
@@ -457,22 +652,33 @@ export function Find() {
     }
   };
 
-  const groups: Array<{ id: FindItem["group"]; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
-  const groupDefs: ReadonlyArray<readonly [FindItem["group"], string]> =
-    foundInside !== null
+  const atomGroupLabel = atomCmds[0]?.groupTitleNode ?? atomCmds[0]?.groupTitle ?? "This atom";
+  const insideName = foundFolderName ?? (focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : null);
+  const groupDefs: ReadonlyArray<readonly [FindGroup, ComponentChildren]> = commandOnly
+    ? [
+        ["cmd-atom", atomGroupLabel],
+        ["cmd-create", GROUP_LABELS.create],
+        ["cmd-view", GROUP_LABELS.view],
+        ["cmd-avioos", GROUP_LABELS.avioos],
+      ]
+    : foundInside !== null
       ? [
           ["places", "Places"],
+          ["commands", "Commands"],
           ["actions", "Actions"],
           ["apps", "Apps"],
-          ["inside", foundFolderName ?? (focusedFolder !== null ? plainShown(nameOf(focusedFolder)) : "This folder")],
+          ["inside", insideName !== null ? <>“<bdi dir="auto">{insideName}</bdi>”</> : "This folder"],
           ["everywhere", "Everywhere else"],
         ]
       : [
           ["places", "Places"],
+          ["commands", "Commands"],
           ["actions", "Actions"],
           ["apps", "Apps"],
           ["atoms", "In Atoms"],
         ];
+
+  const groups: Array<{ id: FindGroup; label: ComponentChildren; entries: Array<{ item: FindItem; index: number }> }> = [];
   for (const [id, label] of groupDefs) {
     const entries = items.map((item, index) => ({ item, index })).filter(({ item }) => item.group === id);
     if (entries.length > 0) groups.push({ id, label, entries });
@@ -494,7 +700,7 @@ export function Find() {
               aria-expanded="true"
               aria-controls={LISTBOX_ID}
               aria-activedescendant={activeId}
-              aria-label="Search places, apps and atoms"
+              aria-label="Search places, commands, apps and atoms"
               placeholder="Search avioos…"
               maxLength={100}
               autocomplete="off"
@@ -528,6 +734,20 @@ export function Find() {
             Cancel
           </Button>
         </div>
+        {!busy && trimmed === "" && !snapshot.showShortcuts ? (
+          <div class="find-hint find-hint-touch">
+            <Button
+              kind="quiet"
+              onClick={() => {
+                chooseFirst();
+                setQuery(">");
+                inputRef.current?.focus();
+              }}
+            >
+              Commands
+            </Button>
+          </div>
+        ) : null}
         {error ? (
           <Banner tone="failure" action={error.retryable ? { label: "Try again", onClick: () => setAttempt(n => n + 1) } : undefined}>
             {error.text}
@@ -547,6 +767,7 @@ export function Find() {
                       detail={item.detail}
                       below={item.below}
                       icon={item.icon}
+                      end={shortcutNode(item.shortcut)}
                       state={index === safeActive ? "focus" : undefined}
                       onClick={() => choose(item)}
                     />
@@ -555,15 +776,22 @@ export function Find() {
               </Section>
             ))}
           </div>
-          {busy ? <Waiting label="Searching" /> : null}
-          {!busy && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
+          {busy || (trimmed !== "" && !commandsLoaded) ? (
+            <Waiting label={commandOnly ? "Loading" : "Searching"} />
+          ) : null}
+          {!busy && commandsLoaded && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
             <Empty>
-              Nothing matches “<bdi dir="auto">{plainShown(trimmed)}</bdi>”.
+              Nothing matches “<bdi dir="auto">{plainShown(commandOnly ? commandQuery : trimmed)}</bdi>”.
             </Empty>
           ) : null}
         </div>
-        {!busy && trimmed === "" ? <p class="find-hint">Type a name to search your atoms.</p> : null}
-        {!busy && (more || insideMore) ? (
+        {!busy && trimmed === "" && snapshot.showShortcuts ? (
+          <p class="find-hint">Type &gt; for commands</p>
+        ) : null}
+        {!busy && snapshot.showShortcuts && items.length > 0 && safeActive < 0 ? (
+          <p class="find-hint" role="status">Press ↓ to choose, then Enter.</p>
+        ) : null}
+        {!busy && !commandOnly && !atomsHeld && (more || insideMore) ? (
           <p class="find-hint" role="status">
             {insideMore ? "There may be more. Type more of the name." : "More matches exist — type a longer name to narrow it down."}
           </p>

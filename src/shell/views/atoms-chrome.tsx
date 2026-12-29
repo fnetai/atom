@@ -10,9 +10,7 @@ import { onSignOutClean } from "../announce";
 import {
   chosenSettled,
   contentState,
-  infoChoice,
   getFolderEntry,
-  infoOpen,
   loadMoreFolder,
   openAtom,
   pendingFocusChosen,
@@ -28,10 +26,12 @@ import {
   endSelection,
   executeDuplicate,
   executeMoveToBin,
+  isAtomsInfoOpen,
   isMacPlatform,
   openBinPlace,
   resolveActionsForTargets,
   selectedIds,
+  setAtomsInfo,
   type ResolvedActionGroup,
 } from "../atoms-actions";
 import { changingActionsWaiting, makeableIn, marked, plainShown, selectionTargets, sheetOpen, focusRow, useHeld } from "../changing";
@@ -68,7 +68,7 @@ import {
   TilesViewIcon,
   VaultIcon,
 } from "../ui/icons";
-import { finePointer, listPanelDefault } from "../ui/atoms-layout";
+import { finePointer } from "../ui/atoms-layout";
 import { atomsWide, columns } from "../ui/layout";
 import { saidWhen } from "../when";
 import { said } from "../words";
@@ -448,23 +448,7 @@ export const AtomsOptionsSheet = lazyPart<AtomsOptionsSheetProps>({
  * On Tablet (`!columns.value`), the view segments are icons.
  */
 /** Computes whether the trailing Information panel is shown for List/Tiles/Explorer/Open. */
-export function isInfoPanelOpen(): boolean {
-  if (atomsView.value === "list" && !atomsOpen.value) {
-    return infoChoice.value ?? listPanelDefault.value;
-  }
-  return infoOpen.value;
-}
-
-/** Toggles the trailing Information panel, remembering explicit close/open for List in this session. */
-export function toggleInfoPanel(): void {
-  if (atomsView.value === "list" && !atomsOpen.value) {
-    const next = !(infoChoice.value ?? listPanelDefault.value);
-    infoChoice.value = next;
-    infoOpen.value = next;
-  } else {
-    infoOpen.value = !infoOpen.value;
-  }
-}
+export const isInfoPanelOpen = (): boolean => isAtomsInfoOpen(atomsView.value, atomsOpen.value);
 
 const LazyNewItemMenu = lazyPart<{
   anchorEl: HTMLElement | null;
@@ -531,7 +515,7 @@ export function AtomsBar({
   const currentView = atomsView.value;
   const fullLabels = columns.value;
   const infoActive = infoActiveProp ?? isInfoPanelOpen();
-  const toggleInfo = onToggleInfo ?? toggleInfoPanel;
+  const toggleInfo = onToggleInfo ?? (() => setAtomsInfo(!isInfoPanelOpen(), atomsOpen.value));
   const inFocus = focusShown.value;
   const crumbs = crumbsOf(crumbsPath ?? path);
   const folderSet = activeFolderPath(path);

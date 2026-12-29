@@ -155,6 +155,8 @@ export const pendingFocusListDetail = signal<ListDetailFocus>(false);
 export const updateDot = signal(false);
 /** AG11: opens the global Stop all agents confirmation sheet (from You › Agents or ⌘K). */
 export const stopAllOpen = signal(false);
+/** SC7: opens "Connect an agent" or "New note" sheet from a ⌘K command over any view. */
+export const commandSheet = signal<"agent" | "note" | null>(null);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
 /** Where Atoms is a stack, whether the list inside a document is shown rather than its inspector (UX13). */
@@ -382,6 +384,7 @@ export function forget(): void {
   pendingFocusListDetail.value = false;
   updateDot.value = false;
   stopAllOpen.value = false;
+  commandSheet.value = null;
   inspecting.value = false;
   looking.value = false;
   opened.value = null;

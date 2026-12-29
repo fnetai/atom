@@ -436,7 +436,7 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
         everyText: document.querySelector('[aria-labelledby="find-group-everywhere"]')?.textContent ?? "",
         bodies: window.__searchBodies,
       })`);
-      expect(grouped.insideHead).toBe("Renovation");
+      expect(grouped.insideHead).toBe("“Renovation”");
       expect(grouped.insideText).toContain("Budget Plan.md");
       expect(grouped.insideText).not.toContain("Budget Shed.md");
       expect(grouped.everyHead).toBe("Everywhere else");

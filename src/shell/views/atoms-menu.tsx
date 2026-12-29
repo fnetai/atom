@@ -513,7 +513,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           atom={dlg.target.atom}
           path={dlg.target.path}
           onClose={closeOwn(dlg)}
-          afterRename={dlg.fromInspector ? undefined : id => (atomsWide.value ? focusRow(id) : focusPhoneRowDots(id))}
+          afterRename={dlg.fromCommand ? () => {} : dlg.fromInspector ? undefined : id => (atomsWide.value ? focusRow(id) : focusPhoneRowDots(id))}
         />
       ) : null}
       {dlg?.kind === "move" ? (
@@ -538,7 +538,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           done={made => {
             selectAtom(made, { parentPath: dlg.parentPath });
             marked.value = made.id;
-            focusRow(made.id);
+            if (!dlg.fromCommand) focusRow(made.id);
           }}
         />
       ) : null}

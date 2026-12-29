@@ -27,6 +27,7 @@ export function Row({
   checked,
   state,
   icon,
+  end,
   option,
   waiting,
   action,
@@ -46,6 +47,8 @@ export function Row({
   checked?: boolean;
   state?: "on" | "focus";
   icon?: ComponentChildren;
+  /** SC7: trailing element such as a keyboard shortcut hint, kept from shrinking while title truncates. */
+  end?: ComponentChildren;
   option?: boolean;
   /** Pressed, and what it opens is still asked for: a spinner at its end (UX5, UX13). */
   waiting?: boolean;
@@ -66,6 +69,7 @@ export function Row({
         {detail ? <span class="row-detail">{detail}</span> : null}
         {below}
       </span>
+      {end}
       {waiting ? <span class="spinner" aria-hidden="true" /> : checked ? <CheckIcon /> : chevron && !action ? <Chevron /> : null}
     </>
   );

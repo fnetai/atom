@@ -6,7 +6,7 @@ import { go } from "../address";
 import { DIRECTORY } from "../kinds";
 import { MY_ATOMS } from "../names";
 import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
-import { pendingOpenMode, type AtomSeen } from "../state";
+import { commandSheet, me, notice, pendingOpenMode, type AtomSeen } from "../state";
 import { ensureCss } from "../ui/css";
 import fieldCss from "../ui/field.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
@@ -71,12 +71,14 @@ export function HomeSheets({
   onClose,
   onError,
   onAgentCreated,
+  notifyAgents = false,
 }: {
   kind: "note" | "agent";
   directory: string | null;
   onClose: () => void;
   onError: (msg: string) => void;
-  onAgentCreated: () => void;
+  onAgentCreated?: () => void;
+  notifyAgents?: boolean;
 }) {
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
 
@@ -128,13 +130,33 @@ export function HomeSheets({
     <agentSheets.CreateAgentSheet
       onClose={onClose}
       onCreated={created => {
-        onAgentCreated();
+        if (notifyAgents) agentSheets.bumpAgentsChanged();
+        onAgentCreated?.();
         if (created.key !== undefined) {
           setRevealedKey({ name: created.name, token: created.key.token });
         } else {
           onClose();
         }
       }}
+    />
+  );
+}
+
+/** SC7: opens Home's lazy "New note" or "Connect an agent" sheet when chosen from ⌘K. */
+export function CommandSheet() {
+  const kind = commandSheet.value;
+  if (kind === null) return null;
+  return (
+    <HomeSheets
+      kind={kind}
+      directory={me.value?.directory ?? null}
+      onClose={() => {
+        commandSheet.value = null;
+      }}
+      onError={msg => {
+        notice.value = { text: msg, tone: "failure" };
+      }}
+      notifyAgents
     />
   );
 }

@@ -12,13 +12,13 @@ import { api } from "../api";
 import { askBadge } from "../asks";
 import { focusHead, focusLoading, focusShown } from "../focus";
 import { signOut, start } from "../session";
-import { asking, atomsBin, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
+import { asking, atomsBin, atomsOpen, chosenApp, closeFind, commandSheet, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, Pane, PersonIcon, SideBar, SitesIcon, TabBar, TopBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
 import { visibleChars } from "../../shared/shown";
 import { lazyPart } from "../lazy-part";
 import { chunkFailureMessage, classifyChunkFailure, reloadAfterUpdate, UPDATED_MESSAGE, updateReloadBusy, updateReloadError, updateReloadNeeded } from "../stale-build";
-import { chooseRail, rail, sideBar } from "../ui/layout";
+import { rail, sideBar, toggleRail } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
 import "./shell.css";
@@ -117,7 +117,7 @@ const You = lazyView(
 );
 const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [...ldCss, settingsCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
-const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, findCss], "quiet");
+const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, actionMenuCss, findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
 const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent), [sheetCss, consentCss]);
 /** AG11: global Stop all agents confirmation sheet, loaded only when opened. */
@@ -127,6 +127,18 @@ const StopAllAgents = lazyView(
   "quiet",
   () => {
     stopAllOpen.value = false;
+    void classifyChunkFailure().then(k => {
+      if (k !== "signed_out" && k !== "updated") notice.value = { text: chunkFailureMessage(k), tone: "failure" };
+    });
+  },
+);
+/** SC7: lazy command-opened "New note" / "Connect an agent" sheet (0 extra bytes in Home). */
+const CommandSheetView = lazyView(
+  () => import("./home-sheets").then(m => m.CommandSheet),
+  [sheetCss, fieldCss, formControlsCss, partsCss, newFileSheetCss],
+  "quiet",
+  () => {
+    commandSheet.value = null;
     void classifyChunkFailure().then(k => {
       if (k !== "signed_out" && k !== "updated") notice.value = { text: chunkFailureMessage(k), tone: "failure" };
     });
@@ -155,11 +167,6 @@ function isS(event: KeyboardEvent): boolean {
 /** FL2: layout-safe `.` key match for `⌘⇧.` (US QWERTY emits `">"` with Shift, code `"Period"`). */
 function isPeriod(event: KeyboardEvent): boolean {
   return event.key === "." || event.key === ">" || event.code === "Period";
-}
-
-/** UX21: the side bar a rail, or whole again; the focus stays on the button, its name now the other. */
-function toggleRail(): void {
-  chooseRail(!rail.value);
 }
 
 export function Shell() {
@@ -209,6 +216,7 @@ export function Shell() {
     return () => ctrl.abort();
   }, [adminId]);
   const prevModal = useRef(false);
+  const shellCapturedOpener = useRef<Element | null>(null);
   let screen: ComponentChildren;
   // UX5: until Atom has said who is signed in, neither the way to sign in nor a view: waiting, after
   // 100 ms; and where Atom cannot be reached, that, with a way to try again.
@@ -278,11 +286,22 @@ export function Shell() {
     );
   const ask = asking.value;
   const modal = ask !== null || finding.value;
-  const sheetModal = modal || stopAllOpen.value;
-  // Capture the opener synchronously during render BEFORE Preact commits `inert={true}` to `.shell`.
+  const sheetModal = modal || stopAllOpen.value || commandSheet.value !== null;
+  // Capture the opener synchronously during render BEFORE Preact commits `inert={true}` to `.shell`,
+  // without overwriting or clearing an opener explicitly handed off (e.g. from a ⌘K command).
   if (sheetModal !== prevModal.current) {
     prevModal.current = sheetModal;
-    sheetOpener.current = sheetModal && typeof document !== "undefined" ? document.activeElement : null;
+    if (sheetModal) {
+      if (sheetOpener.current === null && typeof document !== "undefined") {
+        shellCapturedOpener.current = document.activeElement;
+        sheetOpener.current = shellCapturedOpener.current;
+      } else {
+        shellCapturedOpener.current = null;
+      }
+    } else if (sheetOpener.current === shellCapturedOpener.current) {
+      sheetOpener.current = null;
+      shellCapturedOpener.current = null;
+    }
   }
   screen = (
     <>
@@ -343,6 +362,7 @@ export function Shell() {
       {ask !== null ? <Consent key={`${ask.app.id}:${ask.atom.id}`} {...ask} /> : null}
       {finding.value ? <Find /> : null}
       {stopAllOpen.value ? <StopAllAgents /> : null}
+      {commandSheet.value !== null ? <CommandSheetView /> : null}
     </>
   );
   }
