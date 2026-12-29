@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { SHELL_BUILD } from "./shell/files";
-import { Coalescer, parse4429WaitMs, WatchBudget } from "../shell/coalesce";
+import { Coalescer } from "../shell/coalesce";
+import { parse4429WaitMs, WatchBudget } from "../shell/watch-budget";
 import { appGone, LIVE_PAUSED, SAID, VIEW_GONE } from "../shell/words";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
@@ -3253,6 +3254,112 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       );
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${parent}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("SH4 LV8: stale build on lazy live-transport chunk shows SH22 Reload banner and never .live-banner", async () => {
+    const built = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../shell/index.html")],
+      ...SHELL_BUILD,
+      metafile: true,
+    });
+    expect(built.success).toBe(true);
+    const transportChunk = Object.entries(built.metafile!.outputs).find(
+      ([k, v]) => k.endsWith(".js") && Object.keys(v.inputs ?? {}).some(i => i.endsWith("src/shell/live-transport.ts")),
+    )?.[0];
+    expect(transportChunk).toBeDefined();
+    const transportUrl = `${origin}/${transportChunk!.replace(/^\.\//, "")}`;
+
+    const user = await makeTestUser("lv-transport-stale");
+    const p = await openTrackedPage();
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await p.send("Network.enable");
+      await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p.send("Network.setBlockedURLs", { urls: [transportUrl] });
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const origFetch = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url === "/" || url === location.origin + "/") {
+              return Promise.resolve(new Response('<!doctype html><html><head><script type="module" src="/chunk-newbuild.js"></script></head><body></body></html>', {
+                status: 200,
+                headers: { "content-type": "text/html; charset=utf-8" },
+              }));
+            }
+            return origFetch(input, init);
+          };
+        })()`,
+      });
+      await p.go(`${origin}/`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector(".shell-update-banner"))`),
+        Boolean,
+        6000,
+        "SH22 Reload banner shown on stale live-transport chunk",
+      );
+      const check = await p.evaluate<{ banner: string; reloadBtn: boolean; liveBanner: boolean }>(`({
+        banner: document.querySelector(".shell-update-banner")?.textContent ?? "",
+        reloadBtn: [...document.querySelectorAll(".shell-update-banner button")].some(b => b.textContent?.trim() === "Reload"),
+        liveBanner: Boolean(document.querySelector(".live-banner")),
+      })`);
+      expect(check.banner).toContain("avioos was updated. Reload to go on.");
+      expect(check.reloadBtn).toBe(true);
+      expect(check.liveBanner).toBe(false);
+    } finally {
+      await p.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
+      await p.close();
+    }
+  }, 60_000);
+
+  test("SH4 LV8: blocked live-transport chunk recovers when unblocked and online fires, delivering live updates", async () => {
+    const built = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../shell/index.html")],
+      ...SHELL_BUILD,
+      metafile: true,
+    });
+    expect(built.success).toBe(true);
+    const transportChunk = Object.entries(built.metafile!.outputs).find(
+      ([k, v]) => k.endsWith(".js") && Object.keys(v.inputs ?? {}).some(i => i.endsWith("src/shell/live-transport.ts")),
+    )?.[0];
+    expect(transportChunk).toBeDefined();
+    const transportUrl = `${origin}/${transportChunk!.replace(/^\.\//, "")}`;
+
+    const user = await makeTestUser("lv-transport-recover");
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "RecoverBox", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Initial.md", type: "atom.file.markdown", text: "hi\n" } });
+
+    const p = await openTrackedPage();
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await p.send("Network.enable");
+      await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p.send("Network.setBlockedURLs", { urls: [transportUrl] });
+
+      const watchBefore = atom!.watch.watchCount;
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`document.body.textContent?.includes("Initial.md") === true`), Boolean, 5000, "Initial.md rendered");
+      expect(atom!.watch.watchCount).toBe(watchBefore);
+
+      // Unblock chunk and fire `online` -> transport loads, connects, and delivers live rename.
+      await p.send("Network.setBlockedURLs", { urls: [] });
+      await p.evaluate(`window.dispatchEvent(new Event("online"))`);
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBefore, 5000, "live transport connected after unblock");
+
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "AfterRecover.md", type: "atom.file.markdown", text: "ok\n" } });
+      await waitFor(
+        () => p.evaluate<boolean>(`document.body.textContent?.includes("AfterRecover.md") === true`),
+        Boolean,
+        6000,
+        "AfterRecover.md delivered live after recovery",
+      );
+    } finally {
+      await p.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
       await p.close();
     }
   }, 60_000);

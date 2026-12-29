@@ -1,16 +1,16 @@
-// LV1 to LV4, LV6, LV7, LV8 (the-live-updates.md): the shell's single WebSocket client on
-// `GET /api/v1/watch`, reactive watched-set updates, per-resource refresh coalescing with a 250 ms
-// minimum gap, exponential backoff with jitter, 30-second hidden-tab pause, 30-second silent
-// disconnect grace period, and focus recovery when a focused row disappears.
+// LV1 to LV4, LV6, LV7, LV8 (the-live-updates.md): small static live-updates facade kept in the
+// Home entry chunk. The WebSocket transport and WatchBudget live in `live-transport.ts` and
+// `watch-budget.ts` (loaded lazily after sign-in, SH4).
 
-import { effect, signal } from "@preact/signals";
+import { signal } from "@preact/signals";
 import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { api, currentGuard } from "./api";
-import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget } from "./coalesce";
+import { currentGuard } from "./api";
+import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, sameAtom } from "./coalesce";
+import { checkSessionPassive, classifyChunkFailure } from "./stale-build";
 import { adoptPendingEditOrigin, asking, chosenId, findViewTitle, gatewayId, hasPendingEditFocus, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
 
-export { Coalescer, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget };
+export { Coalescer, nextSurvivingId, sameAtom };
 
 export interface WatchPayload {
   atoms?: string[];
@@ -25,39 +25,26 @@ export type LiveNotice =
   | { kind: "changed"; atoms?: string[]; subtrees?: string[]; roots?: boolean; apps?: boolean; asks?: boolean; activity?: boolean }
   | { kind: "reset" };
 
+export type LiveTransportModule = Pick<typeof import("./live-transport"), "startTransport" | "stopTransport" | "retryTransport">;
+
+export interface StartLiveOptions {
+  loader?: () => Promise<LiveTransportModule>;
+  classify?: typeof classifyChunkFailure;
+  now?: () => number;
+  backoffMs?: readonly number[];
+  pausedMs?: number;
+}
+
 /** LV8: true when a visible tab has been disconnected past 30 seconds or stopped permanently (4400/4403/1009). */
 export const livePaused = signal(false);
 /** LV7, LV10: atoms included in the most recent `{ watch }` frame actually sent on this session (`null` before first send). */
 export const sentWatchedAtoms = signal<ReadonlySet<string> | null>(null);
 
-const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
-const HIDDEN_CLOSE_MS = 30_000;
-const PAUSED_BANNER_MS = 30_000;
-const WATCH_REST_MS = 150;
-const LATE_FIRST_READY_MS = 1_000;
+export const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
+export const PAUSED_BANNER_MS = 30_000;
+export const WATCH_REST_MS = 150;
 const MAX_ATOMS = 32;
 const MAX_SUBTREES = 4;
-
-const coalescer = new Coalescer();
-const listeners = new Set<(notice: LiveNotice) => void>();
-const reconnectListeners = new Set<(reconnect: boolean) => void>();
-
-/** Subscribes to incoming live invalidation notices (`changed` and `reset`). */
-export function onLiveNotice(listener: (notice: LiveNotice) => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** AS10, AS14, AC12: subscribes to WebSocket open/reconnect acks (`reconnect === true` on reconnect, `false` on initial open). */
-export function onLiveReconnect(listener: (reconnect: boolean) => void): () => void {
-  reconnectListeners.add(listener);
-  return () => reconnectListeners.delete(listener);
-}
-
-/** Schedules a coalesced passive refresh for `key` (at most 1 in flight, >= 250 ms gap, LV6). */
-export function scheduleRefresh(key: string, run: () => Promise<void>): void {
-  coalescer.schedule(key, run, MIN_REFRESH_GAP_MS);
-}
 
 /** Computes the current watched set from shell signals (LV3, LV6, LV7). */
 export function computeWatch(): WatchPayload {
@@ -119,541 +106,326 @@ export function computeWatch(): WatchPayload {
   return payload;
 }
 
-function watchSignature(w: WatchPayload): string {
-  const a = w.atoms ? [...w.atoms].sort().join(",") : "";
-  const s = w.subtrees ? [...w.subtrees].sort().join(",") : "";
-  return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}|${w.asks ? 1 : 0}|${w.activity ? 1 : 0}`;
+/** Monotonic millisecond clock so backward wall-clock steps never stall budgets or reconnect timers. */
+export const monoNow = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+const coalescer = new Coalescer();
+const listeners = new Set<(notice: LiveNotice) => void>();
+const reconnectListeners = new Set<(reconnect: boolean) => void>();
+
+/** Subscribes to incoming live invalidation notices (`changed` and `reset`). */
+export function onLiveNotice(listener: (notice: LiveNotice) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
 }
 
-function structuralSignature(): string {
-  const open = opened.value;
-  const ask = asking.value;
-  const view = place.value;
-  const wayIds = way.value.map(a => a.id).join(",");
-  const standaloneOpen = open !== null && open.embedded !== true ? open.atom.id : "";
-  return `${view}|${wayIds}|${gatewayId.value ?? ""}|${site.value?.id ?? ""}|${standaloneOpen}|${ask?.atom.id ?? ""}`;
+/** AS10, AS14, AC12: subscribes to WebSocket open/reconnect acks (`reconnect === true` on reconnect, `false` on initial open). */
+export function onLiveReconnect(listener: (reconnect: boolean) => void): () => void {
+  reconnectListeners.add(listener);
+  return () => reconnectListeners.delete(listener);
 }
 
-let active = false;
-let gen = 0;
-let hasConnectedOnce = false;
-let awaitingReconnectAck = false;
-let currentWs: WebSocket | null = null;
-let firstFrameSent = false;
-let lastSentSig = "";
-let lastSentStructSig = "";
-let lastCursor: string | null = null;
-let backoffIndex = 0;
-let permanentStop = false;
-let checkingAuth = false;
-let authAbort: AbortController | null = null;
-let disconnectedAt: number | null = null;
-let rateLimitUntil = 0;
+/** Delivers a live notice from the lazy transport to all current subscribers. */
+export function emitLiveNotice(notice: LiveNotice): void {
+  for (const listener of [...listeners]) listener(notice);
+}
+
+/** Delivers an open/reconnect acknowledgement from the lazy transport to all current subscribers. */
+export function emitLiveReconnect(reconnect: boolean): void {
+  for (const listener of [...reconnectListeners]) listener(reconnect);
+}
+
+/** Schedules a coalesced passive refresh for `key` (at most 1 in flight, >= 250 ms gap, LV6). */
+export function scheduleRefresh(key: string, run: () => Promise<void>): void {
+  coalescer.schedule(key, run, MIN_REFRESH_GAP_MS);
+}
+
 let firstReadAt: number | null = null;
 let deferRepeatUntil = 0;
-const watchBudget = new WatchBudget();
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
-let pausedTimer: ReturnType<typeof setTimeout> | null = null;
-let watchUpdateTimer: ReturnType<typeof setTimeout> | null = null;
-let disposeWatchEffect: (() => void) | null = null;
-let onRemoteSignOut: (() => void) | null = null;
-let latestWatch: WatchPayload = {};
-
-/** Monotonic millisecond clock so backward wall-clock steps never stall budgets or reconnect timers. */
-const monoNow = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /** LV8: records when the page's initial signed-in read started so a late first `ready` triggers one quiet `reset`. */
-export function noteFirstRead(): void {
-  if (firstReadAt === null) firstReadAt = monoNow();
+export function noteFirstRead(now: () => number = monoNow): void {
+  if (firstReadAt === null) firstReadAt = now();
 }
 
 /** LV10: marks a repeating arrow navigation step so Columns folder walks wait for the trailing 150 ms rest. */
 export function markKeyRepeatNavigation(): void {
   deferRepeatUntil = monoNow() + WATCH_REST_MS;
 }
-let latestSig = "";
-let latestStructSig = "";
 
-function clearTimers(): void {
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-  if (hiddenTimer !== null) {
-    clearTimeout(hiddenTimer);
-    hiddenTimer = null;
-  }
-  if (pausedTimer !== null) {
-    clearTimeout(pausedTimer);
-    pausedTimer = null;
-  }
-  if (watchUpdateTimer !== null) {
-    clearTimeout(watchUpdateTimer);
-    watchUpdateTimer = null;
+export function readFirstReadAt(): number | null {
+  return firstReadAt;
+}
+
+export function readDeferRepeatUntil(): number {
+  return deferRepeatUntil;
+}
+
+type PreloadOutcome = { ok: true; mod: LiveTransportModule } | { ok: false };
+
+let active = false;
+let gen = 0;
+let attemptGen = 0;
+let remoteSignOutFn: (() => void) | null = null;
+let sessionOpts: StartLiveOptions | undefined;
+let cachedTransport: LiveTransportModule | null = null;
+let activeTransport: LiveTransportModule | null = null;
+let preloadResult: Promise<PreloadOutcome> | null = null;
+let loadStoppedForUpdate = false;
+let loadBackoffIndex = 0;
+let loadDisconnectedAt: number | null = null;
+let loadRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let loadTickTimer: ReturnType<typeof setTimeout> | null = null;
+let loadListenersAttached = false;
+
+const loadClock = (): number => (sessionOpts?.now ?? monoNow)();
+const isHidden = (): boolean => typeof document !== "undefined" && document.visibilityState === "hidden";
+
+function clearRetry(): void {
+  if (loadRetryTimer !== null) {
+    clearTimeout(loadRetryTimer);
+    loadRetryTimer = null;
   }
 }
 
-function closeSocket(code = 1000): void {
-  if (watchUpdateTimer !== null) {
-    clearTimeout(watchUpdateTimer);
-    watchUpdateTimer = null;
-  }
-  const ws = currentWs;
-  currentWs = null;
-  firstFrameSent = false;
-  lastSentSig = "";
-  lastSentStructSig = "";
-  awaitingReconnectAck = hasConnectedOnce;
-  if (ws !== null) {
-    try {
-      ws.close(code);
-    } catch {
-      // Ignore already-closed socket errors.
-    }
+function clearTick(): void {
+  if (loadTickTimer !== null) {
+    clearTimeout(loadTickTimer);
+    loadTickTimer = null;
   }
 }
 
-function armPausedBannerTimer(): void {
-  if (!active || livePaused.value || pausedTimer !== null || disconnectedAt === null) return;
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  const remaining = Math.max(0, PAUSED_BANNER_MS - (monoNow() - disconnectedAt));
-  pausedTimer = setTimeout(() => {
-    pausedTimer = null;
-    if (!active || currentWs !== null && currentWs.readyState === WebSocket.OPEN) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    if (disconnectedAt !== null || permanentStop) livePaused.value = true;
-  }, remaining);
+function clearLoadTimers(): void {
+  clearRetry();
+  clearTick();
 }
 
-function scheduleReconnectDelay(delay: number): void {
-  if (!active || permanentStop || reconnectTimer !== null) return;
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  const myGen = gen;
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    if (gen !== myGen || !active) return;
-    connect();
-  }, delay);
-}
-
-function nextBackoffDelay(): number {
-  const base = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
-  backoffIndex++;
+function nextLoadBackoffDelay(): number {
+  const table = sessionOpts?.backoffMs ?? BACKOFF_MS;
+  const base = table[Math.min(loadBackoffIndex, table.length - 1)]!;
+  loadBackoffIndex++;
   // LV8: exponential backoff with ±25% jitter (1s, 2s, 4s, 8s, 16s, capped at 30s).
   return Math.round(base * (0.75 + Math.random() * 0.5));
 }
 
-function scheduleReconnect(): void {
-  if (!active || permanentStop || reconnectTimer !== null) return;
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  scheduleReconnectDelay(nextBackoffDelay());
-}
-
-function handleTransientDisconnect(): void {
-  if (!active || permanentStop) return;
-  if (disconnectedAt === null) disconnectedAt = monoNow();
-  armPausedBannerTimer();
-  scheduleReconnect();
-}
-
-function connect(): void {
-  if (!active || permanentStop || checkingAuth || currentWs !== null) return;
-  if (me.value === null || currentGuard() === null) return;
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  if (typeof WebSocket === "undefined") return;
-
-  const myGen = gen;
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const url = `${proto}//${location.host}/api/v1/watch`;
-
-  let ws: WebSocket;
-  try {
-    ws = new WebSocket(url);
-  } catch {
-    handleTransientDisconnect();
-    return;
-  }
-  currentWs = ws;
-  firstFrameSent = false;
-  lastSentSig = "";
-  lastSentStructSig = "";
-  awaitingReconnectAck = hasConnectedOnce;
-
-  ws.onopen = () => {
-    if (gen !== myGen || currentWs !== ws || !active) {
-      try {
-        ws.close(1000);
-      } catch {
-        // Ignore.
-      }
-      return;
-    }
-    const guard = currentGuard();
-    if (guard === null) {
-      closeSocket(1000);
-      return;
-    }
-    const frame: Record<string, unknown> = { guard, watch: latestWatch };
-    if (lastCursor !== null) frame.after = lastCursor;
-    try {
-      ws.send(JSON.stringify(frame));
-      watchBudget.recordSend(monoNow());
-      firstFrameSent = true;
-      lastSentSig = latestSig;
-      lastSentStructSig = latestStructSig;
-      sentWatchedAtoms.value = new Set(latestWatch.atoms ?? []);
-    } catch {
-      closeSocket(1000);
-      handleTransientDisconnect();
-    }
-  };
-
-  ws.onmessage = event => {
-    if (gen !== myGen || currentWs !== ws || !active) return;
-    if (typeof event.data !== "string") return;
-    let msg: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(event.data);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-      msg = parsed as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    const kind = msg.kind;
-    if (kind !== "ready" && kind !== "changed" && kind !== "reset") return;
-    const hadCursor = lastCursor !== null;
-    if (typeof msg.cursor === "string") lastCursor = msg.cursor;
-    // LV8: reset backoff, rate-limit cooldown, and paused banner only once ready/changed/reset is received.
-    backoffIndex = 0;
-    rateLimitUntil = 0;
-    disconnectedAt = null;
-    if (pausedTimer !== null) {
-      clearTimeout(pausedTimer);
-      pausedTimer = null;
-    }
-    livePaused.value = false;
-
-    const wasReconnectAck = awaitingReconnectAck;
-    const firstConnect = !hasConnectedOnce;
-    awaitingReconnectAck = false;
-    hasConnectedOnce = true;
-
-    if (kind === "changed") {
-      const notice: LiveNotice = {
-        kind: "changed",
-        ...(Array.isArray(msg.atoms) ? { atoms: msg.atoms as string[] } : {}),
-        ...(Array.isArray(msg.subtrees) ? { subtrees: msg.subtrees as string[] } : {}),
-        ...(msg.roots === true ? { roots: true } : {}),
-        ...(msg.apps === true ? { apps: true } : {}),
-        ...(msg.asks === true ? { asks: true } : {}),
-        ...(msg.activity === true ? { activity: true } : {}),
-      };
-      for (const listener of [...listeners]) listener(notice);
-      // AS10, AS14, AC6, AC12: `runs` and `firings` are never replayed in `after`, so reconnects catching up on other changes also refresh asks/activity.
-      if (wasReconnectAck && (msg.asks !== true || msg.activity !== true)) {
-        for (const listener of [...reconnectListeners]) listener(true);
-      }
-    } else if (kind === "reset") {
-      const notice: LiveNotice = { kind: "reset" };
-      for (const listener of [...listeners]) listener(notice);
-    } else if (kind === "ready") {
-      // LV8: if the page's first `ready` arrives > ~1 s after its first read with no cursor yet,
-      // emit one quiet `reset` so views re-read anything missed before the watch began.
-      if (firstConnect && !hadCursor && firstReadAt !== null && monoNow() - firstReadAt > LATE_FIRST_READY_MS) {
-        const notice: LiveNotice = { kind: "reset" };
-        for (const listener of [...listeners]) listener(notice);
-      } else if (wasReconnectAck || (firstConnect && place.value === "activity")) {
-        // AS10, AS14, AC6, AC12: refresh on reconnect `ready` (and initial WS open when Activity is active).
-        for (const listener of [...reconnectListeners]) listener(wasReconnectAck);
-      }
-    }
-  };
-
-  ws.onclose = event => {
-    if (gen !== myGen || currentWs !== ws) return;
-    currentWs = null;
-    firstFrameSent = false;
-    lastSentSig = "";
-    if (!active) return;
-
-    const code = event.code;
-    // LV7, LV8: 4401 means the session ended — sign out immediately and never reconnect.
-    if (code === 4401) {
-      const signOutCb = onRemoteSignOut;
+function askSession(myGen: number): void {
+  if (gen !== myGen || !active || activeTransport !== null || isHidden()) return;
+  void checkSessionPassive().then(res => {
+    if (gen === myGen && active && activeTransport === null && (res === "signed_out" || me.value === null)) {
       stopLive();
-      signOutCb?.();
-      return;
     }
-    // LV8: protocol/guard/oversize errors stop permanently and show the calm paused banner.
-    if (code === 4400 || code === 4403 || code === 1009) {
-      permanentStop = true;
-      if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
+  });
+}
+
+function armLoadTick(myGen: number): void {
+  if (loadTickTimer !== null || gen !== myGen || !active || activeTransport !== null || isHidden()) return;
+  const ms = sessionOpts?.pausedMs ?? PAUSED_BANNER_MS;
+  const wait = loadStoppedForUpdate || livePaused.value || loadDisconnectedAt === null ? ms : Math.max(0, ms - (loadClock() - loadDisconnectedAt));
+  loadTickTimer = setTimeout(() => {
+    loadTickTimer = null;
+    if (gen !== myGen || !active || activeTransport !== null || isHidden()) return;
+    if (!loadStoppedForUpdate && loadDisconnectedAt !== null && loadClock() - loadDisconnectedAt >= ms) {
       livePaused.value = true;
-      return;
     }
-    // LV8: browsers report HTTP 401 upgrade refusal as 1006 — check /api/v1/me passively first.
-    if (code === 1006) {
-      // Start the 30-second visible-disconnect timer immediately so a blackholed /api/v1/me never delays LIVE_PAUSED.
-      if (disconnectedAt === null && (typeof document === "undefined" || document.visibilityState === "visible")) {
-        disconnectedAt = monoNow();
-        armPausedBannerTimer();
-      }
-      checkingAuth = true;
-      authAbort?.abort();
-      const ctrl = new AbortController();
-      authAbort = ctrl;
-      const expectedUser = me.value?.id ?? null;
-      void api<{ guest?: boolean; user?: { id?: string } }>("/api/v1/me", { passive: true, signal: ctrl.signal })
-        .then(res => {
-          if (gen !== myGen || !active || ctrl.signal.aborted) return;
-          checkingAuth = false;
-          authAbort = null;
-          if (
-            res.status === 401 ||
-            (res.ok && res.data?.guest === true) ||
-            (res.ok && res.data?.user?.id !== undefined && expectedUser !== null && res.data.user.id !== expectedUser)
-          ) {
-            const signOutCb = onRemoteSignOut;
-            stopLive();
-            signOutCb?.();
-            return;
-          }
-          handleTransientDisconnect();
-        })
-        .catch(() => {
-          if (gen !== myGen || !active || ctrl.signal.aborted) return;
-          checkingAuth = false;
-          authAbort = null;
-          handleTransientDisconnect();
-        });
-      return;
-    }
-    // LV8: on a watch-rate 4429, wait until the rate-limit window has room (plus positive jitter
-    // for multi-tab fairness) instead of guessing 1 s, 2 s, 4 s. Do not suppress `disconnectedAt`
-    // so sustained > 30 s starvation still surfaces LIVE_PAUSED.
-    if (code === 4429) {
-      const reason = typeof event.reason === "string" ? event.reason : "";
-      const hintedMs = parse4429WaitMs(reason);
-      if (hintedMs !== null || reason.startsWith("watch rate limit")) {
-        const now = monoNow();
-        const baseWait = hintedMs ?? watchBudget.localWindowWaitMs(now);
-        const delay = Math.max(nextBackoffDelay(), baseWait + Math.round(Math.random() * 1_000));
-        rateLimitUntil = now + delay;
-        if (disconnectedAt === null) disconnectedAt = now;
-        armPausedBannerTimer();
-        scheduleReconnectDelay(delay);
-        return;
-      }
-    }
-    handleTransientDisconnect();
-  };
+    askSession(myGen);
+    armLoadTick(myGen);
+  }, wait);
 }
 
-function abortAuthCheck(): void {
-  if (authAbort !== null) {
-    authAbort.abort();
-    authAbort = null;
+function loadWake(): void {
+  if (!active || activeTransport !== null || isHidden()) return;
+  if (!loadStoppedForUpdate) {
+    clearRetry();
+    attemptLoad(gen, ++attemptGen);
   }
-  checkingAuth = false;
+  askSession(gen);
+  armLoadTick(gen);
 }
 
-function onOnline(): void {
-  if (!active || permanentStop) return;
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  abortAuthCheck();
-  if (currentWs !== null) return;
-  if (monoNow() < rateLimitUntil) return;
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-  connect();
-}
-
-function onVisibilityChange(): void {
-  if (!active) return;
+function loadOnVisibilityChange(): void {
+  if (!active || activeTransport !== null) return;
   if (document.visibilityState === "hidden") {
-    if (pausedTimer !== null) {
-      clearTimeout(pausedTimer);
-      pausedTimer = null;
-    }
-    // LV8: the 30-second disconnect grace applies only while the tab is visible; reset so returning never flashes LIVE_PAUSED.
-    disconnectedAt = null;
-    if (hiddenTimer === null) {
-      const myGen = gen;
-      hiddenTimer = setTimeout(() => {
-        hiddenTimer = null;
-        if (gen !== myGen || !active || document.visibilityState !== "hidden") return;
-        // LV8: close socket and cancel pending reconnect after 30 s hidden; keep lastCursor for return.
-        abortAuthCheck();
-        if (reconnectTimer !== null) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
-        closeSocket(1000);
-      }, HIDDEN_CLOSE_MS);
-    }
+    clearLoadTimers();
+    loadDisconnectedAt = null;
     return;
   }
-  // Tab became visible again.
-  if (hiddenTimer !== null) {
-    clearTimeout(hiddenTimer);
-    hiddenTimer = null;
+  loadWake();
+}
+
+function attachLoadListeners(): void {
+  if (loadListenersAttached) return;
+  loadListenersAttached = true;
+  if (typeof window !== "undefined") window.addEventListener("online", loadWake);
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", loadOnVisibilityChange);
+}
+
+function detachLoadListeners(): void {
+  if (!loadListenersAttached) return;
+  loadListenersAttached = false;
+  if (typeof window !== "undefined") window.removeEventListener("online", loadWake);
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange", loadOnVisibilityChange);
+}
+
+function startLoadedTransport(mod: LiveTransportModule): void {
+  const handoffDisconnectedAt = loadDisconnectedAt;
+  const opts = sessionOpts;
+  const signOutCb = remoteSignOutFn;
+  detachLoadListeners();
+  clearLoadTimers();
+  loadDisconnectedAt = null;
+  activeTransport = mod;
+  if (signOutCb !== null) {
+    mod.startTransport(signOutCb, {
+      disconnectedAt: handoffDisconnectedAt,
+      now: opts?.now,
+      backoffMs: opts?.backoffMs,
+      pausedMs: opts?.pausedMs,
+    });
   }
-  if (permanentStop) return;
-  abortAuthCheck();
-  if (currentWs === null) {
-    const remainingRate = rateLimitUntil - monoNow();
-    if (remainingRate > 0) {
-      if (disconnectedAt === null) disconnectedAt = monoNow();
-      armPausedBannerTimer();
-      if (reconnectTimer === null) scheduleReconnectDelay(remainingRate);
+}
+
+function scheduleLoadRetry(myGen: number, myAttempt: number): void {
+  if (gen !== myGen || attemptGen !== myAttempt || !active || activeTransport !== null || loadStoppedForUpdate || isHidden() || loadRetryTimer !== null) return;
+  loadRetryTimer = setTimeout(() => {
+    loadRetryTimer = null;
+    if (gen !== myGen || attemptGen !== myAttempt || !active || activeTransport !== null || loadStoppedForUpdate || isHidden()) return;
+    attemptLoad(myGen, ++attemptGen);
+  }, nextLoadBackoffDelay());
+}
+
+function attemptLoad(myGen: number, myAttempt: number): void {
+  if (gen !== myGen || !active || activeTransport !== null || loadStoppedForUpdate) return;
+  const opts = sessionOpts;
+  const customLoader = opts?.loader;
+
+  if (!isHidden()) {
+    if (loadDisconnectedAt === null) loadDisconnectedAt = loadClock();
+    armLoadTick(myGen);
+  }
+
+  let loadPromise: Promise<PreloadOutcome>;
+  if (customLoader !== undefined) {
+    loadPromise = customLoader().then(
+      mod => ({ ok: true as const, mod }),
+      () => ({ ok: false as const }),
+    );
+  } else if (preloadResult !== null) {
+    loadPromise = preloadResult;
+    preloadResult = null;
+  } else {
+    loadPromise = import("./live-transport").then(
+      mod => ({ ok: true as const, mod }),
+      () => ({ ok: false as const }),
+    );
+  }
+
+  void loadPromise.then(outcome => {
+    if (outcome.ok) {
+      if (customLoader === undefined) cachedTransport = outcome.mod;
+      if (gen !== myGen || !active || activeTransport !== null) return;
+      startLoadedTransport(outcome.mod);
       return;
     }
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-    connect();
-  }
+    if (gen !== myGen || attemptGen !== myAttempt || !active || activeTransport !== null) return;
+    const classify = opts?.classify ?? classifyChunkFailure;
+    void classify().then(
+      kind => {
+        if (gen !== myGen || attemptGen !== myAttempt || !active || activeTransport !== null) return;
+        if (kind === "signed_out") {
+          stopLive();
+          return;
+        }
+        if (kind === "updated") {
+          loadStoppedForUpdate = true;
+          clearLoadTimers();
+          loadDisconnectedAt = null;
+          livePaused.value = false;
+          armLoadTick(myGen);
+          return;
+        }
+        scheduleLoadRetry(myGen, myAttempt);
+      },
+      () => {
+        if (gen !== myGen || attemptGen !== myAttempt || !active || activeTransport !== null) return;
+        scheduleLoadRetry(myGen, myAttempt);
+      },
+    );
+  });
+}
+
+/** Starts downloading `live-transport.ts` ahead of `startLive` so it loads in parallel with `live-sync.ts`. */
+export function preloadLiveTransport(): void {
+  if (cachedTransport !== null || preloadResult !== null) return;
+  preloadResult = import("./live-transport").then(
+    mod => {
+      cachedTransport = mod;
+      return { ok: true as const, mod };
+    },
+    () => ({ ok: false as const }),
+  );
 }
 
 /** Starts live updates for the signed-in user (LV1 to LV4, LV8). Safe to call again on re-sign-in. */
-export function startLive(remoteSignOut: () => void): void {
+export function startLive(remoteSignOut: () => void, opts?: StartLiveOptions): void {
   if (me.value === null || currentGuard() === null) return;
   if (active) return;
   gen++;
+  attemptGen++;
   active = true;
-  hasConnectedOnce = false;
-  awaitingReconnectAck = false;
-  permanentStop = false;
-  backoffIndex = 0;
-  disconnectedAt = null;
-  lastCursor = null;
+  remoteSignOutFn = remoteSignOut;
+  sessionOpts = opts;
+  activeTransport = null;
+  loadStoppedForUpdate = false;
+  loadBackoffIndex = 0;
+  loadDisconnectedAt = null;
   livePaused.value = false;
-  onRemoteSignOut = remoteSignOut;
 
-  if (typeof window !== "undefined") {
-    window.addEventListener("online", onOnline);
-  }
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVisibilityChange);
+  if (opts?.loader === undefined && cachedTransport !== null) {
+    startLoadedTransport(cachedTransport);
+    return;
   }
 
-  disposeWatchEffect = effect(() => {
-    const next = computeWatch();
-    const sig = watchSignature(next);
-    const structSig = structuralSignature();
-    const inAtoms = place.value === "atoms";
-    const expanded = watchedFolderIds.value;
-    latestWatch = next;
-    latestSig = sig;
-    latestStructSig = structSig;
-    if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
-    if (sig === lastSentSig) {
-      if (watchUpdateTimer !== null) {
-        clearTimeout(watchUpdateTimer);
-        watchUpdateTimer = null;
-      }
-      return;
-    }
-    const scheduleOrSend = (minDelayMs: number) => {
-      if (watchUpdateTimer !== null) {
-        clearTimeout(watchUpdateTimer);
-        watchUpdateTimer = null;
-      }
-      if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
-      if (latestSig === lastSentSig) return;
-      const now = monoNow();
-      const wait = Math.max(minDelayMs, watchBudget.delayUntilSend(now));
-      if (wait === 0) {
-        try {
-          currentWs.send(JSON.stringify({ watch: latestWatch }));
-          watchBudget.recordSend(now);
-          lastSentSig = latestSig;
-          lastSentStructSig = latestStructSig;
-          sentWatchedAtoms.value = new Set(latestWatch.atoms ?? []);
-        } catch {
-          // Close handler will reconnect.
-        }
-        return;
-      }
-      const myGen = gen;
-      watchUpdateTimer = setTimeout(() => {
-        watchUpdateTimer = null;
-        if (gen !== myGen) return;
-        scheduleOrSend(0);
-      }, wait);
-    };
-    const sent = sentWatchedAtoms.peek();
-    const hasNewUnwatchedFolder =
-      inAtoms && (next.atoms?.some(id => expanded.includes(id) && !(sent?.has(id) ?? false)) ?? false);
-    // Structural moves and newly expanded unwatched folders go at once (within budget); choice-only
-    // walks, collapses, and repeating Columns arrow holds wait for the trailing 150 ms rest (LV10).
-    const shouldDefer = monoNow() < deferRepeatUntil || (structSig === lastSentStructSig && inAtoms && !hasNewUnwatchedFolder);
-    scheduleOrSend(shouldDefer ? WATCH_REST_MS : 0);
-  });
-
-  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
-    connect();
-  }
+  attachLoadListeners();
+  attemptLoad(gen, ++attemptGen);
 }
 
 /** Stops live updates, closes any socket cleanly, and forgets cursors and timers (LV8, SC3). */
 export function stopLive(): void {
   gen++;
+  attemptGen++;
   active = false;
-  hasConnectedOnce = false;
-  awaitingReconnectAck = false;
-  onRemoteSignOut = null;
-  if (disposeWatchEffect !== null) {
-    disposeWatchEffect();
-    disposeWatchEffect = null;
-  }
-  if (typeof window !== "undefined") {
-    window.removeEventListener("online", onOnline);
-  }
-  if (typeof document !== "undefined") {
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-  }
-  clearTimers();
-  abortAuthCheck();
-  closeSocket(1000);
+  remoteSignOutFn = null;
+  sessionOpts = undefined;
+  loadStoppedForUpdate = false;
+  loadBackoffIndex = 0;
+  loadDisconnectedAt = null;
+  preloadResult = null;
+  clearLoadTimers();
+  detachLoadListeners();
+  const transport = activeTransport;
+  activeTransport = null;
+  transport?.stopTransport();
   coalescer.clear();
-  lastCursor = null;
-  backoffIndex = 0;
-  permanentStop = false;
-  disconnectedAt = null;
-  rateLimitUntil = 0;
   firstReadAt = null;
   deferRepeatUntil = 0;
-  watchBudget.reset();
   sentWatchedAtoms.value = null;
-  latestWatch = {};
-  latestSig = "";
-  latestStructSig = "";
   livePaused.value = false;
 }
 
-/** LV8: "Try again" on the paused info banner — clears permanent stop, aborts any hung socket/check, and reconnects immediately. */
+/** LV8: "Try again" on the paused info banner — retries chunk load or reconnects the active transport immediately. */
 export function retryLive(): void {
   if (!active || me.value === null || currentGuard() === null) return;
-  permanentStop = false;
-  backoffIndex = 0;
-  rateLimitUntil = 0;
-  abortAuthCheck();
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
+  if (activeTransport !== null) {
+    activeTransport.retryTransport();
+    return;
   }
-  if (currentWs !== null && currentWs.readyState !== WebSocket.OPEN) {
-    closeSocket(1000);
+  if (loadStoppedForUpdate) return;
+  loadBackoffIndex = 0;
+  if (loadRetryTimer !== null) {
+    clearTimeout(loadRetryTimer);
+    loadRetryTimer = null;
   }
-  if (currentWs === null) connect();
+  attemptLoad(gen, ++attemptGen);
 }
 
 /** Focuses the current view's title heading cleanly without jumping scroll (UX4, LV6, LV7), except where `unless` says no at that moment. */

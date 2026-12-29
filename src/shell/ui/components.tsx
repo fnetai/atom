@@ -593,8 +593,9 @@ export function Banner({
 }
 
 /**
- * LV8: calm info banner shown when a visible tab stays disconnected past 30 seconds (or stopped
- * permanently on 4400/4403/1009), yielding to any active UX5 failure banner and clearing on reconnect.
+ * LV8: calm info banner shown when a visible tab stays disconnected (or its live-connection chunk
+ * fails or hangs) past 30 seconds, or stopped permanently on 4400/4403/1009, yielding to any active
+ * UX5 failure banner and clearing on reconnect.
  */
 export function LiveBanner() {
   const shown = livePaused.value && notice.value?.tone !== "failure" && failureBanners.value === 0;
