@@ -9,7 +9,11 @@ import { join } from "node:path";
 import { AtomError, type Atom } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { existsSync } from "node:fs";
-import { asModel, FIND_READS, Kernel, STATEMENTS } from "./kernel";
+import { asModel, FIND_READS, Kernel, sqliteSearchSql, STATEMENTS } from "./kernel";
+import { fold, strip, stripFolded } from "../shared/fold";
+import { classifyNameMatch, matchNearInName } from "./search-rank";
+import { NEAR_WORD_MAX, NEAR_WORD_MIN, WORD_BREAKS, isOneEdit, mapRange, mapText, nameWordSpans } from "./fold";
+import { registerSearchPlacesTests } from "./search-places-tests";
 import { fullTextFound } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-find-"));
@@ -296,7 +300,7 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     expect(left([lone.id, under.id])).toEqual([0, 0, 0]);
   });
 
-  test("SC11 SC10 at most 1,000 visible names and 2,000 index rows read, best first", async () => {
+  test("SC11 SC10 search follows SR11's bounds, best first", async () => {
     await kernel.transaction(async tx => {
       for (let i = 0; i < FIND_READS; i++) await tx.create({ parent_id: hidden.id, doc: { name: `zzz hidden ${String(i).padStart(4, "0")}`, type: "atom" } });
     });
@@ -647,7 +651,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
       expect(cafeUnder.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
       expect(cafeOutside.atoms.map(a => a.id)).not.toContain(hiddenMatch.id);
 
-      // 3) Pinned SQLite EXPLAIN QUERY PLAN using `STATEMENTS.findTextByIds`, `STATEMENTS.lookBelowFrom`, and `STATEMENTS.lookBelow` directly.
+      // 3) Pinned SQLite EXPLAIN QUERY PLAN using `STATEMENTS.atomTextRowsByIds`, `STATEMENTS.findTextByRows`, `STATEMENTS.lookBelowFrom`, and `STATEMENTS.lookBelow` directly.
       const db = new Database(join(folder, "store.sqlite"), { readonly: true });
       try {
         for (const sql of [STATEMENTS.lookBelowFrom, STATEMENTS.lookBelow]) {
@@ -658,14 +662,20 @@ describe("the index of names in the store (SC12, SC13)", () => {
           expect(probePlan.map(r => r.detail).some(d => d.includes("TEMP B-TREE"))).toBe(false);
         }
 
+        const rowsPlan = db
+          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.atomTextRowsByIds}`)
+          .all({ $ids: JSON.stringify([createdInScope[0]!.id]) }) as Array<{ detail: string }>;
+        const rowsDetails = rowsPlan.map(r => r.detail).join(" | ");
+        expect(rowsDetails).toContain("SEARCH atom_text_row");
+        expect(rowsDetails).not.toMatch(/\bSCAN atom_text_row\b/);
+
         const textPlan = db
-          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.findTextByIds}`)
-          .all(JSON.stringify([createdInScope[0]!.id]), '"sr13bodyword"*', FIND_READS + 1) as Array<{ detail: string }>;
+          .query(`EXPLAIN QUERY PLAN ${STATEMENTS.findTextByRows}`)
+          .all({ $rows: JSON.stringify([1]), $q: '"sr13bodyword"*', $n: FIND_READS + 1 }) as Array<{ detail: string }>;
         const details = textPlan.map(r => r.detail).join(" | ");
         expect(details).toContain("VIRTUAL TABLE INDEX");
-        expect(details).toContain("atom_ix_text_row");
         expect(details).not.toContain("=M1");
-        expect(details).not.toContain("SCAN atom ");
+        expect(details).not.toMatch(/\bSCAN (atom|a)\b/);
       } finally {
         db.close();
       }
@@ -746,11 +756,11 @@ describe("the index of names in the store (SC12, SC13)", () => {
           expect(visExact1000.atoms.map(a => a.id)).toEqual([visHit.id]);
           expect(visExact1000.more).toBe(false);
 
-          // Add 1 more visible atom -> 1,001 visible descendants -> flips to index road; finds `visHit` and reports `more: true` when the 2,000 index-row bound is hit across begins+word tiers.
+          // Add 1 more visible atom -> 1,001 visible descendants -> flips to index road; finds `visHit` with exact `more: false` (places hold <= PLACES_MOST).
           await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-2", type: "atom" } });
           const visLarge = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
           expect(visLarge.atoms.map(a => a.id)).toEqual([visHit.id]);
-          expect(visLarge.more).toBe(true);
+          expect(visLarge.more).toBe(false);
 
           // 4b) Large-folder road (1,001+ visible atoms) with a unique match inside and a match outside returns ONLY inside.
           const largeInside = await kernel.create({ parent_id: visDir.id, doc: { name: "uniquelargehit", type: "atom" } });
@@ -780,7 +790,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
           const hExtra = await kernel.create({ parent_id: sibFlip.id, doc: { name: "cs-1999", type: "atom" } });
           await kernel.create({ parent_id: rbacFlip.id, doc: { name: hExtra.id, type: "atom.rbac" } });
           const at2000 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
-          expect([at2000.atoms.map(a => a.id), at2000.more]).toEqual([[sibHit.id], true]);
+          expect([at2000.atoms.map(a => a.id), at2000.more]).toEqual([[sibHit.id], false]);
         } finally {
           await kernel.remove(sibFlip.id);
         }
@@ -832,14 +842,14 @@ describe("the index of names in the store (SC12, SC13)", () => {
           expect(rootRes.atoms.map(a => a.id)).toEqual([rootHit.id]);
           expect(rootRes.more).toBe(false);
 
-          // A user who may see only rootHit searching the shared prefix stops at the 2,000-row bound with more: true.
+          // A user who may see only rootHit searching the shared prefix across > 2,000 roots still finds rootHit (ROOTS_MATCHES_MOST = 10,000).
           const usersRoot = (await kernel.byUrn("users"))!;
           const onlyHit = await kernel.create({ parent_id: usersRoot.id, doc: { name: "only-hit-user", type: "atom.user" } });
           try {
             await viewer(rootHit, onlyHit);
             const prefixRes = await kernel.findAs(onlyHit.id, "atom.get", "r2k-", 20, undefined, undefined, "names");
-            expect(prefixRes.atoms).toEqual([]);
-            expect(prefixRes.more).toBe(true);
+            expect(prefixRes.atoms.map(a => a.id)).toEqual([rootHit.id]);
+            expect(prefixRes.more).toBe(false);
           } finally {
             await kernel.remove(onlyHit.id);
           }
@@ -868,7 +878,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
         const out = await kernel.findAs(someone.id, "atom.get", "skipme", 20, undefined, undefined, "names", { outside: bigInside.id });
         expect(out.atoms.every(a => a.path[0] !== bigInside.id)).toBe(true);
         expect(out.atoms.map(a => a.name)).toEqual(["skipme-outside"]);
-        expect(out.more).toBe(true);
+        expect(out.more).toBe(false);
       } finally {
         await kernel.remove(bigInside.id);
         await kernel.remove(beyondOutside.id);
@@ -878,5 +888,115 @@ describe("the index of names in the store (SC12, SC13)", () => {
       await kernel.remove(scopeDir.id);
       await kernel.remove(noteType.id);
     }
-  }, 30_000);
+  }, 60_000);
+});
+
+describe("search counts only asker's places (SQLite)", () => {
+  registerSearchPlacesTests({
+    name: "sqlite",
+    testFn: (title, fn, timeout) => test(title, fn, timeout),
+    open: async openOpts => {
+      const k = await Kernel.open(":memory:", openOpts);
+      return { kernel: k, close: async () => k.close() };
+    },
+  });
+
+  test("SR1 SR2 trimmed strip, classifyNameMatch, and matchNearInName match plain slow references", () => {
+    const plainClassify = (name: string, qComp: string, qCompLen: number, accented: boolean) => {
+      const key = accented ? fold(name) : stripFolded(fold(name));
+      if (key === qComp) return "equal";
+      if (key > qComp && key.startsWith(qComp)) return "begins";
+      let prevBreak = false;
+      for (let i = 0; i < key.length; ) {
+        const cp = key.codePointAt(i)!;
+        const ch = String.fromCodePoint(cp);
+        const isBreak = WORD_BREAKS.has(ch);
+        if (i > 0 && prevBreak && !isBreak && key.startsWith(qComp, i)) return "word";
+        prevBreak = isBreak;
+        i += cp > 0xffff ? 2 : 1;
+      }
+      if (qCompLen >= 3 && key.includes(qComp)) return "holds";
+      return null;
+    };
+    const plainMatchNear = (name: string, qNearChars: readonly string[]) => {
+      const mapped = mapText(name, true);
+      for (const span of nameWordSpans(mapped.text)) {
+        if (span.chars.length < NEAR_WORD_MIN || span.chars.length > NEAR_WORD_MAX) continue;
+        if (isOneEdit(span.chars, qNearChars)) {
+          const r = mapRange(mapped, span.start, span.end);
+          return r === null ? [] : [r];
+        }
+      }
+      return [];
+    };
+    const samples = [
+      "",
+      "simple-file.md",
+      "Quarterly_Report-2026",
+      "Işık Ölçümleri İSTANBUL",
+      "café résumé naïve façade",
+      "e\u0301clair a\u0300\u0301",
+      "Ελληνικά αλφάβητο",
+      "Привет ёлка йогурт",
+      "straße æble øre",
+      "日本語 東京 notes",
+      "hello 🚀 rocket_launch.txt",
+      "a\u0308b\u0301 c\u0327d\u0300",
+      "אבג\u05b8ד",
+      "α\u0301β\u0302γ\u0303",
+    ];
+    for (const s of samples) {
+      expect(strip(s)).toBe(stripFolded(fold(s)));
+    }
+    const queries = ["file", "isik", "cafe", "café", "eclair", "yolka", "straße", "rock", "rcket", "quaterly", "caf", "notes"];
+    for (const q of queries) {
+      const accented = q === "café";
+      const qComp = accented ? fold(q) : stripFolded(fold(q));
+      const qLen = [...qComp].length;
+      const qChars = [...stripFolded(fold(q))];
+      for (const s of samples) {
+        expect([q, s, classifyNameMatch(s, qComp, qLen, accented)]).toEqual([q, s, plainClassify(s, qComp, qLen, accented)]);
+        if (qChars.length >= 4 && qChars.length <= 24) {
+          expect([q, s, matchNearInName(s, qChars)]).toEqual([q, s, plainMatchNear(s, qChars)]);
+        }
+      }
+    }
+  });
+
+  test("EXPLAIN QUERY PLAN: exported sqliteSearchSql queries never SCAN atom or a", async () => {
+    const path = join(folder, "plan-search-places.db");
+    const k = await Kernel.open(path);
+    await k.close();
+    const db = new Database(path, { readonly: true });
+    try {
+      const eq = sqliteSearchSql.nameKey(2, "alpha", true);
+      const bg = sqliteSearchSql.nameKey(2, "alpha", false);
+      const wd = sqliteSearchSql.nameKey(3, "alpha", false, "");
+      const hl = sqliteSearchSql.holds(false, "alpha");
+      const tx = sqliteSearchSql.text('"alpha"');
+      const nr = sqliteSearchSql.near("lpha");
+      const baseIn = { $roots: "[]", $ownExact: "", $lo: "a/", $hi: "a0", $outLo: "", $outHi: "", $n: 1001 };
+      const plans: Array<[string, string, Record<string, string | number>]> = [
+        ["countPlaces", sqliteSearchSql.countPlaces(), { $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $n: 20001 }],
+        ["scanPlaces", sqliteSearchSql.scanPlaces(), { $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "" }],
+        ["tierCount equal", sqliteSearchSql.tierCount(eq), { ...eq.bind, ...eq.start, $n: 50001 }],
+        ["tierCut equal", sqliteSearchSql.tierCut(eq), { ...eq.bind, ...eq.start, $n: 50000 }],
+        ["tierPage equal", sqliteSearchSql.tierPage(eq, false, true), { ...eq.bind, ...eq.start, ...baseIn, $cutKey: "alpha", $cut: "z" }],
+        ["tierPage begins", sqliteSearchSql.tierPage(bg, false, true), { ...bg.bind, ...bg.start, ...baseIn, $cutKey: "alphz", $cut: "z" }],
+        ["tierPage word", sqliteSearchSql.tierPage(wd, false, false), { ...wd.bind, ...wd.start, ...baseIn }],
+        ["tierCount holds", sqliteSearchSql.tierCount(hl), { ...hl.bind, ...hl.start, $n: 50001 }],
+        ["tierCut holds", sqliteSearchSql.tierCut(hl), { ...hl.bind, ...hl.start, $n: 50000 }],
+        ["tierPage holds", sqliteSearchSql.tierPage(hl, false, true), { ...hl.bind, ...hl.start, ...baseIn, $cut: 100 }],
+        ["tierPage text", sqliteSearchSql.tierPage(tx, false, true), { ...tx.bind, ...tx.start, ...baseIn, $cut: 100 }],
+        ["tierPage near", sqliteSearchSql.tierPage(nr, false, true), { ...nr.bind, ...nr.start, ...baseIn, $cut: "z" }],
+      ];
+      for (const [label, sql, params] of plans) {
+        const rows = db.query(`EXPLAIN QUERY PLAN ${sql}`).all(params) as Array<{ detail: string }>;
+        const details = rows.map(r => r.detail).join("\n");
+        expect([label, /\bSCAN (atom|a)\b/.test(details)]).toEqual([label, false]);
+      }
+    } finally {
+      db.close();
+    }
+  });
 });

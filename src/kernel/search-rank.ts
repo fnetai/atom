@@ -5,6 +5,8 @@
 import type { MatchRange } from "../../contract/model";
 import {
   WORD_BREAKS,
+  NEAR_QUERY_MIN,
+  NEAR_QUERY_MAX,
   NEAR_WORD_MIN,
   NEAR_WORD_MAX,
   fold,
@@ -13,12 +15,140 @@ import {
   mapText,
   nameWordSpans,
   strip,
+  wordsOf,
 } from "./fold";
 import { SEPARATOR } from "./rules";
 
 export type NameTier = "equal" | "begins" | "word" | "holds";
 
 export const NAME_TIERS: readonly NameTier[] = ["equal", "begins", "word", "holds"];
+
+/** SR11: bounds shared by SQLite and PostgreSQL search kernels. */
+export const PLACES_MOST = 20_000;
+export const ROOTS_MATCHES_MOST = 10_000;
+export const MATCHES_MOST = 50_000;
+
+/** Live search bounds (tests override temporarily via `withSearchBounds`; `null` draws the limit per user, `in` and words, SR11). */
+export const searchBounds: {
+  placesMost: number;
+  matchesMost: number | null;
+  rootsMatchesMost: number | null;
+} = {
+  placesMost: PLACES_MOST,
+  matchesMost: null,
+  rootsMatchesMost: null,
+};
+
+const SEARCH_BUDGET_KEY = crypto.getRandomValues(new Uint8Array(32));
+
+/**
+ * SR11: derives an index-row budget near `0.9 * cap` (Laplace draw with scale `0.008 * cap`,
+ * clipped to `[floor(0.8 * cap), cap]`) using a process-local random HMAC-SHA-256 key over the
+ * asker's user id, `in` (`within`), and the query's ordered words folded with accents kept
+ * (excluding `limit` and `first_in`). Returns `fixed` when tests pin it.
+ */
+export function drawSearchBudget(
+  cap: number,
+  fixed: number | null,
+  user = "",
+  within = "all",
+  words: readonly string[] = [],
+): number {
+  if (fixed !== null) return fixed;
+  const min = Math.floor(cap * 0.8);
+  const middle = 0.9 * cap;
+  const scale = 0.008 * cap;
+  const orderedFolded = words.flatMap(w => wordsOf(fold(w)));
+  const hasher = new Bun.CryptoHasher("sha256", SEARCH_BUDGET_KEY);
+  hasher.update(JSON.stringify([user, within, orderedFolded]));
+  const digest = hasher.digest();
+  const view = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
+  const n = view.getUint16(0, false) * 0x1_0000_0000 + view.getUint32(2, false);
+  const u = (n + 0.5) / 0x1_0000_0000_0000;
+  const x = u < 0.5 ? Math.log(2 * u) : -Math.log(2 * (1 - u));
+  const raw = Math.floor(middle + scale * x);
+  return Math.min(cap, Math.max(min, raw));
+}
+
+/** Optional work counter used by tests to assert identical search work regardless of others' rows. */
+export interface SearchWorkCounter {
+  statements: number;
+  rowsRead: number;
+}
+let activeWorkCounter: SearchWorkCounter | null = null;
+
+/** Records `statements` and `rowsRead` into the active test work counter, if any. */
+export function recordSearchWork(rowsRead: number, statements = 1): void {
+  if (activeWorkCounter === null) return;
+  activeWorkCounter.statements += statements;
+  activeWorkCounter.rowsRead += rowsRead;
+}
+
+/** Runs `fn` while counting executed search statements and rows read. */
+export async function withSearchWorkCounter<T>(
+  fn: () => Promise<T>,
+): Promise<{ result: T; work: SearchWorkCounter }> {
+  const prev = activeWorkCounter;
+  const counter: SearchWorkCounter = { statements: 0, rowsRead: 0 };
+  activeWorkCounter = counter;
+  try {
+    const result = await fn();
+    return { result, work: counter };
+  } finally {
+    activeWorkCounter = prev;
+  }
+}
+
+/** Subtracts half-open `[lo, hi)` path intervals (`cuts`) from `spans` so excluded subtrees are neither counted nor read. */
+export function subtractPathSpans(
+  spans: readonly [string, string][],
+  cuts: readonly [string, string][],
+): [string, string][] {
+  if (cuts.length === 0 || spans.length === 0) return spans.map(([lo, hi]) => [lo, hi]);
+  const sortedCuts = cuts
+    .filter(([lo, hi]) => lo < hi)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const mergedCuts: [string, string][] = [];
+  for (const [lo, hi] of sortedCuts) {
+    const last = mergedCuts[mergedCuts.length - 1];
+    if (last && lo <= last[1]) {
+      if (hi > last[1]) last[1] = hi;
+    } else {
+      mergedCuts.push([lo, hi]);
+    }
+  }
+  const out: [string, string][] = [];
+  for (const [sLo, sHi] of spans) {
+    let cur = sLo;
+    if (cur >= sHi) continue;
+    for (const [cLo, cHi] of mergedCuts) {
+      if (cHi <= cur) continue;
+      if (cLo >= sHi) break;
+      if (cLo > cur) out.push([cur, cLo]);
+      if (cHi >= sHi) {
+        cur = sHi;
+        break;
+      }
+      cur = cHi;
+    }
+    if (cur < sHi) out.push([cur, sHi]);
+  }
+  return out;
+}
+
+/** Temporarily overrides `searchBounds` for deterministic boundary tests, restoring in `finally`. */
+export async function withSearchBounds<T>(
+  overrides: Partial<typeof searchBounds>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = { ...searchBounds };
+  Object.assign(searchBounds, overrides);
+  try {
+    return await fn();
+  } finally {
+    Object.assign(searchBounds, prev);
+  }
+}
 
 export interface RankablePlace {
   readonly id: string;
@@ -57,6 +187,7 @@ export function matchInName(name: string, needle: string, stripped: boolean, tie
 
 /** SR2, SR6: verifies a candidate name has a word (3..25 chars) within 1 edit of `qNearChars`, returning its UTF-16 range in `name`. */
 export function matchNearInName(name: string, qNearChars: readonly string[]): MatchRange[] {
+  if (!nearWordIn(strip(name), qNearChars)) return [];
   const mapped = mapText(name, true);
   for (const span of nameWordSpans(mapped.text)) {
     if (span.chars.length < NEAR_WORD_MIN || span.chars.length > NEAR_WORD_MAX) continue;
@@ -66,6 +197,49 @@ export function matchNearInName(name: string, qNearChars: readonly string[]): Ma
     }
   }
   return [];
+}
+
+/** Fast pre-check on stripped name: passes over words of impossible length before calling `mapText`. */
+export function nearWordIn(plain: string, q: readonly string[]): boolean {
+  let from = 0;
+  const n = plain.length;
+  for (let i = 0; i <= n; i++) {
+    const c = i === n ? 32 : plain.charCodeAt(i);
+    if (c !== 32 && c !== 46 && c !== 95 && c !== 45) continue;
+    const len = i - from;
+    if (len >= q.length - 1 && len <= 2 * (q.length + 1)) {
+      const chars = [...plain.slice(from, i)];
+      if (
+        Math.abs(chars.length - q.length) <= 1 &&
+        chars.length >= NEAR_WORD_MIN &&
+        chars.length <= NEAR_WORD_MAX &&
+        isOneEdit(chars, q)
+      ) {
+        return true;
+      }
+    }
+    from = i + 1;
+  }
+  return false;
+}
+
+/**
+ * Three pieces derived from a near-eligible stripped query such that any one-edit word (insert,
+ * delete, substitute, or adjacent swap) contains at least one of them: first half, second half, or
+ * the query with its two middle characters swapped.
+ */
+export function nearPiecesOf(strippedQ: string): [string, string, string] | null {
+  const chars = [...strippedQ];
+  const len = chars.length;
+  if (len < NEAR_QUERY_MIN || len > NEAR_QUERY_MAX || chars.some(ch => WORD_BREAKS.has(ch))) {
+    return null;
+  }
+  const mid = Math.floor(len / 2);
+  const p1 = chars.slice(0, mid).join("");
+  const p2 = chars.slice(mid).join("");
+  const swapped = [...chars];
+  [swapped[mid - 1], swapped[mid]] = [swapped[mid]!, swapped[mid - 1]!];
+  return [p1, p2, swapped.join("")];
 }
 
 /**
@@ -80,6 +254,7 @@ export function classifyNameMatch(
   accented: boolean,
 ): NameTier | null {
   const key = accented ? fold(name) : strip(name);
+  if (!key.includes(qComp)) return null;
   if (key === qComp) return "equal";
   if (key > qComp && key.startsWith(qComp)) return "begins";
   let prevBreak = false;

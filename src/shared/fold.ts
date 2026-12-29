@@ -75,7 +75,43 @@ export function stripFolded(folded: string): string {
   return out.normalize("NFC");
 }
 
+const ASCII = /^[\x00-\x7f]*$/;
+// 0: other non-mark; 1: L/G/C letter; 2: L/G/C non-letter non-mark; 3: L/G/C Mn mark; 4: other Mn mark.
+type Piece = readonly [text: string, kind: 0 | 1 | 2 | 3 | 4];
+/** Bounded per-codepoint cache for `strip()` (at most 20,000 single-codepoint entries). */
+export const STRIP_CACHE_LIMIT = 20_000;
+const PIECES = new Map<string, Piece>();
+function pieceOf(c: string): Piece {
+  const known = PIECES.get(c);
+  if (known !== undefined) return known;
+  const f = foldChar(c);
+  let piece: Piece;
+  if (STRIP_SCRIPT.test(f)) {
+    piece = [f.normalize("NFD").replace(ALL_MN, ""), IS_MN.test(f) ? 3 : IS_LETTER.test(f) ? 1 : 2];
+  } else {
+    piece = [f, IS_MN.test(f) ? 4 : 0];
+  }
+  if (PIECES.size < STRIP_CACHE_LIMIT) PIECES.set(c, piece);
+  return piece;
+}
+
 /** SR1: SC9 folding followed by Latin/Greek/Cyrillic accent stripping. */
 export function strip(text: string): string {
-  return stripFolded(fold(text));
+  if (ASCII.test(text)) return text.toLowerCase();
+  let out = "";
+  let after = false;
+  for (const c of text.normalize("NFC")) {
+    const [piece, kind] = pieceOf(c);
+    if (kind === 3) {
+      out += piece;
+      continue;
+    }
+    if (kind === 4) {
+      if (!after) out += piece;
+      continue;
+    }
+    out += piece;
+    after = kind === 1;
+  }
+  return out.normalize("NFC");
 }
