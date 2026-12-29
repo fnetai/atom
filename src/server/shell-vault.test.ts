@@ -81,7 +81,21 @@ async function apiReq(
 
 async function setViewport(p: Page, width: number, height: number, scheme: "light" | "dark"): Promise<void> {
   const mobile = width < 600;
-  await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  await p.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-color-scheme", value: scheme },
+      ...(mobile
+        ? [
+            { name: "hover", value: "none" },
+            { name: "pointer", value: "coarse" },
+          ]
+        : [
+            { name: "hover", value: "hover" },
+            { name: "pointer", value: "fine" },
+          ]),
+    ],
+  });
+  await p.send("Emulation.setTouchEmulationEnabled", mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   await chromeResize(
     p,
     { width, height, mobile, deviceScaleFactor: 2 },

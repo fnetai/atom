@@ -127,9 +127,7 @@
 }
 .view-switch-btn:focus-visible,
 .atoms-tool-btn:focus-visible,
-.atoms-new-btn:focus-visible,
-.explorer-back:focus-visible,
-.explorer-action-btn:focus-visible {
+.explorer-back:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
 }
@@ -161,33 +159,11 @@
 }
 .atoms-bar-actions > .button.quiet {
   min-width: 0;
-  min-height: var(--toolbar-control);
-  height: var(--toolbar-control);
   padding: 0 var(--space-2);
-  border-radius: var(--radius-small);
   color: var(--ink);
-  font-size: var(--text-control);
-  font-weight: 500;
-}
-.atoms-bar-actions > .button.quiet:hover:not(:disabled) {
-  background: var(--selected);
 }
 .atoms-new-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   gap: var(--space-1);
-  min-width: var(--toolbar-control);
-  height: var(--toolbar-control);
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: var(--accent);
-  color: var(--on-accent);
-  font: inherit;
-  font-size: var(--text-control);
-  font-weight: 600;
-  cursor: pointer;
   white-space: nowrap;
 }
 .atoms-new-placeholder {
@@ -254,6 +230,11 @@
   left: 0;
   z-index: 4;
   box-shadow: var(--shadow);
+}
+@media (forced-colors: active) {
+  .explorer-tree-pane.overlay {
+    border: var(--hairline) solid CanvasText;
+  }
 }
 .explorer-tree {
   padding: var(--space-2) var(--space-1);
@@ -378,30 +359,18 @@
 }
 .explorer-action-btn,
 .edit-place {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--toolbar-control);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--pane);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-control);
-  font-weight: 500;
-  cursor: pointer;
   white-space: nowrap;
 }
 .edit-place {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--btn-height);
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  font-size: var(--text-control);
+  font-weight: 500;
   visibility: hidden;
-}
-.explorer-action-btn:hover:not(:disabled) {
-  background: var(--selected);
-}
-.explorer-action-btn:disabled {
-  opacity: var(--disabled);
-  cursor: default;
 }
 .explorer-body {
   flex: 1;
@@ -574,9 +543,14 @@
   pointer-events: none;
   padding: var(--space-2) var(--space-4);
   background: var(--raised);
-  border: var(--hairline) solid var(--line);
+  border: 0;
   border-radius: var(--radius-pill);
   box-shadow: var(--shadow);
+}
+@media (forced-colors: active) {
+  .actions-waiting-overlay {
+    border: var(--hairline) solid CanvasText;
+  }
 }
 /* Phone: keep the waiting sign on the trailing edge. */
 .shell.narrow .actions-waiting-overlay {

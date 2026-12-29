@@ -41,91 +41,100 @@
 .button {
   position: relative;
   flex-shrink: 0;
-  min-height: var(--touch);
-  min-width: var(--touch);
+  min-height: var(--btn-height);
+  min-width: var(--btn-height);
   max-width: 100%;
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-1) var(--space-4);
   border: 0;
-  border-radius: var(--radius);
-  font-weight: 600;
+  border-radius: var(--radius-control);
+  font-weight: 500;
   text-align: center;
   overflow-wrap: anywhere;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   gap: var(--space-2);
-  transition: opacity var(--quick) var(--ease);
+  transition: background-color var(--quick) var(--ease), opacity var(--quick) var(--ease);
 }
-.button-label {
-  min-width: 0;
-}
-.button.busy-shown .button-label {
-  opacity: 0;
-}
-.button.busy-shown .spinner {
-  position: absolute;
-}
-.button:active {
-  opacity: 0.8;
-}
+.button-label { min-width: 0; }
+.button.busy-shown .button-label { opacity: 0; }
+.button.busy-shown .spinner { position: absolute; }
 .button.primary {
   background: var(--accent);
   color: var(--on-accent);
+  --b-hover: var(--btn-primary-hover);
+  --b-active: var(--btn-primary-active);
 }
 .button.plain {
-  background: var(--pane);
+  background: var(--btn-fill);
   color: var(--ink);
-  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+  --b-hover: var(--btn-hover);
+  --b-active: var(--btn-active);
 }
-/* MK7: what cannot be undone: the plain button's ground and edge, its word in --danger */
+/* MK7: what cannot be undone: opaque quiet red fill, its word in --danger (>= 4.5:1) */
 .button.danger {
-  background: var(--pane);
+  background: var(--btn-danger);
   color: var(--danger);
-  box-shadow: inset 0 0 0 var(--hairline) var(--line);
-}
-.button:disabled {
-  opacity: var(--disabled);
-  cursor: default;
-}
-.button[aria-busy="true"] {
-  cursor: progress;
+  --b-hover: var(--btn-danger-hover);
+  --b-active: var(--btn-danger-active);
 }
 .button.quiet {
   background: transparent;
   color: var(--accent-ink);
+  --b-hover: var(--btn-fill);
+  --b-active: var(--btn-hover);
 }
+@media (hover: hover) {
+  .button:hover:not(:disabled, [aria-disabled="true"]) { background: var(--b-hover); }
+  .button.quiet:hover:not(:disabled, [aria-disabled="true"]) { color: var(--ink); }
+}
+.button:active:not(:disabled, [aria-disabled="true"]) { background: var(--b-active); }
+.button.quiet:active:not(:disabled, [aria-disabled="true"]) { color: var(--ink); }
+.button:disabled { opacity: var(--btn-disabled); cursor: default; }
+.button[aria-busy="true"] { cursor: progress; }
 .button.small {
   min-height: var(--toolbar-control);
   padding: 0 var(--space-3);
-  border-radius: var(--radius-small);
   font-size: var(--text-control);
-  font-weight: 500;
-}
-.button.primary.small {
-  font-weight: 600;
 }
 @media (hover: none), (pointer: coarse) {
-  .button.small {
-    min-height: var(--touch);
-  }
+  .button.small { min-height: var(--touch); }
 }
-.icon-button {
-  min-width: var(--touch);
-  min-height: var(--touch);
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--accent-ink);
+.button,
+.icon-button,
+.side-toggle,
+.tab-badge,
+.side-badge,
+.avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
+.icon-button,
+.side-toggle {
+  min-width: var(--touch);
+  min-height: var(--touch);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--accent-ink);
+}
+.side-bar,
+.side-body,
+.side-places,
+.side-settings-wrap,
+.row-text {
+  display: flex;
+  flex-direction: column;
+}
 
+.top-bar,
+.tab-bar {
+  position: sticky;
+  z-index: 2;
+  background: color-mix(in srgb, var(--pane) 92%, transparent);
+  backdrop-filter: saturate(1.8) blur(1.25rem);
+}
 /* The bar at the top of a view */
 .top-bar {
-  position: sticky;
   top: 0;
-  z-index: 2;
   display: grid;
   /* The title takes what it needs; a way back too long for what is left shows its chevron alone;
      the controls at the end keep their room, so that they never cover the title (MK12). */
@@ -134,8 +143,6 @@
   gap: var(--space-2);
   min-height: calc(var(--touch) + var(--space-4));
   padding: max(var(--space-2), env(safe-area-inset-top)) max(var(--space-3), env(safe-area-inset-right)) var(--space-2) max(var(--space-3), env(safe-area-inset-left));
-  background: color-mix(in srgb, var(--pane) 92%, transparent);
-  backdrop-filter: saturate(1.8) blur(1.25rem);
   border-bottom: var(--hairline) solid var(--line);
 }
 .top-bar.back-short .back-label {
@@ -152,11 +159,71 @@
     display: none;
   }
 }
-.top-bar-end {
-  justify-self: end;
+.top-bar-end,
+.top-bar.lead .top-bar-lead,
+.side-head,
+.brand,
+.side-search,
+.side-foot,
+.waiting,
+.section-head,
+.side-you,
+.side-place,
+.banner,
+.banner-actions {
   display: flex;
   align-items: center;
+}
+.side-head,
+.side-toggle,
+.side-you .avatar,
+.side-search,
+.shortcut,
+.side-place,
+.side-badge,
+.side-settings-wrap,
+.side-dot,
+.side-foot,
+.banner .icon,
+.banner-action,
+.avatar {
+  flex: none;
+}
+.back,
+.tab,
+.side-you,
+.side-place,
+.side-search,
+.waiting,
+.banner-action,
+.section-head,
+.section-action {
+  min-height: var(--touch);
+}
+.back,
+.tab,
+.side-you,
+.side-place,
+.row,
+.banner-action,
+.section-action {
+  border: 0;
+  background: transparent;
+}
+.top-bar-end {
+  justify-self: end;
   gap: var(--space-1);
+}
+.top-bar-title,
+.back-label,
+.who,
+.row-title,
+.row-detail,
+.banner.one-line .banner-text,
+[role="group"] > .section-heading {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .top-bar-title {
   display: block;
@@ -166,9 +233,6 @@
   font-size: var(--text-body);
   font-weight: 600;
   text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   min-width: 0;
 }
 .top-bar-title > bdi {
@@ -202,8 +266,6 @@
   justify-self: stretch;
   width: 100%;
   min-width: 0;
-  display: flex;
-  align-items: center;
 }
 .top-bar.place .top-bar-title {
   font-size: var(--text-title);
@@ -211,10 +273,7 @@
 }
 
 .back {
-  min-height: var(--touch);
   min-width: var(--touch);
-  border: 0;
-  background: transparent;
   color: var(--accent-ink);
   display: inline-flex;
   align-items: center;
@@ -227,28 +286,18 @@
 }
 .back-label {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* The places at the bottom of a phone */
 .tab-bar {
-  position: sticky;
   bottom: 0;
-  z-index: 2;
   display: flex;
   justify-content: space-around;
   padding: var(--space-1) env(safe-area-inset-right) max(var(--space-1), env(safe-area-inset-bottom)) env(safe-area-inset-left);
-  background: color-mix(in srgb, var(--pane) 92%, transparent);
-  backdrop-filter: saturate(1.8) blur(1.25rem);
   border-top: var(--hairline) solid var(--line);
 }
 .tab {
   flex: 1;
-  min-height: var(--touch);
-  border: 0;
-  background: transparent;
   color: var(--soft);
   display: flex;
   flex-direction: column;
@@ -267,14 +316,9 @@
   align-items: center;
   justify-content: center;
 }
-/* AS11: quiet count pill anchored top-right on phone TabBar with a --pane halo */
-.tab-badge {
-  position: absolute;
-  top: calc(-1 * var(--space-1));
-  right: calc(-1 * var(--space-3));
-  min-width: 1.25rem;
+.tab-badge,
+.side-badge {
   height: 1.25rem;
-  padding: 0 var(--space-1);
   border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--on-accent);
@@ -282,9 +326,14 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+}
+/* AS11: quiet count pill anchored top-right on phone TabBar with a --pane halo */
+.tab-badge {
+  position: absolute;
+  top: calc(-1 * var(--space-1));
+  right: calc(-1 * var(--space-3));
+  min-width: 1.25rem;
+  padding: 0 var(--space-1);
   box-shadow: 0 0 0 0.125rem var(--pane);
 }
 
@@ -293,8 +342,6 @@
    window is too short for them, its head and its foot staying (UX20). Each control keeps its sign
    where it is, whole or a rail: as a rail, the words are cut off and fade, never wrapped or squeezed. */
 .side-bar {
-  display: flex;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -304,46 +351,37 @@
   box-shadow: inset calc(-1 * var(--hairline)) 0 0 var(--line);
 }
 .side-head {
-  flex: none;
-  display: flex;
-  align-items: center;
   gap: var(--space-2);
   min-height: calc(var(--touch) + var(--space-4));
   padding: max(var(--space-2), env(safe-area-inset-top)) var(--space-3) var(--space-2);
   border-bottom: var(--hairline) solid var(--line);
 }
+.side-toggle,
+.side-you,
+.side-place,
+.side-search,
+.hint {
+  border-radius: var(--radius-small);
+}
 .side-toggle {
-  flex: none;
   width: var(--touch);
   height: var(--touch);
   padding: 0;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--accent-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
-.side-you {
-  width: 100%;
-  min-height: var(--touch);
-  padding: 0 calc((var(--touch) - var(--icon)) / 2);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
+.side-you,
+.side-place {
   color: var(--ink);
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
   text-align: left;
 }
-.side-you[aria-current="page"] {
+.side-you {
+  width: 100%;
+  padding: 0 calc((var(--touch) - var(--icon)) / 2);
+}
+.side-you[aria-current="page"],
+.side-place[aria-current="page"] {
   background: var(--selected);
   font-weight: 600;
-}
-.side-you .avatar {
-  flex: none;
 }
 .side-bar:not(.rail) .side-you .avatar {
   margin-inline: calc((var(--icon) - var(--space-5)) / 2);
@@ -351,14 +389,9 @@
 .who {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding-inline-end: var(--space-2);
 }
 .brand {
-  display: flex;
-  align-items: center;
   gap: var(--space-2);
   min-width: max-content;
   font-size: var(--text-title);
@@ -374,20 +407,13 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  display: flex;
-  flex-direction: column;
   gap: var(--space-5);
   padding: var(--space-4) var(--space-3);
 }
 .side-search {
-  flex: none;
-  min-height: var(--touch);
   border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
   background: var(--pane);
   color: var(--soft);
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
   /* The sign at the middle of a 44 by 44 control, whole or a rail */
   padding: 0 calc((var(--touch) - 1.375rem) / 2 - var(--hairline));
@@ -404,35 +430,18 @@
   min-width: max-content;
 }
 .shortcut {
-  flex: none;
   font-family: var(--font);
   font-size: var(--text-caption);
   color: var(--soft);
 }
 .side-places {
-  display: flex;
-  flex-direction: column;
   gap: var(--space-1);
 }
 .side-place {
   position: relative;
-  flex: none;
-  min-height: var(--touch);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--ink);
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
   padding: 0 calc((var(--touch) - 1.375rem) / 2);
-  text-align: left;
   overflow: hidden;
   white-space: nowrap;
-}
-.side-place[aria-current="page"] {
-  background: var(--selected);
-  font-weight: 600;
 }
 .side-place-label {
   flex: 1;
@@ -444,50 +453,36 @@
 }
 /* AS11: quiet count pill in SideBar, with a --pane ring on active rows for dark-mode contrast */
 .side-badge {
-  flex: none;
   min-width: 1.375rem;
   height: 1.375rem;
   padding: 0 var(--space-2);
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 .side-place[aria-current="page"] .side-badge {
   box-shadow: 0 0 0 0.125rem var(--pane);
 }
 .side-settings-wrap {
-  flex: none;
   margin-top: auto;
-  display: flex;
-  flex-direction: column;
 }
 .side-dot {
-  flex: none;
   width: var(--dot-size);
   height: var(--dot-size);
   border-radius: 50%;
   background: var(--accent);
 }
-.rail .side-dot {
+.rail .side-dot,
+.rail .side-badge {
   position: absolute;
-  top: var(--space-2);
-  left: calc((var(--touch) - 1.375rem) / 2 + 1.125rem);
   box-shadow: 0 0 0 0.125rem var(--side);
 }
-.rail [aria-current="page"] .side-dot {
+.rail .side-dot {
+  top: var(--space-2);
+  left: calc((var(--touch) - 1.375rem) / 2 + 1.125rem);
+}
+.rail [aria-current="page"] .side-dot,
+.rail [aria-current="page"] .side-badge {
   box-shadow: 0 0 0 0.125rem var(--selected);
 }
 .side-foot {
-  flex: none;
-  display: flex;
-  align-items: center;
   margin: var(--space-1) 0 var(--space-3);
   padding: 0 var(--space-3);
   overflow: hidden;
@@ -520,41 +515,23 @@
   color: var(--accent-ink);
 }
 .rail .side-badge {
-  position: absolute;
   top: 0.125rem;
   left: auto;
   right: 0.125rem;
   min-width: 1.25rem;
   height: 1.25rem;
   padding: 0 var(--space-1);
-  box-shadow: 0 0 0 0.125rem var(--side);
-}
-.rail [aria-current="page"] .side-badge {
-  box-shadow: 0 0 0 0.125rem var(--selected);
 }
 /* Desktop mouse density: sidebar search 32, place rows 36, 14 control text (UX2, UX3). */
 @media (hover: hover) and (pointer: fine) {
-  .side-bar:not(.rail) .side-search {
-    min-height: var(--toolbar-control);
+  .side-bar:not(.rail) :is(.side-search, .side-place, .side-you) {
     font-size: var(--text-control);
     gap: var(--space-2);
     padding: 0 var(--space-2);
   }
-  .side-bar:not(.rail) .side-place {
-    min-height: var(--row-list);
-    font-size: var(--text-control);
-    gap: var(--space-2);
-    padding: 0 var(--space-2);
-  }
-  .side-bar:not(.rail) .side-you {
-    min-height: var(--row-list);
-    font-size: var(--text-control);
-    gap: var(--space-2);
-    padding: 0 var(--space-2);
-  }
-  .side-bar:not(.rail) .side-foot {
-    font-size: var(--text-control);
-  }
+  .side-bar:not(.rail) .side-search { min-height: var(--toolbar-control); }
+  .side-bar:not(.rail) :is(.side-place, .side-you) { min-height: var(--row-list); }
+  .side-bar:not(.rail) .side-foot { font-size: var(--text-control); }
 }
 /* Touch rail (tablet): show place words under each sign since touch has no hover tooltip. */
 @media (hover: none), (pointer: coarse) {
@@ -605,11 +582,10 @@
   z-index: 10;
   transform: translate(var(--space-2), -50%);
   padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-small);
   background: var(--raised);
   color: var(--ink);
-  box-shadow: var(--shadow);
-  border: var(--hairline) solid var(--line);
+  box-shadow: var(--shadow-menu);
+  border: 0;
   font-size: var(--text-small);
   white-space: nowrap;
   pointer-events: none;
@@ -658,8 +634,6 @@
   width: 100%;
   min-height: var(--row);
   padding: var(--row-pad) var(--space-4);
-  border: 0;
-  background: transparent;
   color: var(--ink);
   display: flex;
   align-items: center;
@@ -673,29 +647,18 @@
 .row-text {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
 }
 .row-title {
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .row-detail {
   font-size: var(--text-small);
   color: var(--soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Waiting, nothing to show, who signed in */
 .waiting {
-  min-height: var(--touch);
   padding: var(--space-4);
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
   color: var(--soft);
 }
@@ -722,17 +685,9 @@
   .spinner {
     animation: none;
   }
-  .button.busy-shown .spinner {
-    display: none;
-  }
-  .button.busy-shown .button-label {
-    opacity: var(--disabled);
-  }
 }
 .banner {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--space-2);
   margin: var(--space-3) var(--space-4);
   padding: var(--space-3) var(--space-4);
@@ -756,20 +711,14 @@
   white-space: nowrap;
 }
 .banner-actions {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--space-2);
   margin-left: auto;
 }
 .banner-action {
-  flex: none;
   min-width: var(--touch);
-  min-height: var(--touch);
   margin: calc(-1 * var(--space-2)) 0;
   padding: 0 var(--space-2);
-  border: 0;
-  background: none;
   font: inherit;
   font-weight: 600;
   color: var(--accent-ink);
@@ -790,26 +739,27 @@
 .banner.failure .icon {
   color: var(--danger);
 }
-.top-bar-title:focus {
+.top-bar-title:focus,
+.top-bar-title:focus-visible {
   outline: none;
 }
-.top-bar-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
+@media (forced-colors: active) {
+  .button { border: var(--hairline) solid ButtonText; }
+  .hint { border: var(--hairline) solid CanvasText; }
+  .top-bar-title:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--space-1);
+    border-radius: var(--radius-small);
+  }
 }
 .avatar {
   width: var(--touch);
   height: var(--touch);
-  flex: none;
   overflow: hidden;
   border-radius: 50%;
   /* UX19: one quiet monogram in the light and the dark, never a white disc */
   background: var(--monogram);
   color: var(--on-monogram);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   font-size: var(--text-small);
   font-weight: 600;
 }
@@ -829,17 +779,11 @@
 
 /* UX16: a group's head: its heading where what follows begins, and an action at its end */
 .section-head {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: var(--touch);
 }
 .section-action {
-  min-height: var(--touch);
   padding: 0 var(--space-4);
-  border: 0;
-  background: none;
   font: inherit;
   font-size: var(--text-small);
   color: var(--accent-ink);
@@ -858,10 +802,4 @@
   color: var(--soft);
   letter-spacing: normal;
   text-transform: none;
-}
-/* UX16: over a group of options it can hold a folder's name, so it keeps to one line */
-[role="group"] > .section-heading {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }

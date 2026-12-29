@@ -56,6 +56,8 @@ const PAIRS: [string, string, number][] = [
   ["soft", "side", 4.5],
   ["soft", "selected", 4.5],
   ["on-accent", "accent", 4.5],
+  ["on-accent", "btn-primary-hover", 4.5],
+  ["on-accent", "btn-primary-active", 4.5],
   ["accent-ink", "pane", 4.5],
   ["accent-ink", "ground", 4.5],
   ["accent-ink", "side", 4.5],
@@ -63,6 +65,9 @@ const PAIRS: [string, string, number][] = [
   ["danger", "ground", 4.5],
   ["danger", "raised", 4.5],
   ["danger", "selected", 4.5],
+  ["danger", "btn-danger", 4.5],
+  ["danger", "btn-danger-hover", 4.5],
+  ["danger", "btn-danger-active", 4.5],
   ["ink", "sheet-group", 4.5],
   ["soft", "sheet-group", 4.5],
   ["accent-ink", "sheet-group", 4.5],
@@ -163,6 +168,59 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       expect([scheme, edVals["warn-ink"]]).toEqual([scheme, shellVals["draft-ink"]]);
       expect(contrast(edVals["warn-ink"]!, edVals["warn-bg"]!)).toBeGreaterThanOrEqual(4.5);
     }
+
+    // Blend translucent button fills over every surface they stand on (UX4, item 5).
+    const blendHex = (fgHex: string, bgHex: string, alpha: number) => {
+      const ch = (h: string, at: number) => parseInt(h.slice(at, at + 2), 16);
+      const hex2 = (n: number) => Math.round(n).toString(16).padStart(2, "0");
+      return `#${hex2(ch(fgHex, 1) * alpha + ch(bgHex, 1) * (1 - alpha))}${hex2(ch(fgHex, 3) * alpha + ch(bgHex, 3) * (1 - alpha))}${hex2(ch(fgHex, 5) * alpha + ch(bgHex, 5) * (1 - alpha))}`;
+    };
+    const parseMixPct = (val: string): number => {
+      const m = /color-mix\(in srgb,\s*var\(--ink\)\s+(\d+(?:\.\d+)?)%,\s*transparent\)/.exec(val);
+      expect(m, val).not.toBeNull();
+      return Number(m![1]) / 100;
+    };
+    const surfaces = ["pane", "ground", "raised", "side", "sheet-group", "notice", "notice-failure"] as const;
+    const blendShort: string[] = [];
+    for (const [scheme, vals] of [
+      ["light", light],
+      ["dark", dark],
+    ] as const) {
+      for (const s of surfaces) {
+        const bg = vals[s]!;
+        const restQuiet = contrast(vals["accent-ink"]!, bg);
+        if (!(restQuiet >= 4.5)) blendShort.push(`${scheme}: quiet accent-ink on ${s} is ${restQuiet.toFixed(2)}`);
+        for (const tok of ["btn-fill", "btn-hover", "btn-active"] as const) {
+          const blended = blendHex(vals["ink"]!, bg, parseMixPct(vals[tok]!));
+          const ratio = contrast(vals["ink"]!, blended);
+          if (!(ratio >= 4.5)) blendShort.push(`${scheme}: ink on ${tok}/${s} is ${ratio.toFixed(2)}`);
+        }
+      }
+      // Exact radius and hairline shadow tokens (UX7).
+      expect([scheme, vals["radius-control"], vals["radius-small"], vals["radius"], vals["radius-large"]]).toEqual([
+        scheme,
+        "0.25rem",
+        "0.375rem",
+        "0.5rem",
+        "0.75rem",
+      ]);
+      const expectedShadows =
+        scheme === "light"
+          ? {
+              shadow: "0 0.25rem 1rem rgb(0 0 0 / 0.10), 0 0 0 var(--hairline) var(--line)",
+              "shadow-menu": "0 0.125rem 0.5rem rgb(0 0 0 / 0.08), 0 0 0 var(--hairline) var(--line)",
+            }
+          : {
+              shadow: "0 0.25rem 1rem rgb(0 0 0 / 0.36), 0 0 0 var(--hairline) var(--line)",
+              "shadow-menu": "0 0.125rem 0.5rem rgb(0 0 0 / 0.30), 0 0 0 var(--hairline) var(--line)",
+            };
+      expect([scheme, vals["shadow"], vals["shadow-menu"]]).toEqual([
+        scheme,
+        expectedShadows.shadow,
+        expectedShadows["shadow-menu"],
+      ]);
+    }
+    expect(blendShort).toEqual([]);
   });
 
   test("UX6 every failure of the contract has a sentence of the shell's", () => {
@@ -187,6 +245,24 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       }
     }
     expect(found).toEqual([]);
+  });
+
+  test("UX7 no rule in src/shell/views/*.css with .button overrides border, border-radius, font-weight, or box-shadow", () => {
+    const viewsDir = join(SHELL, "views");
+    const bad: string[] = [];
+    const propRe = /(?:^|;)\s*(border|border-radius|font-weight|box-shadow)\s*:/gi;
+    for (const name of readdirSync(viewsDir).filter(f => f.endsWith(".css")).sort()) {
+      const css = readFileSync(join(viewsDir, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const sel = m[1]!.trim();
+        if (!sel.includes(".button")) continue;
+        const body = m[2]!;
+        for (const pm of body.matchAll(propRe)) {
+          bad.push(`${name}: ${sel.replace(/\s+/g, " ")} sets ${pm[1]}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
   });
 
   test("UX22 no stylesheet of a view sets padding on an ld- or list-detail pane", () => {
@@ -393,7 +469,7 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       "atoms-explorer.tsx": { count: 2, reason: "rows and tree toggle" },
       "atoms-list.tsx": { count: 3, reason: "sortable column headers" },
       "atoms-menu.tsx": { count: 1, reason: "Move sheet Back trigger" },
-      "atoms-phone.tsx": { count: 8, reason: "rows and phone edit pill/bars" },
+      "atoms-phone.tsx": { count: 7, reason: "rows and phone bars" },
       "changes.tsx": { count: 1, reason: "move-sheet back trigger" },
       "home-away.tsx": { count: 1, reason: "rows" },
       "home.tsx": { count: 1, reason: "rows" },

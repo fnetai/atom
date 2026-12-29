@@ -333,24 +333,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.phone-edit-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--touch);
-  padding: 0 var(--space-5);
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
-  font: inherit;
-  font-size: var(--text-body);
-  font-weight: 600;
-  cursor: pointer;
-}
-.phone-edit-pill:disabled {
-  opacity: var(--disabled);
-}
 .phone-edit-spacer {
   width: var(--touch);
 }

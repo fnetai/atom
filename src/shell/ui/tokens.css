@@ -15,6 +15,16 @@
   /* A group of rows inside a sheet (MK12): set off from the sheet in the light and the dark */
   --sheet-group: #f2f2f7;
   --disabled: 0.45;
+  /* UX4, UX7: flat button fills, hover/pressed states, and danger surface (words >= 4.5:1) */
+  --btn-fill: color-mix(in srgb, var(--ink) 8%, transparent);
+  --btn-hover: color-mix(in srgb, var(--ink) 12%, transparent);
+  --btn-active: color-mix(in srgb, var(--ink) 16%, transparent);
+  --btn-danger: #f7e4e2;
+  --btn-danger-hover: #f5dedb;
+  --btn-danger-active: #f4dcd9;
+  --btn-primary-hover: #0058b8;
+  --btn-primary-active: #004da3;
+  --btn-disabled: var(--disabled);
   --side: #ececf0;
   --line: #d8d8de;
   --ink: #1c1c1e;
@@ -51,7 +61,8 @@
   --mark: #fde68a;
   --on-mark: #1c1c1e;
   --scrim: rgb(0 0 0 / 0.32);
-  --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.18);
+  --shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.10), 0 0 0 var(--hairline) var(--line);
+  --shadow-menu: 0 0.125rem 0.5rem rgb(0 0 0 / 0.08), 0 0 0 var(--hairline) var(--line);
 
   /* Type: a phone first (UX2), 17 px of body; wider, 15 px */
   --font: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
@@ -66,6 +77,7 @@
 
   /* Touch (UX3): what a finger presses is at least 44 by 44 */
   --touch: 2.75rem;
+  --btn-height: 2.75rem;
   /* #297 Part 5: touch/tablet defaults (44px), tightened on fine-pointer desktop below */
   --toolbar-control: 2.75rem;
   --row-tree: 2.75rem;
@@ -95,9 +107,10 @@
   --space-4: 1rem;
   --space-5: 1.5rem;
   --space-6: 2rem;
-  --radius-small: 0.5rem;
-  --radius: 0.75rem;
-  --radius-large: 1.25rem;
+  --radius-control: 0.25rem;
+  --radius-small: 0.375rem;
+  --radius: 0.5rem;
+  --radius-large: 0.75rem;
   --radius-pill: 999rem;
   --switch-width: 3.125rem;
   --switch-height: 1.875rem;
@@ -163,8 +176,17 @@
     --on-monogram: #f2f2f7;
     --mark: #5c4500;
     --on-mark: #f2f2f7;
+    --btn-fill: color-mix(in srgb, var(--ink) 14%, transparent);
+    --btn-hover: color-mix(in srgb, var(--ink) 18%, transparent);
+    --btn-active: color-mix(in srgb, var(--ink) 22%, transparent);
+    --btn-danger: #38201f;
+    --btn-danger-hover: #422524;
+    --btn-danger-active: #4c2a29;
+    --btn-primary-hover: #005fc4;
+    --btn-primary-active: #0052ab;
     --scrim: rgb(0 0 0 / 0.55);
-    --shadow: 0 0.75rem 2.5rem rgb(0 0 0 / 0.6);
+    --shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.36), 0 0 0 var(--hairline) var(--line);
+    --shadow-menu: 0 0.125rem 0.5rem rgb(0 0 0 / 0.30), 0 0 0 var(--hairline) var(--line);
   }
 }
 
@@ -203,6 +225,7 @@
    32px toolbar controls, 14px control text; read prose stays >= 15px, nothing anywhere < 13px). */
 @media (hover: hover) and (pointer: fine) {
   :root {
+    --btn-height: 2.25rem;
     --toolbar-control: 2rem;
     --row-tree: 1.875rem;
     --row-list: 2.25rem;

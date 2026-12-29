@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdClock, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, followWatch, holdClock, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, watchReady, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -1313,7 +1313,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.until(`document.querySelector('.visually-hidden[role="status"]')?.textContent?.includes("You didn’t allow the move") === true`)).toBe(true);
     expect((await atom!.kernel.get(moveTarget))?.parent_id).toBe(aliceDir);
 
-    // 6) > 3 grouping ("Burst Agent · 4 waiting") with sibling Don't Allow All (0 nested buttons, >= 44px), expand, and Stop sheet (focus="cancel", Enter cancels, concurrent 404/410 calm banner)!
+    // 6) > 3 grouping ("Burst Agent · 4 waiting") with sibling Don't Allow All (0 nested buttons, 44 px touch / 36 px fine pointer), expand, and Stop sheet (focus="cancel", Enter cancels, concurrent 404/410 calm banner)!
     const agBurst = await aliceApi("POST", "/api/v1/me/agents", {
       name: "Burst Agent",
       permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
@@ -1350,7 +1350,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(groupCheck.text).toContain("Burst Agent · 4 waiting");
     expect(groupCheck.nestedButtons).toBe(0);
     expect(groupCheck.toggleHeight).toBeGreaterThanOrEqual(44);
-    expect(groupCheck.refuseHeight).toBeGreaterThanOrEqual(44);
+    // Fine-pointer desktop buttons are 36 px (--btn-height: 2.25rem; coarse touch stays 44 px, UX3).
+    expect(groupCheck.refuseHeight).toBeGreaterThanOrEqual(35.5);
 
     // Expand group -> opens first item -> test Stop sheet from TopBar ActionMenu (focus on Cancel, Enter does NOT stop agent!).
     await page!.evaluate(`document.querySelector('[data-live-id="group:${agBurstId}"]')?.click()`);
@@ -3122,6 +3123,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await browserSignIn(page!, ALICE);
       await resize(page!, 1280, 800, false, "light");
       const runLeg1 = await triggerAsk("simple", { say: "Original leg one" });
+      await followWatch(page!);
       await page!.go(`${origin}/waiting/${runLeg1}`);
       expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() === "Original leg one"`)).toBe(true);
       await page!.evaluate(`(() => {
@@ -3168,6 +3170,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       })()`);
       try {
         // Older leg (leg 0 < open leg 1) must NOT immediately end the open question; passive lookup confirms it still waits.
+        expect(await watchReady(page!)).toBe(true);
         await page!.evaluate(`window.__swapMode = "older"`);
         await triggerAsk("simple", { say: "Trigger older leg check" });
         expect(await page!.until(`document.querySelector('[data-live-id="${runLeg1}"]')?.textContent?.includes("Injected older leg") === true && window.__olderLookupDone === true`)).toBe(true);

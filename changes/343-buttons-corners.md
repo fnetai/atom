@@ -1,0 +1,2 @@
+- Buttons are calmer: flat, with slightly rounded corners, and a little smaller when you use a mouse. On a touch screen they stay as large as before. You see clearly when you point at a button and when you press it.
+- Cards, sheets and menus have tighter corners and softer shadows. A page's title no longer gets a frame when you open the page; buttons and fields still show where the keyboard is.

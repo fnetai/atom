@@ -72,7 +72,7 @@ export function UndoToast({
         <bdi dir="auto">{text}</bdi>
       </span>
       {hasSeparateSpoken ? <span class="visually-hidden">{spoken}</span> : null}
-      <button type="button" class="bin-toast-undo" onClick={onAction}>
+      <button type="button" class="button small bin-toast-undo" onClick={onAction}>
         {actionLabel}
       </button>
     </div>

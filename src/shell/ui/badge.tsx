@@ -1,5 +1,5 @@
 // UX7, SH4: shared short status word (`quiet`, `strong`, `notice`), loaded lazily with its stylesheet.
-// Leaves `.tab-badge` / `.side-badge` (bar counts), `.home-draft-mark` (plain text on Home), dots, `.col-row-tag`, and `.phone-edit-pill` untouched.
+// Leaves `.tab-badge` / `.side-badge` (bar counts), `.home-draft-mark` (plain text on Home), dots, and `.col-row-tag` untouched.
 
 import type { ComponentChildren } from "preact";
 

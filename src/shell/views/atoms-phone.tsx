@@ -145,7 +145,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     }
     let tries = 0;
     const focusEdit = () => {
-      const btn = document.querySelector<HTMLButtonElement>(".phone-read-bar .phone-edit-pill:not(:disabled)");
+      const btn = document.querySelector<HTMLButtonElement>(".phone-read-bar .button.primary:not(:disabled)");
       if (btn !== null) {
         btn.focus({ preventScroll: true });
         return;
@@ -281,9 +281,9 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
             <Chevron left />
           </button>
           {showEdit ? (
-            <button type="button" class="phone-edit-pill" disabled={busy} onClick={() => void startEdit()}>
+            <Button kind="primary" disabled={busy} onClick={() => void startEdit()}>
               {showDraftBanner ? "Continue draft" : "Edit"}
-            </button>
+            </Button>
           ) : (
             <span class="phone-edit-spacer" aria-hidden="true" />
           )}

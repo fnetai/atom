@@ -132,7 +132,6 @@
 .inspector-preview-actions .button {
   flex: none;
   min-height: var(--toolbar-control);
-  border-radius: var(--radius-small);
 }
 .inspector-note {
   margin: 0;
@@ -147,4 +146,7 @@
   border: var(--hairline) solid var(--line);
   font: var(--text-caption) / var(--line-height) var(--font);
   color: var(--soft);
+}
+.button .key-hint {
+  color: inherit;
 }

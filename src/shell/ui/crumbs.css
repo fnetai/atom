@@ -35,11 +35,21 @@
   border-radius: var(--radius-small);
 }
 .crumb-more:focus-visible,
-.crumbs .crumb:focus-visible,
-.crumbs .top-bar-title:focus-visible {
+.crumbs .crumb:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
   border-radius: var(--radius-small);
+}
+.crumbs .top-bar-title:focus,
+.crumbs .top-bar-title:focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  .crumbs .top-bar-title:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: calc(-1 * var(--focus-ring));
+    border-radius: var(--radius-small);
+  }
 }
 .crumb.here {
   display: inline-flex;

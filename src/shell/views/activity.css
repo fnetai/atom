@@ -41,21 +41,6 @@
   flex: 1;
   min-height: 0;
 }
-.activity-title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 700;
-  line-height: var(--line-height);
-  overflow-wrap: anywhere;
-}
-.activity-title:focus {
-  outline: none;
-}
-.activity-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
-}
 .activity-sticky {
   flex: none;
   position: sticky;
