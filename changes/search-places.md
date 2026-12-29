@@ -1,1 +1,1 @@
-- In a large avioos, search finds everything of yours that matches a common word, the best first.
+- In a large avioos, a search for a common word shows the best of your matches first, and says when there are more.

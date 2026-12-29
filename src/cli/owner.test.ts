@@ -294,7 +294,7 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
         io: recIo,
       });
       expect(recSsh.exitCode).toBe(EXIT_OK);
-      expect(recSsh.stdout).toContain('These can still sign in as Ada Lovelace: key "my-agent". Remove them in You › Signing in.');
+      expect(recSsh.stdout).toContain('These can still sign in as Ada Lovelace: key "my-agent". Remove passkeys and sign-in providers in You › Who you are, and keys in Settings › Advanced.');
     } finally {
       await env.stop();
     }
@@ -486,14 +486,14 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
 
       const keyListHint = await dispatch(["key", "list"], { ...env.baseCtx, stderrIsTTY: false, stdoutIsTTY: false });
       expect(keyListHint.exitCode).toBe(EXIT_OK);
-      expect(keyListHint.stdout).toContain("You › Keys for programs");
+      expect(keyListHint.stdout).toContain("Settings › Advanced");
       expect(keyListHint.stdout).toContain("--approve");
       expect(keyListHint.stdout).toContain("--password");
       expect(keyListHint.stderr).toBe("");
 
       const keyListHintJson = await dispatch(["key", "list", "--json"], { ...env.baseCtx, stderrIsTTY: false, stdoutIsTTY: false });
       expect(keyListHintJson.exitCode).toBe(EXIT_OK);
-      expect((JSON.parse(keyListHintJson.stdout) as { hint: string }).hint).toContain("You › Keys for programs");
+      expect((JSON.parse(keyListHintJson.stdout) as { hint: string }).hint).toContain("Settings › Advanced");
 
       const keyListBoth = await dispatch(["key", "list", "--approve", "--password"], { ...env.baseCtx, stderrIsTTY: false });
       expect(keyListBoth.exitCode).toBe(EXIT_USAGE);

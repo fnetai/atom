@@ -292,7 +292,7 @@ const KEY_HELP_TEXT = `Usage: avioos key <list|create|revoke> [options]   (alias
 
 Subcommands:
   key list [--approve | --password]
-      Show where to view keys in You › Keys for programs, or list keys with --approve or --password.
+      Show where to view keys in Settings › Advanced, or list keys with --approve or --password.
   key create --name <program> [--permissions p1,p2] [--days N] [--places id1,id2] [--password]
       Create a key for a program (prints the notice to stderr and only the key to stdout).
   key revoke <id> [--password]

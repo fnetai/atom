@@ -154,7 +154,7 @@ export const DOOR_WORDS = {
     "By default, it asks you first before deleting, moving, running a flow, or changing shared places.",
   approveCantSignIn: "It can't change how anyone signs in or reveal your secrets.",
   approveWorksUntil: (date: string) => `It works until ${date}. You can take it back in Settings › Advanced.`,
-  approveAgentWorksUntil: (date: string) => `It works until ${date}. You can stop it anytime in You › Agents.`,
+  approveAgentWorksUntil: (date: string) => `It works until ${date}. You can stop it anytime in You › Who works for you.`,
   approveAllow: "Allow",
   approveDeny: "Don't Allow",
   approveDone: "Done. You can go back to your terminal.",

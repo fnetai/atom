@@ -1,0 +1,2 @@
+- For programs: `PATCH /api/v1/me/ways/:id` renames a passkey. When more than a hundred lists or searches of one person wait (20 for an agent or a key), the next is answered `503 store.busy` with `Retry-After`. `avioos ls` says "More items follow." when a list goes on.
+- `avioos setup`, `avioos recover` and `avioos key` now name the pages where passkeys and keys are: *You › Who you are* and *Settings › Advanced*.

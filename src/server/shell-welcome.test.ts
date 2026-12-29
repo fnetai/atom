@@ -1,6 +1,6 @@
 // OW4, OW8 to OW14: Chrome end-to-end tests for the Owner doors (Not set up, Make avioos yours
 // with virtual WebAuthn passkey, passkey-first Sign in, Can't sign in?, Recovery + 60s stays
-// removal + Home recovery Banner + OK / This wasn't me, /approve door, and You › Signing in).
+// removal + Home recovery Banner + OK / This wasn't me, /approve door, and Ways to sign in).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -117,7 +117,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".side-you")?.getAttribute("aria-label")?.includes("Ada")`)).toBe(true);
   }, 30_000);
 
-  test("OW13 OW14: /approve door approves a program key with passkey proof, then You › Signing in lists and removes it", async () => {
+  test("OW13 OW14: /approve door approves a program key with passkey proof, then Ways to sign in lists and removes it", async () => {
     // Request a key over the socket.
     const req = await socketPost("/api/v1/approvals", {
       kind: "key",
@@ -191,7 +191,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(agentText).toContain("This agent can");
     expect(agentText).toContain("Reads project notes");
     expect(agentText).toContain("By default, it asks you first before deleting, moving, running a flow, or changing shared places.");
-    expect(agentText).toContain("You can stop it anytime in You › Agents.");
+    expect(agentText).toContain("You can stop it anytime in You › Who works for you.");
     expect(agentText).not.toContain("This is a key for a program, not an agent.");
     // Requester description sits outside the trusted "This agent can" section and is labelled as the requester's own words.
     expect(await page.evaluate<boolean>(`document.querySelector("#approve-perms")?.closest("section")?.querySelector(".door-agent-desc") === null && document.querySelector(".door-agent-desc")?.textContent === "What it says about itself: \u2068Reads project notes\u2069"`)).toBe(true);

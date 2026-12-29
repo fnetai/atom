@@ -176,6 +176,8 @@ queries:
   - "ambiguous root path; address by id"
   - "place: true in GET /api/v1/roots"
   - "Why is parent_id null for an atom that is not a root?"
+  - "PATCH /api/v1/me/ways/:id"
+  - "Rename a passkey over HTTP"
 ---
 
 # The API
