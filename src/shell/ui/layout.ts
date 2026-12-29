@@ -98,6 +98,11 @@ export function chooseRail(yes: boolean): void {
   }
 }
 
+/** UX21: toggles the side bar between whole and rail. */
+export function toggleRail(): void {
+  chooseRail(!rail.value);
+}
+
 /**
  * UX1, UX20: Atoms is split in panes (its columns and inspector) where its pane is 62.5 rem wide
  * or more: the window less the side bar or the rail, decided here (no stylesheet asks it of a

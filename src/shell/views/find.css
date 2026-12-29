@@ -95,8 +95,17 @@
 .find-results .list {
   background: transparent;
 }
-.find-results .row-item:has(> .row > .find-app-icon) {
+.find-results .row.option > :is(.icon.small, .atom-kind-icon):first-child {
+  margin-inline: calc((var(--icon) - var(--icon-small)) / 2);
+}
+.find-results .row-item:has(> .row > :is(.icon, .atom-kind-icon, .find-app-icon):first-child) {
   --row-line: calc(var(--space-4) + var(--icon) + var(--space-3));
+}
+.find-results .row.option > .icon:first-child {
+  color: var(--soft);
+}
+.find-results .row.option.focus > .icon:first-child {
+  color: var(--accent-ink);
 }
 .find-results .row-item[aria-selected="true"]::before,
 .find-results .row-item[aria-selected="true"] + .row-item::before {
@@ -110,6 +119,19 @@
   height: 1.375rem;
   flex: none;
   border-radius: var(--radius-small);
+}
+/* SC7: keyboard shortcut at the trailing edge of a command row, never shrunk or wrapped. */
+.find-shortcut {
+  flex: none;
+  font-family: inherit;
+  font-size: var(--text-caption);
+  color: var(--soft);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* SC7: command rows on phones stay at least 44 px tall (matching UX3). */
+.find-results .row.option {
+  min-height: var(--touch);
 }
 /* SR9: passage under the atom's way for text matches (already bounded to <= 160 code points by SR8) */
 .find-passage {
@@ -125,6 +147,16 @@
   border-top: var(--hairline) solid var(--line);
   font-size: var(--text-small);
   color: var(--soft);
+}
+.find-hint-touch {
+  padding: var(--space-1) var(--space-2);
+  border-top: 0;
+  border-bottom: var(--hairline) solid var(--line);
+}
+.find-hint-touch .button {
+  min-height: var(--touch);
+  padding-inline: var(--space-2);
+  font-size: var(--text-body);
 }
 
 /* SR9: matched piece of text inside a search result */

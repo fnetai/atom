@@ -464,7 +464,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(itemsDesktop).toEqual(["open", "rename", "duplicate", "move", "copy-link", "about", "bin"]);
       const expectShortcuts = await page!.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
       const binHint = await page!.evaluate<string>(`document.querySelector('[role="menu"] [data-action="bin"] .atom-menu-hint')?.textContent?.trim() ?? ""`);
-      expect(binHint).toBe(expectShortcuts ? (isMac ? "⌘⌫" : "Del") : "");
+      expect(binHint).toBe(expectShortcuts ? (isMac ? "⌘⌫" : "Delete") : "");
       const menuOpenState = await page!.evaluate<{ hasClass: boolean; dotsOpacity: string; popup: string | null }>(`(() => {
         const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
         const dots = row.querySelector('.row-dots-btn');

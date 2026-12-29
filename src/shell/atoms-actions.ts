@@ -6,7 +6,8 @@
 import { signal } from "@preact/signals";
 import { addressOf, currentVisit, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
-import { ensureFolderLoaded, getFolderEntry, openAtom, openContentMode, registerSelectionRecoveryHook, selectAtom, sortAtoms } from "./atoms-store";
+import { columnsInfoOpen, ensureFolderLoaded, getFolderEntry, infoChoice, infoOpen, openAtom, openContentMode, registerSelectionRecoveryHook, selectAtom, sortAtoms, switchAtomsView } from "./atoms-store";
+export { switchAtomsView };
 import {
   actionDialog,
   atomMenu,
@@ -32,9 +33,10 @@ import { canApplyLateFocus } from "./late-focus";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, sheetOpener, stopAllOpen, way, type App, type AtomSeen } from "./state";
+import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, place, sheetOpener, stopAllOpen, way, type App, type AtomSeen } from "./state";
 import { atomsOrder, atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";
+import { listPanelDefault } from "./ui/atoms-layout";
 import { arrowTakesFocus } from "./ui/row-focus";
 import { asWords } from "./wording";
 
@@ -92,7 +94,7 @@ export function isMacPlatform(): boolean {
 
 /** Machine-appropriate shortcut hint for Move to Bin in menus. */
 export function binShortcutLabel(): string {
-  return isMacPlatform() ? "⌘⌫" : "Del";
+  return isMacPlatform() ? "⌘⌫" : "Delete";
 }
 
 /** Apple-only shortcut hint for Focus / Leave Focus in menus (undefined on non-Apple platforms). */
@@ -941,11 +943,33 @@ export async function executeUndoBin(press: ActionPress = captureActionPress()):
   }
 }
 
+/** SC7: reads whether the Atoms Info panel is open for the current view. */
+export function isAtomsInfoOpen(mode: string, isOpen: boolean): boolean {
+  if (mode === "columns" && !isOpen) return columnsInfoOpen.value;
+  if (mode === "list" && !isOpen) return infoChoice.value ?? listPanelDefault.value;
+  return infoOpen.value;
+}
+
+/** SC7: sets the Atoms Info panel explicitly to `next` for the current view. */
+export function setAtomsInfo(next: boolean, isOpen: boolean): void {
+  const mode = atomsView.value;
+  if (!isOpen && mode === "columns") columnsInfoOpen.value = next;
+  else {
+    if (!isOpen && mode === "list") infoChoice.value = next;
+    infoOpen.value = next;
+  }
+}
+
+/** SC7: leaves Focus using the same lazy controller as the Focus button and ⌥F. */
+export function leaveFocusNow(): void {
+  void runFocusAction(m => m.leaveFocus());
+}
+
 /** Dispatches an action selected from the desktop menu, phone sheet, or keyboard shortcut. */
 export async function runAtomAction(
   id: AtomActionId,
   targets: readonly AtomActionTarget[],
-  opts?: { onAbout?: (target: AtomActionTarget) => void; fromInspector?: boolean; inFolderPane?: boolean; opener?: HTMLElement | null },
+  opts?: { onAbout?: (target: AtomActionTarget) => void; fromInspector?: boolean; fromCommand?: boolean; inFolderPane?: boolean; opener?: HTMLElement | null },
   press: ActionPress = captureActionPress(),
 ): Promise<void> {
   if (targets.length === 0 || !press.still()) return;
@@ -963,7 +987,7 @@ export async function runAtomAction(
       return;
     case "rename":
       if (opts?.opener !== undefined) sheetOpener.current = opts.opener;
-      actionDialog.value = { kind: "rename", target: first, fromInspector: opts?.fromInspector };
+      actionDialog.value = { kind: "rename", target: first, fromInspector: opts?.fromInspector, fromCommand: opts?.fromCommand };
       return;
     case "duplicate":
       await executeDuplicate(targets, press);

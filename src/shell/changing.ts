@@ -17,6 +17,11 @@ import { said } from "./words";
 
 // MK1: what the shell offers to change.
 
+const inOwn = (path: readonly AtomSeen[]): boolean => {
+  const own = me.value?.directory;
+  return Boolean(own && path.some(e => e.id === own));
+};
+
 /**
  * Whether the shell offers to rename, move or delete the atom at the end of `path` (its way from
  * Atoms' first level, or from one's own directory): below one's own directory; else not at or
@@ -25,8 +30,7 @@ import { said } from "./words";
 export function changeable(path: readonly AtomSeen[]): boolean {
   const atom = path.at(-1);
   if (atom === undefined || !readable(atom) || atom.type === DIRECTORY) return false;
-  const own = me.value?.directory ?? null;
-  if (own !== null && path.some(each => each.id === own)) return atom.id !== own;
+  if (inOwn(path)) return atom.id !== me.value?.directory;
   return !seedRoot(path[0]!);
 }
 
@@ -34,8 +38,7 @@ export function changeable(path: readonly AtomSeen[]): boolean {
 export function makeableIn(path: readonly AtomSeen[]): boolean {
   const folder = path.at(-1);
   if (folder === undefined || !readable(folder) || !isFolder(folder)) return false;
-  const own = me.value?.directory ?? null;
-  if (own !== null && path.some(each => each.id === own)) return true;
+  if (inOwn(path)) return true;
   return folder.type !== DIRECTORY && !seedRoot(path[0]!);
 }
 
@@ -44,7 +47,10 @@ const seedRoot = (root: AtomSeen): boolean => root.urn !== undefined && root.urn
 
 // MK2: what is drawn is what is held.
 
-const asked = new Map<string, Promise<boolean>>();
+/** Three-state answer from `/can/`: true (held), false (refused), null (network/5xx unavailable). */
+export type CanAnswer = boolean | null;
+
+const asked = new Map<string, Promise<CanAnswer>>();
 const knownHeld = new Map<string, boolean>();
 // What was held may not be held after a change of anyone's: asked again then.
 onLiveNotice(() => {
@@ -52,22 +58,26 @@ onLiveNotice(() => {
   knownHeld.clear();
 });
 
-/** Whether the one who signed in holds `permission` on the atom (`can`); false where it cannot be told. */
-export function can(id: string, permission: string): Promise<boolean> {
+/** Whether the one who signed in holds `permission` on the atom (`can`), returning null on network/5xx failure. */
+export function askCan(id: string, permission: string): Promise<CanAnswer> {
   const key = `${id} ${permission}`;
+  const enc = encodeURIComponent;
   let held = asked.get(key);
-  if (held === undefined) {
-    held = api<{ held: boolean }>(`/api/v1/atoms/${encodeURIComponent(id)}/can/${encodeURIComponent(permission)}`).then(answer => {
-      const yes = answer.ok && answer.data?.held === true;
-      if (yes) knownHeld.set(key, true);
-      else knownHeld.delete(key);
-      return yes;
-    });
-    asked.set(key, held);
-    void held.then(yes => yes || asked.delete(key));
+  if (!held) {
+    asked.set(
+      key,
+      (held = api<{ held: boolean }>(`/api/v1/atoms/${enc(id)}/can/${enc(permission)}`).then(a => {
+        const s: CanAnswer = a.ok ? a.data?.held === true : a.status === 0 || a.status > 499 ? null : false;
+        s ? knownHeld.set(key, true) : (knownHeld.delete(key), asked.delete(key));
+        return s;
+      })),
+    );
   }
   return held;
 }
+
+/** Whether the one who signed in holds `permission` on the atom (`can`); false where it cannot be told. */
+export const can = (id: string, permission: string): Promise<boolean> => askCan(id, permission).then(Boolean);
 
 function cachedHeld(id: string | undefined, permissions: readonly string[]): Record<string, boolean> {
   if (id === undefined || permissions.length === 0) return {};
@@ -154,11 +164,11 @@ export interface AtomMenuState {
 }
 
 export type ActionDialogState =
-  | { kind: "rename"; target: AtomActionTarget; fromInspector?: boolean }
+  | { kind: "rename"; target: AtomActionTarget; fromInspector?: boolean; fromCommand?: boolean }
   | { kind: "move"; target: AtomActionTarget }
   | { kind: "batch-move"; targets: readonly AtomActionTarget[] }
   | { kind: "delete"; target: AtomActionTarget; reason?: string; inFolderPane?: boolean }
-  | { kind: "new-folder"; folder: AtomSeen; parentPath: readonly AtomSeen[] }
+  | { kind: "new-folder"; folder: AtomSeen; parentPath: readonly AtomSeen[]; fromCommand?: boolean }
   | { kind: "new-file"; folder: AtomSeen; parentPath: readonly AtomSeen[] };
 
 /** Active floating menu (desktop/tablet) or action sheet (phone). */

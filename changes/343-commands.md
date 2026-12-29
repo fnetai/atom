@@ -1,0 +1,1 @@
+- Search (⌘K) now finds commands for the current atom, creating, changing the view, and avioos; type > to see commands only.
