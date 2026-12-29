@@ -1329,7 +1329,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     for (const id of heldIds) {
       await apiReq("POST", `/api/v1/held-calls/${id}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } });
     }
-    expect(await p.until(`document.querySelector('[data-home-part="waiting"]').offsetHeight < ${before.waitH - 100}`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll('[data-held-row]').length === 0 && document.querySelector('[data-home-part="waiting"]').offsetHeight < ${before.waitH - 100}`)).toBe(true);
     await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
 
     const after = await p.evaluate<{ maxNow: number; scrollTop: number; waitH: number; carryTop: number; mainH: number; asideH: number }>(`(() => {
