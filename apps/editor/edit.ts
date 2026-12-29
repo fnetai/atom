@@ -24,6 +24,7 @@ import {
   type ParsedLoadedText,
   type TextFormat,
 } from "./io";
+import { makeBannerIcon } from "./theme";
 
 const DRAFT_DEBOUNCE_SMALL_MS = 300;
 const DRAFT_DEBOUNCE_LARGE_MS = 2_000;
@@ -40,8 +41,8 @@ const editorHighlightStyle = HighlightStyle.define([
   { tag: tags.strong, fontWeight: "700" },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--muted)" },
-  { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
-  { tag: tags.url, color: "var(--accent)" },
+  { tag: tags.link, color: "var(--accent-ink)", textDecoration: "underline" },
+  { tag: tags.url, color: "var(--accent-ink)" },
   { tag: tags.monospace, color: "var(--tok-str)", fontFamily: "var(--font-mono)" },
   { tag: tags.quote, color: "var(--muted)", fontStyle: "italic" },
   { tag: tags.processingInstruction, color: "var(--muted)" },
@@ -115,8 +116,8 @@ const EDIT_RESPONSIVE_CSS = `
 .md-editor-host .cm-editor:focus-within[data-kb-focus="true"],
 .editor-pane .cm-editor.cm-focused[data-kb-focus="true"],
 .editor-pane .cm-editor:focus-within[data-kb-focus="true"] {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -270,7 +271,18 @@ export async function mountEditor(opts: {
   moreBtn.setAttribute("aria-label", "More options");
   moreBtn.setAttribute("aria-haspopup", "menu");
   moreBtn.setAttribute("aria-expanded", "false");
-  moreBtn.textContent = "…";
+  const moreSvg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+  moreSvg.setAttribute("viewBox", "0 0 24 24");
+  moreSvg.setAttribute("fill", "none");
+  moreSvg.setAttribute("stroke", "currentColor");
+  moreSvg.setAttribute("stroke-width", "3");
+  moreSvg.setAttribute("stroke-linecap", "round");
+  moreSvg.setAttribute("stroke-linejoin", "round");
+  moreSvg.setAttribute("aria-hidden", "true");
+  const morePath = doc.createElementNS("http://www.w3.org/2000/svg", "path");
+  morePath.setAttribute("d", "M6 12h.01M12 12h.01M18 12h.01");
+  moreSvg.append(morePath);
+  moreBtn.append(moreSvg);
 
   const morePopover = doc.createElement("div");
   morePopover.className = "menu-popover";
@@ -362,7 +374,7 @@ export async function mountEditor(opts: {
   saveAnywayBtn.textContent = "Save anyway";
 
   conflictActions.append(reloadBtn, confirmDiscardBtn, cancelDiscardBtn, saveAnywayBtn);
-  conflictBanner.append(conflictMsg, conflictActions);
+  conflictBanner.append(makeBannerIcon(doc, "warn"), conflictMsg, conflictActions);
 
   // Draft warning banner (> 1 MiB too large for draft, or 409 draft.full)
   const draftBanner = doc.createElement("div");
@@ -371,7 +383,7 @@ export async function mountEditor(opts: {
   draftBanner.setAttribute("role", "status");
   draftBanner.hidden = true;
   const draftBannerMsg = doc.createElement("span");
-  draftBanner.append(draftBannerMsg);
+  draftBanner.append(makeBannerIcon(doc, "warn"), draftBannerMsg);
 
   // Error banner (`file.schema_invalid`, `file.too_large`, permission denied, save failure)
   const errorBanner = doc.createElement("div");
@@ -380,7 +392,7 @@ export async function mountEditor(opts: {
   errorBanner.setAttribute("role", "alert");
   errorBanner.hidden = true;
   const errorMsg = doc.createElement("span");
-  errorBanner.append(errorMsg);
+  errorBanner.append(makeBannerIcon(doc, "error"), errorMsg);
 
   // Derived parse_error / frontmatter_error banner (never blocks saving)
   const diagBanner = doc.createElement("div");
@@ -389,7 +401,7 @@ export async function mountEditor(opts: {
   diagBanner.setAttribute("role", "status");
   diagBanner.hidden = true;
   const diagMsg = doc.createElement("span");
-  diagBanner.append(diagMsg);
+  diagBanner.append(makeBannerIcon(doc, "warn"), diagMsg);
 
   // Workspace
   const workspace = doc.createElement("main");
@@ -1262,7 +1274,7 @@ export async function mountEditor(opts: {
       const keyInput = doc.createElement("input");
       keyInput.type = "text";
       keyInput.className = "md-field-input";
-      keyInput.placeholder = "Field name (e.g. status)";
+      keyInput.placeholder = "Field name";
       keyInput.setAttribute("aria-label", "New field name");
       keyInput.dataset.role = "new-field-key";
 

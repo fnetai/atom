@@ -1,5 +1,5 @@
 // FL16, UX2, UX3, UX4, UX19, SH8: responsive layout, Markdown preview typography, and
-// structured frontmatter form styles layered cleanly on top of `apps/shared/theme.ts`.
+// structured frontmatter form styles layered cleanly on top of `apps/editor/theme.ts`.
 
 const MARKDOWN_CSS = `
 .md-workspace {
@@ -92,7 +92,7 @@ const MARKDOWN_CSS = `
 
 .md-preview blockquote {
   padding: 0.25rem 0 0.25rem 1rem;
-  border-left: 3px solid var(--control-border);
+  border-left: 3px solid var(--border);
   color: var(--muted);
 }
 
@@ -100,16 +100,16 @@ const MARKDOWN_CSS = `
   font-family: var(--font-mono);
   font-size: 0.9em;
   padding: 0.125rem 0.35rem;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-control);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: var(--hairline) solid var(--border);
 }
 
 .md-preview pre {
   padding: 0.875rem 1rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: var(--hairline) solid var(--border);
   overflow-x: auto;
 }
 
@@ -121,7 +121,7 @@ const MARKDOWN_CSS = `
 }
 
 .md-preview a {
-  color: var(--accent);
+  color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -129,7 +129,7 @@ const MARKDOWN_CSS = `
 .md-preview img {
   max-width: 100%;
   height: auto;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-small);
 }
 
 .md-preview hr {
@@ -165,7 +165,7 @@ const MARKDOWN_CSS = `
 .md-check {
   display: inline-block;
   margin-right: 0.25rem;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .md-empty {
@@ -179,7 +179,7 @@ const MARKDOWN_CSS = `
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.625rem 0.875rem;
+  padding: 0.625rem 0.75rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -208,10 +208,14 @@ const MARKDOWN_CSS = `
 .md-preview h3:focus,
 .md-preview h4:focus,
 .md-preview h5:focus,
-.md-preview h6:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 0.25rem;
+.md-preview h6:focus,
+.md-preview h1:focus-visible,
+.md-preview h2:focus-visible,
+.md-preview h3:focus-visible,
+.md-preview h4:focus-visible,
+.md-preview h5:focus-visible,
+.md-preview h6:focus-visible {
+  outline: none;
 }
 
 /* Read-mode Markdown properties (server-parsed; stacked by container width, not pointer). */
@@ -240,7 +244,7 @@ const MARKDOWN_CSS = `
   color: var(--muted);
   font-family: var(--font-ui);
   font-size: 0.875rem;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -248,9 +252,9 @@ const MARKDOWN_CSS = `
 .md-props-more:focus-visible,
 .md-prop-more:focus-visible,
 .md-prop-link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 0.25rem;
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--hairline);
+  border-radius: var(--radius-control);
 }
 
 .md-props-chevron {
@@ -307,7 +311,7 @@ const MARKDOWN_CSS = `
 }
 
 .md-prop-tick {
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
@@ -354,13 +358,13 @@ const MARKDOWN_CSS = `
 }
 
 .md-prop-chip[data-wrapped="1"] {
-  border-radius: 0.5rem;
+  border-radius: var(--radius-small);
 }
 
 .md-prop-code {
   margin: 0;
   padding: 0.5rem 0.625rem;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-small);
   background: var(--surface);
   border: 1px solid var(--border);
   font-family: var(--font-mono);
@@ -371,7 +375,7 @@ const MARKDOWN_CSS = `
 }
 
 .md-prop-link {
-  color: var(--accent);
+  color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
   overflow-wrap: anywhere;
@@ -384,7 +388,7 @@ const MARKDOWN_CSS = `
   padding: 0.25rem 0;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-ink);
   font-family: var(--font-ui);
   font-size: 0.875rem;
   font-weight: 500;
@@ -446,10 +450,10 @@ const MARKDOWN_CSS = `
 
 .md-fields-error {
   padding: 0.875rem 1rem;
-  border-radius: 0.5rem;
-  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  border: var(--hairline) solid var(--border);
   background: var(--warn-bg);
-  color: var(--warn-ink);
+  color: var(--ink);
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
@@ -458,6 +462,7 @@ const MARKDOWN_CSS = `
 .md-fields-error-title {
   font-weight: 600;
   font-size: 1.0625rem;
+  color: var(--warn-ink);
   margin: 0;
 }
 
@@ -477,8 +482,8 @@ const MARKDOWN_CSS = `
   flex-direction: column;
   gap: 0.375rem;
   padding: 0.75rem;
-  border-radius: 0.5rem;
-  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  border: var(--hairline) solid var(--border);
   background: var(--surface);
 }
 
@@ -490,10 +495,10 @@ const MARKDOWN_CSS = `
 }
 
 .md-field-label {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--tok-key);
+  font-weight: 500;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -502,8 +507,8 @@ const MARKDOWN_CSS = `
   width: 100%;
   min-height: 2.75rem;
   padding: 0.5rem 0.75rem;
-  border-radius: 0.375rem;
-  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  border: var(--hairline) solid var(--border);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
@@ -512,7 +517,7 @@ const MARKDOWN_CSS = `
 
 .md-field-input:disabled,
 .md-field-select:disabled {
-  opacity: 0.75;
+  opacity: var(--disabled);
   background: var(--surface-2);
 }
 
@@ -534,9 +539,9 @@ const MARKDOWN_CSS = `
 .md-field-complex {
   margin: 0;
   padding: 0.5rem 0.75rem;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-small);
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: var(--hairline) solid var(--border);
   font-family: var(--font-mono);
   font-size: 0.875rem;
   color: var(--muted);
@@ -549,8 +554,8 @@ const MARKDOWN_CSS = `
   flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.75rem;
-  border-radius: 0.5rem;
-  border: 1px dashed var(--control-border);
+  border-radius: var(--radius);
+  border: var(--hairline) solid var(--border);
   background: var(--surface);
 }
 
@@ -625,6 +630,20 @@ const MARKDOWN_CSS = `
   .md-field-input {
     transition: none;
     scroll-behavior: auto;
+  }
+}
+
+/* Keep forced-colors last so equal-specificity rules cannot override it. */
+@media (forced-colors: active) {
+  .md-preview h1:focus-visible,
+  .md-preview h2:focus-visible,
+  .md-preview h3:focus-visible,
+  .md-preview h4:focus-visible,
+  .md-preview h5:focus-visible,
+  .md-preview h6:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: 0.25rem;
+    border-radius: var(--radius-small);
   }
 }
 `;

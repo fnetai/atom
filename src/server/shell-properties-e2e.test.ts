@@ -762,7 +762,7 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     expect(readerWrap.bidiWrapped).toBe("");
     expect(readerWrap.bidiRadius).toBe(readerWrap.shortRadius);
     expect(readerWrap.longWrapped).toBe("1");
-    expect(readerWrap.longRadius).toBe("8px");
+    expect(readerWrap.longRadius).toBe("6px");
     expect(readerWrap.emptyText).toBe("—");
     await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
 

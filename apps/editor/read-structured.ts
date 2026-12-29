@@ -3,6 +3,7 @@
 // split view `>= 43.75em`), without Save/Discard/LF/BOM editing chrome.
 
 import type { AtomRecord } from "./io";
+import { makeBannerIcon } from "./theme";
 import { renderHighlight, renderTree, type StructuredLanguage } from "./structured";
 
 export function mountReadStructured(
@@ -65,7 +66,7 @@ export function mountReadStructured(
     parseBanner.setAttribute("role", "status");
     const msg = doc.createElement("span");
     msg.textContent = `Parse note: ${parseErr}`;
-    parseBanner.append(msg);
+    parseBanner.append(makeBannerIcon(doc, "warn"), msg);
   }
 
   const workspace = doc.createElement("main");

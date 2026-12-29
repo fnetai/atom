@@ -3,7 +3,7 @@
 // CodeMirror in read mode, and lazily loads the reader or editor chunks on demand.
 
 import { createEditorClient, fileKindForType, type AtomRecord, type EditorRunProps } from "./io";
-import { ensureStyles } from "./theme";
+import { ensureStyles, makeBannerIcon } from "./theme";
 
 function mountReadText(container: HTMLElement, atom: AtomRecord): { dispose(): void } {
   const doc = container.ownerDocument;
@@ -57,7 +57,7 @@ function mountLoadError(container: HTMLElement, message: string, onRetry: () => 
   retryBtn.addEventListener("click", onRetry);
   actions.append(retryBtn);
 
-  banner.append(span, actions);
+  banner.append(makeBannerIcon(doc, "error"), span, actions);
   root.append(banner);
   container.append(root);
 }
