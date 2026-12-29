@@ -69,6 +69,9 @@
 .sheet-note:empty {
   display: none;
 }
+.sheet-note {
+  overflow-wrap: anywhere;
+}
 /* A sheet one walks in (Move to…): one size, so that its title and action stay under the thumb */
 .sheet.tall {
   height: calc(var(--seen-height, 100dvh) - var(--space-6));

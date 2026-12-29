@@ -429,8 +429,9 @@ has cores (A14): count that much memory per core for signing in.
 With a session, `GET /api/v1/me/sessions` lists your sessions that are on, this one marked;
 `DELETE /api/v1/me/sessions/:id` ends one, `DELETE /api/v1/me/sessions` every one but this,
 and `?everywhere=yes` every one. `PUT /api/v1/me/password` with `{ "password", "current" }`
-(and `"code"`, a code of your second step, when you have one) sets a new password and ends
-your other sessions. Your proof is your current password (and a code of your second step), or
+(and `"code"`, a code of your second step, when you have one) sets a new password (refused with
+`403 sign_in.way_off` while passwords are off) and ends your other sessions.
+`PATCH /api/v1/me/ways/:id` renames one of your passkeys with your proof (`{ "name", ...proof }`). Your proof is your current password (and a code of your second step), or
 a ticket a passkey or a provider you are linked to gives, sent as `"proof"` in place of them,
 which is how a user without a password proves: `POST /api/v1/me/proof/passkey/options`, the
 device's answer to its challenge to `POST /api/v1/me/proof/passkey`, and the `proof` it

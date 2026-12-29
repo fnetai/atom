@@ -25,22 +25,20 @@ import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
 import { canApplyLateFocus } from "../late-focus";
+import { agentShown } from "../../shared/agent-shown";
 import { findViewTitle, me, notice, openFind, pendingFocusListDetail, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
+import { MoreButton } from "../ui/more-button";
 import { Badge } from "../ui/badge";
-import { ActivityIcon, Avatar, Banner, Button, Chevron, Section, SettingsIcon, TopBar, Waiting } from "../ui/components";
+import { ActivityIcon, Avatar, Banner, Button, Chevron, List, Section, SettingsIcon, TopBar, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
-import { Field } from "../ui/field";
 import { AgentIcon } from "../ui/agent-icon";
-import { AtomKindIcon, PersonIcon, SessionsIcon, ShareIcon } from "../ui/icons";
+import { AtomKindIcon, KeyIcon, PersonIcon, SessionsIcon, ShareIcon } from "../ui/icons";
 import { sideBar } from "../ui/layout";
-import { Sheet } from "../ui/sheet";
 import { useSystemUpdate } from "../update-data";
-import { createPasskeyResponse, webAuthnSupported, type CreationOptionsJson } from "../webauthn";
 import { locale, saidWhen } from "../when";
-import { saidUntil } from "../when-fully";
+import { saidDayInSentence, saidUntil, saidWhenInSentence } from "../when-fully";
 import { said } from "../words";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
-import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./proof-fields";
 
 interface WayItem {
   id: string;
@@ -49,6 +47,61 @@ interface WayItem {
   email?: string | null;
   at?: string | null;
   used?: string | null;
+  this?: boolean;
+  active?: boolean;
+  removable: boolean;
+}
+
+interface WaysPayload {
+  ways: WayItem[];
+  can_add_passkey: boolean;
+  can_set_password: boolean;
+}
+
+/** Password icon stays lazy inside `you.tsx` (never bundled into Home). */
+function PasswordIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3" y="7" width="18" height="10" rx="2" />
+      <circle cx="8" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="16" cy="12" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+const ONLY_WAY = "Your only way to sign in here. Add another to remove it.";
+
+function wayDisplayTitle(way: WayItem): string {
+  if (way.kind === "password") return "Password";
+  if (way.kind === "passkey") return agentShown(way.name || "Passkey");
+  return agentShown(way.name || "Provider");
+}
+
+function wayDetailText(way: WayItem, dupName: boolean): string {
+  if (way.kind === "password") {
+    return way.at ? `Set ${saidDayInSentence(way.at)}` : "";
+  }
+  if (way.kind === "provider") {
+    const parts: string[] = [];
+    if (way.email) parts.push(agentShown(way.email));
+    if (way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+    return parts.join(" · ");
+  }
+  if (way.kind === "passkey") {
+    const parts: string[] = ["Passkey"];
+    if (way.used) {
+      parts.push(`Last used ${saidWhenInSentence(way.used)}`);
+      if (dupName && way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+    } else if (way.this) {
+      if (way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+    } else {
+      parts.push("Never used");
+      if (way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+    }
+    return parts.join(" · ");
+  }
+  return way.at ? `Added ${saidDayInSentence(way.at)}` : "";
 }
 
 interface SessionItem {
@@ -222,8 +275,10 @@ function agentPlacesText(agent: AgentSummary, myDir: string | null): string {
 }
 
 type SheetsMod = typeof import("./agent-sheets");
+type WaySheetsMod = typeof import("./you-ways-sheets");
 type DetailMod = typeof import("./agent-detail");
 let cachedSheets: SheetsMod | null = null;
+let cachedWaySheets: WaySheetsMod | null = null;
 let cachedDetailMod: DetailMod | null = null;
 
 function useAgentDetailMod(needed: boolean): { mod: DetailMod | null; failed: boolean; retry: () => void } {
@@ -254,167 +309,6 @@ function useAgentDetailMod(needed: boolean): { mod: DetailMod | null; failed: bo
   return { mod, failed, retry: () => setAttempt(a => a + 1) };
 }
 
-function RemoveWaySheet({
-  way,
-  onClose,
-  onRemoved,
-}: {
-  way: WayItem;
-  onClose: () => void;
-  onRemoved: () => void;
-}) {
-  const proof = useProofState();
-  const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState<ProofIssue | undefined>();
-  const [error, setError] = useState("");
-
-  const label =
-    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey “${asShown(way.name || "Passkey")}”` : asShown(way.name || "this provider");
-
-  const confirm = async () => {
-    setIssue(undefined);
-    setError("");
-    const missing = proof.missingIssue();
-    if (missing !== null) {
-      setIssue(missing);
-      return;
-    }
-    const payload = proof.payload();
-    if (payload === null) {
-      setIssue({ text: "Confirm it's you before continuing.", target: "general" });
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await api<{ removed?: boolean; error?: string }>(`/api/v1/me/ways/${encodeURIComponent(way.id)}`, {
-        method: "DELETE",
-        body: payload,
-      });
-      if (res.ok) {
-        proof.clear();
-        onRemoved();
-        return;
-      }
-      const err = res.data?.error;
-      const pi = proofIssueForCode(proof, err, said(err));
-      if (pi !== null) {
-        proof.clearTicket();
-        setIssue(pi);
-        return;
-      }
-      setError(said(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Sheet
-      title={`Remove ${label}?`}
-      onClose={onClose}
-      cancel="Cancel"
-      primary={{ label: "Remove", danger: true, busy, onClick: () => void confirm() }}
-    >
-      <ProofFields
-        state={proof}
-        issue={issue}
-        disabled={busy}
-        onClearError={() => {
-          setIssue(undefined);
-          setError("");
-        }}
-      />
-      {error ? <Banner tone="failure">{error}</Banner> : null}
-    </Sheet>
-  );
-}
-
-function AddPasskeySheet({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
-  const proof = useProofState();
-  const [label, setLabel] = useState("Passkey");
-  const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState<ProofIssue | undefined>();
-  const [error, setError] = useState("");
-
-  const add = async () => {
-    setIssue(undefined);
-    setError("");
-    const missing = proof.missingIssue();
-    if (missing !== null) {
-      setIssue(missing);
-      return;
-    }
-    const payload = proof.payload();
-    if (payload === null) {
-      setIssue({ text: "Confirm it's you before continuing.", target: "general" });
-      return;
-    }
-    setBusy(true);
-    try {
-      const optRes = await api<CreationOptionsJson & { error?: string }>("/api/v1/me/ways/passkey/options", {
-        method: "POST",
-        body: payload,
-      });
-      if (!optRes.ok || optRes.data === null) {
-        const err = optRes.data?.error;
-        const pi = proofIssueForCode(proof, err, said(err));
-        if (pi !== null) {
-          proof.clearTicket();
-          setIssue(pi);
-        } else {
-          setError(said(err));
-        }
-        return;
-      }
-      let created: Awaited<ReturnType<typeof createPasskeyResponse>>;
-      try {
-        created = await createPasskeyResponse(optRes.data);
-      } catch {
-        setError("The passkey wasn't created. Try again.");
-        return;
-      }
-      if (created === null) {
-        setError("The passkey wasn't created. Try again.");
-        return;
-      }
-      const saveRes = await api<{ id?: string; error?: string }>("/api/v1/me/ways/passkey", {
-        method: "POST",
-        body: { name: label.trim() || "Passkey", response: created.response },
-      });
-      if (!saveRes.ok) {
-        setError(said(saveRes.data?.error));
-        return;
-      }
-      proof.clear();
-      onAdded();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Sheet
-      title="Add a passkey"
-      focus="field"
-      onClose={onClose}
-      cancel="Cancel"
-      primary={{ label: "Create a passkey", busy, onClick: () => void add() }}
-    >
-      <Field label="Name" name="passkey-name" value={label} onInput={e => setLabel((e.target as HTMLInputElement).value)} />
-      <ProofFields
-        state={proof}
-        issue={issue}
-        disabled={busy}
-        onClearError={() => {
-          setIssue(undefined);
-          setError("");
-        }}
-      />
-      {error ? <Banner tone="failure">{error}</Banner> : null}
-    </Sheet>
-  );
-}
-
 export function You() {
   return <YouPlaces />;
 }
@@ -434,7 +328,7 @@ function YouPlaces() {
   // Sync the quiet update dot on Settings for administrators only (never triggers checks for non-admins).
   useSystemUpdate(user?.admin === true);
 
-  const [waysState, setWaysState] = useState<LoadState<WayItem[]>>({ status: "loading", data: null });
+  const [waysState, setWaysState] = useState<LoadState<WaysPayload>>({ status: "loading", data: null });
   const [sessionsState, setSessionsState] = useState<LoadState<SessionItem[]>>({ status: "loading", data: null });
   const [sharesState, setSharesState] = useState<LoadState<{ shares: SharedAtomItem[]; total: number; truncated: boolean; limit: number }>>({
     status: "loading",
@@ -445,8 +339,13 @@ function YouPlaces() {
   const [endingOthers, setEndingOthers] = useState(false);
   const [sessionErr, setSessionErr] = useState("");
   const [removingWay, setRemovingWay] = useState<WayItem | null>(null);
+  const [renamingWay, setRenamingWay] = useState<WayItem | null>(null);
+  const [passwordSheetOpen, setPasswordSheetOpen] = useState(false);
   const [addingPasskey, setAddingPasskey] = useState(false);
+  const [wayMenu, setWayMenu] = useState<{ way: WayItem; detail: string; anchor: HTMLElement } | null>(null);
+  const passwordBtnRef = useRef<HTMLButtonElement>(null);
   const [sheets, setSheets] = useState<SheetsMod | null>(() => cachedSheets);
+  const [waySheets, setWaySheets] = useState<WaySheetsMod | null>(() => cachedWaySheets);
   const [sheetsErr, setSheetsErr] = useState<string | null>(null);
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [extendingAgent, setExtendingAgent] = useState<AgentSummary | null>(null);
@@ -493,6 +392,27 @@ function YouPlaces() {
     };
   }, []);
 
+  const ensureWaySheets = useCallback(async () => {
+    setSheetsErr(null);
+    if (cachedWaySheets !== null) {
+      if (waySheets === null) setWaySheets(cachedWaySheets);
+      return;
+    }
+    try {
+      const mod = await import("./you-ways-sheets");
+      cachedWaySheets = mod;
+      if (mountedRef.current) setWaySheets(mod);
+    } catch {
+      if (!mountedRef.current) return;
+      setAddingPasskey(false);
+      setRenamingWay(null);
+      setRemovingWay(null);
+      setPasswordSheetOpen(false);
+      setWayMenu(null);
+      setSheetsErr(NETWORK_FAILED);
+    }
+  }, [waySheets]);
+
   const ensureSheets = useCallback(async () => {
     setSheetsErr(null);
     if (cachedSheets !== null) {
@@ -515,14 +435,21 @@ function YouPlaces() {
     const who = me.value?.id;
     if (!who) return;
     setWaysState(prev => (prev.status === "loaded" ? prev : { status: "loading", data: null }));
-    const res = await api<{ ways: WayItem[]; error?: string }>("/api/v1/me/ways", { passive: true });
+    const res = await api<WaysPayload & { error?: string }>("/api/v1/me/ways", { passive: true });
     if (!mountedRef.current || me.value?.id !== who) return;
     if (res.status === 401) {
       await signOutIfSessionEnded(res.data?.error);
       return;
     }
     if (res.ok && res.data) {
-      setWaysState({ status: "loaded", data: res.data.ways });
+      setWaysState({
+        status: "loaded",
+        data: {
+          ways: res.data.ways,
+          can_add_passkey: res.data.can_add_passkey === true,
+          can_set_password: res.data.can_set_password === true,
+        },
+      });
     } else {
       setWaysState({ status: "failed", data: null });
     }
@@ -575,9 +502,14 @@ function YouPlaces() {
         if (mountedRef.current) void loadShares();
       }, 0);
     });
+    const onVis = () => {
+      if (document.visibilityState === "visible" && mountedRef.current) void loadWays();
+    };
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       cancelAnimationFrame(raf);
       if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, [loadWays, loadSessions, loadShares]);
 
@@ -677,8 +609,24 @@ function YouPlaces() {
     });
   };
 
-  const signInWays = (waysState.data ?? []).filter(w => w.kind === "passkey" || w.kind === "password" || w.kind === "provider");
-  const canRemoveAlone = signInWays.length > 1;
+  const allWays = waysState.data?.ways ?? [];
+  const canAddPasskey =
+    waysState.data?.can_add_passkey === true &&
+    typeof PublicKeyCredential !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.credentials);
+  const canSetPassword = waysState.data?.can_set_password === true;
+  const passwordWay = allWays.find(w => w.kind === "password") ?? null;
+  const nonPasswordWays = allWays.filter(w => w.kind === "passkey" || w.kind === "provider");
+  const signInWays = allWays.filter(w => w.kind === "passkey" || w.kind === "password" || w.kind === "provider");
+  const labelCounts = new Map<string, number>();
+  for (const w of nonPasswordWays) {
+    if (w.kind === "passkey") {
+      const k = w.name || "Passkey";
+      labelCounts.set(k, (labelCounts.get(k) ?? 0) + 1);
+    }
+  }
+  const isDupWay = (w: WayItem) => w.kind === "passkey" && (labelCounts.get(w.name || "Passkey") ?? 0) > 1;
   const providerEmails = [...new Set(signInWays.map(w => w.email).filter((e): e is string => typeof e === "string" && e.trim() !== ""))];
 
   const orderedSessions = [...(sessionsState.data ?? [])].sort((a, b) => {
@@ -737,8 +685,9 @@ function YouPlaces() {
           <Section
             id="you-signing-in"
             title="Ways to sign in"
-            action={webAuthnSupported() ? { label: "Add a passkey", onClick: () => setAddingPasskey(true) } : undefined}
+            action={canAddPasskey ? { label: "Add a passkey", onClick: () => { void ensureWaySheets(); setAddingPasskey(true); } } : undefined}
           >
+            {sheetsErr ? <Banner tone="failure">{sheetsErr}</Banner> : null}
             {waysState.status === "failed" ? (
               <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadWays() }}>
                 Could not load ways to sign in.
@@ -746,37 +695,114 @@ function YouPlaces() {
             ) : waysState.status === "loading" ? (
               <Waiting />
             ) : (
-              <ul class="ld-card-list" aria-labelledby="you-signing-in">
-                {signInWays.map(way => {
-                  const title =
-                    way.kind === "password" ? "Password" : way.kind === "passkey" ? plainShown(way.name || "Passkey") : plainShown(way.name || "Provider");
-                  const detail =
-                    way.kind === "provider" && way.email
-                      ? plainShown(way.email)
-                      : way.at
-                        ? `${way.kind === "password" ? "Set" : "Added"} ${saidWhen(way.at)}`
-                        : undefined;
+              <List inset labelledby="you-signing-in">
+                {nonPasswordWays.map(way => {
+                  const title = wayDisplayTitle(way);
+                  const baseDetail = wayDetailText(way, isDupWay(way));
                   return (
-                    <li class="ld-card" key={way.id}>
+                    <li class="row-item ld-card" key={way.id} data-way-id={way.id}>
+                      <span class="you-way-icon" aria-hidden="true">
+                        <KeyIcon />
+                      </span>
                       <div class="ld-card-text">
                         <span class="ld-card-title">
                           <bdi dir="auto">{title}</bdi>
+                          {way.this ? <Badge tone="strong">In use here</Badge> : null}
                         </span>
-                        {detail ? <span class="ld-card-detail">{detail}</span> : null}
+                        {baseDetail ? <span class="ld-card-detail">{baseDetail}</span> : null}
+                        {!way.removable ? <span class="ld-card-detail">{ONLY_WAY}</span> : null}
                       </div>
-                      {canRemoveAlone ? (
-                        <Button
-                          kind="danger"
-                          label={way.kind === "password" ? "Remove password" : `Remove ${title}`}
-                          onClick={() => setRemovingWay(way)}
-                        >
-                          Remove
-                        </Button>
+                      {wide ? (
+                        <div class="you-way-actions">
+                          {way.kind === "passkey" ? (
+                            <Button
+                              kind="plain"
+                              label={`Rename ${title}`}
+                              onClick={() => { void ensureWaySheets(); setRenamingWay(way); }}
+                            >
+                              Rename
+                            </Button>
+                          ) : null}
+                          {way.removable ? (
+                            <Button
+                              kind="danger"
+                              label={`Remove ${title}`}
+                              onClick={() => { void ensureWaySheets(); setRemovingWay(way); }}
+                            >
+                              Remove
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : way.kind === "passkey" || way.removable ? (
+                        <MoreButton
+                          variant="phone"
+                          label={`Actions for ${title}`}
+                          onClick={ev => { void ensureWaySheets(); setWayMenu({ way, detail: baseDetail, anchor: ev.currentTarget as HTMLElement }); }}
+                        />
                       ) : null}
                     </li>
                   );
                 })}
-              </ul>
+                <li class="row-item ld-card" key="password-row" data-way-id={passwordWay?.id ?? "password"}>
+                  <span class="you-way-icon" aria-hidden="true">
+                    <PasswordIcon />
+                  </span>
+                  <div class="ld-card-text">
+                    <span class="ld-card-title">
+                      Password
+                      {passwordWay?.this ? <Badge tone="strong">In use here</Badge> : null}
+                    </span>
+                    <span class="ld-card-detail">
+                      {!canSetPassword
+                        ? "Signing in with a password is turned off."
+                        : passwordWay !== null
+                          ? wayDetailText(passwordWay, false)
+                          : "Not set. Useful where a passkey is not at hand."}
+                    </span>
+                    {passwordWay !== null && !passwordWay.removable ? (
+                      <span class="ld-card-detail">{ONLY_WAY}</span>
+                    ) : null}
+                  </div>
+                  <div class="you-way-actions">
+                    {!wide && passwordWay !== null && canSetPassword && passwordWay.removable ? (
+                      <MoreButton
+                        variant="phone"
+                        buttonRef={passwordBtnRef}
+                        label="Actions for Password"
+                        onClick={ev => {
+                          void ensureWaySheets();
+                          setWayMenu({
+                            way: passwordWay,
+                            detail: wayDetailText(passwordWay, false),
+                            anchor: ev.currentTarget as HTMLElement,
+                          });
+                        }}
+                      />
+                    ) : (
+                      <>
+                        {canSetPassword ? (
+                          <Button
+                            kind="plain"
+                            buttonRef={passwordBtnRef}
+                            onClick={() => { void ensureWaySheets(); setPasswordSheetOpen(true); }}
+                          >
+                            {passwordWay !== null ? "Change password" : "Set a password"}
+                          </Button>
+                        ) : null}
+                        {passwordWay !== null && passwordWay.removable ? (
+                          <Button
+                            kind="danger"
+                            label="Remove password"
+                            onClick={() => { void ensureWaySheets(); setRemovingWay(passwordWay); }}
+                          >
+                            Remove
+                          </Button>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                </li>
+              </List>
             )}
           </Section>
         </>
@@ -800,15 +826,15 @@ function YouPlaces() {
             {orderedSessions.length === 0 ? (
               <Empty>Not signed in on any browser.</Empty>
             ) : (
-              <ul class="ld-card-list" aria-label="Signed-in browsers">
+              <List inset label="Signed-in browsers">
                 {orderedSessions.map(s => (
-                  <li class="ld-card" key={s.id} data-session-id={s.id}>
+                  <li class="row-item ld-card" key={s.id} data-session-id={s.id}>
                     <div class="ld-card-text">
                       <span class="ld-card-title">
                         <bdi dir="auto">{plainShown(s.label || "A browser")}</bdi>
                         {s.this ? <Badge tone="strong">This browser</Badge> : null}
                       </span>
-                      <span class="ld-card-detail">{`${howWords(s.how)} · Last used ${saidWhen(s.used)}`}</span>
+                      <span class="ld-card-detail">{`${howWords(s.how)} · Last used ${saidWhenInSentence(s.used)}`}</span>
                     </div>
                     {!s.this ? (
                       <Button
@@ -822,7 +848,7 @@ function YouPlaces() {
                     ) : null}
                   </li>
                 ))}
-              </ul>
+              </List>
             )}
             {otherSessions.length > 0 ? (
               <div class="ld-actions">
@@ -1092,21 +1118,99 @@ function YouPlaces() {
           }}
         />
       ) : null}
-      {removingWay ? (
-        <RemoveWaySheet
-          way={removingWay}
-          onClose={() => setRemovingWay(null)}
-          onRemoved={() => {
-            setRemovingWay(null);
+      {wayMenu && waySheets ? (
+        <waySheets.WayActionMenu
+          way={wayMenu.way}
+          title={wayDisplayTitle(wayMenu.way)}
+          detail={wayMenu.detail}
+          canSetPassword={canSetPassword}
+          onRename={w => {
+            setWayMenu(null);
+            setRenamingWay(w);
+          }}
+          onChangePassword={() => {
+            setWayMenu(null);
+            setPasswordSheetOpen(true);
+          }}
+          onRemove={w => {
+            setWayMenu(null);
+            setRemovingWay(w);
+          }}
+          onClose={() => setWayMenu(null)}
+        />
+      ) : null}
+      {renamingWay && waySheets ? (
+        <waySheets.RenameWaySheet
+          way={renamingWay}
+          detail={wayDetailText(renamingWay, isDupWay(renamingWay))}
+          onClose={() => setRenamingWay(null)}
+          onRenamed={newName => {
+            const targetId = renamingWay.id;
+            setRenamingWay(null);
+            announce(`Renamed to “${agentShown(newName)}”.`);
             void loadWays();
+            setTimeout(() => {
+              const btn = document.querySelector<HTMLElement>(`[data-way-id="${CSS.escape(targetId)}"] button`);
+              btn?.focus({ preventScroll: true });
+            });
           }}
         />
       ) : null}
-      {addingPasskey ? (
-        <AddPasskeySheet
+      {removingWay && waySheets ? (
+        <waySheets.RemoveWaySheet
+          way={removingWay}
+          detail={wayDetailText(removingWay, isDupWay(removingWay))}
+          otherWays={signInWays.filter(w => w.id !== removingWay.id)}
+          onClose={() => setRemovingWay(null)}
+          onRemoved={() => {
+            const removed = removingWay;
+            const removedIdx = nonPasswordWays.findIndex(w => w.id === removed.id);
+            const focusId =
+              removed.kind === "password"
+                ? null
+                : (nonPasswordWays[removedIdx + 1]?.id ?? nonPasswordWays[removedIdx - 1]?.id ?? null);
+            const removedName = removed.kind === "password" ? "password" : wayDisplayTitle(removed);
+            setRemovingWay(null);
+            announce(`Removed “${removedName}”.`);
+            void loadWays();
+            setTimeout(() => {
+              if (removed.kind === "password") {
+                passwordBtnRef.current?.focus({ preventScroll: true });
+                return;
+              }
+              const target =
+                (focusId !== null
+                  ? document.querySelector<HTMLElement>(`[data-way-id="${CSS.escape(focusId)}"] button:not(.danger)`)
+                  : null) ??
+                document.querySelector<HTMLElement>('[data-ld-detail="account"] .ld-detail-title') ??
+                document.querySelector<HTMLElement>(".main h1.top-bar-title");
+              target?.focus({ preventScroll: true });
+            });
+          }}
+        />
+      ) : null}
+      {passwordSheetOpen && waySheets ? (
+        <waySheets.PasswordSheet
+          hasPassword={passwordWay !== null}
+          hasOtherSessions={sessionsState.status !== "loaded" || otherSessions.length > 0}
+          onClose={() => setPasswordSheetOpen(false)}
+          onSaved={() => {
+            setPasswordSheetOpen(false);
+            announce("Password saved.");
+            void loadWays();
+            void loadSessions();
+            setTimeout(() => {
+              passwordBtnRef.current?.focus({ preventScroll: true });
+            });
+          }}
+        />
+      ) : null}
+      {addingPasskey && waySheets ? (
+        <waySheets.AddPasskeySheet
           onClose={() => setAddingPasskey(false)}
-          onAdded={() => {
+          onAdded={addedName => {
             setAddingPasskey(false);
+            announce(`Added passkey “${agentShown(addedName)}”.`);
             void loadWays();
           }}
         />

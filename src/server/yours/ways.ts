@@ -5,16 +5,16 @@ import { type Atom, AtomError, type Id } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
-import { ALGORITHMS, madePasskey, relyingPartyOf } from "../passkeys";
+import { ALGORITHMS, madePasskey, passkeysOffered, relyingPartyOf } from "../passkeys";
 import { answer, type Handler } from "../serve";
-import type { Gate } from "../signin/gate";
+import { type Challenge, cookieOf, fromAtom, type Gate, overPlainHttp, passkeyCookieOf } from "../signin/gate";
 import { bytesOf, newChallenge, passkeysOn, takeChallenge } from "../signin/passkey";
 import { leave, providersOn } from "../signin/provider";
 import { displayNameFor } from "../signin/welcome";
 import { base32, newTotpSecret, totpStep } from "../steps";
 import { folderOf, PASSKEY, PASSWORD, RECOVERY, TOTP } from "../store/folders";
-import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
-import { LINK, providerOf } from "../store/providers";
+import { cleanPasskeyLabel, defaultPasskeyLabel, keepPasskey, passkeyIdsOf } from "../store/passkeys";
+import { LINK, linkHolds, providerOf } from "../store/providers";
 import { confirmApp, keepPendingApp, newRecovery, pendingApp, removeSecondStep, secondStepOf } from "../store/second-step";
 
 import { keepsAWay, waysOn } from "./kept";
@@ -63,11 +63,78 @@ export async function removeWay(kernel: KernelWriter, user: Id, id: Id): Promise
   return removeSecondStep(kernel, user);
 }
 
-/** A30, A35: one's ways, as that they are there. */
+/** A30, A35: one's ways in one pass, with `this: true` on the way this session began with, `active`, and per-way `removable`. */
 export const listWays = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, false);
-  return kernel.reading(async tx => answer({ ways: await waysOf(tx, asker.user) }));
+  return kernel.reading(async tx => {
+    const folder = await folderOf(tx, "sign-in", asker.user, false);
+    const atoms =
+      folder === null
+        ? []
+        : (await tx.children(folder.id, { limit: 1000 })).atoms.filter(
+            way =>
+              way.doc.pending !== true &&
+              !(way.name === "apps" && way.type === "atom.folder") &&
+              !(way.name === "prefs" && way.type === PREFS),
+          );
+    const enabled = await waysOn(tx);
+    const offered = passkeysOffered(gate.origin);
+    const sessionAtom = asker.session !== undefined ? await tx.byUrn(`session/${asker.session}`) : null;
+    const currentWayId = typeof sessionAtom?.doc.way_id === "string" ? sessionAtom.doc.way_id : null;
+
+    let hasPw = false;
+    let passkeyCount = 0;
+    const activeLinks = new Set<Id>();
+    for (const way of atoms) {
+      if (way.type === PASSWORD) hasPw = true;
+      else if (way.type === PASSKEY) passkeyCount++;
+      else if (way.type === LINK && enabled.provider && (await linkHolds(tx, way))) activeLinks.add(way.id);
+    }
+    const activeTotal = (enabled.password && hasPw ? 1 : 0) + (enabled.passkey && offered ? passkeyCount : 0) + activeLinks.size;
+
+    const ways = atoms.map(way => {
+      const kind =
+        way.type === PASSWORD
+          ? "password"
+          : way.type === TOTP
+            ? "app"
+            : way.type === RECOVERY
+              ? "recovery"
+              : way.type === PASSKEY
+                ? "passkey"
+                : way.type === LINK
+                  ? "provider"
+                  : way.type;
+      const isThis = currentWayId !== null && (kind === "password" ? currentWayId === "password" : currentWayId === way.id);
+      const active =
+        kind === "password"
+          ? enabled.password
+          : kind === "passkey"
+            ? enabled.passkey && offered
+            : kind === "provider"
+              ? activeLinks.has(way.id)
+              : false;
+      const removable =
+        kind === "app" ? true : kind === "recovery" ? false : activeTotal === 0 || (active ? activeTotal > 1 : true);
+      return {
+        id: way.id,
+        kind,
+        at: way.doc.at ?? null,
+        ...(way.type === RECOVERY ? { left: Array.isArray(way.doc.codes) ? way.doc.codes.length : 0 } : {}),
+        ...(way.type === PASSKEY ? { name: way.doc.label ?? null, used: way.doc.used ?? null } : {}),
+        ...(way.type === LINK ? { name: way.doc.label ?? null, email: way.doc.email ?? null } : {}),
+        ...(isThis ? { this: true } : {}),
+        ...(kind === "password" || kind === "passkey" || kind === "provider" ? { active } : {}),
+        removable,
+      };
+    });
+    return answer({
+      ways,
+      can_add_passkey: enabled.passkey && offered && !overPlainHttp(gate, req),
+      can_set_password: enabled.password,
+    });
+  });
 };
 
 /** A21, A27, A44: an authenticator app, added with proof, to be confirmed by a code of it. */
@@ -179,12 +246,13 @@ export const removeOwnWay = (gate: Gate): Handler => async (req, { id }) => {
   return answer({ removed });
 };
 
-/** A18 to A20, A27, OW12: the options of a passkey to add, with proof, for a challenge bound to the user and the session. */
+/** A18 to A20, A27, OW12: the options of a passkey to add, with proof, validating any explicit name before proof. */
 export const passkeyOptions = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   await passkeysOn(gate, req);
+  if (body.name !== undefined) cleanPasskeyLabel(body.name);
   await proven(gate, req, asker.user, body);
   const challenge = await newChallenge(gate, { purpose: "add", until: 0, user: asker.user, session: asker.session });
   const { name, existing } = await kernel.reading(async tx => ({ name: (await tx.get(asker.user))!.name, existing: await passkeyIdsOf(tx, asker.user) }));
@@ -201,21 +269,57 @@ export const passkeyOptions = (gate: Gate): Handler => async req => {
   });
 };
 
-/** A18, A19: the device's answer to that challenge: a passkey kept. */
+/** A18, A19: the device's answer to that challenge: a passkey kept with explicit or numbered default label. */
 export const addPasskey = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   await passkeysOn(gate, req);
-  const label = body.name === undefined ? "a passkey" : body.name;
-  if (typeof label !== "string" || label.trim() === "" || [...label].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
+  const label = body.name === undefined ? undefined : cleanPasskeyLabel(body.name);
+  const defaultLabel = defaultPasskeyLabel(req.headers.get("user-agent"), body.authenticatorAttachment);
   const response = (body.response ?? {}) as Record<string, unknown>;
   const clientDataJSON = bytesOf(response.clientDataJSON);
   const entry = await takeChallenge(gate, clientDataJSON);
   if (entry.purpose !== "add" || entry.user !== asker.user || entry.session !== asker.session) throw new AtomError("sign_in.refused");
   const made = await madePasskey({ clientDataJSON, attestationObject: bytesOf(response.attestationObject) }, gate.origin);
-  const kept = await writingAs(kernel, asker, tx => keepPasskey(tx, asker.user, { ...made, label }));
-  return answer({ id: kept.id, kind: "passkey", name: label }, 201);
+  const kept = await writingAs(kernel, asker, async tx => {
+    if (!(await waysOn(tx)).passkey) throw new AtomError("sign_in.way_off");
+    return keepPasskey(tx, asker.user, { ...made, label, defaultLabel });
+  });
+  return answer({ id: kept.id, kind: "passkey", name: String(kept.doc.label) }, 201);
+};
+
+/** A18, A27, A30: rename one's own passkey with proof, re-reading inside the write transaction. */
+export const renameOwnWay = (gate: Gate): Handler => async (req, { id }) => {
+  const { kernel } = gate;
+  const asker = await withSession(gate, req, true);
+  const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+  const ownPasskey = async (tx: KernelReader): Promise<Atom> => {
+    const folder = await folderOf(tx, "sign-in", asker.user, false);
+    const way = await tx.get(id!);
+    if (
+      folder === null ||
+      way === null ||
+      way.parent_id !== folder.id ||
+      way.doc.pending === true ||
+      (way.name === "apps" && way.type === "atom.folder") ||
+      (way.name === "prefs" && way.type === PREFS)
+    ) {
+      throw new AtomError("atom.not_found");
+    }
+    if (way.type !== PASSKEY) throw new AtomError("input.invalid", "only a passkey can be renamed");
+    return way;
+  };
+  const label = cleanPasskeyLabel(body.name);
+  await kernel.reading(async tx => {
+    await ownPasskey(tx);
+  });
+  await proven(gate, req, asker.user, body);
+  await writingAs(kernel, asker, async tx => {
+    const fresh = await ownPasskey(tx);
+    await tx.update(fresh.id, { doc: { ...fresh.doc, label } });
+  });
+  return answer({ id: id!, kind: "passkey", name: label });
 };
 
 

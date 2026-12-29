@@ -156,7 +156,17 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
         queueMicrotask(() => form.current?.querySelector<HTMLInputElement>('input[name="code"]')?.focus());
         return;
       }
-      setFailure(answer.data?.error === "sign_in.too_many" ? said("sign_in.too_many") : said("sign_in.refused"));
+      const errCode = answer.data?.error;
+      if (handle !== null && errCode === "sign_in.refused") {
+        setFailure("That code doesn't match. Try again, or start over.");
+        queueMicrotask(() => {
+          const codeEl = form.current?.querySelector<HTMLInputElement>('input[name="code"]');
+          codeEl?.focus();
+          codeEl?.select();
+        });
+        return;
+      }
+      setFailure(errCode === "sign_in.too_many" || errCode === "sign_in.way_off" ? said(errCode) : answer.status === 0 ? said("network.failed") : said("sign_in.refused"));
     } finally {
       setBusy(false);
     }
@@ -191,6 +201,22 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
                 {DOOR_WORDS.signInPasskey}
               </Button>
             )
+          ) : null}
+          {handle !== null ? (
+            <Button
+              kind="quiet"
+              onClick={() => {
+                setHandle(null);
+                setFailure("");
+                const pwEl = form.current?.querySelector<HTMLInputElement>('input[name="password"]');
+                const codeEl = form.current?.querySelector<HTMLInputElement>('input[name="code"]');
+                if (pwEl) pwEl.value = "";
+                if (codeEl) codeEl.value = "";
+                queueMicrotask(() => pwEl?.focus());
+              }}
+            >
+              Start over
+            </Button>
           ) : null}
           <Button kind="quiet" expanded={showHelp} onClick={() => setShowHelp(v => !v)}>
             {DOOR_WORDS.cantSignIn}

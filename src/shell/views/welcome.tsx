@@ -2,6 +2,7 @@
 // (recovery), plus post-recovery "These can still sign in as <name>" 60-second removals.
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { asShown } from "../announce";
 import { api, keepGuard } from "../api";
 import { clearWelcomeToken, getWelcomeToken, rememberSignInChoice } from "../door-token";
 import { doorRoute, expiredWelcome, guestSetup } from "../state";
@@ -187,7 +188,12 @@ export function Welcome({ signedIn }: { signedIn: () => Promise<void> }) {
                   <span class="door-list-title">{pk.name || "Passkey"}</span>
                   {pk.at ? <span class="door-list-detail">{DOOR_WORDS.addedWhen(saidWhen(pk.at))}</span> : null}
                 </div>
-                <Button kind="danger" busy={staysBusy === pk.id} onClick={() => void removeWay("passkey", pk.id)}>
+                <Button
+                  kind="danger"
+                  label={`Remove passkey “${asShown(pk.name || "Passkey")}”`}
+                  busy={staysBusy === pk.id}
+                  onClick={() => void removeWay("passkey", pk.id)}
+                >
                   {DOOR_WORDS.removeLabel}
                 </Button>
               </li>
@@ -198,7 +204,12 @@ export function Welcome({ signedIn }: { signedIn: () => Promise<void> }) {
                   <span class="door-list-title">{pr.name || "Provider"}</span>
                   {pr.email ? <span class="door-list-detail">{pr.email}</span> : null}
                 </div>
-                <Button kind="danger" busy={staysBusy === pr.id} onClick={() => void removeWay("provider", pr.id)}>
+                <Button
+                  kind="danger"
+                  label={`Remove ${asShown(pr.name || "provider")}`}
+                  busy={staysBusy === pr.id}
+                  onClick={() => void removeWay("provider", pr.id)}
+                >
                   {DOOR_WORDS.removeLabel}
                 </Button>
               </li>
@@ -209,7 +220,12 @@ export function Welcome({ signedIn }: { signedIn: () => Promise<void> }) {
                   <span class="door-list-title">{tok.name || "Key"}</span>
                   {tok.made ? <span class="door-list-detail">{DOOR_WORDS.createdWhen(saidWhen(tok.made))}</span> : null}
                 </div>
-                <Button kind="danger" busy={staysBusy === tok.id} onClick={() => void removeKey(tok.id)}>
+                <Button
+                  kind="danger"
+                  label={`Remove key “${asShown(tok.name || "Key")}”`}
+                  busy={staysBusy === tok.id}
+                  onClick={() => void removeKey(tok.id)}
+                >
                   {DOOR_WORDS.removeLabel}
                 </Button>
               </li>
@@ -312,7 +328,11 @@ export function Welcome({ signedIn }: { signedIn: () => Promise<void> }) {
         body: {
           token,
           ...(!isRecover ? { name: chosenName } : {}),
-          way: { kind: "passkey", name: isMacServer ? "This Mac" : "Passkey", response: response.response },
+          way: {
+            kind: "passkey",
+            ...(response.authenticatorAttachment ? { authenticatorAttachment: response.authenticatorAttachment } : {}),
+            response: response.response,
+          },
         },
       });
       if (!takeRes.ok || takeRes.data === null) {

@@ -3,8 +3,7 @@
 // given a clock and a region; the browser draws it in shell-reading.test.ts.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { saidUntil } from "../shell/when-fully";
-import { askAttribution, askRowTime, saidDate, saidUntilFully, saidWhenFully } from "../shell/when-fully";
+import { askAttribution, askRowTime, saidDate, saidDayInSentence, saidUntil, saidUntilFully, saidWhenFully } from "../shell/when-fully";
 import { asWords } from "../shell/wording";
 
 const was = Object.getOwnPropertyDescriptor(navigator, "language");
@@ -53,6 +52,32 @@ describe("UX17 a field's value as a person reads it", () => {
     expect(saidDate("2027-03-02")).toBe("2 March 2027");
     region("en-US");
     expect(saidDate("2027-03-02")).toBe("March 2, 2027");
+  });
+
+  test("saidDayInSentence says today, yesterday, this year, or another year without a clock time", () => {
+    region("en-GB");
+    expect(saidDayInSentence(at(11, 8, 15), now)).toBe("today");
+    expect(saidDayInSentence(at(10, 23, 45), now)).toBe("yesterday");
+    expect(saidDayInSentence(at(4, 23, 20), now)).toBe("4 December");
+    expect(saidDayInSentence(new Date(2025, 2, 3, 12, 30).toISOString(), now)).toBe("3 March 2025");
+    expect(saidDayInSentence(at(12, 11, 15), now)).toBe("12 December");
+    expect(saidDayInSentence("not a time", now)).toBe("");
+
+    region("en-US");
+    expect(saidDayInSentence(at(11, 8, 15), now)).toBe("today");
+    expect(saidDayInSentence(at(10, 23, 45), now)).toBe("yesterday");
+    expect(saidDayInSentence(at(4, 23, 20), now)).toBe("December 4");
+    expect(saidDayInSentence(new Date(2025, 2, 3, 12, 30).toISOString(), now)).toBe("March 3, 2025");
+    expect(saidDayInSentence(at(12, 11, 15), now)).toBe("December 12");
+    for (const out of [
+      saidDayInSentence(at(11, 8, 15), now),
+      saidDayInSentence(at(10, 23, 45), now),
+      saidDayInSentence(at(4, 23, 20), now),
+      saidDayInSentence(new Date(2025, 2, 3, 12, 30).toISOString(), now),
+      saidDayInSentence(at(12, 11, 15), now),
+    ]) {
+      expect(out).not.toMatch(/\d{1,2}:\d{2}/);
+    }
   });
 });
 

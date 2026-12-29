@@ -223,11 +223,16 @@ describe("the owner: welcome links and recovery (OW1 to OW3, OW9, OW11, OW12)", 
       const pk = new VirtualPasskey();
       const createdCred = pk.create(opts.body, atom.origin);
       const taken = await ask(atom, "POST", "/api/v1/welcome/take", {
-        body: { token: second.body.token, name: "ada", way: { kind: "passkey", name: "Touch ID", response: createdCred.response } },
+        body: { token: second.body.token, name: "ada", way: { kind: "passkey", response: createdCred.response } },
+        headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
       });
       expect(taken.status).toBe(201);
       expect(taken.body.user.name).toBe("ada");
       expect(taken.body.guard).toBeTruthy();
+      const adaCookie = cookiePair(taken.cookies, `avioos-session-${atom.port}`);
+      const adaWays = await ask(atom, "GET", "/api/v1/me/ways", { cookie: adaCookie });
+      expect(adaWays.body.ways[0].name).toBe("Chrome on Mac");
+      expect(adaWays.body.ways[0].this).toBe(true);
 
       // Replaying the same link is 401 sign_in.refused; setup code is gone; /api/v1/me is now ready.
       expect(
@@ -405,7 +410,11 @@ describe("the owner: welcome links and recovery (OW1 to OW3, OW9, OW11, OW12)", 
       expect(optNew.status).toBe(200);
       const pkNew = new VirtualPasskey();
       const recTake = await ask(atom, "POST", "/api/v1/welcome/take", {
-        body: { token: wRec.body.token, way: { kind: "passkey", name: "Recovery Key", response: pkNew.create(optNew.body, atom.origin).response } },
+        body: {
+          token: wRec.body.token,
+          way: { kind: "passkey", authenticatorAttachment: "cross-platform", response: pkNew.create(optNew.body, atom.origin).response },
+        },
+        headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
       });
       expect(recTake.status).toBe(200);
       expect(recTake.body.way_enabled).toBe(true);
@@ -421,9 +430,12 @@ describe("the owner: welcome links and recovery (OW1 to OW3, OW9, OW11, OW12)", 
       expect(
         (await ask(atom, "POST", "/api/v1/sign-in/password", { body: { name: "alice", password: "alice-original-password" } })).status,
       ).toBe(401);
-      // Second step (TOTP app + recovery codes) removed!
+      // Second step (TOTP app + recovery codes) removed; recovery passkey named "Phone or security key" and marked `this: true`.
       const waysAfter = await ask(atom, "GET", "/api/v1/me/ways", { cookie: recCookie });
       expect(waysAfter.body.ways.some((w: { kind: string }) => w.kind === "app" || w.kind === "recovery")).toBe(false);
+      const markedRec = waysAfter.body.ways.find((w: { this?: boolean }) => w.this === true);
+      expect(markedRec?.kind).toBe("passkey");
+      expect(markedRec?.name).toBe("Phone or security key");
 
       // 3. OW9: 60-second no-proof removal of a `stays` passkey (`pkOldId`) works for THIS recovery session!
       const rmStays = await ask(atom, "DELETE", `/api/v1/me/ways/${pkOldId}`, {
