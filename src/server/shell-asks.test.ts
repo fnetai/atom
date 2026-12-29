@@ -3018,7 +3018,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await page!.go(`${origin}/waiting`);
       expect(await page!.until(`document.querySelectorAll(".ld-group-action button").length === 2`)).toBe(true);
       const groupBtnPt = await page!.evaluate<{ x: number; y: number }>(`(() => {
-        const r = document.querySelectorAll(".ld-group-action button")[0].getBoundingClientRect();
+        // By name, not by place: two requests of one millisecond are listed by id, so either group may be the first.
+        const r = [...document.querySelectorAll(".ld-group-action button")].find(b => (b.getAttribute("aria-label") || "").includes("Alpha")).getBoundingClientRect();
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
       const letGroupClockGo = await holdClock(page!);
@@ -3029,7 +3030,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(await page!.until(`document.querySelectorAll(".ld-group-item").length === 1`)).toBe(true);
       const leftAfterGroup = (await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ agent: { id: string }; id: string }>;
       expect(leftAfterGroup.length).toBe(4);
-      expect(new Set(leftAfterGroup.map(a => a.agent.id)).size).toBe(1);
+      expect([...new Set(leftAfterGroup.map(a => a.agent.id))]).toEqual([ag2.id]);
       await letGroupClockGo();
 
       // 2) A slow request, whole only after the card's first pause is over: Create is dimmed while loading, NOT dimmed with aria-disabled="true" the moment it draws, and ignores immediate real press.

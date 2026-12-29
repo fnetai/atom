@@ -269,7 +269,7 @@ export function Approve() {
           <Button type="submit" busy={busy}>
             {DOOR_WORDS.approveAllow}
           </Button>
-          <Button kind="quiet" disabled={busy} onClick={() => void submitDeny()}>
+          <Button kind="plain" disabled={busy} onClick={() => void submitDeny()}>
             {DOOR_WORDS.approveDeny}
           </Button>
         </div>

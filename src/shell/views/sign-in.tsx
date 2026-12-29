@@ -144,6 +144,7 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
     <Door
       className="sign-in"
       title={DOOR_WORDS.signInTitle}
+      lead={typeof location !== "undefined" ? location.host : undefined}
       foot={
         <>
           {canPasskey && handle === null && mode !== null ? (

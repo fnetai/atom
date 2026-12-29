@@ -2,13 +2,14 @@
 // expired links, not-set-up, and approving a program.
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
-import mark from "../../../assets/atom-mark.svg";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import flatMark from "../../../assets/atom-mark-flat.svg";
 import { Button } from "./components";
 
 /**
- * OW10: the mark, a title that takes focus, at most two short sentences under it in `--soft`,
- * one main control, and quiet secondary controls below.
+ * OW10: one shared flat door. Below 900 px a small flat colour mark sits above the title; from
+ * 900 px on, a 1fr 1fr split puts the form on the start half and a decorative tone-on-tone panel
+ * on the end half with the same flat mark centred on the dividing edge (no line, no shadow).
  */
 export function Door({
   title,
@@ -28,22 +29,36 @@ export function Door({
   autoFocus?: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const panelMarkRef = useRef<HTMLDivElement>(null);
+  const [markBroken, setMarkBroken] = useState(false);
   useEffect(() => {
     if (!autoFocus) return;
     headingRef.current?.focus({ preventScroll: true });
     document.title = `${title} – avioos`;
   }, [title, autoFocus]);
+  useLayoutEffect(() => {
+    const el = panelMarkRef.current;
+    if (!el) return;
+    const url = `url("${flatMark}")`;
+    el.style.setProperty("-webkit-mask-image", url);
+    el.style.setProperty("mask-image", url);
+  }, []);
   return (
     <main class={className ? `door ${className}` : "door"}>
-      <div class="door-card">
-        <img src={mark} alt="" class="door-mark" />
-        <h1 class="door-title" tabIndex={-1} ref={headingRef}>
-          {title}
-        </h1>
-        {who ? <p class="door-who">{who}</p> : null}
-        {lead ? <p class="door-lead">{lead}</p> : null}
-        <div class="door-body">{children}</div>
-        {foot ? <div class="door-foot">{foot}</div> : null}
+      <section class="door-form">
+        <div class="door-card">
+          {markBroken ? null : <img src={flatMark} alt="" class="door-mark" onError={() => setMarkBroken(true)} />}
+          <h1 class="door-title" tabIndex={-1} ref={headingRef}>
+            {title}
+          </h1>
+          {who ? <p class="door-who">{who}</p> : null}
+          {lead ? <p class="door-lead">{lead}</p> : null}
+          <div class="door-body">{children}</div>
+          {foot ? <div class="door-foot">{foot}</div> : null}
+        </div>
+      </section>
+      <div class="door-panel" aria-hidden="true">
+        <div class="door-panel-mark" ref={panelMarkRef} />
       </div>
     </main>
   );

@@ -1,6 +1,7 @@
 # Atom's mark
 
 - `atom-mark.svg`: the mark alone, in a box of 768.
+- `atom-mark-flat.svg`: the flat mark without filters or gradients, used on the Door (OW10).
 - `atom-icon.svg`: the mark on its tile (#0A0A0A), in a box of 1024, for where an icon is
   asked for.
 - `favicon.ico` (16, 32 and 48) and `icon-192.png`: the shell's tab and its icon on a home
