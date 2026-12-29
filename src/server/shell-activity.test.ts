@@ -401,7 +401,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector('.top-bar .back').click()`);
     expect(await page.until(`location.pathname === "/you" && !!document.querySelector('[data-you-activity="1"]')`)).toBe(true);
 
-    // 4. Admin on desktop (1280x800), light & dark: 4-segment SegmentedControl ARIA + keyboard navigation (focus stays on tab!) + --ground/--raised contrast.
+    // 4. Admin on desktop (1280x800), light & dark: 4-segment SegmentedControl ARIA + keyboard navigation (focus stays on tab!) + --side/--segment-on contrast.
     await resize(page, 1280, 800, false, "dark");
     await browserSignIn(page, ADMIN);
     await page.go(`${origin}/activity`);
@@ -433,7 +433,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(segCheck.selectedTabIndex).toBe(0);
     expect(segCheck.otherTabIndex).toBe(-1);
     expect(segCheck.panelMatches).toBe(true);
-    // In dark mode, --ground (#000000) and --raised (#2c2c2e) MUST be distinct so active segment stays elevated (AC9, UX19).
+    // In dark mode, --side (#161618) and --segment-on (#333338) MUST be distinct so active segment stands out (AC9, UX19).
     expect(segCheck.activeBg).not.toBe(segCheck.trackBg);
 
     // Keyboard navigation: ArrowRight -> Triggers, End -> Processes, Home -> Runs — focus stays on active tab!
@@ -1742,9 +1742,9 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     for (const w of [390, 360]) {
       await resize(page, w, 844, true, "light");
       await page.go(`${origin}/activity`);
-      expect(await page.until(`document.querySelectorAll(".segmented-tab").length === 4`)).toBe(true);
+      expect(await page.until(`document.querySelectorAll(".segmented-btn").length === 4`)).toBe(true);
       const fit = await page.evaluate<{ ok: boolean; sw: number; cw: number; padL: string }>(`(() => {
-        const tabs = [...document.querySelectorAll(".segmented-tab")];
+        const tabs = [...document.querySelectorAll(".segmented-btn")];
         const proc = tabs.find(t => t.textContent?.trim() === "Processes");
         const cs = proc ? getComputedStyle(proc) : null;
         return { ok: Boolean(proc && proc.scrollWidth <= proc.clientWidth + 0.5), sw: proc?.scrollWidth ?? 0, cw: proc?.clientWidth ?? 0, padL: cs?.paddingLeft ?? "" };
@@ -1755,7 +1755,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       const seg = document.querySelector(".segmented");
       const prev = seg.style.fontFamily;
       seg.style.fontFamily = '"DejaVu Sans", "Liberation Sans", Arial, sans-serif';
-      const proc = [...document.querySelectorAll(".segmented-tab")].find(t => t.textContent?.trim() === "Processes");
+      const proc = [...document.querySelectorAll(".segmented-btn")].find(t => t.textContent?.trim() === "Processes");
       const out = { ok: Boolean(proc && proc.scrollWidth <= proc.clientWidth + 0.5), sw: proc?.scrollWidth ?? 0, cw: proc?.clientWidth ?? 0 };
       seg.style.fontFamily = prev;
       return out;
@@ -1773,6 +1773,226 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(bar.borderW).not.toBe("0px");
     expect(bar.borderC).not.toBe("rgba(0, 0, 0, 0)");
     expect(bar.bg).not.toBe("rgb(242, 242, 247)");
+  }, 60_000);
+
+  test("UX7 AC9: Atoms and Activity share one SegmentedControl: 32 px beside the side bar with a mouse, 44 px across a phone, and a visible choice and focus ring in forced colours", async () => {
+    if (!page) return;
+    await browserSignIn(page, ADMIN);
+    // A desktop has a mouse: the page the other tests share has none on Linux.
+    const wide = await openChrome(chrome!, { finePointer: true });
+    try {
+      await browserSignIn(wide, ADMIN);
+
+      // 1. Wide layout (1440, mouse): Activity tabs are natural width, 32 px matching Atoms (--toolbar-control),
+      // --side track, Atoms group named "View", and active fill (--segment-on) differs from the bar behind it in dark mode.
+      await resize(wide, 1440, 900, false, "light");
+      await wide.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "forced-colors", value: "none" },
+        ],
+      });
+      await wide.go(`${origin}/activity`);
+      expect(await wide.until(`document.querySelector('.segmented[role="tablist"] .segmented-btn') !== null`)).toBe(true);
+      const actNorm = await wide.evaluate<{
+        h: number;
+        trackBg: string;
+        sideToken: string;
+        trackWidth: number;
+        parentWidth: number;
+        fillClass: boolean;
+        bg: string;
+        inactiveBg: string;
+        shadow: string;
+      }>(`(() => {
+        const track = document.querySelector('.segmented[role="tablist"]');
+        const active = track.querySelector('.segmented-btn.active');
+        const inactive = track.querySelector('.segmented-btn:not(.active)');
+        const probe = document.createElement("div");
+        probe.style.background = "var(--side)";
+        document.body.appendChild(probe);
+        const sideToken = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const cs = getComputedStyle(active);
+        return {
+          h: Math.round(active.getBoundingClientRect().height),
+          trackBg: getComputedStyle(track).backgroundColor,
+          sideToken,
+          trackWidth: Math.round(track.getBoundingClientRect().width),
+          parentWidth: Math.round(track.parentElement.getBoundingClientRect().width),
+          fillClass: track.classList.contains("fill"),
+          bg: cs.backgroundColor,
+          inactiveBg: getComputedStyle(inactive).backgroundColor,
+          shadow: cs.boxShadow,
+        };
+      })()`);
+      expect(actNorm.h).toBe(32);
+      expect(actNorm.fillClass).toBe(false);
+      expect(actNorm.trackWidth).toBeLessThan(actNorm.parentWidth - 40);
+      expect(actNorm.trackBg).toBe(actNorm.sideToken);
+      expect(actNorm.bg).not.toBe(actNorm.inactiveBg);
+      expect(actNorm.shadow).not.toBe("none");
+
+      await wide.go(`${origin}/atoms`);
+      expect(await wide.until(`document.querySelector('.segmented[role="group"] .segmented-btn[data-view="columns"]') !== null`)).toBe(true);
+      expect(await clickWhen(wide, `document.querySelector('.segmented-btn[data-view="columns"]')`)).toBe(true);
+      expect(await wide.until(`document.querySelector('.segmented-btn.active[data-view="columns"]') !== null`)).toBe(true);
+      const atomsNorm = await wide.evaluate<{ groupLabel: string | null; pressed: string | null; h: number; bg: string; inactiveBg: string; shadow: string }>(`(() => {
+        const group = document.querySelector('.segmented[role="group"]');
+        const active = group.querySelector('.segmented-btn.active[data-view="columns"]');
+        const inactive = group.querySelector('.segmented-btn:not(.active)');
+        const cs = getComputedStyle(active);
+        return {
+          groupLabel: group.getAttribute("aria-label"),
+          pressed: active.getAttribute("aria-pressed"),
+          h: Math.round(active.getBoundingClientRect().height),
+          bg: cs.backgroundColor,
+          inactiveBg: getComputedStyle(inactive).backgroundColor,
+          shadow: cs.boxShadow,
+        };
+      })()`);
+      expect(atomsNorm.groupLabel).toBe("View");
+      expect(atomsNorm.pressed).toBe("true");
+      expect(atomsNorm.bg).toBe(actNorm.bg);
+      expect(atomsNorm.shadow).toBe(actNorm.shadow);
+      expect(atomsNorm.h).toBe(actNorm.h);
+
+      // 1b. Dark mode: active fill (--segment-on) MUST differ from the bar behind it (--pane) AND the track (--side).
+      await wide.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "dark" },
+          { name: "forced-colors", value: "none" },
+        ],
+      });
+      await wide.go(`${origin}/activity`);
+      expect(await wide.until(`document.querySelector('.segmented[role="tablist"] .segmented-btn.active') !== null`)).toBe(true);
+      const darkCheck = await wide.evaluate<{ activeBg: string; trackBg: string; barBg: string }>(`(() => {
+        const track = document.querySelector('.segmented[role="tablist"]');
+        const active = track.querySelector('.segmented-btn.active');
+        const probe = document.createElement("div");
+        probe.style.background = "var(--pane)";
+        document.body.appendChild(probe);
+        const barBg = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return {
+          activeBg: getComputedStyle(active).backgroundColor,
+          trackBg: getComputedStyle(track).backgroundColor,
+          barBg,
+        };
+      })()`);
+      expect(darkCheck.activeBg).not.toBe(darkCheck.barBg);
+      expect(darkCheck.activeBg).not.toBe(darkCheck.trackBg);
+
+      // 1c. Phone layout (390, touch): Activity tabs are 44 px tall and fill the width.
+      await resize(page, 390, 844, true, "light");
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "forced-colors", value: "none" },
+        ],
+      });
+      await page.go(`${origin}/activity`);
+      expect(await page.until(`document.querySelector('.segmented.tabs.fill .segmented-btn') !== null`)).toBe(true);
+      const phoneNorm = await page.evaluate<{ h: number; trackWidth: number; parentWidth: number }>(`(() => {
+        const track = document.querySelector('.segmented.tabs.fill');
+        const active = track.querySelector('.segmented-btn.active');
+        return {
+          h: Math.round(active.getBoundingClientRect().height),
+          trackWidth: Math.round(track.getBoundingClientRect().width),
+          parentWidth: Math.round(track.parentElement.getBoundingClientRect().width),
+        };
+      })()`);
+      expect(phoneNorm.h).toBe(44);
+      expect(phoneNorm.trackWidth).toBeGreaterThanOrEqual(phoneNorm.parentWidth - 40);
+
+      // 2. Forced colors active (dark AND light) on BOTH Atoms Columns and Activity:
+      // track border visible, active segment uses SelectedItem/SelectedItemText, and active focus outline matches SelectedItemText.
+      await resize(wide, 1440, 900, false, "dark");
+      const measureForced = async (label: string, selector: string, trackSel: string, inactiveSel: string) => {
+        // Trigger keyboard focus-visible on the active button by pressing Tab from just before it.
+        await wide.evaluate(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          el.blur();
+        })()`);
+        await wide.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        await wide.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        // Focused and measured in one step: the page may move the focus between two calls (a title on arrival).
+        const res = await wide.evaluate<{
+          probeBg: string;
+          probeFg: string;
+          activeBg: string;
+          activeFg: string;
+          inactiveBg: string;
+          trackBg: string;
+          trackBorderStyle: string;
+          trackBorderWidth: string;
+          outlineStyle: string;
+          outlineColor: string;
+        }>(`(() => {
+          const probe = document.createElement("button");
+          probe.style.setProperty("forced-color-adjust", "none");
+          probe.style.setProperty("background", "SelectedItem");
+          probe.style.setProperty("color", "SelectedItemText");
+          document.body.appendChild(probe);
+          const pcs = getComputedStyle(probe);
+          const probeBg = pcs.backgroundColor;
+          const probeFg = pcs.color;
+          probe.remove();
+          const act = document.querySelector(${JSON.stringify(selector)});
+          act.focus();
+          const inact = document.querySelector(${JSON.stringify(inactiveSel)});
+          const track = document.querySelector(${JSON.stringify(trackSel)});
+          const acs = getComputedStyle(act);
+          const tcs = getComputedStyle(track);
+          return {
+            probeBg,
+            probeFg,
+            activeBg: acs.backgroundColor,
+            activeFg: acs.color,
+            inactiveBg: getComputedStyle(inact).backgroundColor,
+            trackBg: tcs.backgroundColor,
+            trackBorderStyle: tcs.borderTopStyle,
+            trackBorderWidth: tcs.borderTopWidth,
+            outlineStyle: acs.outlineStyle,
+            outlineColor: acs.outlineColor,
+          };
+        })()`);
+        expect([label, res.trackBorderStyle !== "none" && res.trackBorderWidth !== "0px"]).toEqual([label, true]);
+        expect([label, res.activeBg]).toEqual([label, res.probeBg]);
+        expect([label, res.activeFg]).toEqual([label, res.probeFg]);
+        expect([label, res.activeBg !== res.inactiveBg]).toEqual([label, true]);
+        expect([label, res.activeBg !== res.trackBg]).toEqual([label, true]);
+        expect([label, res.outlineStyle !== "none"]).toEqual([label, true]);
+        expect([label, res.outlineColor]).toEqual([label, res.probeFg]);
+      };
+
+      for (const theme of ["dark", "light"] as const) {
+        await wide.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: theme },
+            { name: "forced-colors", value: "active" },
+          ],
+        });
+        await wide.go(`${origin}/atoms`);
+        expect(await wide.until(`document.querySelector('.segmented-btn.active[data-view="columns"]') !== null`)).toBe(true);
+        await measureForced(
+          `atoms-${theme}`,
+          '.segmented[role="group"] .segmented-btn.active[data-view="columns"]',
+          '.segmented[role="group"]',
+          '.segmented[role="group"] .segmented-btn:not(.active)',
+        );
+        await wide.go(`${origin}/activity`);
+        expect(await wide.until(`document.querySelector('.segmented[role="tablist"] .segmented-btn.active') !== null`)).toBe(true);
+        await measureForced(
+          `activity-${theme}`,
+          '.segmented[role="tablist"] .segmented-btn.active',
+          '.segmented[role="tablist"]',
+          '.segmented[role="tablist"] .segmented-btn:not(.active)',
+        );
+      }
+    } finally {
+      await wide.close();
+    }
   }, 60_000);
 });
 

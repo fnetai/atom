@@ -16,7 +16,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -1144,6 +1144,113 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await p2.evaluate<string>(`document.querySelector('.sign-in .banner-text')?.textContent ?? ""`)).toBe(SAID["session.ended"]!);
 
       await adminAsk("DELETE", `/api/v1/atoms/${missed}`);
+    } finally {
+      await p2.close();
+    }
+  }, 60_000);
+
+  test("LV8 UX4: LiveBanner Try again shows busy state without losing focus or width, blocks repeat press, and focuses title on recovery", async () => {
+    const u = await makeTestUser("lv-banner-kbd");
+    const p2 = await openChrome(chrome!, { finePointer: true });
+    try {
+      await p2.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const origSetTimeout = window.setTimeout.bind(window);
+          const RealWS = window.WebSocket;
+          window.__wsAttempts = 0;
+          window.__blockWS = false;
+          window.__lastWS = null;
+          window.WebSocket = class extends RealWS {
+            constructor(url, protocols) {
+              window.__wsAttempts++;
+              if (window.__blockWS) {
+                const fake = {
+                  url,
+                  readyState: 0,
+                  onopen: null,
+                  onmessage: null,
+                  onclose: null,
+                  onerror: null,
+                  send() {},
+                  close(code = 1000) {
+                    if (fake.readyState === 3) return;
+                    fake.readyState = 3;
+                    origSetTimeout(() => fake.onclose?.(new CloseEvent("close", { code })), 0);
+                  },
+                };
+                origSetTimeout(() => {
+                  if (fake.readyState !== 3) {
+                    fake.readyState = 3;
+                    fake.onclose?.(new CloseEvent("close", { code: 4403 }));
+                  }
+                }, 15);
+                window.__lastWS = fake;
+                return fake;
+              }
+              super(url, protocols);
+              window.__lastWS = this;
+            }
+          };
+        })()`,
+      });
+
+      await browserSignIn(p2, u.creds);
+      await p2.go(`${origin}/sites`);
+      await waitFor(() => p2.evaluate<boolean>(`Boolean(window.__lastWS && window.__lastWS.readyState === 1)`), Boolean, 5000, "initial WS open");
+
+      // Force permanent stop (4403) while blocking retries so the first Enter press visibly fails again.
+      await p2.evaluate(`window.__blockWS = true; window.__lastWS.onclose(new CloseEvent("close", { code: 4403 }));`);
+      await waitFor(
+        () => p2.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
+        t => t === LIVE_PAUSED,
+        3000,
+        "4403 paused banner shown",
+      );
+
+      // Focus "Try again" without triggering any Preact re-render of LiveBanner (simulates Tab onto the button).
+      const before = await p2.evaluate<{ width: number; attempts: number }>(`(() => {
+        const btn = document.querySelector('.banner.info .banner-action');
+        btn.focus();
+        return { width: btn.getBoundingClientRect().width, attempts: window.__wsAttempts };
+      })()`);
+      await expectFocus(p2, `Boolean(document.activeElement?.matches('.banner.info .banner-action'))`, { label: "Try again focused before Enter" });
+
+      // Real keyboard Enter press #1: busy state appears, width stays fixed, button not disabled, focus stays on button.
+      await p2.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
+      await p2.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await waitFor(() => p2.evaluate<boolean>(`document.querySelector('.banner.info .banner-action')?.getAttribute("aria-busy") === "true"`), Boolean, 1000, "Try again aria-busy set");
+
+      const during = await p2.evaluate<{ busy: string | null; spinner: boolean; disabled: boolean; width: number; attempts: number }>(`(() => {
+        const btn = document.querySelector('.banner.info .banner-action');
+        return {
+          busy: btn.getAttribute("aria-busy"),
+          spinner: Boolean(btn.querySelector(".spinner")),
+          disabled: btn.disabled,
+          width: btn.getBoundingClientRect().width,
+          attempts: window.__wsAttempts,
+        };
+      })()`);
+      expect(during.busy).toBe("true");
+      expect(during.spinner).toBe(true);
+      expect(during.disabled).toBe(false);
+      expect(Math.abs(during.width - before.width)).toBeLessThanOrEqual(0.5);
+      expect(during.attempts).toBe(before.attempts + 1);
+      await expectFocus(p2, `Boolean(document.activeElement?.matches('.banner.info .banner-action'))`, { label: "Try again keeps focus while busy" });
+
+      // Real keyboard Enter press #2 while busy: ignored (no second WS attempt).
+      await p2.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
+      await p2.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      expect(await p2.evaluate<number>(`window.__wsAttempts`)).toBe(before.attempts + 1);
+
+      // Wait for the short 400 ms busy window to clear, unblock WS, and press Enter again via real keyboard!
+      await waitFor(() => p2.evaluate<boolean>(`document.querySelector('.banner.info .banner-action')?.getAttribute("aria-busy") !== "true"`), Boolean, 2000, "busy cleared");
+      await p2.evaluate(`window.__blockWS = false;`);
+      await p2.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
+      await p2.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+
+      await waitFor(() => p2.evaluate<boolean>(`!document.querySelector('.banner.info')`), Boolean, 5000, "banner cleared after keyboard Try again");
+      // Focus MUST land on the view's title heading, NOT document.body!
+      await expectFocus(p2, `Boolean(document.activeElement?.matches('.top-bar-title'))`, { label: "view title focused after LiveBanner recovery" });
     } finally {
       await p2.close();
     }

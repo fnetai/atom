@@ -1,7 +1,10 @@
-// AC9 (the-activity.md): SegmentedControl with full ARIA tablist semantics (roving tabindex,
-// ArrowLeft/ArrowRight/Home/End) built strictly on design-system tokens (--ground track, --raised
-// active thumb, --touch 44 px height, --text-small).
+// UX7, AC9 (the-activity.md): one shared SegmentedControl used by Atoms (mode="group", role="group",
+// aria-pressed) and Activity (mode="tabs", role="tablist"/role="tab", roving tabindex,
+// ArrowLeft/ArrowRight/Home/End; natural width with --toolbar-control beside side bar/rail, or
+// fill with equal --touch parts on phone tab bar). Uses Atoms' flat switcher look (--side track,
+// --segment-on active fill with faint --scrim edge, forced-colors SelectedItem last).
 
+import type { ComponentChildren } from "preact";
 import { useRef } from "preact/hooks";
 
 export interface SegmentOption<T extends string> {
@@ -11,19 +14,60 @@ export interface SegmentOption<T extends string> {
   panelId: string;
 }
 
-export function SegmentedControl<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
+export interface SegmentGroupOption<T extends string> {
+  id: T;
   label: string;
-  options: readonly SegmentOption<T>[];
-  value: T;
-  onChange: (next: T) => void;
-}) {
+  icon: () => ComponentChildren;
+  showLabel?: boolean;
+  dataView?: string;
+}
+
+export type SegmentedControlProps<T extends string> =
+  | {
+      mode?: "tabs";
+      label: string;
+      options: readonly SegmentOption<T>[];
+      value: T;
+      onChange: (next: T) => void;
+      fill?: boolean;
+    }
+  | {
+      mode: "group";
+      label: string;
+      options: readonly SegmentGroupOption<T>[];
+      value: T;
+      onChange: (next: T, fromKeyboard: boolean) => void;
+    };
+
+export function SegmentedControl<T extends string>(props: SegmentedControlProps<T>) {
   const listRef = useRef<HTMLDivElement>(null);
 
+  if (props.mode === "group") {
+    return (
+      <div class="segmented group" role="group" aria-label={props.label} ref={listRef}>
+        {props.options.map(opt => {
+          const active = opt.id === props.value;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              class={active ? "segmented-btn active" : "segmented-btn"}
+              data-view={opt.dataView}
+              aria-label={opt.label}
+              title={opt.label}
+              aria-pressed={active ? "true" : "false"}
+              onClick={e => props.onChange(opt.id, e.detail === 0)}
+            >
+              {opt.icon()}
+              {opt.showLabel ? <span class="segmented-label">{opt.label}</span> : null}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const { label, options, value, onChange, fill } = props;
   const selectAt = (index: number) => {
     const opt = options[index];
     if (!opt) return;
@@ -50,7 +94,7 @@ export function SegmentedControl<T extends string>({
   };
 
   return (
-    <div class="segmented" role="tablist" aria-label={label} ref={listRef}>
+    <div class={fill ? "segmented tabs fill" : "segmented tabs"} role="tablist" aria-label={label} ref={listRef}>
       {options.map((opt, index) => {
         const active = opt.id === value;
         return (
@@ -60,7 +104,7 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="tab"
             data-seg={opt.id}
-            class={active ? "segmented-tab active" : "segmented-tab"}
+            class={active ? "segmented-btn active" : "segmented-btn"}
             aria-selected={active ? "true" : "false"}
             aria-controls={active ? opt.panelId : undefined}
             tabIndex={active ? 0 : -1}

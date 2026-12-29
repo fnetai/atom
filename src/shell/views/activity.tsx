@@ -389,7 +389,7 @@ export default function ActivityView() {
       <TopBar title="Activity" lead={wide} back={phoneTopBack} actions={filterControl} search={!wide ? openFind : undefined} />
       {showScopeBar ? (
         <div class={wide ? "activity-scope lead" : "activity-scope"}>
-          <SegmentedControl label="Activity sections" options={segments} value={tab} onChange={selectSegment} />
+          <SegmentedControl label="Activity sections" options={segments} value={tab} onChange={selectSegment} fill={!wide} />
         </div>
       ) : null}
     </div>

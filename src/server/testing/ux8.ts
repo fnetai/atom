@@ -44,9 +44,9 @@ export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
   const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
   const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
   for (const { el, r } of boxes) {
-    // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows 36px buttons, 32px small buttons/toolbar/search, 30px tree/col rows.
+    // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows 36px buttons, 32px small buttons/toolbar/search/segmented controls, 30px tree/col rows.
     const isDense = fine && !!el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .side-you, .draft-bar");
-    const minDim = isDense ? 29.5 : fine && el.matches(".button.small") ? 31.5 : fine && el.matches(".button") ? 35.5 : 43.5;
+    const minDim = isDense ? 29.5 : fine && el.matches(".button.small, .segmented-btn") ? 31.5 : fine && el.matches(".button") ? 35.5 : 43.5;
     if (r.width < minDim || r.height < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
     if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
     if (el.classList.contains("button")) {
@@ -240,14 +240,15 @@ export async function tabbingOnPage(page: Page, count: number): Promise<{ reache
   // Tab starts from where the focus last was, not from a blur (the sequential focus navigation
   // starting point): put it at the start of the page, so the first Tab reaches the first control
   // and none is skipped at the turn back to the browser (a queue miss of #249 missed "Hide side bar").
+  // Behind an open sheet the page is inert and takes no focus: there the start is the sheet itself.
   await page.evaluate(`(() => {
     document.activeElement?.blur();
     window.scrollTo(0, 0);
-    const body = document.body;
-    const had = body.getAttribute("tabindex");
-    body.setAttribute("tabindex", "-1");
-    body.focus({ preventScroll: true });
-    if (had === null) body.removeAttribute("tabindex"); else body.setAttribute("tabindex", had);
+    const start = [...document.querySelectorAll("dialog:modal")].at(-1) ?? document.body;
+    const had = start.getAttribute("tabindex");
+    start.setAttribute("tabindex", "-1");
+    start.focus({ preventScroll: true });
+    if (had === null) start.removeAttribute("tabindex"); else start.setAttribute("tabindex", had);
   })()`);
   const panes = await page.evaluate<number>(`document.querySelectorAll('[data-pane][tabindex="0"]').length`);
   const expected = await page.evaluate<string[]>(`(() => {

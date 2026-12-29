@@ -30,6 +30,7 @@
   --ink: #1c1c1e;
   --soft: #5c5c62;
   --selected: #e2e2e8;
+  --segment-on: #ffffff;
   /* #297 Part 5: Atoms views — selected row tint, tree & tile surfaces, kind icon accents */
   --selected-row: #d6e6fa;
   --tree-bg: #f7f7fa;
@@ -153,6 +154,7 @@
     --ink: #f2f2f7;
     --soft: #a1a1a8;
     --selected: #333338;
+    --segment-on: #333338;
     --selected-row: #1b3556;
     --tree-bg: #161618;
     --tile-bg: #242428;

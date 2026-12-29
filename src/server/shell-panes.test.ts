@@ -127,8 +127,8 @@ async function assertFrameAligned(p: Page, label: string): Promise<void> {
 
 async function openExplorerOnNote(p: Page, targetOrigin: string): Promise<void> {
   await p.go(`${targetOrigin}/atoms/${noteId}`);
-  expect(await p.until(`document.querySelector('.view-switch-btn[data-view="explorer"]') !== null`)).toBe(true);
-  expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+  expect(await p.until(`document.querySelector('.segmented-btn[data-view="explorer"]') !== null`)).toBe(true);
+  expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
   expect(await p.until(`document.querySelector('.explorer-tree-pane') !== null && document.querySelector('.split-handle[data-split-name="tree"]') !== null`)).toBe(true);
   // The note's frame comes after the tree: a press or a focus before it is there is of a page still being made.
   expect(await p.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
@@ -517,7 +517,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(listOpen.focusedId).toBe(listBefore.focusedId);
 
     // Tiles view: scrollTop survives About closed -> open (same DOM node, zero remount).
-    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="tiles"]')`)).toBe(true);
     expect(await page!.until(`document.querySelectorAll('[data-tile-id]').length >= 10`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);

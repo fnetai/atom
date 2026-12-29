@@ -2055,7 +2055,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       }
 
       // 2. Columns inspector clears the floating foot (switch view in place so Undo toast stays open).
-      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="columns"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('.inspector-pane') !== null && document.querySelector('.shell-foot') !== null`)).toBe(true);
       const inspPad = await page!.evaluate<{ pad: number; footH: number }>(`({
         pad: parseFloat(getComputedStyle(document.querySelector('.inspector-pane')).paddingBottom) || 0,
@@ -2202,7 +2202,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         expect(Math.abs(stillHeld.inspAfter - inspBefore)).toBeLessThanOrEqual(1);
 
         // Switching view in place releases the held room immediately.
-        expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+        expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="tiles"]')`)).toBe(true);
         expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
 
         // Hold room again in Tiles, then navigate to another place (visit change) -> room clears immediately.

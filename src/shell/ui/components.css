@@ -723,11 +723,24 @@
   margin-left: auto;
 }
 .banner-action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: var(--touch);
   margin: calc(-1 * var(--space-2)) 0;
   padding: 0 var(--space-2);
   font-weight: 600;
   color: var(--accent-ink);
+}
+.banner-action.busy {
+  cursor: progress;
+}
+.banner-action.busy .banner-action-label {
+  opacity: 0;
+}
+.banner-action.busy .spinner {
+  position: absolute;
 }
 .banner-action.danger {
   color: var(--danger);

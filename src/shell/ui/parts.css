@@ -78,34 +78,83 @@
 }
 
 .segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border-radius: var(--radius-small);
+  background: var(--side);
+  gap: var(--space-1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .segmented {
+    padding: var(--space-1);
+  }
+}
+.segmented.tabs {
+  max-width: 100%;
+}
+.segmented.tabs.fill {
   display: inline-grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   width: 100%;
   max-width: var(--readable);
   padding: var(--space-1);
-  border-radius: var(--radius);
-  background: var(--ground);
-  box-shadow: inset 0 0 0 var(--hairline) var(--line);
-  gap: var(--space-1);
 }
-.segmented-tab {
-  min-width: 0;
-  min-height: var(--touch);
-  padding: 0 var(--space-1);
+.segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--toolbar-control);
+  height: var(--toolbar-control);
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--soft);
-  font-size: var(--text-small);
+  font: inherit;
+  font-size: var(--text-control);
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  cursor: pointer;
   white-space: nowrap;
 }
-.segmented-tab.active {
-  background: var(--raised);
+.segmented.tabs .segmented-btn {
+  display: block;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.segmented.tabs.fill .segmented-btn {
+  height: var(--touch);
+  padding: 0 var(--space-1);
+  font-size: var(--text-small);
+}
+.segmented-btn:hover {
   color: var(--ink);
-  font-weight: 600;
-  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+.segmented-btn.active {
+  background: var(--segment-on);
+  color: var(--ink);
+  box-shadow: 0 var(--hairline) var(--space-1) var(--scrim);
+}
+.segmented-btn:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+/* Keep forced-colors last so equal-specificity rules cannot override it. */
+@media (forced-colors: active) {
+  .segmented {
+    border: var(--hairline) solid CanvasText;
+  }
+  .segmented-btn.active {
+    forced-color-adjust: none;
+    background: SelectedItem;
+    color: SelectedItemText;
+  }
+  .segmented-btn.active:focus-visible {
+    outline: var(--focus-ring) solid SelectedItemText;
+    outline-offset: calc(-1 * var(--focus-ring));
+  }
 }

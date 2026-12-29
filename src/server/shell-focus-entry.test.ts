@@ -152,8 +152,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     await signIn(p);
 
     await p.go(`${origin}/atoms/${renovationId}`);
-    expect(await p.until(`document.querySelector(".view-switch") !== null`)).toBe(true);
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".segmented") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-explorer") !== null && document.querySelector(".atoms-bar-actions .button.quiet") !== null`)).toBe(true);
     expect(await p.until(`document.querySelectorAll('[role="treeitem"]').length >= 2`)).toBe(true);
 
@@ -195,7 +195,7 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
     await expectFocus(p, `document.activeElement?.classList.contains("focus-title-btn") === true`, { label: "focus-title-btn focused after entering Focus via button" });
 
     // Switch to List inside Focus, wait for each arrow key focus move, and verify ArrowLeft stays in Renovation.
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".atoms-list-row").length === 2`)).toBe(true);
     await expectFocus(p, `document.activeElement?.getAttribute("data-view") === "list"`, { label: "List view button focused" });
     await p.evaluate(`document.querySelector(".atoms-list-row")?.focus()`);
@@ -591,10 +591,10 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       for (const view of ["columns", "list", "tiles", "explorer"] as const) {
         await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
         await p.go(`${origin}/atoms/${renovationId}`);
-        expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector('.view-switch-btn[data-view="${view}"]') !== null`)).toBe(true);
+        expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector('.segmented-btn[data-view="${view}"]') !== null`)).toBe(true);
         const sel = `[data-tree-id="${renovationId}"], [data-list-id="${renovationId}"], [data-col-id="${renovationId}"], [role="option"][data-live-id="${renovationId}"]`;
-        expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="${view}"]')`)).toBe(true);
-        expect(await p.until(`document.querySelector('.view-switch-btn[data-view="${view}"]')?.getAttribute("aria-pressed") === "true" && document.querySelector(".focus-title-btn") !== null`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="${view}"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="${view}"]')?.getAttribute("aria-pressed") === "true" && document.querySelector(".focus-title-btn") !== null`)).toBe(true);
         expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`)).toBe(true);
         expect(await p.until(`[...document.querySelectorAll('.atom-menu [role="menuitem"]')].some(e => e.textContent.trim() === "Show in My Atoms")`)).toBe(true);
         expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent.trim() === "Show in My Atoms")`)).toBe(true);
@@ -610,8 +610,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       // 3. Row menu Focus in Columns (with Renovation chosen) -> first row inside Renovation focused (never body).
       await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
       await p.go(`${origin}/atoms`);
-      expect(await p.until(`document.querySelector('.view-switch-btn[data-view="columns"]') !== null`)).toBe(true);
-      expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector('.segmented-btn[data-view="columns"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="columns"]')`)).toBe(true);
       expect(await p.until(`document.querySelector('[data-col-id="${renovationId}"]') !== null`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('[data-col-id="${renovationId}"]')`)).toBe(true);
       expect(await p.until(`document.querySelector('[data-col-id="${renovationId}"]')?.classList.contains("selected") === true`)).toBe(true);
@@ -645,8 +645,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
         // ⌥F with Renovation chosen in List while standing in My Atoms enters Focus on Renovation (not My Atoms).
         await p.evaluate(`sessionStorage.removeItem("atom.focus")`);
         await p.go(`${origin}/atoms`);
-        expect(await p.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
-        expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="list"]') !== null`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
         expect(await p.until(`document.querySelector('[data-list-id="${renovationId}"]') !== null`)).toBe(true);
         expect(await clickWhen(p, `document.querySelector('[data-list-id="${renovationId}"]')`)).toBe(true);
         expect(await p.until(`document.querySelector('[data-list-id="${renovationId}"]')?.getAttribute("aria-selected") === "true"`)).toBe(true);
@@ -659,8 +659,8 @@ describe.skipIf(chrome === null)("Focus in Atoms (Chrome)", () => {
       // 5. List in Renovation -> open Plan.md -> enter Focus via Focus button -> Leave Focus -> history.back() -> Plan.md row focused.
       await p.evaluate(`sessionStorage.removeItem("atom.focus"); history.replaceState({}, "", "/");`);
       await p.go(`${origin}/atoms/${renovationId}`);
-      expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null && document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
-      expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector(".focus-desk:not(.focus-on)") !== null && document.querySelector('.segmented-btn[data-view="list"]') !== null`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
       expect(await p.until(`document.querySelector('[data-list-id="${planFileId}"]') !== null`)).toBe(true);
       expect(await clickWhen(p, `document.querySelector('[data-list-id="${planFileId}"]')`)).toBe(true);
       expect(await p.until(`document.querySelector('[data-list-id="${planFileId}"]')?.getAttribute("aria-selected") === "true" && history.state?.chosen === ${JSON.stringify(planFileId)}`)).toBe(true);
