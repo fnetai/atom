@@ -1,1 +1,0 @@
-- The pages where you sign in, set up avioos, get back in or approve a program are calmer. On a wide screen the form is on one side and part of avioos's mark on the other. The sign-in page shows the address you are signing in to.

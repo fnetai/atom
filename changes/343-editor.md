@@ -1,1 +1,0 @@
-- The editor's bar, buttons and menus now look like the rest of avioos.

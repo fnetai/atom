@@ -1,1 +1,0 @@
-- Search (⌘K, or Ctrl+K elsewhere) now also finds commands, such as *New note*, *Rename*, *Show as List* or *Sign out*. Type `>` to see only commands; on a touch screen, press *Commands*.

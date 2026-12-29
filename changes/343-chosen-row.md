@@ -1,1 +1,0 @@
-- In lists, in Atoms and in Search, the row you chose is now filled from edge to edge, and the lines between rows are fainter.
