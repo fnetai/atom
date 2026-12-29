@@ -46,7 +46,8 @@
   display: flex;
   align-items: center;
   background: var(--ground);
-  border-radius: var(--radius);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-control);
   color: var(--soft);
 }
 .find-field > .icon {
@@ -59,7 +60,7 @@
   min-width: 0;
   min-height: var(--touch);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--ink);
   font-size: var(--text-body);
@@ -121,10 +122,13 @@
   background: var(--mark);
   color: var(--on-mark);
   font-weight: 600;
-  border-radius: var(--space-1);
+  border-radius: var(--radius-control);
   padding: 0 var(--hairline);
 }
 @media (forced-colors: active) {
+  .find-box {
+    border: var(--hairline) solid CanvasText;
+  }
   .mark,
   .row.focus .mark {
     background: Mark;

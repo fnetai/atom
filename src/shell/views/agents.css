@@ -138,7 +138,7 @@
   min-height: calc(var(--touch) * 2);
   padding: var(--space-3);
   border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-control);
   background: var(--sheet-group);
   color: var(--ink);
   font-family: var(--mono);

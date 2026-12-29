@@ -707,6 +707,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
                 let minDim = 43.5;
                 if (el.matches(".atom-menu-item, .row-dots-btn")) minDim = 29.5;
                 else if (el.matches(".atoms-bin-dots, .atoms-sel-btn, .bin-toast-undo, .button.small") || el.closest(".atoms-selection-bar, .bin-toast")) minDim = 31.5;
+                else if (el.matches(".button")) minDim = 35.5;
                 else if (el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .side-you, .draft-bar")) minDim = 29.5;
                 if (r.width < minDim || r.height < minDim) {
                   out.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height) + " (min " + minDim + ")");
@@ -763,5 +764,101 @@ describe("UI parts gallery (try/parts.ts)", () => {
         .map(r => ({ mode: r.mode, scheme: r.scheme, ux8: r.findings, contrast: r.contrastFindings, errors: r.pageErrors }));
       expect(summary).toEqual([]);
     }, 120_000);
+
+    test("UX3, UX4, UX7: fine-pointer button geometry (36/32/4px/no shadow) and real mouse rest/hover/pressed colours", async () => {
+      const p = finePage!;
+      await p.go(`${origin}/`);
+      await resize(p, { width: 1280, height: 800, mobile: false }, "document.querySelector('[data-part]') !== null");
+      for (const scheme of ["light", "dark"] as const) {
+        await p.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: scheme },
+            { name: "prefers-reduced-motion", value: "reduce" },
+          ],
+        });
+        await p.evaluate(`location.hash = "#button/plain"`);
+        await p.until(`document.querySelectorAll('.button').length >= 1`);
+        await p.evaluate(`location.hash = ""`);
+        await p.until(`document.querySelector('[data-part-card="Button"]') !== null`);
+        await nextFrames(p, 2);
+
+        const kinds = ["primary", "plain", "danger", "quiet"] as const;
+        for (const kind of kinds) {
+          const sel = `[data-part-card="Button"] .button.${kind}:not(:disabled):not(.small):not(.busy-shown)`;
+          const rest = await p.evaluate<{ bg: string; h: number; r: string; sh: string; fw: string; x: number; y: number } | null>(`(() => {
+            const el = document.querySelector(${JSON.stringify(sel)});
+            if (!el) return null;
+            el.scrollIntoView({ block: "center" });
+            const rect = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return { bg: cs.backgroundColor, h: rect.height, r: cs.borderRadius, sh: cs.boxShadow, fw: cs.fontWeight, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          })()`);
+          expect(rest, `${scheme} ${kind} present`).not.toBeNull();
+          expect(Math.abs(rest!.h - 36), `${scheme} ${kind} height=${rest!.h}`).toBeLessThanOrEqual(0.5);
+          expect(rest!.r, `${scheme} ${kind} radius`).toBe("4px");
+          expect(rest!.sh, `${scheme} ${kind} shadow`).toBe("none");
+          expect(rest!.fw, `${scheme} ${kind} fontWeight`).toBe("500");
+
+          // Move away first, then hover, then press with a real mouse.
+          await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+          await nextFrames(p, 2);
+          const restBg = await p.evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+
+          await p.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rest!.x, y: rest!.y });
+          await nextFrames(p, 2);
+          const hoverBg = await p.evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+
+          // mouse-at: static parts gallery card scrolled into view and held down to sample :active colour
+          await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rest!.x, y: rest!.y, button: "left", clickCount: 1 });
+          await nextFrames(p, 2);
+          const activeBg = await p.evaluate<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+
+          await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rest!.x, y: rest!.y, button: "left", clickCount: 1 });
+          await nextFrames(p, 2);
+
+          expect(hoverBg, `${scheme} ${kind}: hover !== rest (${restBg} vs ${hoverBg})`).not.toBe(restBg);
+          expect(activeBg, `${scheme} ${kind}: active !== hover (${hoverBg} vs ${activeBg})`).not.toBe(hoverBg);
+          expect(activeBg, `${scheme} ${kind}: active !== rest (${restBg} vs ${activeBg})`).not.toBe(restBg);
+        }
+
+        // Small button is exact 32 px with 4 px radius, no shadow, and font-weight 500.
+        const small = await p.evaluate<{ h: number; r: string; sh: string; fw: string } | null>(`(() => {
+          const el = document.querySelector('[data-part-card="Button"] .button.small:not(:disabled)');
+          if (!el) return null;
+          const cs = getComputedStyle(el);
+          return { h: el.getBoundingClientRect().height, r: cs.borderRadius, sh: cs.boxShadow, fw: cs.fontWeight };
+        })()`);
+        expect(small, `${scheme} small button present`).not.toBeNull();
+        expect(Math.abs(small!.h - 32), `${scheme} small height=${small!.h}`).toBeLessThanOrEqual(0.5);
+        expect(small!.r).toBe("4px");
+        expect(small!.sh).toBe("none");
+        expect(small!.fw, `${scheme} small fontWeight`).toBe("500");
+      }
+
+      // Cure #3: edges in forced colours (1px solid on .button, .atoms-sel-btn, .sheet, .atom-menu).
+      await p.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "forced-colors", value: "active" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      for (const [hash, sel] of [
+        ["#button/plain", ".button.plain"],
+        ["#selection-bar/desktop", ".atoms-sel-btn"],
+        ["#sheet/danger", "dialog[open].sheet, .sheet"],
+        ["#action-menu/desktop", ".atom-menu"],
+      ] as const) {
+        await p.evaluate(`location.hash = ${JSON.stringify(hash)}`);
+        expect(await p.until(`document.querySelector(${JSON.stringify(sel)}) !== null`), `forced-colors ${hash} ${sel}`).toBe(true);
+        await nextFrames(p, 2);
+        const edge = await p.evaluate<{ w: string; s: string }>(`(() => {
+          const cs = getComputedStyle(document.querySelector(${JSON.stringify(sel)}));
+          return { w: cs.borderTopWidth, s: cs.borderTopStyle };
+        })()`);
+        expect(edge, `forced-colors ${sel}`).toEqual({ w: "1px", s: "solid" });
+      }
+      await p.send("Emulation.setEmulatedMedia", { features: [] });
+      await p.send("Emulation.setEmulatedMedia", { features: [] });
+    }, 60_000);
   }
 });

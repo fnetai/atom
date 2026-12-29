@@ -29,10 +29,16 @@
   font-size: var(--text-title);
   font-weight: 600;
 }
+.empty-title:focus,
 .empty-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
+  outline: none;
+}
+@media (forced-colors: active) {
+  .empty-title:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--space-1);
+    border-radius: var(--radius-small);
+  }
 }
 .empty-sentence {
   margin: 0;

@@ -800,16 +800,16 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         { text: "All activity", kind: "quiet" },
       ]);
 
-      // Leading title box ends well before New note (focus ring hugs the words, not the full bar).
-      const titleBox = await p3.evaluate<{ gap: number; radius: string }>(`(() => {
+      // Leading title box ends well before New note and shows no focus ring outside forced-colors (UX4).
+      const titleBox = await p3.evaluate<{ gap: number; outlineStyle: string }>(`(() => {
         const t = document.querySelector(".top-bar.lead .top-bar-title");
         const nn = [...document.querySelectorAll(".top-bar-end button")].find(b => b.textContent.trim() === "New note");
         const tr = t.getBoundingClientRect();
         const nr = nn.getBoundingClientRect();
-        return { gap: nr.left - tr.right, radius: getComputedStyle(t).borderRadius };
+        return { gap: nr.left - tr.right, outlineStyle: getComputedStyle(t).outlineStyle };
       })()`);
       expect(titleBox.gap).toBeGreaterThan(200);
-      expect(parseFloat(titleBox.radius)).toBeGreaterThan(0);
+      expect(titleBox.outlineStyle).toBe("none");
 
       // Calm card on a phone omits "Open My Atoms" while "Connect an agent" is shown, keeping both buttons on one line at 390 and 360;
       // a long title on a phone still truncates with an ellipsis without touching the trailing buttons.

@@ -376,7 +376,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".agent-pill")?.textContent?.trim() === "Active"`)).toBe(true);
 
-    // 6. 7-day expiring agent row on /you/agents shows "Stops working …" + sibling Extend button (>= 44 px, zero nested buttons).
+    // 6. 7-day expiring agent row on /you/agents shows "Stops working …" + sibling Extend button (44 px touch / 36 px fine pointer, zero nested buttons).
     const soonUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
     const soonPatch = await apiReq("PATCH", `/api/v1/me/agents/${agentId}`, {
       cookie: aliceCookie,
@@ -398,7 +398,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     })()`);
     expect(expiringCheck.text).toContain("Stops working");
     expect(expiringCheck.nested).toBe(false);
-    expect(expiringCheck.btnH).toBeGreaterThanOrEqual(43.5);
+    // Fine-pointer desktop buttons are 36 px (--btn-height: 2.25rem; coarse touch stays 44 px, UX3).
+    expect(expiringCheck.btnH).toBeGreaterThanOrEqual(35.5);
 
     // Click sibling Extend -> submits with proof and removes Extend button!
     await p.evaluate(`document.querySelector(".you-agent-extend button").click()`);

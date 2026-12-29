@@ -38,13 +38,19 @@
   font-size: var(--text-title);
   line-height: 1.25;
 }
-.door-title:focus {
+.door-title:focus,
+.door-title:focus-visible {
   outline: none;
 }
-.door-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
+@media (forced-colors: active) {
+  .door-card {
+    border: var(--hairline) solid CanvasText;
+  }
+  .door-title:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--space-1);
+    border-radius: var(--radius-small);
+  }
 }
 .door-lead,
 .door-note,

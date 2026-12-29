@@ -613,17 +613,43 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const axBusy = await p.send("Accessibility.getFullAXTree");
     expect((axBusy.nodes as any[]).some(n => !n.ignored && n.role?.value === "button" && n.name?.value === "Allow")).toBe(true);
 
-    // (B4) Under prefers-reduced-motion: reduce, no spinner is drawn and label stays visible at reduced opacity.
+    // (B4) Under prefers-reduced-motion: reduce, spinner stands still in place (absolute) and button/neighbour widths & positions stay fixed.
     await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await nextFrames(p);
-    const reduced = await p.evaluate<{ spinnerDisplay: string; labelOpacity: string }>(`(() => {
+    const reduced = await p.evaluate<{
+      spinnerDisplay: string;
+      spinnerAnim: string;
+      spinnerPos: string;
+      labelOpacity: string;
+      allowLeft: number;
+      allowWidth: number;
+      denyLeft: number;
+      denyWidth: number;
+    }>(`(() => {
       const sp = document.querySelector('dialog[open] .sheet-actions .spinner');
-      const lb = ${consentBtn("Allow")}.querySelector('.button-label');
-      return { spinnerDisplay: sp ? getComputedStyle(sp).display : "none", labelOpacity: lb ? getComputedStyle(lb).opacity : "0" };
+      const allowEl = ${consentBtn("Allow")};
+      const denyEl = ${consentBtn("Don’t allow")};
+      const lb = allowEl.querySelector('.button-label');
+      const spCs = sp ? getComputedStyle(sp) : null;
+      const a = allowEl.getBoundingClientRect();
+      const d = denyEl.getBoundingClientRect();
+      return {
+        spinnerDisplay: spCs ? spCs.display : "none",
+        spinnerAnim: spCs ? spCs.animationName : "none",
+        spinnerPos: spCs ? spCs.position : "static",
+        labelOpacity: lb ? getComputedStyle(lb).opacity : "1",
+        allowLeft: Math.round(a.left),
+        allowWidth: Math.round(a.width),
+        denyLeft: Math.round(d.left),
+        denyWidth: Math.round(d.width),
+      };
     })()`);
-    expect(reduced.spinnerDisplay).toBe("none");
-    expect(Number(reduced.labelOpacity)).toBeGreaterThan(0);
-    expect(Number(reduced.labelOpacity)).toBeLessThan(1);
+    expect(reduced.spinnerDisplay).not.toBe("none");
+    expect(reduced.spinnerAnim).toBe("none");
+    expect(reduced.spinnerPos).toBe("absolute");
+    expect(Number(reduced.labelOpacity)).toBe(0);
+    expect(Math.abs(reduced.allowLeft - beforeRects.allowLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(reduced.denyLeft - beforeRects.denyLeft)).toBeLessThanOrEqual(1);
     await p.send("Emulation.setEmulatedMedia", { features: [] });
 
     // Refuse via button while busy -> closes immediately; releasing late response calls /leave and never /keep.

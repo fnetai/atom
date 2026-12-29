@@ -245,10 +245,16 @@
   font-weight: 600;
   color: var(--ink);
 }
+.ld-detail-title:focus,
 .ld-detail-title:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-small);
+  outline: none;
+}
+@media (forced-colors: active) {
+  .ld-detail-title:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--space-1);
+    border-radius: var(--radius-small);
+  }
 }
 
 .ld-detail-scope {

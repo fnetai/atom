@@ -12,7 +12,7 @@ export function DraftBar({
     <div class="draft-bar" role="status">
       <span class="draft-bar-text">{message}</span>
       {action ? (
-        <button type="button" class="draft-bar-action" disabled={action.disabled} onClick={action.onClick}>
+        <button type="button" class="button plain small draft-bar-action" disabled={action.disabled} onClick={action.onClick}>
           {action.label}
         </button>
       ) : null}

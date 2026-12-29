@@ -534,7 +534,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         expect((await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: view } })).status).toBe(200);
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
-        expect(await untilLaidOut(page, ".atoms-bar-actions button, .phone-edit-pill, .top-bar button")).toBe(true);
+        expect(await untilLaidOut(page, ".atoms-bar-actions button, .phone-read-bar .button, .top-bar button")).toBe(true);
         expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="preview-content"] p')).toBe(true);
 
         // Shell check: zero horizontal overflow, "Continue draft" replaces "Edit" (no DraftBar), compliant height.
@@ -734,6 +734,14 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     const longFileId = fileRes.body.id as Id;
 
     try {
+      // Emulate a coarse-pointer phone so touch-target height assertions match real phones (UX3).
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "none" },
+          { name: "pointer", value: "coarse" },
+        ],
+      });
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       // Direct link to a file opens straight into PhoneRead; Back leads directly to the parent folder ("Kitchen renovation 2027")!
       await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
       await openRead(longFileId);
@@ -816,6 +824,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         expect(editBar.hasReadBar).toBe(false);
       }
     } finally {
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await page.send("Emulation.setEmulatedMedia", { features: [] });
       await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);

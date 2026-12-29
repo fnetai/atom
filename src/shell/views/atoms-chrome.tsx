@@ -647,7 +647,7 @@ export function AtomsBar({
             ) : editAction ? (
               <button
                 type="button"
-                class="explorer-action-btn"
+                class="button plain small explorer-action-btn"
                 data-edit-action={editAction.mode}
                 disabled={editAction.disabled}
                 onClick={editAction.onClick}
@@ -679,6 +679,7 @@ export function AtomsBar({
             {offerFocus ? (
               <Button
                 kind="quiet"
+                size="small"
                 ariaKeyShortcuts={isMacPlatform() ? "Alt+F" : undefined}
                 hint={isMacPlatform() ? ["Focus", "⌥F"] : undefined}
                 onClick={() => void runFocusAction((m, guard) => m.enterFocus({ atom: folder!, path: folderSet }, guard))}
@@ -708,13 +709,13 @@ export function AtomsBar({
               <DotsIcon />
             </button>
             {protectedAction ? (
-              <button type="button" class="atoms-new-btn" onClick={protectedAction.onClick}>
+              <button type="button" class="button primary small atoms-new-btn" onClick={protectedAction.onClick}>
                 {protectedAction.label}
               </button>
             ) : canMake ? (
               <button
                 type="button"
-                class="atoms-new-btn"
+                class="button primary small atoms-new-btn"
                 aria-label="New"
                 title="New"
                 aria-haspopup="menu"
@@ -726,7 +727,7 @@ export function AtomsBar({
               </button>
             ) : newPending ? (
               <span
-                class="atoms-new-btn atoms-new-placeholder"
+                class="button primary small atoms-new-btn atoms-new-placeholder"
                 aria-hidden="true"
               >
                 <PlusIcon />

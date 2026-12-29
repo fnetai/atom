@@ -737,7 +737,7 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     expect(infoWrap.bidiWrapped).toBe("");
     expect(infoWrap.bidiRadius).toBe(infoWrap.shortRadius);
     expect(infoWrap.longWrapped).toBe("1");
-    expect(infoWrap.longRadius).toBe("8px");
+    expect(infoWrap.longRadius).toBe("6px");
     expect(infoWrap.emptyText).toBe("—");
     expect(infoWrap.propCols).toBe(1);
     expect(infoWrap.infoCols).toBe(1);

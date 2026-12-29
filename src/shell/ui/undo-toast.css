@@ -76,29 +76,10 @@
 }
 
 .bin-toast-undo {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--toolbar-control);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--soft);
-  border-radius: var(--radius-small);
-  background: transparent;
+  background: color-mix(in srgb, var(--pane) 14%, transparent);
   color: var(--pane);
-  font: inherit;
-  font-size: var(--text-control);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.bin-toast-undo:hover {
-  opacity: 0.85;
-}
-
-.bin-toast-undo:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: var(--space-1);
+  --b-hover: color-mix(in srgb, var(--pane) 20%, transparent);
+  --b-active: color-mix(in srgb, var(--pane) 26%, transparent);
 }
 
 @media print {

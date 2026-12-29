@@ -468,7 +468,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(e => e.textContent.trim() === "alpha.md")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.querySelector(".phone-atom-name")?.textContent?.trim() === "alpha.md").click()`);
-    expect(await clickWhen(page!, `document.querySelector(".phone-read-bar") !== null ? document.querySelector(".phone-edit-pill") : null`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".phone-read-bar") !== null ? document.querySelector(".phone-read-bar .button.primary") : null`)).toBe(true);
     expect(await page!.until(`!document.querySelector(".phone-read-bar") && [...document.querySelectorAll(".phone-read .top-bar button")].some(b => b.textContent?.trim() === "Done")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".phone-read .top-bar button")].find(b => b.textContent?.trim() === "Done").click()`);
     expect(await page!.until(`document.querySelector(".phone-read-bar") !== null`)).toBe(true);

@@ -6,7 +6,7 @@
 // without one, the test says so and is skipped.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
@@ -58,7 +58,7 @@ const settled = () => until(`!document.querySelector(".waiting") && !document.do
 
 /** Waits until `shown(false)` -> `setTimeout(refocusPending)` has finished focusing the view's title so it cannot steal focus mid-Tab (UX4, #208). */
 const titleFocused = () =>
-  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .ld-detail-title, .main h1.top-bar-title")`);
+  until(`!!document.activeElement?.matches(".main .home-title, .main .agent-title, .main .ld-detail-title, .main h1.top-bar-title")`);
 
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
   await settled();
@@ -139,6 +139,14 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         const problems: Record<string, unknown> = {};
         const check = async (name: string) => {
           const measured = await look(name, size, scheme);
+          // UX4: programmatically focused heading titles show no ring outside forced-colors.
+          const titleRing = await page.evaluate<string | null>(`(() => {
+            const el = document.activeElement;
+            if (!el || !el.matches(".top-bar-title, .door-title, .ld-detail-title, .empty-title, .focus-title")) return null;
+            const cs = getComputedStyle(el);
+            return cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 ? el.className + ": " + cs.outlineWidth + " " + cs.outlineStyle : null;
+          })()`);
+          if (titleRing !== null) problems[`${name}: titleRing`] = titleRing;
           const tabbed = await tabbing(measured.controls);
           const found = {
             ...measured,
@@ -264,8 +272,47 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         // UX4: where less motion is asked, the shell moves in no time.
         await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-motion", value: "reduce" }] });
         expect(await page.evaluate<number>(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--quick"))`)).toBe(0);
+        // UX4: in forced-colors mode, a programmatically focused title shows a solid 3 px ring in Chrome.
+        if (size.name === "desktop" && scheme === "light") {
+          await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+          const ring = await page.evaluate<{ style: string; width: string } | null>(`(() => {
+            const t = document.querySelector(".main h1.top-bar-title");
+            if (!t) return null;
+            t.focus();
+            const cs = getComputedStyle(t);
+            return { style: cs.outlineStyle, width: cs.outlineWidth };
+          })()`);
+          expect(ring).not.toBeNull();
+          expect(ring!.style).toBe("solid");
+          expect(ring!.width).toBe("3px");
+          await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+        }
         expect(problems).toEqual({});
       }, 60_000);
     }
   }
+
+  test("UX4 all 6 real heading-only titles show no focus ring outside forced-colors while real controls keep theirs", () => {
+    const shellDir = join(import.meta.dir, "..", "shell");
+    const targets: Array<[string, string]> = [
+      ["ui/components.css", ".top-bar-title"],
+      ["ui/crumbs.css", ".crumbs .top-bar-title"],
+      ["ui/door.css", ".door-title"],
+      ["ui/list-detail.css", ".ld-detail-title"],
+      ["ui/empty-view.css", ".empty-title"],
+      ["ui/focus.css", ".focus-title"],
+    ];
+    for (const [rel, sel] of targets) {
+      const css = readFileSync(join(shellDir, rel), "utf8");
+      const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      expect(css, `${rel} ${sel}:focus-visible outline: none`).toMatch(new RegExp(`${esc}:focus-visible\\s*\\{[^}]*outline:\\s*none`));
+      expect(css, `${rel} ${sel} forced-colors outline`).toMatch(
+        new RegExp(`@media\\s*\\(forced-colors:\\s*active\\)[\\s\\S]*?${esc}:focus-visible\\s*\\{[^}]*outline:\\s*var\\(--focus-ring\\)\\s+solid\\s+Highlight`),
+      );
+    }
+    const focusCss = readFileSync(join(shellDir, "ui", "focus.css"), "utf8");
+    expect(focusCss).toMatch(/\.focus-title-btn:focus-visible\s*\{[^}]*outline:\s*var\(--focus-ring\)/);
+    const crumbsCss = readFileSync(join(shellDir, "ui", "crumbs.css"), "utf8");
+    expect(crumbsCss).toMatch(/\.crumbs \.crumb:focus-visible\s*\{[^}]*outline:\s*var\(--focus-ring\)/);
+  });
 });

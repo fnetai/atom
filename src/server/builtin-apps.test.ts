@@ -1738,12 +1738,12 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     expect(await page.evaluate<boolean>(`!document.querySelector(".consent-title")`)).toBe(true);
     if (enterEdit) {
       const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
-      expect(await page.until(`[...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-edit-pill")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.until(`[...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-read-bar .button.primary")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await page.press("Edit")).toBe(true);
       expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
       expect(await untilInAppFrame(`!!document.querySelector(".cm-content") && !!document.querySelector("[data-role='save']")`)).toBe(true);
     } else {
-      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-edit-pill")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-read-bar .button.primary")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await untilInAppFrame(`!!document.querySelector("[data-role='read-text']")`)).toBe(true);
     }
   }
