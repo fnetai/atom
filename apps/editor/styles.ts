@@ -152,7 +152,7 @@ const MARKDOWN_CSS = `
 .md-preview td {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border);
-  text-align: left;
+  text-align: start;
   overflow-wrap: normal;
   word-break: normal;
 }

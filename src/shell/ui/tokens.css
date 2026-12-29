@@ -30,6 +30,7 @@
   --ink: #1c1c1e;
   --soft: #5c5c62;
   --selected: #e2e2e8;
+  --row-hover: color-mix(in srgb, var(--selected) 55%, transparent);
   --segment-on: #ffffff;
   /* #297 Part 5: Atoms views — selected row tint, tree & tile surfaces, kind icon accents */
   --selected-row: #d6e6fa;

@@ -365,6 +365,8 @@ function resolveStepFocus(who: string | null, fromPop: boolean, fromLoad: boolea
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
 export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false, fromLoad = false): Promise<void> {
+  navMoved = false;
+  watchUserMove();
   const fa = place.value === "atoms" && !atomsBin.value ? focusedAtomOn(way.value) : null;
   if (fa !== null) {
     focusInside.current = { id: fa.id, place: { id: way.value.at(-1)!.id, chosen: chosenId.value, open: atomsOpen.value } };
@@ -650,6 +652,21 @@ export function syncDocumentTitle(): void {
 }
 
 let pendingFocus = false;
+let navMoved = false;
+let listeningMove = false;
+
+function onUserMove(ev: Event): void {
+  if (!ev.isTrusted) return;
+  if (ev.type === "keydown" && (ev as KeyboardEvent).key !== "Tab") return;
+  navMoved = true;
+}
+
+function watchUserMove(): void {
+  if (listeningMove || typeof document === "undefined") return;
+  listeningMove = true;
+  document.addEventListener("keydown", onUserMove, true);
+  document.addEventListener("pointerdown", onUserMove, true);
+}
 
 /** Cancels any deferred title focus so programmatic row focus after failed Forward or Don't allow wins. */
 export function clearPendingFocus(): void {
@@ -660,6 +677,8 @@ export function clearPendingFocus(): void {
 export function passTitleFocusOn(): void {
   const active = document.activeElement;
   if (active === null || active === document.body || active !== findViewTitle()) return;
+  navMoved = false;
+  watchUserMove();
   pendingFocus = true;
   setTimeout(refocusPending);
 }
@@ -682,8 +701,16 @@ export function refocusPending(): void {
     return;
   }
   if (target) {
+    const at = document.activeElement;
+    const kept =
+      navMoved &&
+      at !== null &&
+      at !== document.body &&
+      at !== document.documentElement &&
+      at !== lateFocusOrigin.current &&
+      !at.matches(".pane");
     pendingFocus = false;
-    target.focus({ preventScroll: true });
+    if (!kept) target.focus({ preventScroll: true });
   }
 }
 

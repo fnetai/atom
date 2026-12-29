@@ -11,7 +11,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  text-align: left;
+  text-align: start;
 }
 .toggle[aria-invalid="true"] {
   border-color: var(--danger);
@@ -141,7 +141,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  text-align: left;
+  text-align: start;
 }
 .picker-trigger.placeholder {
   color: var(--soft);

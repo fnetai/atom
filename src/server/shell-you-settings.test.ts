@@ -1253,6 +1253,17 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
       for (const [w, h, mob] of [[1440, 900, false], [390, 844, true]] as const) {
         await resize(p, w, h, mob, "light");
         if (mob) {
+          // On a phone, "Passkey · " stays visually hidden so the visible line starts with "Last used ".
+          const phoneDetail = await p.evaluate<{ hidden: string; visible: string }>(`(() => {
+            const det = document.querySelector('[data-way-id="${usedPk.id}"] .ld-card-detail');
+            const hid = det.querySelector('.visually-hidden');
+            const clone = det.cloneNode(true);
+            clone.querySelector('.visually-hidden')?.remove();
+            return { hidden: hid?.textContent ?? "", visible: clone.textContent ?? "" };
+          })()`);
+          expect(phoneDetail.hidden).toContain("Passkey");
+          expect(phoneDetail.visible.startsWith("Last used ")).toBe(true);
+          expect(phoneDetail.visible).not.toContain("Passkey");
           expect(await clickWhen(p, `document.querySelector('[data-way-id="${longPk.id}"] .phone-row-dots')`)).toBe(true);
           expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Remove")`)).toBe(true);
         } else {

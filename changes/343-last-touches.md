@@ -1,0 +1,4 @@
+- On a phone, a passkey's line starts with when it was last used.
+- The editor toolbar on narrow screens now lines up with the shell bar's side padding.
+- Pressing Tab or clicking while a slow view is still loading keeps focus where you moved it.
+- Rows that open something now show a soft hover ground under a pointer and a stronger pressed ground.

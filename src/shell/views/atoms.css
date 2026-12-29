@@ -208,7 +208,12 @@
   cursor: pointer;
   user-select: none;
 }
-.tree-row:hover {
+@media (hover: hover) {
+  .tree-row:hover {
+    background: var(--row-hover);
+  }
+}
+.tree-row:active:not(.selected, :has(button:active)) {
   background: var(--selected);
 }
 .tree-row.selected {
@@ -447,7 +452,12 @@
   cursor: pointer;
   user-select: none;
 }
-.col-row:hover {
+@media (hover: hover) {
+  .col-row:hover {
+    background: var(--row-hover);
+  }
+}
+.col-row:active {
   background: var(--selected);
 }
 .col-row.ancestor {

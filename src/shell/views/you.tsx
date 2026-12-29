@@ -79,29 +79,27 @@ function wayDisplayTitle(way: WayItem): string {
 }
 
 function wayDetailText(way: WayItem, dupName: boolean): string {
+  const added = way.at ? `Added ${saidDayInSentence(way.at)}` : "";
   if (way.kind === "password") {
     return way.at ? `Set ${saidDayInSentence(way.at)}` : "";
   }
   if (way.kind === "provider") {
-    const parts: string[] = [];
-    if (way.email) parts.push(agentShown(way.email));
-    if (way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
-    return parts.join(" · ");
+    return [way.email ? agentShown(way.email) : "", added].filter(Boolean).join(" · ");
   }
   if (way.kind === "passkey") {
-    const parts: string[] = ["Passkey"];
+    const parts = ["Passkey"];
     if (way.used) {
       parts.push(`Last used ${saidWhenInSentence(way.used)}`);
-      if (dupName && way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+      if (dupName && added) parts.push(added);
     } else if (way.this) {
-      if (way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+      if (added) parts.push(added);
     } else {
       parts.push("Never used");
-      if (way.at) parts.push(`Added ${saidDayInSentence(way.at)}`);
+      if (added) parts.push(added);
     }
     return parts.join(" · ");
   }
-  return way.at ? `Added ${saidDayInSentence(way.at)}` : "";
+  return added;
 }
 
 interface SessionItem {
@@ -392,7 +390,7 @@ function YouPlaces() {
     };
   }, []);
 
-  const ensureWaySheets = useCallback(async () => {
+  const ensureWaySheets = async () => {
     setSheetsErr(null);
     if (cachedWaySheets !== null) {
       if (waySheets === null) setWaySheets(cachedWaySheets);
@@ -411,9 +409,9 @@ function YouPlaces() {
       setWayMenu(null);
       setSheetsErr(NETWORK_FAILED);
     }
-  }, [waySheets]);
+  };
 
-  const ensureSheets = useCallback(async () => {
+  const ensureSheets = async () => {
     setSheetsErr(null);
     if (cachedSheets !== null) {
       if (sheets === null) setSheets(cachedSheets);
@@ -429,7 +427,7 @@ function YouPlaces() {
       setExtendingAgent(null);
       setSheetsErr(NETWORK_FAILED);
     }
-  }, [sheets]);
+  };
 
   const loadWays = useCallback(async () => {
     const who = me.value?.id;
@@ -699,6 +697,7 @@ function YouPlaces() {
                 {nonPasswordWays.map(way => {
                   const title = wayDisplayTitle(way);
                   const baseDetail = wayDetailText(way, isDupWay(way));
+                  const pkRest = !wide && way.kind === "passkey" && baseDetail.startsWith("Passkey · ") ? baseDetail.slice(10) : null;
                   return (
                     <li class="row-item ld-card" key={way.id} data-way-id={way.id}>
                       <span class="you-way-icon" aria-hidden="true">
@@ -709,7 +708,11 @@ function YouPlaces() {
                           <bdi dir="auto">{title}</bdi>
                           {way.this ? <Badge tone="strong">In use here</Badge> : null}
                         </span>
-                        {baseDetail ? <span class="ld-card-detail">{baseDetail}</span> : null}
+                        {baseDetail ? (
+                          <span class="ld-card-detail">
+                            {pkRest !== null ? <><span class="visually-hidden">Passkey · </span>{pkRest}</> : baseDetail}
+                          </span>
+                        ) : null}
                         {!way.removable ? <span class="ld-card-detail">{ONLY_WAY}</span> : null}
                       </div>
                       {wide ? (
