@@ -46,6 +46,13 @@ queries:
   - "a beforeEach/afterEach hook timed out for this test"
   - "Which test failed in preflight?"
   - "Preflight FAIL"
+  - "Near-limit tests"
+  - "near-limit="
+  - "Unreadable test limits"
+  - "Missing JUnit reports"
+  - "What does near-limit mean in preflight?"
+  - "^ this test timed out after 15000ms."
+  - "this test timed out after"
 
   # Noun/keyword phrases
   - "CLAUDE.md"
@@ -132,10 +139,10 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 
 `.github/workflows/test.yml` uses tiered checks behind one required check, `ci` (`contract/the-release-trains.md`, RT1 to RT6):
 
-- **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome), and `scripts/ci/changelog.ts` verifies RT10 changelog fragments (`changes/<issue-or-pr>.md`, refusing direct `CHANGELOG.md` edits on feature PRs and requiring a fragment or `no-changelog`/`Changelog: none` opt-out for user-visible paths). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md` and `changes/*.md`, `changes/README.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
+- **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome), and `scripts/ci/changelog.ts` verifies RT10 changelog fragments (`changes/<issue-or-pr>.md`, refusing direct `CHANGELOG.md` edits on feature PRs and requiring a fragment or `no-changelog`/`Changelog: none` opt-out for user-visible paths). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test --timeout=15000 src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md` and `changes/*.md`, `changes/README.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
 - **In the merge queue (`merge_group`), nightly (`schedule`), and on demand (`workflow_dispatch`)**: the full tier runs on Ubuntu and macOS (`ATOM_TEST_TIER=full`: typecheck, every test across every store format and Chrome, `bun bench/targets.ts 3`, and DI14's idle bound `bun run build` + `bun scripts/check-idle.ts --bin ./avioos`). A failure on `main` (`schedule` or `workflow_dispatch`) opens or updates a `main-red` issue (RT4). macOS runs on `macos-26` (or `vars.RUNNER_MACOS` when set), matching the macOS 26 (Tahoe) Apple silicon floor (A56).
 
-Before opening a pull request, run the full local preflight across macOS and Linux Docker in parallel (every PR body carries the printed `Preflight PASS (...)` summary line so the merge queue confirms rather than discovers). When it fails, it lists each failed test with its file and first error, and the path of a log kept in this machine's temporary folder. Before the tests it opens and closes Chrome once and prints how long that took (`first Chrome answered after …`): the macOS runner is made anew for every job, so its first Chrome is slower than any test should wait for.
+Before opening a pull request, run the full local preflight across macOS and Linux Docker in parallel (every PR body carries the printed `Preflight PASS (...)` summary line so the merge queue confirms rather than discovers). When it fails, it lists each failed test with its file and first error, and the path of a log kept in this machine's temporary folder. Before the tests it opens and closes Chrome once and prints how long that took (`first Chrome answered after …`): the macOS runner is made anew for every job, so its first Chrome is slower than any test should wait for. When the tests of an operating system are done, it compares the time of every test that passed with that test's limit (15 s when it names none), from Bun's JUnit report, with no second run (Bun's reported time includes `beforeEach` and `afterEach`, while the limit does not). Under the summary it warns of each test past 30 % of its limit, of each limit it could not read, and of a passing run that left no JUnit report; the counts also stand in the `Preflight PASS (...)` line (`near-limit=2`). A warning does not fail the run. GitHub's Linux is usually 1.7 times slower, for some tests nearly 4 times, so such a test needs a limit of its own or less work. The tests of `--pg` and `--cluster` are not checked.
 
 ```sh
 bun install --frozen-lockfile
@@ -149,7 +156,7 @@ To run the full suite steps manually on one machine:
 
 ```sh
 bun run typecheck          # bun check, then src/shell, apps, and try/parts
-bun run test               # all store formats + Chrome; each file with its own modules (RT6)
+bun run test               # all store formats + Chrome; each file with its own modules, 15 s default (RT6); a file run alone with `bun test <file>` keeps Bun's 5 s
 bun bench/targets.ts 3     # the measurement on a small store: 30,000 atoms
 bun run build && bun scripts/check-idle.ts --bin ./avioos
 ```
@@ -170,7 +177,7 @@ A test file that loads the shell's modules on a stand-in page puts the page up a
 ## Writing a browser test
 
 The helpers are in `src/server/testing/`.
-- **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
+- **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `--timeout` holds for hooks too (`afterAll` has 15 s in a run of the suite, and 5 s in a bare `bun test <file>`), and a hanging request must not cost a file 15 s. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
 - **Chrome** is started by `openChrome` (`chrome.ts`): it fetches nothing of its own (no components, no default apps) and leaves nothing in the temp folder.
 - **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
 - **Sign out** with `signOut(page)` (`chrome.ts`) and expect `true`: it goes through You, on a wide screen, on a phone and out of Focus, and never presses a session's own Sign out.

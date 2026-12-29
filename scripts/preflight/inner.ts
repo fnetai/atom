@@ -19,18 +19,23 @@ import {
   formatDuration,
   JSON_BEGIN,
   JSON_END,
+  NEAR_LIMIT_ADVICE,
   parseBunTestOutput,
   parseFailedTests,
   parseIdleOutput,
   parseInnerArgs,
+  readSuiteDefaultTimeoutMs,
   shardTestFiles,
   shortTmpRoot,
   topSlowestFiles,
+  tryCheckTestsNearLimit,
+  tryReadJunitPassedTests,
   trySaveFailedShardLog,
   type FailedShardLog,
   type FailedTestEntry,
   type FileTiming,
   type OsPreflightResult,
+  type PassedTestTiming,
   type PreflightOs,
   type StepResult,
 } from "./lib";
@@ -210,8 +215,11 @@ async function runPool<T, R>(items: readonly T[], concurrency: number, worker: (
 async function main(): Promise<void> {
   const { os, suiteJobs, formatJobs, testsOnly, noTypecheck } = parseInnerArgs(process.argv.slice(2));
   const tmpBase = shortTmpRoot(process.platform, tmpdir());
+  const suiteTimeoutMs = readSuiteDefaultTimeoutMs(REPO_ROOT);
   const tStart = performance.now();
   const allTimings: FileTiming[] = [];
+  const allPassedTests: PassedTestTiming[] = [];
+  const missingJunitReports: string[] = [];
   const allFailedTests: FailedTestEntry[] = [];
   const allFailedLogs: FailedShardLog[] = [];
   const errors: string[] = [];
@@ -249,17 +257,19 @@ async function main(): Promise<void> {
     shards.length,
     async ({ files, idx }) => {
       const shardTmp = mkdtempSync(join(tmpBase, "av-s-"));
+      const junitPath = join(shardTmp, "junit.xml");
       try {
-        const res = await runCmd(["bun", "run", "test", ...files], {
-          env: { TMPDIR: shardTmp, CI: "1", ATOM_TEST_TIER: "full", ATOM_TEST_FORMATS: "" },
+        const res = await runCmd(["bun", "run", "test", "--reporter=junit", "--reporter-outfile", junitPath, ...files], {
+          env: { TMPDIR: shardTmp, CI: "1", ATOM_TEST_FORMATS: "", ATOM_TEST_TIER: "full" },
         });
         const combined = combineOutput(res.stdout, res.stderr);
         const parsed = parseBunTestOutput(combined);
+        const junitRead = tryReadJunitPassedTests(junitPath);
         let failedTests: FailedTestEntry[] = [];
         let failedLog: FailedShardLog | null = null;
+        const shardLabel = `suite shard ${idx + 1}/${shards.length}`;
         if (res.code !== 0) {
           failedTests = parseFailedTests(combined);
-          const shardLabel = `suite shard ${idx + 1}/${shards.length}`;
           note(
             os,
             `${shardLabel} FAILED (exit ${res.code}, ${parsed.pass} pass, ${parsed.fail} fail, ${formatDuration(res.ms)})\n${combined}`,
@@ -272,10 +282,10 @@ async function main(): Promise<void> {
         } else {
           note(
             os,
-            `suite shard ${idx + 1}/${shards.length} ok (${parsed.pass} pass, ${parsed.skip} skip, ${formatDuration(res.ms)})`,
+            `${shardLabel} ok (${parsed.pass} pass, ${parsed.skip} skip, ${formatDuration(res.ms)})`,
           );
         }
-        return { res, parsed, failedTests, failedLog };
+        return { res, parsed, junitRead, shardLabel, failedTests, failedLog };
       } finally {
         rmSync(shardTmp, { recursive: true, force: true });
       }
@@ -289,6 +299,13 @@ async function main(): Promise<void> {
   let suiteExitCode = 0;
   for (const item of shardOutputs) {
     allTimings.push(...item.parsed.files);
+    if (item.junitRead.ok) {
+      allPassedTests.push(...item.junitRead.tests);
+    } else if (item.res.code === 0) {
+      const reason = `${item.shardLabel}: ${item.junitRead.reason}`;
+      missingJunitReports.push(reason);
+      note(os, `warning: ${reason}`);
+    }
     suitePass += item.parsed.pass;
     suiteFail += item.parsed.fail;
     suiteSkip += item.parsed.skip;
@@ -404,14 +421,16 @@ async function main(): Promise<void> {
     const tKernel = performance.now();
     const legOutputs = await runPool(kernelLegs, formatJobs, async leg => {
       const legTmp = mkdtempSync(join(tmpBase, `av-k-${leg.kind === "fresh" ? "f" : leg.format}-`));
+      const junitPath = join(legTmp, "junit.xml");
       try {
         const env: Record<string, string | undefined> =
           leg.kind === "fresh"
             ? { TMPDIR: legTmp, ATOM_TEST_TIER: "fast", ATOM_TEST_FORMATS: "" }
             : { TMPDIR: legTmp, ATOM_TEST_TIER: "full", ATOM_TEST_FORMATS: String(leg.format) };
-        const res = await runCmd(["bun", "test", "src/kernel/kernel.test.ts"], { env });
+        const res = await runCmd(["bun", "test", `--timeout=${suiteTimeoutMs}`, "--reporter=junit", "--reporter-outfile", junitPath, "src/kernel/kernel.test.ts"], { env });
         const combined = combineOutput(res.stdout, res.stderr);
         const parsed = parseBunTestOutput(combined);
+        const junitRead = tryReadJunitPassedTests(junitPath);
         const label = leg.kind === "fresh" ? "kernel:fresh" : `kernel:format-${leg.format}`;
         let failedTests: FailedTestEntry[] = [];
         let failedLog: FailedShardLog | null = null;
@@ -426,7 +445,7 @@ async function main(): Promise<void> {
         } else {
           note(os, `${label} ok (${parsed.pass} pass, ${formatDuration(res.ms)})`);
         }
-        return { leg, res, parsed, failedTests, failedLog };
+        return { leg, res, parsed, junitRead, label, failedTests, failedLog };
       } finally {
         rmSync(legTmp, { recursive: true, force: true });
       }
@@ -445,6 +464,13 @@ async function main(): Promise<void> {
     for (const item of legOutputs) {
       kernelTotalMs += item.res.ms;
       kernelTotalTests += item.parsed.pass + item.parsed.fail;
+      if (item.junitRead.ok) {
+        allPassedTests.push(...item.junitRead.tests);
+      } else if (item.res.code === 0) {
+        const reason = `${item.label}: ${item.junitRead.reason}`;
+        missingJunitReports.push(reason);
+        note(os, `warning: ${reason}`);
+      }
       if (item.res.code !== 0) {
         allFailedTests.push(...item.failedTests);
         if (item.failedLog !== null) allFailedLogs.push(item.failedLog);
@@ -509,6 +535,25 @@ async function main(): Promise<void> {
     } finally {
       rmSync(benchTmp, { recursive: true, force: true });
     }
+  }
+
+  const { nearLimit, unreadable } = tryCheckTestsNearLimit(allPassedTests, REPO_ROOT);
+  if (nearLimit.length > 0) {
+    result.nearLimitTests = nearLimit;
+    for (const t of nearLimit) {
+      const loc = `${t.file}${t.line !== null ? `:${t.line}` : ""}`;
+      note(os, `warning: near-limit: ${loc}: ${t.title} (${formatDuration(t.ms)} / ${formatDuration(t.limitMs)}, ${Math.round(t.ratio * 100)}%)`);
+    }
+    note(os, NEAR_LIMIT_ADVICE);
+  }
+  if (unreadable.length > 0) {
+    result.unreadableLimits = unreadable;
+    for (const u of unreadable) {
+      note(os, `warning: unreadable-limit: ${u.file}${u.line !== null ? `:${u.line}` : ""}: ${u.title} (${u.reason})`);
+    }
+  }
+  if (missingJunitReports.length > 0) {
+    result.missingJunitReports = missingJunitReports;
   }
 
   result.slowestFiles = topSlowestFiles(allTimings, 10);

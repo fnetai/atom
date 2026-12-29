@@ -990,8 +990,14 @@ describe("server: passkeys", () => {
     });
     expect(leftCount).toBe(1);
 
-    // Last way reports `removable: false` and `active: true` via GET /api/v1/me/ways.
-    const afterLast = await signIn("ways@atom.test");
+    // Last way reports `removable: false` and `active: true` via GET /api/v1/me/ways: signed in with the one that is left, whichever it is.
+    let afterLast: Session;
+    if (remA.status === 200) afterLast = await signIn("ways@atom.test");
+    else {
+      const byPasskey = await passkeySignIn(pk1.dev);
+      expect(byPasskey.status).toBe(200);
+      afterLast = { cookie: first(byPasskey.cookies, `avioos-session-${atom.port}`)!, guard: byPasskey.body.guard };
+    }
     const listLast = await ask("GET", "/api/v1/me/ways", { session: afterLast });
     expect(listLast.status).toBe(200);
     const activeWays = listLast.body.ways.filter((w: { kind: string }) => w.kind === "passkey" || w.kind === "password");

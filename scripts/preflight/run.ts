@@ -15,6 +15,7 @@ import {
   extractPreflightJson,
   formatDuration,
   formatFailedSummaryLines,
+  formatNearLimitSummaryLines,
   formatOsSummaryLine,
   formatPrSummaryLine,
   isTransientPrlctlError,
@@ -548,6 +549,9 @@ async function main(): Promise<void> {
   if (report.launchServicesHygieneOk === false) {
     console.log(`macos-ls:FAIL  stale LaunchServices registrations: ${report.launchServicesStale?.join(", ")}`);
     console.log("         Run: bun scripts/macos/clean-launchservices.ts --apply");
+  }
+  for (const line of formatNearLimitSummaryLines(report.results)) {
+    console.log(line);
   }
 
   for (const res of report.results) {

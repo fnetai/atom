@@ -93,7 +93,7 @@ jobs:
       - env:
           ATOM_TEST_TIER: fast
           ATOM_TEST_FORMATS: ${{ matrix.format }}
-        run: bun test src/kernel/kernel.test.ts
+        run: bun test --timeout=15000 src/kernel/kernel.test.ts
 
   full:
     needs: plan

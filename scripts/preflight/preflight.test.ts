@@ -4,20 +4,28 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   ALL_OSES,
+  checkTestsNearLimit,
   DEFAULT_OSES,
   defaultImageTag,
   encodePowerShellCommand,
   extractPreflightJson,
   formatDuration,
   formatFailedSummaryLines,
+  formatNearLimitSummaryLines,
   formatOsSummaryLine,
   formatPrSummaryLine,
   isTransientPrlctlError,
   JSON_BEGIN,
   JSON_END,
   MIN_DOCKER_FREE_MB,
+  NEAR_LIMIT_ADVICE,
   parseBunTestOutput,
+  parseJunitPassedTests,
+  readSuiteDefaultTimeoutMs,
+  readTestLimitFromSource,
   sumBunTestRuns,
+  tryCheckTestsNearLimit,
+  tryReadJunitPassedTests,
   parseDockerFreeMb,
   parseFailedTests,
   parseIdleOutput,
@@ -476,4 +484,230 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(warnings.length).toBe(1);
     expect(warnings[0]).toContain("failed to save suite shard 1/2 log:");
   });
+
+  test("near-limit guard flags passing tests over 30% of their limit, honors own limits, ignores non-passers, and reports unreadable limits", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-near-limit-unit-"));
+    try {
+      expect(readSuiteDefaultTimeoutMs(REPO_ROOT)).toBe(15_000);
+      expect(readSuiteDefaultTimeoutMs(dir)).toBe(5_000);
+      expect(NEAR_LIMIT_ADVICE).toContain("usually 1.7 times, for some tests nearly 4 times");
+      expect(NEAR_LIMIT_ADVICE).toContain("beforeEach and afterEach");
+
+      const sampleFile = join(dir, "sample.test.ts");
+      const helperFile = join(dir, "helper.ts");
+      writeFileSync(
+        helperFile,
+        [
+          "export function registerShared(testFn: (t: string, fn: () => void, ms?: number) => void) {",
+          '  testFn("helper default", () => {',
+          "    // ok",
+          "  });",
+          '  testFn("helper own limit", () => {',
+          "    // ok",
+          "  }, 20_000);",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        sampleFile,
+        [
+          'import { test } from "bun:test";',
+          'import { registerShared } from "./helper";',
+          "const DYN_LIMIT = 30_000;",
+          'test("at default boundary", () => {',
+          "  // 1500 / 5000 = 30% exactly -> allowed",
+          "});",
+          'test("over default boundary", () => {',
+          "  // 1501 / 5000 > 30% -> flagged",
+          "});",
+          'test("own numeric limit ok", () => {',
+          "  // 9000 / 30000 = 30% -> allowed",
+          "}, 30_000);",
+          'test("own numeric limit over", () => {',
+          "  // 9001 / 30000 > 30% -> flagged",
+          "}, 30_000);",
+          'test("own object limit ok", () => {',
+          "  // 7500 / 25000 = 30% -> allowed",
+          "}, { timeout: 25_000 });",
+          "test(",
+          '  "multiline own limit over",',
+          "  () => {",
+          "    // 6001 / 20000 > 30% -> flagged",
+          "  },",
+          "  20_000,",
+          ");",
+          'test("dynamic unreadable limit", () => {',
+          "  // variable limit -> must be reported, never skipped",
+          "}, DYN_LIMIT);",
+          'test("single line over", () => {}, 10_000);',
+          "registerShared(test);",
+          "",
+        ].join("\n"),
+      );
+
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<testsuites name="bun test">',
+        '  <testsuite name="sample.test.ts" file="sample.test.ts">',
+        '    <testsuite name="outer" file="sample.test.ts" line="1">',
+        '      <testsuite name="inner" file="sample.test.ts" line="1">',
+        '        <testcase name="at default boundary" classname="inner &gt; outer" time="1.500" file="sample.test.ts" line="4" />',
+        '        <testcase name="over default boundary" classname="inner &gt; outer" time="1.501" file="sample.test.ts" line="7" />',
+        '        <testcase name="own numeric limit ok" classname="inner &gt; outer" time="9.000" file="sample.test.ts" line="10" />',
+        '        <testcase name="own numeric limit over" classname="inner &gt; outer" time="9.001" file="sample.test.ts" line="13" />',
+        '        <testcase name="own object limit ok" classname="inner &gt; outer" time="7.500" file="sample.test.ts" line="16" />',
+        '        <testcase name="multiline own limit over" classname="inner &gt; outer" time="6.001" file="sample.test.ts" line="19" />',
+        '        <testcase name="dynamic unreadable limit" classname="inner &gt; outer" time="0.100" file="sample.test.ts" line="26" />',
+        '        <testcase name="single line over" classname="inner &gt; outer" time="3.500" file="sample.test.ts" line="29" />',
+        '        <testcase name="helper default" classname="inner &gt; outer" time="1.600" file="sample.test.ts" line="2" />',
+        '        <testcase name="helper own limit" classname="inner &gt; outer" time="5.000" file="sample.test.ts" line="5" />',
+        '        <testcase name="missing line" classname="inner &gt; outer" time="0.010" file="sample.test.ts" />',
+        '        <testcase name="non test line" classname="inner &gt; outer" time="0.010" file="sample.test.ts" line="3" />',
+        '        <testcase name="skipped slow" classname="inner &gt; outer" time="9.000" file="sample.test.ts" line="7"><skipped /></testcase>',
+        '        <testcase name="failed slow" classname="inner &gt; outer" time="9.000" file="sample.test.ts" line="7"><failure message="boom" /></testcase>',
+        "      </testsuite>",
+        "    </testsuite>",
+        "  </testsuite>",
+        "</testsuites>",
+      ].join("\n");
+
+      const passed = parseJunitPassedTests(xml);
+      expect(passed.some(t => t.title.includes("skipped slow") || t.title.includes("failed slow"))).toBe(false);
+
+      const { nearLimit, unreadable } = checkTestsNearLimit(passed, dir);
+      expect(nearLimit.map(t => [t.title, t.line, t.ms, t.limitMs])).toEqual([
+        ["outer > inner > single line over", 29, 3500, 10000],
+        ["outer > inner > helper default", 2, 1600, 5000],
+        ["outer > inner > over default boundary", 7, 1501, 5000],
+        ["outer > inner > multiline own limit over", 19, 6001, 20000],
+        ["outer > inner > own numeric limit over", 13, 9001, 30000],
+      ]);
+      expect(unreadable.map(u => [u.title, u.line])).toEqual([
+        ["outer > inner > dynamic unreadable limit", 26],
+        ["outer > inner > missing line", null],
+        ["outer > inner > non test line", 3],
+      ]);
+
+      const warnRes: OsPreflightResult = {
+        os: "linux",
+        ok: true,
+        ms: 1000,
+        slowestFiles: [],
+        nearLimitTests: nearLimit,
+        unreadableLimits: unreadable,
+        missingJunitReports: ["suite shard 1/2: could not read junit.xml: malformed JUnit XML report"],
+      };
+      const lines = formatNearLimitSummaryLines([warnRes]).join("\n");
+      expect(lines).toContain("sample.test.ts:7: outer > inner > over default boundary (1.5s / 5.0s, 30%)");
+      expect(lines).toContain(NEAR_LIMIT_ADVICE);
+      expect(lines).toContain("sample.test.ts:26: outer > inner > dynamic unreadable limit");
+      expect(lines).toContain("Missing JUnit reports (linux):");
+      expect(lines).toContain("suite shard 1/2: could not read junit.xml: malformed JUnit XML report");
+      const osLine = formatOsSummaryLine(warnRes);
+      expect(osLine).toContain("PASS");
+      expect(osLine).toContain("near-limit=5");
+      expect(osLine).toContain("unreadable-limit=3");
+      expect(osLine).toContain("missing-junit=1");
+      const prLine = formatPrSummaryLine({ ok: true, bunVersion: "1.5.0", ms: 1000, results: [warnRes], dockerHygieneOk: true, dockerLeftovers: [] });
+      expect(prLine).toContain("Preflight PASS");
+      expect(prLine).toContain("near-limit=5");
+      expect(prLine).toContain("unreadable-limit=3");
+      expect(prLine).toContain("missing-junit=1");
+
+      // Broken / truncated JUnit XML report yields a warning and never throws or fails the run.
+      const brokenPath = join(dir, "broken.xml");
+      writeFileSync(brokenPath, '<testsuites><testsuite name="cut" file="cut.ts"><testcase name="a" time="1.0" file="cut.ts"');
+      const brokenRead = tryReadJunitPassedTests(brokenPath);
+      expect(brokenRead.ok).toBe(false);
+      if (!brokenRead.ok) {
+        const brokenRes: OsPreflightResult = {
+          os: "linux",
+          ok: true,
+          ms: 1000,
+          slowestFiles: [],
+          missingJunitReports: [`suite shard 1/1: ${brokenRead.reason}`],
+        };
+        expect(formatPrSummaryLine({ ok: true, bunVersion: "1.5.0", ms: 1000, results: [brokenRes], dockerHygieneOk: true, dockerLeftovers: [] })).toContain("Preflight PASS");
+        expect(formatNearLimitSummaryLines([brokenRes]).join("\n")).toContain("malformed JUnit XML report");
+      }
+
+      // Unexpected error thrown inside checkTestsNearLimit is caught and turned into an unreadable-limit warning.
+      const guardedErr = tryCheckTestsNearLimit([], dir, {}, () => {
+        throw new Error("boom inside check");
+      });
+      expect(guardedErr.nearLimit).toEqual([]);
+      expect(guardedErr.unreadable).toEqual([
+        { file: "(near-limit check)", title: "check failed", line: null, reason: "boom inside check" },
+      ]);
+
+      // Template-literal test in shell-people.test.ts carries its own 60_000 ms limit.
+      expect(readTestLimitFromSource(REPO_ROOT, "src/server/shell-people.test.ts", 136)).toEqual({ ok: true, limitMs: 60_000 });
+
+      // Real Bun 1.5.0 nested describe JUnit XML preserves outer > inner > leaf order and literal " > " in describe titles.
+      const nestFile = join(dir, "nest.test.ts");
+      const nestXml = join(dir, "nest.xml");
+      writeFileSync(
+        nestFile,
+        [
+          'import { describe, test } from "bun:test";',
+          'describe("outer", () => {',
+          '  describe("inner", () => {',
+          '    test("leaf", () => {});',
+          "  });",
+          "});",
+          'describe("Activity > Agents", () => {',
+          '  test("keeps arrow", () => {});',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const nestRun = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", nestXml, nestFile], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(nestRun.exitCode).toBe(0);
+      const nestPassed = tryReadJunitPassedTests(nestXml);
+      expect(nestPassed.ok).toBe(true);
+      if (nestPassed.ok) {
+        expect(nestPassed.tests.map(t => t.title)).toEqual([
+          "outer > inner > leaf",
+          "Activity > Agents > keeps arrow",
+        ]);
+      }
+
+      // Real Bun 1.5.0 JUnit output on a regular test file and a shared-helper test file parses with zero unreadable limits.
+      for (const rel of ["scripts/ci/tier.test.ts", "src/kernel/find.test.ts"]) {
+        const xmlPath = join(dir, `${rel.replaceAll("/", "_")}.xml`);
+        const run = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", xmlPath, rel], {
+          cwd: REPO_ROOT,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(run.exitCode).toBe(0);
+        const realPassed = parseJunitPassedTests(readFileSync(xmlPath, "utf8"));
+        expect(realPassed.length).toBeGreaterThan(0);
+        expect(checkTestsNearLimit(realPassed, REPO_ROOT).unreadable).toEqual([]);
+      }
+
+      // Contract rule tests (registered via `contract/rule.ts`) resolve their own timeouts from `contract/rules/*.ts`,
+      // and default-timeout tests use the repo's 15 s suite default from package.json.
+      expect(
+        checkTestsNearLimit(
+          [
+            { file: "src/kernel/kernel.test.ts", line: 66, title: "kernel: permissions > P14 listing as a user", ms: 40_000 },
+            { file: "src/kernel/kernel.test.ts", line: 66, title: "kernel: record > R1 an atom has an id", ms: 4_501 },
+            { file: "src/kernel/kernel.test.ts", line: 66, title: "kernel: record > R1 an atom has an id", ms: 4_500 },
+          ],
+          REPO_ROOT,
+        ),
+      ).toEqual({
+        nearLimit: [{ file: "src/kernel/kernel.test.ts", line: 66, title: "kernel: record > R1 an atom has an id", ms: 4501, limitMs: 15000, ratio: 4501 / 15000 }],
+        unreadable: [],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
