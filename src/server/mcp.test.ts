@@ -2,7 +2,7 @@
 // Uses 127.0.0.1:${port} with Host: localhost:${port} (Linux CI safe) and always cancels SSE streams in finally.
 
 import { NEW_HOLDS, ownerFolderOf } from "./agents/kept";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2143,6 +2143,27 @@ export default class Engine {
     expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u202E");
     expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u{E0041}");
     expect(echoRes.body.result.structuredContent.trust_boundary).toContain("Untrusted");
+
+    // A28, F13: a token that ends once the address is found runs nothing.
+    const late = await atom.kernel.transaction(tx => makeToken(tx, aliceId, { label: "late", permissions: ["address.open"], atoms: null, days: 1 }));
+    const sLate = await initSession(atom, late.token);
+    const reading = atom.kernel.reading.bind(atom.kernel);
+    let ended = false;
+    const spy = spyOn(atom.kernel, "reading").mockImplementation((async (work: never) => {
+      const got: unknown = await reading(work);
+      if (!ended && typeof got === "object" && got !== null && "ran" in got) {
+        ended = true;
+        await atom.kernel.transaction(tx => endToken(tx, late.atom, "revoked in test"));
+      }
+      return got;
+    }) as typeof atom.kernel.reading);
+    try {
+      const refused = await callToolRpc(late.token, sLate.sessionId, "flow_run", { host: ALLOWED_FLOW_HOST, path: "/echo", method: "POST", params: {} });
+      expect(ended).toBe(true);
+      expect([refused.body.result.isError, JSON.stringify(refused.body.result)]).toEqual([true, expect.stringContaining("token.ended")]);
+    } finally {
+      spy.mockRestore();
+    }
 
     // AG7, AG8, AG9: an agent's flow_run that a new agent's { run } holds is kept as a held call (status: "waiting").
     const agentKey = await atom.kernel.transaction(async tx => {

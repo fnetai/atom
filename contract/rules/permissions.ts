@@ -167,13 +167,13 @@ export function permissionRules(subject: Subject) {
         const root = await c.root();
         const [stranger, user] = [await makeUser(c), await makeUser(c)];
         const reader = await makeRole(c, ["atom.list"]);
-        // 10,500 children that nobody is granted, with names of many lengths, and four of
-        // them that one user is granted. Atom looks at 10,000 children for one answer:
-        // the child at place 9,999 is in the first answer, the one at 10,000 in the second.
-        const shown = [40, 9_999, 10_000, 10_400];
+        // 2,500 children that nobody is granted, with names of many lengths, and four of
+        // them that one user is granted. Atom looks at 2,000 children for one answer:
+        // the child at place 1,999 is in the first answer, the one at 2,000 in the second.
+        const shown = [40, 1_999, 2_000, 2_400];
         const names_of_all: string[] = [];
         await batch(m, async b => {
-          for (let i = 0; i < 10_500; i++) {
+          for (let i = 0; i < 2_500; i++) {
             const name = `person-${String(i).padStart(5, "0")}${"x".repeat(i % 97)}@example.com`;
             names_of_all.push(name);
             const atom = await b.create({ parent_id: root.id, doc: { name, type: "atom" } });
@@ -190,9 +190,9 @@ export function permissionRules(subject: Subject) {
 
         // who may see four gets two and two
         const one = await m.childrenAs(user.id, "atom.list", root.id, { limit: 1000 });
-        expect(one.atoms.map(a => a.name)).toEqual([names_of_all[40]!, names_of_all[9_999]!]);
+        expect(one.atoms.map(a => a.name)).toEqual([names_of_all[40]!, names_of_all[1_999]!]);
         const two = await m.childrenAs(user.id, "atom.list", root.id, { limit: 1000, after: one.next! });
-        expect(two.atoms.map(a => a.name)).toEqual([names_of_all[10_000]!, names_of_all[10_400]!]);
+        expect(two.atoms.map(a => a.name)).toEqual([names_of_all[2_000]!, names_of_all[2_400]!]);
         expect(two.next).toBeNull();
 
         // A mark stands for a place, and here the place is a child the stranger may not see.
@@ -201,14 +201,14 @@ export function permissionRules(subject: Subject) {
         // name it stands for, as it is or in any plain writing of its bytes.
         const short = await m.create({ parent_id: root.id, doc: { name: "folder-of-short-names", type: "atom.folder" } });
         await batch(m, async b => {
-          for (let i = 0; i < 10_001; i++) await b.create({ parent_id: short.id, doc: { name: `c-${String(i).padStart(5, "0")}`, type: "atom" } });
+          for (let i = 0; i < 2_001; i++) await b.create({ parent_id: short.id, doc: { name: `c-${String(i).padStart(5, "0")}`, type: "atom" } });
         });
         const other = await m.childrenAs(stranger.id, "atom.list", short.id, { limit: 1000 });
         expect(other.atoms).toEqual([]);
 
-        expect(names_of_all[9_999]!.length).not.toBe("c-09999".length);
+        expect(names_of_all[1_999]!.length).not.toBe("c-01999".length);
         expect(nothing.next!.length).toBe(other.next!.length);
-        for (const [mark, hidden] of [[nothing.next!, names_of_all[9_999]!], [other.next!, "c-09999"]] as const) {
+        for (const [mark, hidden] of [[nothing.next!, names_of_all[1_999]!], [other.next!, "c-01999"]] as const) {
           const raw = Buffer.from(mark, "base64url");
           const name = Buffer.from(hidden, "utf8");
           expect(mark.includes(hidden)).toBe(false);
@@ -656,7 +656,7 @@ export function permissionRules(subject: Subject) {
         expect([mixedChildren.atoms.map(a => a.name), mixedChildren.held]).toEqual([["by-group", "plain", "system-list", "system-read"], [true, true, false, true]]);
       }, 30_000);
 
-      c.rule("P20", "a subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most", "new", async m => {
+      c.rule("P20", "a subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at two thousand atoms at most", "new", async m => {
         const root = await c.root();
         const user = await makeUser(c);
         const lister = await makeRole(c, ["atom.list"]);
@@ -702,22 +702,22 @@ export function permissionRules(subject: Subject) {
         await fails(m.subtreeAs(user.id, "atom.list", root.id, { limit: 0 }), "page.invalid");
         await fails(m.subtreeAs(user.id, "atom.list", root.id, { limit: 1001 }), "page.invalid");
 
-        // One answer looks at ten thousand atoms at most. Here 10,001 children that the user
+        // One answer looks at two thousand atoms at most. Here 2,001 children that the user
         // may not see, each by a grant list of its own, and one at the end that it may.
         const wide = await m.create({ parent_id: root.id, doc: { name: "wide", type: "atom.folder" } });
         const lists = (await m.byUrn("rbac"))!;
         await batch(m, async b => {
-          for (let i = 0; i < 10_001; i++) {
+          for (let i = 0; i < 2_001; i++) {
             const child = await b.create({ parent_id: wide.id, doc: { name: `h-${String(i).padStart(5, "0")}`, type: "atom" } });
             c.discard(await b.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } }));
           }
           await b.create({ parent_id: wide.id, doc: { name: "z-shown", type: "atom" } });
         });
         // A subtree comes in the order of its paths, so the one that is shown can be anywhere
-        // among them. The first answer looks at the top and the 9,999 atoms after it: the one
+        // among them. The first answer looks at the top and the 1,999 atoms after it: the one
         // that is shown is in it exactly when it is among those.
         const order = (await all(page => m.subtree(wide.id, page), PAGE_LIMIT)).map(x => x.name);
-        const inFirst = order.indexOf("z-shown") < 10_000;
+        const inFirst = order.indexOf("z-shown") < 2_000;
         const one = await m.subtreeAs(user.id, "atom.list", wide.id, { limit: 1000 });
         expect(one.next).not.toBeNull();
         expect(one.atoms.map(x => x.name)).toEqual(inFirst ? ["wide", "z-shown"] : ["wide"]);

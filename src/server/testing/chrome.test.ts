@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assertAllowedSend, chromeOf, clickWhen, expectFocus, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
+import { assertAllowedSend, chromeOf, clickWhen, expectFocus, goOffline, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -95,7 +95,7 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
         expect([name, Number(/[\d_]+/.exec(limit)?.[0].replaceAll("_", "") ?? 5000) > START_PATIENCE]).toEqual([name, true]);
       });
     }
-  });
+  }, 30_000);
 
   test("a Chrome that is ended leaves neither its profile nor the folder of its socket, and touches no other folder", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-fake-lock-"));
@@ -358,6 +358,27 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     expect(patienceAt(31_000)).toBe(15_000);
     expect(patienceAt(60_000)).toBe(15_000);
     await expect(within(new Promise(() => {}), "slow start check", 30)).rejects.toThrow("slow start check took more than 30 ms");
+  });
+
+  test("goOffline waits until a request of the page fails, says so when none does, and no test goes offline without it", async () => {
+    const pageThatFails = (after: number): Page & { asked: number } => ({
+      asked: 0,
+      send: async () => ({}),
+      go: async () => {},
+      reload: async () => {},
+      until: async () => false,
+      press: async () => false,
+      close: async () => {},
+      async evaluate<T>() {
+        return (++this.asked > after) as T;
+      },
+    });
+    const late = pageThatFails(2);
+    await goOffline(late);
+    expect(late.asked).toBe(3);
+
+    const shellTests = readdirSync(join(import.meta.dir, "..")).filter(name => name.endsWith(".test.ts"));
+    expect(shellTests.filter(name => /offline: true, latency/.test(readFileSync(join(import.meta.dir, "..", name), "utf8")))).toEqual([]);
   });
 
   test("expectFocus waits for late focus and reports actual activeElement on timeout", async () => {

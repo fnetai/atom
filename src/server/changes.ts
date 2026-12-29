@@ -10,7 +10,7 @@ import { LOOK_AT_MOST, type AgentTrailLimits, type Kernel, type KernelReader, ty
 import { manifestFor } from "./apps/builtin";
 import type { OpenedTracker } from "./apps/opened";
 import { appCanonicalName } from "./drafts";
-import { askedBy, may, within, type Asker } from "./asker";
+import { askedBy, may, within, writingAs, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
 import { checkListedReadableForBin, hasDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin, type ListedPrecheck } from "./bin";
@@ -261,8 +261,10 @@ export function changeRoutes(
 export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => Response | Promise<Response>): Promise<Response> {
   try {
     // C3: what the request writes is by the one who asks.
-    return await kernel.transaction(work, askedBy(asker));
+    return await writingAs(kernel, asker, work);
   } catch (error) {
+    // A8: the server clears the cookie of a session that ended.
+    if (error instanceof AtomError && error.code === "session.ended") throw error;
     if (!(error instanceof AtomError) || (STATUS[error.code] ?? 500) >= 500) throw error;
     if (STATUS[error.code] === 429) {
       const parsed = error.about !== undefined ? Number(error.about) : Number.NaN;

@@ -371,6 +371,24 @@ export async function withoutLiveNews(page: Page): Promise<void> {
   });
 }
 
+/**
+ * Takes the page offline and waits until it is: Chrome answers before its network process has heard it, and now and then
+ * a request sent right after the answer still goes through (one in 1,500, seen). A page asked in that moment is not offline.
+ */
+export async function goOffline(page: Page): Promise<void> {
+  await page.send("Network.enable");
+  await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(10)) {
+    if (await page.evaluate<boolean>(`fetch("/", { method: "HEAD", cache: "no-store" }).then(() => false, () => true)`)) return;
+  }
+  throw new Error("the page still reaches the server after it was taken offline");
+}
+
+/** Ends what `goOffline` began. */
+export async function goOnline(page: Page): Promise<void> {
+  await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+}
+
 /** Notes on every page loaded from now on when the shell's watch is ready, for `watchReady`. */
 export async function followWatch(page: Page): Promise<void> {
   await page.send("Page.addScriptToEvaluateOnNewDocument", {

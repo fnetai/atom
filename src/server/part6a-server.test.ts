@@ -5,6 +5,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { parsePostgresUrl } from "../kernel/pg-url";
 import { makeAgent } from "./agents/agents";
@@ -427,6 +430,55 @@ function defineLargeSharesSuite(
     }, 60_000);
   });
 }
+
+test("FL12: GET /api/v1/me/shares reports a shared atom inside a folder of 10,100 own atoms with truncated=true", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "part6a-10100-"));
+  const storePath = join(dir, "atom.sqlite");
+  let setupCode = "";
+  const srv = await start(
+    testSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY: "44".repeat(32), AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }),
+    { info: msg => { if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim(); }, error: () => {} },
+    { terminal: true },
+  );
+  try {
+    const su = await fetch(`${srv.origin}/api/v1/setup`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: srv.origin },
+      body: JSON.stringify({ code: setupCode, name: "Ada", password: "ada-secret-password-1" }),
+    });
+    expect(su.status).toBe(201);
+    const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+    const { user } = (await su.json()) as { user: { id: Id } };
+    const ownDir = (await srv.kernel.reading(tx => directoryOf(tx, user.id)))!;
+    const rbac = (await srv.kernel.reading(tx => tx.byUrn("rbac")))!;
+    const authGroup = (await srv.kernel.reading(tx => tx.byUrn("group/authenticated")))!;
+    const viewer = (await srv.kernel.reading(tx => tx.byUrn("role/viewer")))!;
+    const owner = (await srv.kernel.reading(tx => tx.byUrn("role/owner")))!;
+    const big = await srv.kernel.create({ parent_id: ownDir.id, doc: { name: "Big10100", type: "atom.folder" } }, user.id);
+    let minId: Id | null = null;
+    for (let s = 0; s < 10_100; s += 1000) {
+      const end = Math.min(10_100, s + 1000);
+      await srv.kernel.transaction(async tx => {
+        for (let i = s; i < end; i++) {
+          const a = await tx.create({ parent_id: big.id, doc: { name: `n-${String(i).padStart(5, "0")}`, type: "atom" } });
+          if (minId === null || a.id < minId) minId = a.id;
+        }
+      }, user.id);
+    }
+    const list = await srv.kernel.create({ parent_id: rbac.id, doc: { name: minId!, type: "atom.rbac" } }, user.id);
+    await srv.kernel.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: owner.id } }, user.id);
+    await srv.kernel.create({ parent_id: list.id, doc: { name: authGroup.id, type: "atom.rbac.group", role_id: viewer.id } }, user.id);
+    const res = await fetch(`${srv.origin}/api/v1/me/shares`, { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { total: number; truncated: boolean; shares: Array<{ id: Id }> };
+    expect(body.total).toBe(1);
+    expect(body.truncated).toBe(true);
+    expect(body.shares.map(s => s.id)).toEqual([minId!]);
+  } finally {
+    await srv.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
 
 defineLargeSharesSuite("SQLite", async () => ({
   storePath: ":memory:",

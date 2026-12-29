@@ -60,7 +60,7 @@ import { SplitHandle, readPaneWidth } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
 import { said } from "../words";
-import { AtomsBanners, AtomsBar, EmptyOf, MultiSelectInfoPanel, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsBar, EmptyOf, MoreFooter, MultiSelectInfoPanel, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
 
@@ -581,6 +581,21 @@ function FolderColumn({
           )
         ) : items.length === 0 && entry.next === null ? (
           <EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />
+        ) : items.length === 0 && entry.next !== null ? (
+          <div class="atoms-more">
+            {entry.moreError !== null ? (
+              <Banner tone="failure" action={{ label: "Try again", busy: entry.loadingMore, onClick: () => void loadMoreFolder(parent.id) }}>
+                {entry.moreError}
+              </Banner>
+            ) : (
+              <>
+                <Empty>Nothing to show yet.</Empty>
+                <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(parent.id)}>
+                  Load more
+                </Button>
+              </>
+            )}
+          </div>
         ) : (
           <VirtualList
             items={items}
@@ -595,16 +610,7 @@ function FolderColumn({
             resetScrollKey={isLast ? orderSeq : undefined}
             onNearEnd={entry.next !== null ? () => void loadMoreFolder(parent.id) : undefined}
             onKeyDown={ev => ColumnKeyNav(ev, items, paneRef.current, depth, parentPath, rowHeight)}
-            footer={
-              entry.next !== null ? (
-                <div class="atoms-more">
-                  {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
-                  <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(parent.id)}>
-                    Load more
-                  </Button>
-                </div>
-              ) : null
-            }
+            footer={entry.next !== null ? <MoreFooter entry={entry} folderId={parent.id} /> : null}
             renderRow={(atom, idx) => {
               const multi = isMultiSelected(atom.id);
               const isSelected = selectedIds.value.size > 0 ? multi : activeId === atom.id;

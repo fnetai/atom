@@ -18,6 +18,7 @@ import { AT_A_LOOK, openRuns } from "./runs/open";
 import { digestOf, ID, runOf } from "./runs/places";
 import { AGAIN_AT_MOST, docOf, KEPT_AT_LEAST_MS, KEPT_OVER_MS, LEGS_AT_MOST, runIn, VALUE_BYTES, type Run } from "./runs/said";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { KINDS, matches } from "./triggers/said";
@@ -136,7 +137,7 @@ async function served(settings: Record<string, string> = {}, files: string | nul
   let guest!: Id;
   const where = files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") };
   const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", AVIOOS_GATEWAY_HOSTS: "api.localhost", ...where, ...settings }), log, {
-    askedBy: tested(() => guest),
+    askedBy: standingAskers(() => atom.kernel, tested(() => guest)),
     askedOnHost: tested(() => guest),
     flows: { now, readyMs: 1500 },
     fires: { readMs: 3_600_000, lookMs: 3_600_000 },
@@ -620,9 +621,9 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     expect((await state(on, openRun.id, { as: admin2Id, agent: "ag1", token: { permissions: ["flow.run"] } })).status).toBe(404);
     expect((await tell(on, openRun.id, openMsg, { as: admin2Id, agent: "ag1", token: { permissions: ["flow.run"] } })).body).toEqual(notFound);
 
-    // Switched-off admin (`off: true`, A4) with `flow.run` -> 404 (`isActiveAdministrator`).
+    // Switched-off admin (`off: true`, A4) with `flow.run` -> 404 (`isActiveAdministrator`); what it would write is refused with its token (A28, A32).
     expect((await state(on, openRun.id, { as: offAdminId, token: { permissions: ["flow.run"] } })).status).toBe(404);
-    expect((await tell(on, openRun.id, openMsg, { as: offAdminId, token: { permissions: ["flow.run"] } })).body).toEqual(notFound);
+    expect((await tell(on, openRun.id, openMsg, { as: offAdminId, token: { permissions: ["flow.run"] } })).body).toEqual({ error: "token.ended" });
 
     // Active admin `flow.run` token CAN deliver keyed message to open address run -> 202!
     expect((await tell(on, openRun.id, openMsg, { as: admin2Id, token: { permissions: ["flow.run"] } })).status).toBe(202);

@@ -1219,6 +1219,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p2.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
       await p2.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       await waitFor(() => p2.evaluate<boolean>(`document.querySelector('.banner.info .banner-action')?.getAttribute("aria-busy") === "true"`), Boolean, 1000, "Try again aria-busy set");
+      // Real keyboard Enter press #2 while busy: ignored (no second WS attempt).
+      await p2.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
+      await p2.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      // UX5: the ring comes 100 ms after the press.
+      await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('.banner.info .banner-action .spinner'))`), Boolean, 1000, "Try again shows that it waits");
 
       const during = await p2.evaluate<{ busy: string | null; spinner: boolean; disabled: boolean; width: number; attempts: number }>(`(() => {
         const btn = document.querySelector('.banner.info .banner-action');
@@ -1237,9 +1242,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(during.attempts).toBe(before.attempts + 1);
       await expectFocus(p2, `Boolean(document.activeElement?.matches('.banner.info .banner-action'))`, { label: "Try again keeps focus while busy" });
 
-      // Real keyboard Enter press #2 while busy: ignored (no second WS attempt).
-      await p2.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", unmodifiedText: "\r", windowsVirtualKeyCode: 13 });
-      await p2.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       expect(await p2.evaluate<number>(`window.__wsAttempts`)).toBe(before.attempts + 1);
 
       // Wait for the short 400 ms busy window to clear, unblock WS, and press Enter again via real keyboard!

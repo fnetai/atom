@@ -1116,8 +1116,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         });
       }
       if (json) return jsonOut(page);
-      if (page.atoms.length === 0) return ok("");
-      return ok(`${page.atoms.map(a => `${a.id}\t${a.type}\t${a.name}`).join("\n")}\n`);
+      const stderr = page.next !== null ? "More items follow.\n" : "";
+      if (page.atoms.length === 0) return { exitCode: EXIT_OK, stdout: "", stderr };
+      return { exitCode: EXIT_OK, stdout: `${page.atoms.map(a => `${a.id}\t${a.type}\t${a.name}`).join("\n")}\n`, stderr };
     }
 
     // `avioos get <id or path>` — DI8

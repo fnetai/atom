@@ -8,6 +8,7 @@ import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { guardOf } from "./secrets";
@@ -76,7 +77,7 @@ const said = (opens: string[] = ["order", "atom.folder"], asks: string[] = ["ato
 const letOpen = (name: string, version: string, body: unknown, more: { as?: Id; token?: Partial<Scope> } = {}) => ask("PUT", `${R}/${name}/${version}/app`, { as: root, ...more, body });
 
 beforeAll(async () => {
-  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, askedOnHost: tested });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: standingAskers(() => atom.kernel, tested), askedOnHost: standingAskers(() => atom.kernel, tested) });
   kernel = atom.kernel;
   root = (await kernel.byUrn("user/root"))!.id;
   alice = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "alice@atom.test", type: "atom.user" } })).id;

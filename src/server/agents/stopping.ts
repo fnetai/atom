@@ -14,6 +14,7 @@ import { lastUsed, ownAgent, stoppedIfLapsed } from "./agents";
 import { agentOf, agentsOf, shownAgent, stoppedAt, UNTIL_DAYS_AT_MOST } from "./kept";
 import { untilOf } from "./spec";
 import { stopAgent, stopAllOf } from "./stop";
+import { stillStands } from "../store/standing";
 
 /** AG11: `POST /api/v1/me/agents/:id/stop`, one's agent stopped: its keys end for good. */
 export const stopOwnAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
@@ -21,6 +22,7 @@ export const stopOwnAgent = (gate: Gate, clock: () => number = () => Date.now())
   const asker = await withSession(gate, req, true);
   // Outermost tx has `ws.by === null` so already-expired waiting calls end `expired` by nobody (C3) while owner stop writes as `asker.user`.
   const { agent, changed } = await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     const found = await ownAgent(tx, asker, id!);
     const stoppedNow = await stopAgent(tx, found, asker.user, asker.user, "stopped by its owner", clock());
     return { agent: (await tx.get(found.id))!, changed: stoppedNow };
@@ -33,7 +35,10 @@ export const stopOwnAgent = (gate: Gate, clock: () => number = () => Date.now())
 export const stopOwnAgents = (gate: Gate, clock: () => number = () => Date.now()): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const stopped = await kernel.transaction(tx => stopAllOf(tx, asker.user, asker.user, "stopped by its owner", clock()));
+  const stopped = await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
+    return stopAllOf(tx, asker.user, asker.user, "stopped by its owner", clock());
+  });
   if (stopped > 0) gate.log?.info(`agents stopped: count=${stopped}`);
   return answer({ stopped });
 };
@@ -59,6 +64,7 @@ export const startOwnAgent = (gate: Gate, clock: () => number = () => Date.now()
   await proven(gate, req, asker.user, body);
   // Outermost tx has `ws.by === null` so `stoppedIfLapsed` writes by nobody (C3, AG11), while owner's own writes pass `asker.user`.
   const { agent, startedNow } = await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     const now = clock();
     // AG11: its keys end for good first, whether it was stopped or its time ended: starting again gives it none.
     const found = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user, now);
@@ -104,6 +110,7 @@ export const stopAnyAgent = (gate: Gate, clock: () => number = () => Date.now())
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const { agent, changed } = await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
     const found = await agentOf(tx, id!);
     if (found === null) throw new AtomError("atom.not_found");

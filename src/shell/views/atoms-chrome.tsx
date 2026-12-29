@@ -11,13 +11,16 @@ import {
   chosenSettled,
   contentState,
   infoChoice,
+  getFolderEntry,
   infoOpen,
+  loadMoreFolder,
   openAtom,
   pendingFocusChosen,
   pendingFocusViewBtn,
   searchingChosen,
   selectAtom,
   switchAtomsView,
+  type FolderEntry,
 } from "../atoms-store";
 import {
   actionDialog,
@@ -385,6 +388,42 @@ export function EmptyOf({ atom, whole, make }: { atom: AtomSeen | undefined; who
     </EmptyView>
   ) : (
     <EmptyView title="This folder is empty" action={action} />
+  );
+}
+
+/** Shared pagination footer for folder lists: Retry Banner on failure, Load more otherwise (UX15). */
+export function MoreFooter({ entry, folderId }: { entry: FolderEntry; folderId: string }) {
+  return (
+    <div class="atoms-more">
+      {entry.moreError !== null ? (
+        <Banner tone="failure" action={{ label: "Try again", busy: entry.loadingMore, onClick: () => void loadMoreFolder(folderId) }}>
+          {entry.moreError}
+        </Banner>
+      ) : (
+        <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folderId)}>
+          Load more
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Shows the empty-more or retry state when a folder's pages so far hold nothing for the person. */
+export function EmptyMore({ entry, folderId }: { entry: FolderEntry; folderId: string }) {
+  useEffect(() => () => {
+    const cur = getFolderEntry(folderId);
+    if (cur && cur.atoms.length === 0 && cur.next === null && cur.moreError === null && cur.failed === null) {
+      requestAnimationFrame(() => {
+        const ae = document.activeElement;
+        if (!ae || ae === document.body) document.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+      });
+    }
+  }, [folderId]);
+  if (entry.moreError !== null) return <MoreFooter entry={entry} folderId={folderId} />;
+  return (
+    <EmptyView title="Nothing to show yet" action={{ label: "Load more", busy: entry.loadingMore, onClick: () => void loadMoreFolder(folderId) }}>
+      There may be more in this folder.
+    </EmptyView>
   );
 }
 

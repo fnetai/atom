@@ -2,7 +2,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { escapeWireJson } from "../../shared/shown";
+import { escapeWireJson, nameOrUntitled } from "../../shared/shown";
 import {
   activeRun,
   applyCancelledLocal,
@@ -145,7 +145,7 @@ function RunInputSection({ input, split }: { input: ActivityRunInput; split: boo
                     <li key={`${idx}-${ch.at}-${ch.atom?.id ?? ""}`} class="run-change-item">
                       <span>
                         {runChangeVerb(ch.kind)}{" "}
-                        {ch.atom ? <bdi dir="auto">{plainShown(ch.atom.name)}</bdi> : "an atom you can’t see"}
+                        {ch.atom ? <bdi dir="auto">{plainShown(nameOrUntitled(ch.atom.name))}</bdi> : "an atom you can’t see"}
                       </span>
                       <span class="run-change-time">
                         {Number.isNaN(Date.parse(ch.at)) ? <bdi dir="auto">{plainShown(ch.at)}</bdi> : saidWhenFully(ch.at)}

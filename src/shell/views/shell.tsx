@@ -15,6 +15,7 @@ import { signOut, start } from "../session";
 import { asking, atomsBin, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, sheetOpener, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, Pane, PersonIcon, SideBar, SitesIcon, TabBar, TopBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { NETWORK_FAILED } from "../common-words";
+import { visibleChars } from "../../shared/shown";
 import { lazyPart } from "../lazy-part";
 import { chunkFailureMessage, classifyChunkFailure, reloadAfterUpdate, UPDATED_MESSAGE, updateReloadBusy, updateReloadError, updateReloadNeeded } from "../stale-build";
 import { chooseRail, rail, sideBar } from "../ui/layout";
@@ -136,17 +137,13 @@ const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.
 const go = (to: PlaceId) => () => {
   if (to !== "settings") chosenApp.value = null;
   goTo(
-    to === "atoms"
-      ? { place: "atoms", id: null }
-      : to === "sites"
-        ? { place: "sites", id: null }
-        : to === "waiting"
-          ? { place: "waiting", id: null }
-          : to === "activity"
-            ? { place: "activity", tab: "runs", id: null }
-            : to === "vault"
-              ? { place: "vault", name: null }
-              : { place: to },
+    to === "atoms" || to === "sites" || to === "waiting"
+      ? { place: to, id: null }
+      : to === "activity"
+        ? { place: to, tab: "runs", id: null }
+        : to === "vault"
+          ? { place: to, name: null }
+          : { place: to },
   );
 };
 
@@ -167,43 +164,30 @@ function toggleRail(): void {
 
 export function Shell() {
   const signedIn = me.value !== null;
-  // SC6: ⌘K on macOS, Ctrl+K elsewhere, opens the search box from anywhere in the shell.
+  // SC6 (⌘K/Ctrl+K Find), UX21 (⌃⌘S rail toggle on Apple), and FL2 (⌘⇧. system atoms toggle on Apple).
   useLayoutEffect(() => {
     if (!signedIn) return;
     const onKey = (event: KeyboardEvent) => {
       const mac = isMac();
+      if (mac && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey && isS(event)) {
+        if (!sideBar.value || focusShown.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
+        event.preventDefault();
+        toggleRail();
+        return;
+      }
+      if (mac && event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey && isPeriod(event)) {
+        if (asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
+        const target = event.target as HTMLElement | null;
+        if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+        event.preventDefault();
+        void import("../prefs").then(m => m.toggleShowSystemAtoms());
+        return;
+      }
       const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
       if (asking.value !== null) return;
       event.preventDefault();
       openFind();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [signedIn]);
-  // UX21: ⌃⌘S where the browser says it is on Apple's systems makes the side bar a rail and whole
-  // again (macOS's own Hide Sidebar); no key elsewhere; none while a sheet or ⌘K is open.
-  useLayoutEffect(() => {
-    if (!signedIn) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!isMac() || !event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || !isS(event)) return;
-      if (!sideBar.value || focusShown.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
-      event.preventDefault();
-      toggleRail();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [signedIn]);
-  // FL2: ⌘⇧. on Apple platforms toggles "Show system atoms" (lazy-imported so Home chunk stays lean, SH4).
-  useLayoutEffect(() => {
-    if (!signedIn) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!isMac() || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey || !isPeriod(event)) return;
-      if (asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
-      const target = event.target as HTMLElement | null;
-      if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
-      event.preventDefault();
-      void import("../prefs").then(m => m.toggleShowSystemAtoms());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -224,10 +208,12 @@ export function Shell() {
     });
     return () => ctrl.abort();
   }, [adminId]);
+  const prevModal = useRef(false);
+  let screen: ComponentChildren;
   // UX5: until Atom has said who is signed in, neither the way to sign in nor a view: waiting, after
   // 100 ms; and where Atom cannot be reached, that, with a way to try again.
-  if (!told.value)
-    return unreached.value ? (
+  if (!told.value) {
+    screen = unreached.value ? (
       <main class="unreached">
         <Banner tone="failure" action={{ label: "Try again", onClick: () => void start() }}>
           {NETWORK_FAILED}
@@ -236,11 +222,11 @@ export function Shell() {
     ) : (
       <Waiting />
     );
-  if (me.value === null) {
-    if (doorRoute.value === "welcome") return <Welcome signedIn={start} />;
-    return <SignIn signedIn={start} />;
-  }
-  if (doorRoute.value === "approve") return <Approve />;
+  } else if (me.value === null) {
+    screen = doorRoute.value === "welcome" ? <Welcome signedIn={start} /> : <SignIn signedIn={start} />;
+  } else if (doorRoute.value === "approve") {
+    return <Approve />;
+  } else {
   const wide = sideBar.value;
   const shortcut = isMac() ? "⌘K" : "Ctrl K";
   const waitingNav = askBadge();
@@ -293,13 +279,12 @@ export function Shell() {
   const ask = asking.value;
   const modal = ask !== null || finding.value;
   const sheetModal = modal || stopAllOpen.value;
-  const prevModal = useRef(false);
   // Capture the opener synchronously during render BEFORE Preact commits `inert={true}` to `.shell`.
   if (sheetModal !== prevModal.current) {
     prevModal.current = sheetModal;
     sheetOpener.current = sheetModal && typeof document !== "undefined" ? document.activeElement : null;
   }
-  return (
+  screen = (
     <>
       <div
         class={
@@ -331,7 +316,7 @@ export function Shell() {
             rail={railed}
             toggle={{ label: railed ? "Show side bar" : "Hide side bar", key: isMac() ? { shown: "⌃⌘S", aria: "Control+Meta+S" } : undefined, onClick: toggleRail }}
             settings={{ current: place.value === "settings" && opened.value === null, dot: updateDot.value, onClick: go("settings") }}
-            you={{ name: me.value.name, current: place.value === "you" && opened.value === null, onClick: go("you") }}
+            you={{ name: visibleChars(me.value.name) === "" ? "You" : me.value.name, avatarName: me.value.name, current: place.value === "you" && opened.value === null, onClick: go("you") }}
           />
         ) : null}
         <main key="main" class="main">
@@ -358,6 +343,12 @@ export function Shell() {
       {ask !== null ? <Consent key={`${ask.app.id}:${ask.atom.id}`} {...ask} /> : null}
       {finding.value ? <Find /> : null}
       {stopAllOpen.value ? <StopAllAgents /> : null}
+    </>
+  );
+  }
+  return (
+    <>
+      {screen}
       {/* MK9: what the shell says to a reader of the screen of a change it made. */}
       <div class="visually-hidden shell-said" role="status" aria-live="polite">
         {announced.value === null ? null : <span key={announced.value.seq}>{announced.value.text}</span>}

@@ -11,7 +11,7 @@ import { everyOne, folderOf, iso, SESSION, TOKEN } from "../store/folders";
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { tokenEndedAt, tokenOf } from "../store/tokens";
 import { chance } from "../runs/places";
-import type { Asker } from "../asker";
+import { may, type Asker } from "../asker";
 import { readable } from "../atoms";
 import { BUILTIN_APPS, manifestFor, type BuiltinAppSpec } from "./builtin";
 import { consent } from "./consent";
@@ -74,7 +74,7 @@ export async function sessionOn(kernel: KernelReader, digest: string, now = Date
   return endedAt(session, (await sessionNumbers(kernel)).idleDays, now) === null ? session : null;
 }
 
-/** SH10, SH16: an app's token stands while its session is on and its app is an app. */
+/** SH10, SH16: an app's token stands while its session is on, its app is an app, and its user still holds `atom.get` on the app's entry. */
 export async function appTokenStands(
   kernel: KernelReader,
   token: Atom,
@@ -82,12 +82,12 @@ export async function appTokenStands(
   now = Date.now(),
 ): Promise<boolean> {
   const { app, session } = token.doc;
-  return (
-    typeof app === "string" &&
-    typeof session === "string" &&
-    (await sessionOn(kernel, session, now)) !== null &&
-    (await appById(kernel, app, manifest)) !== null
-  );
+  if (typeof app !== "string" || typeof session !== "string") return false;
+  if ((await sessionOn(kernel, session, now)) === null) return false;
+  const foundApp = await appById(kernel, app, manifest);
+  if (foundApp === null) return false;
+  const folder = token.parent_id === null ? null : await kernel.get(token.parent_id);
+  return folder !== null && (await may(kernel, { user: folder.name, how: "session" }, "atom.get", foundApp.entry.id));
 }
 
 /** Reads every token and frame in `folderId` in a single paginated scan (avoiding N+1 per-token folder rescans). */
@@ -123,7 +123,7 @@ async function scanTokenFolder(
 }
 
 /** Cached session/app liveness helper for scanning full 100+100 token pools in O(distinct sessions + apps) reads. */
-function makeStandCache(kernel: KernelReader, now: number, manifest: readonly BuiltinAppSpec[]) {
+function makeStandCache(kernel: KernelReader, now: number, manifest: readonly BuiltinAppSpec[], user: Id) {
   const sessions = new Map<string, boolean>();
   const apps = new Map<string, boolean>();
   let idleDaysCache: number | undefined;
@@ -143,7 +143,8 @@ function makeStandCache(kernel: KernelReader, now: number, manifest: readonly Bu
   const checkApp = async (appId: string): Promise<boolean> => {
     const hit = apps.get(appId);
     if (hit !== undefined) return hit;
-    const ok = (await appById(kernel, appId, manifest)) !== null;
+    const foundApp = await appById(kernel, appId, manifest);
+    const ok = foundApp !== null && (await may(kernel, { user, how: "session" }, "atom.get", foundApp.entry.id));
     apps.set(appId, ok);
     return ok;
   };
@@ -185,7 +186,7 @@ export async function openFor(
   const ends = Math.min(now + OPEN_MS, on === null ? now : Date.parse(String(on.doc.ends)));
   const folder = await folderOf(kernel, "tokens", user, true);
   const { appTokens, framesByToken } = await scanTokenFolder(kernel, folder.id);
-  const cache = makeStandCache(kernel, now, manifest);
+  const cache = makeStandCache(kernel, now, manifest, user);
 
   const removeTokenAndFrames = async (tok: Atom) => {
     for (const f of framesByToken.get(tok.id) ?? []) await kernel.remove(f.id);
@@ -297,7 +298,7 @@ export async function spareFor(
   const ends = Math.min(now + OPEN_MS, on === null ? now : Date.parse(String(on.doc.ends)));
   const folder = await folderOf(kernel, "tokens", user, true);
   const { spareFrames } = await scanTokenFolder(kernel, folder.id);
-  const cache = makeStandCache(kernel, now, manifest);
+  const cache = makeStandCache(kernel, now, manifest, user);
 
   const liveSpares: Atom[] = [];
   for (const sf of spareFrames) {
@@ -422,7 +423,7 @@ export async function keepFrameConsent(
 
   if (!(await appTokenStands(kernel, token, manifest, now))) return true;
   const app = await appById(kernel, expectedAppId, manifest);
-  if (app === null) return true;
+  if (app === null || !(await may(kernel, asker, "atom.get", app.entry.id))) return true;
   if (!app.let.grants.every(g => pendingGrants.includes(g))) return true;
   if ((await readable(kernel, asker, await kernel.get(pendingPlace))) === null) return true;
 
@@ -479,7 +480,8 @@ export async function frameOf(
     const endMs = Date.parse(ends);
     if (!Number.isFinite(endMs) || endMs <= now) return null;
     if ((await sessionOn(kernel, session, now)) === null) return null;
-    if ((await appById(kernel, frame.doc.app, manifest)) === null) return null;
+    const foundApp = await appById(kernel, frame.doc.app, manifest);
+    if (foundApp === null || !(await may(kernel, { user: folder.name, how: "session" }, "atom.get", foundApp.entry.id))) return null;
     return { token: null, app: frame.doc.app as Id, spare: true };
   }
 

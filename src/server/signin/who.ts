@@ -103,7 +103,7 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   const found = await kernel.reading(tx => tokenOf(tx, text, now));
   if (found.state === "unknown") throw new AtomError("token.unknown");
   if (found.state === "ended") {
-    await endFound(kernel, found);
+    await endFound(kernel, found, now);
     throw new AtomError("token.ended", found.agentStopped ? "agent.stopped" : undefined);
   }
   // SH10, SH16: an app's token stands while its session is on and its app is an app.

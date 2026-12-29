@@ -6,7 +6,7 @@
 import { createGunzip } from "node:zlib";
 import { AtomError, type ErrorCode } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
-import { askedBy, type Asker } from "../asker";
+import { type Asker, writingAs } from "../asker";
 import { mayDo, need } from "../changes";
 import { answer, failure, STATUS, waitSeconds, type Handler } from "../serve";
 import { changedBy, DIGEST, intoOf, namedBy, signedIn, type Archives, type Registry } from "./asked";
@@ -151,11 +151,11 @@ export function upload(at: Registry): Handler {
           throw new AtomError("store.failed", "an archive could not be written");
         }
       }
-      const again = await kernel.transaction(async tx => {
+      const again = await writingAs(kernel, asker, async tx => {
         // Who may is asked again, in the transaction that keeps it: the body took its time.
         await maySend(tx, asker, scope, name);
         return await wait(tx, archives.files, asker.user, `${scope}/${name}`, kept, { digest, size: got.size, count: got.read.count }, archives.now(), preKept);
-      }, askedBy(asker));
+      });
       // An archive this one took the place of, or one that waited no more, goes once the transaction has held.
       await gone(kernel, archives.files, archives.now(), archives.uploadMs);
       return answer({ digest, size: got.size, count: got.read.count }, again ? 200 : 201);

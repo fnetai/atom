@@ -226,7 +226,7 @@ export function Approve() {
         ) : null}
 
         {info.kind === "agent" && info.description ? (
-          <p class="door-agent-desc">{asShown(info.description)}</p>
+          <p class="door-agent-desc">What it says about itself: {asShown(info.description)}</p>
         ) : null}
 
         {info.kind === "agent" ? (

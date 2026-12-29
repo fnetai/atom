@@ -12,6 +12,7 @@ import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { keepPasskey } from "./store/passkeys";
@@ -75,7 +76,7 @@ const press = (text: string) => page.press(text);
 beforeAll(async () => {
   if (chrome === null) return;
   mkdirSync(PICTURES, { recursive: true });
-  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: standingAskers(() => atom!.kernel, tested) });
   origin = `http://localhost:${atom.port}`;
   // A site with files, a redirect and an unmet version so Sites draws healthy and problem rows (UX8).
   rootId = (await atom.kernel.byUrn("user/root"))!.id;

@@ -26,13 +26,13 @@ export const isRetryableStatus = (status: number): boolean => status === 0 || (s
 /** A request of the API: JSON in, JSON out; what is no JSON is null. */
 export async function api<T = any>(
   path: string,
-  { method = "GET", body, signal, passive, expecting, keepalive }: { method?: string; body?: unknown; signal?: AbortSignal; passive?: boolean; expecting?: number; keepalive?: boolean } = {},
+  { method = "GET", body, signal, passive, expecting, keepalive, guard: g = guard }: { method?: string; body?: unknown; signal?: AbortSignal; passive?: boolean; expecting?: number; keepalive?: boolean; guard?: string | null } = {},
 ): Promise<Answer<T>> {
   const headers: Record<string, string> = {};
   // W8: a change that says the revision it read (MK5).
   if (expecting !== undefined) headers["if-match"] = `"${expecting}"`;
   if (body !== undefined) headers["content-type"] = "application/json";
-  if (method !== "GET" && guard !== null) headers["x-atom-guard"] = guard;
+  if (method !== "GET" && g !== null) headers["x-atom-guard"] = g;
   // LV2, LV6: background refreshes mark read-only GETs passive so they never advance session `used`.
   if (method === "GET" && passive === true) headers["x-atom-passive"] = "1";
   let answer: Response;

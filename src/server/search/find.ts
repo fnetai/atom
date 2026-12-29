@@ -13,6 +13,7 @@ import type { Asker } from "../asker";
 import { SECRET_FOLDERS, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { directoryOf } from "../directory";
+import { ListingGate, listingGateParams, withListingGate } from "../list-gate";
 import { answer, type Handler } from "../serve";
 
 /** SR11: at most ten searches a second per user per Atom, across all sessions and tokens. */
@@ -138,7 +139,15 @@ async function seenOf(kernel: KernelReader, atoms: FoundAtom[], own: Id | undefi
 }
 
 /** `POST /api/v1/search`. */
-export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number, sharedRate?: SearchRate, agentReads?: AgentReads): Handler {
+export function search(
+  kernel: Kernel,
+  askerOf: AskerOf,
+  guard: Guard,
+  now?: () => number,
+  sharedRate?: SearchRate,
+  agentReads?: AgentReads,
+  listGate: ListingGate = new ListingGate(),
+): Handler {
   const rate = sharedRate ?? new SearchRate(now);
   return async req => {
     const asker = await askerOf(req);
@@ -148,72 +157,75 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () 
     const said = saidBy(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
     // SR11: ten searches a second per user per Atom, across all sessions and tokens.
     rate.take(asker.user);
-    const found = await kernel.reading(async tx => {
-      // SC10, SR12, W14: nothing at or below a secret folder (nor a grant list governing one under `rbac`),
-      // whatever the index holds; A33: of a token, what it may get, on the atom and every atom on its way.
-      const secretPlaces: Place[] = [];
-      for (const urn of SECRET_FOLDERS) {
-        const place = await tx.placeByUrn(urn);
-        if (place !== null) secretPlaces.push(place);
-      }
-      const secretIds = new Set(secretPlaces.map(place => place.id));
-      const rbac = await tx.placeByUrn("rbac");
-      const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
-      const governedSecret = async (place: Place): Promise<boolean> => {
-        if (rbac === null) return false;
-        const prefix = `${rbac.path}/`;
-        if (!place.path.startsWith(prefix)) return false;
-        const rest = place.path.slice(prefix.length);
-        const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
-        const list = listId === place.id ? place : await tx.place(listId);
-        if (list === null || list.type !== "atom.rbac") return false;
-        const target = await tx.place(list.name);
-        return target !== null && underSecret(target.path);
-      };
-      const scope = asker.scope;
-      // AG3, MC8: `settings/sign-in` is not there to an agent.
-      const signIn = asker.agent === undefined ? null : await tx.placeByUrn("settings/sign-in");
-      const also = async (place: Place): Promise<boolean> =>
-        !secretIds.has(place.id) &&
-        !(signIn !== null && (place.path === signIn.path || place.path.startsWith(`${signIn.path}/`))) &&
-        !(await governedSecret(place)) &&
-        (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
-      // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
-      const own = (await directoryOf(tx, asker.user))?.id;
-      const qWords = wordsOf(strip(said.q.trim()));
-      if (said.first_in === undefined) {
-        const { atoms, more } = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
-        return { atoms: await seenOf(tx, atoms, own, qWords), more };
-      }
-      // SR13, W3, W14: check `first_in` and every atom above it before any search index is read.
-      // Missing, unreadable, secret, governed-secret, and agent `settings/sign-in` share one 404.
-      const target = await tx.place(said.first_in);
-      if (target === null) {
-        const sys = await tx.placeByUrn("system");
-        if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
-        throw new AtomError("atom.not_found");
-      }
-      if (!(await tx.can(asker.user, "atom.get", target.id)) || !(await also(target))) {
-        throw new AtomError("atom.not_found");
-      }
-      const ids = target.path.split("/");
-      const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
-      for (const id of ids.slice(start, -1)) {
-        const at = await tx.place(id);
-        if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
+    const gateTarget = listingGateParams(asker, req);
+    return await withListingGate(listGate, gateTarget, req.signal, async () => {
+      const found = await kernel.reading(async tx => {
+        // SC10, SR12, W14: nothing at or below a secret folder (nor a grant list governing one under `rbac`),
+        // whatever the index holds; A33: of a token, what it may get, on the atom and every atom on its way.
+        const secretPlaces: Place[] = [];
+        for (const urn of SECRET_FOLDERS) {
+          const place = await tx.placeByUrn(urn);
+          if (place !== null) secretPlaces.push(place);
+        }
+        const secretIds = new Set(secretPlaces.map(place => place.id));
+        const rbac = await tx.placeByUrn("rbac");
+        const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
+        const governedSecret = async (place: Place): Promise<boolean> => {
+          if (rbac === null) return false;
+          const prefix = `${rbac.path}/`;
+          if (!place.path.startsWith(prefix)) return false;
+          const rest = place.path.slice(prefix.length);
+          const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
+          const list = listId === place.id ? place : await tx.place(listId);
+          if (list === null || list.type !== "atom.rbac") return false;
+          const target = await tx.place(list.name);
+          return target !== null && underSecret(target.path);
+        };
+        const scope = asker.scope;
+        // AG3, MC8: `settings/sign-in` is not there to an agent.
+        const signIn = asker.agent === undefined ? null : await tx.placeByUrn("settings/sign-in");
+        const also = async (place: Place): Promise<boolean> =>
+          !secretIds.has(place.id) &&
+          !(signIn !== null && (place.path === signIn.path || place.path.startsWith(`${signIn.path}/`))) &&
+          !(await governedSecret(place)) &&
+          (scope === undefined || scope.permissions.includes(place.system ? "system.get" : "atom.get"));
+        // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
+        const own = (await directoryOf(tx, asker.user))?.id;
+        const qWords = wordsOf(strip(said.q.trim()));
+        if (said.first_in === undefined) {
+          const { atoms, more } = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in);
+          return { atoms: await seenOf(tx, atoms, own, qWords), more };
+        }
+        // SR13, W3, W14: check `first_in` and every atom above it before any search index is read.
+        // Missing, unreadable, secret, governed-secret, and agent `settings/sign-in` share one 404.
+        const target = await tx.place(said.first_in);
+        if (target === null) {
+          const sys = await tx.placeByUrn("system");
+          if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
           throw new AtomError("atom.not_found");
         }
-      }
-      const insideRes = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in, { under: target.id });
-      const outsideRes = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in, { outside: target.id });
-      return {
-        atoms: await seenOf(tx, [...insideRes.atoms, ...outsideRes.atoms], own, qWords),
-        inside: insideRes.atoms.length,
-        inside_more: insideRes.more,
-        more: outsideRes.more,
-      };
+        if (!(await tx.can(asker.user, "atom.get", target.id)) || !(await also(target))) {
+          throw new AtomError("atom.not_found");
+        }
+        const ids = target.path.split("/");
+        const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+        for (const id of ids.slice(start, -1)) {
+          const at = await tx.place(id);
+          if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
+            throw new AtomError("atom.not_found");
+          }
+        }
+        const insideRes = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in, { under: target.id });
+        const outsideRes = await tx.findAs(asker.user, "atom.get", said.q, said.limit, also, own, said.in, { outside: target.id });
+        return {
+          atoms: await seenOf(tx, [...insideRes.atoms, ...outsideRes.atoms], own, qWords),
+          inside: insideRes.atoms.length,
+          inside_more: insideRes.more,
+          more: outsideRes.more,
+        };
+      });
+      agentReads?.record(asker);
+      return answer(found);
     });
-    agentReads?.record(asker);
-    return answer(found);
   };
 }

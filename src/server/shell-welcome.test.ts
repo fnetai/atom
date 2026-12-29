@@ -193,8 +193,8 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(agentText).toContain("By default, it asks you first before deleting, moving, running a flow, or changing shared places.");
     expect(agentText).toContain("You can stop it anytime in You › Agents.");
     expect(agentText).not.toContain("This is a key for a program, not an agent.");
-    // Requester description sits outside the trusted "This agent can" section!
-    expect(await page.evaluate<boolean>(`document.querySelector("#approve-perms")?.closest("section")?.querySelector(".door-agent-desc") === null && document.querySelector(".door-agent-desc") !== null`)).toBe(true);
+    // Requester description sits outside the trusted "This agent can" section and is labelled as the requester's own words.
+    expect(await page.evaluate<boolean>(`document.querySelector("#approve-perms")?.closest("section")?.querySelector(".door-agent-desc") === null && document.querySelector(".door-agent-desc")?.textContent === "What it says about itself: \u2068Reads project notes\u2069"`)).toBe(true);
     expect(await page.press("Confirm with passkey")).toBe(true);
     expect(await page.until(`document.body.textContent.includes("Identity confirmed with passkey")`)).toBe(true);
     await page.evaluate(`(() => {

@@ -23,7 +23,7 @@ import type { Kernel, KernelReader, KernelWriter, Place } from "../kernel/kernel
 import { newId, readConfig, readDoc, SEPARATOR } from "../kernel/rules";
 import { isActiveAdministrator } from "./activity/access";
 import { seenBy, type Seen } from "./agents/seen";
-import { askedBy, may, within, type Asker } from "./asker";
+import { askedBy, may, within, writingAs, type Asker } from "./asker";
 import { out, readable, type AskerOf } from "./atoms";
 import { ATOMS_URNS, changing, listOf, mayDo, type Guard } from "./changes";
 import { DIRECTORY, directoryOf } from "./directory";
@@ -896,20 +896,21 @@ export function binRoutes({ kernel, askerOf, gateway, guard = () => {}, now = ()
     try {
       for (;;) {
         const nowMs = now();
-        const step = await kernel.transaction(async tx => {
+        const step = await writingAs(kernel, asker, async tx => {
           if (scope === "admin" && !(await isActiveAdministrator(tx, asker))) {
             throw new AtomError("permission.denied", "system.delete");
           }
           const ownerId = scope === "me" ? asker.user : null;
           return await tx.emptyBinStep(ownerId, nowMs, { maxAtoms: BIN_PURGE_MAX_ATOMS, maxBytes: BIN_PURGE_MAX_BYTES });
-        }, askedBy(asker));
+        });
         deletedEntries += step.removedEntries;
         if (!step.more) break;
         await new Promise(resolve => setTimeout(resolve, 0));
       }
       return answer({ deleted_entries: deletedEntries });
     } catch (error) {
-      if (error instanceof AtomError && (STATUS[error.code] ?? 500) < 500) {
+      // A8: the server clears the cookie of a session that ended.
+      if (error instanceof AtomError && error.code !== "session.ended" && (STATUS[error.code] ?? 500) < 500) {
         if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });
         return failure(error.code);
       }

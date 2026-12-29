@@ -1,6 +1,6 @@
 // A new password (A27, A28): with proof, ending the other sessions, saying what stays.
 
-import type { Id } from "../../../contract/model";
+import { AtomError, type Id } from "../../../contract/model";
 import type { KernelWriter } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
@@ -41,6 +41,10 @@ export const setOwnPassword = (gate: Gate): Handler => async req => {
   const password = checkPassword(body.password);
   await proven(gate, req, asker.user, body);
   const hash = await hashOf(gate.key, password);
-  return answer(await writingAs(kernel, asker, tx => newPassword(tx, asker.user, hash, asker.session ?? null)));
+  return answer(
+    await writingAs(kernel, asker, async tx => {
+      return newPassword(tx, asker.user, hash, asker.session ?? null);
+    }),
+  );
 };
 

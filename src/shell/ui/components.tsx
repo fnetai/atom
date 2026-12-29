@@ -6,9 +6,20 @@ import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { focusViewTitle, livePaused, retryLive } from "../live";
 import { failureBanners, notice } from "../state";
+import { visibleChars } from "../../shared/shown";
 import { LIVE_PAUSED } from "../common-words";
 
 type Kind = "primary" | "plain" | "quiet" | "danger";
+
+function useSlow(busy?: boolean): boolean {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!busy) return setSlow(false);
+    const timer = setTimeout(() => setSlow(true), 100);
+    return () => clearTimeout(timer);
+  }, [busy]);
+  return Boolean(busy && slow);
+}
 
 /**
  * A control to press: a word, never an icon alone without a name. `danger`: what cannot be
@@ -54,13 +65,7 @@ export function Button({
   hint?: readonly [string, string?];
   children: ComponentChildren;
 }) {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => {
-    if (!busy) return setSlow(false);
-    const timer = setTimeout(() => setSlow(true), 100);
-    return () => clearTimeout(timer);
-  }, [busy]);
-  const showSpinner = busy && slow;
+  const showSpinner = useSlow(busy);
   const blockPress = busy || ariaDisabled;
   const onPress = blockPress ? (type === "submit" ? (e: MouseEvent) => e.preventDefault() : undefined) : onClick;
   return (
@@ -142,7 +147,7 @@ export function TopBar({ title, back, actions, search, heading = true, lead, pla
   const titleText =
     typeof title === "string"
       ? title
-      : title !== null && typeof title === "object" && "props" in title && typeof (title as { props?: { children?: unknown } }).props?.children === "string"
+      : title && typeof title === "object" && "props" in title && typeof (title as { props?: { children?: unknown } }).props?.children === "string"
         ? (title as { props: { children: string } }).props.children
         : "";
 
@@ -347,7 +352,7 @@ export function SideBar({
   /** Part 6a: Settings sits in the side bar above the person's name, with a quiet dot when an update waits. */
   settings?: { current: boolean; dot?: boolean; onClick: () => void };
   /** Who signed in: their row opens You (SC1), and says so where You is open. */
-  you: { name: string; current: boolean; onClick: () => void };
+  you: { name: string; avatarName?: string; current: boolean; onClick: () => void };
   rail: boolean;
   toggle: SideToggle;
 }) {
@@ -411,8 +416,8 @@ export function SideBar({
         ) : null}
       </div>
       <div class="side-foot">
-        <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
-          <Avatar name={you.name} compact={Boolean(rail)} size={rail ? undefined : "small"} />
+        <button class="side-you" type="button" aria-label={you.name === "You" ? "You" : `You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(you.name === "You" ? "You" : `You, ${you.name}`)}>
+          <Avatar name={you.avatarName ?? you.name} compact={Boolean(rail)} size={rail ? undefined : "small"} />
           <span class="who side-words" aria-hidden={rail ? "true" : undefined}>
             {you.name}
           </span>
@@ -546,6 +551,22 @@ export function Section({ id, title, options, action, children }: { id: string; 
   );
 }
 
+function BannerAction({ action }: { action: { label: string; onClick: () => void; danger?: boolean; busy?: boolean } }) {
+  const showSpinner = useSlow(action.busy);
+  return (
+    <button
+      type="button"
+      class={`banner-action${action.danger ? " danger" : ""}${showSpinner ? " busy-shown" : ""}`}
+      aria-busy={action.busy || undefined}
+      aria-disabled={action.busy || undefined}
+      onClick={action.busy ? undefined : action.onClick}
+    >
+      {showSpinner ? <span class="spinner" aria-hidden="true" /> : null}
+      <span class="button-label">{action.label}</span>
+    </button>
+  );
+}
+
 /**
  * Something the shell says about the view: what a link led to (SC2), or that something failed
  * (UX6). Told to a screen reader as it comes: a failure at once, the rest when it is quiet.
@@ -559,8 +580,8 @@ export function Banner({
 }: {
   tone?: "info" | "failure";
   children: ComponentChildren;
-  action?: { label: string; onClick: () => void; busyMs?: number };
-  secondAction?: { label: string; onClick: () => void; danger?: boolean };
+  action?: { label: string; onClick: () => void; danger?: boolean; busy?: boolean; busyMs?: number };
+  secondAction?: { label: string; onClick: () => void; danger?: boolean; busy?: boolean };
   oneLine?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
@@ -592,26 +613,14 @@ export function Banner({
     <div class={`banner ${tone}${oneLine ? " one-line" : ""}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
       <span class="banner-text">{children}</span>
-      {action || secondAction ? (
+      {(action || secondAction) && (
         <span class="banner-actions">
           {action ? (
-            <button
-              type="button"
-              class={busy ? "banner-action busy" : "banner-action"}
-              aria-busy={busy ? "true" : undefined}
-              onClick={pressAction}
-            >
-              <span class="banner-action-label">{action.label}</span>
-              {busy ? <span class="spinner" aria-hidden="true" /> : null}
-            </button>
+            <BannerAction action={{ ...action, busy: busy || action.busy, onClick: pressAction }} />
           ) : null}
-          {secondAction ? (
-            <button type="button" class={`banner-action${secondAction.danger ? " danger" : ""}`} onClick={secondAction.onClick}>
-              {secondAction.label}
-            </button>
-          ) : null}
+          {secondAction ? <BannerAction action={secondAction} /> : null}
         </span>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -647,28 +656,23 @@ export function LiveBanner() {
 }
 
 /** First whole character if short (else its first code point), re-picked after uppercasing so ligatures stay one letter. */
-function firstLetter(part: string): string {
-  const seg = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter("en", { granularity: "grapheme" }) : null;
-  const pick = (s: string): string => {
-    if (seg !== null) {
-      for (const item of seg.segment(s)) return item.segment.length <= 2 ? item.segment : Array.from(s)[0] ?? "";
-    }
-    return Array.from(s)[0] ?? "";
-  };
-  return pick(pick(part).toUpperCase());
-}
+const seg = typeof Intl === "object" && Intl.Segmenter ? new Intl.Segmenter("en", { granularity: "grapheme" }) : null;
+const pickSeg = (s: string): string => {
+  if (seg) for (const item of seg.segment(s)) return item.segment.length <= 2 ? item.segment : Array.from(s)[0] ?? "";
+  return Array.from(s)[0] ?? "";
+};
+const firstLetter = (part: string): string => pickSeg(pickSeg(part).toUpperCase());
 
 /** The initials of who signed in, in a circle; `compact` for 32 px (rail / phone Home), `size="small"` for 24 px single initial (open side bar). */
 export function Avatar({ name, compact, size }: { name: string | undefined; compact?: boolean; size?: "small" }) {
-  const parts = String(name ?? "?")
+  const parts = visibleChars(name ?? "")
     .replace(/@.*/, "")
     .split(/[ ._-]+/)
     .filter(Boolean)
     .slice(0, size === "small" ? 1 : 2);
   const initials = parts.map(firstLetter).join("") || "?";
-  const cls = size === "small" ? "avatar small" : compact ? "avatar compact" : "avatar";
   return (
-    <span class={cls} aria-hidden="true">
+    <span class={`avatar${size === "small" ? " small" : compact ? " compact" : ""}`} aria-hidden="true">
       {initials}
     </span>
   );
@@ -676,7 +680,7 @@ export function Avatar({ name, compact, size }: { name: string | undefined; comp
 
 // Icons: drawn in the colour of their text, sized by the design system.
 
-function iconSvg(body: ComponentChildren, cls = "icon", sw?: string | number, cap?: "round", join?: "round") {
+function iconSvg(body: ComponentChildren, cls = "icon", sw: string | number = 1.75, cap?: "round", join?: "round") {
   return (
     <svg class={cls} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width={sw} stroke-linecap={cap} stroke-linejoin={join}>
       {body}
@@ -684,12 +688,14 @@ function iconSvg(body: ComponentChildren, cls = "icon", sw?: string | number, ca
   );
 }
 
+const R = "round" as const;
+
 export function Chevron({ left }: { left?: boolean }) {
-  return iconSvg(<path d={left ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} />, "icon chevron", 2.25, "round", "round");
+  return iconSvg(<path d={left ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"} />, "icon chevron", 2.25, R, R);
 }
 
 export function HomeIcon() {
-  return iconSvg(<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" />, "icon", 1.75, undefined, "round");
+  return iconSvg(<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" />, "icon", 1.75, undefined, R);
 }
 
 export function AtomsIcon() {
@@ -705,12 +711,14 @@ export function AtomsIcon() {
   );
 }
 
+const DOC_HEAD = "M6 3h8l4 4v14H6zM14 3v4h4M9 ";
+const DOC_D = `${DOC_HEAD}12h6M9 16h4`;
 const KIND_D = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   data: "M9 4H8a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M15 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1",
-  text: "M6 3h8l4 4v14H6zM14 3v4h4M9 11h6M9 14h6M9 17h6",
-  markdown: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4",
-  document: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h4",
+  text: `${DOC_HEAD}11h6M9 14h6M9 17h6`,
+  markdown: DOC_D,
+  document: DOC_D,
 };
 
 /** UX10: kind-coded atom sign shared across Home, Waiting, Search, Atoms, and the Bin. */
@@ -727,8 +735,8 @@ export function AtomKindIcon({ kind, large }: { kind: "protected" | "folder" | "
     ),
     `atom-kind-icon atom-kind-${kind}${large ? " large" : ""}`,
     1.7,
-    "round",
-    "round",
+    R,
+    R,
   );
 }
 
@@ -739,7 +747,6 @@ export function AlertIcon({ small }: { small?: boolean } = {}) {
       <path d="M12 10v4.5M12 17.25v.25" stroke-width="2" stroke-linecap="round" />
     </>,
     small ? "icon small" : "icon",
-    1.75,
   );
 }
 
@@ -749,8 +756,6 @@ export function InfoIcon() {
       <circle cx="12" cy="12" r="9" />
       <path d="M12 11v6M12 7.5v.5" stroke-width="2" stroke-linecap="round" />
     </>,
-    "icon",
-    1.75,
   );
 }
 
@@ -761,8 +766,6 @@ export function SitesIcon() {
       <ellipse cx="12" cy="12" rx="4" ry="9" />
       <path d="M3.5 12h17" />
     </>,
-    "icon",
-    1.75,
   );
 }
 
@@ -772,13 +775,11 @@ export function SearchIcon() {
       <circle cx="11" cy="11" r="6.5" />
       <path d="M16 16l4.5 4.5" stroke-linecap="round" />
     </>,
-    "icon",
-    1.75,
   );
 }
 
 export function PlusIcon() {
-  return iconSvg(<path d="M12 5v14M5 12h14" />, "icon small", 1.8, "round", "round");
+  return iconSvg(<path d="M12 5v14M5 12h14" />, "icon small", 1.8, R, R);
 }
 
 /** UX21: the side bar's button: a window with its side bar. */
@@ -799,14 +800,14 @@ export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
     <path d="M4 13.5V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20M4 13.5V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5" />,
     kind ? "icon kind" : "icon",
     1.75,
-    "round",
-    "round",
+    R,
+    R,
   );
 }
 
 /** AC8, AC9: pulse waveform icon for Activity place and EmptyView. */
 export function ActivityIcon() {
-  return iconSvg(<path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21" />, "icon", 1.75, "round", "round");
+  return iconSvg(<path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21" />, "icon", 1.75, R, R);
 }
 
 /** Part 6a: gear icon for Settings in the side bar and Phone You. */
@@ -821,8 +822,6 @@ export function SettingsIcon() {
         stroke-linejoin="round"
       />
     </>,
-    "icon",
-    1.75,
   );
 }
 
@@ -833,7 +832,5 @@ export function PersonIcon() {
       <circle cx="12" cy="8" r="4" />
       <path d="M4.5 20a7.5 7.5 0 0 1 15 0" stroke-linecap="round" />
     </>,
-    "icon",
-    1.75,
   );
 }

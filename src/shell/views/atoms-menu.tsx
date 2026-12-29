@@ -27,8 +27,9 @@ import { atomsOrder, setShowSystemAtoms, showSystemAtoms, type AtomsOrder } from
 import { asking, atomsOpen, finding, sheetOpener, stopAllOpen, way, type AtomSeen } from "../state";
 import { ActionMenu, type ActionMenuGroup } from "../ui/action-menu";
 import { AgentIcon } from "../ui/agent-icon";
-import { Chevron, List, Waiting } from "../ui/components";
+import { Banner, Button, Chevron, List, Waiting } from "../ui/components";
 import { FolderIcon } from "../ui/folder-icon";
+import { useFolderPages } from "./move-folders";
 import { Row } from "../ui/row";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { finePointer } from "../ui/atoms-layout";
@@ -87,10 +88,10 @@ export async function submitBatchMove(
 function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarget[]; onClose: () => void }) {
   const initialTrail = targets[0]?.path.slice(0, -1) ?? way.value;
   const [trail, setTrail] = useState<AtomSeen[]>(() => [...initialTrail]);
-  const [page, setPage] = useState<{ of: string | null; atoms: AtomSeen[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const at = trail.at(-1) ?? null;
+  const paged = useFolderPages(at?.id ?? null);
   const held = useHeld(at?.id, ["atom.create"]);
   const movingIds = new Set(targets.map(t => t.atom.id));
   const commonParent = targets[0]?.path.at(-2)?.id ?? null;
@@ -109,23 +110,13 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
               ? `You can't add to “${asShown(nameOf(at))}”.`
               : null;
 
-  useEffect(() => {
-    setPage(null);
-    if (at === null) return;
-    let gone = false;
-    void api<{ atoms: AtomSeen[] }>(`/api/v1/atoms/${encodeURIComponent(at.id)}/children?fields=light`).then(ans => {
-      if (!gone) setPage({ of: at.id, atoms: ans.ok && ans.data !== null ? ans.data.atoms : [] });
-    });
-    return () => {
-      gone = true;
-    };
-  }, [at?.id]);
-
   const top =
     at === null
       ? [levels.value?.mine, ...(levels.value?.others ?? [])].filter((a): a is AtomSeen => a !== undefined && a !== null)
       : null;
-  const folders = top ?? (page !== null && page.of === at?.id ? page.atoms.filter(a => isFolder(a) && readable(a)) : null);
+  const folders = top ?? paged.folders;
+  const moreFolders = at !== null && paged.hasMore;
+  const folderError = at !== null ? paged.error : null;
   const heading = at === null ? "Atoms" : nameOf(at);
   const above = mineOnly.value && trail.length <= 1 ? null : trail.length > 1 ? nameOf(trail.at(-2)!) : at !== null ? "Atoms" : null;
 
@@ -138,6 +129,7 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
     <Sheet
       title={`Move ${targets.length} items`}
       tall
+      focus="cancel"
       head={
         <div class="move-place">
           {above !== null ? (
@@ -151,7 +143,7 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
               <span>{above === "Atoms" ? above : asShown(above)}</span>
             </button>
           ) : null}
-          <h3 class="move-heading">{at === null ? heading : asShown(heading)}</h3>
+          <h3 class="move-heading" tabIndex={-1}>{at === null ? heading : asShown(heading)}</h3>
         </div>
       }
       note={
@@ -179,18 +171,42 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
     >
       {folders === null ? (
         <Waiting />
-      ) : folders.length === 0 ? (
-        <p class="move-none">{`No folders in “${asShown(heading)}”.`}</p>
       ) : (
-        <List label={`Folders in ${at === null ? heading : asShown(heading)}`} inset>
-          {folders.map(folder =>
-            movingIds.has(folder.id) ? (
-              <Row key={folder.id} title={asShown(nameOf(folder))} detail="Selected to move" icon={<FolderIcon />} disabled onClick={() => {}} />
-            ) : (
-              <Row key={folder.id} title={asShown(nameOf(folder))} icon={<FolderIcon />} chevron onClick={() => setTrail([...trail, folder])} />
-            ),
+        <>
+          {folders.length === 0 ? (
+            folderError !== null ? null : (
+              <p class="move-none">
+                {moreFolders ? `No folders found yet in “${asShown(heading)}”.` : `No folders in “${asShown(heading)}”.`}
+              </p>
+            )
+          ) : (
+            <List label={`Folders in ${at === null ? heading : asShown(heading)}`} inset>
+              {folders.map(folder =>
+                movingIds.has(folder.id) ? (
+                  <Row key={folder.id} title={asShown(nameOf(folder))} detail="Selected to move" icon={<FolderIcon />} disabled onClick={() => {}} />
+                ) : (
+                  <Row key={folder.id} title={asShown(nameOf(folder))} icon={<FolderIcon />} chevron onClick={() => setTrail([...trail, folder])} />
+                ),
+              )}
+            </List>
           )}
-        </List>
+          {folderError !== null ? (
+            <div class="atoms-more">
+              <Banner
+                tone="failure"
+                action={paged.retryable ? { label: "Try again", busy: paged.loadingMore, onClick: paged.retry } : undefined}
+              >
+                <span key={paged.tries}>{folderError}</span>
+              </Banner>
+            </div>
+          ) : moreFolders ? (
+            <div class="atoms-more">
+              <Button kind="plain" busy={paged.loadingMore} onClick={paged.loadMore}>
+                Load more
+              </Button>
+            </div>
+          ) : null}
+        </>
       )}
     </Sheet>
   );

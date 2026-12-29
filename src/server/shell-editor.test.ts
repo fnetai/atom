@@ -1078,7 +1078,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     let slowPatchStarted = false;
     let releaseSlowPatch: (() => void) | null = null;
     (atom.kernel as unknown as { transaction: typeof atom.kernel.transaction }).transaction = (async (work, by) => {
-      if (slowPatch && String(work).includes("updateAtom")) {
+      // What a request writes is by the one who asks (C3).
+      if (slowPatch && by === admin.userId) {
         slowPatch = false;
         slowPatchStarted = true;
         await new Promise<void>(r => { releaseSlowPatch = r; });

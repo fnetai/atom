@@ -314,11 +314,25 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.forget)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
     // C7: the oldest and the newest are each one search of the key: no change is read for them
     for (const sql of [STATEMENTS.firstChange, STATEMENTS.lastChange]) expect(plan(sql)).toBe("SEARCH change");
-    // SR5, SR7: word index reads newest-first without TEMP B-TREE via covering row map; sweep and type scans use their indexes without TEMP B-TREE.
-    for (const sql of [STATEMENTS.findText, STATEMENTS.findNear, STATEMENTS.sweepSlice, STATEMENTS.typeChildren, STATEMENTS.typeSearchList]) {
+    // SR5, SR7: keyset-paged search tiers read in index order without TEMP B-TREE; sweep and type scans use their indexes without TEMP B-TREE.
+    for (const sql of [
+      STATEMENTS.findEqualPage,
+      STATEMENTS.findBegins,
+      STATEMENTS.findBeginsAfter,
+      STATEMENTS.findWords,
+      STATEMENTS.findHolds,
+      STATEMENTS.findHoldsAfter,
+      STATEMENTS.findText,
+      STATEMENTS.findTextBefore,
+      STATEMENTS.findNearKey,
+      STATEMENTS.sweepSlice,
+      STATEMENTS.typeChildren,
+      STATEMENTS.typeSearchList,
+    ]) {
       expect(plan(sql)).not.toContain("TEMP B-TREE");
     }
     expect(plan(STATEMENTS.findText)).toContain("USING COVERING INDEX atom_ix_text_row");
+    expect(plan(STATEMENTS.findTextBefore)).toContain("USING COVERING INDEX atom_ix_text_row");
     expect(plan(STATEMENTS.sweepSlice)).toContain("USING INDEX atom_ix_type_at");
     // CL6 (ST8): exportBatch keyset-paginates strictly by path index with no TEMP B-TREE.
     expect(plan(STATEMENTS.exportBatch)).toContain("USING INDEX atom_ix_path");
@@ -3103,14 +3117,235 @@ describe("kernel: store", () => {
         const full = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth" });
         const cut = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth", maxVisited: 6 });
         expect(cut.truncated).toBe(true);
-        expect(cut.places.map(p => p.name)).toEqual(["Work", "drafts", "file 10", "file 2", "alpha", "item 2"]);
-        expect(cut.places.map(p => p.id)).toEqual(full.places.slice(0, cut.places.length).map(p => p.id));
-        expect(cut.places.length).toBeGreaterThan(placeIds.length);
+        // maxVisited counts visible rows only and keeps every row already read (no rollback).
+        expect(cut.places.map(p => p.id)).toEqual(full.places.slice(0, 6).map(p => p.id));
+        expect(cut.places.length).toBe(6);
+
+        // order: "path" drops an unfinished parent's children when maxHidden is hit inside it,
+        // while keeping children of a sibling folder that finished before the limit.
+        const pathBox = await k2.create({ parent_id: null, doc: { name: "PathCutBox", type: "atom.folder" } }, rootUser);
+        const goodSibling = await k2.create({ parent_id: pathBox.id, doc: { name: "a-good", type: "atom.folder" } }, rootUser);
+        const crowdedSibling = await k2.create({ parent_id: pathBox.id, doc: { name: "b-crowded", type: "atom.folder" } }, rootUser);
+        const rbacDir = (await k2.byUrn("rbac"))!.id;
+        const ownerRole = (await k2.byUrn("role/owner"))!.id;
+        const grantUser = async (atomId: Id, userId: Id) => {
+          const list = await k2.create({ parent_id: rbacDir, doc: { name: atomId, type: "atom.rbac" } }, rootUser);
+          await k2.create({ parent_id: list.id, doc: { name: userId, type: "atom.rbac.user", role_id: ownerRole } }, rootUser);
+        };
+        await grantUser(pathBox.id, other.id);
+        await k2.create({ parent_id: goodSibling.id, doc: { name: "g1", type: "atom" } }, rootUser);
+        await k2.create({ parent_id: goodSibling.id, doc: { name: "g2", type: "atom" } }, rootUser);
+        await k2.transaction(async tx => {
+          for (let j = 0; j < 20; j++) {
+            const x = await tx.create({ parent_id: crowdedSibling.id, doc: { name: `c-${j}`, type: "atom" } }, rootUser);
+            await tx.create({ parent_id: rbacDir, doc: { name: x.id, type: "atom.rbac" } }, rootUser);
+          }
+          await tx.create({ parent_id: crowdedSibling.id, doc: { name: "c-visible", type: "atom" } }, rootUser);
+        });
+        const pathCut = await k2.scanPlacesAs(other.id, [goodSibling.id, crowdedSibling.id], {
+          permission: "atom.list",
+          order: "path",
+          maxHidden: 10,
+        });
+        expect(pathCut.truncated).toBe(true);
+        const pathCutNames = pathCut.places.map(p => p.name);
+        expect(pathCutNames).toContain("g1");
+        expect(pathCutNames).toContain("g2");
+        expect(pathCutNames).not.toContain("c-visible");
+        // Single folder where non-visible rows reach maxHidden: its unfinished direct children are dropped.
+        const singlePathCut = await k2.scanPlacesAs(other.id, crowdedSibling.id, {
+          permission: "atom.list",
+          order: "path",
+          maxHidden: 10,
+        });
+        expect(singlePathCut.truncated).toBe(true);
+        expect(singlePathCut.places).toEqual([]);
       } finally {
         await k2.close();
       }
     } finally {
       try { await k.close(); } catch {}
+    }
+  });
+
+  test("FL12: walk keeps visible rows up to maxVisited and rolls back only on the 2,000 non-visible ceiling", async () => {
+    const file = newFile();
+    const k = await Kernel.open(file);
+    try {
+      await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+      const rootUser = (await k.byUrn("user/root"))!.id;
+      const users = (await k.byUrn("users"))!.id;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const role = (await k.byUrn("role/owner"))!.id;
+      const alice = (await k.create({ parent_id: users, doc: { name: "fl12-alice", type: "atom.user" } }, rootUser)).id;
+      const grant = async (atomId: Id, userId: Id) => {
+        const list = await k.create({ parent_id: rbac, doc: { name: atomId, type: "atom.rbac" } }, rootUser);
+        await k.create({ parent_id: list.id, doc: { name: userId, type: "atom.rbac.user", role_id: role } }, rootUser);
+      };
+
+      // 1) 1,500 visible children: limit 100 and limit 1,000 with maxVisited 1,000 keep rows with truncated=true.
+      const flat = await k.create({ parent_id: null, doc: { name: "Flat1500", type: "atom.folder" } }, rootUser);
+      await grant(flat.id, alice);
+      for (let start = 0; start < 1500; start += 500) {
+        await k.transaction(async tx => {
+          for (let i = start; i < start + 500; i++) {
+            await tx.create({ parent_id: flat.id, doc: { name: `f-${String(i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+          }
+        });
+      }
+      const b100 = await k.scanPlacesAs(alice, flat.id, { permission: "atom.list", order: "breadth", limit: 100, maxVisited: 1000 });
+      expect([b100.places.length, b100.truncated]).toEqual([100, true]);
+      const b1000 = await k.scanPlacesAs(alice, flat.id, { permission: "atom.list", order: "breadth", limit: 1000, maxVisited: 1000 });
+      expect([b1000.places.length, b1000.truncated]).toEqual([1000, true]);
+      const p1000 = await k.scanPlacesAs(alice, flat.id, { permission: "atom.list", order: "path", limit: 1000, maxVisited: 1000 });
+      expect([p1000.places.length, p1000.truncated]).toEqual([1000, true]);
+
+      // 2) 150 visible among 1,000 hidden: all 150 come back with truncated=false.
+      const mixed = await k.create({ parent_id: null, doc: { name: "Mixed150", type: "atom.folder" } }, rootUser);
+      await grant(mixed.id, alice);
+      for (let start = 0; start < 1000; start += 500) {
+        await k.transaction(async tx => {
+          for (let i = start; i < start + 500; i++) {
+            const h = await tx.create({ parent_id: mixed.id, doc: { name: `0-hid-${String(i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+            await tx.create({ parent_id: rbac, doc: { name: h.id, type: "atom.rbac" } }, rootUser);
+          }
+        });
+      }
+      await k.transaction(async tx => {
+        for (let i = 0; i < 150; i++) {
+          await tx.create({ parent_id: mixed.id, doc: { name: `1-vis-${String(i).padStart(3, "0")}`, type: "atom" } }, rootUser);
+        }
+      });
+      const mixB = await k.scanPlacesAs(alice, mixed.id, { permission: "atom.list", order: "breadth", limit: 1000, maxVisited: 1000, probeChildren: true });
+      expect([mixB.places.length, mixB.truncated]).toEqual([150, false]);
+      const mixP = await k.scanPlacesAs(alice, mixed.id, { permission: "atom.list", order: "path", limit: 1000, maxVisited: 1000 });
+      expect([mixP.places.length, mixP.truncated]).toEqual([150, false]);
+
+      // 3) Over 2,000 hidden in a subfolder: rolls back that folder's children, keeps truncated=true and proven hasChildren.
+      const outer = await k.create({ parent_id: null, doc: { name: "Over2k", type: "atom.folder" } }, rootUser);
+      await grant(outer.id, alice);
+      const crowdedSub = await k.create({ parent_id: outer.id, doc: { name: "crowded-sub", type: "atom.folder" } }, rootUser);
+      await k.create({ parent_id: crowdedSub.id, doc: { name: "0-shown-first", type: "atom" } }, rootUser);
+      for (let start = 0; start < 2005; start += 500) {
+        const end = Math.min(2005, start + 500);
+        await k.transaction(async tx => {
+          for (let i = start; i < end; i++) {
+            const h = await tx.create({ parent_id: crowdedSub.id, doc: { name: `1-h-${String(i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+            await tx.create({ parent_id: rbac, doc: { name: h.id, type: "atom.rbac" } }, rootUser);
+          }
+        });
+      }
+      const overB = await k.scanPlacesAs(alice, outer.id, { permission: "atom.list", order: "breadth", limit: 1000, maxVisited: 1000, probeChildren: true });
+      expect(overB.truncated).toBe(true);
+      expect(overB.places.map(p => p.id)).toEqual([crowdedSub.id]);
+      expect(overB.hasChildren.has(crowdedSub.id)).toBe(true);
+
+      // 4) Path mode: when the non-visible bound stops at top's direct children, keep finished subfolders and drop unfinished direct children.
+      const topMix = await k.create({ parent_id: null, doc: { name: "TopMix", type: "atom.folder" } }, rootUser);
+      await grant(topMix.id, alice);
+      const madeKids: Awaited<ReturnType<typeof k.create>>[] = [];
+      await k.transaction(async tx => {
+        for (let i = 0; i < 15; i++) {
+          madeKids.push(await tx.create({ parent_id: topMix.id, doc: { name: `kid-${i}`, type: "atom.folder" } }, rootUser));
+        }
+      });
+      madeKids.sort((a, b) => (a.id < b.id ? -1 : 1));
+      const doneSub = madeKids[0]!;
+      const doneLeaf = await k.create({ parent_id: doneSub.id, doc: { name: "done-leaf", type: "atom" } }, rootUser);
+      const directFile = madeKids[1]!;
+      await k.transaction(async tx => {
+        for (let i = 2; i < madeKids.length; i++) {
+          await tx.create({ parent_id: rbac, doc: { name: madeKids[i]!.id, type: "atom.rbac" } }, rootUser);
+        }
+      });
+      const topCut = await k.scanPlacesAs(alice, topMix.id, { permission: "atom.list", order: "path", maxHidden: 10 });
+      expect(topCut.truncated).toBe(true);
+      const keptIds = new Set(topCut.places.map(p => p.id));
+      expect(keptIds.has(doneLeaf.id)).toBe(true);
+      expect(keptIds.has(doneSub.id)).toBe(true);
+      expect(keptIds.has(directFile.id)).toBe(false);
+
+      // 5) Path mode: a hidden folder as unfinished parent inside a visible subfolder drops that visible subfolder's children.
+      const nestedTop = await k.create({ parent_id: null, doc: { name: "NestedHidden", type: "atom.folder" } }, rootUser);
+      await grant(nestedTop.id, alice);
+      const visSub = await k.create({ parent_id: nestedTop.id, doc: { name: "vis-sub", type: "atom.folder" } }, rootUser);
+      const visKids: Awaited<ReturnType<typeof k.create>>[] = [];
+      await k.transaction(async tx => {
+        for (let i = 0; i < 14; i++) {
+          visKids.push(await tx.create({ parent_id: visSub.id, doc: { name: `vk-${i}`, type: "atom.folder" } }, rootUser));
+        }
+      });
+      visKids.sort((a, b) => (a.id < b.id ? -1 : 1));
+      const visFirstLeaf = visKids[0]!;
+      await k.transaction(async tx => {
+        for (let i = 1; i < visKids.length; i++) {
+          await tx.create({ parent_id: rbac, doc: { name: visKids[i]!.id, type: "atom.rbac" } }, rootUser);
+        }
+      });
+      const nestedCut = await k.scanPlacesAs(alice, nestedTop.id, { permission: "atom.list", order: "path", maxHidden: 10 });
+      expect(nestedCut.truncated).toBe(true);
+      expect(nestedCut.places.map(p => p.id)).toEqual([visSub.id]);
+      expect(nestedCut.places.some(p => p.id === visFirstLeaf.id)).toBe(false);
+
+      // 6) Adaptive path-walk batch step reads far fewer rows across closed folders, and maxVisited stops without limit.
+      const closedRoot = await k.create({ parent_id: null, doc: { name: "ClosedWalk250", type: "atom.folder" } }, rootUser);
+      await grant(closedRoot.id, alice);
+      for (let f = 0; f < 25; f++) {
+        await k.transaction(async tx => {
+          for (let j = 0; j < 10; j++) {
+            const sub = await tx.create({ parent_id: closedRoot.id, doc: { name: `c-${String(f * 10 + j).padStart(3, "0")}`, type: "atom.folder" } }, rootUser);
+            await tx.create({ parent_id: rbac, doc: { name: sub.id, type: "atom.rbac" } }, rootUser);
+            for (let c = 0; c < 100; c++) {
+              await tx.create({ parent_id: sub.id, doc: { name: `k-${c}`, type: "atom" } }, rootUser);
+            }
+          }
+        });
+      }
+      const { Database } = await import("bun:sqlite");
+      const origPrepare = Database.prototype.prepare;
+      let rowsRead = 0;
+      Database.prototype.prepare = function (this: InstanceType<typeof Database>, ...args: unknown[]) {
+        const stmt = origPrepare.apply(this, args as Parameters<typeof origPrepare>);
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...a: unknown[]) => {
+          const res = origAll(...(a as Parameters<typeof origAll>));
+          if (Array.isArray(res)) rowsRead += res.length;
+          return res;
+        }) as typeof stmt.all;
+        return stmt;
+      } as typeof Database.prototype.prepare;
+      let k2: Kernel;
+      try {
+        k2 = await Kernel.open(file);
+      } finally {
+        Database.prototype.prepare = origPrepare;
+      }
+      let closedRes;
+      try {
+        rowsRead = 0;
+        closedRes = await k2.scanPlacesAs(alice, closedRoot.id, { permission: "atom.get", order: "path", maxHidden: 2000 });
+      } finally {
+        await k2.close();
+      }
+      expect(closedRes.places.length).toBe(0);
+      expect(rowsRead).toBeGreaterThan(250);
+      expect(rowsRead).toBeLessThan(4000);
+
+      // maxVisited without limit stops at 1,000 visible atoms and sets truncated: true.
+      const vis1500 = await k.create({ parent_id: null, doc: { name: "Vis1500", type: "atom.folder" } }, rootUser);
+      await grant(vis1500.id, alice);
+      for (let batch = 0; batch < 3; batch++) {
+        await k.transaction(async tx => {
+          for (let i = 0; i < 500; i++) {
+            await tx.create({ parent_id: vis1500.id, doc: { name: `v-${String(batch * 500 + i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+          }
+        });
+      }
+      const visCap = await k.scanPlacesAs(alice, vis1500.id, { permission: "atom.get", order: "path", maxVisited: 1000 });
+      expect(visCap.places.length).toBe(1000);
+      expect(visCap.truncated).toBe(true);
+    } finally {
+      await k.close();
     }
   });
 });

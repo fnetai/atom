@@ -13,6 +13,7 @@ import { answerTo } from "../flows/answer";
 import { fromElsewhere } from "../flows/origin";
 import type { Flows, Outcome } from "../flows/pool";
 import { unkept, waiting } from "../runs/answer";
+import { stillStands } from "../store/standing";
 import type { Runs, Unkept } from "../runs/open";
 import { askConfigOf } from "../runs/roles";
 import { paramsOf, pathOf, queryOf } from "../flows/request";
@@ -140,7 +141,11 @@ export async function runGatewayFlow(
   };
   const request = { method, path, query };
   const first = ctx.runs.first();
-  const ask = await ctx.kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
+  const ask = await ctx.kernel.reading(async tx => {
+    // A28: the body took its time: who asks still stands, or nothing is run.
+    await stillStands(tx, asker);
+    return askConfigOf(tx, ran.entry, ran.version);
+  });
   const outcome = await ctx.flows.run(
     {
       digest: ran.digest,
@@ -323,7 +328,11 @@ async function run(
   const request = { method: req.method, path, query };
   // RN1, AS3: every run is a first leg, given the id of its run, the key of the leg, and the version's ask role names.
   const first = at.runs.first();
-  const ask = await at.kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
+  const ask = await at.kernel.reading(async tx => {
+    // A28: the body took its time: who asks still stands, or nothing is run.
+    await stillStands(tx, asker);
+    return askConfigOf(tx, ran.entry, ran.version);
+  });
   const outcome = await at.flows.run(
     {
       digest: ran.digest,

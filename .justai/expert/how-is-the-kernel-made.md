@@ -75,7 +75,7 @@ queries:
   - "durability full normal"
   - "wait option"
   - "explain query plan"
-  - "LOOK_AT_MOST ASK_AT_MOST"
+  - "LOOK_AT_MOST LIST_LOOK_AT_MOST ASK_AT_MOST"
   - "the first page of the store file, user_version"
 
   # Imperative/task forms
@@ -264,7 +264,7 @@ it when it is first needed, and where there is none, nothing is asked of a syste
 Listing as a user does step 1 once for the parent, then looks at the children a portion at
 a time in the order of their names, without their docs, finds which of them have a list of
 their own in one more search, and asks each list once. It stops when the page is full,
-after looking at 10,000 children (`LOOK_AT_MOST`, P11), or when the next list would take
+after looking at 2,000 children (`LIST_LOOK_AT_MOST`, P11), or when the next list would take
 it over 10,000 grants to groups asked (`ASK_AT_MOST`, P14: a list is asked whole or not at
 all), and says where to go on: one answer does a bounded amount of work, whatever the
 folder holds. What it reads of grants is bounded too: a grant is at most a kibibyte (P15). What is shown is read whole at the end, sixteen atoms at a
@@ -275,7 +275,7 @@ A subtree as a user (P20) walks the range of paths below the atom in the same wa
 portion at a time and without docs. Each atom inherits what governs the atom it is in,
 remembered for the atoms already shown; an atom that is not shown makes the next look begin
 after everything below it, so a large part that is hidden is not looked into again. What a
-look has already read of it is passed over, and counts against the ten thousand: with large
+look has already read of it is passed over, and counts against the two thousand: with large
 pages, a subtree with much that is hidden can take a few more answers. The bounds are those
 of listing children. With a second permission (P19), each
 list is asked that too, once, from the same count.

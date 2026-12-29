@@ -19,6 +19,7 @@ import { AGENT, AGENTS_AT_MOST, agentOf, agentsOf, NEW_HOLDS, namedBy, ownerFold
 import type { AgentReads } from "./reads";
 import { stopAgent } from "./stop";
 import { type AgentSpec, atomsOf, descriptionOf, nameOf, newAgentSpec, ownerHolds, permissionsOf, untilOf, widens } from "./spec";
+import { stillStands } from "../store/standing";
 
 const FIRST_KEY_DAYS = 90;
 
@@ -209,6 +210,7 @@ export const changeOwnAgent = (gate: Gate, clock: () => number = () => Date.now(
   if (wider) await proven(gate, req, asker.user, body);
   // Outermost tx has `ws.by === null` so `stoppedIfLapsed` writes by nobody (C3, AG11), while owner's own update passes `asker.user`.
   const agent = await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     const now = clock();
     // AG11: an agent whose time ended is stopped, by nobody, with all its keys and waiting held calls, before anything else changes it.
     const agent = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user, now);

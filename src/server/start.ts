@@ -46,6 +46,7 @@ import { atomRoutes } from "./atoms";
 import { binRoutes, purgeExpiredBinOnStart } from "./bin";
 import { changeRoutes } from "./changes";
 import { openCopyGuard } from "./copy";
+import { ListingGate, listingGateConcurrency } from "./list-gate";
 import { openStartingServer, prepareSocket, serve, type Log, type Routes, type ServeOptions, type Serving, type StartingServer } from "./serve";
 import { ownNames, type StartSettings } from "./settings";
 import { namesOf } from "./gateway/names";
@@ -136,6 +137,8 @@ export interface Started extends Serving {
   processLedger: ProcessLedger;
   /** PT2, DI14: OS process tree follower (0 timers at idle). */
   treeFollower: TreeFollower;
+  /** W24: shared per-user listing fairness gate. */
+  listGate: ListingGate;
 }
 
 /**
@@ -171,6 +174,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   agentTrail?: { limits?: AgentTrailLimits; readsFlushMs?: number };
   /** For tests: #297 Bin per-owner entry/byte quota overrides. */
   binLimits?: BinLimits;
+  /** For tests: injected listing fairness gate (W24). */
+  listGate?: ListingGate;
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
   seed?: Snapshot;
   /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
@@ -490,6 +495,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const searchRate = new SearchRate(options.flows?.now);
     // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
     const copyGuard = openCopyGuard();
+    // Per-person listing fairness gate shared by HTTP listings, search, and MCP.
+    const listGate = options.listGate ?? new ListingGate({ concurrency: listingGateConcurrency(pgStore) });
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const baseShell = await shellOf();
     const shell =
@@ -502,12 +509,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
           }
         : baseShell;
     const routes = merged(
-      atomRoutes(kernel, asking, agentReads),
+      atomRoutes(kernel, asking, agentReads, listGate),
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log, copyGuard, options.binLimits, openedTracker),
       binRoutes({ kernel, askerOf: asking, gateway, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       draftRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       signInRoutes(gate, asking),
-      yourRoutes(gate, asking),
+      yourRoutes(gate, asking, listGate),
       agentRoutes(gate, clock, gateway, agentReads),
       heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls, agentTrailLimits: options.agentTrail?.limits, binLimits: options.binLimits }),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker), log),
@@ -562,7 +569,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock, opened: openedTracker }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
-      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads),
+      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads, listGate),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
@@ -607,6 +614,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       agentReads,
       agentTrailLimits: options.agentTrail?.limits,
       copyGuard,
+      listGate,
       binLimits: options.binLimits,
       ...options.mcp,
     });
@@ -678,6 +686,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       notifications,
       processLedger,
       treeFollower,
+      listGate,
       async stop() {
         // CL14, TR13, RN18, SR5, DI9: flip `/health/ready` and `/health` to `503` IMMEDIATELY,
         // stop claiming new trigger firings & waiting-run legs, close WS (1001) & MCP SSE,

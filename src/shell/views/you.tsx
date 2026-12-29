@@ -5,6 +5,7 @@
 import { signal } from "@preact/signals";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { go, replaceView, up } from "../address";
+import { visibleChars } from "../../shared/shown";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS, isExpiringWithinDays } from "../agent-words";
@@ -698,7 +699,16 @@ function YouPlaces() {
   const agentsLoading = agents === null && agentsErr === null;
   const agentsFailed = agents === null && agentsErr !== null;
 
-  const accountLine = user ? (user.admin ? `${asShown(user.name)}, an administrator` : asShown(user.name)) : "";
+  const hasVisibleName = Boolean(user && visibleChars(user.name));
+  const accountLine = user
+    ? hasVisibleName
+      ? user.admin
+        ? `${asShown(user.name)}, an administrator`
+        : asShown(user.name)
+      : user.admin
+        ? "An administrator"
+        : "You"
+    : "";
 
   const entries: ListDetailEntry<YouEntryId>[] = [
     {
@@ -713,7 +723,7 @@ function YouPlaces() {
             <Avatar name={user?.name} />
             <div class="you-identity-text">
               <p class="you-name">
-                <bdi dir="auto">{plainShown(user?.name ?? "")}</bdi>
+                <bdi dir="auto">{hasVisibleName ? plainShown(user!.name) : "You"}</bdi>
               </p>
               {user?.admin ? <p class="you-meta">Administrator</p> : null}
               {providerEmails.map(email => (

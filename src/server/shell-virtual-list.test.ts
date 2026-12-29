@@ -405,6 +405,9 @@ describe("VirtualList scroll anchoring (LV6)", () => {
     const folderId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "changed-order", type: "atom.folder" } })).body.id as Id;
     const files: Array<{ id: Id; name: string }> = [];
     for (let i = 1; i <= 40; i++) {
+      // Two made in one millisecond stand by name, and the test names the newest: the last one gets a time of its own.
+      const before = Date.now();
+      if (i === 40) await waitFor(() => Promise.resolve(Date.now() > before), Boolean, 5000, "clock crossed 1 ms");
       const name = `M${String(i).padStart(2, "0")}.md`;
       const id = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderId, doc: { name, type: "atom.file.markdown", text: `${name}\n` } })).body.id as Id;
       files.push({ id, name });
@@ -420,7 +423,8 @@ describe("VirtualList scroll anchoring (LV6)", () => {
 
       // Switch to Changed order (newest first).
       await p.evaluate(`[...document.querySelectorAll('.list-col-btn')].find(b => b.textContent?.startsWith("Changed")).click()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.list-col-btn')].some(b => b.textContent?.includes("Changed ↓"))`), Boolean, 5000, "Changed desc active");
+      // The heading says the order before its rows come, and their coming takes the list to the top: wait for the newest row first.
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.list-col-btn')].some(b => b.textContent?.includes("Changed ↓")) && document.querySelector('.atoms-list-grid [data-live-id="${files.at(-1)!.id}"]')?.getAttribute("aria-rowindex") === "2"`), Boolean, 5000, "Changed desc active and drawn");
 
       // Scroll down past top in List and pick the top visible row (movedId) and its neighbour (keepId).
       await p.evaluate(`(() => {

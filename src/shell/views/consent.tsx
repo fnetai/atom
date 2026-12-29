@@ -2,6 +2,7 @@
 // not at all. It is the shell's, never the app's frame's.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { nameOrUntitled } from "../../shared/shown";
 import { asShown } from "../announce";
 import { nameOf } from "../names";
 import { openIn, refuseOpening } from "../opening";
@@ -142,7 +143,7 @@ export function Consent({
 
   // MK13: a name is someone's text; it never turns or joins the words that say how far the yes reaches.
   const parentLabel = parent ? asShown(nameOf(parent)) : "";
-  const atomLabel = asShown(atom.name);
+  const atomLabel = asShown(nameOrUntitled(atom.name));
   const isMyAtomsParent = parent !== undefined && parent.id === me.value?.directory;
   const parts: string[] = [];
   if (addedGrants && addedGrants.length > 0) {

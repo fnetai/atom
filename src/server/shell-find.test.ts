@@ -9,10 +9,11 @@ import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, pressFindKey, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, goOffline, goOnline, holdTimers, nextFrames, openChrome, pressFindKey, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -66,7 +67,7 @@ const key = (k: string, opts: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?:
 beforeAll(async () => {
   if (chrome === null) return;
   atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
-    askedBy: tested as unknown as (req: Request) => Asker,
+    askedBy: standingAskers(() => atom!.kernel, tested),
     askedOnHost: tested as unknown as (req: Request) => Asker,
   });
   origin = `http://localhost:${atom.port}`;
@@ -466,8 +467,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(kept.stored.split("\n").filter(line => line !== "" && !line.startsWith("atom.side-bar="))).toEqual([]);
 
     // Offline search shows failure banner once with Try again while still matching local places; Try again recovers online.
-    await page!.send("Network.enable");
-    await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await goOffline(page!);
     try {
       await page!.evaluate(`document.querySelector(".side-search").click()`);
       expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
@@ -475,7 +475,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       expect(await page!.until(`document.querySelector(".find-box .banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!!document.querySelector(".find-box .banner-action")`)).toBe(true);
     } finally {
-      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page!);
     }
     expect(await page!.press("Try again")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report") && !document.querySelector(".find-box .banner")`)).toBe(true);

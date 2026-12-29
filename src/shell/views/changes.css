@@ -23,7 +23,21 @@
   white-space: nowrap;
   max-width: 100%;
 }
+.move-heading:focus,
+.move-heading:focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  .move-heading:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--space-1);
+    border-radius: var(--radius-small);
+  }
+}
 .move-none {
   margin: 0;
   color: var(--soft);
+}
+.sheet-body .atoms-more {
+  padding-inline: 0;
 }

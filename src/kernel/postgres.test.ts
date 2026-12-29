@@ -2234,7 +2234,9 @@ try {
         const p4Full = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth" });
         const p4Cut = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth", maxVisited: 6 });
         expect(p4Cut.truncated).toBe(true);
-        expect(p4Cut.places.map(p => p.id)).toEqual(p4Full.places.slice(0, p4Cut.places.length).map(p => p.id));
+        // maxVisited counts visible rows only and keeps every row already read (no rollback).
+        expect(p4Cut.places.map(p => p.id)).toEqual(p4Full.places.slice(0, 6).map(p => p.id));
+        expect(p4Cut.places.length).toBe(6);
 
         // Stale sort_key across >100 mostly hidden children preserves in-page cursorKey (both childrenAs and childrenAsLight).
         const limUser = await k.create({ parent_id: (await k.byUrn("users"))!.id, doc: { name: "pg-limited", type: "atom.user" } }, rootUser);
@@ -2293,4 +2295,405 @@ try {
       }
     });
   });
+
+  test("FL12: scanPlacesAs two-bound walks, random-tree parity, search bounds, and keyset search EXPLAIN plans", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { durability: "normal" });
+      let closedK = false;
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+        const rootUser = (await k.byUrn("user/root"))!.id;
+        const usersDir = (await k.byUrn("users"))!.id;
+        const permsDir = (await k.byUrn("permissions"))!.id;
+        const rolesDir = (await k.byUrn("roles"))!.id;
+        const rbacDir = (await k.byUrn("rbac"))!.id;
+        const pGet = (await k.child(permsDir, "atom.get"))!;
+        const pList = (await k.child(permsDir, "atom.list"))!;
+        const readerRole = await k.create({ parent_id: rolesDir, doc: { name: "pg-p2-reader", type: "atom.role", system: true } }, rootUser);
+        await k.create({ parent_id: readerRole.id, doc: { name: pGet.id, type: "atom.role.permission", system: true } }, rootUser);
+        await k.create({ parent_id: readerRole.id, doc: { name: pList.id, type: "atom.role.permission", system: true } }, rootUser);
+        const alice = (await k.create({ parent_id: usersDir, doc: { name: "pg-p2-alice", type: "atom.user" } }, rootUser)).id;
+
+        const allowOnly = async (atomId: Id, userId: Id) => {
+          const list = await k.create({ parent_id: rbacDir, doc: { name: atomId, type: "atom.rbac" } }, rootUser);
+          await k.create({ parent_id: list.id, doc: { name: userId, type: "atom.rbac.user", role_id: readerRole.id } }, rootUser);
+        };
+
+        // 1) Breadth parent rollback: unfinished parent drops partial children regardless of hidden siblings.
+        const bRoot = await k.create({ parent_id: null, doc: { name: "PgBreadthRoll", type: "atom.folder" } }, rootUser);
+        await allowOnly(bRoot.id, alice);
+        const bClean = await k.create({ parent_id: bRoot.id, doc: { name: "a-clean", type: "atom.folder" } }, rootUser);
+        const bCrowded = await k.create({ parent_id: bRoot.id, doc: { name: "b-crowded", type: "atom.folder" } }, rootUser);
+        await k.create({ parent_id: bClean.id, doc: { name: "ok-1", type: "atom" } }, rootUser);
+        await k.create({ parent_id: bCrowded.id, doc: { name: "01-vis", type: "atom" } }, rootUser);
+        for (let i = 0; i < 4; i++) {
+          const hid = await k.create({ parent_id: bCrowded.id, doc: { name: `02-hid-${i}`, type: "atom" } }, rootUser);
+          await k.create({ parent_id: rbacDir, doc: { name: hid.id, type: "atom.rbac" } }, rootUser);
+        }
+        const bCut = await k.scanPlacesAs(alice, bRoot.id, { permission: "atom.get", order: "breadth", maxHidden: 3 });
+        expect(bCut.truncated).toBe(true);
+        expect(bCut.places.map(p => p.name)).toEqual(["a-clean", "b-crowded", "ok-1"]);
+
+        // 2) Path parent rollback: unfinished parent drops partial children on tight maxHidden.
+        const pRoot = await k.create({ parent_id: null, doc: { name: "PgPathRoll", type: "atom.folder" } }, rootUser);
+        await allowOnly(pRoot.id, alice);
+        const pGood = await k.create({ parent_id: pRoot.id, doc: { name: "a-good", type: "atom.folder" } }, rootUser);
+        await k.create({ parent_id: pGood.id, doc: { name: "g1", type: "atom" } }, rootUser);
+        await k.create({ parent_id: pGood.id, doc: { name: "g2", type: "atom" } }, rootUser);
+        const pCrowded = await k.create({ parent_id: pRoot.id, doc: { name: "b-crowded", type: "atom.folder" } }, rootUser);
+        await k.create({ parent_id: pCrowded.id, doc: { name: "c-vis", type: "atom" } }, rootUser);
+        for (let i = 0; i < 6; i++) {
+          const h = await k.create({ parent_id: pCrowded.id, doc: { name: `c-more-${i}`, type: "atom" } }, rootUser);
+          await k.create({ parent_id: rbacDir, doc: { name: h.id, type: "atom.rbac" } }, rootUser);
+        }
+        const pCut = await k.scanPlacesAs(alice, pRoot.id, { permission: "atom.get", order: "path", maxHidden: 3 });
+        expect(pCut.truncated).toBe(true);
+        expect(pCut.places.map(p => p.name)).not.toContain("c-vis");
+
+        // 2b) FL12: 1,500 visible (limit 100 & 1,000), 150 visible among 1,000 hidden, >2,000 hidden with kept hasChildren,
+        // and path rollback keeping finished subfolders when nearest shown ancestor is top.
+        const flat1500 = await k.create({ parent_id: null, doc: { name: "PgFlat1500", type: "atom.folder" } }, rootUser);
+        await allowOnly(flat1500.id, alice);
+        for (let s = 0; s < 1500; s += 500) {
+          await k.transaction(async tx => {
+            for (let i = s; i < s + 500; i++) {
+              await tx.create({ parent_id: flat1500.id, doc: { name: `pf-${String(i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+            }
+          });
+        }
+        const pgB100 = await k.scanPlacesAs(alice, flat1500.id, { permission: "atom.list", order: "breadth", limit: 100, maxVisited: 1000 });
+        expect([pgB100.places.length, pgB100.truncated]).toEqual([100, true]);
+        const pgB1000 = await k.scanPlacesAs(alice, flat1500.id, { permission: "atom.list", order: "breadth", limit: 1000, maxVisited: 1000 });
+        expect([pgB1000.places.length, pgB1000.truncated]).toEqual([1000, true]);
+        const pgP1000 = await k.scanPlacesAs(alice, flat1500.id, { permission: "atom.list", order: "path", limit: 1000, maxVisited: 1000 });
+        expect([pgP1000.places.length, pgP1000.truncated]).toEqual([1000, true]);
+
+        const mix150 = await k.create({ parent_id: null, doc: { name: "PgMix150", type: "atom.folder" } }, rootUser);
+        await allowOnly(mix150.id, alice);
+        for (let s = 0; s < 1000; s += 500) {
+          await k.transaction(async tx => {
+            for (let i = s; i < s + 500; i++) {
+              const h = await tx.create({ parent_id: mix150.id, doc: { name: `0-h-${String(i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+              await tx.create({ parent_id: rbacDir, doc: { name: h.id, type: "atom.rbac" } }, rootUser);
+            }
+          });
+        }
+        await k.transaction(async tx => {
+          for (let i = 0; i < 150; i++) {
+            await tx.create({ parent_id: mix150.id, doc: { name: `1-v-${String(i).padStart(3, "0")}`, type: "atom" } }, rootUser);
+          }
+        });
+        const pgMixB = await k.scanPlacesAs(alice, mix150.id, { permission: "atom.list", order: "breadth", limit: 1000, maxVisited: 1000, probeChildren: true });
+        expect([pgMixB.places.length, pgMixB.truncated]).toEqual([150, false]);
+
+        const overOuter = await k.create({ parent_id: null, doc: { name: "PgOver2k", type: "atom.folder" } }, rootUser);
+        await allowOnly(overOuter.id, alice);
+        const overSub = await k.create({ parent_id: overOuter.id, doc: { name: "over-sub", type: "atom.folder" } }, rootUser);
+        await k.create({ parent_id: overSub.id, doc: { name: "0-shown", type: "atom" } }, rootUser);
+        for (let s = 0; s < 2005; s += 500) {
+          const end = Math.min(2005, s + 500);
+          await k.transaction(async tx => {
+            for (let i = s; i < end; i++) {
+              const h = await tx.create({ parent_id: overSub.id, doc: { name: `1-h-${String(i).padStart(4, "0")}`, type: "atom" } }, rootUser);
+              await tx.create({ parent_id: rbacDir, doc: { name: h.id, type: "atom.rbac" } }, rootUser);
+            }
+          });
+        }
+        const pgOverB = await k.scanPlacesAs(alice, overOuter.id, { permission: "atom.list", order: "breadth", limit: 1000, maxVisited: 1000, probeChildren: true });
+        expect(pgOverB.truncated).toBe(true);
+        expect(pgOverB.places.map(p => p.id)).toEqual([overSub.id]);
+        expect(pgOverB.hasChildren.has(overSub.id)).toBe(true);
+
+        const topMix = await k.create({ parent_id: null, doc: { name: "PgTopMix", type: "atom.folder" } }, rootUser);
+        await allowOnly(topMix.id, alice);
+        const madeKids: Awaited<ReturnType<typeof k.create>>[] = [];
+        await k.transaction(async tx => {
+          for (let i = 0; i < 15; i++) {
+            madeKids.push(await tx.create({ parent_id: topMix.id, doc: { name: `pkid-${i}`, type: "atom.folder" } }, rootUser));
+          }
+        });
+        madeKids.sort((a, b) => (a.id < b.id ? -1 : 1));
+        const doneSub = madeKids[0]!;
+        const doneLeaf = await k.create({ parent_id: doneSub.id, doc: { name: "done-leaf", type: "atom" } }, rootUser);
+        const directFile = madeKids[1]!;
+        await k.transaction(async tx => {
+          for (let i = 2; i < madeKids.length; i++) {
+            await tx.create({ parent_id: rbacDir, doc: { name: madeKids[i]!.id, type: "atom.rbac" } }, rootUser);
+          }
+        });
+        const pgTopCut = await k.scanPlacesAs(alice, topMix.id, { permission: "atom.list", order: "path", maxHidden: 10 });
+        expect(pgTopCut.truncated).toBe(true);
+        const pgKept = new Set(pgTopCut.places.map(p => p.id));
+        expect(pgKept.has(doneLeaf.id)).toBe(true);
+        expect(pgKept.has(doneSub.id)).toBe(true);
+        expect(pgKept.has(directFile.id)).toBe(false);
+
+        const nestedTop = await k.create({ parent_id: null, doc: { name: "PgNestedHidden", type: "atom.folder" } }, rootUser);
+        await allowOnly(nestedTop.id, alice);
+        const visSub = await k.create({ parent_id: nestedTop.id, doc: { name: "vis-sub", type: "atom.folder" } }, rootUser);
+        const visKids: Awaited<ReturnType<typeof k.create>>[] = [];
+        await k.transaction(async tx => {
+          for (let i = 0; i < 14; i++) {
+            visKids.push(await tx.create({ parent_id: visSub.id, doc: { name: `pvk-${i}`, type: "atom.folder" } }, rootUser));
+          }
+        });
+        visKids.sort((a, b) => (a.id < b.id ? -1 : 1));
+        const visFirstLeaf = visKids[0]!;
+        await k.transaction(async tx => {
+          for (let i = 1; i < visKids.length; i++) {
+            await tx.create({ parent_id: rbacDir, doc: { name: visKids[i]!.id, type: "atom.rbac" } }, rootUser);
+          }
+        });
+        const pgNestedCut = await k.scanPlacesAs(alice, nestedTop.id, { permission: "atom.list", order: "path", maxHidden: 10 });
+        expect(pgNestedCut.truncated).toBe(true);
+        expect(pgNestedCut.places.map(p => p.id)).toEqual([visSub.id]);
+        expect(pgNestedCut.places.some(p => p.id === visFirstLeaf.id)).toBe(false);
+
+        // 2c) FL12: deterministic small random-tree parity comparing SQLite and PostgreSQL with identical IDs/paths across both orders.
+        const parityDir = mkdtempSync(join(tmpdir(), "pg-parity-"));
+        const paritySqlite = join(parityDir, "parity.db");
+        const parityNdjson = join(parityDir, "parity.ndjson");
+        const parityUrlFile = join(parityDir, "pg.url");
+        const parityProfileEnv: ProfileEnv = { env: { HOME: parityDir }, platform: process.platform, channel: "stable" };
+        const parityDb = await createTempDatabase(PG_URL);
+        let sqRead: Awaited<ReturnType<typeof Kernel.open>> | null = null;
+        let pgRead: Awaited<ReturnType<typeof Kernel.open>> | null = null;
+        try {
+          writeFileSync(parityUrlFile, `${parityDb.url}\n`, { mode: 0o600 });
+          chmodSync(parityUrlFile, 0o600);
+          const sq = await Kernel.open(paritySqlite);
+          let sqAlice: Id;
+          let sqTopId: Id;
+          try {
+            await loadSnapshot(asModel(sq), await readSnapshot(seedFile));
+            const sqRoot = (await sq.byUrn("user/root"))!.id;
+            const sqRbac = (await sq.byUrn("rbac"))!.id;
+            const sqRole = (await sq.byUrn("role/owner"))!.id;
+            sqAlice = (await sq.create({ parent_id: (await sq.byUrn("users"))!.id, doc: { name: "parity-alice", type: "atom.user" } }, sqRoot)).id;
+            const sqTop = await sq.create({ parent_id: null, doc: { name: "ParityTop", type: "atom.folder" } }, sqRoot);
+            sqTopId = sqTop.id;
+            const sqList = await sq.create({ parent_id: sqRbac, doc: { name: sqTop.id, type: "atom.rbac" } }, sqRoot);
+            await sq.create({ parent_id: sqList.id, doc: { name: sqAlice, type: "atom.rbac.user", role_id: sqRole } }, sqRoot);
+            let seed = 42;
+            const nextRand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+            const sqFolders: Id[] = [sqTop.id];
+            for (let i = 0; i < 45; i++) {
+              const pIdx = Math.floor(nextRand() * sqFolders.length);
+              const isDir = nextRand() < 0.35;
+              const isHidden = nextRand() < 0.45;
+              const nm = `${isDir ? "d" : "f"}-${String(i).padStart(2, "0")}`;
+              const doc = { name: nm, type: isDir ? "atom.folder" : "atom" };
+              const sMade = await sq.create({ parent_id: sqFolders[pIdx]!, doc }, sqRoot);
+              if (isHidden) {
+                await sq.create({ parent_id: sqRbac, doc: { name: sMade.id, type: "atom.rbac" } }, sqRoot);
+              }
+              if (isDir) sqFolders.push(sMade.id);
+            }
+          } finally {
+            await sq.close();
+          }
+
+          await exportStore({ store: paritySqlite, out: parityNdjson, env: {}, profileEnv: parityProfileEnv });
+          await importStore({ inPath: parityNdjson, env: { AVIOOS_STORE_FILE: parityUrlFile }, profileEnv: parityProfileEnv });
+
+          sqRead = await Kernel.open(paritySqlite);
+          pgRead = await Kernel.open(parityDb.url);
+          for (const order of ["breadth", "path"] as const) {
+            for (const mv of [3, 6, 12, 30]) {
+              for (const mh of [2, 5, 12]) {
+                const sr = await sqRead.scanPlacesAs(sqAlice, sqTopId, { permission: "atom.get", order, maxVisited: mv, maxHidden: mh, probeChildren: order === "breadth" });
+                const pr = await pgRead.scanPlacesAs(sqAlice, sqTopId, { permission: "atom.get", order, maxVisited: mv, maxHidden: mh, probeChildren: order === "breadth" });
+                expect([order, mv, mh, pr.truncated, pr.places.map(p => p.id), pr.places.map(p => p.name)]).toEqual([order, mv, mh, sr.truncated, sr.places.map(p => p.id), sr.places.map(p => p.name)]);
+              }
+            }
+          }
+        } finally {
+          if (pgRead) await pgRead.close();
+          if (sqRead) await sqRead.close();
+          await parityDb.drop();
+          rmSync(parityDir, { recursive: true, force: true });
+        }
+
+        // 3) Search bounds: 1,000 visible matches, 2,000 index rows.
+        const hidBox = await k.create({ parent_id: null, doc: { name: "PgHidBox", type: "atom.folder" } }, rootUser);
+        const visBox = await k.create({ parent_id: null, doc: { name: "PgVisBox", type: "atom.folder" } }, rootUser);
+        await allowOnly(hidBox.id, rootUser);
+        await allowOnly(visBox.id, alice);
+        // Add 1,001 visible filler text atoms so search takes the keyset index path and atom_text has selective terms.
+        for (let batch = 0; batch < 11; batch++) {
+          await k.transaction(async tx => {
+            const count = batch === 10 ? 5 : 100;
+            for (let i = 0; i < count; i++) {
+              await tx.create({ parent_id: visBox.id, doc: { name: `fill-${batch}-${i}`, type: "atom.file.text", text: "ordinary filler document" } });
+            }
+          }, rootUser);
+        }
+        for (let i = 0; i < 3; i++) {
+          await k.create({ parent_id: visBox.id, doc: { name: `rare-${i}`, type: "atom.file.text", text: "rareprobe selective body" } }, rootUser);
+        }
+        for (let batch = 0; batch < 11; batch++) {
+          await k.transaction(async tx => {
+            const count = batch === 10 ? 5 : 100;
+            for (let i = 0; i < count; i++) {
+              await tx.create({ parent_id: hidBox.id, doc: { name: `visprobe-${batch}-${i}`, type: "atom.file.text", text: "visprobe needle" } });
+            }
+          }, rootUser);
+        }
+        const visMatch = await k.create({ parent_id: visBox.id, doc: { name: "visprobe-found", type: "atom.file.text", text: "visprobe needle" } }, rootUser);
+        const visRes = await k.findAs(alice, "atom.get", "visprobe", 20);
+        expect(visRes.atoms.map(a => a.id)).toEqual([visMatch.id]);
+        // On the index road, 1,005 hidden matches across begins + word hit the shared 2,000 index-row bound.
+        expect(visRes.more).toBe(true);
+        const visTextRes = await k.findAs(alice, "atom.get", "visprobe", 20, undefined, undefined, "text");
+        expect(visTextRes.atoms.map(a => a.id)).toEqual([visMatch.id]);
+        expect(visTextRes.more).toBe(false);
+
+        const capBox = await k.create({ parent_id: null, doc: { name: "PgCapBox", type: "atom.folder" } }, rootUser);
+        await allowOnly(capBox.id, rootUser);
+        for (let batch = 0; batch < 3; batch++) {
+          await k.transaction(async tx => {
+            const count = batch === 2 ? 5 : 1000;
+            for (let i = 0; i < count; i++) {
+              await tx.create({ parent_id: capBox.id, doc: { name: `capprobe-${batch}-${i}`, type: "atom.file.text", text: "captext" } });
+            }
+          }, rootUser);
+        }
+        const capVisName = await k.create({ parent_id: visBox.id, doc: { name: "capprobe-!", type: "atom" } }, rootUser);
+        const capVisText = await k.create({ parent_id: visBox.id, doc: { name: "cap-unrelated-note", type: "atom.file.text", text: "captext" } }, rootUser);
+        const capRes = await k.findAs(alice, "atom.get", "capprobe", 20, undefined, undefined, "names");
+        expect(capRes.atoms.map(a => a.id)).toEqual([capVisName.id]);
+        expect(capRes.more).toBe(true);
+        const capTextRes = await k.findAs(alice, "atom.get", "captext", 20, undefined, undefined, "text");
+        expect(capTextRes.atoms.map(a => a.id)).toEqual([capVisText.id]);
+        expect(capTextRes.more).toBe(true);
+
+        // 3b) Adaptive path-walk batch step reads far fewer rows across closed folders, and maxVisited stops without limit.
+        const closedRoot = await k.create({ parent_id: null, doc: { name: "PgClosedWalk", type: "atom.folder" } }, rootUser);
+        await allowOnly(closedRoot.id, alice);
+        for (let f = 0; f < 25; f++) {
+          await k.transaction(async tx => {
+            for (let j = 0; j < 10; j++) {
+              const sub = await tx.create({ parent_id: closedRoot.id, doc: { name: `c-${String(f * 10 + j).padStart(3, "0")}`, type: "atom.folder" } });
+              await tx.create({ parent_id: rbacDir, doc: { name: sub.id, type: "atom.rbac", system: true } });
+              for (let c = 0; c < 100; c++) {
+                await tx.create({ parent_id: sub.id, doc: { name: `k-${c}`, type: "atom" } });
+              }
+            }
+          }, rootUser);
+        }
+        const visOnlyMax = await k.scanPlacesAs(alice, visBox.id, { permission: "atom.get", order: "path", maxVisited: 1000 });
+        expect(visOnlyMax.places.length).toBe(1000);
+        expect(visOnlyMax.truncated).toBe(true);
+        // Close k and reset stats so atom_ix_path idx_tup_read reflects ONLY this adaptive path walk.
+        await k.close();
+        closedK = true;
+        await raw`VACUUM ANALYZE atom, name_key, name_text, name_del, atom_text`;
+        await raw`SELECT pg_stat_reset()`;
+        for (let i = 0; i < 50; i++) {
+          const r = await raw`SELECT COALESCE(idx_tup_read, 0) AS n FROM pg_stat_user_indexes WHERE indexrelname = 'atom_ix_path'`;
+          if (Number(r[0]?.n ?? 0) === 0) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        const kWalk = await Kernel.open(url, { durability: "normal" });
+        let closedRes;
+        try {
+          closedRes = await kWalk.scanPlacesAs(alice, closedRoot.id, { permission: "atom.get", order: "path", maxHidden: 2000 });
+        } finally {
+          await kWalk.close();
+        }
+        expect(closedRes.places.length).toBe(0);
+        let idxTupRead = 0;
+        for (let i = 0; i < 50; i++) {
+          const r = await raw`SELECT COALESCE(idx_tup_read, 0) AS n FROM pg_stat_user_indexes WHERE indexrelname = 'atom_ix_path'`;
+          idxTupRead = Number(r[0]?.n ?? 0);
+          if (idxTupRead > 0) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(idxTupRead).toBeGreaterThan(200);
+        expect(idxTupRead).toBeLessThan(4000);
+
+        // 4) EXPLAIN (FORMAT JSON) for all 6 PG keyset search statements: index-backed, zero Seq Scan.
+        await raw`VACUUM ANALYZE atom, name_key, name_text, name_del, atom_text`;
+        const collectNodeTypes = (plan: Record<string, unknown>, out: string[] = []): string[] => {
+          if (typeof plan["Node Type"] === "string") out.push(plan["Node Type"]);
+          if (Array.isArray(plan.Plans)) {
+            for (const child of plan.Plans) collectNodeTypes(child as Record<string, unknown>, out);
+          }
+          return out;
+        };
+        const checkPlan = async (label: string, rows: Array<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }>) => {
+          const nodes = collectNodeTypes(rows[0]!["QUERY PLAN"][0]!.Plan);
+          expect(nodes.some(t => t.includes("Index")), `${label}: ${nodes.join(", ")}`).toBe(true);
+          expect(nodes, `${label}: ${nodes.join(", ")}`).not.toContain("Seq Scan");
+        };
+        await checkPlan(
+          "name_key equal",
+          await raw`
+            EXPLAIN (FORMAT JSON)
+            SELECT id FROM name_key
+            WHERE word = 2 AND key = 'visprobe' AND id > ''
+            ORDER BY id ASC LIMIT 257
+          `,
+        );
+        await checkPlan(
+          "name_key begins",
+          await raw`
+            EXPLAIN (FORMAT JSON)
+            SELECT key, id FROM name_key
+            WHERE word = 2 AND (key, id) > ('visprobe', '') AND key < ${"visprobe\u{10FFFF}"}
+            ORDER BY key ASC, id ASC LIMIT 257
+          `,
+        );
+        await checkPlan(
+          "name_key word",
+          await raw`
+            EXPLAIN (FORMAT JSON)
+            SELECT key, id FROM name_key
+            WHERE word = 3 AND (key, id) > ('visprobe', '') AND key < ${"visprobe\u{10FFFF}"}
+            ORDER BY key ASC, id ASC LIMIT 257
+          `,
+        );
+        await checkPlan(
+          "name_text holds",
+          await raw`
+            EXPLAIN (FORMAT JSON)
+            SELECT id FROM name_text
+            WHERE plain_trgm @> ${raw.array(["isp", "spr", "pro", "rob", "obe"], "TEXT")} AND strpos(plain, 'isprobe') > 0 AND id > ''
+            ORDER BY id ASC LIMIT 257
+          `,
+        );
+        await checkPlan(
+          "atom_text text",
+          await raw`
+            EXPLAIN (FORMAT JSON)
+            SELECT id, seq::text AS seq FROM atom_text
+            WHERE tsv @@ 'rareprobe'::tsquery AND seq < 999999999::bigint
+            ORDER BY atom_text.seq DESC LIMIT 257
+          `,
+        );
+        const textPlanText = (
+          await raw<{ "QUERY PLAN": string }[]>`
+            EXPLAIN (FORMAT TEXT)
+            SELECT id, seq::text AS seq FROM atom_text
+            WHERE tsv @@ 'rareprobe'::tsquery AND seq < 999999999::bigint
+            ORDER BY atom_text.seq DESC LIMIT 257
+          `
+        ).map(r => r["QUERY PLAN"]).join("\n");
+        expect(textPlanText).not.toContain("(seq)::text");
+        await checkPlan(
+          "name_del near",
+          await raw`
+            EXPLAIN (FORMAT JSON)
+            SELECT id FROM name_del
+            WHERE del = 'isprobe' AND id > ''
+            ORDER BY id ASC LIMIT 257
+          `,
+        );
+      } finally {
+        await raw.close();
+        if (!closedK) await k.close();
+      }
+    });
+  }, 60_000);
 });

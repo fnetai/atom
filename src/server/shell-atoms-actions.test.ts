@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, holdTimers, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -2438,12 +2438,23 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(mdRes.status).toBe(201);
       const mdId = mdRes.body!.id as Id;
       expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${mdId}`)).status).toBe(200);
+      // Invisible name ("\u2800") in a rendered Bin row shows "Untitled" (UX9).
+      const invisRes = await apiAs(rootToken, "POST", "/api/v1/atoms", {
+        parent_id: w.work,
+        doc: { name: "\u2800", type: "atom.file.text", text: "blank name" },
+      });
+      expect(invisRes.status).toBe(201);
+      const invisId = invisRes.body!.id as Id;
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${invisId}`)).status).toBe(200);
 
       // Bin row markdown icon uses --icon-md (.atom-kind-markdown), not accent override.
       await page!.go(`${origin}/atoms/bin`);
       expect(await page!.until(`document.body.innerText.includes("bin-kind.md")`)).toBe(true);
+      const binRowLabels = await page!.evaluate<string[]>(`[...document.querySelectorAll(".atoms-bin-row-main")].map(el => el.textContent?.trim() ?? "")`);
+      expect(binRowLabels.some(t => t.includes("Untitled"))).toBe(true);
       const binIcon = await page!.evaluate<{ hasMd: boolean; color: string }>(`(() => {
-        const icon = document.querySelector(".atoms-bin-row-main .atom-kind-icon");
+        const row = [...document.querySelectorAll(".atoms-bin-row-main")].find(el => el.textContent?.includes("bin-kind.md"));
+        const icon = row?.querySelector(".atom-kind-icon");
         return { hasMd: Boolean(icon?.classList.contains("atom-kind-markdown")), color: icon ? getComputedStyle(icon).color : "" };
       })()`);
       expect(binIcon.hasMd).toBe(true);
@@ -2500,5 +2511,269 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
       await expectFocus(page!, `Boolean(document.activeElement?.textContent?.includes("rename-target.md"))`);
     });
+  }, 60_000);
+
+  test("MK7: Bin restore, permanent delete, and empty actions held across sign-out announce and draw nothing", async () => {
+    await withWorkFolder({}, async w => {
+      for (const nm of ["held-restore.md", "held-del.md", "held-empty.md"]) {
+        const made = await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: nm, type: "atom.file.markdown", text: nm } });
+        expect(made.status).toBe(201);
+        const del = await apiAs(rootToken, "DELETE", `/api/v1/atoms/${made.body!.id}?bin=required`);
+        expect(del.status).toBe(200);
+      }
+      try {
+        for (const kind of ["restore", "delete", "empty"] as const) {
+          const fresh = await makeSession(atom!.kernel, rootId, "password");
+          await setEnv(1280, 800, false);
+          await signInAs(fresh.token);
+          await page!.go(`${origin}/atoms/bin`);
+          expect(await page!.until(`document.querySelectorAll(".atoms-bin-row").length >= 1`)).toBe(true);
+
+          await page!.evaluate(`(() => {
+            window.__heldBin = null;
+            window.__origBinFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              const path = new URL(url, location.origin).pathname;
+              const method = (init?.method ?? "GET").toUpperCase();
+              const match =
+                (${JSON.stringify(kind)} === "restore" && method === "POST" && path.endsWith("/restore")) ||
+                (${JSON.stringify(kind)} === "delete" && method === "DELETE" && path.startsWith("/api/v1/me/bin/")) ||
+                (${JSON.stringify(kind)} === "empty" && method === "DELETE" && path === "/api/v1/me/bin");
+              if (match) {
+                return await new Promise(resolve => {
+                  window.__heldBin = resolve;
+                });
+              }
+              return window.__origBinFetch(input, init);
+            };
+          })()`);
+
+          try {
+            if (kind === "restore") {
+              expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-bin-row button")].find(b => b.textContent?.trim() === "Restore")`)).toBe(true);
+            } else if (kind === "delete") {
+              expect(await clickWhen(page!, `document.querySelector(".atoms-bin-row .atoms-bin-dots")`)).toBe(true);
+              expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="delete-permanent"]')`)).toBe(true);
+              expect(await clickWhen(page!, `[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent?.trim() === "Delete for good")`)).toBe(true);
+            } else {
+              expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Bin")`)).toBe(true);
+              expect(await clickWhen(page!, `[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent?.trim() === "Empty Bin")`)).toBe(true);
+            }
+            expect(await page!.until(`typeof window.__heldBin === "function"`)).toBe(true);
+
+            // Navigate to /you and sign out while the Bin request is still held in flight.
+            expect(await clickWhen(page!, `document.querySelector(".side-you")`)).toBe(true);
+            expect(await page!.until(`location.pathname === "/you" && document.querySelector(".you-sign-out button") !== null`)).toBe(true);
+            expect(await clickWhen(page!, `document.querySelector(".you-sign-out button")`)).toBe(true);
+            expect(await page!.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+
+            // Release the held Bin response with a 200 payload after sign-out.
+            await page!.evaluate(`(() => {
+              window.__heldBin(new Response(JSON.stringify({ atom: { id: "x1", name: "stale-after-out.md" }, deleted: "x1", deleted_entries: 1 }), { status: 200, headers: { "content-type": "application/json" } }));
+            })()`);
+            // Allow microtasks and animation frames from the stale response to settle before signing back in.
+            await nextFrames(page!, 4);
+
+            // Sign back in without reloading so any stale in-memory announcement would surface in .shell-said.
+            await showPasswordSignIn(page!);
+            await page!.evaluate(`(() => {
+              const set = (sel, val) => {
+                const el = document.querySelector(sel);
+                if (!el) throw new Error("Missing input: " + sel);
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, val);
+                el.dispatchEvent(new Event("input", { bubbles: true }));
+              };
+              set('.sign-in input[name="name"]', "admin@atom.test");
+              set('.sign-in input[name="password"]', ${JSON.stringify(ROOT_PASS)});
+              document.querySelector('.sign-in button[type="submit"]').click();
+            })()`);
+            expect(await page!.until(`document.querySelector(".shell-said") !== null`)).toBe(true);
+            const saidAfter = await page!.evaluate<string>(`document.querySelector(".shell-said")?.textContent?.trim() ?? ""`);
+            expect([kind, saidAfter]).toEqual([kind, ""]);
+          } finally {
+            await page!.evaluate(`if (window.__origBinFetch) { window.fetch = window.__origBinFetch; delete window.__origBinFetch; delete window.__heldBin; }`);
+          }
+        }
+      } finally {
+        await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+        await signInAs(rootToken);
+      }
+    });
+  }, 60_000);
+
+  test("MK6: MoveSheet and BatchMoveSheet share useFolderPages stepping (10 empty pages, Load more, Try again, No folders only at end, steady footer)", async () => {
+    await setEnv(1280, 800, false);
+    await signInAs(rootToken);
+    const parent = (await atom!.kernel.create({ parent_id: rootDirId, doc: { name: "MoveStepParent", type: "atom.folder" } })).id;
+    const f1 = (await atom!.kernel.create({ parent_id: parent, doc: { name: "m1.md", type: "atom.file.markdown", text: "1" } })).id;
+    const f2 = (await atom!.kernel.create({ parent_id: parent, doc: { name: "m2.md", type: "atom.file.markdown", text: "2" } })).id;
+    const moveFolder = (await atom!.kernel.create({ parent_id: parent, doc: { name: "MoveSelfDir", type: "atom.folder" } })).id;
+    const targetSub = (await atom!.kernel.create({ parent_id: parent, doc: { name: "TargetSub", type: "atom.folder" } })).id;
+    try {
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${parent}`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${f1}"]') !== null && document.querySelector('[data-live-id="${f2}"]') !== null && document.querySelector('[data-live-id="${moveFolder}"]') !== null`)).toBe(true);
+
+      await page!.evaluate(`(() => {
+        window.__mvMode = "emptyMore";
+        window.__mvCalls = 0;
+        window.__mvSelfFolder = ${JSON.stringify({ id: moveFolder, name: "MoveSelfDir", type: "atom.folder", parent_id: parent, has_children: false, updated_at: "2026-12-29T00:00:00.000Z" })};
+        window.__mvTargetFolder = ${JSON.stringify({ id: targetSub, name: "TargetSub", type: "atom.folder", parent_id: parent, has_children: false, updated_at: "2026-12-29T00:00:00.000Z" })};
+        window.__origMvFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const u = new URL(url, location.origin);
+          if (u.pathname === "/api/v1/atoms/${parent}/children" && u.searchParams.get("fields") === "light") {
+            window.__mvCalls++;
+            if (window.__mvMode === "emptyMore") {
+              return new Response(JSON.stringify({ atoms: [], next: "c-" + window.__mvCalls }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            if (window.__mvMode === "fail") {
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            if (window.__mvMode === "end") {
+              return new Response(JSON.stringify({ atoms: [], next: null }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            if (window.__mvMode === "forbid") {
+              return new Response(JSON.stringify({ error: "permission.denied" }), { status: 403, headers: { "content-type": "application/json" } });
+            }
+            if (window.__mvMode === "lastEmpty") {
+              if (window.__mvCalls <= 10) {
+                return new Response(JSON.stringify({ atoms: [], next: "c-" + window.__mvCalls }), { status: 200, headers: { "content-type": "application/json" } });
+              }
+              return new Response(JSON.stringify({ atoms: [], next: null }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            if (window.__mvMode === "disabledFirst") {
+              if (window.__mvCalls === 1) {
+                return new Response(JSON.stringify({ atoms: [window.__mvSelfFolder], next: "c-1" }), { status: 200, headers: { "content-type": "application/json" } });
+              }
+              return new Response(JSON.stringify({ atoms: [window.__mvTargetFolder], next: null }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            if (window.__mvHold) {
+              await new Promise(r => { window.__mvRelease = r; });
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+          }
+          return window.__origMvFetch(input, init);
+        };
+      })()`);
+
+      for (const sheetKind of ["single", "batch"] as const) {
+        await page!.evaluate(`window.__mvMode = "emptyMore"; window.__mvCalls = 0;`);
+        if (sheetKind === "single") {
+          expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("m1.md")).querySelector('.row-dots-btn, button[aria-label*="More"]')`)).toBe(true);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find(el => el.textContent?.includes("Move"))`)).toBe(true);
+        } else {
+          await page!.evaluate(`(() => {
+            const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("m1.md"));
+            const r2 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("m2.md"));
+            r1.click();
+            r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+          })()`);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-selection-bar button')].find(b => b.textContent?.trim() === "Move to…")`)).toBe(true);
+        }
+
+        // 10 empty pages -> "No folders found yet", Load more, non-empty .sheet-body (footer stays steady).
+        // MK12: Move sheets open with focus on Cancel rather than the heading.
+        expect(await page!.until(`document.querySelector('dialog[open]') !== null && window.__mvCalls === 10`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.textContent?.trim() === "Cancel"`, { label: `${sheetKind} Move sheet focuses Cancel on open` });
+        expect(await page!.until(`document.querySelector('dialog[open] .move-none')?.textContent?.includes("No folders found yet") === true`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.querySelector('dialog[open] .sheet-body')?.children.length > 0`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.querySelector('dialog[open]')?.innerText.includes("No folders in")`)).toBe(false);
+
+        // Failure on Load more -> Banner with Try again (never "No folders in"), full width inside the sheet.
+        await page!.evaluate(`window.__mvMode = "fail"`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] .atoms-more button')].find(b => b.textContent?.trim() === "Load more")`)).toBe(true);
+        expect(await page!.until(`[...document.querySelectorAll('dialog[open] .banner.failure button')].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.querySelector('dialog[open] .sheet-body')?.children.length > 0`)).toBe(true);
+        const widthDiff = await page!.evaluate<number>(`(() => {
+          const h = document.querySelector('dialog[open] .move-heading').getBoundingClientRect();
+          const b = document.querySelector('dialog[open] .sheet-body .atoms-more .banner.failure').getBoundingClientRect();
+          return Math.abs(b.left - h.left);
+        })()`);
+        expect(widthDiff).toBeLessThanOrEqual(2);
+
+        // Retrying keeps Banner + busy spinner and re-mounts the alert text inside dialog[open] on repeat failure.
+        await page!.evaluate(`(() => {
+          window.__beforeAlertSpan = document.querySelector('dialog[open] .banner.failure[role="alert"] .banner-text > span');
+          window.__mvMode = "hold";
+          window.__mvHold = true;
+        })()`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] .banner.failure button')].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('dialog[open] .banner.failure button')?.getAttribute("aria-busy") === "true"`)).toBe(true);
+        await page!.evaluate(`window.__mvHold = false; window.__mvRelease?.(); window.__mvMode = "fail";`);
+        expect(await page!.until(`(() => {
+          const s = document.querySelector('dialog[open] .banner.failure[role="alert"] .banner-text > span');
+          return s !== null && s !== window.__beforeAlertSpan && s.textContent?.trim().length > 0;
+        })()`)).toBe(true);
+
+        // 403 refusal shows Banner WITHOUT Try again.
+        await page!.evaluate(`window.__mvMode = "forbid"`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] .banner.failure button')].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('dialog[open] .banner.failure') !== null && document.querySelector('dialog[open] .banner.failure button') === null`)).toBe(true);
+
+        // Close sheet cleanly before next loop.
+        expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Cancel")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
+        if (sheetKind === "batch") {
+          await page!.evaluate(`document.querySelector('.atoms-selection-bar button[aria-label*="Clear"], .atoms-selection-bar button')?.click()`);
+        }
+        // Check MK6 focus on an empty final page via fresh open -> Load more -> end.
+        if (sheetKind === "single") {
+          await page!.evaluate(`window.__mvCalls = 0; window.__mvMode = "lastEmpty";`);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("m1.md")).querySelector('.row-dots-btn, button[aria-label*="More"]')`)).toBe(true);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find(el => el.textContent?.includes("Move"))`)).toBe(true);
+          expect(await page!.until(`window.__mvCalls === 10 && [...document.querySelectorAll('dialog[open] .atoms-more button')].some(b => b.textContent?.trim() === "Load more")`)).toBe(true);
+          // Focus Load more before pressing Enter so focus moves when the button unmounts on the final empty page.
+          await page!.evaluate(`[...document.querySelectorAll('dialog[open] .atoms-more button')].find(b => b.textContent?.trim() === "Load more")?.focus()`);
+          await expectFocus(page!, `document.activeElement?.textContent?.trim() === "Load more"`, { label: "Load more focused before Enter" });
+          await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+          await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          expect(await page!.until(`document.querySelector('dialog[open] .move-none')?.textContent?.includes("No folders in") === true`)).toBe(true);
+          await expectFocus(page!, `Boolean(document.activeElement?.classList.contains("move-heading"))`, { label: "MK6 focuses move-heading when Load more unmounts on final empty page" });
+          expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Cancel")`)).toBe(true);
+          expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
+
+          // MK6: Load more pressed the moment it is drawn, before the page has settled, still hands the focus on.
+          await page!.evaluate(`(() => {
+            window.__mvCalls = 0;
+            window.__mvMode = "lastEmpty";
+            const watching = new MutationObserver(() => {
+              const more = [...document.querySelectorAll('dialog[open] .atoms-more button')].find(b => b.textContent?.trim() === "Load more");
+              if (more === undefined) return;
+              watching.disconnect();
+              more.focus();
+              more.click();
+            });
+            watching.observe(document.body, { childList: true, subtree: true });
+          })()`);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("m1.md")).querySelector('.row-dots-btn, button[aria-label*="More"]')`)).toBe(true);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find(el => el.textContent?.includes("Move"))`)).toBe(true);
+          expect(await page!.until(`window.__mvCalls === 11 && document.querySelector('dialog[open] .move-none')?.textContent?.includes("No folders in") === true`)).toBe(true);
+          await expectFocus(page!, `Boolean(document.activeElement?.classList.contains("move-heading"))`, { label: "MK6 focuses move-heading when Load more is pressed as soon as it is drawn" });
+          expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Cancel")`)).toBe(true);
+          expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
+
+          // MK6: with a disabled "The one you are moving" row on page 1, Load more onto the final page focuses TargetSub.
+          await page!.evaluate(`window.__mvCalls = 0; window.__mvMode = "disabledFirst";`);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("MoveSelfDir")).querySelector('.row-dots-btn, button[aria-label*="More"]')`)).toBe(true);
+          expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find(el => el.textContent?.includes("Move"))`)).toBe(true);
+          expect(await page!.until(`document.querySelector('dialog[open] .row[aria-disabled="true"]') !== null && [...document.querySelectorAll('dialog[open] .atoms-more button')].some(b => b.textContent?.trim() === "Load more")`)).toBe(true);
+          await page!.evaluate(`[...document.querySelectorAll('dialog[open] .atoms-more button')].find(b => b.textContent?.trim() === "Load more")?.focus()`);
+          await expectFocus(page!, `document.activeElement?.textContent?.trim() === "Load more"`, { label: "Load more focused before Enter (disabled row)" });
+          await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+          await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          expect(await page!.until(`document.querySelector('dialog[open]')?.innerText.includes("TargetSub") === true`)).toBe(true);
+          await expectFocus(page!, `Boolean(document.activeElement?.matches("dialog[open] .row") && document.activeElement.textContent?.includes("TargetSub"))`, { label: "MK6 focuses TargetSub when disabled row precedes it" });
+          expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Cancel")`)).toBe(true);
+          expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
+        }
+      }
+    } finally {
+      await page!.evaluate(`if (window.__origMvFetch) { window.fetch = window.__origMvFetch; delete window.__origMvFetch; }`);
+      await apiAs(rootToken, "DELETE", `/api/v1/atoms/${parent}`).catch(() => {});
+      await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+    }
   }, 60_000);
 });

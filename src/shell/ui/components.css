@@ -54,8 +54,8 @@
   transition: background-color var(--quick) var(--ease), opacity var(--quick) var(--ease);
 }
 .button-label { min-width: 0; }
-.button.busy-shown .button-label { opacity: 0; }
-.button.busy-shown .spinner { position: absolute; }
+.busy-shown .button-label { opacity: 0; }
+.busy-shown .spinner { position: absolute; }
 .button.primary {
   background: var(--accent);
   color: var(--on-accent);
@@ -88,7 +88,8 @@
 .button:active:not(:disabled, [aria-disabled="true"]) { background: var(--b-active); }
 .button.quiet:active:not(:disabled, [aria-disabled="true"]) { color: var(--ink); }
 .button:disabled { opacity: var(--btn-disabled); cursor: default; }
-.button[aria-busy="true"] { cursor: progress; }
+.button[aria-busy="true"],
+.banner-action[aria-busy="true"] { cursor: progress; }
 .button.small {
   min-height: var(--toolbar-control);
   padding: 0 var(--space-3);
@@ -723,6 +724,7 @@
   margin-left: auto;
 }
 .banner-action {
+  border-radius: var(--radius-control);
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -732,15 +734,6 @@
   padding: 0 var(--space-2);
   font-weight: 600;
   color: var(--accent-ink);
-}
-.banner-action.busy {
-  cursor: progress;
-}
-.banner-action.busy .banner-action-label {
-  opacity: 0;
-}
-.banner-action.busy .spinner {
-  position: absolute;
 }
 .banner-action.danger {
   color: var(--danger);

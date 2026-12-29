@@ -401,7 +401,8 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
         expect(shownId.length).toBeGreaterThan(0);
         // Go to Atoms, focus "Sites" in sidebar, then Back -> focus moves to the shown entry in ListDetail.
         expect(await clickWhen(p, `[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Atoms")`)).toBe(true);
-        expect(await p.until(`location.pathname.startsWith("/atoms")`)).toBe(true);
+        // The view gives its title the focus once it is drawn: only then does the person go on to "Sites".
+        expect(await p.until(`location.pathname.startsWith("/atoms") && document.activeElement?.classList.contains("top-bar-title")`)).toBe(true);
         await p.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Sites")?.focus()`);
         await expectFocus(p, `document.activeElement?.textContent?.trim() === "Sites"`);
         await p.evaluate(`history.back()`);
@@ -412,7 +413,7 @@ describe.skipIf(chrome === null)("PA7, UX4: focus restoration across menus, Rena
       await p.go(`${origin}/settings`);
       expect(await p.until(`document.querySelector(".ld-entry[aria-current]") !== null`)).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll(".side-place")].find(b => b.textContent?.trim() === "Atoms")`)).toBe(true);
-      expect(await p.until(`location.pathname.startsWith("/atoms")`)).toBe(true);
+      expect(await p.until(`location.pathname.startsWith("/atoms") && document.activeElement?.classList.contains("top-bar-title")`)).toBe(true);
       await p.evaluate(`(() => {
         window.__popMoved = false;
         const onPop = () => {

@@ -1,7 +1,7 @@
 // A8, A27 to A30, A34, A35, A53: what is a user's own, and what the administrators see of it.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { Id } from "../../contract/model";
+import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { hashOf, keepPassword, passwordOf } from "./store/passwords";
 import { makeSession, SESSIONS_AT_MOST } from "./store/sessions";
@@ -502,5 +502,313 @@ describe("server: what is yours", () => {
     } finally {
       await kernel.update(settings.id, { doc: before });
     }
+  });
+
+  test("A30 A32 using a session or a token never undoes its end", async () => {
+    const { used, endSession } = await import("./store/sessions");
+    const { endToken, makeToken } = await import("./store/tokens");
+    const uid = ids["user@atom.test"]!;
+    const staleDate = new Date(Date.now() - 5 * 60_000).toISOString();
+
+    // An ended session stays ended when it is used.
+    const sessMade = await kernel.transaction(tx => makeSession(tx, uid, "password"));
+    await kernel.update(sessMade.session.id, { doc: { ...sessMade.session.doc, used: staleDate } });
+    const staleSess = (await kernel.get(sessMade.session.id))!;
+    await kernel.transaction(tx => endSession(tx, staleSess, "signed out"));
+    await kernel.transaction(tx => used(tx, staleSess));
+    const afterSess = (await kernel.get(sessMade.session.id))!;
+    expect(typeof afterSess.doc.ended).toBe("string");
+    expect(afterSess.doc.used).toBe(staleDate);
+
+    // An ended token stays ended when it is used.
+    const tokMade = await kernel.transaction(tx => makeToken(tx, uid, { label: "a program", permissions: ["atom.get"], atoms: null, days: 30 }));
+    await kernel.update(tokMade.atom.id, { doc: { ...tokMade.atom.doc, used: staleDate } });
+    const staleTok = (await kernel.get(tokMade.atom.id))!;
+    await kernel.transaction(tx => endToken(tx, staleTok, "revoked"));
+    await kernel.transaction(tx => used(tx, staleTok));
+    const afterTok = (await kernel.get(tokMade.atom.id))!;
+    expect(typeof afterTok.doc.ended).toBe("string");
+    expect(afterTok.doc.used).toBe(staleDate);
+  });
+
+  test("A28 setting one's own password stops when the asking session ended during proof", async () => {
+    const sessA = await signIn("user@atom.test");
+    const sessB = await signIn("user@atom.test");
+    const listA = await ask("GET", "/api/v1/me/sessions", { session: sessA });
+    const idA = listA.body.sessions.find((s: { this: boolean }) => s.this).id as string;
+    const origRun = atom.gate.atOnce.run.bind(atom.gate.atOnce);
+    let endedOnce = false;
+    const spy = spyOn(atom.gate.atOnce, "run").mockImplementation(async <T>(fn: () => Promise<T>) => {
+      const res = await origRun(fn);
+      if (!endedOnce) {
+        endedOnce = true;
+        expect((await ask("DELETE", `/api/v1/me/sessions/${idA}`, { session: sessB })).status).toBe(200);
+      }
+      return res;
+    });
+    try {
+      const ans = await ask("PUT", "/api/v1/me/password", { session: sessA, body: { password: "should-not-stick-2026!", current: PASSWORD } });
+      expect(ans.status).toBe(401);
+      expect(ans.body.error).toBe("session.ended");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(endedOnce).toBe(true);
+    // Old password still signs in, and session B still stands.
+    expect((await ask("GET", "/api/v1/me", { session: sessB })).status).toBe(200);
+    expect((await ask("POST", "/api/v1/sign-in/password", { body: { name: "user@atom.test", password: PASSWORD } })).status).toBe(200);
+  });
+
+  test("A27 W4 removing another user's way checks system.edit on sign-in again inside the write", async () => {
+    const { keepPasskey } = await import("./store/passkeys");
+    const { ALGORITHMS } = await import("./passkeys");
+    const helper = await signIn("user@atom.test");
+    const target = ids["other@atom.test"]!;
+    const pk = await kernel.transaction(tx =>
+      keepPasskey(tx, target, {
+        id: new Uint8Array(16).fill(42),
+        key: { jwk: { kty: "EC", crv: "P-256", x: "AA", y: "BB" }, alg: ALGORITHMS[0]! },
+        counter: 0,
+        label: "stays-key",
+      }),
+    );
+    // user@atom.test may read other@atom.test, and has system.edit on sign-in while it proves who it is.
+    const rbac = (await kernel.byUrn("rbac"))!;
+    const roles = (await kernel.byUrn("roles"))!;
+    const signInFolder = (await kernel.byUrn("sign-in"))!;
+    const adminGroup = (await kernel.byUrn("group/administrators"))!.id;
+    const ownerRole = (await kernel.byUrn("role/owner"))!.id;
+    const readerRole = await kernel.create({ parent_id: roles.id, doc: { name: "way reader", type: "atom.role" } });
+    await kernel.create({ parent_id: readerRole.id, doc: { name: (await kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+    const editRole = await kernel.create({ parent_id: roles.id, doc: { name: "way editor", type: "atom.role" } });
+    await kernel.create({ parent_id: editRole.id, doc: { name: (await kernel.byUrn("permission/system.edit"))!.id, type: "atom.role.permission" } });
+    const existingTargetList = await kernel.child(rbac.id, target);
+    const targetList = existingTargetList ?? (await kernel.create({ parent_id: rbac.id, doc: { name: target, type: "atom.rbac" } }));
+    const existingTargetGrant = await kernel.child(targetList.id, ids["user@atom.test"]!);
+    const targetGrant =
+      existingTargetGrant === null
+        ? await kernel.create({ parent_id: targetList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: readerRole.id } })
+        : await kernel.update(existingTargetGrant.id, { doc: { ...existingTargetGrant.doc, role_id: readerRole.id } });
+    if (existingTargetList === null) {
+      await kernel.create({ parent_id: targetList.id, doc: { name: adminGroup, type: "atom.rbac.group", role_id: ownerRole } });
+    }
+    const existingSignInList = await kernel.child(rbac.id, signInFolder.id);
+    const signInList = existingSignInList ?? (await kernel.create({ parent_id: rbac.id, doc: { name: signInFolder.id, type: "atom.rbac" } }));
+    const grantAtom = await kernel.create({ parent_id: signInList.id, doc: { name: ids["user@atom.test"]!, type: "atom.rbac.user", role_id: editRole.id } });
+    if (existingSignInList === null) {
+      await kernel.create({ parent_id: signInList.id, doc: { name: adminGroup, type: "atom.rbac.group", role_id: ownerRole } });
+    }
+
+    const origRun = atom.gate.atOnce.run.bind(atom.gate.atOnce);
+    let revokedOnce = false;
+    const spy = spyOn(atom.gate.atOnce, "run").mockImplementation(async <T>(fn: () => Promise<T>) => {
+      const res = await origRun(fn);
+      if (!revokedOnce) {
+        revokedOnce = true;
+        await kernel.remove(grantAtom.id);
+      }
+      return res;
+    });
+    try {
+      const ans = await ask("DELETE", `/api/v1/users/${target}/ways/${pk.id}`, { session: helper, body: { current: PASSWORD } });
+      expect(ans.status).toBe(403);
+      expect(ans.body.error).toBe("permission.denied");
+    } finally {
+      spy.mockRestore();
+      if (existingSignInList === null) await kernel.remove(signInList.id);
+      else if ((await kernel.get(grantAtom.id)) !== null) await kernel.remove(grantAtom.id);
+      if (existingTargetList === null) await kernel.remove(targetList.id);
+      else if (existingTargetGrant !== null) await kernel.update(existingTargetGrant.id, { doc: existingTargetGrant.doc });
+      else await kernel.remove(targetGrant.id);
+      await kernel.remove(editRole.id);
+      await kernel.remove(readerRole.id);
+    }
+    expect(revokedOnce).toBe(true);
+    expect(await kernel.get(pk.id)).not.toBeNull();
+    await kernel.remove(pk.id);
+  });
+
+  /** Asks, and has the session or the token it asks with end once Atom knows who asks, before anything is written. */
+  async function askAsItEnds(method: string, path: string, by: { session?: Session; headers?: Record<string, string> }, body?: unknown): Promise<Answer> {
+    const { endSession } = await import("./store/sessions");
+    const { endToken } = await import("./store/tokens");
+    const reading = kernel.reading.bind(kernel);
+    let ended = false;
+    let app: Atom | undefined;
+    const spy = spyOn(kernel, "reading").mockImplementation((async (work: never) => {
+      const got = (await reading(work)) as { state?: string; session?: Atom; token?: Atom } | boolean | null | undefined;
+      if (typeof got === "object" && got?.state === "on" && typeof got.token?.doc.app === "string") {
+        app = got.token;
+      } else if (!ended && ((typeof got === "object" && got?.state === "on") || (app !== undefined && got === true))) {
+        ended = true;
+        await kernel.transaction(async tx => {
+          // SH10: what ends an app's token is the end of its session.
+          const session = app === undefined ? (got as { session?: Atom }).session : (await tx.byUrn(`session/${app.doc.session}`))!;
+          if (session !== undefined) await endSession(tx, session, "ended by its user");
+          else await endToken(tx, (got as { token: Atom }).token, "ended by its user");
+        });
+      }
+      return got;
+    }) as typeof kernel.reading);
+    try {
+      return await ask(method, path, { ...by, body });
+    } finally {
+      spy.mockRestore();
+      expect(ended).toBe(true);
+    }
+  }
+
+  test("A28 what is asked with a session is written only while it stands", async () => {
+    const { codeAt, stepOf } = await import("./steps");
+    const user = "user@atom.test";
+    const admin = { name: "admin@atom.test", password: ADMIN_PASSWORD };
+    const plain = { name: user, password: PASSWORD };
+    let secret = Buffer.alloc(0);
+    const members = (await kernel.byUrn("group/administrators/members"))!.id;
+    const users = (await kernel.byUrn("users"))!.id;
+    const home = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids[user]!))!;
+    const note = await kernel.create({ parent_id: home.id, doc: { name: "note.md", type: "atom.file", text: "a note" } });
+    const agent = await signIn(user);
+    const made = await ask("POST", "/api/v1/me/agents", { session: agent, body: { name: "stands", permissions: ["atom.get"], current: PASSWORD } });
+    expect(made.status).toBe(201);
+    expect((await ask("POST", `/api/v1/me/agents/${made.body.id}/stop`, { session: agent })).status).toBe(200);
+    const asked = await ask("POST", "/api/v1/approvals", { body: { kind: "key", name: "late" } });
+    expect(asked.status).toBe(201);
+    const rows: { who: { name: string; password: string }; method: string; path: string; body?: () => Record<string, unknown>; before?: (session: Session) => Promise<void> }[] = [
+      {
+        who: plain,
+        method: "POST",
+        path: "/api/v1/me/ways/app/confirm",
+        before: async session => {
+          const added = await ask("POST", "/api/v1/me/ways/app", { session, body: { current: PASSWORD } });
+          expect(added.status).toBe(201);
+          const bits = [...added.body.secret].map((c: string) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+          secret = Buffer.from(bits.match(/.{8}/g)!.map(b => parseInt(b, 2)));
+        },
+        body: () => ({ code: codeAt(secret, stepOf(Date.now())) }),
+      },
+      { who: plain, method: "POST", path: "/api/v1/me/ways/app", body: () => ({ current: PASSWORD }) },
+      { who: plain, method: "POST", path: "/api/v1/me/tokens", body: () => ({ name: "late", permissions: ["atom.get"], current: PASSWORD }) },
+      { who: plain, method: "POST", path: "/api/v1/me/agents", body: () => ({ name: "late", permissions: ["atom.get"], current: PASSWORD }) },
+      { who: plain, method: "PATCH", path: `/api/v1/me/agents/${made.body.id}`, body: () => ({ name: "renamed" }) },
+      { who: plain, method: "POST", path: `/api/v1/me/agents/${made.body.id}/start`, body: () => ({ current: PASSWORD }) },
+      { who: plain, method: "POST", path: `/api/v1/me/agents/${made.body.id}/stop` },
+      { who: plain, method: "POST", path: "/api/v1/me/agents/stop" },
+      { who: plain, method: "POST", path: `/api/v1/me/agents/${made.body.id}/refuse-waiting` },
+      { who: plain, method: "DELETE", path: "/api/v1/me/sessions" },
+      { who: plain, method: "DELETE", path: "/api/v1/me/tokens" },
+      { who: plain, method: "POST", path: `/api/v1/approvals/${asked.body.id}/allow`, body: () => ({ verify: asked.body.code, current: PASSWORD }) },
+      { who: admin, method: "POST", path: "/api/v1/me/recoveries/none/dismiss", body: () => ({}) },
+      { who: admin, method: "POST", path: "/api/v1/me/recoveries/none/revoke", body: () => ({}) },
+      { who: admin, method: "PUT", path: `/api/v1/users/${ids["other@atom.test"]}/password`, body: () => ({ password: "another long password", current: ADMIN_PASSWORD }) },
+      { who: admin, method: "POST", path: "/api/v1/atoms", body: () => ({ parent_id: members, doc: { name: ids["other@atom.test"], type: "atom.group.member" } }) },
+      { who: admin, method: "POST", path: "/api/v1/atoms", body: () => ({ parent_id: users, doc: { name: "late@atom.test", type: "atom.user" } }) },
+      { who: admin, method: "PATCH", path: `/api/v1/atoms/${ids["other@atom.test"]}`, body: () => ({ doc: { name: "other@atom.test", type: "atom.user", off: true } }) },
+      { who: admin, method: "DELETE", path: `/api/v1/atoms/${ids["other@atom.test"]}` },
+      { who: plain, method: "DELETE", path: "/api/v1/me/bin" },
+      { who: plain, method: "PUT", path: `/api/v1/atoms/${note.id}/draft`, body: () => ({ revision: note.revision, base: null, text: "late" }) },
+      { who: admin, method: "PUT", path: "/api/v1/sign-in/settings", body: () => ({ session: { idle_days: 3 }, current: ADMIN_PASSWORD }) },
+    ];
+    for (const [at, row] of rows.entries()) {
+      from = `127.0.8.${at + 1}`;
+      const asking = await signIn(row.who.name, row.who.password);
+      await row.before?.(asking);
+      const got = await askAsItEnds(row.method, row.path, { session: asking }, row.body?.());
+      expect([row.method, row.path, got.status, got.body]).toEqual([row.method, row.path, 401, { error: "session.ended" }]);
+      // A8: and its cookie is cleared.
+      expect([row.path, got.cookie]).toEqual([row.path, expect.stringContaining("Max-Age=0")]);
+    }
+    // Nothing of it was written.
+    const after = await signIn(user);
+    expect((await ask("GET", "/api/v1/me/tokens", { session: after })).body.tokens.map((one: { name: string }) => one.name)).not.toContain("late");
+    const agents = (await ask("GET", "/api/v1/me/agents", { session: after })).body.agents as { name: string; stopped: unknown }[];
+    expect(agents.map(one => one.name)).toEqual(["stands"]);
+    expect(agents[0]!.stopped).not.toBeNull();
+    expect(await kernel.child(members, ids["other@atom.test"]!)).toBeNull();
+    expect(await kernel.child(users, "late@atom.test")).toBeNull();
+    // Whoever it was about signs in as before.
+    await signIn("other@atom.test");
+  });
+
+  test("A28 A32 AG11 what is asked with a token or an agent's key is written only while it stands", async () => {
+    const user = "user@atom.test";
+    const owner = await signIn(user);
+    const home = (await kernel.child((await kernel.byUrn("userdirs"))!.id, ids[user]!))!;
+    const made = await ask("POST", "/api/v1/me/tokens", { session: owner, body: { name: "writer", permissions: ["atom.get", "atom.create"], current: PASSWORD } });
+    const agent = await ask("POST", "/api/v1/me/agents", { session: owner, body: { name: "writer", permissions: ["atom.get", "atom.create"], current: PASSWORD } });
+    const key = await ask("POST", `/api/v1/me/agents/${agent.body.id}/keys`, { session: owner, body: { name: "one", current: PASSWORD } });
+    expect([made.status, agent.status, key.status]).toEqual([201, 201, 201]);
+    for (const [name, token] of [["by a token", made.body.token], ["by an agent", key.body.token]]) {
+      const body = { parent_id: home.id, doc: { name, type: "atom.folder" } };
+      const got = await askAsItEnds("POST", "/api/v1/atoms", { headers: { authorization: `Bearer ${token}` } }, body);
+      expect([name, got.status, got.body]).toEqual([name, 401, { error: "token.ended" }]);
+      expect(await kernel.child(home.id, name!)).toBeNull();
+    }
+    // SH10: an app's token ends with the session it was opened in.
+    const note = await kernel.create({ parent_id: home.id, doc: { name: "open.txt", type: "atom.file.text", text: "as it was" } });
+    const editor = ((await ask("GET", "/api/v1/apps", { session: owner })).body.apps as { id: Id; scope: string; name: string }[]).find(one => one.scope === "@avioos" && one.name === "editor")!;
+    for (const [at, method, path, body] of [
+      [1, "PATCH", `/api/v1/atoms/${note.id}`, { doc: { name: "open.txt", type: "atom.file.text", text: "late" } }],
+      [2, "PUT", `/api/v1/atoms/${note.id}/draft`, { revision: note.revision, base: null, text: "late" }],
+    ] as const) {
+      from = `127.0.9.${at}`;
+      const session = await signIn(user);
+      const opened = await ask("POST", `/api/v1/apps/${editor.id}/open`, { session, body: { atom: note.id, mode: "edit" } });
+      expect(opened.status).toBe(200);
+      const got = await askAsItEnds(method, path, { headers: { authorization: `Bearer ${opened.body.token}` } }, body);
+      expect([method, got.status, got.body]).toEqual([method, 401, { error: "token.ended" }]);
+    }
+    expect((await kernel.get(note.id))!.doc.text).toBe("as it was");
+  });
+
+  test("A27 W4 changing the providers and the settings of sign-in asks the permission again within the write", async () => {
+    const { keepProvider } = await import("./store/providers");
+    const issuer = "https://issuer.example";
+    const provider = await kernel.transaction(tx => keepProvider(tx, atom.gate.key, { name: "kept", label: "Kept", issuer, clientId: "a", clientSecret: null, admits: "nobody" }, null));
+    const members = (await kernel.byUrn("group/administrators/members"))!;
+    const helper = await signIn("user@atom.test");
+    const rows = [
+      { method: "PUT", path: "/api/v1/sign-in/settings", body: { session: { idle_days: 3 } } },
+      { method: "PUT", path: `/api/v1/sign-in/providers/${provider.id}`, body: { name: "kept", label: "Changed", issuer, client_id: "a", admits: "nobody" } },
+      { method: "DELETE", path: `/api/v1/sign-in/providers/${provider.id}`, body: {} },
+    ];
+    const run = atom.gate.atOnce.run.bind(atom.gate.atOnce);
+    for (const row of rows) {
+      const member = await kernel.create({ parent_id: members.id, doc: { name: ids["user@atom.test"]!, type: "atom.group.member" } });
+      const spy = spyOn(atom.gate.atOnce, "run").mockImplementation(async <T>(work: () => Promise<T>) => {
+        const got = await run(work);
+        if ((await kernel.get(member.id)) !== null) await kernel.remove(member.id);
+        return got;
+      });
+      try {
+        const got = await ask(row.method, row.path, { session: helper, body: { ...row.body, current: PASSWORD } });
+        expect([row.method, row.path, got.status, got.body.error]).toEqual([row.method, row.path, 403, "permission.denied"]);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await kernel.get(member.id)).toBeNull();
+    }
+    expect((await kernel.get(provider.id))!.doc.label).toBe("Kept");
+    await kernel.remove(provider.id);
+  });
+
+  test("AG11 an agent whose time ended stops as it is now, with what its owner changed since", async () => {
+    const { endFound } = await import("./agents/stop");
+    const owner = await signIn("user@atom.test");
+    const made = await ask("POST", "/api/v1/me/agents", { session: owner, body: { name: "narrowed", permissions: ["atom.get", "atom.edit"], current: PASSWORD } });
+    const read = (await kernel.get(made.body.id))!;
+    await kernel.update(read.id, { doc: { ...read.doc, permissions: ["atom.get"] } });
+    const late = Date.parse(String(read.doc.until)) + 1;
+    const found = { state: "ended", lapsed: read } as never;
+    // Not past its time any more: left as it is.
+    await endFound(kernel, found, late - 2);
+    expect((await kernel.get(read.id))!.doc).toMatchObject({ permissions: ["atom.get"] });
+    expect((await kernel.get(read.id))!.doc.stopped).toBeUndefined();
+    await endFound(kernel, found, late);
+    expect((await kernel.get(read.id))!.doc).toMatchObject({ permissions: ["atom.get"], stopped: { why: "its time ended" } });
+    // One removed meanwhile: nothing to stop.
+    expect((await ask("DELETE", `/api/v1/me/agents/${read.id}`, { session: owner })).status).toBe(200);
+    await endFound(kernel, found, late);
+    expect(await kernel.get(read.id)).toBeNull();
   });
 });

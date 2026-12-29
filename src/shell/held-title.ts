@@ -1,6 +1,8 @@
 // AG14: lightweight held-call title/sentence core kept tiny for `address.ts` (SH4).
 // Full subline, delete consequence, and button labels stay in lazy `held-copy.ts`.
 
+import { nameOrUntitled } from "../shared/shown";
+
 export type HeldCallAction = "create" | "update" | "move" | "delete" | "run" | "message";
 
 export interface HeldTouchAtom {
@@ -96,7 +98,7 @@ export interface HeldSentenceParts {
 
 /** UX9/AG14: friendly name for an atom in a held call (own user directory -> "My Atoms"). */
 export function heldAtomLabel(a: HeldTouchAtom, d?: string | null): string {
-  return d && a.id === d ? "My Atoms" : a.type === "atom.user.directory" ? "Someone else" : a.name;
+  return d && a.id === d ? "My Atoms" : a.type === "atom.user.directory" ? "Someone else" : nameOrUntitled(a.name);
 }
 
 function insideSuffix(t: HeldTouch): string | undefined {

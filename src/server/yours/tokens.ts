@@ -2,7 +2,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import { writingAs, type Asker } from "../asker";
+import { type Asker, writingAs } from "../asker";
 import { readable } from "../atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";

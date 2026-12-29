@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, pressMouse, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
@@ -55,7 +56,7 @@ async function grant(atomId: Id, who: Id, roleId: Id): Promise<void> {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: standingAskers(() => atom!.kernel, tested) });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   ids.root = (await kernel.byUrn("user/root"))!.id;

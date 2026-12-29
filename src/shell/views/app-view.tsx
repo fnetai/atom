@@ -4,6 +4,7 @@
 // step of the history (UX13).
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { nameOrUntitled } from "../../shared/shown";
 import { closeStep, go } from "../address";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { focusShown } from "../focus";
@@ -140,7 +141,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
         <DraftBar message="You have a draft that is not saved" />
       ) : null}
       {!waiting && !isBuiltin ? (
-        <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
+        <p class="band-note">{`${app.scope} ${app.version} · in “${nameOrUntitled(atom.name)}” · avioos never asks you to sign in inside an app`}</p>
       ) : null}
       <LiveBanner />
       {!waiting && failure ? <Banner tone="failure">{failure}</Banner> : null}

@@ -54,7 +54,7 @@ export function myApps(at: Mine): Handler {
         if (atom.type !== CONSENT) continue;
         consents.push({
           app: atom.doc.app,
-          place: (await tx.get(String(atom.doc.place))) === null ? null : atom.doc.place,
+          place: (await readable(tx, asker, await tx.get(String(atom.doc.place)))) === null ? null : atom.doc.place,
           grants: atom.doc.grants,
           at: atom.doc.at,
         });

@@ -2,6 +2,13 @@
 // shared across the shell, server, and CLI without coupling them.
 
 const BIDI_AND_C1 = /[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const INVISIBLE_NAME = /[\u0000-\u001f\u007f-\u009f\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029\ufff9-\ufffb]/gu;
+
+/** Strips control, BiDi, and default-ignorable/blank filler marks and trims; empty means nothing visible in the name. */
+export const visibleChars = (s: string): string => s.replace(INVISIBLE_NAME, "").trim();
+
+/** Returns `name`, or `"Untitled"` when it contains no visible characters. */
+export const nameOrUntitled = (name: string): string => (visibleChars(name) === "" ? "Untitled" : name);
 
 const controlPicture = (char: string): string =>
   String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!);

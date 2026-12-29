@@ -123,11 +123,14 @@ export async function sessionStandsByDigest(kernel: KernelReader, digest: string
   return endedAt(session, (await sessionNumbers(kernel)).idleDays, now) === null;
 }
 
-/** A30: when a session or a token was last used is written at most once a minute. */
+/** A30: when a session or a token was last used is written at most once a minute; using it never undoes its end. */
 export async function used(kernel: KernelWriter, atom: Atom): Promise<void> {
   const now = Date.now();
   if (now - Date.parse(String(atom.doc.used)) < 60_000) return;
-  await kernel.update(atom.id, { doc: { ...atom.doc, used: iso(now) } });
+  const fresh = await kernel.get(atom.id);
+  if (fresh === null || typeof fresh.doc.ended === "string") return;
+  if (now - Date.parse(String(fresh.doc.used)) < 60_000) return;
+  await kernel.update(fresh.id, { doc: { ...fresh.doc, used: iso(now) } });
 }
 
 /**
@@ -135,8 +138,9 @@ export async function used(kernel: KernelWriter, atom: Atom): Promise<void> {
  * is left as it is, and one that lapsed is written as ended when it lapsed, so that A8 and A53
  * count from then, and a longer idle time set later does not bring it back.
  */
-export async function endSession(kernel: KernelWriter, session: Atom, why: string): Promise<boolean> {
-  if (typeof session.doc.ended === "string") return false;
+export async function endSession(kernel: KernelWriter, found: Atom, why: string): Promise<boolean> {
+  const session = await kernel.get(found.id);
+  if (session === null || typeof session.doc.ended === "string") return false;
   const lapsed = endedAt(session, (await sessionNumbers(kernel)).idleDays);
   const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
   await kernel.update(session.id, { doc: { ...session.doc, ended: iso(at), why } });

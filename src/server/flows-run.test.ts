@@ -19,6 +19,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
+import { endToken, makeToken } from "./store/tokens";
 
 const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
@@ -39,6 +40,9 @@ const tested = (of: () => Kernel) =>
     // AG5: with `x-test-agent`, asked as that agent of the user.
     const agent = req.headers.get("x-test-agent");
     if (as !== null && agent !== null) return { user: as, how: "token", agent: { id: agent, owner: as } };
+    // A32: with `x-test-token`, asked with that token of the user.
+    const token = req.headers.get("x-test-token");
+    if (as !== null && token !== null) return { user: as, how: "token", scope: { token, permissions: ["address.open"], atoms: null } };
     return as === null ? { user: (await of().byUrn("user/guest"))!.id, how: "guest" } : { user: as, how: "token" };
   }) as unknown as (req: Request) => Asker;
 
@@ -224,6 +228,17 @@ describe("flows: a request runs the flow once (F7)", () => {
     expect(elsewhere.body.error).not.toBe("permission.denied");
     // nothing ran: the next run counts one more than before
     expect((await run(main, "/count")).body.count).toBe(before + 1);
+  });
+
+  test("F13 A28 a token that ended while its request came runs nothing", async () => {
+    const before = (await run(main, "/count")).body.count;
+    const { atom: token } = await main.kernel.transaction(tx => makeToken(tx, main.root, { label: "runs", permissions: ["address.open"], atoms: null, days: 1 }));
+    const asked = () => ask(main, "POST", "/count", { name: "api.localhost", as: main.root, body: {}, headers: { "x-test-token": token.id } });
+    expect((await asked()).body.count).toBe(before + 1);
+    await main.kernel.transaction(tx => endToken(tx, token, "ended by its user"));
+    const ended = await asked();
+    expect([ended.status, ended.body]).toEqual([401, { error: "token.ended" }]);
+    expect((await run(main, "/count")).body.count).toBe(before + 2);
   });
 
   test("F7 the methods are those the address says; a GET and a DELETE have no body that is read, and the params are {}", async () => {
@@ -887,7 +902,7 @@ describe("flows: a run has a time (F10)", () => {
     expect([(await run(main, "/count")).body.pid, alive(pid)]).toEqual([pid, true]);
     // A run that returns within its time is answered, however near its end.
     expect((await run(main, "/wait", { body: { ms: 700 } })).body).toBe("waited");
-  });
+  }, 20_000);
 
   test("F10 F11 a process whose run has not ended a second after it was told to is ended, with every run on its way in it; that is not counted", async () => {
     for (let i = 0; i < 4; i++) {

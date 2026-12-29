@@ -214,8 +214,10 @@ export interface ScanPlacesOptions {
   maxDepth?: number;
   /** Maximum returned places (`1..LOOK_AT_MOST`, default `LOOK_AT_MOST`). */
   limit?: number;
-  /** Maximum total kernel atom rows inspected (`1..LOOK_AT_MOST`, default `LOOK_AT_MOST`). */
+  /** Maximum visible atom rows inspected (`1..LOOK_AT_MOST`, default `LOOK_AT_MOST`). */
   maxVisited?: number;
+  /** Maximum non-visible atom rows inspected across the whole walk (`1..LOOK_AT_MOST`, default `LIST_LOOK_AT_MOST`). */
+  maxHidden?: number;
   /** Subtree root IDs excluded completely (neither the atom nor its descendants are returned or walked). */
   excluding?: readonly Id[];
   /** Optional synchronous filter on each permitted place; returning `false` excludes the place and prunes its subtree. */
@@ -563,10 +565,14 @@ function counted(n: unknown, most: number = TYPE_READS_AT_MOST): number {
 export const COUNTED_AT_MOST = 100_000;
 
 /**
- * P11: how many children one answer of `childrenAs` or `subtreeAs` looks at before it answers with what it
- * has. A user who may see little of a large folder gets short pages, not a long wait.
+ * W23: how many atoms with a grant list of their own one answer of `listsBelow` / remove check looks at.
  */
 export const LOOK_AT_MOST = 10_000;
+/**
+ * P11, SC11, SR11, FL12: how many atoms one answer of `childrenAs`, `childrenAsLight`, or `subtreeAs`
+ * looks at, how many index rows one search scans, and how many non-visible rows a walk looks at.
+ */
+export const LIST_LOOK_AT_MOST = 2_000;
 
 /**
  * P14: how many grants to groups one answer of `childrenAs` or `subtreeAs` asks at most. A folder whose
@@ -601,7 +607,7 @@ interface NameIndex {
   fold: string;
 }
 
-/** SC8, SC11: what a search looks for, how many it answers, and how many index rows it reads at most. */
+/** SC8, SC11: what a search looks for, how many it answers, and how many visible matches it collects at most. */
 export const FIND_TEXT_MOST = 100;
 export const FIND_LIMIT = 20;
 export const FIND_LIMIT_MOST = 50;
@@ -730,13 +736,21 @@ export const STATEMENTS = {
   typeSearchList: "select type, fingerprint from type_search where type > ?1 order by type limit ?2",
   sweepSlice: "select id, revision, path, urn, doc, updated_at from atom indexed by atom_ix_type_at where type = ?1 and (updated_at, id) > (?2, ?3) order by updated_at asc, id asc limit ?4",
   sweepCheck: "select revision, path, urn, type from atom where id = ?1",
-  // SC9, SC11, SR1, SR2, SR7: the tiers, each in the order of its index, at most ?n read.
-  findEqual: "select id from name_key where word = ?1 and key = ?2 limit ?3",
-  findBegins: "select id from name_key where word = ?1 and key > ?2 and key < ?3 order by key limit ?4",
-  findWords: "select id from name_key where word = ?1 and key >= ?2 and key < ?3 order by key limit ?4",
-  findHolds: "select r.id as id from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 limit ?2",
-  findNear: "select id from name_del where del in (select value from json_each(?1)) limit ?2",
-  findText: "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?1 order by t.rowid desc limit ?2",
+  // SC9, SC11, SR1, SR2, SR7: keyset-paged search tiers in index order, zero TEMP B-TREE.
+  findEqualPage: "select id from name_key where word = ?1 and key = ?2 and id > ?3 order by id limit ?4",
+  findBegins: "select key, id from name_key where word = ?1 and key > ?2 and key < ?3 order by key, id limit ?4",
+  findBeginsAfter:
+    "select key, id from name_key where word = ?1 and (key, id) > (?2, ?4) and key < ?3 order by key, id limit ?5",
+  findWords: "select key, id from name_key where word = ?1 and key >= ?2 and key < ?3 order by key, id limit ?4",
+  findHolds:
+    "select r.id as id, t.rowid as row from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 order by t.rowid asc limit ?2",
+  findHoldsAfter:
+    "select r.id as id, t.rowid as row from name_text t cross join name_row r indexed by atom_ix_name_row on r.row = t.rowid where name_text match ?1 and t.rowid > ?2 order by t.rowid asc limit ?3",
+  findNearKey: "select id from name_del where del = ?1 and id > ?2 order by id limit ?3",
+  findText:
+    "select r.id as id, t.rowid as row from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?1 order by t.rowid desc limit ?2",
+  findTextBefore:
+    "select r.id as id, t.rowid as row from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?1 and t.rowid < ?2 order by t.rowid desc limit ?3",
   // SR13: point-lookup text filter for small-folder `first_in` searches.
   findTextByIds:
     "select r.id as id from atom_text t cross join atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid where atom_text match ?2 and +t.rowid in (select row from atom_text_row where id in (select value from json_each(?1))) order by t.rowid desc limit ?3",
@@ -934,12 +948,15 @@ export class SqliteKernel implements Kernel {
   readonly #typeSearchList: Statement<{ type: string; fingerprint: string }, [string, number]>;
   readonly #sweepSlice: Statement<{ id: string; revision: number; path: string; urn: string | null; doc: string; updated_at: string }, [string, string, string, number]>;
   readonly #sweepCheck: Statement<{ revision: number; path: string; urn: string | null; type: string }, [string]>;
-  readonly #findEqual: Statement<{ id: string }, [number, string, number]>;
-  readonly #findBegins: Statement<{ id: string }, [number, string, string, number]>;
-  readonly #findWords: Statement<{ id: string }, [number, string, string, number]>;
-  readonly #findHolds: Statement<{ id: string }, [string, number]>;
-  readonly #findNear: Statement<{ id: string }, [string, number]>;
-  readonly #findText: Statement<{ id: string }, [string, number]>;
+  readonly #findEqualPage: Statement<{ id: string }, [number, string, string, number]>;
+  readonly #findBegins: Statement<{ key: string; id: string }, [number, string, string, number]>;
+  readonly #findBeginsAfter: Statement<{ key: string; id: string }, [number, string, string, string, number]>;
+  readonly #findWords: Statement<{ key: string; id: string }, [number, string, string, number]>;
+  readonly #findHolds: Statement<{ id: string; row: number }, [string, number]>;
+  readonly #findHoldsAfter: Statement<{ id: string; row: number }, [string, number, number]>;
+  readonly #findNearKey: Statement<{ id: string }, [string, string, number]>;
+  readonly #findText: Statement<{ id: string; row: number }, [string, number]>;
+  readonly #findTextBefore: Statement<{ id: string; row: number }, [string, number, number]>;
   readonly #findTextByIds: Statement<{ id: string }, [string, string, number]>;
   readonly #nameIndexNow: Statement<{ value: string }, []>;
   readonly #textedBelow: Statement<{ id: string }, [string, string, string]>;
@@ -1050,12 +1067,15 @@ export class SqliteKernel implements Kernel {
     this.#typeSearchList = db.prepare(STATEMENTS.typeSearchList);
     this.#sweepSlice = db.prepare(STATEMENTS.sweepSlice);
     this.#sweepCheck = db.prepare(STATEMENTS.sweepCheck);
-    this.#findEqual = db.prepare(STATEMENTS.findEqual);
+    this.#findEqualPage = db.prepare(STATEMENTS.findEqualPage);
     this.#findBegins = db.prepare(STATEMENTS.findBegins);
+    this.#findBeginsAfter = db.prepare(STATEMENTS.findBeginsAfter);
     this.#findWords = db.prepare(STATEMENTS.findWords);
     this.#findHolds = db.prepare(STATEMENTS.findHolds);
-    this.#findNear = db.prepare(STATEMENTS.findNear);
+    this.#findHoldsAfter = db.prepare(STATEMENTS.findHoldsAfter);
+    this.#findNearKey = db.prepare(STATEMENTS.findNearKey);
     this.#findText = db.prepare(STATEMENTS.findText);
+    this.#findTextBefore = db.prepare(STATEMENTS.findTextBefore);
     this.#findTextByIds = db.prepare(STATEMENTS.findTextByIds);
     this.#subtreeNames = db.prepare(STATEMENTS.subtreeNames);
     this.#textedBelow = db.prepare(STATEMENTS.textedBelow);
@@ -1618,8 +1638,8 @@ export class SqliteKernel implements Kernel {
    * SC8 to SC11, SR1 to SR3, SR6, SR7, SR11, SR12. Finds atoms by name and/or text, best first,
    * on which the user holds the permission and on every atom above them, and of which `also` holds
    * where given (A33), each asked before anything is counted; at most `limit` (1 to 50, 20 when
-   * not said), and whether there may be more. At most FIND_READS index rows are read across all
-   * tiers together. `from` (SC10, UX9, SR3): the user's own directory, found by the server from
+   * not said), and whether there may be more. At most FIND_READS visible matches are collected from
+   * at most LIST_LOOK_AT_MOST index rows across all tiers together. `from` (SC10, UX9, SR3): the user's own directory, found by the server from
    * who asks, never from a request. `within` (SR6): `"names"`, `"text"`, or `"all"` (default).
    */
   findAs(
@@ -3302,15 +3322,133 @@ export class SqliteKernel implements Kernel {
     const found: Hit[] = [];
     const taken = new Set<Id>();
 
-    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS visible descendants
-    // (bounded by scanPlacesAs, skipping closed subtrees and secret folders), score them directly
-    // so > FIND_READS matches outside cannot hide them.
-    if (scopeRange !== null && scopeRange.mode === "under") {
-      const secretIds: Id[] = [];
-      for (const urn of this.#listed()) {
-        const sp = this.#placeByUrn.get(urn);
-        if (sp) secretIds.push(sp.id);
+    // Bound root visibility checks for unscoped and `{ outside }` searches; beyond LIST_LOOK_AT_MOST
+    // roots, fall back to the index path (`readableTops = null`).
+    const secretIds: Id[] = [];
+    for (const urn of this.#listed()) {
+      const sp = this.#placeByUrn.get(urn);
+      if (sp) secretIds.push(sp.id);
+    }
+    const secretIdSet = new Set(secretIds);
+
+    let readableTops: Place[] | null = null;
+    if (scopeRange === null || scopeRange.mode === "outside") {
+      readableTops = [];
+      let rCursor = "";
+      let rKey: string | null = "";
+      let rootsChecked = 0;
+      let rootsOverflow = false;
+      for (;;) {
+        const batch: OrderedPlace[] =
+          rKey === null
+            ? this.#lookByOrderFrom.all(ROOTS, rCursor, sortKey(rCursor), PAGE_LIMIT)
+            : this.#lookByOrder.all(ROOTS, rKey, rCursor, PAGE_LIMIT);
+        for (const raw of batch) {
+          const { sort_key: rowKey, ...rp } = raw;
+          rCursor = rp.name;
+          rKey = rowKey;
+          if (secretIdSet.has(rp.id)) continue;
+          rootsChecked++;
+          if (rootsChecked > LIST_LOOK_AT_MOST) {
+            rootsOverflow = true;
+            break;
+          }
+          if (await visible(rp)) readableTops.push(rp);
+        }
+        if (rootsOverflow || batch.length < PAGE_LIMIT) break;
       }
+      if (rootsOverflow) {
+        readableTops = null;
+      } else {
+        if (own !== undefined) {
+          const ownPlace = this.#place.get(own);
+          if (
+            ownPlace &&
+            !secretIdSet.has(ownPlace.id) &&
+            !readableTops.some(rt => ownPlace.id === rt.id || ownPlace.path.startsWith(`${rt.path}${SEPARATOR}`)) &&
+            (await visible(ownPlace))
+          ) {
+            readableTops.push(ownPlace);
+          }
+        }
+        if (readableTops.length === 0) return { atoms: [], more: false };
+      }
+    }
+
+    const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
+      const byId = new Map<Id, Place & { updated_at: string }>();
+      for (const row of candidates) byId.set(row.id, row);
+
+      if (within !== "text") {
+        const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
+          equal: [],
+          begins: [],
+          word: [],
+          holds: [],
+        };
+        for (const row of candidates) {
+          const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
+          if (tier !== null) buckets[tier].push(row);
+        }
+        for (const tier of NAME_TIERS) {
+          const bucket = buckets[tier];
+          if (bucket.length === 0) continue;
+          bucket.sort(compareNameTier);
+          for (const row of bucket) {
+            if (taken.has(row.id)) continue;
+            taken.add(row.id);
+            if (await visible(row)) {
+              found.push({ place: row, found: "name", tier });
+              if (found.length > most) break;
+            }
+          }
+          if (found.length > most) break;
+        }
+      }
+
+      if (within !== "names" && qWords.length > 0 && found.length <= most) {
+        const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
+        if (textIds.length > 0) {
+          const read = this.#findTextByIds.all(JSON.stringify(textIds), ftsQueryOfWords(qWords), FIND_READS + 1);
+          const these: (Place & { updated_at: string })[] = [];
+          for (const { id } of read) {
+            if (taken.has(id)) continue;
+            taken.add(id);
+            const row = byId.get(id);
+            if (row && (await visible(row))) these.push(row);
+          }
+          these.sort(compareTextTier);
+          for (const row of these) found.push({ place: row, found: "text", matched: [] });
+        }
+      }
+
+      if (nearEligible && found.length <= most) {
+        const qNearChars = [...strippedQ];
+        if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+          const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+          for (const row of candidates) {
+            if (taken.has(row.id)) continue;
+            const matched = matchNearInName(row.name, qNearChars);
+            if (matched.length === 0) continue;
+            taken.add(row.id);
+            if (await visible(row)) these.push({ place: row, matched });
+          }
+          these.sort((a, b) => compareNameTier(a.place, b.place));
+          for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
+        }
+      }
+
+      const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
+        ...toAtom(this.#get.get(hit.place.id)!),
+        found: hit.found,
+        matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
+      }));
+      return { atoms, more: found.length > most };
+    };
+
+    // Fast Path A: when searching strictly under a folder (SR13) or across readable tops with
+    // at most FIND_READS visible descendants, score them directly.
+    if (scopeRange !== null && scopeRange.mode === "under") {
       const underId = (place as { under: Id }).under;
       const scan = this.#scanPlacesAsSync(user, underId, {
         permission,
@@ -3321,181 +3459,232 @@ export class SqliteKernel implements Kernel {
       });
       if (!scan.truncated && scan.places.length <= FIND_READS) {
         const candidates: (Place & { updated_at: string })[] = [];
-        const byId = new Map<Id, Place & { updated_at: string }>();
         for (const raw of scan.places) {
           if (raw.id === underId || ID_NAMED_TYPES.has(raw.type)) continue;
           const row = this.#seen.get(raw.id);
-          if (!row) continue;
-          candidates.push(row);
-          byId.set(row.id, row);
+          if (row) candidates.push(row);
         }
-
-        if (within !== "text") {
-          const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
-            equal: [],
-            begins: [],
-            word: [],
-            holds: [],
-          };
-          for (const row of candidates) {
-            const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
-            if (tier !== null) buckets[tier].push(row);
-          }
-          for (const tier of NAME_TIERS) {
-            const bucket = buckets[tier];
-            if (bucket.length === 0) continue;
-            bucket.sort(compareNameTier);
-            for (const row of bucket) {
-              if (taken.has(row.id)) continue;
-              taken.add(row.id);
-              if (await visible(row)) {
-                found.push({ place: row, found: "name", tier });
-                if (found.length > most) break;
-              }
-            }
-            if (found.length > most) break;
-          }
+        return await scoreCandidates(candidates);
+      }
+    } else if (readableTops !== null && readableTops.length <= 64) {
+      // Do NOT exclude `outside` itself from scanPlacesAs: `{ outside: target }` keeps `target`
+      // and drops only strict descendants (enforced by `matchesPlace` below).
+      const scan = this.#scanPlacesAsSync(
+        user,
+        readableTops.map(p => p.id),
+        {
+          permission,
+          limit: FIND_READS + 1,
+          maxVisited: 4 * (FIND_READS + 1),
+          order: "path",
+          ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
+        },
+      );
+      if (!scan.truncated && scan.places.length <= FIND_READS) {
+        const candidates: (Place & { updated_at: string })[] = [];
+        const added = new Set<Id>();
+        for (const raw of [...readableTops, ...scan.places]) {
+          if (added.has(raw.id) || ID_NAMED_TYPES.has(raw.type) || !matchesPlace(raw.path)) continue;
+          added.add(raw.id);
+          const row = this.#seen.get(raw.id);
+          if (row && (await visible(row))) candidates.push(row);
         }
-
-        if (within !== "names" && qWords.length > 0 && found.length <= most) {
-          const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
-          if (textIds.length > 0) {
-            const read = this.#findTextByIds.all(JSON.stringify(textIds), ftsQueryOfWords(qWords), FIND_READS + 1);
-            const these: (Place & { updated_at: string })[] = [];
-            for (const { id } of read) {
-              if (taken.has(id)) continue;
-              taken.add(id);
-              const row = byId.get(id);
-              if (row && (await visible(row))) these.push(row);
-            }
-            these.sort(compareTextTier);
-            for (const row of these) found.push({ place: row, found: "text", matched: [] });
-          }
-        }
-
-        if (nearEligible && found.length <= most) {
-          const qNearChars = [...strippedQ];
-          if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
-            const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
-            for (const row of candidates) {
-              if (taken.has(row.id)) continue;
-              const matched = matchNearInName(row.name, qNearChars);
-              if (matched.length === 0) continue;
-              taken.add(row.id);
-              if (await visible(row)) these.push({ place: row, matched });
-            }
-            these.sort((a, b) => compareNameTier(a.place, b.place));
-            for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
-          }
-        }
-
-        const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
-          ...toAtom(this.#get.get(hit.place.id)!),
-          found: hit.found,
-          matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
-        }));
-        return { atoms, more: found.length > most };
+        return await scoreCandidates(candidates);
       }
     }
 
-    let left = FIND_READS;
-    let stopped = false;
+    const readableRanges =
+      readableTops === null ? null : readableTops.map(p => ({ exact: p.path, ...below(p.path) }));
+    const inReadable = (path: string): boolean =>
+      readableRanges === null ||
+      readableRanges.some(r => path === r.exact || (path >= r.lower && path < r.upper));
 
-    // 1. SC9 + SR1 + SR3: name tiers (unless `in === "text"`).
+    const BATCH = 256;
+    let visibleLeft = FIND_READS;
+    let scanLeft = LIST_LOOK_AT_MOST;
+    let visibleStopped = false;
+    let workCapHit = false;
+
+    const runNameTier = async (
+      kind: "equal" | "begins" | "word" | "holds",
+      fetchBatch: (limit: number) => { id: string }[],
+    ): Promise<void> => {
+      const these: (Place & { updated_at: string })[] = [];
+      for (;;) {
+        if (scanLeft <= 0) {
+          workCapHit = true;
+          break;
+        }
+        const want = Math.min(BATCH, scanLeft);
+        const batch = fetchBatch(want + 1);
+        const moreInTier = batch.length > want;
+        if (moreInTier) batch.length = want;
+        scanLeft -= batch.length;
+
+        for (const { id } of batch) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = this.#seen.get(id);
+          if (row && inReadable(row.path) && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) {
+            these.push(row);
+            visibleLeft--;
+            if (visibleLeft <= 0) {
+              visibleStopped = true;
+              break;
+            }
+          }
+        }
+        if (visibleStopped) break;
+        if (!moreInTier) break;
+        if (scanLeft <= 0) {
+          workCapHit = true;
+          break;
+        }
+      }
+      these.sort(compareNameTier);
+      for (const row of these) found.push({ place: row, found: "name", tier: kind });
+    };
+
+    // 1. SC9 + SR1 + SR3: keyset-paged name tiers (unless `in === "text"`).
     if (within !== "text") {
       const wWhole = accented ? 0 : 2;
       const wWord = accented ? 1 : 3;
       const end = qComp + "\u{10FFFF}";
       const col = accented ? "name" : "plain";
       const phrase = `${col} : "${qComp.replaceAll('"', '""')}"`;
-      const tiers: { kind: "equal" | "begins" | "word" | "holds"; read: (n: number) => { id: string }[] }[] = [
-        { kind: "equal", read: n => this.#findEqual.all(wWhole, qComp, n) },
-        { kind: "begins", read: n => this.#findBegins.all(wWhole, qComp, end, n) },
-        { kind: "word", read: n => this.#findWords.all(wWord, qComp, end, n) },
-      ];
-      if (qCompLen >= 3) tiers.push({ kind: "holds", read: n => this.#findHolds.all(phrase, n) });
 
-      for (const tier of tiers) {
-        if (left <= 0) {
-          stopped = true;
+      const eq = { afterId: "" };
+      await runNameTier("equal", n => {
+        const rows = this.#findEqualPage.all(wWhole, qComp, eq.afterId, n);
+        if (rows.length > 0) eq.afterId = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!.id;
+        return rows;
+      });
+
+      if (found.length <= most && !visibleStopped && !workCapHit) {
+        let cur: { key: string; id: string } | null = null;
+        await runNameTier("begins", n => {
+          const rows = cur === null ? this.#findBegins.all(wWhole, qComp, end, n) : this.#findBeginsAfter.all(wWhole, cur.key, end, cur.id, n);
+          if (rows.length > 0) {
+            const last = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!;
+            cur = { key: last.key, id: last.id };
+          }
+          return rows;
+        });
+      }
+
+      if (found.length <= most && !visibleStopped && !workCapHit) {
+        let cur: { key: string; id: string } | null = null;
+        await runNameTier("word", n => {
+          const rows = cur === null ? this.#findWords.all(wWord, qComp, end, n) : this.#findBeginsAfter.all(wWord, cur.key, end, cur.id, n);
+          if (rows.length > 0) {
+            const last = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!;
+            cur = { key: last.key, id: last.id };
+          }
+          return rows;
+        });
+      }
+
+      if (qCompLen >= 3 && found.length <= most && !visibleStopped && !workCapHit) {
+        let afterRow: number | null = null;
+        await runNameTier("holds", n => {
+          const rows = afterRow === null ? this.#findHolds.all(phrase, n) : this.#findHoldsAfter.all(phrase, afterRow, n);
+          if (rows.length > 0) afterRow = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!.row;
+          return rows;
+        });
+      }
+    }
+
+    // 2. SR7 + SR3: keyset-paged text word index (unless `in === "names"`), newest written first.
+    if (within !== "names" && qWords.length > 0 && found.length <= most && !visibleStopped && !workCapHit) {
+      const query = ftsQueryOfWords(qWords);
+      const these: (Place & { updated_at: string })[] = [];
+      let beforeRow: number | null = null;
+      for (;;) {
+        if (scanLeft <= 0) {
+          workCapHit = true;
           break;
         }
-        const read = tier.read(left + 1);
-        if (read.length > left) {
-          stopped = true;
-          read.length = left;
-        }
-        left -= read.length;
-        const these: (Place & { updated_at: string })[] = [];
-        for (const { id } of read) {
+        const want = Math.min(BATCH, scanLeft);
+        const batch: { id: string; row: number }[] =
+          beforeRow === null
+            ? this.#findText.all(query, want + 1)
+            : this.#findTextBefore.all(query, beforeRow, want + 1);
+        const moreInTier = batch.length > want;
+        if (moreInTier) batch.length = want;
+        scanLeft -= batch.length;
+        if (batch.length > 0) beforeRow = batch[batch.length - 1]!.row;
+
+        for (const { id } of batch) {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = this.#seen.get(id);
-          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
+          if (row && inReadable(row.path) && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) {
+            these.push(row);
+            visibleLeft--;
+            if (visibleLeft <= 0) {
+              visibleStopped = true;
+              break;
+            }
+          }
         }
-        these.sort(compareNameTier);
-        for (const row of these) {
-          found.push({ place: row, found: "name", tier: tier.kind });
-        }
-        if (found.length > most || stopped) break;
-      }
-    }
-
-    // 2. SR7 + SR3: text word index (unless `in === "names"`), newest written first.
-    if (within !== "names" && qWords.length > 0 && found.length <= most && !stopped) {
-      if (left <= 0) {
-        stopped = true;
-      } else {
-        const query = ftsQueryOfWords(qWords);
-        const read = this.#findText.all(query, left + 1);
-        if (read.length > left) {
-          stopped = true;
-          read.length = left;
-        }
-        left -= read.length;
-        const these: (Place & { updated_at: string })[] = [];
-        for (const { id } of read) {
-          if (taken.has(id)) continue;
-          taken.add(id);
-          const row = this.#seen.get(id);
-          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
-        }
-        these.sort(compareTextTier);
-        for (const row of these) {
-          found.push({ place: row, found: "text", matched: [] });
+        if (visibleStopped) break;
+        if (!moreInTier) break;
+        if (scanLeft <= 0) {
+          workCapHit = true;
+          break;
         }
       }
+      these.sort(compareTextTier);
+      for (const row of these) found.push({ place: row, found: "text", matched: [] });
     }
 
-    // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
-    if (nearEligible && found.length <= most && !stopped) {
+    // 3. SR2 + SR3: keyset-paged near tier (one typo on a single word of 4..24 chars), after name and text.
+    if (nearEligible && found.length <= most && !visibleStopped && !workCapHit) {
       const qNearChars = [...strippedQ];
       if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
-        if (left <= 0) {
-          stopped = true;
-        } else {
-          const keys = delKeysOfWord(strippedQ);
-          const read = this.#findNear.all(JSON.stringify(keys), left + 1);
-          if (read.length > left) {
-            stopped = true;
-            read.length = left;
+        const keys = delKeysOfWord(strippedQ);
+        const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+        for (const delKey of keys) {
+          let afterId = "";
+          for (;;) {
+            if (scanLeft <= 0) {
+              workCapHit = true;
+              break;
+            }
+            const want = Math.min(BATCH, scanLeft);
+            const batch = this.#findNearKey.all(delKey, afterId, want + 1);
+            const moreInTier = batch.length > want;
+            if (moreInTier) batch.length = want;
+            scanLeft -= batch.length;
+            if (batch.length > 0) afterId = batch[batch.length - 1]!.id;
+
+            for (const { id } of batch) {
+              if (taken.has(id)) continue;
+              taken.add(id);
+              const row = this.#seen.get(id);
+              if (!row || !inReadable(row.path) || !matchesPlace(row.path) || ID_NAMED_TYPES.has(row.type)) continue;
+              const matched = matchNearInName(row.name, qNearChars);
+              if (matched.length === 0) continue;
+              if (await visible(row)) {
+                these.push({ place: row, matched });
+                visibleLeft--;
+                if (visibleLeft <= 0) {
+                  visibleStopped = true;
+                  break;
+                }
+              }
+            }
+            if (visibleStopped) break;
+            if (!moreInTier) break;
+            if (scanLeft <= 0) {
+              workCapHit = true;
+              break;
+            }
           }
-          left -= read.length;
-          const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
-          for (const { id } of read) {
-            if (taken.has(id)) continue;
-            taken.add(id);
-            const row = this.#seen.get(id);
-            if (!row || !matchesPlace(row.path) || ID_NAMED_TYPES.has(row.type)) continue;
-            const matched = matchNearInName(row.name, qNearChars);
-            if (matched.length === 0) continue;
-            if (await visible(row)) these.push({ place: row, matched });
-          }
-          these.sort((a, b) => compareNameTier(a.place, b.place));
-          for (const hit of these) {
-            found.push({ place: hit.place, found: "near", matched: hit.matched });
-          }
+          if (visibleStopped || workCapHit) break;
         }
+        these.sort((a, b) => compareNameTier(a.place, b.place));
+        for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
       }
     }
 
@@ -3504,7 +3693,7 @@ export class SqliteKernel implements Kernel {
       found: hit.found,
       matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
     }));
-    return { atoms, more: found.length > most || stopped };
+    return { atoms, more: found.length > most || visibleStopped || workCapHit };
   }
 
   #childrenAsSync(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): PageAs {
@@ -3530,7 +3719,7 @@ export class SqliteKernel implements Kernel {
     }
 
     const seen: Seen[] = [];
-    let left = LOOK_AT_MOST;
+    let left = LIST_LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
       const looked =
@@ -3584,7 +3773,7 @@ export class SqliteKernel implements Kernel {
     }
 
     const seen: Seen[] = [];
-    let left = LOOK_AT_MOST;
+    let left = LIST_LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
       const looked =
@@ -3648,7 +3837,7 @@ export class SqliteKernel implements Kernel {
     };
 
     const seen: Seen[] = [];
-    let left = LOOK_AT_MOST;
+    let left = LIST_LOOK_AT_MOST;
     // What is below an atom that is not shown is passed over: it is the range up to here.
     let hidden: string | null = null;
     for (;;) {
@@ -3714,6 +3903,10 @@ export class SqliteKernel implements Kernel {
         : whole(options.maxDepth, DEPTH_LIMIT, 1, DEPTH_LIMIT, "maxDepth");
     const limit = whole(options.limit, LOOK_AT_MOST, 1, LOOK_AT_MOST, "limit");
     const maxVisited = whole(options.maxVisited, LOOK_AT_MOST, 1, LOOK_AT_MOST, "maxVisited");
+    const maxHidden =
+      options.maxHidden === undefined
+        ? LIST_LOOK_AT_MOST
+        : whole(options.maxHidden, LOOK_AT_MOST, 1, LOOK_AT_MOST, "maxHidden");
     const excluded = closedOf(options.excluding);
     if (options.allow !== undefined && typeof options.allow !== "function") {
       throw new AtomError("input.invalid", "allow: a function");
@@ -3753,7 +3946,8 @@ export class SqliteKernel implements Kernel {
       const hasChildren = new Set<Id>();
       const emittedTopIds = new Set<Id>();
       const fullyExpanded = new Set<Id>();
-      let visited = 0;
+      let visibleVisited = 0;
+      let hiddenVisited = 0;
       let truncated = false;
       let stopped = false;
       let budgetHit = false;
@@ -3761,14 +3955,8 @@ export class SqliteKernel implements Kernel {
 
       if (isMulti) {
         for (const top of tops) {
-          if (visited >= maxVisited) {
-            truncated = true;
-            stopped = true;
-            break;
-          }
           if (seenIds.has(top.id)) continue;
           seenIds.add(top.id);
-          visited++;
           const grants = this.#governing(who, top.path);
           const ok = passes(grants, top);
           if (ok === null) {
@@ -3777,12 +3965,26 @@ export class SqliteKernel implements Kernel {
             budgetHit = true;
             break;
           }
-          if (!ok) continue;
+          if (!ok) {
+            hiddenVisited++;
+            if (hiddenVisited >= maxHidden) {
+              truncated = true;
+              stopped = true;
+              break;
+            }
+            continue;
+          }
           if (places.length >= limit) {
             truncated = true;
             stopped = true;
             break;
           }
+          if (visibleVisited >= maxVisited) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          visibleVisited++;
           places.push(top);
           emittedTopIds.add(top.id);
           governs.set(top.id, grants);
@@ -3795,65 +3997,78 @@ export class SqliteKernel implements Kernel {
         frontier = [top];
       }
 
+      const BREADTH_BATCH = 200;
       for (let depth = 1; !stopped && frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
-        const remaining = maxVisited - visited;
-        if (remaining <= 0) {
-          truncated = true;
-          stopped = true;
-          break;
-        }
-        const fetched: Place[] = [];
-        const target = remaining + 1;
-        for (const parent of frontier) {
-          const need = target - fetched.length;
-          if (need <= 0) break;
-          for (const rawChild of this.#lookByOrder.iterate(parent.id, "", "", need)) {
-            const { sort_key: _, ...child } = rawChild;
-            fetched.push(child);
-            if (fetched.length >= target) break;
-          }
-        }
-        const hitRowCap = fetched.length > remaining;
-        if (hitRowCap) fetched.length = remaining;
-
-        const own =
-          fetched.length === 0
-            ? new Map<string, string>()
-            : new Map(this.#listsFor.all(who.lists, JSON.stringify(fetched.map(p => p.id))).map(f => [f.name, f.id]));
         const nextFrontier: Place[] = [];
-        for (const place of fetched) {
-          visited++;
-          if (excluded.has(place.id)) continue;
-          if (isMulti && seenIds.has(place.id)) {
-            if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
-            continue;
-          }
-          if (isMulti) seenIds.add(place.id);
-          const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
-          const ok = passes(grants, place);
-          if (ok === null) {
-            truncated = true;
-            stopped = true;
-            budgetHit = true;
-            break;
-          }
-          if (!ok) continue;
-          if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
-          if (places.length >= limit) {
-            truncated = true;
-            stopped = true;
-            break;
-          }
-          places.push(place);
-          governs.set(place.id, grants);
-          nextFrontier.push(place);
-        }
+        for (const parent of frontier) {
+          const startPlaces = places.length;
+          const startNext = nextFrontier.length;
+          const addedSeen: Id[] = [];
+          const rollbackParent = (): void => {
+            places.length = startPlaces;
+            nextFrontier.length = startNext;
+            for (const id of addedSeen) seenIds.delete(id);
+          };
 
-        if (!stopped && !hitRowCap) {
-          for (const parent of frontier) fullyExpanded.add(parent.id);
-        } else if (!stopped && hitRowCap) {
-          truncated = true;
-          stopped = true;
+          let cursorKey = "";
+          let cursorName = "";
+          for (;;) {
+            const batch = this.#lookByOrder.all(parent.id, cursorKey, cursorName, BREADTH_BATCH);
+            if (batch.length === 0) break;
+            const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(batch.map(p => p.id))).map(f => [f.name, f.id]));
+            for (const rawChild of batch) {
+              const { sort_key: rowKey, ...place } = rawChild;
+              cursorKey = rowKey;
+              cursorName = place.name;
+              if (excluded.has(place.id)) continue;
+              if (isMulti && seenIds.has(place.id)) {
+                if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
+                continue;
+              }
+              if (isMulti) {
+                seenIds.add(place.id);
+                addedSeen.push(place.id);
+              }
+              const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
+              const ok = passes(grants, place);
+              if (ok === null) {
+                if (places.length < limit && visibleVisited < maxVisited) rollbackParent();
+                truncated = true;
+                stopped = true;
+                budgetHit = true;
+                break;
+              }
+              if (!ok) {
+                hiddenVisited++;
+                if (hiddenVisited >= maxHidden) {
+                  if (places.length < limit && visibleVisited < maxVisited) rollbackParent();
+                  truncated = true;
+                  stopped = true;
+                  break;
+                }
+                continue;
+              }
+              if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
+              if (places.length >= limit) {
+                truncated = true;
+                stopped = true;
+                break;
+              }
+              if (visibleVisited >= maxVisited) {
+                truncated = true;
+                stopped = true;
+                break;
+              }
+              visibleVisited++;
+              places.push(place);
+              governs.set(place.id, grants);
+              nextFrontier.push(place);
+            }
+            if (stopped || batch.length < BREADTH_BATCH) break;
+          }
+
+          if (stopped) break;
+          fullyExpanded.add(parent.id);
         }
         frontier = nextFrontier;
         if (stopped) break;
@@ -3862,20 +4077,16 @@ export class SqliteKernel implements Kernel {
       if (probeChildren && !budgetHit && places.length > 0) {
         const unprobed = places.filter(p => !hasChildren.has(p.id) && !fullyExpanded.has(p.id));
         if (unprobed.length > 0) {
-          if (visited >= maxVisited) {
+          if (visibleVisited >= maxVisited || hiddenVisited >= maxHidden) {
             truncated = true;
           } else {
-            const remaining = maxVisited - visited;
+            const maxFetch = (maxVisited - visibleVisited) + (maxHidden - hiddenVisited);
             const firstChildren: Place[] = [];
             for (const parent of unprobed) {
               const first = this.#look.get(parent.id, "", 1);
               if (first) {
                 firstChildren.push(first);
-                if (firstChildren.length > remaining) {
-                  truncated = true;
-                  firstChildren.length = remaining;
-                  break;
-                }
+                if (firstChildren.length >= maxFetch) break;
               }
             }
             const ownFirst =
@@ -3884,8 +4095,8 @@ export class SqliteKernel implements Kernel {
                 : new Map(this.#listsFor.all(who.lists, JSON.stringify(firstChildren.map(p => p.id))).map(f => [f.name, f.id]));
             const needsMore: Array<{ parent: Place; after: string }> = [];
             const parentById = new Map(unprobed.map(p => [p.id, p]));
+            let probeStopped = false;
             for (const child of firstChildren) {
-              visited++;
               const parentId = child.parent_id!;
               if (excluded.has(child.id)) {
                 needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
@@ -3896,33 +4107,46 @@ export class SqliteKernel implements Kernel {
               if (ok === null) {
                 truncated = true;
                 budgetHit = true;
+                probeStopped = true;
                 needsMore.length = 0;
                 break;
               }
               if (ok) {
+                if (visibleVisited >= maxVisited) {
+                  truncated = true;
+                  probeStopped = true;
+                  break;
+                }
+                visibleVisited++;
                 hasChildren.add(parentId);
               } else {
+                hiddenVisited++;
+                if (hiddenVisited >= maxHidden) {
+                  truncated = true;
+                  probeStopped = true;
+                  break;
+                }
                 needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
               }
             }
             for (const item of needsMore) {
-              if (budgetHit) break;
+              if (budgetHit || probeStopped) break;
               let after = item.after;
               let foundVisible = false;
               while (!foundVisible) {
-                const rem = maxVisited - visited;
-                if (rem <= 0) {
+                const remHid = maxHidden - hiddenVisited;
+                if (remHid <= 0 || visibleVisited >= maxVisited) {
                   truncated = true;
+                  probeStopped = true;
                   break;
                 }
-                const step = Math.min(32, rem);
+                const step = Math.min(32, remHid + 1);
                 const batch = this.#look.all(item.parent.id, after, step);
                 if (batch.length === 0) break;
                 const ownBatch = new Map(
                   this.#listsFor.all(who.lists, JSON.stringify(batch.map(p => p.id))).map(f => [f.name, f.id]),
                 );
                 for (const child of batch) {
-                  visited++;
                   after = child.name;
                   if (excluded.has(child.id)) continue;
                   const grants = ownBatch.get(child.id) ?? governs.get(item.parent.id) ?? null;
@@ -3930,18 +4154,33 @@ export class SqliteKernel implements Kernel {
                   if (ok === null) {
                     truncated = true;
                     budgetHit = true;
+                    probeStopped = true;
                     foundVisible = true;
                     break;
                   }
                   if (ok) {
+                    if (visibleVisited >= maxVisited) {
+                      truncated = true;
+                      probeStopped = true;
+                      foundVisible = true;
+                      break;
+                    }
+                    visibleVisited++;
                     hasChildren.add(item.parent.id);
+                    foundVisible = true;
+                    break;
+                  }
+                  hiddenVisited++;
+                  if (hiddenVisited >= maxHidden) {
+                    truncated = true;
+                    probeStopped = true;
                     foundVisible = true;
                     break;
                   }
                 }
                 if (batch.length < step) break;
               }
-              if (budgetHit || (visited >= maxVisited && !foundVisible)) {
+              if (budgetHit || probeStopped) {
                 truncated = true;
                 break;
               }
@@ -3950,7 +4189,7 @@ export class SqliteKernel implements Kernel {
         }
       }
 
-      return { places, hasChildren, visited, truncated };
+      return { places, hasChildren, visited: visibleVisited, truncated };
     }
 
     // "path" mode (used by `grep`): bounded index-only subtree scan on `atom_ix_path`, skipping excluded/unpermitted subtrees.
@@ -3960,19 +4199,15 @@ export class SqliteKernel implements Kernel {
       .map(exId => this.#place.get(exId)?.path)
       .filter((p): p is string => p !== undefined);
     const scannedTopPaths: string[] = [];
-    let visited = 0;
+    let visibleVisited = 0;
+    let hiddenVisited = 0;
     let truncated = false;
 
     for (const top of tops) {
       let topGrants: Id | null;
       if (isMulti) {
-        if (visited >= maxVisited) {
-          truncated = true;
-          break;
-        }
         if (seenIds.has(top.id)) continue;
         seenIds.add(top.id);
-        visited++;
         topGrants = this.#governing(who, top.path);
         const topOk = passes(topGrants, top);
         if (topOk === null) {
@@ -3980,21 +4215,25 @@ export class SqliteKernel implements Kernel {
           break;
         }
         if (!topOk) {
+          hiddenVisited++;
           scannedTopPaths.push(top.path);
+          if (hiddenVisited >= maxHidden) {
+            truncated = true;
+            break;
+          }
           continue;
         }
         if (places.length >= limit) {
           truncated = true;
           break;
         }
-        places.push(top);
-        scannedTopPaths.push(top.path);
-        if (visited >= maxVisited) {
-          // Conservative: when `top` consumes the final visit of `maxVisited`, we cannot check
-          // for unvisited children below `top` without exceeding `maxVisited`.
+        if (visibleVisited >= maxVisited) {
           truncated = true;
           break;
         }
+        visibleVisited++;
+        places.push(top);
+        scannedTopPaths.push(top.path);
       } else {
         topGrants = this.#governing(who, top.path);
       }
@@ -4019,19 +4258,57 @@ export class SqliteKernel implements Kernel {
         }
       };
 
-      while (visited < maxVisited) {
+      const nearestShownAncestor = (path: string): string => {
+        let p = path;
+        for (;;) {
+          const cut = p.lastIndexOf(SEPARATOR);
+          if (cut === -1) return top.path;
+          p = p.slice(0, cut);
+          if (governs.has(p)) return p;
+          if (p === top.path || !p.startsWith(top.path + SEPARATOR)) return top.path;
+        }
+      };
+
+      const dropAt = (overflowPath: string): void => {
+        const anc = nearestShownAncestor(overflowPath);
+        const prefix = anc + SEPARATOR;
+        if (anc !== top.path) {
+          let write = 0;
+          for (let read = 0; read < places.length; read++) {
+            const item = places[read]!;
+            if (!item.path.startsWith(prefix)) places[write++] = item;
+          }
+          places.length = write;
+          return;
+        }
+        const keepAncestors = new Set<string>();
+        for (const item of places) {
+          if (item.parent_id !== top.id && item.path.startsWith(prefix)) {
+            const rest = item.path.slice(prefix.length);
+            const slash = rest.indexOf(SEPARATOR);
+            if (slash !== -1) keepAncestors.add(prefix + rest.slice(0, slash));
+          }
+        }
+        let write = 0;
+        for (let read = 0; read < places.length; read++) {
+          const item = places[read]!;
+          if (!item.path.startsWith(prefix) || item.parent_id !== top.id || keepAncestors.has(item.path)) {
+            places[write++] = item;
+          }
+        }
+        places.length = write;
+      };
+
+      let step = 200;
+      while (hiddenVisited < maxHidden) {
         skipShut();
         if (from >= upper) break;
         const nextShut = shut.find(s => s > from);
         const until = nextShut ?? upper;
-        const remaining = maxVisited - visited;
-        const step = Math.min(200, remaining);
-        const fetchLimit = step === remaining ? remaining + 1 : step;
+        const asked = step;
         const looked = fromInclusive
-          ? this.#lookBelowFrom.all(from, until, fetchLimit)
-          : this.#lookBelow.all(from, until, fetchLimit);
-        const hitRowCap = looked.length > remaining;
-        if (hitRowCap) looked.length = remaining;
+          ? this.#lookBelowFrom.all(from, until, asked)
+          : this.#lookBelow.all(from, until, asked);
 
         if (looked.length === 0) {
           if (nextShut !== undefined) {
@@ -4044,9 +4321,10 @@ export class SqliteKernel implements Kernel {
 
         const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(p => p.id))).map(f => [f.name, f.id]));
         let stopped = false;
+        let used = 0;
         for (const place of looked) {
-          visited++;
           if (hidden !== null && place.path.startsWith(hidden)) continue;
+          used++;
           hidden = null;
           if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
             hidden = place.path + SEPARATOR;
@@ -4065,11 +4343,19 @@ export class SqliteKernel implements Kernel {
           const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
           const ok = passes(grants, place);
           if (ok === null) {
+            if (places.length < limit && visibleVisited < maxVisited) dropAt(place.path);
             truncated = true;
             stopped = true;
             break;
           }
           if (!ok) {
+            hiddenVisited++;
+            if (hiddenVisited >= maxHidden) {
+              if (places.length < limit && visibleVisited < maxVisited) dropAt(place.path);
+              truncated = true;
+              stopped = true;
+              break;
+            }
             hidden = place.path + SEPARATOR;
             from = below(place.path).upper;
             fromInclusive = true;
@@ -4080,6 +4366,12 @@ export class SqliteKernel implements Kernel {
             stopped = true;
             break;
           }
+          if (visibleVisited >= maxVisited) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          visibleVisited++;
           places.push(place);
           governs.set(place.path, grants);
           from = place.path;
@@ -4087,11 +4379,7 @@ export class SqliteKernel implements Kernel {
         }
 
         if (stopped) break;
-        if (hitRowCap) {
-          truncated = true;
-          break;
-        }
-        if (looked.length < fetchLimit) {
+        if (looked.length < asked) {
           if (nextShut !== undefined) {
             const nextUpper = below(nextShut).upper;
             if (from < nextUpper) {
@@ -4100,20 +4388,17 @@ export class SqliteKernel implements Kernel {
             }
             skipShut();
             if (from >= upper) break;
-            if (visited >= maxVisited) {
-              truncated = true;
-              break;
-            }
             continue;
           }
           break;
         }
+        step = Math.min(200, Math.max(8, used * 2));
       }
 
       if (truncated) break;
     }
 
-    return { places, hasChildren, visited, truncated };
+    return { places, hasChildren, visited: visibleVisited, truncated };
   }
 
   /** A setting of the store, for looking at. */

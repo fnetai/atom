@@ -4,6 +4,7 @@
 // person's. Every other atom by its own name.
 
 import { signal } from "@preact/signals";
+import { nameOrUntitled, visibleChars } from "../shared/shown";
 import { api } from "./api";
 import { DIRECTORY } from "./kinds";
 import { me, nameHooks, type AtomSeen } from "./state";
@@ -41,13 +42,14 @@ async function ask(user: string): Promise<void> {
   const now = gen;
   const got = await api<{ name: string }>(`/api/v1/atoms/${encodeURIComponent(user)}`, { passive: true });
   if (gen !== now) return;
-  const name = got.ok
+  const raw = got.ok ? visibleChars(got.data!.name) : "";
+  const name = raw
     ? got.data!.name
-    : got.status === 404 && (await (mayGetUsers ??= api("/api/v1/urn/users", { passive: true }).then(users => users.ok)))
+    : got.status === 404 && (await (mayGetUsers ??= api("/api/v1/urn/users", { passive: true }).then(u => u.ok)))
       ? "Removed user"
       : "Someone else";
   if (gen !== now) return;
-  if (!got.ok) knownFallback.add(user);
+  if (!raw) knownFallback.add(user);
   known.value = { ...known.value, [user]: name };
 }
 
@@ -75,7 +77,7 @@ async function place(atom: AtomSeen): Promise<void> {
  */
 export function nameOf(atom: AtomSeen, under?: boolean): string {
   if (me.value?.directory === atom.id) return MY_ATOMS;
-  if (atom.type !== DIRECTORY) return atom.name;
+  if (atom.type !== DIRECTORY) return nameOrUntitled(atom.name);
   if (under !== undefined) {
     if (!under) return "Untitled folder";
     if (!asking.has(atom.name)) {

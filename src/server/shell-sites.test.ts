@@ -10,9 +10,10 @@ import type { Asker } from "./asker";
 import { askerOf } from "./signin/who";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
+import { chromeOf, goOffline, goOnline, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -57,7 +58,7 @@ const as = (who: "guest" | "nobody" | "partial" | "root") =>
 beforeAll(async () => {
   if (chrome === null) return;
   atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
-    askedBy: tested as unknown as (req: Request) => Asker,
+    askedBy: standingAskers(() => atom!.kernel, tested),
     askedOnHost: tested as unknown as (req: Request) => Asker,
   });
   origin = `http://localhost:${atom.port}`;
@@ -432,8 +433,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     await as("root");
     await page!.go(`${origin}/sites`);
     expect(await page!.until(`document.querySelector(".sites-list-pane .ld-entry-title")`)).toBe(true);
-    await page!.send("Network.enable");
-    await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await goOffline(page!);
     try {
       await within(`/sites/${ids.alpha}`);
       expect(await page!.until(`document.querySelector(".banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
@@ -442,7 +442,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       // UX5: offline failure is said once, never repeated.
       expect(await page!.evaluate<number>(`[...document.querySelectorAll(".main *")].filter(e => e.children.length === 0 && e.textContent === ${JSON.stringify(SAID["network.failed"])}).length`)).toBe(1);
     } finally {
-      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page!);
     }
     expect(await page!.press("Try again")).toBe(true);
     expect(await page!.until(`document.querySelector(".address-tree") && !document.querySelector(".banner")`)).toBe(true);

@@ -6,7 +6,7 @@ import { AtomError, DEPTH_LIMIT, NAME_LIMIT, type Atom, type Id, type JsonObject
 import { inferFileType } from "../../shared/file-type";
 import type { KernelReader, Place } from "../../kernel/kernel";
 export { inferFileType };
-import { askedBy, may, type Asker, type Scope } from "../asker";
+import { may, writingAs, type Asker, type Scope } from "../asker";
 import { out, SECRET_FOLDERS } from "../atoms";
 import { createAtom, updateAtom, type HoldContext } from "../changes";
 import { directoryOf } from "../directory";
@@ -725,7 +725,7 @@ export async function handleFileWrite(
 
   const trail = { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits };
 
-  const res = await ctx.kernel.transaction(async tx => {
+  const res = await writingAs(ctx.kernel, asker, async tx => {
     const bans = await loadFileMcpBans(tx);
 
     const doUpdate = async (existing: Atom) => {
@@ -820,7 +820,7 @@ export async function handleFileWrite(
     const kind = (await fileKindOf(tx, created.type)) ?? "file";
     const displayPath = await displayPathOf(tx, asker, created, bans);
     return { kind: "written" as const, atom: created, fileKind: kind, created: true, displayPath };
-  }, askedBy(asker));
+  });
 
   if (res.kind === "held") {
     return untrustedToolResult({ tool: "file_write", status: "waiting", held_call: res.notice.held_call }, {});

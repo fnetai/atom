@@ -7,6 +7,7 @@ import type { Kernel, ReadTx, WriteTx } from "../kernel/kernel";
 import type { Scope } from "./asker";
 import { VERSIONS_AT_MOST } from "./registry/places";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
@@ -56,7 +57,7 @@ const versionOf = async (scope: string, name: string, version: string) => kernel
 beforeAll(async () => {
   let guestId: Id;
   atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
-    askedBy: req => {
+    askedBy: standingAskers(() => atom.kernel, req => {
       const as = req.headers.get("x-test-as");
       if (as === null) return { user: guestId, how: "guest" };
       const token = req.headers.get("x-test-token");
@@ -65,7 +66,7 @@ beforeAll(async () => {
       if (token === null) return { user: as, how: "token" };
       const said = JSON.parse(token) as Partial<Scope>;
       return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
-    },
+    }),
   });
   kernel = atom.kernel;
   guestId = (await kernel.byUrn("user/guest"))!.id;

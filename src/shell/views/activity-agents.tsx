@@ -1,6 +1,7 @@
 // AG13: Activity › Agents (`/activity/agents` and `/activity/agents/<id>`).
 // Lazily loaded by `activity.tsx` only when the Agents segment is opened (SH4).
 
+import { nameOrUntitled } from "../../shared/shown";
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
@@ -68,7 +69,7 @@ function heldActionHeadline(hc: ActivityAgentHeldCall): ComponentChildren {
   const atomLabel =
     atomObj && typeof atomObj.name === "string" ? (
       <>
-        “<bdi dir="auto">{plainShown(atomObj.name)}</bdi>”
+        “<bdi dir="auto">{plainShown(nameOrUntitled(atomObj.name))}</bdi>”
       </>
     ) : (
       AGENT_WORDS.unreadableAtom
@@ -80,7 +81,7 @@ function heldActionHeadline(hc: ActivityAgentHeldCall): ComponentChildren {
     if (typeof touch?.name === "string") {
       return (
         <>
-          Create “<bdi dir="auto">{plainShown(touch.name)}</bdi>”
+          Create “<bdi dir="auto">{plainShown(nameOrUntitled(touch.name))}</bdi>”
         </>
       );
     }
@@ -127,10 +128,10 @@ function AgentChangeRow({
                   class="agent-atom-link"
                   onClick={() => go({ place: "atoms", id: atom.id })}
                 >
-                  <bdi dir="auto">{plainShown(atom.name)}</bdi>
+                  <bdi dir="auto">{plainShown(nameOrUntitled(atom.name))}</bdi>
                 </button>
               ) : (
-                <bdi dir="auto">{plainShown(atom.name)}</bdi>
+                <bdi dir="auto">{plainShown(nameOrUntitled(atom.name))}</bdi>
               )
             ) : (
               <span>{AGENT_WORDS.unreadableAtom}</span>
@@ -138,7 +139,7 @@ function AgentChangeRow({
             {change.kind === "removed" && change.count !== undefined && change.count > 1 ? ` (${change.count} atoms)` : null}
             {change.kind === "moved" && change.from_parent && typeof change.from_parent.name === "string" ? (
               <>
-                {" "}from “<bdi dir="auto">{plainShown(change.from_parent.name)}</bdi>”
+                {" "}from “<bdi dir="auto">{plainShown(nameOrUntitled(change.from_parent.name))}</bdi>”
               </>
             ) : null}
           </div>
