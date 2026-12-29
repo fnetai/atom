@@ -23,7 +23,7 @@ import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
-import { chromeOf, clickWhen, openChrome, pressFindKey, pressMouse, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, goOffline, goOnline, openChrome, pressFindKey, pressMouse, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
@@ -1265,7 +1265,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       expect(await clickWhen(page, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder")`)).toBe(true);
       expect(await page.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
 
-      await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+      await goOffline(page);
       await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
       const offlineSentence = said("network.failed");
       expect(
@@ -1279,7 +1279,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       ).toBe(true);
 
       // Close sheet and restore network before checking stale-build 404.
-      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page);
       await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Cancel")?.click()`);
       expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
@@ -1295,7 +1295,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       ).toBe(true);
     } finally {
       simulatedUpgradeHash = null;
-      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).catch(() => {});
+      await goOnline(page).catch(() => {});
       await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
     }
   }, 45_000);

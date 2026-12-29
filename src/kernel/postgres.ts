@@ -88,6 +88,7 @@ import {
   FIND_READS,
   FIND_TEXT_MOST,
   later,
+  LIST_LOOK_AT_MOST,
   LOOK_AT_MOST,
   TYPE_READS_AT_MOST,
 } from "./kernel";
@@ -4532,24 +4533,84 @@ export class PostgresKernel implements Kernel {
     }
 
     const may = new Map<Id, boolean>();
+    const listByAtom = new Map<Id, Id | null>();
+    const placeCache = new Map<Id, Place | null>();
+    const holdsCache = new Map<string, boolean>();
+    const prepareVisible = async (rows: readonly Place[]): Promise<void> => {
+      const needLists = new Set<Id>();
+      const needPlaces = new Set<Id>();
+      for (const row of rows) {
+        placeCache.set(row.id, row);
+        const ids = row.path.split(SEPARATOR);
+        const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+        for (let i = start; i < ids.length; i++) {
+          const seg = ids[i]!;
+          if (!listByAtom.has(seg)) needLists.add(seg);
+          if (i < ids.length - 1 && !may.has(seg) && !placeCache.has(seg)) needPlaces.add(seg);
+        }
+        // Also preload ancestors before `start` for governing-list inheritance.
+        for (let i = 0; i < start; i++) {
+          const seg = ids[i]!;
+          if (!listByAtom.has(seg)) needLists.add(seg);
+        }
+      }
+      if (needLists.size > 0) {
+        const listIds = [...needLists];
+        const foundLists = await this.#listsForMapPg(pg, who.lists, listIds);
+        for (const id of listIds) listByAtom.set(id, foundLists.get(id) ?? null);
+      }
+      if (needPlaces.size > 0) {
+        const placeIds = [...needPlaces];
+        const ancRows = await pg<Place[]>`
+          SELECT id, parent_id, path, name, type, system
+          FROM atom
+          WHERE id = ANY(${pg.array(placeIds, "TEXT")})
+        `;
+        for (const id of placeIds) placeCache.set(id, null);
+        for (const anc of ancRows) {
+          const norm = normalizePlace(anc);
+          placeCache.set(norm.id, norm);
+        }
+      }
+    };
+    const governingCached = async (path: string): Promise<Id | null> => {
+      const ids = path.split(SEPARATOR);
+      for (let i = ids.length - 1; i >= 0; i--) {
+        const seg = ids[i]!;
+        if (!listByAtom.has(seg)) return await this.#governingPg(pg, who, path);
+        const lid = listByAtom.get(seg);
+        if (lid !== null && lid !== undefined) return lid;
+      }
+      return null;
+    };
     const visible = async (place: Place): Promise<boolean> => {
       const known = may.get(place.id);
       if (known !== undefined) return known;
+      placeCache.set(place.id, place);
       const ids = place.path.split(SEPARATOR);
       const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
       let holds = true;
       for (const id of ids.slice(start)) {
         let answer = may.get(id);
         if (answer === undefined) {
-          const at = id === place.id ? place : await this.#placeRowPg(pg, id);
-          const list = at ? await this.#governingPg(pg, who, at.path) : null;
+          let at: Place | null | undefined = id === place.id ? place : placeCache.get(id);
+          if (at === undefined) {
+            at = await this.#placeRowPg(pg, id);
+            placeCache.set(id, at);
+          }
+          const list = at ? await governingCached(at.path) : null;
           const permission_id = at ? await ask(at) : null;
-          let ok =
-            at !== null &&
-            at !== undefined &&
-            list !== null &&
-            permission_id !== null &&
-            (await this.#holdsPg(pg, who, list, user, permission_id)) === true;
+          let ok = false;
+          if (at !== null && list !== null && permission_id !== null) {
+            const hKey = `${list}\0${permission_id}`;
+            const cachedHold = holdsCache.get(hKey);
+            if (cachedHold !== undefined) {
+              ok = cachedHold;
+            } else {
+              ok = (await this.#holdsPg(pg, who, list, user, permission_id)) === true;
+              holdsCache.set(hKey, ok);
+            }
+          }
           if (ok && also !== undefined) {
             const extra = also(at!);
             ok = extra instanceof Promise ? await extra : extra;
@@ -4578,27 +4639,180 @@ export class PostgresKernel implements Kernel {
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
 
-    const seenRowOf = async (id: Id): Promise<(Place & { updated_at: string }) | null> => {
-      const [row] = await pg<(Place & { updated_at: string })[]>`
-        SELECT id, parent_id, path, name, type, system, updated_at FROM atom WHERE id = ${id}
+    const seenManyPg = async (ids: readonly Id[]): Promise<Map<Id, Place & { updated_at: string }>> => {
+      const map = new Map<Id, Place & { updated_at: string }>();
+      if (ids.length === 0) return map;
+      const rows = await pg<(Place & { updated_at: string })[]>`
+        SELECT id, parent_id, path, name, type, system, updated_at
+        FROM atom
+        WHERE id = ANY(${pg.array([...ids], "TEXT")})
       `;
-      return row ? { ...normalizePlace(row), updated_at: row.updated_at } : null;
+      for (const row of rows) map.set(row.id, { ...normalizePlace(row), updated_at: row.updated_at });
+      return map;
     };
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
     const taken = new Set<Id>();
 
-    // SR13 Branch A: when searching strictly under a folder with <= FIND_READS visible descendants
-    // (bounded by scanPlacesAs, skipping closed subtrees and secret folders), score them directly
-    // so > FIND_READS matches outside cannot hide them.
-    if (scopeRange !== null && scopeRange.mode === "under") {
-      const listed = await this.#listedPg(pg, ws ?? undefined);
-      const secretIds: Id[] = [];
-      for (const folder of listed) {
-        const sp = await this.#placeByUrnRowPg(pg, folder);
-        if (sp) secretIds.push(sp.id);
+    const listed = await this.#listedPg(pg, ws ?? undefined);
+    const secretIds: Id[] = [];
+    for (const folder of listed) {
+      const sp = await this.#placeByUrnRowPg(pg, folder);
+      if (sp) secretIds.push(sp.id);
+    }
+    const secretIdSet = new Set(secretIds);
+
+    let readableTops: Place[] | null = null;
+    if (scopeRange === null || scopeRange.mode === "outside") {
+      readableTops = [];
+      let rAfter: string | undefined;
+      let rootsChecked = 0;
+      let rootsOverflow = false;
+      for (;;) {
+        const batch = await this.#placesOfChildrenPg(pg, null, PAGE_LIMIT, rAfter, { order: "sort" });
+        const checkable: Place[] = [];
+        for (const rp of batch) {
+          rAfter = rp.name;
+          if (secretIdSet.has(rp.id)) continue;
+          rootsChecked++;
+          if (rootsChecked > LIST_LOOK_AT_MOST) {
+            rootsOverflow = true;
+            break;
+          }
+          checkable.push(rp);
+        }
+        if (checkable.length > 0) {
+          await prepareVisible(checkable);
+          for (const rp of checkable) {
+            if (await visible(rp)) readableTops.push(rp);
+          }
+        }
+        if (rootsOverflow || batch.length < PAGE_LIMIT) break;
       }
+      if (rootsOverflow) {
+        readableTops = null;
+      } else {
+        if (own !== undefined) {
+          const ownPlace = await this.#placeRowPg(pg, own);
+          if (
+            ownPlace &&
+            !secretIdSet.has(ownPlace.id) &&
+            !readableTops.some(rt => ownPlace.id === rt.id || ownPlace.path.startsWith(`${rt.path}${SEPARATOR}`)) &&
+            (await visible(ownPlace))
+          ) {
+            readableTops.push(ownPlace);
+          }
+        }
+        if (readableTops.length === 0) return { atoms: [], more: false };
+      }
+    }
+
+    const scoreCandidates = async (kept: Place[]): Promise<Found> => {
+      await prepareVisible(kept);
+      const updatedMap = new Map<Id, string>();
+      if (kept.length > 0) {
+        const rows = await pg<{ id: Id; updated_at: string }[]>`
+          SELECT id, updated_at FROM atom WHERE id = ANY(${pg.array(kept.map(p => p.id), "TEXT")})
+        `;
+        for (const r of rows) updatedMap.set(r.id, r.updated_at);
+      }
+
+      const candidates: (Place & { updated_at: string })[] = [];
+      const byId = new Map<Id, Place & { updated_at: string }>();
+      for (const p of kept) {
+        const updated_at = updatedMap.get(p.id);
+        if (updated_at === undefined) continue;
+        const row: Place & { updated_at: string } = { ...p, updated_at };
+        candidates.push(row);
+        byId.set(row.id, row);
+      }
+
+      if (within !== "text") {
+        const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
+          equal: [],
+          begins: [],
+          word: [],
+          holds: [],
+        };
+        for (const row of candidates) {
+          const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
+          if (tier !== null) buckets[tier].push(row);
+        }
+        for (const tier of NAME_TIERS) {
+          const bucket = buckets[tier];
+          if (bucket.length === 0) continue;
+          bucket.sort(compareNameTier);
+          for (const row of bucket) {
+            if (taken.has(row.id)) continue;
+            taken.add(row.id);
+            if (await visible(row)) {
+              found.push({ place: row, found: "name", tier });
+              if (found.length > most) break;
+            }
+          }
+          if (found.length > most) break;
+        }
+      }
+
+      if (within !== "names" && qWords.length > 0 && found.length <= most) {
+        const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
+        if (textIds.length > 0) {
+          const tsQuery = pgTsQueryOf(qWords);
+          const read = await pg<{ id: string }[]>`
+            SELECT id FROM atom_text
+            WHERE id = ANY(${pg.array(textIds, "TEXT")})
+              AND tsv @@ ${tsQuery}::tsquery
+            ORDER BY seq DESC
+            LIMIT ${FIND_READS + 1}
+          `;
+          const these: (Place & { updated_at: string })[] = [];
+          for (const { id } of read) {
+            if (taken.has(id)) continue;
+            taken.add(id);
+            const row = byId.get(id);
+            if (row && (await visible(row))) these.push(row);
+          }
+          these.sort(compareTextTier);
+          for (const row of these) found.push({ place: row, found: "text", matched: [] });
+        }
+      }
+
+      if (nearEligible && found.length <= most) {
+        const qNearChars = [...strippedQ];
+        if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+          const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+          for (const row of candidates) {
+            if (taken.has(row.id)) continue;
+            const matched = matchNearInName(row.name, qNearChars);
+            if (matched.length === 0) continue;
+            taken.add(row.id);
+            if (await visible(row)) these.push({ place: row, matched });
+          }
+          these.sort((a, b) => compareNameTier(a.place, b.place));
+          for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
+        }
+      }
+
+      const picked = found.slice(0, most);
+      const atoms: FoundAtom[] = [];
+      if (picked.length > 0) {
+        const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
+        const byWholeId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
+        for (const hit of picked) {
+          atoms.push({
+            ...toAtom(byWholeId.get(hit.place.id)!),
+            found: hit.found,
+            matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
+          });
+        }
+      }
+      return { atoms, more: found.length > most };
+    };
+
+    // Fast Path A: when searching strictly under a folder (SR13) or across readable tops with
+    // at most FIND_READS visible descendants, score them directly.
+    if (scopeRange !== null && scopeRange.mode === "under") {
       const underId = (place as { under: Id }).under;
       const scan = await this.#scanPlacesAsPg(pg, user, underId, {
         permission,
@@ -4608,241 +4822,287 @@ export class PostgresKernel implements Kernel {
         ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
       });
       if (!scan.truncated && scan.places.length <= FIND_READS) {
-        const kept = scan.places.filter(p => p.id !== underId && !ID_NAMED_TYPES.has(p.type));
-        const updatedMap = new Map<Id, string>();
-        if (kept.length > 0) {
-          const rows = await pg<{ id: Id; updated_at: string }[]>`
-            SELECT id, updated_at FROM atom WHERE id = ANY(${pg.array(kept.map(p => p.id), "TEXT")})
-          `;
-          for (const r of rows) updatedMap.set(r.id, r.updated_at);
+        return await scoreCandidates(scan.places.filter(p => p.id !== underId && !ID_NAMED_TYPES.has(p.type)));
+      }
+    } else if (readableTops !== null && readableTops.length <= 64) {
+      // Do NOT exclude `outside` itself from scanPlacesAs: `{ outside: target }` keeps `target`
+      // and drops only strict descendants (enforced by `matchesPlace` below).
+      const scan = await this.#scanPlacesAsPg(
+        pg,
+        user,
+        readableTops.map(p => p.id),
+        {
+          permission,
+          limit: FIND_READS + 1,
+          maxVisited: 4 * (FIND_READS + 1),
+          order: "path",
+          ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
+        },
+      );
+      if (!scan.truncated && scan.places.length <= FIND_READS) {
+        const candidates = [...readableTops, ...scan.places].filter(raw => !ID_NAMED_TYPES.has(raw.type) && matchesPlace(raw.path));
+        await prepareVisible(candidates);
+        const kept: Place[] = [];
+        const added = new Set<Id>();
+        for (const raw of candidates) {
+          if (added.has(raw.id)) continue;
+          added.add(raw.id);
+          if (await visible(raw)) kept.push(raw);
         }
-
-        const candidates: (Place & { updated_at: string })[] = [];
-        const byId = new Map<Id, Place & { updated_at: string }>();
-        for (const p of kept) {
-          const updated_at = updatedMap.get(p.id);
-          if (updated_at === undefined) continue;
-          const row: Place & { updated_at: string } = { ...p, updated_at };
-          candidates.push(row);
-          byId.set(row.id, row);
-        }
-
-        if (within !== "text") {
-          const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
-            equal: [],
-            begins: [],
-            word: [],
-            holds: [],
-          };
-          for (const row of candidates) {
-            const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
-            if (tier !== null) buckets[tier].push(row);
-          }
-          for (const tier of NAME_TIERS) {
-            const bucket = buckets[tier];
-            if (bucket.length === 0) continue;
-            bucket.sort(compareNameTier);
-            for (const row of bucket) {
-              if (taken.has(row.id)) continue;
-              taken.add(row.id);
-              if (await visible(row)) {
-                found.push({ place: row, found: "name", tier });
-                if (found.length > most) break;
-              }
-            }
-            if (found.length > most) break;
-          }
-        }
-
-        if (within !== "names" && qWords.length > 0 && found.length <= most) {
-          const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
-          if (textIds.length > 0) {
-            const tsQuery = pgTsQueryOf(qWords);
-            const read = await pg<{ id: string }[]>`
-              SELECT id FROM atom_text
-              WHERE id = ANY(${pg.array(textIds, "TEXT")})
-                AND tsv @@ ${tsQuery}::tsquery
-              ORDER BY seq DESC
-              LIMIT ${FIND_READS + 1}
-            `;
-            const these: (Place & { updated_at: string })[] = [];
-            for (const { id } of read) {
-              if (taken.has(id)) continue;
-              taken.add(id);
-              const row = byId.get(id);
-              if (row && (await visible(row))) these.push(row);
-            }
-            these.sort(compareTextTier);
-            for (const row of these) found.push({ place: row, found: "text", matched: [] });
-          }
-        }
-
-        if (nearEligible && found.length <= most) {
-          const qNearChars = [...strippedQ];
-          if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
-            const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
-            for (const row of candidates) {
-              if (taken.has(row.id)) continue;
-              const matched = matchNearInName(row.name, qNearChars);
-              if (matched.length === 0) continue;
-              taken.add(row.id);
-              if (await visible(row)) these.push({ place: row, matched });
-            }
-            these.sort((a, b) => compareNameTier(a.place, b.place));
-            for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
-          }
-        }
-
-        const picked = found.slice(0, most);
-        const atoms: FoundAtom[] = [];
-        if (picked.length > 0) {
-          const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
-          const byWholeId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
-          for (const hit of picked) {
-            atoms.push({
-              ...toAtom(byWholeId.get(hit.place.id)!),
-              found: hit.found,
-              matched: hit.found === "name" ? matchInName(hit.place.name, qComp, !accented, hit.tier!) : (hit.matched ?? []),
-            });
-          }
-        }
-        return { atoms, more: found.length > most };
+        return await scoreCandidates(kept);
       }
     }
 
-    let left = FIND_READS;
-    let stopped = false;
+    const readableRanges =
+      readableTops === null ? null : readableTops.map(p => ({ exact: p.path, ...below(p.path) }));
+    const inReadable = (path: string): boolean =>
+      readableRanges === null ||
+      readableRanges.some(r => path === r.exact || (path >= r.lower && path < r.upper));
 
-    // 1. SC9 + SR1 + SR3 + CL4: name tiers.
+    const BATCH = 256;
+    let visibleLeft = FIND_READS;
+    let scanLeft = LIST_LOOK_AT_MOST;
+    let visibleStopped = false;
+    let workCapHit = false;
+
+    const runNameTier = async (
+      kind: "equal" | "begins" | "word" | "holds",
+      fetchBatch: (limit: number) => Promise<{ id: string }[]>,
+    ): Promise<void> => {
+      const these: (Place & { updated_at: string })[] = [];
+      for (;;) {
+        if (scanLeft <= 0) {
+          workCapHit = true;
+          break;
+        }
+        const want = Math.min(BATCH, scanLeft);
+        const batch = await fetchBatch(want + 1);
+        const moreInTier = batch.length > want;
+        if (moreInTier) batch.length = want;
+        scanLeft -= batch.length;
+
+        const unseenIds = [...new Set(batch.map(b => b.id).filter(id => !taken.has(id)))];
+        const rowMap = await seenManyPg(unseenIds);
+        await prepareVisible([...rowMap.values()].filter(r => inReadable(r.path) && matchesPlace(r.path) && !ID_NAMED_TYPES.has(r.type)));
+        for (const { id } of batch) {
+          if (taken.has(id)) continue;
+          taken.add(id);
+          const row = rowMap.get(id);
+          if (row && inReadable(row.path) && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) {
+            these.push(row);
+            visibleLeft--;
+            if (visibleLeft <= 0) {
+              visibleStopped = true;
+              break;
+            }
+          }
+        }
+        if (visibleStopped) break;
+        if (!moreInTier) break;
+        if (scanLeft <= 0) {
+          workCapHit = true;
+          break;
+        }
+      }
+      these.sort(compareNameTier);
+      for (const row of these) found.push({ place: row, found: "name", tier: kind });
+    };
+
+    // 1. SC9 + SR1 + SR3 + CL4: keyset-paged name tiers.
     if (within !== "text") {
       const wWhole = accented ? 0 : 2;
       const wWord = accented ? 1 : 3;
       const end = qComp + "\u{10FFFF}";
       const qTrigrams = qCompLen >= 3 ? trigramsOf(qComp) : [];
 
-      const tiers: { kind: "equal" | "begins" | "word" | "holds"; read: (n: number) => Promise<{ id: string }[]> }[] = [
-        {
-          kind: "equal",
-          read: n => pg<{ id: string }[]>`SELECT id FROM name_key WHERE word = ${wWhole} AND key = ${qComp} LIMIT ${n}`,
-        },
-        {
-          kind: "begins",
-          read: n => pg<{ id: string }[]>`SELECT id FROM name_key WHERE word = ${wWhole} AND key > ${qComp} AND key < ${end} ORDER BY key ASC LIMIT ${n}`,
-        },
-        {
-          kind: "word",
-          read: n => pg<{ id: string }[]>`SELECT id FROM name_key WHERE word = ${wWord} AND key >= ${qComp} AND key < ${end} ORDER BY key ASC LIMIT ${n}`,
-        },
-      ];
-      if (qCompLen >= 3 && qTrigrams.length > 0) {
-        tiers.push({
-          kind: "holds",
-          read: n =>
-            accented
-              ? pg<{ id: string }[]>`
-                  SELECT id FROM name_text
-                  WHERE name_trgm @> ${pg.array(qTrigrams, "TEXT")} AND strpos(name, ${qComp}) > 0
-                  LIMIT ${n}
+      let eqAfter = "";
+      await runNameTier("equal", async n => {
+        const rows = await pg<{ id: string }[]>`
+          SELECT id FROM name_key
+          WHERE word = ${wWhole} AND key = ${qComp} AND id > ${eqAfter}
+          ORDER BY id ASC LIMIT ${n}
+        `;
+        if (rows.length > 0) eqAfter = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!.id;
+        return rows;
+      });
+
+      if (found.length <= most && !visibleStopped && !workCapHit) {
+        let cur: { key: string; id: string } | null = null;
+        await runNameTier("begins", async n => {
+          const rows =
+            cur === null
+              ? await pg<{ key: string; id: string }[]>`
+                  SELECT key, id FROM name_key
+                  WHERE word = ${wWhole} AND key > ${qComp} AND key < ${end}
+                  ORDER BY key ASC, id ASC LIMIT ${n}
                 `
-              : pg<{ id: string }[]>`
-                  SELECT id FROM name_text
-                  WHERE plain_trgm @> ${pg.array(qTrigrams, "TEXT")} AND strpos(plain, ${qComp}) > 0
-                  LIMIT ${n}
-                `,
+              : await pg<{ key: string; id: string }[]>`
+                  SELECT key, id FROM name_key
+                  WHERE word = ${wWhole} AND (key, id) > (${cur.key}, ${cur.id}) AND key < ${end}
+                  ORDER BY key ASC, id ASC LIMIT ${n}
+                `;
+          if (rows.length > 0) {
+            const last = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!;
+            cur = { key: last.key, id: last.id };
+          }
+          return rows;
         });
       }
 
-      for (const tier of tiers) {
-        if (left <= 0) {
-          stopped = true;
+      if (found.length <= most && !visibleStopped && !workCapHit) {
+        let cur: { key: string; id: string } | null = null;
+        await runNameTier("word", async n => {
+          const rows =
+            cur === null
+              ? await pg<{ key: string; id: string }[]>`
+                  SELECT key, id FROM name_key
+                  WHERE word = ${wWord} AND key >= ${qComp} AND key < ${end}
+                  ORDER BY key ASC, id ASC LIMIT ${n}
+                `
+              : await pg<{ key: string; id: string }[]>`
+                  SELECT key, id FROM name_key
+                  WHERE word = ${wWord} AND (key, id) > (${cur.key}, ${cur.id}) AND key < ${end}
+                  ORDER BY key ASC, id ASC LIMIT ${n}
+                `;
+          if (rows.length > 0) {
+            const last = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!;
+            cur = { key: last.key, id: last.id };
+          }
+          return rows;
+        });
+      }
+
+      if (qCompLen >= 3 && qTrigrams.length > 0 && found.length <= most && !visibleStopped && !workCapHit) {
+        let afterId = "";
+        await runNameTier("holds", async n => {
+          const rows = accented
+            ? await pg<{ id: string }[]>`
+                SELECT id FROM name_text
+                WHERE name_trgm @> ${pg.array(qTrigrams, "TEXT")} AND strpos(name, ${qComp}) > 0 AND id > ${afterId}
+                ORDER BY id ASC LIMIT ${n}
+              `
+            : await pg<{ id: string }[]>`
+                SELECT id FROM name_text
+                WHERE plain_trgm @> ${pg.array(qTrigrams, "TEXT")} AND strpos(plain, ${qComp}) > 0 AND id > ${afterId}
+                ORDER BY id ASC LIMIT ${n}
+              `;
+          if (rows.length > 0) afterId = rows[Math.min(rows.length, Math.min(BATCH, scanLeft)) - 1]!.id;
+          return rows;
+        });
+      }
+    }
+
+    // 2. SR7 + SR3 + CL4: keyset-paged text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC`).
+    if (within !== "names" && qWords.length > 0 && found.length <= most && !visibleStopped && !workCapHit) {
+      const tsQuery = pgTsQueryOf(qWords);
+      const these: (Place & { updated_at: string })[] = [];
+      let beforeSeq: string | null = null;
+      for (;;) {
+        if (scanLeft <= 0) {
+          workCapHit = true;
           break;
         }
-        const read = await tier.read(left + 1);
-        if (read.length > left) {
-          stopped = true;
-          read.length = left;
-        }
-        left -= read.length;
-        const these: (Place & { updated_at: string })[] = [];
-        for (const { id } of read) {
+        const want = Math.min(BATCH, scanLeft);
+        const batch: { id: string; seq: string }[] =
+          beforeSeq === null
+            ? await pg<{ id: string; seq: string }[]>`
+                SELECT id, seq::text AS seq FROM atom_text
+                WHERE tsv @@ ${tsQuery}::tsquery
+                ORDER BY atom_text.seq DESC
+                LIMIT ${want + 1}
+              `
+            : await pg<{ id: string; seq: string }[]>`
+                SELECT id, seq::text AS seq FROM atom_text
+                WHERE tsv @@ ${tsQuery}::tsquery AND seq < ${beforeSeq}::bigint
+                ORDER BY atom_text.seq DESC
+                LIMIT ${want + 1}
+              `;
+        const moreInTier = batch.length > want;
+        if (moreInTier) batch.length = want;
+        scanLeft -= batch.length;
+        if (batch.length > 0) beforeSeq = batch[batch.length - 1]!.seq;
+
+        const unseenIds = [...new Set(batch.map(b => b.id).filter(id => !taken.has(id)))];
+        const rowMap = await seenManyPg(unseenIds);
+        await prepareVisible([...rowMap.values()].filter(r => inReadable(r.path) && matchesPlace(r.path) && !ID_NAMED_TYPES.has(r.type)));
+        for (const { id } of batch) {
           if (taken.has(id)) continue;
           taken.add(id);
-          const row = await seenRowOf(id);
-          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
+          const row = rowMap.get(id);
+          if (row && inReadable(row.path) && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) {
+            these.push(row);
+            visibleLeft--;
+            if (visibleLeft <= 0) {
+              visibleStopped = true;
+              break;
+            }
+          }
         }
-        these.sort(compareNameTier);
-        for (const row of these) {
-          found.push({ place: row, found: "name", tier: tier.kind });
-        }
-        if (found.length > most || stopped) break;
-      }
-    }
-
-    // 2. SR7 + SR3 + CL4: text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC` newest written first).
-    if (within !== "names" && qWords.length > 0 && found.length <= most && !stopped) {
-      if (left <= 0) {
-        stopped = true;
-      } else {
-        const tsQuery = pgTsQueryOf(qWords);
-        const read = await pg<{ id: string }[]>`
-          SELECT id FROM atom_text
-          WHERE tsv @@ ${tsQuery}::tsquery
-          ORDER BY seq DESC
-          LIMIT ${left + 1}
-        `;
-        if (read.length > left) {
-          stopped = true;
-          read.length = left;
-        }
-        left -= read.length;
-        const these: (Place & { updated_at: string })[] = [];
-        for (const { id } of read) {
-          if (taken.has(id)) continue;
-          taken.add(id);
-          const row = await seenRowOf(id);
-          if (row && matchesPlace(row.path) && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
-        }
-        these.sort(compareTextTier);
-        for (const row of these) {
-          found.push({ place: row, found: "text", matched: [] });
+        if (visibleStopped) break;
+        if (!moreInTier) break;
+        if (scanLeft <= 0) {
+          workCapHit = true;
+          break;
         }
       }
+      these.sort(compareTextTier);
+      for (const row of these) found.push({ place: row, found: "text", matched: [] });
     }
 
-    // 3. SR2 + SR3 + CL4: near tier (one-edit Damerau-Levenshtein via `name_del`).
-    if (nearEligible && found.length <= most && !stopped) {
+    // 3. SR2 + SR3 + CL4: keyset-paged near tier (one-edit Damerau-Levenshtein via `name_del`).
+    if (nearEligible && found.length <= most && !visibleStopped && !workCapHit) {
       const qNearChars = [...strippedQ];
       if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
-        if (left <= 0) {
-          stopped = true;
-        } else {
-          const keys = delKeysOfWord(strippedQ);
-          const read =
-            keys.length === 0
-              ? []
-              : await pg<{ id: string }[]>`
-                  SELECT DISTINCT id FROM name_del WHERE del = ANY(${pg.array(keys, "TEXT")}) LIMIT ${left + 1}
-                `;
-          if (read.length > left) {
-            stopped = true;
-            read.length = left;
+        const keys = delKeysOfWord(strippedQ);
+        const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
+        for (const delKey of keys) {
+          let afterId = "";
+          for (;;) {
+            if (scanLeft <= 0) {
+              workCapHit = true;
+              break;
+            }
+            const want = Math.min(BATCH, scanLeft);
+            const batch = await pg<{ id: string }[]>`
+              SELECT id FROM name_del
+              WHERE del = ${delKey} AND id > ${afterId}
+              ORDER BY id ASC LIMIT ${want + 1}
+            `;
+            const moreInTier = batch.length > want;
+            if (moreInTier) batch.length = want;
+            scanLeft -= batch.length;
+            if (batch.length > 0) afterId = batch[batch.length - 1]!.id;
+
+            const unseenIds = [...new Set(batch.map(b => b.id).filter(id => !taken.has(id)))];
+            const rowMap = await seenManyPg(unseenIds);
+            await prepareVisible([...rowMap.values()].filter(r => inReadable(r.path) && matchesPlace(r.path) && !ID_NAMED_TYPES.has(r.type)));
+            for (const { id } of batch) {
+              if (taken.has(id)) continue;
+              taken.add(id);
+              const row = rowMap.get(id);
+              if (!row || !inReadable(row.path) || !matchesPlace(row.path) || ID_NAMED_TYPES.has(row.type)) continue;
+              const matched = matchNearInName(row.name, qNearChars);
+              if (matched.length === 0) continue;
+              if (await visible(row)) {
+                these.push({ place: row, matched });
+                visibleLeft--;
+                if (visibleLeft <= 0) {
+                  visibleStopped = true;
+                  break;
+                }
+              }
+            }
+            if (visibleStopped) break;
+            if (!moreInTier) break;
+            if (scanLeft <= 0) {
+              workCapHit = true;
+              break;
+            }
           }
-          left -= read.length;
-          const these: { place: Place & { updated_at: string }; matched: MatchRange[] }[] = [];
-          for (const { id } of read) {
-            if (taken.has(id)) continue;
-            taken.add(id);
-            const row = await seenRowOf(id);
-            if (!row || !matchesPlace(row.path) || ID_NAMED_TYPES.has(row.type)) continue;
-            const matched = matchNearInName(row.name, qNearChars);
-            if (matched.length === 0) continue;
-            if (await visible(row)) these.push({ place: row, matched });
-          }
-          these.sort((a, b) => compareNameTier(a.place, b.place));
-          for (const hit of these) {
-            found.push({ place: hit.place, found: "near", matched: hit.matched });
-          }
+          if (visibleStopped || workCapHit) break;
         }
+        these.sort((a, b) => compareNameTier(a.place, b.place));
+        for (const hit of these) found.push({ place: hit.place, found: "near", matched: hit.matched });
       }
     }
 
@@ -4859,7 +5119,7 @@ export class PostgresKernel implements Kernel {
         });
       }
     }
-    return { atoms, more: found.length > most || stopped };
+    return { atoms, more: found.length > most || visibleStopped || workCapHit };
   }
 
   // ---- Permission-filtered listings (P5, P10, P11, P14, P19, P20, P23) ----
@@ -4894,7 +5154,7 @@ export class PostgresKernel implements Kernel {
     }
 
     const seen: Seen[] = [];
-    let left = LOOK_AT_MOST;
+    let left = LIST_LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
       const lookedRaw =
@@ -4972,7 +5232,7 @@ export class PostgresKernel implements Kernel {
     }
 
     const seen: Seen[] = [];
-    let left = LOOK_AT_MOST;
+    let left = LIST_LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
       const lookedRaw =
@@ -5063,7 +5323,7 @@ export class PostgresKernel implements Kernel {
     };
 
     const seen: Seen[] = [];
-    let left = LOOK_AT_MOST;
+    let left = LIST_LOOK_AT_MOST;
     let hidden: string | null = null;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
@@ -5141,6 +5401,10 @@ export class PostgresKernel implements Kernel {
         : whole(options.maxDepth, DEPTH_LIMIT, 1, DEPTH_LIMIT, "maxDepth");
     const limit = whole(options.limit, LOOK_AT_MOST, 1, LOOK_AT_MOST, "limit");
     const maxVisited = whole(options.maxVisited, LOOK_AT_MOST, 1, LOOK_AT_MOST, "maxVisited");
+    const maxHidden =
+      options.maxHidden === undefined
+        ? LIST_LOOK_AT_MOST
+        : whole(options.maxHidden, LOOK_AT_MOST, 1, LOOK_AT_MOST, "maxHidden");
     const excluded = closedOf(options.excluding);
     if (options.allow !== undefined && typeof options.allow !== "function") {
       throw new AtomError("input.invalid", "allow: a function");
@@ -5194,7 +5458,8 @@ export class PostgresKernel implements Kernel {
       const hasChildren = new Set<Id>();
       const emittedTopIds = new Set<Id>();
       const fullyExpanded = new Set<Id>();
-      let visited = 0;
+      let visibleVisited = 0;
+      let hiddenVisited = 0;
       let truncated = false;
       let stopped = false;
       let budgetHit = false;
@@ -5212,14 +5477,8 @@ export class PostgresKernel implements Kernel {
           return null;
         };
         for (const top of tops) {
-          if (visited >= maxVisited) {
-            truncated = true;
-            stopped = true;
-            break;
-          }
           if (seenIds.has(top.id)) continue;
           seenIds.add(top.id);
-          visited++;
           const grants = topGoverning(top.path);
           const ok = await passes(grants, top);
           if (ok === null) {
@@ -5228,12 +5487,26 @@ export class PostgresKernel implements Kernel {
             budgetHit = true;
             break;
           }
-          if (!ok) continue;
+          if (!ok) {
+            hiddenVisited++;
+            if (hiddenVisited >= maxHidden) {
+              truncated = true;
+              stopped = true;
+              break;
+            }
+            continue;
+          }
           if (places.length >= limit) {
             truncated = true;
             stopped = true;
             break;
           }
+          if (visibleVisited >= maxVisited) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          visibleVisited++;
           places.push(top);
           emittedTopIds.add(top.id);
           governs.set(top.id, grants);
@@ -5246,16 +5519,14 @@ export class PostgresKernel implements Kernel {
         frontier = [top];
       }
 
+      const BREADTH_BATCH = 200;
       for (let depth = 1; !stopped && frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
-        const remaining = maxVisited - visited;
-        if (remaining <= 0) {
-          truncated = true;
-          stopped = true;
-          break;
-        }
+        const remShow = Math.min(maxVisited - visibleVisited, limit - places.length);
+        const remHid = maxHidden - hiddenVisited;
+        const levelFetch = Math.min(BREADTH_BATCH * 4, Math.max(1, remShow) + Math.max(1, remHid) + 1);
         const frontierIds = frontier.map(p => p.id);
-        const fetchedRaw = await pg<Place[]>`
-          SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
+        const fetchedRaw = await pg<(Place & { sort_key: string })[]>`
+          SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system, c.sort_key
           FROM (
             SELECT pid COLLATE "C" AS pid, ord
             FROM unnest(${pg.array(frontierIds, "TEXT")}::text[]) WITH ORDINALITY AS u(pid, ord)
@@ -5268,50 +5539,205 @@ export class PostgresKernel implements Kernel {
             WHERE (coalesce(a.parent_id, '') COLLATE "C") = p.pid
               AND (a.sort_key COLLATE "C", a.name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
             ORDER BY a.sort_key COLLATE "C" ASC, a.name COLLATE "C" ASC
-            LIMIT ${remaining + 1}
+            LIMIT ${levelFetch + 1}
           ) c ON true
           ORDER BY p.ord ASC, c.sort_key COLLATE "C" ASC, c.name COLLATE "C" ASC
-          LIMIT ${remaining + 1}
+          LIMIT ${levelFetch + 1}
         `;
-        const fetched = fetchedRaw.map(normalizePlace);
-        const hitRowCap = fetched.length > remaining;
-        if (hitRowCap) fetched.length = remaining;
+        const hitRowCap = fetchedRaw.length > levelFetch;
+        const overflowParentId = hitRowCap ? fetchedRaw[levelFetch]!.parent_id : null;
+        if (hitRowCap) fetchedRaw.length = levelFetch;
+        const fetched = fetchedRaw.map(r => ({ ...normalizePlace(r), sort_key: r.sort_key }));
 
         const own = await this.#listsForMapPg(pg, who.lists, fetched.map(p => p.id));
-        const nextFrontier: Place[] = [];
+        const byParent = new Map<Id, Array<Place & { sort_key: string }>>();
         for (const place of fetched) {
-          visited++;
-          if (excluded.has(place.id)) continue;
-          if (isMulti && seenIds.has(place.id)) {
-            if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
-            continue;
+          const pid = place.parent_id!;
+          let group = byParent.get(pid);
+          if (group === undefined) {
+            group = [];
+            byParent.set(pid, group);
           }
-          if (isMulti) seenIds.add(place.id);
-          const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
-          const ok = await passes(grants, place);
-          if (ok === null) {
-            truncated = true;
-            stopped = true;
-            budgetHit = true;
-            break;
-          }
-          if (!ok) continue;
-          if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
-          if (places.length >= limit) {
-            truncated = true;
-            stopped = true;
-            break;
-          }
-          places.push(place);
-          governs.set(place.id, grants);
-          nextFrontier.push(place);
+          group.push(place);
         }
 
-        if (!stopped && !hitRowCap) {
-          for (const parent of frontier) fullyExpanded.add(parent.id);
-        } else if (!stopped && hitRowCap) {
-          truncated = true;
-          stopped = true;
+        const nextFrontier: Place[] = [];
+        for (const parent of frontier) {
+          const group = byParent.get(parent.id) ?? [];
+          const startPlaces = places.length;
+          const startNext = nextFrontier.length;
+          const addedSeen: Id[] = [];
+          const rollbackParent = (): void => {
+            places.length = startPlaces;
+            nextFrontier.length = startNext;
+            for (const id of addedSeen) seenIds.delete(id);
+          };
+
+          const processRow = async (
+            place: Place,
+            ownMap: Map<string, string>,
+          ): Promise<boolean> => {
+            if (excluded.has(place.id)) return true;
+            if (isMulti && seenIds.has(place.id)) {
+              if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
+              return true;
+            }
+            if (isMulti) {
+              seenIds.add(place.id);
+              addedSeen.push(place.id);
+            }
+            const grants = ownMap.get(place.id) ?? governs.get(place.parent_id!) ?? null;
+            const ok = await passes(grants, place);
+            if (ok === null) {
+              if (places.length < limit && visibleVisited < maxVisited) rollbackParent();
+              truncated = true;
+              stopped = true;
+              budgetHit = true;
+              return false;
+            }
+            if (!ok) {
+              hiddenVisited++;
+              if (hiddenVisited >= maxHidden) {
+                if (places.length < limit && visibleVisited < maxVisited) rollbackParent();
+                truncated = true;
+                stopped = true;
+                return false;
+              }
+              return true;
+            }
+            if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
+            if (places.length >= limit) {
+              truncated = true;
+              stopped = true;
+              return false;
+            }
+            if (visibleVisited >= maxVisited) {
+              truncated = true;
+              stopped = true;
+              return false;
+            }
+            visibleVisited++;
+            places.push(place);
+            governs.set(place.id, grants);
+            nextFrontier.push(place);
+            return true;
+          };
+
+          let cursorKey = "";
+          let cursorName = "";
+          for (const rawPlace of group) {
+            cursorKey = rawPlace.sort_key;
+            cursorName = rawPlace.name;
+            const { sort_key: _, ...place } = rawPlace;
+            if (!(await processRow(place, own))) break;
+          }
+
+          // If the level fetch ended mid-parent before hitting a bound, continue that parent in batches.
+          if (!stopped && hitRowCap && parent.id === overflowParentId) {
+            for (;;) {
+              const moreRaw = await pg<(Place & { sort_key: string })[]>`
+                SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system, a.sort_key
+                FROM atom a
+                WHERE (coalesce(a.parent_id, '') COLLATE "C") = (${parent.id} COLLATE "C")
+                  AND (a.sort_key COLLATE "C", a.name COLLATE "C") > (${cursorKey}::text COLLATE "C", ${cursorName}::text COLLATE "C")
+                ORDER BY a.sort_key COLLATE "C" ASC, a.name COLLATE "C" ASC
+                LIMIT ${BREADTH_BATCH}
+              `;
+              if (moreRaw.length === 0) break;
+              const moreOwn = await this.#listsForMapPg(pg, who.lists, moreRaw.map(r => r.id));
+              for (const rawPlace of moreRaw) {
+                cursorKey = rawPlace.sort_key;
+                cursorName = rawPlace.name;
+                const { sort_key: _, ...place } = rawPlace;
+                if (!(await processRow(normalizePlace(place), moreOwn))) break;
+              }
+              if (stopped || moreRaw.length < BREADTH_BATCH) break;
+            }
+          }
+
+          if (stopped) break;
+          fullyExpanded.add(parent.id);
+          // If this parent exhausted the level fetch, remaining frontier parents must fetch directly.
+          if (hitRowCap && parent.id === overflowParentId) {
+            const pIdx = frontier.indexOf(parent);
+            for (let j = pIdx + 1; j < frontier.length && !stopped; j++) {
+              const restParent = frontier[j]!;
+              const rStartPlaces = places.length;
+              const rStartNext = nextFrontier.length;
+              const rAddedSeen: Id[] = [];
+              const rollbackRest = (): void => {
+                places.length = rStartPlaces;
+                nextFrontier.length = rStartNext;
+                for (const id of rAddedSeen) seenIds.delete(id);
+              };
+              let rKey = "";
+              let rName = "";
+              for (;;) {
+                const rBatch = await pg<(Place & { sort_key: string })[]>`
+                  SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system, a.sort_key
+                  FROM atom a
+                  WHERE (coalesce(a.parent_id, '') COLLATE "C") = (${restParent.id} COLLATE "C")
+                    AND (a.sort_key COLLATE "C", a.name COLLATE "C") > (${rKey}::text COLLATE "C", ${rName}::text COLLATE "C")
+                  ORDER BY a.sort_key COLLATE "C" ASC, a.name COLLATE "C" ASC
+                  LIMIT ${BREADTH_BATCH}
+                `;
+                if (rBatch.length === 0) break;
+                const rOwn = await this.#listsForMapPg(pg, who.lists, rBatch.map(r => r.id));
+                for (const rawPlace of rBatch) {
+                  rKey = rawPlace.sort_key;
+                  rName = rawPlace.name;
+                  const { sort_key: _, ...rawRest } = rawPlace;
+                  const place = normalizePlace(rawRest);
+                  if (excluded.has(place.id)) continue;
+                  if (isMulti && seenIds.has(place.id)) {
+                    if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
+                    continue;
+                  }
+                  if (isMulti) {
+                    seenIds.add(place.id);
+                    rAddedSeen.push(place.id);
+                  }
+                  const grants = rOwn.get(place.id) ?? governs.get(place.parent_id!) ?? null;
+                  const ok = await passes(grants, place);
+                  if (ok === null) {
+                    if (places.length < limit && visibleVisited < maxVisited) rollbackRest();
+                    truncated = true;
+                    stopped = true;
+                    budgetHit = true;
+                    break;
+                  }
+                  if (!ok) {
+                    hiddenVisited++;
+                    if (hiddenVisited >= maxHidden) {
+                      if (places.length < limit && visibleVisited < maxVisited) rollbackRest();
+                      truncated = true;
+                      stopped = true;
+                      break;
+                    }
+                    continue;
+                  }
+                  if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
+                  if (places.length >= limit) {
+                    truncated = true;
+                    stopped = true;
+                    break;
+                  }
+                  if (visibleVisited >= maxVisited) {
+                    truncated = true;
+                    stopped = true;
+                    break;
+                  }
+                  visibleVisited++;
+                  places.push(place);
+                  governs.set(place.id, grants);
+                  nextFrontier.push(place);
+                }
+                if (stopped || rBatch.length < BREADTH_BATCH) break;
+              }
+              if (!stopped) fullyExpanded.add(restParent.id);
+            }
+            break;
+          }
         }
         frontier = nextFrontier;
         if (stopped) break;
@@ -5320,10 +5746,10 @@ export class PostgresKernel implements Kernel {
       if (probeChildren && !budgetHit && places.length > 0) {
         const unprobed = places.filter(p => !hasChildren.has(p.id) && !fullyExpanded.has(p.id));
         if (unprobed.length > 0) {
-          const remaining = maxVisited - visited;
-          if (remaining <= 0) {
+          if (visibleVisited >= maxVisited || hiddenVisited >= maxHidden) {
             truncated = true;
           } else {
+            const maxFetch = (maxVisited - visibleVisited) + (maxHidden - hiddenVisited);
             const unprobedIds = unprobed.map(p => p.id);
             const firstRaw = await pg<Place[]>`
               SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
@@ -5341,18 +5767,14 @@ export class PostgresKernel implements Kernel {
                 LIMIT 1
               ) c ON true
               ORDER BY p.ord ASC
-              LIMIT ${remaining + 1}
+              LIMIT ${maxFetch}
             `;
             const firstChildren = firstRaw.map(normalizePlace);
-            if (firstChildren.length > remaining) {
-              truncated = true;
-              firstChildren.length = remaining;
-            }
             const ownFirst = await this.#listsForMapPg(pg, who.lists, firstChildren.map(p => p.id));
             const needsMore: Array<{ parent: Place; after: string }> = [];
             const parentById = new Map(unprobed.map(p => [p.id, p]));
+            let probeStopped = false;
             for (const child of firstChildren) {
-              visited++;
               const parentId = child.parent_id!;
               if (excluded.has(child.id)) {
                 needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
@@ -5363,26 +5785,40 @@ export class PostgresKernel implements Kernel {
               if (ok === null) {
                 truncated = true;
                 budgetHit = true;
+                probeStopped = true;
                 needsMore.length = 0;
                 break;
               }
               if (ok) {
+                if (visibleVisited >= maxVisited) {
+                  truncated = true;
+                  probeStopped = true;
+                  break;
+                }
+                visibleVisited++;
                 hasChildren.add(parentId);
               } else {
+                hiddenVisited++;
+                if (hiddenVisited >= maxHidden) {
+                  truncated = true;
+                  probeStopped = true;
+                  break;
+                }
                 needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
               }
             }
             for (const item of needsMore) {
-              if (budgetHit) break;
+              if (budgetHit || probeStopped) break;
               let after = item.after;
               let foundVisible = false;
               while (!foundVisible) {
-                const rem = maxVisited - visited;
-                if (rem <= 0) {
+                const remHid = maxHidden - hiddenVisited;
+                if (remHid <= 0 || visibleVisited >= maxVisited) {
                   truncated = true;
+                  probeStopped = true;
                   break;
                 }
-                const step = Math.min(32, rem);
+                const step = Math.min(32, remHid + 1);
                 const batchRaw = await pg<Place[]>`
                   SELECT id, parent_id, path, name, type, system
                   FROM atom
@@ -5394,7 +5830,6 @@ export class PostgresKernel implements Kernel {
                 if (batch.length === 0) break;
                 const ownBatch = await this.#listsForMapPg(pg, who.lists, batch.map(p => p.id));
                 for (const child of batch) {
-                  visited++;
                   after = child.name;
                   if (excluded.has(child.id)) continue;
                   const grants = ownBatch.get(child.id) ?? governs.get(item.parent.id) ?? null;
@@ -5402,18 +5837,33 @@ export class PostgresKernel implements Kernel {
                   if (ok === null) {
                     truncated = true;
                     budgetHit = true;
+                    probeStopped = true;
                     foundVisible = true;
                     break;
                   }
                   if (ok) {
+                    if (visibleVisited >= maxVisited) {
+                      truncated = true;
+                      probeStopped = true;
+                      foundVisible = true;
+                      break;
+                    }
+                    visibleVisited++;
                     hasChildren.add(item.parent.id);
+                    foundVisible = true;
+                    break;
+                  }
+                  hiddenVisited++;
+                  if (hiddenVisited >= maxHidden) {
+                    truncated = true;
+                    probeStopped = true;
                     foundVisible = true;
                     break;
                   }
                 }
                 if (batch.length < step) break;
               }
-              if (budgetHit || (visited >= maxVisited && !foundVisible)) {
+              if (budgetHit || probeStopped) {
                 truncated = true;
                 break;
               }
@@ -5422,7 +5872,7 @@ export class PostgresKernel implements Kernel {
         }
       }
 
-      return { places, hasChildren, visited, truncated };
+      return { places, hasChildren, visited: visibleVisited, truncated };
     }
 
     // "path" mode (used by `grep`): bounded index-only subtree scan on `atom_ix_path`, skipping excluded/unpermitted subtrees.
@@ -5436,7 +5886,8 @@ export class PostgresKernel implements Kernel {
       for (const r of exRows) excludedPaths.push(r.path);
     }
     const scannedTopPaths: string[] = [];
-    let visited = 0;
+    let visibleVisited = 0;
+    let hiddenVisited = 0;
     let truncated = false;
 
     const topListMap = isMulti
@@ -5454,13 +5905,8 @@ export class PostgresKernel implements Kernel {
     for (const top of tops) {
       let topGrants: Id | null;
       if (isMulti) {
-        if (visited >= maxVisited) {
-          truncated = true;
-          break;
-        }
         if (seenIds.has(top.id)) continue;
         seenIds.add(top.id);
-        visited++;
         topGrants = topGoverning(top.path);
         const topOk = await passes(topGrants, top);
         if (topOk === null) {
@@ -5468,21 +5914,25 @@ export class PostgresKernel implements Kernel {
           break;
         }
         if (!topOk) {
+          hiddenVisited++;
           scannedTopPaths.push(top.path);
+          if (hiddenVisited >= maxHidden) {
+            truncated = true;
+            break;
+          }
           continue;
         }
         if (places.length >= limit) {
           truncated = true;
           break;
         }
-        places.push(top);
-        scannedTopPaths.push(top.path);
-        if (visited >= maxVisited) {
-          // Conservative: when `top` consumes the final visit of `maxVisited`, we cannot check
-          // for unvisited children below `top` without exceeding `maxVisited`.
+        if (visibleVisited >= maxVisited) {
           truncated = true;
           break;
         }
+        visibleVisited++;
+        places.push(top);
+        scannedTopPaths.push(top.path);
       } else {
         topGrants = await this.#governingPg(pg, who, top.path);
       }
@@ -5507,32 +5957,70 @@ export class PostgresKernel implements Kernel {
         }
       };
 
-      while (visited < maxVisited) {
+      const nearestShownAncestor = (path: string): string => {
+        let p = path;
+        for (;;) {
+          const cut = p.lastIndexOf(SEPARATOR);
+          if (cut === -1) return top.path;
+          p = p.slice(0, cut);
+          if (governs.has(p)) return p;
+          if (p === top.path || !p.startsWith(top.path + SEPARATOR)) return top.path;
+        }
+      };
+
+      const dropAt = (overflowPath: string): void => {
+        const anc = nearestShownAncestor(overflowPath);
+        const prefix = anc + SEPARATOR;
+        if (anc !== top.path) {
+          let write = 0;
+          for (let read = 0; read < places.length; read++) {
+            const item = places[read]!;
+            if (!item.path.startsWith(prefix)) places[write++] = item;
+          }
+          places.length = write;
+          return;
+        }
+        const keepAncestors = new Set<string>();
+        for (const item of places) {
+          if (item.parent_id !== top.id && item.path.startsWith(prefix)) {
+            const rest = item.path.slice(prefix.length);
+            const slash = rest.indexOf(SEPARATOR);
+            if (slash !== -1) keepAncestors.add(prefix + rest.slice(0, slash));
+          }
+        }
+        let write = 0;
+        for (let read = 0; read < places.length; read++) {
+          const item = places[read]!;
+          if (!item.path.startsWith(prefix) || item.parent_id !== top.id || keepAncestors.has(item.path)) {
+            places[write++] = item;
+          }
+        }
+        places.length = write;
+      };
+
+      let step = 200;
+      while (hiddenVisited < maxHidden) {
         skipShut();
         if (from >= upper) break;
         const nextShut = shut.find(s => s > from);
         const until = nextShut ?? upper;
-        const remaining = maxVisited - visited;
-        const step = Math.min(200, remaining);
-        const fetchLimit = step === remaining ? remaining + 1 : step;
+        const asked = step;
         const lookedRaw = fromInclusive
           ? await pg<Place[]>`
               SELECT id, parent_id, path, name, type, system
               FROM atom
               WHERE path >= ${from} AND path < ${until}
               ORDER BY path ASC
-              LIMIT ${fetchLimit}
+              LIMIT ${asked}
             `
           : await pg<Place[]>`
               SELECT id, parent_id, path, name, type, system
               FROM atom
               WHERE path > ${from} AND path < ${until}
               ORDER BY path ASC
-              LIMIT ${fetchLimit}
+              LIMIT ${asked}
             `;
         const looked = lookedRaw.map(normalizePlace);
-        const hitRowCap = looked.length > remaining;
-        if (hitRowCap) looked.length = remaining;
 
         if (looked.length === 0) {
           if (nextShut !== undefined) {
@@ -5545,9 +6033,10 @@ export class PostgresKernel implements Kernel {
 
         const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
         let stopped = false;
+        let used = 0;
         for (const place of looked) {
-          visited++;
           if (hidden !== null && place.path.startsWith(hidden)) continue;
+          used++;
           hidden = null;
           if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
             hidden = place.path + SEPARATOR;
@@ -5566,11 +6055,19 @@ export class PostgresKernel implements Kernel {
           const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
           const ok = await passes(grants, place);
           if (ok === null) {
+            if (places.length < limit && visibleVisited < maxVisited) dropAt(place.path);
             truncated = true;
             stopped = true;
             break;
           }
           if (!ok) {
+            hiddenVisited++;
+            if (hiddenVisited >= maxHidden) {
+              if (places.length < limit && visibleVisited < maxVisited) dropAt(place.path);
+              truncated = true;
+              stopped = true;
+              break;
+            }
             hidden = place.path + SEPARATOR;
             from = below(place.path).upper;
             fromInclusive = true;
@@ -5581,6 +6078,12 @@ export class PostgresKernel implements Kernel {
             stopped = true;
             break;
           }
+          if (visibleVisited >= maxVisited) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          visibleVisited++;
           places.push(place);
           governs.set(place.path, grants);
           from = place.path;
@@ -5588,11 +6091,7 @@ export class PostgresKernel implements Kernel {
         }
 
         if (stopped) break;
-        if (hitRowCap) {
-          truncated = true;
-          break;
-        }
-        if (looked.length < fetchLimit) {
+        if (looked.length < asked) {
           if (nextShut !== undefined) {
             const nextUpper = below(nextShut).upper;
             if (from < nextUpper) {
@@ -5601,20 +6100,17 @@ export class PostgresKernel implements Kernel {
             }
             skipShut();
             if (from >= upper) break;
-            if (visited >= maxVisited) {
-              truncated = true;
-              break;
-            }
             continue;
           }
           break;
         }
+        step = Math.min(200, Math.max(8, used * 2));
       }
 
       if (truncated) break;
     }
 
-    return { places, hasChildren, visited, truncated };
+    return { places, hasChildren, visited: visibleVisited, truncated };
   }
 
   // ---- Change recording, counters, paging, indexing, and permission helpers ----
@@ -6484,8 +6980,14 @@ export class PostgresKernel implements Kernel {
     const out = new Map<string, Id>();
     if (names.length === 0) return out;
     const rows = await pg<{ id: string; name: string }[]>`
-      SELECT id, name FROM atom
-      WHERE coalesce(parent_id, '') = ${listsParent} AND type = 'atom.rbac' AND name = ANY(${pg.array([...names], "TEXT")})
+      SELECT a.id, a.name
+      FROM unnest(${pg.array([...names], "TEXT")}::text[]) AS n(name)
+      JOIN LATERAL (
+        SELECT id, name FROM atom
+        WHERE coalesce(parent_id, '') = ${listsParent}
+          AND type = 'atom.rbac' AND name = n.name COLLATE "C"
+        LIMIT 1
+      ) a ON true
     `;
     for (const r of rows) out.set(r.name, r.id);
     return out;

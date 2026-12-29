@@ -12,15 +12,16 @@ import { changeProvider, listProviders, makeProvider, removeProvider } from "./p
 import { dismissRecovery, listRecoveries, revokeRecovery } from "./recoveries";
 import { seeSignInSettings, setSignInSettings } from "./settings";
 import { endOneSession, endSessions, listSessions } from "./sessions";
+import type { ListingGate } from "../list-gate";
 import { listMyShares } from "./shares";
 import { endAllOwnTokens, endOneToken, listTokens, makeOwnToken } from "./tokens";
 import { addApp, addPasskey, confirmOwnApp, linkProvider, listWays, passkeyOptions, removeOwnWay, renewRecovery } from "./ways";
 
-export function yourRoutes(gate: Gate, askerOf?: AskerOf): Routes {
+export function yourRoutes(gate: Gate, askerOf?: AskerOf, listGate?: ListingGate): Routes {
   return {
     "/api/v1/me/sessions": { GET: listSessions(gate), DELETE: endSessions(gate) },
     "/api/v1/me/sessions/:id": { DELETE: endOneSession(gate) },
-    "/api/v1/me/shares": { GET: listMyShares(gate) },
+    "/api/v1/me/shares": { GET: listMyShares(gate, listGate) },
     "/api/v1/me/tokens": { GET: listTokens(gate), POST: makeOwnToken(gate), DELETE: endAllOwnTokens(gate) },
     "/api/v1/me/tokens/:id": { DELETE: endOneToken(gate) },
     "/api/v1/me/recoveries": { GET: listRecoveries(gate) },

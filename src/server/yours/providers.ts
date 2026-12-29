@@ -71,7 +71,10 @@ export const makeProvider = (gate: Gate): Handler => async req => {
   await proven(gate, req, asker.user, body);
   // A26: the issuer is asked what it is before it is kept: it has to say it is that issuer, exactly.
   await discover(spec.issuer);
-  const made = await writingAs(kernel, asker, tx => keepProvider(tx, gate.key, spec, null));
+  const made = await writingAs(kernel, asker, async tx => {
+    await mayOn(tx, asker, "system.create", "idps");
+    return keepProvider(tx, gate.key, spec, null);
+  });
   return answer(shownProvider(made), 201);
 };
 
@@ -95,6 +98,7 @@ export const changeProvider = (gate: Gate): Handler => async (req, { id }) => {
   await proven(gate, req, asker.user, body);
   if (spec.issuer !== there.doc.issuer) await discover(spec.issuer);
   const changed = await writingAs(kernel, asker, async tx => {
+    await mayOn(tx, asker, "system.edit", "idps");
     await keeps(tx);
     return keepProvider(tx, gate.key, spec, id!);
   });
@@ -113,6 +117,7 @@ export const removeProvider = (gate: Gate): Handler => async (req, { id }) => {
   });
   await proven(gate, req, asker.user, body);
   const removed = await writingAs(kernel, asker, async tx => {
+    await mayOn(tx, asker, "system.delete", "idps");
     // A38, A44: not the provider of the last way of one's own that signs in alone.
     await keepsAWay(gate, asker.user, await waysOn(tx), { provider: id! }, false, tx);
     return (await providerOf(tx, id!)) !== null && (await tx.remove(id!)) > 0;

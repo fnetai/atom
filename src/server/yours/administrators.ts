@@ -62,19 +62,22 @@ export const removeTheirWay = (gate: Gate): Handler => async (req, { id, way }) 
   const keeps = async (tx: KernelReader, user: string) => {
     if (user === asker.user) await keepsAWay(gate, user, await waysOn(tx), { way: way! }, false, tx);
   };
-  const user = await kernel.reading(async tx => {
+  await kernel.reading(async tx => {
     const user = await userFor(tx, asker, id!);
     await mayOn(tx, asker, "system.edit", "sign-in");
     await appOf(tx, user.id, way!);
     await keeps(tx, user.id);
-    return user.id;
   });
   // A27: proof of the one who asks.
   await proven(gate, req, asker.user, body);
-  return answer({ removed: await writingAs(kernel, asker, async tx => {
-    await keeps(tx, user);
-    return removeWay(tx, user, way!);
-  }) });
+  return answer({
+    removed: await writingAs(kernel, asker, async tx => {
+      const freshUser = await userFor(tx, asker, id!);
+      await mayOn(tx, asker, "system.edit", "sign-in");
+      await keeps(tx, freshUser.id);
+      return removeWay(tx, freshUser.id, way!);
+    }),
+  });
 };
 
 /** A27, A28, W4: another's password set, with system.edit on sign-in and proof of the one who asks. */

@@ -296,16 +296,17 @@ describe("finding atoms by their names (SC8 to SC12)", () => {
     expect(left([lone.id, under.id])).toEqual([0, 0, 0]);
   });
 
-  test("SC11 SC10 at most 1,000 names read, best first: hidden names read first keep a visible one from being found, and the search says it stopped", async () => {
+  test("SC11 SC10 at most 1,000 visible names and 2,000 index rows read, best first", async () => {
     await kernel.transaction(async tx => {
       for (let i = 0; i < FIND_READS; i++) await tx.create({ parent_id: hidden.id, doc: { name: `zzz hidden ${String(i).padStart(4, "0")}`, type: "atom" } });
     });
-    await kernel.create({ parent_id: work.id, doc: { name: "zzz visible", type: "atom" } });
+    const zzzVis = await kernel.create({ parent_id: work.id, doc: { name: "zzz visible", type: "atom" } });
     const found = await kernel.findAs(someone.id, "atom.get", "zzz");
-    expect(found).toEqual({ atoms: [], more: true });
+    expect(found.atoms.map(a => a.id)).toEqual([zzzVis.id]);
+    expect(found.more).toBe(false);
     // a longer text finds it
     expect(await names(someone, "zzz visible")).toEqual(["zzz visible"]);
-    // the root sees the first twenty, and that there are more
+    // the root sees the first twenty, and that there are more (1,001 visible matches > FIND_READS)
     const all = await kernel.findAs(root.id, "atom.get", "zzz");
     expect([all.atoms.length, all.more]).toEqual([20, true]);
   });
@@ -745,10 +746,10 @@ describe("the index of names in the store (SC12, SC13)", () => {
           expect(visExact1000.atoms.map(a => a.id)).toEqual([visHit.id]);
           expect(visExact1000.more).toBe(false);
 
-          // Add 1 more visible atom -> 1,001 visible descendants -> flips to index road (outside flood spends FIND_READS).
+          // Add 1 more visible atom -> 1,001 visible descendants -> flips to index road; finds `visHit` and reports `more: true` when the 2,000 index-row bound is hit across begins+word tiers.
           await kernel.create({ parent_id: visDir.id, doc: { name: "vf-extra-2", type: "atom" } });
           const visLarge = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: visDir.id });
-          expect(visLarge.atoms).toEqual([]);
+          expect(visLarge.atoms.map(a => a.id)).toEqual([visHit.id]);
           expect(visLarge.more).toBe(true);
 
           // 4b) Large-folder road (1,001+ visible atoms) with a unique match inside and a match outside returns ONLY inside.
@@ -762,27 +763,24 @@ describe("the index of names in the store (SC12, SC13)", () => {
           await kernel.remove(visDir.id);
         }
 
-        // 4c) Exact scan truncation flip at 4,003 vs 4,004 closed siblings, and 20 vs 21 closed folders of 220 atoms each.
-        //     Guards `!scan.truncated &&` and keeps SR12's maxVisited = 4,004 bound honest.
+        // 4c) Exact small-road boundary checks for `maxHidden` (2,000) and `maxVisited` (4,004).
         const sibFlip = await kernel.create({ parent_id: null, doc: { name: "SibFlip4004", type: "atom.folder" } });
         await viewer(sibFlip, someone);
         const rbacFlip = (await kernel.byUrn("rbac"))!;
         try {
           await kernel.transaction(async tx => {
-            for (let i = 0; i < 4003; i++) {
+            for (let i = 0; i < 1999; i++) {
               const h = await tx.create({ parent_id: sibFlip.id, doc: { name: `cs-${i}`, type: "atom" } });
               await tx.create({ parent_id: rbacFlip.id, doc: { name: h.id, type: "atom.rbac" } });
             }
           });
           const sibHit = await kernel.create({ parent_id: sibFlip.id, doc: { name: "zz probe", type: "atom" } });
-          // 4,003 closed + 1 readable = 4,004 visited, not truncated -> small road finds sibHit.
-          const at4003 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
-          expect([at4003.atoms.map(a => a.id), at4003.more]).toEqual([[sibHit.id], false]);
-          // Add 1 more closed sibling (4,004 closed + 1 readable = 4,005 > maxVisited) -> truncated -> flips to index road.
-          const hExtra = await kernel.create({ parent_id: sibFlip.id, doc: { name: "cs-4003", type: "atom" } });
+          const at1999 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
+          expect([at1999.atoms.map(a => a.id), at1999.more]).toEqual([[sibHit.id], false]);
+          const hExtra = await kernel.create({ parent_id: sibFlip.id, doc: { name: "cs-1999", type: "atom" } });
           await kernel.create({ parent_id: rbacFlip.id, doc: { name: hExtra.id, type: "atom.rbac" } });
-          const at4004 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
-          expect([at4004.atoms, at4004.more]).toEqual([[], true]);
+          const at2000 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: sibFlip.id });
+          expect([at2000.atoms.map(a => a.id), at2000.more]).toEqual([[sibHit.id], true]);
         } finally {
           await kernel.remove(sibFlip.id);
         }
@@ -807,16 +805,55 @@ describe("the index of names in the store (SC12, SC13)", () => {
             for (let i = 0; i < 220; i++) await tx.create({ parent_id: sub21.id, doc: { name: `m-${i}`, type: "atom" } });
           });
           const at21 = await kernel.findAs(someone.id, "atom.get", "probe", 20, undefined, undefined, "names", { under: dirFlip.id });
-          expect([at21.atoms, at21.more]).toEqual([[], true]);
+          expect([at21.atoms.map(a => a.id), at21.more]).toEqual([[dirHit.id], false]);
         } finally {
           await kernel.remove(dirFlip.id);
+        }
+
+        // SR11: with 2,001 roots (2,000 hidden + 1 visible), the small road yields to the index road and still finds the visible match.
+        const root2kIds: string[] = [];
+        const rbac2k = (await kernel.byUrn("rbac"))!;
+        try {
+          for (let batch = 0; batch < 4; batch++) {
+            const count = batch === 3 ? 500 : 500;
+            await kernel.transaction(async tx => {
+              for (let i = 0; i < count; i++) {
+                const idx = batch * 500 + i;
+                const r = await tx.create({ parent_id: null, doc: { name: `r2k-${idx}`, type: "atom" } });
+                await tx.create({ parent_id: rbac2k.id, doc: { name: r.id, type: "atom.rbac" } });
+                root2kIds.push(r.id);
+              }
+            });
+          }
+          const rootHit = await kernel.create({ parent_id: null, doc: { name: "r2k-visible-hit", type: "atom" } });
+          await viewer(rootHit, someone);
+          root2kIds.push(rootHit.id);
+          const rootRes = await kernel.findAs(someone.id, "atom.get", "r2k-visible-hit", 20);
+          expect(rootRes.atoms.map(a => a.id)).toEqual([rootHit.id]);
+          expect(rootRes.more).toBe(false);
+
+          // A user who may see only rootHit searching the shared prefix stops at the 2,000-row bound with more: true.
+          const usersRoot = (await kernel.byUrn("users"))!;
+          const onlyHit = await kernel.create({ parent_id: usersRoot.id, doc: { name: "only-hit-user", type: "atom.user" } });
+          try {
+            await viewer(rootHit, onlyHit);
+            const prefixRes = await kernel.findAs(onlyHit.id, "atom.get", "r2k-", 20, undefined, undefined, "names");
+            expect(prefixRes.atoms).toEqual([]);
+            expect(prefixRes.more).toBe(true);
+          } finally {
+            await kernel.remove(onlyHit.id);
+          }
+        } finally {
+          await kernel.transaction(async tx => {
+            for (const id of root2kIds) await tx.remove(id);
+          });
         }
       } finally {
         await kernel.remove(leakOutside.id);
         await kernel.remove(leakFolder.id);
       }
 
-      // 5) `{ outside }` counts skipped inside rows against `FIND_READS` (bound remains capped at 1,000).
+      // 5) `{ outside }` skips inside rows without consuming the visible bound.
       const bigInside = await kernel.create({ parent_id: null, doc: { name: "BigInsideSkip", type: "atom.folder" } });
       const beyondOutside = await kernel.create({ parent_id: null, doc: { name: "BeyondOutside", type: "atom.folder" } });
       await viewer(bigInside, someone);
@@ -830,6 +867,7 @@ describe("the index of names in the store (SC12, SC13)", () => {
         });
         const out = await kernel.findAs(someone.id, "atom.get", "skipme", 20, undefined, undefined, "names", { outside: bigInside.id });
         expect(out.atoms.every(a => a.path[0] !== bigInside.id)).toBe(true);
+        expect(out.atoms.map(a => a.name)).toEqual(["skipme-outside"]);
         expect(out.more).toBe(true);
       } finally {
         await kernel.remove(bigInside.id);
@@ -840,5 +878,5 @@ describe("the index of names in the store (SC12, SC13)", () => {
       await kernel.remove(scopeDir.id);
       await kernel.remove(noteType.id);
     }
-  });
+  }, 30_000);
 });

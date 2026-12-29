@@ -88,6 +88,7 @@ export const setSignInSettings = (gate: Gate): Handler => async req => {
   await kernel.reading(checked);
   await proven(gate, req, asker.user, body);
   const changed = await writingAs(kernel, asker, async tx => {
+    await mayOn(tx, asker, "system.edit", "settings/sign-in");
     const atom = (await tx.byUrn("settings/sign-in"))!;
     const next = await checked(tx);
     await tx.update(atom.id, { doc: { ...atom.doc, ...next } });

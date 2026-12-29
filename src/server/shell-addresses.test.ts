@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, goOffline, goOnline, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, signOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
 
@@ -257,8 +257,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     expect(await page!.until(`location.pathname === "/atoms/${ids.projects}" && document.title === "projects – avioos"`)).toBe(true);
     expect(await page!.until(`document.activeElement?.classList.contains("top-bar-title")`)).toBe(true);
     // Offline: said in a sentence, the address kept, nothing waited on.
-    await page!.send("Network.enable");
-    await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await goOffline(page!);
     try {
       await within(`/atoms/${ids.notes}`);
       expect(await page!.until(`document.querySelector(".banner.failure .banner-text")?.textContent === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
@@ -267,7 +266,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`!document.querySelector(".waiting") && document.querySelector(".column")`)).toBe(true);
       expect(await page!.evaluate<number>(`[...document.querySelectorAll(".main *")].filter(e => e.children.length === 0 && e.textContent === ${JSON.stringify(SAID["network.failed"])}).length`)).toBe(1);
     } finally {
-      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page!);
     }
     // Back on line, the banner's way to try again shows the address's view.
     expect(await page!.press("Try again")).toBe(true);
@@ -300,7 +299,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(seen.waiting).toBeDefined();
       expect(seen.view).toBeGreaterThanOrEqual(seen.me!);
     } finally {
-      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page!);
       await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
     // Atom out of reach when asked who is signed in: said, with a way to try again; never the way to sign in.

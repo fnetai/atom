@@ -3,6 +3,7 @@
 
 import { AtomError, type Asked, type Atom, type Id } from "../../contract/model";
 import type { KernelReader, KernelWriter, WriteTx } from "../kernel/kernel";
+import { stillStands } from "./store/standing";
 
 /** A33, #297: what a token may do: the permissions it names, and, when it names atoms, only on them (and below them unless `exact: true`). */
 export interface Scope {
@@ -82,10 +83,14 @@ export function askedBy(asker: Asker): Asked {
 
 /**
  * C3 of the-record-of-changes.md: what a request writes for what was asked, as one, in the
- * name of the one who asks: every operation in it that says no user is by that one.
+ * name of the one who asks: every operation in it that says no user is by that one. A28, A32:
+ * and only while what it asks with stands.
  */
 export function writingAs<T>(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => T | Promise<T>): Promise<T> {
-  return kernel.transaction(work, askedBy(asker));
+  return kernel.transaction(async tx => {
+    await stillStands(tx, asker);
+    return work(tx);
+  }, askedBy(asker));
 }
 
 /** A1, A2: the guest, `user/guest` of the seed. */

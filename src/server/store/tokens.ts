@@ -6,7 +6,7 @@ import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { agentOf, stoppedAt } from "../agents/kept";
 import { digestOf, newProgramToken, programTokenShape } from "../secrets";
 import { DAY, everyOne, folderOf, iso, TOKEN, USER } from "./folders";
-import { REMEMBERED_DAYS, used } from "./sessions";
+import { REMEMBERED_DAYS, sessionStandsByDigest, used } from "./sessions";
 
 /** A54: a user has at most this many tokens on, and keeps at most this many ended. */
 export const TOKENS_AT_MOST = 100;
@@ -157,6 +157,8 @@ export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = D
   const owner = folder === null || folder.parent_id !== (await kernel.byUrn("tokens"))?.id ? null : await kernel.get(folder.name);
   if (owner === null || owner.type !== USER || owner.doc.off === true) return false;
   if (tokenEndedAt(token, now) !== null) return false;
+  // SH10: an app's token ends with the session that opened it.
+  if (typeof token.doc.app === "string") return typeof token.doc.session === "string" && (await sessionStandsByDigest(kernel, token.doc.session, now));
   // AG11: an agent's key stands while its agent works: a stream of one closes by this same check.
   if (typeof token.doc.agent !== "string") return true;
   const of = await agentOf(kernel, token.doc.agent);
@@ -164,8 +166,9 @@ export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = D
 }
 
 /** A32: a token ends, and is remembered as ended. Whether it ended one; one past its end is written as ended then. */
-export async function endToken(kernel: KernelWriter, token: Atom, why: string, by?: Id): Promise<boolean> {
-  if (typeof token.doc.ended === "string") return false;
+export async function endToken(kernel: KernelWriter, found: Atom, why: string, by?: Id): Promise<boolean> {
+  const token = await kernel.get(found.id);
+  if (token === null || typeof token.doc.ended === "string") return false;
   const lapsed = tokenEndedAt(token);
   const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
   await kernel.update(token.id, { doc: { ...token.doc, ended: iso(at), why } }, by);

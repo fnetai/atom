@@ -10,10 +10,13 @@ import type { Id } from "../../../contract/model";
 import { sortByName } from "../../shared/sort-key";
 import { out } from "../atoms";
 import { directoryOf } from "../directory";
+import { ListingGate, listingGateParams, withListingGate } from "../list-gate";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { administratorsGroup } from "../store/users";
 import { withSession } from "./shared";
+
+const FALLBACK_LIST_GATE = new ListingGate();
 
 export const SHARES_SCAN_LIMIT = 10_000;
 export const SHARES_RESPONSE_LIMIT = 200;
@@ -41,10 +44,14 @@ interface PlaceMeta {
 }
 
 /** #297 (Part 6a): session-only list of atoms the caller shares inside their own directory. */
-export const listMyShares = (gate: Gate): Handler => async req => {
+export const listMyShares = (gate: Gate, listGate?: ListingGate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, false);
-  return kernel.reading(async tx => {
+  return withListingGate(
+    listGate ?? FALLBACK_LIST_GATE,
+    listingGateParams(asker),
+    req.signal,
+    () => kernel.reading(async tx => {
     const dir = await directoryOf(tx, asker.user);
     if (dir === null) {
       return answer({ shares: [], total: 0, truncated: false, limit: SHARES_SCAN_LIMIT });
@@ -199,5 +206,6 @@ export const listMyShares = (gate: Gate): Handler => async req => {
     const total = shares.length;
     const page = total > SHARES_RESPONSE_LIMIT ? shares.slice(0, SHARES_RESPONSE_LIMIT) : shares;
     return answer({ shares: page, total, truncated, limit: SHARES_SCAN_LIMIT });
-  });
+  }),
+  );
 };

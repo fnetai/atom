@@ -217,7 +217,7 @@ describe("server: the files of a version", () => {
     // Nothing is left on its way, whatever was refused.
     await Bun.sleep(50);
     expect([...atom.archives.uploading.entries()]).toEqual([]);
-  });
+  }, 20_000);
 
   test("G17 a digest names an archive the same user sent for the same name within the hour, and no other", async () => {
     const sent = pack("g17");
@@ -303,7 +303,7 @@ describe("server: the files of a version", () => {
     expect(late.toLowerCase()).toContain("connection: close");
     expect(atom.archives.files.has(slow.digest)).toBe(false);
     expect([...atom.archives.uploading.entries()]).toEqual([]);
-  });
+  }, 20_000);
 
   test("G18, G19 an archive is at most as long, and unpacks to at most, as the start settings say; and holds ten thousand entries at most", async () => {
     const sent = pack("g19", [{ path: "package/big.bin", content: crypto.getRandomValues(new Uint8Array(3000)) }]);

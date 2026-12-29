@@ -30,6 +30,7 @@ import { forgetApp } from "./consent";
 import { allApps, readMark, type AppMark } from "./marks";
 import { AppRefusal } from "./refusal";
 import { appSaid, ICON_BYTES, PACKAGE, type Ask, type AppSaid } from "./said";
+import { stillStands } from "../store/standing";
 
 /** SH19: what a token names to let an app open atoms. */
 export const GRANT = "app.grant";
@@ -323,6 +324,7 @@ export function letOpen(at: Letting): Handler {
       // the system-authored (`created_by: null, updated_by: null`) `builtin: true` mark in one transaction.
       try {
         return await at.kernel.transaction(async tx => {
+          await stillStands(tx, asker);
           const { scope: atScope, entry, version } = await asked(tx, asker, params);
           await standing(tx, entry, version);
           const nextLet = await letOf(tx, saidOf(version), said);

@@ -11,6 +11,7 @@ import { isHostName, isPart, isPattern, namesOf, withoutPort } from "./gateway/n
 import { readServes, servesOf } from "./gateway/serves";
 import type { Log } from "./serve";
 import { ownNames } from "./settings";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
@@ -29,7 +30,7 @@ type Answer = { status: number; body: any };
 async function started(env: Record<string, string> = {}): Promise<Started> {
   let guestId: Id;
   const made = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, {
-    askedBy: req => {
+    askedBy: standingAskers(() => made.kernel, req => {
       if (req.headers.get("x-test-ended") !== null) throw new AtomError("token.ended");
       const as = req.headers.get("x-test-as");
       if (as === null) return { user: guestId, how: "guest" };
@@ -37,7 +38,7 @@ async function started(env: Record<string, string> = {}): Promise<Started> {
       if (token === null) return { user: as, how: "token" };
       const said = JSON.parse(token) as Partial<Scope>;
       return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
-    },
+    }),
   });
   guestId = (await made.kernel.byUrn("user/guest"))!.id;
   return made;

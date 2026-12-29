@@ -665,6 +665,32 @@ describe("Focus Atoms integration", () => {
     }
   });
 
+  test("fetchFocusNeighbours steps across multiple pages to find a sibling folder", async () => {
+    const prefsMod = (await import(PREFS_MOD)) as { atomsOrder: { value: { by: string; dir: string } } };
+    const prevOrder = prefsMod.atomsOrder.value;
+    const prevFetch = globalThis.fetch;
+    let calls = 0;
+    const fileOnly = { id: "Fil000000001", name: "a.txt", type: "atom.file.text", updated_at: "2026-01-01T00:00:00Z" };
+    const page2Folder = { ...folder, id: "Fol000000009", name: "Zulu", updated_at: "2026-01-02T00:00:00Z" };
+    globalThis.fetch = (async () => {
+      calls++;
+      const payload = calls === 1 ? { atoms: [fileOnly], next: "p2" } : { atoms: [page2Folder], next: null };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    try {
+      prefsMod.atomsOrder.value = { by: "name", dir: "asc" };
+      const items = await atomsFocus.fetchFocusNeighbours(dir, folder);
+      expect(calls).toBe(2);
+      expect(items.map(i => i.name)).toEqual(["Renovation", "Zulu"]);
+    } finally {
+      prefsMod.atomsOrder.value = prevOrder;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
   test("MK9: a folder asked again for Undo keeps the rows it shows, and says it is loading where it has none yet", async () => {
     const prefsMod = (await import(PREFS_MOD)) as { atomsOrder: { value: { by: string; dir: string } } };
     const storeMod = (await import(STORE_MOD)) as {

@@ -165,6 +165,8 @@ export const seeking = signal(false);
 export const notice = signal<{ text: string; tone: "info" | "failure"; action?: { label: string; onClick: () => void } } | null>(null);
 /** Shown on the sign-in screen when a session ended remotely (`4401` / `401` on `/api/v1/me`, LV7, LV8). */
 export const signedOutNotice = signal<string | null>(null);
+/** SC3: true while a sign-out request has not yet been confirmed by a 2xx or 401 answer. */
+export const signOutUnconfirmed = signal(false);
 /** OW11: guest setup state reported on loopback or the profile's socket (`GET /api/v1/me`). */
 export const guestSetup = signal<{ setup: "none" | "recover" | "ready"; platform?: string; local: boolean } | null>(null);
 /** OW11: set when arriving at sign-in from an expired or already-used welcome link while avioos is set up. */

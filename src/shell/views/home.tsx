@@ -4,6 +4,7 @@
 
 import type { ComponentType } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { nameOrUntitled } from "../../shared/shown";
 import { go } from "../address";
 import { isAnswerGuarded } from "../answer-guard-core";
 import { plainShown } from "../announce";
@@ -507,7 +508,7 @@ export function Home() {
                               key={item.id}
                               liveId={`carry:${item.id}`}
                               icon={<AtomKindIcon kind={carryIconKind(item.type)} />}
-                              title={iso(item.name)}
+                              title={iso(nameOrUntitled(item.name))}
                               detail={
                                 item.kind === "draft" ? (
                                   <>

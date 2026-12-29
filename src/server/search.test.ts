@@ -11,6 +11,7 @@ import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { guardOf } from "./secrets";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
@@ -57,7 +58,7 @@ const as = (user: Id) => ({ as: user, session: `session-of-${user}` });
 const names = async (q: string, who: Id = alice) => (await ask({ q }, as(who))).body.atoms.map((found: { name: string }) => found.name);
 
 beforeAll(async () => {
-  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, flows: { now: () => clockMs } });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: standingAskers(() => atom.kernel, tested), flows: { now: () => clockMs } });
   kernel = atom.kernel;
   guest = (await kernel.byUrn("user/guest"))!.id;
   root = (await kernel.byUrn("user/root"))!.id;
@@ -308,7 +309,8 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     expect(sh.passage.endsWith("…")).toBe(true);
     await atom.sweeper.drain();
 
-    // SR11: the 1,000-row index bound is shared across names and text together (998 hidden names + 5 hidden text rows exhaust the budget before the visible text atom)
+    // SC10, SC11, SR11: non-visible rows do not consume the 1,000-row visible budget.
+    // visible rows DO share the 1,000-row budget across names and text together.
     clockMs += 5000;
     const boundIds: string[] = [];
     await kernel.transaction(async tx => {
@@ -323,9 +325,15 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     });
     const sharedBoundRes = await ask({ q: "sharedcap", in: "all" }, as(alice));
     expect(sharedBoundRes.status).toBe(200);
-    // 998 rows spent on name begins tier leaves only 2 rows for text tier -> hits 2 newer hidden text rows -> stops before visible text atom with more: true!
-    expect(sharedBoundRes.body).toEqual({ atoms: [], more: true });
-    // With `in: "text"`, the 998 name rows are not read, so the visible text atom IS found!
+    // Rows alice may not see do not count against her 1,000.
+    expect(sharedBoundRes.body.atoms.map((a: any) => a.name)).toEqual(["visible-text-last"]);
+    expect(sharedBoundRes.body.more).toBe(false);
+    // For root (who CAN see all 998 names + 5 newer text rows), the shared 1,000-row visible bound stops before visible-text-last with more: true!
+    const rootBoundRes = await ask({ q: "sharedcap", in: "all" }, as(root));
+    expect(rootBoundRes.status).toBe(200);
+    expect(rootBoundRes.body.atoms.length).toBe(20);
+    expect(rootBoundRes.body.more).toBe(true);
+    // With `in: "text"`, the 998 name rows are not read, so the visible text atom IS found for alice!
     const textOnlyBoundRes = await ask({ q: "sharedcap", in: "text" }, as(alice));
     expect(textOnlyBoundRes.body.atoms.map((a: any) => a.name)).toEqual(["visible-text-last"]);
     await kernel.transaction(async tx => {
@@ -361,7 +369,7 @@ describe("an index made wrong answers no secret (SC10)", () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-search-"));
     try {
       const file = join(folder, "atom.db");
-      const other = await start(testSettings({ AVIOOS_STORE: file, AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
+      const other = await start(testSettings({ AVIOOS_STORE: file, AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: standingAskers(() => other.kernel, tested) });
       try {
         const k = other.kernel;
         const session = await k.create({ parent_id: (await k.byUrn("sessions"))!.id, doc: { name: "a1b2c3d4e5f60718", type: "atom" } });
@@ -374,10 +382,14 @@ describe("an index made wrong answers no secret (SC10)", () => {
         db.run("insert into name_row (id, row) values (?, ?)", [session.id, Number(putName.lastInsertRowid)]);
         const put = db.query("insert into atom_text (body) values ('leakedsecrettext')").run();
         db.run("insert into atom_text_row (id, row) values (?, ?)", [session.id, Number(put.lastInsertRowid)]);
+        const poisonedName = (db.query("select count(*) as n from name_row where id = ?").get(session.id) as { n: number }).n;
+        const poisonedText = (db.query("select count(*) as n from atom_text_row where id = ?").get(session.id) as { n: number }).n;
         db.close();
+        expect([poisonedName, poisonedText]).toEqual([1, 1]);
         const rootOf = (await k.byUrn("user/root"))!.id;
-        expect((await k.findAs(rootOf, "atom.get", "a1b2c3d4")).atoms.map(found => found.id)).toContain(session.id);
-        expect((await k.findAs(rootOf, "atom.get", "leakedsecrettext")).atoms.map(found => found.id)).toContain(session.id);
+        // Both kernel findAs and HTTP /api/v1/search exclude secret folders even when poisoned into the index.
+        expect((await k.findAs(rootOf, "atom.get", "a1b2c3d4")).atoms.map(found => found.id)).toEqual([]);
+        expect((await k.findAs(rootOf, "atom.get", "leakedsecrettext")).atoms.map(found => found.id)).toEqual([]);
         const headers = { host: `localhost:${other.port}`, "content-type": "application/json", "x-test-as": rootOf, "x-test-session": "s", "x-atom-guard": guardOf(other.gate.key, "s") };
         const answered = await (await fetch(`http://127.0.0.1:${other.port}${S}`, { method: "POST", headers, body: JSON.stringify({ q: "a1b2c3d4" }) })).json();
         expect(answered).toEqual({ atoms: [], more: false });
@@ -649,6 +661,103 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
       await kernel.remove(insideDir);
       await kernel.remove(floodDir);
       if (await kernel.get(hiddenList)) await kernel.remove(hiddenList);
+    }
+  });
+
+  test("SC10, SC11: search bounds index scans at 2,000 rows and sets more when stopped", async () => {
+    const typesId = (await kernel.byUrn("types"))!.id;
+    const rbacId = (await kernel.byUrn("rbac"))!.id;
+    const roleId = (await kernel.byUrn("role/owner"))!.id;
+    const noteType = await kernel.create({
+      parent_id: typesId,
+      doc: { name: "sc10.hidnote", type: "atom.type", paths: [{ name: "body", type: "string", optional: true, search: true }] },
+    });
+    const priv = await kernel.create({ parent_id: null, doc: { name: "sc10-priv", type: "atom.folder" } });
+    const privList = await kernel.create({ parent_id: rbacId, doc: { name: priv.id, type: "atom.rbac", system: true } });
+    await kernel.create({ parent_id: privList.id, doc: { name: root, type: "atom.rbac.user", role_id: roleId, system: true } });
+    const shared = await kernel.create({ parent_id: null, doc: { name: "sc10-shared", type: "atom.folder" } });
+    const sharedList = await kernel.create({ parent_id: rbacId, doc: { name: shared.id, type: "atom.rbac", system: true } });
+    await kernel.create({ parent_id: sharedList.id, doc: { name: alice, type: "atom.rbac.user", role_id: roleId, system: true } });
+    await kernel.create({ parent_id: sharedList.id, doc: { name: root, type: "atom.rbac.user", role_id: roleId, system: true } });
+
+    try {
+      // a) Matches outside scope (name + text): 0 visible returns { atoms: [], more: false }; 1 visible returns that atom with more: false.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 1005; i++) {
+          await tx.create({ parent_id: priv.id, doc: { name: `quietmark-${String(i).padStart(4, "0")}`, type: "sc10.hidnote", body: "quietmark" } });
+        }
+      });
+      clockMs += 5000;
+      expect((await ask({ q: "quietmark", in: "all" }, as(alice))).body).toEqual({ atoms: [], more: false });
+      const vis = await kernel.create({ parent_id: work, doc: { name: "quietmark-visible", type: "sc10.hidnote", body: "quietmark" } });
+      try {
+        for (const within of ["all", "names", "text"] as const) {
+          clockMs += 5000;
+          const r = await ask({ q: "quietmark", in: within }, as(alice));
+          expect([within, r.body.atoms.map((a: { name: string }) => a.name), r.body.more]).toEqual([within, ["quietmark-visible"], false]);
+        }
+      } finally {
+        await kernel.remove(vis.id);
+      }
+
+      // b) 1,000 closed siblings + 1 visible atom in a shared folder -> visible atom is found with more: false.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 999; i++) {
+          const x = await tx.create({ parent_id: shared.id, doc: { name: `sec-${String(i).padStart(4, "0")}`, type: "atom" } });
+          await tx.create({ parent_id: rbacId, doc: { name: x.id, type: "atom.rbac", system: true } });
+        }
+        const plan = await tx.create({ parent_id: shared.id, doc: { name: "sec plan", type: "atom" } });
+        await tx.create({ parent_id: rbacId, doc: { name: plan.id, type: "atom.rbac", system: true } });
+      });
+      const secQ = await kernel.create({ parent_id: shared.id, doc: { name: "sec Q", type: "atom" } });
+      try {
+        clockMs += 5000;
+        const r = await ask({ q: "sec", in: "names" }, as(alice));
+        expect(r.body.atoms.map((a: { name: string }) => a.name)).toEqual(["sec Q"]);
+        expect(r.body.more).toBe(false);
+      } finally {
+        await kernel.remove(secQ.id);
+      }
+
+      // c) Beyond the 2,000 index-row scan bound: keeps partial hits and sets more: true (names and text).
+      const capDir = await kernel.create({ parent_id: shared.id, doc: { name: "capdir", type: "atom.folder" } });
+      try {
+        for (let start = 0; start < 2_005; start += 500) {
+          const end = Math.min(2_005, start + 500);
+          await kernel.transaction(async tx => {
+            for (let i = start; i < end; i++) {
+              const x = await tx.create({ parent_id: capDir.id, doc: { name: `capprobe ${String(i).padStart(5, "0")}`, type: "sc10.hidnote", body: "captext" } });
+              await tx.create({ parent_id: rbacId, doc: { name: x.id, type: "atom.rbac", system: true } });
+            }
+          });
+        }
+        // Hits found before the bound are kept.
+        const capVisName = await kernel.create({ parent_id: capDir.id, doc: { name: "capprobe !", type: "atom" } });
+        // Hits found before the bound are kept.
+        const capVisText = await kernel.create({ parent_id: capDir.id, doc: { name: "unrelated-note", type: "sc10.hidnote", body: "captext" } });
+        try {
+          clockMs += 5000;
+          const rNames = await ask({ q: "capprobe", in: "names" }, as(alice));
+          expect(rNames.body.more).toBe(true);
+          expect(rNames.body.atoms.map((a: { id: string }) => a.id)).toEqual([capVisName.id]);
+
+          clockMs += 5000;
+          const rText = await ask({ q: "captext", in: "text" }, as(alice));
+          expect(rText.body.more).toBe(true);
+          expect(rText.body.atoms.map((a: { id: string }) => a.id)).toEqual([capVisText.id]);
+        } finally {
+          await kernel.remove(capVisText.id);
+          await kernel.remove(capVisName.id);
+        }
+      } finally {
+        await kernel.remove(capDir.id);
+      }
+    } finally {
+      if (await kernel.get(shared.id)) await kernel.remove(shared.id);
+      if (await kernel.get(sharedList.id)) await kernel.remove(sharedList.id);
+      if (await kernel.get(priv.id)) await kernel.remove(priv.id);
+      if (await kernel.get(privList.id)) await kernel.remove(privList.id);
+      if (await kernel.get(noteType.id)) await kernel.remove(noteType.id);
     }
   });
 });

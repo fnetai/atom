@@ -10,6 +10,7 @@ import { type AgentReads } from "./agents/reads";
 import { isActiveAdministrator } from "./activity/access";
 import { type Seen, seenBy } from "./agents/seen";
 import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "./places";
+import { ListingGate, listingGateParams, withListingGate } from "./list-gate";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
 /** G17, G21: and the registry's own record of uploads and archives. */
@@ -23,12 +24,21 @@ const GRANT_LIST = "atom.rbac";
 /** Who asks a request: the guest until sign-in is built (A1). */
 export type AskerOf = (req: Request) => Asker | Promise<Asker>;
 
-export function atomRoutes(kernel: Kernel, askerOf: AskerOf, agentReads?: AgentReads): Routes {
+export function atomRoutes(
+  kernel: Kernel,
+  askerOf: AskerOf,
+  agentReads?: AgentReads,
+  listGate: ListingGate = new ListingGate(),
+): Routes {
   const asked = (work: (tx: ReadTx, asker: Asker, params: Params, req: Request) => Promise<Response>) => async (req: Request, params: Params) => {
     // W10: who asks is found first; then one reading: what was asked and what is answered
     // come from one state of the store.
     const asker = await askerOf(req);
     return await kernel.reading(tx => work(tx, asker, params, req));
+  };
+  const listedAsked = (work: (tx: ReadTx, asker: Asker, params: Params, req: Request) => Promise<Response>) => async (req: Request, params: Params) => {
+    const asker = await askerOf(req);
+    return await withListingGate(listGate, listingGateParams(asker, req), req.signal, () => kernel.reading(tx => work(tx, asker, params, req)));
   };
 
   return {
@@ -37,9 +47,9 @@ export function atomRoutes(kernel: Kernel, askerOf: AskerOf, agentReads?: AgentR
     "/api/v1/atoms/:id/child/:name": { GET: asked(async (tx, asker, { id, name }) => await one(tx, asker, await tx.child(id!, name!), agentReads)) },
     "/api/v1/roots/:name": { GET: asked((tx, asker, { name }) => rootByName(tx, asker, name!, agentReads)) },
     "/api/v1/urn/:urn": { GET: asked(async (tx, asker, { urn }) => await one(tx, asker, await tx.byUrn(urn!), agentReads)) },
-    "/api/v1/atoms/:id/children": { GET: asked((tx, asker, { id }, req) => children(tx, asker, id!, req, agentReads)) },
-    "/api/v1/roots": { GET: asked((tx, asker, _, req) => roots(tx, asker, req, agentReads)) },
-    "/api/v1/atoms/:id/subtree": { GET: asked((tx, asker, { id }, req) => subtree(tx, asker, id!, req, agentReads)) },
+    "/api/v1/atoms/:id/children": { GET: listedAsked((tx, asker, { id }, req) => children(tx, asker, id!, req, agentReads)) },
+    "/api/v1/roots": { GET: listedAsked((tx, asker, _, req) => roots(tx, asker, req, agentReads)) },
+    "/api/v1/atoms/:id/subtree": { GET: listedAsked((tx, asker, { id }, req) => subtree(tx, asker, id!, req, agentReads)) },
     "/api/v1/atoms/:id/can/:permission": { GET: asked((tx, asker, { id, permission }) => can(tx, asker, id!, permission!)) },
   };
 }

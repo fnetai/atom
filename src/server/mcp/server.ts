@@ -16,6 +16,7 @@ import { MCP_PROTOCOL_VERSION } from "../../shared/mcp";
 import type { Asker, Scope } from "../asker";
 import { ATOM_BODY_LIMIT, OTHER_BODY_LIMIT } from "../changes";
 import type { CopyGuard } from "../copy";
+import { ListAborted, ListingGate, listingGateParams } from "../list-gate";
 import type { Flows } from "../flows/pool";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
@@ -123,6 +124,7 @@ export interface McpOptions {
   key?: Uint8Array;
   ephemeral?: EphemeralStore | null;
   copyGuard?: CopyGuard;
+  listGate?: ListingGate;
   binLimits?: BinLimits;
   /** CL5, CL14: notified when `/mcp` observes `store.too_new` so `/health/ready` flips to 503 immediately. */
   onTooNew?: () => void;
@@ -334,6 +336,7 @@ export function openMcp(options: McpOptions): McpHub {
         ? openEphemeralStore(kernel.ephemeral, options.key, now)
         : null;
   const searchRate = options.searchRate ?? new SearchRate(now);
+  const listGate = options.listGate ?? new ListingGate();
   const gateway: Gateway = options.gateway ?? { names: { lets: () => false } };
   const toolCtx: McpToolContext = {
     kernel,
@@ -346,6 +349,7 @@ export function openMcp(options: McpOptions): McpHub {
     agentReads: options.agentReads,
     agentTrailLimits: options.agentTrailLimits,
     copyGuard: options.copyGuard,
+    listGate,
     binLimits: options.binLimits,
   };
   const rate = new McpRate({ limit: options.rateLimit, windowMs: options.rateWindowMs, now });
@@ -1068,7 +1072,7 @@ export function openMcp(options: McpOptions): McpHub {
     };
   }
 
-  async function handleResourcesList(session: McpSession, params: unknown): Promise<Record<string, unknown>> {
+  async function handleResourcesList(session: McpSession, params: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
     if (params !== undefined && !isPlainObject(params)) {
       throw new JsonRpcError(-32602, "params must be an object");
     }
@@ -1080,19 +1084,26 @@ export function openMcp(options: McpOptions): McpHub {
     let listed: { atoms: Array<{ id: Id; name: string; type: string }>; next: string | null };
     try {
       const pageReq = { limit: PAGE, ...(cursor !== undefined ? { after: cursor } : {}) };
-      listed = isPlaceScoped(session.asker)
-        ? await kernel.reading(async tx => {
-            const page = paginatePlaces(await mcpPlacesOf(tx, session.asker), pageReq);
-            return { atoms: page.places, next: page.next };
-          })
-        : await kernel.reading(async tx =>
-            await shapeListedPage(
-              await tx.childrenAs(session.asker.user, "atom.list", null, pageReq, "atom.get"),
-              tx,
-              session.asker,
-              null,
-            ),
-          );
+      const gateTarget = listingGateParams(session.asker);
+      listed = await listGate.run(
+        gateTarget.key,
+        signal,
+        async () =>
+          isPlaceScoped(session.asker)
+            ? await kernel.reading(async tx => {
+                const page = paginatePlaces(await mcpPlacesOf(tx, session.asker), pageReq);
+                return { atoms: page.places, next: page.next };
+              })
+            : await kernel.reading(async tx =>
+                await shapeListedPage(
+                  await tx.childrenAs(session.asker.user, "atom.list", null, pageReq, "atom.get"),
+                  tx,
+                  session.asker,
+                  null,
+                ),
+              ),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+      );
     } catch (error) {
       if (error instanceof AtomError && error.code === "page.invalid") {
         throw new JsonRpcError(-32602, "invalid pagination cursor");
@@ -1515,6 +1526,7 @@ export function openMcp(options: McpOptions): McpHub {
             parsed.params.name,
             parsed.params.arguments,
             seconds => server?.timeout(req, seconds),
+            req.signal,
           );
           return jsonRpcResult(rpcId, result);
         }
@@ -1527,7 +1539,7 @@ export function openMcp(options: McpOptions): McpHub {
           });
         }
         case "resources/list":
-          return jsonRpcResult(rpcId, await handleResourcesList(session, parsed.params));
+          return jsonRpcResult(rpcId, await handleResourcesList(session, parsed.params, req.signal));
         case "resources/read":
           return jsonRpcResult(rpcId, await handleResourcesRead(session, parsed.params));
         case "resources/subscribe":
@@ -1573,6 +1585,12 @@ export function openMcp(options: McpOptions): McpHub {
     } catch (error) {
       if (error instanceof McpHttpError) {
         return httpErrorResponse(error.code, error.status, error.headers, error.extra);
+      }
+      if (error instanceof ListAborted) {
+        return new Response(null, { status: 499, headers: { ...BASE_HEADERS } });
+      }
+      if (error instanceof AtomError && error.code === "store.busy") {
+        return httpErrorResponse("store.busy", 503, { "Retry-After": "1" });
       }
       if (error instanceof AtomError && (error.code === "mcp.too_many" || error.code === "agent.too_fast")) {
         const wait = waitSeconds(error.about);

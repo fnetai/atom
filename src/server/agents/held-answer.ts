@@ -41,6 +41,7 @@ import {
 import { stoppedAt } from "./kept";
 import { intersectScope } from "./scope";
 import { stopAgent } from "./stop";
+import { stillStands } from "../store/standing";
 
 export interface HeldRoutesAt {
   gate: Gate;
@@ -96,6 +97,7 @@ async function executeOneAnswer(
   if (choice === "refuse") {
     // Outermost tx has `ws.by === null` so expiry writes by nobody (C3) while owner refusal passes `asker.user`.
     return await kernel.transaction(async tx => {
+      await stillStands(tx, asker);
       const now = heldCalls.now();
       const found = await heldCallOf(tx, id);
       if (found === null || found.owner !== asker.user) return { kind: "not_found" as const };
@@ -143,6 +145,7 @@ async function executeOneAnswer(
       };
 
   const tx1: Tx1Result = await kernel.transaction(async (tx: WriteTx): Promise<Tx1Result> => {
+    await stillStands(tx, asker);
     const now = heldCalls.now();
     const found = await heldCallOf(tx, id);
     if (found === null || found.owner !== asker.user) return { kind: "not_found" };
@@ -702,6 +705,7 @@ export function heldCallRoutes(at: HeldRoutesAt): Routes {
   const refuseWaiting: Handler = async (req, { id }) => {
     const asker = await withSession(gate, req, true);
     const refused = await kernel.transaction(async tx => {
+      await stillStands(tx, asker);
       const now = heldCalls.now();
       const agent = await ownAgent(tx, asker, id!);
       const waiting: Array<{ id: Id; doc: JsonObject; revision: number; expired: boolean }> = [];

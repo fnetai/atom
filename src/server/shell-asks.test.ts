@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, followWatch, holdClock, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, watchReady, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, followWatch, goOffline, goOnline, holdClock, holdTimers, nextFrames, openChrome, pressMouse, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, watchReady, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -1013,8 +1013,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     await page!.go(`${origin}/waiting`);
     expect(await page!.until(`document.querySelector(".ld-phone-list-pane .ask-row")`)).toBe(true);
     // Navigate via address bar to a fresh ask not in asksList while offline:
-    await page!.send("Network.enable");
-    await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await goOffline(page!);
     let deepOfflineId = "";
     try {
       deepOfflineId = await triggerAsk("simple", { say: "Cold offline ask" });
@@ -1026,7 +1025,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       expect(await page!.until(`document.querySelector(".banner.failure .banner-text")?.textContent?.trim() === ${JSON.stringify(SAID["network.failed"])}`)).toBe(true);
       expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/waiting/${deepOfflineId}`);
     } finally {
-      await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page!);
     }
     expect(await page!.until(`navigator.onLine === true`)).toBe(true);
     expect(await page!.press("Try again")).toBe(true);
@@ -3307,6 +3306,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
           pw.dispatchEvent(new Event("input", { bubbles: true }));
         })()`);
         // Live refresh re-arms the 650 ms pause inside the password confirm form: pressing Confirm during the pause sends 0 requests.
+        // With the clock stopped a page that does not hear of changes yet would not learn that it missed one.
+        expect(await watchReady(page!)).toBe(true);
         const letConfirmClockGo = await holdClock(page!);
         expect((await userApi("PATCH", `/api/v1/me/agents/${pwAg.id}`, { name: "Pw Guard Renamed" })).status).toBe(200);
         expect(await page!.until(`(() => { const b = document.querySelector('.held-confirm button[type="submit"]'); return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") === "true"); })()`)).toBe(true);
@@ -3328,6 +3329,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       // Pause after rows shift on /waiting: new arrival disables "Don’t Allow All" with aria-disabled="true" and ignores press.
       await page!.go(`${origin}/waiting`);
       expect(await page!.until(`document.querySelector(".ld-group-action button") !== null && document.querySelector(".ld-group-action button").getAttribute("aria-disabled") !== "true"`)).toBe(true);
+      // With the clock stopped a page that does not hear of changes yet would not learn that it missed one.
+      expect(await watchReady(page!)).toBe(true);
       const letListClockGo = await holdClock(page!);
       const shiftHc = String((await agentApi(ag2.key, "POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "shift-new.txt", type: "atom.file.text", text: "n" } })).body.held_call.id);
       const shiftCountBefore = ((await userApi("GET", "/api/v1/me/asks")).body.asks as Array<{ id: string }>).length;

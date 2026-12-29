@@ -281,6 +281,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const readerRole = (await atom!.kernel.byUrn("role/builtin-app-reader"))!.id;
     const revokeRbac = await atom!.kernel.create({ parent_id: rbacRoot, doc: { name: revokeEntry, type: "atom.rbac" } });
     await atom!.kernel.create({ parent_id: revokeRbac.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: readerRole } });
+    const adminUserId = (await adminAsk("GET", "/api/v1/me")).body.user.id as Id;
+    await atom!.kernel.create({ parent_id: revokeRbac.id, doc: { name: adminUserId, type: "atom.rbac.user", role_id: readerRole } });
     const aliceOpen = await apiReq("POST", `/api/v1/apps/${revokeApp}/open`, { cookie: aliceCookie, guard: aliceGuard, body: { atom: aliceDoc, mode: "read", consent: aliceDoc, grants: ["atom.get", "atom.edit"] } });
     expect([adminOpen.status, tab2Open.status, otherAppOpen.status, aliceOpen.status]).toEqual([200, 200, 200, 200]);
 

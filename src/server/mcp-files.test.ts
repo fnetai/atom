@@ -1049,5 +1049,106 @@ describe("server: MCP file tools (FL11, FL12, FL18)", () => {
     } finally {
       await env.atom.stop();
     }
-  });
+  }, 20_000);
+
+  test("FL12: tree keeps proven rows up to maxVisited and drops unfinished children at the 2,000 non-visible bound", async () => {
+    const env = await makeEnv();
+    try {
+      const k = env.atom.kernel;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const role = (await k.byUrn("role/owner"))!.id;
+      const shared = await k.transaction(async tx => {
+        const f = await tx.create({ parent_id: null, doc: { name: "TreeCutF", type: "atom.folder" } });
+        const list = await tx.create({ parent_id: rbac, doc: { name: f.id, type: "atom.rbac", system: true } });
+        await tx.create({ parent_id: list.id, doc: { name: env.alice.userId, type: "atom.rbac.user", role_id: role, system: true } });
+        await tx.create({ parent_id: list.id, doc: { name: env.bob.userId, type: "atom.rbac.user", role_id: role, system: true } });
+        const hid = async (name: string) => {
+          const x = await tx.create({ parent_id: f.id, doc: { name, type: "atom" } });
+          await tx.create({ parent_id: rbac, doc: { name: x.id, type: "atom.rbac", system: true } });
+          return x.id;
+        };
+        for (let j = 0; j < 2000; j++) await hid(`0 ${String(j).padStart(4, "0")}`);
+        await hid("Secret plan");
+        return f.id;
+      });
+
+      const bobToken = await k.transaction(async tx =>
+        (await makeToken(tx, env.bob.userId, { label: "bob-tree", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 })).token,
+      );
+      const bobSid = await env.initMcp(bobToken);
+
+      for (const probeName of ["Secret P", "Secret Q"]) {
+        const probe = await k.create({ parent_id: shared, doc: { name: probeName, type: "atom" } });
+        try {
+          const res = await env.callTool(bobToken, bobSid, "tree", { id: shared, depth: 1, limit: 200 });
+          expect(res.status).toBe(200);
+          const payload = JSON.parse(res.body.result.content[0].text);
+          expect([probeName, payload.untrusted_data.nodes.map((n: { name: string }) => n.name), payload.trusted.truncated]).toEqual([
+            probeName,
+            [],
+            true,
+          ]);
+        } finally {
+          await k.remove(probe.id);
+        }
+      }
+
+      // Multi-folder breadth tree: a finished folder keeps its children while the unfinished sibling drops its own.
+      const good = await k.create({ parent_id: env.bobDir, doc: { name: "GoodDir", type: "atom.folder" } });
+      await k.create({ parent_id: good.id, doc: { name: "g1.txt", type: "atom" } });
+      await k.create({ parent_id: good.id, doc: { name: "g2.txt", type: "atom" } });
+      const crowdedProbe = await k.create({ parent_id: shared, doc: { name: "Secret P", type: "atom" } });
+      try {
+        const bobPlaceToken = await k.transaction(async tx =>
+          (await makeToken(tx, env.bob.userId, { label: "bob-places", permissions: ["atom.get", "atom.list"], atoms: [good.id, shared], days: 30 })).token,
+        );
+        const placeSid = await env.initMcp(bobPlaceToken);
+        const res = await env.callTool(bobPlaceToken, placeSid, "tree", { depth: 1, limit: 200 });
+        expect(res.status).toBe(200);
+        const payload = JSON.parse(res.body.result.content[0].text);
+        const names = payload.untrusted_data.nodes.map((n: { name: string }) => n.name);
+        expect(names).toContain("g1.txt");
+        expect(names).toContain("g2.txt");
+        expect(names).not.toContain("Secret P");
+        expect(payload.trusted.truncated).toBe(true);
+      } finally {
+        await k.remove(crowdedProbe.id);
+        await k.remove(good.id);
+      }
+
+      // grep on 1,001 own files with five matches in the scanned prefix keeps all five and sets truncated=true.
+      const grepDir = await k.create({ parent_id: env.bobDir, doc: { name: "FlatGrep1001", type: "atom.folder" } });
+      await k.transaction(async tx => {
+        for (let i = 0; i < 1001; i++) {
+          await tx.create({
+            parent_id: grepDir.id,
+            doc: {
+              name: `g-${String(i).padStart(4, "0")}.txt`,
+              type: "atom.file.text",
+              text: "plain line",
+            },
+          });
+        }
+      });
+      const prefix = await k.scanPlacesAs(env.bob.userId, grepDir.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        limit: 1000,
+        maxVisited: 1000,
+      });
+      expect([prefix.places.length, prefix.truncated]).toEqual([1000, true]);
+      for (let i = 0; i < 5; i++) {
+        const p = prefix.places[i]!;
+        await k.update(p.id, { doc: { name: p.name, type: p.type, text: `needle-${i}` } }, env.bob.userId);
+      }
+      const grepRes = await env.callTool(bobToken, bobSid, "grep", { id: grepDir.id, pattern: "needle-" });
+      expect(grepRes.status).toBe(200);
+      const grepPayload = JSON.parse(grepRes.body.result.content[0].text);
+      expect(grepPayload.trusted.truncated).toBe(true);
+      expect(grepPayload.untrusted_data.matches.length).toBe(5);
+    } finally {
+      await env.atom.stop();
+    }
+  }, 20_000);
 });

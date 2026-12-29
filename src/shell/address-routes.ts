@@ -12,7 +12,7 @@ import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsView, ensurePrefs, prefsLoaded } from "./prefs";
 import { atomsWide } from "./ui/layout";
-import { plainShown } from "../shared/shown";
+import { nameOrUntitled, plainShown } from "../shared/shown";
 import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, currentVisit, gatewayId, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, place, seeking, settingsEntry, site, vaultSecret, way, youAgent, youAgentTitle, youEntry, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { ASK_LINK_GONE, FOCUS_GONE, LEFT_FOCUS, LINK_GONE, said } from "./words";
 
@@ -40,7 +40,7 @@ function titleSay(say: string): string {
 
 /** Computes `document.title` for the current view (loaded lazily from `address.ts` so Home stays lean, SH4). */
 export function titleOf(): string {
-  const atomName = (a: AtomSeen) => plainShown(nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : a.name));
+  const atomName = (a: AtomSeen) => plainShown(nameHooks.nameOf?.(a) ?? (me.value?.directory === a.id ? "My Atoms" : nameOrUntitled(a.name)));
   const last = way.value.at(-1);
   const showingChosenFile =
     chosenAtom.value !== null &&

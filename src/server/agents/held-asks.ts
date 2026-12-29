@@ -125,8 +125,8 @@ async function readableEntryName(kernel: KernelReader, asker: Asker, entryId: un
   if (typeof entryId !== "string" || entryId.length === 0) return null;
   const entryAtom = await readable(kernel, asker, await kernel.get(entryId));
   if (entryAtom === null || entryAtom.parent_id === null) return null;
-  const scopeAtom = await kernel.get(entryAtom.parent_id);
-  return scopeAtom === null ? null : `${scopeAtom.name}/${entryAtom.name}`;
+  const scopeAtom = await readable(kernel, asker, await kernel.get(entryAtom.parent_id));
+  return scopeAtom === null ? entryAtom.name : `${scopeAtom.name}/${entryAtom.name}`;
 }
 
 async function secretFolderIds(kernel: KernelReader): Promise<Id[]> {

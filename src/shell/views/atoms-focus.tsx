@@ -5,7 +5,7 @@ import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { _nav, currentPos, canBackLeaveFocus, go, here } from "../address";
 import { announce, asShown, onSignOutClean, plainShown } from "../announce";
-import { api } from "../api";
+import { api, type Answer } from "../api";
 import { clearSelection, isMacPlatform, selectedIds, type AtomActionTarget } from "../atoms-actions";
 import {
   childrenUrlOf,
@@ -170,11 +170,24 @@ export async function fetchFocusNeighbours(
     source = entry.atoms;
     tooManyForSort = entry.tooManyForSort;
   } else {
-    const res = await api<{ atoms: AtomSeen[] }>(childrenUrlOf(parent.id));
-    if (!res.ok || res.data === null || !Array.isArray(res.data.atoms)) {
-      throw new Error("Could not load folders");
+    const collected: AtomSeen[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let step = 0; step < 10; step++) {
+      const res: Answer<{ atoms: AtomSeen[]; next?: string | null }> = await api<{ atoms: AtomSeen[]; next?: string | null }>(childrenUrlOf(parent.id, cursor));
+      if (!res.ok || res.data === null || !Array.isArray(res.data.atoms)) {
+        throw new Error("Could not load folders");
+      }
+      for (const item of res.data.atoms) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          collected.push(item);
+        }
+      }
+      cursor = res.data.next ?? null;
+      if (collected.some(a => canFocusFolder(a, parent)) || cursor === null) break;
     }
-    source = res.data.atoms;
+    source = collected;
   }
   const list = source.filter(a => canFocusFolder(a, parent));
   if (!list.some(a => a.id === focused.id)) list.push(focused);

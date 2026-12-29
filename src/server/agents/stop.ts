@@ -50,11 +50,15 @@ export async function forgetAgentsOf(kernel: KernelWriter, owner: Id): Promise<v
  * A4, A32, AG11: what is written of a token found ended that was not yet written so: a token of
  * a user switched off ends; the agent of a key whose `until` passed stops, by nobody, with all its keys.
  */
-export async function endFound(kernel: KernelWriter, found: FoundToken & { state: "ended" }): Promise<void> {
+export async function endFound(kernel: KernelWriter, found: FoundToken & { state: "ended" }, now = Date.now()): Promise<void> {
   if (found.lapsed !== undefined) {
     const lapsed = found.lapsed;
-    const owner = (await kernel.get(lapsed.parent_id!))!.name;
-    await kernel.transaction(tx => stopAgent(tx, lapsed, owner, null, "its time ended"));
+    // The agent as it is now: what its owner changed since the call was read stays.
+    await kernel.transaction(async tx => {
+      const agent = await tx.get(lapsed.id);
+      const folder = agent === null || agent.parent_id === null ? null : await tx.get(agent.parent_id);
+      if (agent !== null && folder !== null && stoppedAt(agent, now) !== null) await stopAgent(tx, agent, folder.name, null, "its time ended", now);
+    });
     return;
   }
   const off = found.token;

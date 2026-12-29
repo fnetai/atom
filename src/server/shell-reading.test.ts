@@ -12,6 +12,7 @@ import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
@@ -82,7 +83,7 @@ async function app(name: string, icon?: string, scope = "@ux12"): Promise<void> 
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, builtinApps: [] });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: standingAskers(() => atom!.kernel, tested), builtinApps: [] });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   rootId = (await kernel.byUrn("user/root"))!.id;

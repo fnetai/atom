@@ -875,6 +875,28 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
       expect(lsSystem.exitCode).toBe(EXIT_OK);
       expect((JSON.parse(lsSystem.stdout) as { atoms: Array<{ name: string }> }).atoms.some(a => a.name === "types")).toBe(true);
 
+      // `avioos ls` writes "More items follow." to stderr only when !json && page.next !== null.
+      const manyFolder = await atom.kernel.create({ parent_id: userDir.id, doc: { name: "cli-many-ls", type: "atom.folder" } });
+      await atom.kernel.transaction(async tx => {
+        for (let i = 0; i < 101; i++) {
+          await tx.create({ parent_id: manyFolder.id, doc: { name: `item-${String(i).padStart(3, "0")}`, type: "atom" } });
+        }
+      });
+      try {
+        const lsPlain = await dispatch(["ls", manyFolder.id], baseCtx);
+        expect(lsPlain.exitCode).toBe(EXIT_OK);
+        expect(lsPlain.stderr).toBe("More items follow.\n");
+        const lsJson = await dispatch(["ls", manyFolder.id, "--json"], baseCtx);
+        expect(lsJson.exitCode).toBe(EXIT_OK);
+        expect(lsJson.stderr).toBe("");
+        expect(lsSystem.stderr).toBe("");
+        const lsSysPlain = await dispatch(["ls", "/system"], baseCtx);
+        expect(lsSysPlain.exitCode).toBe(EXIT_OK);
+        expect(lsSysPlain.stderr).toBe("");
+      } finally {
+        await atom.kernel.remove(manyFolder.id);
+      }
+
       const gotById = await dispatch(["get", doc.id, "--json"], baseCtx);
       expect(gotById.exitCode).toBe(EXIT_OK);
       expect((JSON.parse(gotById.stdout) as { name: string }).name).toBe("Solar Inverter Manual");

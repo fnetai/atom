@@ -15,6 +15,7 @@ import { archive } from "./registry/files/testing";
 import { newest, since } from "./record/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
+import { standingAskers } from "./testing/askers";
 import { start, type Started } from "./start";
 import { LOOK_MS, READ_MS } from "./triggers/fire";
 import { cameOf, docOf, firingOf } from "./triggers/record";
@@ -101,7 +102,7 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 async function served(settings: Record<string, string> = {}, files: string | null = null, fires: { readMs?: number; lookMs?: number } = { readMs: 3_600_000, lookMs: 3_600_000 }, publishes = true, clock: () => number = now): Promise<Server> {
   let guest!: Id;
   const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "2", ...(files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") }), ...settings }), log, {
-    askedBy: tested(() => guest),
+    askedBy: standingAskers(() => atom.kernel, tested(() => guest)),
     askedOnHost: tested(() => guest),
     flows: { now: clock, readyMs: 1500 },
     fires,

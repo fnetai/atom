@@ -762,4 +762,96 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect(res.status).toBe(404);
     expect(res.body.error).toBe("atom.not_found");
   });
+
+  test("SH10, SH15, SH16: removing read access on an app entry ends existing tokens, frames, and pending keeps; removing read access on a consent place answers place: null", async () => {
+    const revApp = await publishOutsideApp(atom, admin, "@revscope", "entryapp", "1.0.0", ["atom.file.text"], ["atom.get"]);
+    const rbac = (await atom.kernel.byUrn("rbac"))!;
+    const readerRole = (await atom.kernel.byUrn("role/builtin-app-reader"))!;
+    const ownerRole = (await atom.kernel.byUrn("role/owner"))!;
+    const adminGroup = (await atom.kernel.byUrn("group/administrators"))!;
+
+    // Grant viewer read access on the app's entry and a temporary folder/file.
+    const tmpFolderId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "rev-place", type: "atom.folder" } },
+      })
+    ).body.id as Id;
+    const tmpFileId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: tmpFolderId, doc: { name: "doc.txt", type: "atom.file.text", text: "hi" } },
+      })
+    ).body.id as Id;
+
+    const grantIds = await atom.kernel.transaction(async tx => {
+      const entryList = await tx.create({ parent_id: rbac.id, doc: { name: revApp.entryId, type: "atom.rbac" } });
+      await tx.create({ parent_id: entryList.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      const entryMember = await tx.create({ parent_id: entryList.id, doc: { name: viewer.userId, type: "atom.rbac.user", role_id: readerRole.id } });
+      const folderList = await tx.create({ parent_id: rbac.id, doc: { name: tmpFolderId, type: "atom.rbac" } });
+      await tx.create({ parent_id: folderList.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      const folderMember = await tx.create({ parent_id: folderList.id, doc: { name: viewer.userId, type: "atom.rbac.user", role_id: readerRole.id } });
+      return { entryMemberId: entryMember.id, folderMemberId: folderMember.id };
+    });
+
+    // Open app with pending consent on tmpFolderId, then open a second frame and confirm consent on tmpFolderId.
+    const opened = await req(atom, "POST", `/api/v1/apps/${revApp.markId}/open`, {
+      session: viewer,
+      body: { atom: tmpFileId, mode: "read", consent: tmpFolderId, grants: ["atom.get"] },
+    });
+    expect(opened.status).toBe(200);
+    const frameUrl = String(opened.body.frame);
+    const tokenStr = String(opened.body.token);
+
+    // Sanity before revocation: token and frame work.
+    expect((await req(atom, "GET", `/api/v1/atoms/${tmpFileId}`, { bearer: tokenStr })).status).toBe(200);
+    expect((await req(atom, "GET", frameUrl)).status).toBe(200);
+
+    // 3a: Remove viewer's atom.get on revApp.entryId -> token ends, frame ends, pending keep writes no consent.
+    await atom.kernel.remove(grantIds.entryMemberId);
+    const afterTok = await req(atom, "GET", `/api/v1/atoms/${tmpFileId}`, { bearer: tokenStr });
+    expect(afterTok.status).toBe(401);
+    expect(afterTok.body.error).toBe("token.ended");
+    expect((await req(atom, "GET", frameUrl)).status).toBe(404);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: viewer, body: { frame: frameUrl } })).status).toBe(200);
+    const appsAfterKeep = await req(atom, "GET", "/api/v1/me/apps", { session: viewer });
+    expect(appsAfterKeep.body.consents.some((c: { app: Id }) => c.app === revApp.markId)).toBe(false);
+
+    // 3b: Re-grant entry, open and keep consent on tmpFolderId, then revoke viewer's atom.get on tmpFolderId -> place: null.
+    await atom.kernel.transaction(async tx => {
+      const entryList = (await tx.child(rbac.id, revApp.entryId))!;
+      await tx.create({ parent_id: entryList.id, doc: { name: viewer.userId, type: "atom.rbac.user", role_id: readerRole.id } });
+    });
+    const opened2 = await req(atom, "POST", `/api/v1/apps/${revApp.markId}/open`, {
+      session: viewer,
+      body: { atom: tmpFileId, mode: "read", consent: tmpFolderId, grants: ["atom.get"] },
+    });
+    expect(opened2.status).toBe(200);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: viewer, body: { frame: opened2.body.frame } })).status).toBe(200);
+    const beforePlaceRevoke = await req(atom, "GET", "/api/v1/me/apps", { session: viewer });
+    expect(beforePlaceRevoke.body.consents.find((c: { app: Id }) => c.app === revApp.markId)?.place).toBe(tmpFolderId);
+
+    await atom.kernel.remove(grantIds.folderMemberId);
+    const afterPlaceRevoke = await req(atom, "GET", "/api/v1/me/apps", { session: viewer });
+    expect(afterPlaceRevoke.body.consents.find((c: { app: Id }) => c.app === revApp.markId)?.place).toBeNull();
+
+    // 3c (SH16): removing atom.get on a built-in app's entry also stops an unused spare frame immediately.
+    const spare = await req(atom, "POST", `/api/v1/apps/${textAppId}/spare`, { session: viewer });
+    expect(spare.status).toBe(200);
+    const spareUrl = String(spare.body.frame);
+    expect((await req(atom, "GET", spareUrl)).status).toBe(200);
+    const existingEntryList = await atom.kernel.child(rbac.id, textEntryId);
+    expect(existingEntryList).toBeNull();
+    const blockList = await atom.kernel.transaction(async tx => {
+      const l = await tx.create({ parent_id: rbac.id, doc: { name: textEntryId, type: "atom.rbac" } });
+      await tx.create({ parent_id: l.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      return l.id;
+    });
+    try {
+      expect((await req(atom, "GET", spareUrl)).status).toBe(404);
+    } finally {
+      await atom.kernel.remove(blockList);
+    }
+    expect((await req(atom, "GET", spareUrl)).status).toBe(200);
+  });
 });

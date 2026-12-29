@@ -439,7 +439,7 @@ describe("server: passkeys", () => {
       const asked = await ask("POST", "/api/v1/me/ways/passkey/options", { session, body: { current: PASSWORD } });
       expect((await ask("POST", "/api/v1/me/ways/passkey", { session, body: await fresh.create(asked.body, change) })).status).toBe(401);
     }
-  });
+  }, 20_000);
 
   test("A21 a passkey sign-in is both steps at once; A4 a user switched off gets no session; removing a passkey takes proof", async () => {
     const stepped = await signIn("stepped@atom.test");

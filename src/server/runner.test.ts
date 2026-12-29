@@ -35,6 +35,7 @@ import { startRunner, type StartedRunner } from "./runner/server";
 import { readRunnerSettings } from "./runner/settings";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
+import { standingAskers } from "./testing/askers";
 import { start, type Started } from "./start";
 import type { Unpacked } from "./gateway/unpacked";
 
@@ -690,8 +691,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         AVIOOS_KEY: ATOM_KEY_HEX,
       });
       atom = await start(atomSettings, atomLog.log, {
-        askedBy: testedAsker(() => atom!.kernel),
-        askedOnHost: testedAsker(() => atom!.kernel),
+        askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
+        askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
       });
       const secretVal = "vault-super-secret-value-987654321";
       const { adminId, entryId, hostName, digest } = await setupAtomWithFlow(atom, {
@@ -1182,8 +1183,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         }),
         atomLog.log,
         {
-          askedBy: testedAsker(() => atom!.kernel),
-          askedOnHost: testedAsker(() => atom!.kernel),
+          askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
+          askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
         },
       );
       const { adminId, hostName } = await setupAtomWithFlow(atom);
@@ -1260,7 +1261,7 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       atom = await start(
         readSettings({ AVIOOS_STORE: join(storeDir, "atom.db"), AVIOOS_FILES: join(storeDir, "files"), AVIOOS_PORT: "0", AVIOOS_GATEWAY_HOSTS: "flows.example.test", AVIOOS_FLOW_RUNNER: runner.wsUrl, AVIOOS_RUNNER_SECRET_FILE: secretFile, AVIOOS_KEY: ATOM_KEY_HEX, ...own }),
         makeLog().log,
-        { askedBy: testedAsker(() => atom!.kernel), askedOnHost: testedAsker(() => atom!.kernel) },
+        { askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)), askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)) },
       );
       const { adminId, hostName } = await setupAtomWithFlow(atom);
       // A second version, of a file that does not heed being told to end either.
@@ -1328,8 +1329,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         }),
         atomLog.log,
         {
-          askedBy: testedAsker(() => atom!.kernel),
-          askedOnHost: testedAsker(() => atom!.kernel),
+          askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
+          askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
         },
       );
       const { adminId, hostName } = await setupAtomWithFlow(atom);
@@ -1421,8 +1422,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         }),
         log,
         {
-          askedBy: testedAsker(() => atom!.kernel),
-          askedOnHost: testedAsker(() => atom!.kernel),
+          askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
+          askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
         },
       );
 
@@ -1491,8 +1492,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         }),
         atomLog,
         {
-          askedBy: testedAsker(() => atom!.kernel),
-          askedOnHost: testedAsker(() => atom!.kernel),
+          askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
+          askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
         },
       );
       const { adminId, hostName } = await setupAtomWithFlow(atom);
@@ -1621,8 +1622,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         }),
         atomLog,
         {
-          askedBy: testedAsker(() => atom!.kernel),
-          askedOnHost: testedAsker(() => atom!.kernel),
+          askedBy: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
+          askedOnHost: standingAskers(() => atom!.kernel, testedAsker(() => atom!.kernel)),
         },
       );
       const { adminId, hostName } = await setupAtomWithFlow(atom);

@@ -1077,4 +1077,53 @@ describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true 
     expect(shortEdit.tooLong).toBe(false);
     expect(shortEdit.hunks.length).toBe(1);
   });
+
+  test("AG14: held run and message omit an unreadable registry scope name while keeping a readable entry name", async () => {
+    const { formatHeldAskItem } = await import("./agents/held-asks");
+    const { recordAsker } = await import("./asker");
+    const env = await makeEnv();
+    try {
+      const k = env.atom.kernel;
+      const rbac = (await k.byUrn("rbac"))!;
+      const registry = (await k.byUrn("registry"))!;
+      const readerRole = (await k.byUrn("role/builtin-app-reader"))!;
+      const ownerRole = (await k.byUrn("role/owner"))!;
+      const adminGroup = (await k.byUrn("group/administrators"))!;
+
+      // Create a scope unreadable by env.owner, and an entry under it that IS readable by env.owner.
+      const { entryId } = await k.transaction(async tx => {
+        const scope = await tx.create({ parent_id: registry.id, doc: { name: "@privscope", type: "registry.scope" } });
+        const scopeList = await tx.create({ parent_id: rbac.id, doc: { name: scope.id, type: "atom.rbac" } });
+        await tx.create({ parent_id: scopeList.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+        const entry = await tx.create({ parent_id: scope.id, doc: { name: "shared-flow", type: "registry.entry" } });
+        const entryList = await tx.create({ parent_id: rbac.id, doc: { name: entry.id, type: "atom.rbac" } });
+        await tx.create({ parent_id: entryList.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+        await tx.create({ parent_id: entryList.id, doc: { name: env.owner.userId, type: "atom.rbac.user", role_id: readerRole.id } });
+        return { entryId: entry.id };
+      });
+
+      const asker = recordAsker({ user: env.owner.userId, how: "session" });
+      for (const action of ["run", "message"] as const) {
+        const doc = {
+          state: "waiting" as const,
+          owner: env.owner.userId,
+          agent: "ag-scope" as Id,
+          door: "api" as const,
+          action,
+          scope: { token: "tok-scope" as Id, permissions: ["atom.get"], atoms: null },
+          args_b64: Buffer.from(JSON.stringify(action === "message" ? { run_id: "r1", name: "go" } : {})).toString("base64"),
+          snapshot: { ...(action === "message" ? { run_id: "r1" } : {}), entry_id: entryId, flow: "main", version: "1.0.0" },
+          held_at: new Date().toISOString(),
+          until: new Date(Date.now() + 3600_000).toISOString(),
+        };
+        const fakeAtom = { id: `hc-${action}` as Id, name: `hc-${action}`, type: "atom.held_call", doc } as unknown as import("../../contract/model").Atom;
+        const shown = (await formatHeldAskItem(k, asker, fakeAtom, doc, "Agent", { pagesLeft: 5, perItemPages: 5 })) as {
+          touch: { entry?: string };
+        };
+        expect(shown.touch.entry).toBe("shared-flow");
+      }
+    } finally {
+      await env.atom.stop();
+    }
+  });
 });

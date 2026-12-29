@@ -61,7 +61,7 @@ import { VirtualList } from "../ui/virtual-list";
 import { saidWhen } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
-import { AtomsBanners, AtomsOptionsSheet, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsOptionsSheet, EmptyMore, EmptyOf, MoreFooter, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
 
@@ -396,7 +396,7 @@ export function AtomsPhone() {
           title={<bdi dir="auto">{plainShown(nameOf(folder))}</bdi>}
           back={
             above !== undefined
-              ? { label: nameOf(above), onClick: () => up({ place: "atoms", id: above.id }) }
+              ? { label: plainShown(nameOf(above)), onClick: () => up({ place: "atoms", id: above.id }) }
               : { label: top ? MY_ATOMS : "Atoms", onClick: () => up({ place: "atoms", id: null }) }
           }
           search={openFind}
@@ -414,7 +414,7 @@ export function AtomsPhone() {
     folder === null || atFocusRoot || (top && isMinePath && path.length === 1)
       ? undefined
       : {
-          label: above === undefined ? (top ? MY_ATOMS : "Atoms") : nameOf(above),
+          label: above === undefined ? (top ? MY_ATOMS : "Atoms") : plainShown(nameOf(above)),
           onClick: () => up({ place: "atoms", id: above?.id ?? null }),
         };
 
@@ -508,8 +508,10 @@ export function AtomsPhone() {
           ) : (
             <Empty>{failed}</Empty>
           )
-        ) : atoms.length === 0 ? (
+        ) : atoms.length === 0 && (entry === null || entry.next === null) ? (
           <EmptyOf atom={folder ?? undefined} whole make={making.may ? making.open : undefined} />
+        ) : atoms.length === 0 && folder !== null && entry !== null ? (
+          <EmptyMore entry={entry} folderId={folder.id} />
         ) : folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0 ? (
           <div class="first-level">
             {[...(levels.value.mine ? [levels.value.mine] : []), ...levels.value.others].map(atom => (
@@ -564,16 +566,7 @@ export function AtomsPhone() {
             windowScroll
             resetScrollKey={orderSeq}
             onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
-            footer={
-              entry !== null && entry.next !== null && folder !== null ? (
-                <div class="atoms-more">
-                  {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
-                  <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
-                    Load more
-                  </Button>
-                </div>
-              ) : null
-            }
+            footer={entry !== null && entry.next !== null && folder !== null ? <MoreFooter entry={entry} folderId={folder.id} /> : null}
             renderRow={(atom: AtomSeen) => {
               const dir = isFolder(atom);
               const when = atom.updated_at ? saidWhen(atom.updated_at) : "";

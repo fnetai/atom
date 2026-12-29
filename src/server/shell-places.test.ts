@@ -6,9 +6,10 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import type { Id, JsonObject } from "../../contract/model";
 import type { Asker } from "./asker";
 import type { Log } from "./serve";
+import { standingAskers } from "./testing/askers";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, shellReady, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, goOffline, goOnline, nextFrames, openChrome, requireChromeInCi, resize, shellReady, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -63,7 +64,7 @@ const day = (days: number, hour: number) => new Date(NOW.getFullYear(), NOW.getM
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: standingAskers(() => atom!.kernel, tested) });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   rootId = (await kernel.byUrn("user/root"))!.id;
@@ -376,13 +377,12 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.querySelector(".column.last .vlist-inline").getBoundingClientRect().height > 5500`)).toBe(true);
 
       // Offline error on Load more keeps loaded rows intact and shows a failure banner.
-      await page!.send("Network.enable");
-      await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOffline(page!);
       try {
         await page!.evaluate(`(() => { const b = document.querySelector(".column.last .atoms-more button"); b.focus(); b.click(); })()`);
         expect(await page!.until(`document.querySelector(".column.last .atoms-more .banner.failure") !== null`)).toBe(true);
       } finally {
-        await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        await goOnline(page!);
       }
 
       // Load page 3 (final page) -> 250 rows, Load more unmounts, scrolling to bottom shows Note 249.

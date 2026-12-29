@@ -3,9 +3,11 @@
 // this machine when no administrator can sign in yet.
 
 import { useEffect, useRef, useState } from "preact/hooks";
+import { announce } from "../announce";
 import { api } from "../api";
 import { getSignInChoice, rememberSignInChoice } from "../door-token";
-import { expiredWelcome, guestSetup, signedOutNotice } from "../state";
+import { hasPendingSignOut, retrySignOut, waitSignOut } from "../session";
+import { expiredWelcome, guestSetup, signedOutNotice, signOutUnconfirmed } from "../state";
 import { Banner, Button } from "../ui/components";
 import { Command, Door } from "../ui/door";
 import { Field } from "../ui/field";
@@ -21,7 +23,25 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
   const [hasPlatform, setHasPlatform] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"passkey" | "password" | null>(() => getSignInChoice());
   const [showHelp, setShowHelp] = useState(() => expiredWelcome.value);
+  const [retryingOut, setRetryingOut] = useState(false);
+  const [retryFailed, setRetryFailed] = useState(false);
+  const [waitingOut, setWaitingOut] = useState(false);
   const form = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (!signOutUnconfirmed.value) setRetryFailed(false);
+  }, [signOutUnconfirmed.value]);
+
+  const awaitSignOutWithNote = async () => {
+    if (!hasPendingSignOut()) return;
+    const timer = setTimeout(() => setWaitingOut(true), 2_000);
+    try {
+      await waitSignOut();
+    } finally {
+      clearTimeout(timer);
+      setWaitingOut(false);
+    }
+  };
 
   // OW11: when avioos isn't set up yet (or no admin can sign in), re-check when returning to this tab.
   useEffect(() => {
@@ -78,6 +98,7 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
     expiredWelcome.value = false;
     setBusy(true);
     try {
+      await awaitSignOutWithNote();
       const challengeRes = await api<RequestOptionsJson & { error?: string }>("/api/v1/sign-in/passkey/challenge", {
         method: "POST",
         body: {},
@@ -120,6 +141,7 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
     const values = new FormData(form.current!);
     setBusy(true);
     try {
+      await awaitSignOutWithNote();
       const answer =
         handle === null
           ? await api("/api/v1/sign-in/password", { method: "POST", body: { name: values.get("name"), password: values.get("password") } })
@@ -184,6 +206,38 @@ export function SignIn({ signedIn }: { signedIn: () => Promise<void> }) {
     >
       {expiredWelcome.value ? <Banner tone="info">{DOOR_WORDS.linkExpiredBanner}</Banner> : null}
       {signedOutNotice.value ? <Banner tone="info">{signedOutNotice.value}</Banner> : null}
+      {signOutUnconfirmed.value && !busy ? (
+        <Banner
+          tone="failure"
+          action={{
+            label: "Try again",
+            busy: retryingOut,
+            onClick: () => {
+              if (retryingOut) return;
+              setRetryingOut(true);
+              void retrySignOut()
+                .then(confirmed => {
+                  if (confirmed) {
+                    setRetryFailed(false);
+                    announce("You are signed out.");
+                    document.querySelector<HTMLElement>(".door-title")?.focus();
+                  } else {
+                    if (retryFailed) announce("Still not confirmed. You may still be signed in on this browser.");
+                    setRetryFailed(true);
+                  }
+                })
+                .finally(() => setRetryingOut(false));
+            },
+          }}
+        >
+          {retryFailed ? "Still not confirmed. You may still be signed in on this browser." : "You may still be signed in on this browser."}
+        </Banner>
+      ) : null}
+      {waitingOut ? (
+        <p class="door-note" role="status">
+          Finishing your sign-out first…
+        </p>
+      ) : null}
       {mode === null && handle === null ? null : mode === "passkey" && handle === null ? (
         <>
           <Button busy={busy} onClick={() => void submitPasskey()}>

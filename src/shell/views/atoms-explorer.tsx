@@ -754,6 +754,24 @@ export function AtomsExplorer() {
                     );
                   }
                   if (node.kind === "more") {
+                    const moreErr = getFolderEntry(node.folderId)?.moreError ?? null;
+                    if (moreErr !== null) {
+                      return (
+                        <div
+                          class="tree-failed-row"
+                          role="alert"
+                          style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
+                        >
+                          <span class="tree-failed-text" aria-hidden="true">
+                            Didn’t load
+                          </span>
+                          <span class="visually-hidden">{moreErr}</span>
+                          <Button kind="quiet" busy={node.loadingMore} onClick={() => void loadMoreFolder(node.folderId)}>
+                            Try again
+                          </Button>
+                        </div>
+                      );
+                    }
                     return (
                       <div
                         class="tree-more-row"

@@ -4,6 +4,7 @@
 // Delete for good, and per-section Empty Bin with confirmation.
 
 import { useEffect, useRef, useState } from "preact/hooks";
+import { nameOrUntitled } from "../../shared/shown";
 import { go, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
@@ -165,12 +166,14 @@ export function AtomsBin() {
     }
   };
 
+  const same = (who: string | null) => mountedRef.current && (me.value?.id ?? null) === who;
+
   /** After "Try again": back to its button where it failed again, or to the title where the part is gone; never where the person moved on. */
-  const settleRetryFocus = (scope: BinScope) => {
+  const settleRetryFocus = (scope: BinScope, who: string | null) => {
     if (retryFocusScopeRef.current !== scope) return;
     retryFocusScopeRef.current = null;
     requestAnimationFrame(() => {
-      if (!mountedRef.current) return;
+      if (!same(who)) return;
       const part = document.querySelector<HTMLElement>(`[data-bin-section="${scope}"]`);
       const at = document.activeElement;
       if (at !== part && at !== document.body && at !== document.documentElement) return;
@@ -180,6 +183,7 @@ export function AtomsBin() {
   };
 
   const loadSection = async (scope: BinScope, fromRetry = false) => {
+    const who = me.value?.id ?? null;
     const endpoint = scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     const set = scope === "me" ? setMine : setShared;
     if (fromRetry) {
@@ -188,9 +192,10 @@ export function AtomsBin() {
     }
     set(s => ({ ...s, loading: true, failed: null }));
     const res = await api<BinListResponse>(endpoint, scope === "admin" ? { passive: true } : {});
+    if (!same(who)) return;
     if (scope === "admin" && (res.status === 401 || res.status === 403 || res.status === 404 || (!res.ok && me.value?.admin === false))) {
       set({ loading: false, loadingMore: false, entries: [], next: null, failed: null, allowed: false });
-      if (fromRetry) settleRetryFocus(scope);
+      if (fromRetry) settleRetryFocus(scope, who);
       return;
     }
     if (!res.ok || res.data === null) {
@@ -202,7 +207,7 @@ export function AtomsBin() {
         failed: said(res.data?.error),
         allowed: true,
       });
-      if (fromRetry) settleRetryFocus(scope);
+      if (fromRetry) settleRetryFocus(scope, who);
       return;
     }
     set({
@@ -213,7 +218,7 @@ export function AtomsBin() {
       failed: null,
       allowed: true,
     });
-    if (fromRetry) settleRetryFocus(scope);
+    if (fromRetry) settleRetryFocus(scope, who);
   };
 
   useEffect(() => {
@@ -256,12 +261,15 @@ export function AtomsBin() {
   }, [mine.entries, shared.entries]);
 
   const loadMore = async (scope: BinScope) => {
+    const who = me.value?.id ?? null;
+    if (who === null) return;
     const cur = scope === "me" ? mine : shared;
     if (cur.loadingMore || cur.next === null) return;
     const set = scope === "me" ? setMine : setShared;
     const endpoint = scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     set(s => ({ ...s, loadingMore: true }));
     const res = await api<BinListResponse>(`${endpoint}?after=${encodeURIComponent(cur.next)}`);
+    if (!same(who)) return;
     if (!res.ok || res.data === null) {
       set(s => ({ ...s, loadingMore: false }));
       setBanner({ tone: "failure", text: said(res.data?.error) });
@@ -276,6 +284,8 @@ export function AtomsBin() {
   };
 
   const restoreEntry = async (scope: BinScope, entry: BinEntrySeen) => {
+    const who = me.value?.id ?? null;
+    if (who === null) return;
     const endpoint =
       scope === "me"
         ? `/api/v1/me/bin/${encodeURIComponent(entry.id)}/restore`
@@ -283,6 +293,7 @@ export function AtomsBin() {
     setBusyId(entry.id);
     setBanner(null);
     const res = await api<RestoreResponse>(endpoint, { method: "POST" });
+    if (!same(who)) return;
     setBusyId(null);
     if (!res.ok || res.data === null) {
       setBanner({ tone: "failure", text: said(res.data?.error) });
@@ -298,6 +309,7 @@ export function AtomsBin() {
     setBanner({ tone: "info", text: msg, showAtomId: res.data.atom?.id });
     announce(msg);
     requestAnimationFrame(() => {
+      if (!same(who)) return;
       if (nextFocusId !== null) {
         const nextBtn = document.querySelector<HTMLElement>(`[data-bin-id="${CSS.escape(nextFocusId)}"] button`);
         if (nextBtn !== null) {
@@ -311,6 +323,8 @@ export function AtomsBin() {
 
   const confirmDelete = async () => {
     if (confirm === null) return;
+    const who = me.value?.id ?? null;
+    if (who === null) return;
     setConfirmBusy(true);
     setBanner(null);
     if (confirm.kind === "delete") {
@@ -319,6 +333,7 @@ export function AtomsBin() {
           ? `/api/v1/me/bin/${encodeURIComponent(confirm.entry.id)}`
           : `/api/v1/bin/${encodeURIComponent(confirm.entry.id)}`;
       const res = await api<{ deleted?: string; error?: string }>(endpoint, { method: "DELETE" });
+      if (!same(who)) return;
       setConfirmBusy(false);
       if (!res.ok) {
         setBanner({ tone: "failure", text: said(res.data?.error) });
@@ -327,7 +342,7 @@ export function AtomsBin() {
       }
       const set = confirm.scope === "me" ? setMine : setShared;
       set(s => ({ ...s, entries: s.entries.filter(e => e.id !== confirm.entry.id) }));
-      const msg = `Deleted “${asShown(confirm.entry.name)}” for good.`;
+      const msg = `Deleted “${asShown(nameOrUntitled(confirm.entry.name))}” for good.`;
       setBanner({ tone: "info", text: msg });
       announce(msg);
       setConfirm(null);
@@ -336,6 +351,7 @@ export function AtomsBin() {
 
     const endpoint = confirm.scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     const res = await api<{ deleted_entries?: number; error?: string }>(endpoint, { method: "DELETE" });
+    if (!same(who)) return;
     setConfirmBusy(false);
     if (!res.ok) {
       setBanner({ tone: "failure", text: said(res.data?.error) });
@@ -396,7 +412,7 @@ export function AtomsBin() {
                   <AtomKindIcon kind={iconKind} />
                   <div class="atoms-bin-row-text">
                     <span class="atoms-bin-row-name">
-                      <bdi dir="auto">{plainShown(entry.name)}</bdi>
+                      <bdi dir="auto">{plainShown(nameOrUntitled(entry.name))}</bdi>
                     </span>
                     <span class="atoms-bin-row-meta">
                       {fromName ? (
@@ -424,7 +440,7 @@ export function AtomsBin() {
                     variant="bin"
                     popup={wide ? "menu" : "dialog"}
                     disabled={busyId === entry.id}
-                    label={`More actions for ${plainShown(entry.name)}`}
+                    label={`More actions for ${plainShown(nameOrUntitled(entry.name))}`}
                     expanded={isMenuOpen}
                     onClick={ev => setRowMenu({ scope, entry, anchorEl: ev.currentTarget as HTMLElement })}
                   />
@@ -525,9 +541,9 @@ export function AtomsBin() {
       </Pane>
       {rowMenu !== null && (!wide || rowMenu.anchorEl !== null) ? (
         <ActionMenu
-          label={wide ? `More actions for ${plainShown(rowMenu.entry.name)}` : plainShown(rowMenu.entry.name)}
+          label={wide ? `More actions for ${plainShown(nameOrUntitled(rowMenu.entry.name))}` : plainShown(nameOrUntitled(rowMenu.entry.name))}
           anchor={wide ? { el: rowMenu.anchorEl! } : "phone"}
-          phoneHeader={{ title: plainShown(rowMenu.entry.name) }}
+          phoneHeader={{ title: plainShown(nameOrUntitled(rowMenu.entry.name)) }}
           groups={[
             {
               id: "bin",
@@ -552,7 +568,7 @@ export function AtomsBin() {
         <Sheet
           title={
             confirm.kind === "delete"
-              ? `Delete “${asShown(confirm.entry.name)}” for good?`
+              ? `Delete “${asShown(nameOrUntitled(confirm.entry.name))}” for good?`
               : confirm.scope === "me"
                 ? "Empty your Bin?"
                 : "Empty shared Bin?"

@@ -59,7 +59,7 @@ import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
 import { said } from "../words";
-import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyMore, EmptyOf, MoreFooter, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 
 function ListHeader({
@@ -229,8 +229,10 @@ export function AtomsFolderRows({
         ) : (
           <Empty>{failed}</Empty>
         )
-      ) : atoms.length === 0 ? (
+      ) : atoms.length === 0 && (entry === null || entry.next === null) ? (
         <EmptyOf atom={folder} whole make={make} />
+      ) : atoms.length === 0 && entry !== null ? (
+        <EmptyMore entry={entry} folderId={folder.id} />
       ) : (
         <VirtualList
           items={atoms}
@@ -246,16 +248,7 @@ export function AtomsFolderRows({
           onNearEnd={entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
           onKeyDown={onKeyDown}
           header={<ListHeader sortArrow={sortArrow} ariaSortOf={ariaSortOf} />}
-          footer={
-            entry !== null && entry.next !== null ? (
-              <div class="atoms-more">
-                {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
-                <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
-                  Load more
-                </Button>
-              </div>
-            ) : null
-          }
+          footer={entry !== null && entry.next !== null ? <MoreFooter entry={entry} folderId={folder.id} /> : null}
           renderRow={(atom: AtomSeen, idx: number) => {
             const menuOpen = isMenuOpenFor(atom.id);
             const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
@@ -543,8 +536,10 @@ export function AtomsList() {
             ) : (
               <Empty>{failed}</Empty>
             )
-          ) : atoms.length === 0 ? (
+          ) : atoms.length === 0 && (entry === null || entry.next === null) ? (
             <EmptyOf atom={folder ?? undefined} whole make={making.may ? making.open : undefined} />
+          ) : atoms.length === 0 && folder !== null && entry !== null ? (
+            <EmptyMore entry={entry} folderId={folder.id} />
           ) : (
             <VirtualList
               items={atoms}
@@ -560,16 +555,7 @@ export function AtomsList() {
               onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
               onKeyDown={onKeyDown}
               header={<ListHeader sortArrow={sortArrow} ariaSortOf={ariaSortOf} />}
-              footer={
-                entry !== null && entry.next !== null && folder !== null ? (
-                  <div class="atoms-more">
-                    {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
-                    <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
-                      Load more
-                    </Button>
-                  </div>
-                ) : null
-              }
+              footer={entry !== null && entry.next !== null && folder !== null ? <MoreFooter entry={entry} folderId={folder.id} /> : null}
               renderRow={(atom: AtomSeen, idx: number) => {
                 const multi = isMultiSelected(atom.id);
                 const selected = selSet.size > 0 ? multi : activeId === atom.id;

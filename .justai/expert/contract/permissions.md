@@ -46,6 +46,7 @@ queries:
   - "Why does a subtree show the sessions folder but nothing in it?"
   - "sealed mark"
   - "GROUP_GRANTS_LIMIT"
+  - "LIST_LOOK_AT_MOST"
   - "LOOK_AT_MOST"
   - "ASK_AT_MOST"
   - "GRANT_LIMIT"
@@ -135,7 +136,7 @@ group the user is a member of, whose role holds the permission.
 | P17 | The folders a permission is read from keep their urn, name, type and place, and are not removed. | new |
 | P18 | A permission named `atom.*` is asked of a system atom as `system.*`, and where there is no `system.*`, nobody holds it there. | new |
 | P19 | Listing as a user can say, for each atom shown, whether the user also holds a second permission. | new |
-| P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most. | new |
+| P20 | A subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at two thousand atoms at most. | new |
 | P21 | What governs an atom can be asked: the atom whose grant list decides for it, or nothing. | new |
 | P22 | The atoms at or below an atom that have a grant list of their own can be listed, at most as many as are asked for. | new |
 | P23 | A subtree as a user can close atoms: a closed atom is shown as it would be, and nothing below it is shown or read, on that page or the next, so no page is short for what is there; at most a hundred atoms are closed in one subtree. | new |
@@ -145,8 +146,8 @@ group the user is a member of, whose role holds the permission.
 Two ways: the children of one atom (`childrenAs`: P5, P10, P11, in H14's order), and an atom with what is below it (`subtreeAs`: P20, each atom after the one it is
 in, in the order of their paths). In a subtree, an atom the user may not see hides what is
 below it, even an atom below that the user may see: what is shown is always a tree. Both
-come in pages as every list does (H15, H19), both look at ten thousand atoms at most for
-one answer, and both ask ten thousand grants to groups at most for one answer (P14). Both can be asked a second permission (P19): the page then says, for each atom
+come in pages as every list does (H15, H19), both look at two thousand atoms at most for
+one answer (`LIST_LOOK_AT_MOST`), and both ask ten thousand grants to groups at most for one answer (P14). Both can be asked a second permission (P19): the page then says, for each atom
 it shows, whether the user holds that too (`held`). That is how whoever answers requests
 shows an atom the user may list and not read as its name alone, without asking once more
 for every atom.
@@ -157,8 +158,8 @@ both kinds. A permission named `system.*` is asked as it is, of any atom. A perm
 someone's own that has no `system.*` beside it (an `atom.publish` with no `system.publish`)
 is held by nobody on a system atom, and a listing that names it answers as for any other.
 
-One answer does a bounded amount of work. Atom looks at 10,000 children for one answer
-(P11), and asks at most 10,000 grants to groups (P14), and then answers with what it found
+One answer does a bounded amount of work. Atom looks at 2,000 children for one answer
+(P11, `LIST_LOOK_AT_MOST`), and asks at most 10,000 grants to groups (P14), and then answers with what it found
 and says where to go on. So a user who may see little of a large folder gets short pages,
 even empty ones, and not a long wait; and a folder whose children have long grant lists of
 their own costs many short answers, not one that takes as long as all of those lists

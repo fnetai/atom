@@ -3157,6 +3157,326 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" }, show_system_atoms: false });
     }
   }, 45_000);
+
+  test("UX5: sorted folder reload drops old rows on 403/404 across every view and keeps them only on retryable errors", async () => {
+    const dir = ids.walk!;
+    try {
+      const modes = [
+        { view: "explorer", vp: { w: 1280, h: 800, touch: false } },
+        { view: "columns", vp: { w: 1280, h: 800, touch: false } },
+        { view: "list", vp: { w: 1280, h: 800, touch: false } },
+        { view: "tiles", vp: { w: 1280, h: 800, touch: false } },
+        { view: "list", vp: { w: 390, h: 844, touch: true } },
+      ] as const;
+
+      const switchToChanged = async (isPhone: boolean) => {
+        expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+        const sel = isPhone
+          ? `[...document.querySelectorAll('dialog.atom-phone-sheet [role="radio"]')].find(b => b.textContent?.includes("Last changed"))`
+          : `[...document.querySelectorAll('[role="menu"] [role="menuitemradio"]')].find(b => b.textContent?.includes("Last changed"))`;
+        expect(await clickWhen(page!, sel)).toBe(true);
+      };
+
+      for (const mode of modes) {
+        await setViewport(mode.vp.w, mode.vp.h, { touch: mode.vp.touch });
+        for (const errStatus of [403, 404] as const) {
+          expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: mode.view, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+          await page!.go(`${origin}/`);
+          await page!.go(`${origin}/atoms/${dir}`);
+          expect(await page!.until(`document.body.innerText.includes("md-000.md") && document.body.innerText.includes("md-001.md")`)).toBe(true);
+
+          await page!.evaluate(`(() => {
+            window.__sortedErr = ${errStatus};
+            window.__sortedHits = 0;
+            window.__origSortFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+              const u = new URL(url, location.origin);
+              if (u.pathname === "/api/v1/atoms/${dir}/children" && (init?.method ?? "GET").toUpperCase() === "GET") {
+                window.__sortedHits++;
+                return new Response(JSON.stringify({ error: window.__sortedErr === 403 ? "permission.denied" : "atom.not_found" }), {
+                  status: window.__sortedErr,
+                  headers: { "content-type": "application/json" },
+                });
+              }
+              return window.__origSortFetch(input, init);
+            };
+          })()`);
+          try {
+            await switchToChanged(mode.vp.touch);
+            expect(await page!.until(`window.__sortedHits >= 1`)).toBe(true);
+            expect(
+              await page!.until(
+                `!/md-\\d{3}\\.md/.test(document.body.innerText)`,
+              ),
+              `${mode.view} @ ${mode.vp.w} cleared stale rows on ${errStatus}`,
+            ).toBe(true);
+            const hasRetry = await page!.evaluate<boolean>(
+              `[...document.querySelectorAll(".main button")].some(b => b.textContent?.trim() === "Try again")`,
+            );
+            expect([mode.view, mode.vp.w, errStatus, hasRetry]).toEqual([mode.view, mode.vp.w, errStatus, false]);
+          } finally {
+            await page!.evaluate(`if (window.__origSortFetch) { window.fetch = window.__origSortFetch; delete window.__origSortFetch; }`);
+          }
+        }
+      }
+
+      // Retryable 503 on sorted reload in Explorer keeps prior rows visible and offers Try again.
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${dir}`);
+      expect(await page!.until(`document.body.innerText.includes("md-000.md")`)).toBe(true);
+      await page!.evaluate(`(() => {
+        window.__sortedHits = 0;
+        window.__origSortFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const u = new URL(url, location.origin);
+          if (u.pathname === "/api/v1/atoms/${dir}/children" && (init?.method ?? "GET").toUpperCase() === "GET") {
+            window.__sortedHits++;
+            return new Response(JSON.stringify({ error: "store.busy" }), { status: 503, headers: { "content-type": "application/json" } });
+          }
+          return window.__origSortFetch(input, init);
+        };
+      })()`);
+      try {
+        await switchToChanged(false);
+        expect(await page!.until(`window.__sortedHits >= 1`)).toBe(true);
+        expect(await page!.until(`[...document.querySelectorAll(".main button")].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`/md-\\d{3}\\.md/.test(document.body.innerText)`)).toBe(true);
+      } finally {
+        await page!.evaluate(`if (window.__origSortFetch) { window.fetch = window.__origSortFetch; delete window.__origSortFetch; }`);
+      }
+    } finally {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 90_000);
+
+  test("UX9, MK13: phone back label sanitizes parent name via plainShown and invisible atom names show Untitled", async () => {
+    const above = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "Above\u202e\u0007", type: "atom.folder" } })).id;
+    const inside = (await atom!.kernel.create({ parent_id: above, doc: { name: "Inside", type: "atom.folder" } })).id;
+    const blank = (await atom!.kernel.create({ parent_id: above, doc: { name: "\u200b\u2800", type: "atom.file.markdown", text: "x" } })).id;
+    try {
+      await setViewport(390, 844, { touch: true });
+      await page!.go(`${origin}/atoms/${above}`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${blank}"]') !== null`)).toBe(true);
+      const blankText = await page!.evaluate<string>(`document.querySelector('[data-live-id="${blank}"] .phone-atom-name')?.textContent?.trim() ?? ""`);
+      expect(blankText).toBe("Untitled");
+
+      await page!.go(`${origin}/atoms/${inside}`);
+      expect(await page!.until(`document.querySelector('.top-bar-start button') !== null`)).toBe(true);
+      const backLabel = await page!.evaluate<string>(`document.querySelector('.top-bar-start button')?.getAttribute("aria-label") ?? document.querySelector('.top-bar-start button')?.textContent ?? ""`);
+      expect(backLabel).toContain("‹U+202E›");
+      expect(backLabel).toContain("␇");
+      expect(backLabel).not.toContain("\u202e");
+      expect(backLabel).not.toContain("\u0007");
+    } finally {
+      await leaveAndRemove(above);
+      await setViewport(1280, 800, { touch: false });
+    }
+  }, 60_000);
+
+  test("UX15: empty first page with next steps forward automatically, shows EmptyMore, retries failures, handles 403/404, and preserves rows on empty live refresh", async () => {
+    const dir = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "StepEmpty", type: "atom.folder" } })).id;
+    const vis = (await atom!.kernel.create({ parent_id: dir, doc: { name: "z-visible.md", type: "atom.file.markdown", text: "found" } })).id;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.evaluate(`(() => {
+        window.__stepCalls = 0;
+        window.__origStepFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const u = new URL(url, location.origin);
+          if (u.pathname === "/api/v1/atoms/${dir}/children") {
+            window.__stepCalls++;
+            if (window.__stepCalls === 1) {
+              return new Response(JSON.stringify({ atoms: [], next: "empty-p1" }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            if (u.searchParams.get("after") === "empty-p1") {
+              return window.__origStepFetch(u.pathname + "?fields=light", init);
+            }
+          }
+          return window.__origStepFetch(input, init);
+        };
+        history.pushState({}, "", "/atoms/${dir}");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      })()`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${vis}"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<number>(`window.__stepCalls`)).toBeGreaterThanOrEqual(2);
+      expect(await page!.evaluate<boolean>(`document.body.innerText.includes("This folder is empty")`)).toBe(false);
+
+      // When 10 consecutive pages remain empty with next != null, show EmptyMore (never "This folder is empty");
+      // clicking Load more through 10 more empty pages announces it; a 500 shows Banner "Try again" without "Load more".
+      const dir2 = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "AllEmptyNext", type: "atom.folder" } })).id;
+      try {
+        await page!.evaluate(`(() => {
+          window.__stillEmptyCalls = 0;
+          window.__failEmptyMore = false;
+          window.__return404More = false;
+          window.__returnEmptyEnd = false;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const u = new URL(url, location.origin);
+            if (u.pathname === "/api/v1/atoms/${dir2}/children") {
+              if (window.__return404More) {
+                return new Response(JSON.stringify({ error: "atom.not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+              }
+              if (window.__failEmptyMore) {
+                return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+              }
+              if (window.__returnEmptyEnd) {
+                return new Response(JSON.stringify({ atoms: [], next: null }), { status: 200, headers: { "content-type": "application/json" } });
+              }
+              window.__stillEmptyCalls++;
+              return new Response(JSON.stringify({ atoms: [], next: "more-" + window.__stillEmptyCalls }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            return window.__origStepFetch(input, init);
+          };
+          history.pushState({}, "", "/atoms/${dir2}");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        })()`);
+        expect(await page!.until(`window.__stillEmptyCalls === 10`)).toBe(true);
+        expect(await page!.until(`document.body.innerText.includes("Nothing to show yet") && document.body.innerText.includes("There may be more in this folder.")`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.body.innerText.includes("This folder is empty")`)).toBe(false);
+        expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Load more")`)).toBe(true);
+        expect(await page!.until(`window.__stillEmptyCalls === 20`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".shell-said")?.textContent?.includes("Still nothing to show. There may be more.") === true`)).toBe(true);
+
+        // Failure on EmptyMore shows Banner "Try again" and omits "Load more"; retrying keeps Banner + busy spinner and announces repeat failure.
+        await page!.evaluate(`(() => {
+          window.__failEmptyMore = true;
+          window.__holdEmptyRetry = false;
+          const prev = window.fetch;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (new URL(url, location.origin).pathname === "/api/v1/atoms/${dir2}/children" && window.__holdEmptyRetry) {
+              await new Promise(r => { window.__releaseEmptyRetry = r; });
+            }
+            return prev(input, init);
+          };
+        })()`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Load more")`)).toBe(true);
+        expect(await page!.until(`[...document.querySelectorAll(".atoms-more .banner.failure button")].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".atoms-more button")].some(b => b.textContent?.trim() === "Load more")`)).toBe(false);
+        await page!.evaluate(`window.__holdEmptyRetry = true`);
+        expect(await clickWhen(page!, `document.querySelector(".atoms-more .banner.failure button")`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".atoms-more .banner.failure button")?.getAttribute("aria-busy") === "true"`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`document.body.innerText.includes("Nothing to show yet")`)).toBe(false);
+        await page!.evaluate(`window.__holdEmptyRetry = false; window.__releaseEmptyRetry?.()`);
+        expect(await page!.until(`document.querySelector(".shell-said")?.textContent?.includes("Still didn't load.") === true`)).toBe(true);
+
+        // Explorer tree shows tree-failed-row on moreError (switch views in-SPA so window.fetch stays installed).
+        expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.explorer-tree .tree-failed-row button')?.textContent?.trim() === "Try again"`)).toBe(true);
+
+        // UX4, UX15: pressing Load more by keyboard onto an empty final page moves focus to h1.
+        expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
+        await page!.evaluate(`window.__failEmptyMore = false; window.__returnEmptyEnd = false; window.__stillEmptyCalls = 0;`);
+        expect(await clickWhen(page!, `document.querySelector(".atoms-more .banner.failure button")`)).toBe(true);
+        expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Load more")`)).toBe(true);
+        await page!.evaluate(`(() => {
+          window.__returnEmptyEnd = true;
+          [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Load more")?.focus();
+        })()`);
+        await expectFocus(page!, `document.activeElement?.textContent?.trim() === "Load more"`, { label: "Load more focused before Enter" });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await page!.until(`document.body.innerText.includes("This folder is empty")`)).toBe(true);
+        await expectFocus(page!, `document.activeElement?.tagName === "H1"`, { label: "EmptyMore focuses h1 on empty final page" });
+      } finally {
+        await leaveAndRemove(dir2);
+      }
+      // loadMoreFolder 404 clears previously loaded rows.
+      const dir3 = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "DropOn404", type: "atom.folder" } })).id;
+      const keep = (await atom!.kernel.create({ parent_id: dir3, doc: { name: "kept.md", type: "atom.file.markdown", text: "ok" } })).id;
+      try {
+        await page!.evaluate(`(() => {
+          window.__d3Mode = "first";
+          window.__origStepFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const u = new URL(url, location.origin);
+            if (u.pathname === "/api/v1/atoms/${dir3}/children") {
+              if (u.searchParams.get("after") === null) {
+                const real = await window.__origStepFetch(input, init);
+                const data = await real.json();
+                return new Response(JSON.stringify({ ...data, next: "p2" }), { status: 200, headers: { "content-type": "application/json" } });
+              }
+              if (window.__d3Mode === "first") {
+                await new Promise(r => { window.__d3Release = r; });
+              }
+              return new Response(JSON.stringify({ error: "atom.not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+            }
+            return window.__origStepFetch(input, init);
+          };
+          history.pushState({}, "", "/atoms/${dir3}");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('[data-live-id="${keep}"]') !== null`)).toBe(true);
+        await page!.evaluate(`window.__d3Mode = "404"; window.__d3Release?.();`);
+        await page!.evaluate(`[...document.querySelectorAll(".atoms-more button")].find(b => b.textContent?.trim() === "Load more")?.click()`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${keep}"]') === null`)).toBe(true);
+      } finally {
+        await leaveAndRemove(dir3);
+      }
+      // Live refresh whose pages come empty while next !== null preserves currently shown rows.
+      const dir4 = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "LiveEmptyKeep", type: "atom.folder" } })).id;
+      const shown = (await atom!.kernel.create({ parent_id: dir4, doc: { name: "stay.md", type: "atom.file.markdown", text: "ok" } })).id;
+      try {
+        await page!.evaluate(`(() => {
+          window.__d4Empty = false;
+          window.__origStepFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const u = new URL(url, location.origin);
+            if (u.pathname === "/api/v1/atoms/${dir4}/children" && window.__d4Empty) {
+              return new Response(JSON.stringify({ atoms: [], next: "still-more" }), { status: 200, headers: { "content-type": "application/json" } });
+            }
+            return window.__origStepFetch(input, init);
+          };
+          history.pushState({}, "", "/atoms/${dir4}");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        })()`);
+        expect(await page!.until(`document.querySelector('[data-live-id="${shown}"]') !== null`)).toBe(true);
+        await page!.evaluate(`window.__d4Empty = true`);
+        await atom!.kernel.create({ parent_id: dir4, doc: { name: "trigger.md", type: "atom.file.markdown", text: "t" } });
+        await nextFrames(page!, 6);
+        expect(await page!.evaluate<boolean>(`document.querySelector('[data-live-id="${shown}"]') !== null`)).toBe(true);
+      } finally {
+        await leaveAndRemove(dir4);
+      }
+    } finally {
+      await page!.evaluate(`if (window.__origStepFetch) { window.fetch = window.__origStepFetch; delete window.__origStepFetch; }`);
+      await leaveAndRemove(dir);
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+    }
+  }, 60_000);
+
+  test("UX9: directory whose user's name is U+2800 renders Someone else", async () => {
+    const k = atom!.kernel;
+    const usersId = (await k.byUrn("users"))!.id;
+    const userdirsId = (await k.byUrn("userdirs"))!.id;
+    const invisUser = (await k.create({ parent_id: usersId, doc: { name: "\u2800", type: "atom.user" } })).id;
+    const invisDir = (await k.create({ parent_id: userdirsId, doc: { name: invisUser, type: "atom.user.directory" } })).id;
+    try {
+      await setViewport(1280, 800, { touch: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { show_system_atoms: true, atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${userdirsId}`);
+      expect(await page!.until(`document.querySelector('[data-live-id="${invisDir}"]') !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-live-id="${invisDir}"]')?.textContent?.includes("Someone else") === true`)).toBe(true);
+      const rowText = await page!.evaluate<string>(`document.querySelector('[data-live-id="${invisDir}"]')?.textContent ?? ""`);
+      expect(rowText).not.toContain(invisUser);
+    } finally {
+      await leaveAndRemove(invisDir);
+      await leaveAndRemove(invisUser);
+      await adminAsk("PUT", "/api/v1/me/prefs", { show_system_atoms: false, atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }).catch(() => {});
+    }
+  }, 30_000);
 });
 
 test("UX10: personLabelOf handles confusable Cyrillic/Greek, combining marks, U+2800, and reserved labels", async () => {
@@ -3205,6 +3525,34 @@ test("UX10: sortAtoms keeps name ascending on equal updated_at in both asc and d
     ];
     expect(sortAtoms(items, { by: "changed", dir: "asc" }, false).map(a => a.name)).toEqual(["drafts", "file 2", "file 10", "Work"]);
     expect(sortAtoms(items, { by: "changed", dir: "desc" }, false).map(a => a.name)).toEqual(["drafts", "file 2", "file 10", "Work"]);
+  } finally {
+    restore();
+  }
+});
+
+test("UX9, UX19: empty-visible atom names fall back to Untitled and Avatar initials fall back to ?", async () => {
+  const restore = installShellGlobals();
+  try {
+    const NAMES_MOD = "../shell/names";
+    const HELD_MOD = "../shell/held-title";
+    const SHOWN_MOD = "../shared/shown";
+    const COMP_MOD = "../shell/ui/components";
+    const { nameOf } = (await import(NAMES_MOD)) as { nameOf: (a: { id: string; name: string; type: string }) => string };
+    const { heldAtomLabel } = (await import(HELD_MOD)) as { heldAtomLabel: (a: { id: string; name: string; type: string }) => string };
+    const { nameOrUntitled } = (await import(SHOWN_MOD)) as { nameOrUntitled: (raw: string | null | undefined) => string };
+    const { Avatar } = (await import(COMP_MOD)) as { Avatar: (p: { name: string | undefined }) => { props: { children: string } } };
+
+    for (const raw of ["", "   ", "\u200b\u200c\u200d", "\u2800", "\u3164", "\u00ad", "\u202e"]) {
+      expect([raw, nameOrUntitled(raw)]).toEqual([raw, "Untitled"]);
+      expect([raw, nameOf({ id: "a1", name: raw, type: "atom.file.markdown" })]).toEqual([raw, "Untitled"]);
+      expect([raw, heldAtomLabel({ id: "a1", name: raw, type: "atom.file.markdown" })]).toEqual([raw, "Untitled"]);
+    }
+    expect(nameOf({ id: "a2", name: "Plan\u202e\u0007", type: "atom.file.markdown" })).toBe("Plan\u202e\u0007");
+
+    for (const raw of ["", "   ", "\u200b\u2800", "\u202e", "\u200b@atom.test"]) {
+      expect([raw, Avatar({ name: raw }).props.children]).toEqual([raw, "?"]);
+    }
+    expect(Avatar({ name: "\u200bAda \u2800Lovelace" }).props.children).toBe("AL");
   } finally {
     restore();
   }

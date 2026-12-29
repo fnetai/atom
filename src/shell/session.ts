@@ -3,11 +3,11 @@
 import { forgetShellNotices } from "./announce";
 import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
-import { api, keepGuard } from "./api";
+import { api, currentGuard, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { setFocus } from "./focus";
 import { noteFirstRead, onLiveReconnect, preloadLiveTransport, startLive, stopLive } from "./live";
-import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
+import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, signOutUnconfirmed, teardownFramesIfLoaded, told, unreached } from "./state";
 import { clearStaleBuild, registerStaleBuildHooks } from "./stale-build";
 import { SESSION_ENDED } from "./common-words";
 
@@ -68,13 +68,25 @@ function endLiveSync(): void {
   liveSyncMod?.stopLiveSync();
 }
 
+let pendingOutGuard: string | null = null;
+let outGen = 0;
+export let pendingOut: Promise<boolean> | null = null;
+
+function clearOutPending(): void {
+  outGen++;
+  pendingOutGuard = null;
+  signOutUnconfirmed.value = false;
+}
+
 /** Forgets all of who was signed in, what was asked for them among it. */
-function forget(): void {
+function forget(keepDoor = false): void {
   stopLive();
   endLiveSync();
   keepGuard(null);
-  clearWelcomeToken();
-  clearApproveId();
+  if (!keepDoor) {
+    clearWelcomeToken();
+    clearApproveId();
+  }
   clearStaleBuild();
   forgetState();
   setFocus(null);
@@ -83,26 +95,25 @@ function forget(): void {
   forgetAsks();
 }
 
+function setGuestSetup(data: any): void {
+  guestSetup.value =
+    data?.local === true && typeof data.setup === "string"
+      ? { setup: data.setup as "none" | "recover" | "ready", platform: typeof data.platform === "string" ? data.platform : undefined, local: true }
+      : null;
+}
+
 /** OW8: refreshes guest setup metadata (platform + local) after signing out so "Can't sign in?" keeps <where> accurate. */
 function refreshGuestSetup(): void {
   void api("/api/v1/me").then(answer => {
-    if (me.value !== null) return;
-    if (answer.ok && answer.data?.guest && answer.data?.local === true && typeof answer.data.setup === "string") {
-      guestSetup.value = {
-        setup: answer.data.setup as "none" | "recover" | "ready",
-        platform: typeof answer.data.platform === "string" ? answer.data.platform : undefined,
-        local: true,
-      };
-    } else if (answer.ok && answer.data?.guest) {
-      guestSetup.value = null;
-    }
+    if (me.value !== null || !answer.ok || !answer.data?.guest) return;
+    setGuestSetup(answer.data);
   });
 }
 
 /** LV7, LV8, AS13: called when live updates or `POST /answer` reports session loss (`4401` / `401`). */
 export function remoteSignOut(): void {
+  clearOutPending();
   forget();
-  keepGuard(null);
   signedOutNotice.value = SESSION_ENDED;
   history.replaceState(null, "", "/");
   document.title = "avioos";
@@ -126,31 +137,11 @@ export async function start(): Promise<void> {
   doorRoute.value = route;
   if (!answer.ok || answer.data.guest) {
     // Keep any captured welcome/approve door token when arriving signed out on `/welcome` or `/approve` (OW4).
-    const onDoor = route === "welcome" || route === "approve";
-    if (!onDoor) {
-      forget();
-    } else {
-      stopLive();
-      endLiveSync();
-      keepGuard(null);
-      clearStaleBuild();
-      forgetState();
-      setFocus(null);
-      forgetTrail();
-      forgetShellNotices();
-      forgetAsks();
-    }
-    if (answer.ok && answer.data?.local === true && typeof answer.data.setup === "string") {
-      guestSetup.value = {
-        setup: answer.data.setup as "none" | "recover" | "ready",
-        platform: typeof answer.data.platform === "string" ? answer.data.platform : undefined,
-        local: true,
-      };
-    } else {
-      guestSetup.value = null;
-    }
+    forget(route === "welcome" || route === "approve");
+    setGuestSetup(answer.ok ? answer.data : null);
     return;
   }
+  clearOutPending();
   guestSetup.value = null;
   expiredWelcome.value = false;
   if (me.value !== null && me.value.id !== answer.data.user.id) forget();
@@ -178,16 +169,44 @@ export async function start(): Promise<void> {
   }
 }
 
-/** Signing out forgets everything of who was signed in, and shows the way to sign in at `/` (SC3). */
+const finishSignOut = (g: string | null, gen: number): Promise<boolean> => {
+  const p = api("/api/v1/sign-out", { method: "POST", signal: AbortSignal.timeout(10_000), keepalive: true, guard: g })
+    .then(res => {
+      if (gen !== outGen || me.value !== null) return true;
+      if ((signOutUnconfirmed.value = !(res.ok || res.status === 401))) return false;
+      pendingOutGuard = null;
+      refreshGuestSetup();
+      return true;
+    })
+    .finally(() => {
+      if (pendingOut === p) pendingOut = null;
+    });
+  return (pendingOut = p);
+};
+
+/** Whether a sign-out confirmation request is currently in flight. */
+export const hasPendingSignOut = () => pendingOut !== null;
+
+/** Waits for an in-flight sign-out request to finish so a late response cannot clear a new session cookie (SC3). */
+export const waitSignOut = () => pendingOut;
+
+/** Signing out forgets the screen at once, shows `/` immediately, and confirms `POST /api/v1/sign-out` (SC3). */
 export async function signOut(): Promise<void> {
-  stopLive();
-  endLiveSync();
+  const g = currentGuard();
+  const gen = ++outGen;
+  pendingOutGuard = g;
   cancelOpeningsIfLoaded();
   teardownFramesIfLoaded();
-  await api("/api/v1/sign-out", { method: "POST" });
   forget();
   signedOutNotice.value = null;
+  signOutUnconfirmed.value = false;
   history.replaceState(null, "", "/");
   document.title = "avioos";
-  refreshGuestSetup();
+  await finishSignOut(g, gen);
+}
+
+/** Retries an unconfirmed sign-out request using the remembered session guard (SC3). */
+export async function retrySignOut(): Promise<boolean> {
+  if (!signOutUnconfirmed.value || me.value !== null) return true;
+  return await finishSignOut(pendingOutGuard, ++outGen);
 }

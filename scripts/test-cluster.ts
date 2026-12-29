@@ -2,7 +2,8 @@
 // Local PostgreSQL & multi-replica cluster test runner (`bun run test:cluster`).
 // Starts an ephemeral official PostgreSQL 17 container (pinned by major + digest) on a free
 // loopback port, runs `src/kernel/postgres.test.ts`, `src/server/bin-copy.test.ts`,
-// `src/server/cluster.test.ts`, and `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES`
+// `src/server/list-fairness.test.ts`, `src/server/cluster.test.ts`, and
+// `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES`
 // and `AVIOOS_TEST_CLUSTER=1`,
 // and removes the container on exit.
 // When passing `-t`, also name a test file because `bun test` exits 1 for any file with no match.
@@ -49,7 +50,7 @@ async function main(): Promise<void> {
   const testTargets =
     files.length > 0
       ? files
-      : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/opened.test.ts", "src/server/part6a-server.test.ts", "src/server/part6b-home.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
+      : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/list-fairness.test.ts", "src/server/opened.test.ts", "src/server/part6a-server.test.ts", "src/server/part6b-home.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
 
   const runFile = (env: NodeJS.ProcessEnv) => (file: string) =>
     Bun.spawn(["bun", "run", "test", file, ...options], { stdout: "inherit", stderr: "inherit", env });

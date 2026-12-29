@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go, replacePath, replaceView, syncDocumentTitle, up } from "../address";
+import { visibleChars } from "../../shared/shown";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS } from "../agent-words";
@@ -189,7 +190,9 @@ function permissionsSentence(
 }
 
 function letterOf(name: string): string {
-  const first = [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(name)][0]?.segment ?? "?";
+  const vis = visibleChars(name);
+  if (vis === "") return "?";
+  const first = [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(vis)][0]?.segment ?? "?";
   return first.toLocaleUpperCase("en");
 }
 

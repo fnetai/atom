@@ -26,7 +26,7 @@ import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6a: CI has no Chrome to check You & Settings views");
@@ -709,4 +709,256 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
       proxy.stop(true);
     }
   }, 60_000);
+
+  test("SC3: signing out forgets the screen at once, warns on network error, 5xx, or 10 s hang, and retries with the session guard until confirmed", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false, "light");
+    await browserSignIn(p, ADA);
+    await p.evaluate(`document.querySelector(".side-you").click()`);
+    expect(await p.until(`location.pathname === "/you" && document.querySelector(".you-sign-out button") !== null`)).toBe(true);
+
+    // Intercept POST /api/v1/sign-out to drive network error, 500, real pass-through, hang, and 401.
+    await p.evaluate(`(() => {
+      window.__outMode = "net";
+      window.__outGuards = [];
+      window.__outAborted = false;
+      window.__origFetchOut = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(url, location.origin);
+        if (parsed.pathname === "/api/v1/sign-out" && (init?.method ?? "GET").toUpperCase() === "POST") {
+          const hdrs = new Headers(init?.headers);
+          window.__outGuards.push(hdrs.get("x-atom-guard") ?? "");
+          if (window.__outMode === "net") {
+            throw new TypeError("Failed to fetch");
+          }
+          if (window.__outMode === "500") {
+            if (window.__holdRetry) {
+              await new Promise(resolve => { window.__releaseRetry = resolve; });
+            }
+            return new Response(JSON.stringify({ error: "store.busy" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          if (window.__outMode === "hang") {
+            return await new Promise((_, reject) => {
+              const sig = init?.signal;
+              if (sig?.aborted) {
+                window.__outAborted = true;
+                reject(new DOMException("Aborted", "AbortError"));
+                return;
+              }
+              sig?.addEventListener("abort", () => {
+                window.__outAborted = true;
+                reject(new DOMException("Aborted", "AbortError"));
+              });
+            });
+          }
+          if (window.__outMode === "401") {
+            return new Response(JSON.stringify({ error: "session.unknown" }), { status: 401, headers: { "content-type": "application/json" } });
+          }
+        }
+        return window.__origFetchOut(input, init);
+      };
+    })()`);
+
+    try {
+      // A: network error -> screen forgets immediately, warning banner + Try again shown.
+      expect(await clickWhen(p, `document.querySelector(".you-sign-out button")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/" && document.querySelector(".sign-in") !== null`)).toBe(true);
+      expect(await p.until(`document.querySelector(".banner.failure")?.textContent?.includes("You may still be signed in on this browser.") === true`)).toBe(true);
+      expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.failure button")].some(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+
+      // B: 500 -> retry button shows aria-busy while in flight, carries matching x-atom-guard, and second failure changes sentence.
+      await p.evaluate(`window.__outMode = "500"; window.__holdRetry = true; window.__releaseRetry = null;`);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".banner.failure button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      expect(await p.until(`window.__outGuards.length === 2 && [...document.querySelectorAll(".banner.failure button")].some(b => b.getAttribute("aria-busy") === "true")`)).toBe(true);
+      await p.evaluate(`window.__holdRetry = false; window.__releaseRetry?.();`);
+      const guardsB = await p.evaluate<string[]>(`window.__outGuards`);
+      expect(guardsB[0]!.length).toBeGreaterThan(0);
+      expect(guardsB[1]).toBe(guardsB[0]);
+      expect(await p.until(`document.querySelector(".banner.failure")?.textContent?.includes("Still not confirmed. You may still be signed in on this browser.") === true`)).toBe(true);
+
+      // B2: 3rd failure keeps the same sentence and announces it again to screen readers.
+      expect(await clickWhen(p, `[...document.querySelectorAll(".banner.failure button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      expect(await p.until(`window.__outGuards.length === 3`)).toBe(true);
+      expect(await p.until(`document.querySelector('.visually-hidden[role="status"]')?.textContent?.includes("Still not confirmed. You may still be signed in on this browser.") === true`)).toBe(true);
+
+      // C: real 200 -> retry carries same x-atom-guard, clears warning, announces sign-out, focuses door title, and server session is now guest.
+      await p.evaluate(`window.__outMode = "real"`);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".banner.failure button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      expect(await p.until(`window.__outGuards.length === 4 && document.querySelector(".banner.failure") === null`)).toBe(true);
+      const guardsC = await p.evaluate<string[]>(`window.__outGuards`);
+      expect(guardsC[3]).toBe(guardsB[0]);
+      expect(await p.until(`document.querySelector('.visually-hidden[role="status"]')?.textContent?.includes("You are signed out.") === true`)).toBe(true);
+      await expectFocus(p, `document.activeElement?.classList.contains("door-title") === true`, { label: "focus moves to door title after confirmed sign-out" });
+      const meAfter = await p.evaluate<{ guest: boolean }>(`fetch("/api/v1/me").then(r => r.json())`);
+      expect(meAfter.guest).toBe(true);
+
+      // D: 10 s hang -> screen forgets at once, request aborts at ~10 s, warning appears; 401 confirms sign-out.
+      await p.evaluate(`if (window.__origFetchOut) { window.fetch = window.__origFetchOut; delete window.__origFetchOut; }`);
+      await browserSignIn(p, ADA);
+      await p.evaluate(`document.querySelector(".side-you").click()`);
+      expect(await p.until(`location.pathname === "/you" && document.querySelector(".you-sign-out button") !== null`)).toBe(true);
+      await p.evaluate(`(() => {
+        window.__outMode = "hang";
+        window.__outGuards = [];
+        window.__outAborted = false;
+        window.__origFetchOut = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const parsed = new URL(url, location.origin);
+          if (parsed.pathname === "/api/v1/sign-out" && (init?.method ?? "GET").toUpperCase() === "POST") {
+            const hdrs = new Headers(init?.headers);
+            window.__outGuards.push(hdrs.get("x-atom-guard") ?? "");
+            if (window.__outMode === "hang") {
+              return await new Promise((_, reject) => {
+                const sig = init?.signal;
+                sig?.addEventListener("abort", () => {
+                  window.__outAborted = true;
+                  reject(new DOMException("Aborted", "AbortError"));
+                });
+              });
+            }
+            if (window.__outMode === "401") {
+              return new Response(JSON.stringify({ error: "session.unknown" }), { status: 401, headers: { "content-type": "application/json" } });
+            }
+          }
+          return window.__origFetchOut(input, init);
+        };
+      })()`);
+      const hangStartedAt = Date.now();
+      expect(await clickWhen(p, `document.querySelector(".you-sign-out button")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/" && document.querySelector(".sign-in") !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`window.__outAborted`)).toBe(false);
+      let timedOut = false;
+      for (const end = Date.now() + 15_000; Date.now() < end; await Bun.sleep(100)) {
+        if (
+          await p.evaluate<boolean>(
+            `window.__outAborted === true && document.querySelector(".banner.failure")?.textContent?.includes("You may still be signed in on this browser.") === true`,
+          )
+        ) {
+          timedOut = true;
+          break;
+        }
+      }
+      expect(timedOut).toBe(true);
+      expect(Date.now() - hangStartedAt).toBeGreaterThanOrEqual(9_000);
+      await p.evaluate(`window.__outMode = "401"`);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".banner.failure button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      expect(await p.until(`window.__outGuards.length === 2 && document.querySelector(".banner.failure") === null`)).toBe(true);
+    } finally {
+      await p.evaluate(`if (window.__origFetchOut) { window.fetch = window.__origFetchOut; delete window.__origFetchOut; }`);
+    }
+  }, 45_000);
+
+  test("SC3: signing in while sign-out is still in flight waits with busy button and keepalive keeps the request alive", async () => {
+    const p = page!;
+    await resize(p, 1280, 860, false);
+    await browserSignIn(p, ADA);
+    await p.evaluate(`document.querySelector(".side-you").click()`);
+    expect(await p.until(`location.pathname === "/you" && document.querySelector(".you-sign-out button") !== null`)).toBe(true);
+
+    await p.evaluate(`(() => {
+      window.__outKeepalive = null;
+      window.__outStarted = false;
+      window.__releaseOut = null;
+      window.__signInCalls = 0;
+      window.__origFetchRace = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(url, location.origin);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (parsed.pathname === "/api/v1/sign-out" && method === "POST") {
+          window.__outKeepalive = init?.keepalive === true;
+          window.__outStarted = true;
+          const real = window.__origFetchRace(input, init);
+          await new Promise(resolve => { window.__releaseOut = resolve; });
+          return await real;
+        }
+        if (parsed.pathname === "/api/v1/sign-in/password" && method === "POST") {
+          window.__signInCalls++;
+        }
+        return window.__origFetchRace(input, init);
+      };
+    })()`);
+
+    try {
+      expect(await clickWhen(p, `document.querySelector(".you-sign-out button")`)).toBe(true);
+      expect(await p.until(`location.pathname === "/" && document.querySelector(".sign-in") !== null && window.__outStarted === true`)).toBe(true);
+      await showPasswordSignIn(p);
+      await p.evaluate(`(() => {
+        const set = (sel, val) => {
+          const el = document.querySelector(sel);
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, val);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set('.sign-in input[name="name"]', ${JSON.stringify(ADA.name)});
+        set('.sign-in input[name="password"]', ${JSON.stringify(ADA.password)});
+        document.querySelector('.sign-in button[type="submit"]').click();
+      })()`);
+      await nextFrames(p, 4);
+      const mid = await p.evaluate<{ keepalive: boolean; signInCalls: number; busy: boolean }>(`(() => {
+        const btn = document.querySelector('.sign-in button[type="submit"]');
+        return {
+          keepalive: window.__outKeepalive,
+          signInCalls: window.__signInCalls,
+          busy: Boolean(btn && (btn.disabled || btn.getAttribute("aria-busy") === "true")),
+        };
+      })()`);
+      expect(mid).toEqual({ keepalive: true, signInCalls: 0, busy: true });
+      // Warning banner stays hidden while sign-in is running, and > 2 s wait shows the quiet status note.
+      expect(await p.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
+      expect(await p.until(`document.querySelector('.door-note[role="status"]')?.textContent?.trim() === "Finishing your sign-out first…"` )).toBe(true);
+
+      // Release the held real sign-out response (200 + Set-Cookie clearing cookie).
+      await p.evaluate(`window.__releaseOut?.()`);
+      expect(await p.until(`window.__signInCalls === 1 && document.querySelector(".home-title, [data-home-first='1']") !== null`)).toBe(true);
+
+      // Reloading must still be signed in (the late sign-out response did not wipe the new cookie).
+      await p.go(`${origin}/`);
+      expect(await p.until(`document.querySelector(".home-title, [data-home-first='1']") !== null`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.querySelector(".sign-in") === null`)).toBe(true);
+    } finally {
+      await p.evaluate(`if (window.__origFetchRace) { window.fetch = window.__origFetchRace; delete window.__origFetchRace; delete window.__releaseOut; }`);
+    }
+  }, 30_000);
+
+  test("UX9: invisible own name falls back to An administrator or You in You and sidebar", async () => {
+    const p = page!;
+    await resize(p, 1280, 860, false);
+    const renameUser = async (id: Id, name: string) => {
+      const cur = await atom.kernel.get(id);
+      await atom.kernel.update(id, { doc: { ...(cur!.doc as Record<string, unknown>), name } });
+    };
+    const cases: Array<{ who: { name: string; password: string }; id: Id; line: string }> = [
+      { who: ADA, id: adaId, line: "An administrator" },
+      { who: BOB, id: bobId, line: "You" },
+    ];
+    for (const c of cases) {
+      await browserSignIn(p, c.who);
+      try {
+        await renameUser(c.id, "\u2800");
+        await p.go(`${origin}/you`);
+        expect(await p.until(`document.querySelector(".you-name") !== null`)).toBe(true);
+        const stateText = await p.evaluate<string>(`(() => {
+          const items = [...document.querySelectorAll(".ld-entry")];
+          const who = items.find(el => el.textContent?.includes("Who you are"));
+          return who?.querySelector(".ld-entry-state")?.textContent?.trim() ?? who?.textContent ?? "";
+        })()`);
+        expect(stateText).toContain(c.line);
+        expect(stateText).not.toContain(", an administrator");
+        expect(stateText).not.toContain("Someone else");
+        const youName = await p.evaluate<string>(`document.querySelector(".you-name")?.textContent?.trim() ?? ""`);
+        expect(youName).toBe("You");
+        const sideYou = await p.evaluate<{ sign: string; text: string; aria: string }>(`({
+          sign: document.querySelector(".side-you .avatar")?.textContent?.trim() ?? "",
+          text: document.querySelector(".side-you .who")?.textContent?.trim() ?? "",
+          aria: document.querySelector(".side-you")?.getAttribute("aria-label") ?? "",
+        })`);
+        expect(sideYou).toEqual({ sign: "?", text: "You", aria: "You" });
+      } finally {
+        await renameUser(c.id, c.who.name);
+        await signOut(p);
+      }
+    }
+  }, 30_000);
 });

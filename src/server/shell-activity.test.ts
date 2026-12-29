@@ -24,7 +24,7 @@ import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, goOffline, goOnline, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -559,13 +559,12 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(sheetInfo.words).toContain("pending approval or form");
 
     // Offline cancel failure (status === 0): keeps sheet open with .sheet-line.failure and "Try again" (MK10).
-    await page.send("Network.enable");
-    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await goOffline(page);
     try {
       await page.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
       expect(await page.until(`document.querySelector("dialog[open] .sheet-line.failure") && document.querySelector('dialog[open] button.danger')?.textContent.trim() === "Try again"`)).toBe(true);
     } finally {
-      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page);
     }
 
     // Now confirm Cancel run -> 200 updates state immediately, removes Cancel run row, focuses heading, announces "Run cancelled.".
@@ -951,8 +950,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // 5a. Offline deep link stays offline through all assertions: keeps `/activity/runs/<id>` with failure banner and "Try again" (AC12, UX5).
     const offlineRunId = await startRunAt("plain-wait");
-    await page.send("Network.enable");
-    await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await goOffline(page);
     try {
       await page.evaluate(`history.pushState(null, "", "/activity/runs/${offlineRunId}"); window.dispatchEvent(new PopStateEvent("popstate"));`);
       expect(await page.until(`location.pathname === "/activity/runs/${offlineRunId}" && !!document.querySelector(".banner.failure")`)).toBe(true);
@@ -963,7 +961,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       })`);
       expect(offlineState).toEqual({ path: `/activity/runs/${offlineRunId}`, hasFailure: true, hasTryAgain: true });
     } finally {
-      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await goOnline(page);
     }
 
     // 5b. Blocked run request keeps `/activity/runs/<id>` with failure banner and recovers on "Try again" with live connected (AC12, UX5).

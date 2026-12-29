@@ -21,10 +21,11 @@ import type { BinLimits } from "../../kernel/format14";
 import type { AgentTrailLimits, Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
-import { askedBy, may, within, writingAs, type Asker, type Scope } from "../asker";
+import { may, within, writingAs, type Asker, type Scope } from "../asker";
 import { out, readable, SECRET_FOLDERS } from "../atoms";
 import { createAtom, mayDo, moveAtom, removeAtom, updateAtom, type HoldContext } from "../changes";
 import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "../copy";
+import { ListAborted, ListingGate, listingGateParams } from "../list-gate";
 import { directoryOf } from "../directory";
 import type { Flows } from "../flows/pool";
 import { BODY_BYTES, NAME_BYTES, NAMES_AT_MOST, PARTS_AT_MOST, VALUE_BYTES } from "../flows/request";
@@ -579,10 +580,12 @@ export interface McpToolContext {
   agentReads?: AgentReads;
   agentTrailLimits?: AgentTrailLimits;
   copyGuard?: CopyGuard;
+  listGate?: ListingGate;
   binLimits?: BinLimits;
 }
 
 const FALLBACK_COPY_GUARD = openCopyGuard();
+const FALLBACK_LIST_GATE = new ListingGate();
 
 async function listRunnableFlows(
   kernel: KernelReader,
@@ -713,6 +716,7 @@ export async function callTool(
   name: string,
   rawArgs: unknown,
   hold: (seconds: number) => void = () => {},
+  signal?: AbortSignal,
 ): Promise<McpToolResult> {
   const { kernel, searchRate, gateway } = ctx;
   const args = rawArgs === undefined ? {} : rawArgs;
@@ -741,41 +745,46 @@ export async function callTool(
       }
       // SR11: shared 10/s per-user search limit across REST and MCP.
       searchRate.take(asker.user);
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
 
-      const found = await kernel.reading(async tx => {
-        const secretPlaces: Place[] = [];
-        for (const urn of SECRET_FOLDERS) {
-          const place = await tx.placeByUrn(urn);
-          if (place !== null) secretPlaces.push(place);
-        }
-        const secretIds = new Set(secretPlaces.map(place => place.id));
-        const signInPlace = await tx.placeByUrn(SIGN_IN_SETTINGS_URN);
-        const rbac = await tx.placeByUrn("rbac");
-        const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
-        const governedSecret = async (place: Place): Promise<boolean> => {
-          if (rbac === null) return false;
-          const prefix = `${rbac.path}/`;
-          if (!place.path.startsWith(prefix)) return false;
-          const rest = place.path.slice(prefix.length);
-          const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
-          const list = listId === place.id ? place : await tx.place(listId);
-          if (list === null || list.type !== "atom.rbac") return false;
-          const target = await tx.place(list.name);
-          return target !== null && underSecret(target.path);
-        };
-        const isSignIn = (place: Place): boolean =>
-          signInPlace !== null && (place.id === signInPlace.id || place.path.startsWith(`${signInPlace.path}/`));
-        const scope = asker.scope;
-        const also = async (place: Place): Promise<boolean> =>
-          !secretIds.has(place.id) &&
-          !(await governedSecret(place)) &&
-          !isSignIn(place) &&
-          scope.permissions.includes(place.system ? "system.get" : "atom.get");
-        const own = (await directoryOf(tx, asker.user))?.id;
-        const { atoms, more } = await tx.findAs(asker.user, "atom.get", args.q as string, limit, also, own, withinMode);
-        const qWords = wordsOf(strip((args.q as string).trim()));
-        return { atoms: await searchSeenOf(tx, atoms, own, qWords), more };
-      });
+      const found = await listGate.run(gateTarget.key, signal, () =>
+        kernel.reading(async tx => {
+          const secretPlaces: Place[] = [];
+          for (const urn of SECRET_FOLDERS) {
+            const place = await tx.placeByUrn(urn);
+            if (place !== null) secretPlaces.push(place);
+          }
+          const secretIds = new Set(secretPlaces.map(place => place.id));
+          const signInPlace = await tx.placeByUrn(SIGN_IN_SETTINGS_URN);
+          const rbac = await tx.placeByUrn("rbac");
+          const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
+          const governedSecret = async (place: Place): Promise<boolean> => {
+            if (rbac === null) return false;
+            const prefix = `${rbac.path}/`;
+            if (!place.path.startsWith(prefix)) return false;
+            const rest = place.path.slice(prefix.length);
+            const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
+            const list = listId === place.id ? place : await tx.place(listId);
+            if (list === null || list.type !== "atom.rbac") return false;
+            const target = await tx.place(list.name);
+            return target !== null && underSecret(target.path);
+          };
+          const isSignIn = (place: Place): boolean =>
+            signInPlace !== null && (place.id === signInPlace.id || place.path.startsWith(`${signInPlace.path}/`));
+          const scope = asker.scope;
+          const also = async (place: Place): Promise<boolean> =>
+            !secretIds.has(place.id) &&
+            !(await governedSecret(place)) &&
+            !isSignIn(place) &&
+            scope.permissions.includes(place.system ? "system.get" : "atom.get");
+          const own = (await directoryOf(tx, asker.user))?.id;
+          const { atoms, more } = await tx.findAs(asker.user, "atom.get", args.q as string, limit, also, own, withinMode);
+          const qWords = wordsOf(strip((args.q as string).trim()));
+          return { atoms: await searchSeenOf(tx, atoms, own, qWords), more };
+        }),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+      );
 
       ctx.agentReads?.record(asker);
       const untrusted = frameListPayload(found.atoms, { more: found.more }, LIST_LIMIT_BYTES);
@@ -807,11 +816,16 @@ export async function callTool(
     if (name === "atom_list_roots") {
       assertOnlyKeys(args, ["limit", "after"]);
       const pageReq = parsePageArgs(args);
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
       if (isPlaceScoped(asker)) {
-        const listed = await kernel.reading(async tx => {
-          const places = await mcpPlacesOf(tx, asker);
-          return paginatePlaces(places, pageReq);
-        });
+        const listed = await listGate.run(gateTarget.key, signal, () =>
+          kernel.reading(async tx => {
+            const places = await mcpPlacesOf(tx, asker);
+            return paginatePlaces(places, pageReq);
+          }),
+          { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+        );
         ctx.agentReads?.record(asker);
         const untrusted = frameListPayload(listed.places.map(placeItemOf), { next: listed.next }, LIST_LIMIT_BYTES);
         return untrustedToolResult(
@@ -819,8 +833,11 @@ export async function callTool(
           untrusted,
         );
       }
-      const listed = await kernel.reading(async tx =>
-        await shapeListedPage(await tx.childrenAs(asker.user, "atom.list", null, pageReq, "atom.get"), tx, asker, null),
+      const listed = await listGate.run(gateTarget.key, signal, () =>
+        kernel.reading(async tx =>
+          await shapeListedPage(await tx.childrenAs(asker.user, "atom.list", null, pageReq, "atom.get"), tx, asker, null),
+        ),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
       );
       ctx.agentReads?.record(asker);
       const untrusted = frameListPayload(listed.atoms, { next: listed.next }, LIST_LIMIT_BYTES);
@@ -836,23 +853,28 @@ export async function callTool(
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
       const pageReq = parsePageArgs(args);
-      const result = await kernel.reading(async tx => {
-        // W14 + W3 + MC8 before permission.denied (zero existence oracle).
-        if ((await readableForMcp(tx, asker, args.id as Id)) === null) {
-          return { error: "atom.not_found" as const };
-        }
-        if (!(await may(tx, asker, "atom.list", args.id as Id))) {
-          return { error: "permission.denied" as const, permission: "atom.list" };
-        }
-        return {
-          listed: await shapeListedPage(
-            await tx.childrenAs(asker.user, "atom.list", args.id as Id, pageReq, "atom.get"),
-            tx,
-            asker,
-            args.id as Id,
-          ),
-        };
-      });
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
+      const result = await listGate.run(gateTarget.key, signal, () =>
+        kernel.reading(async tx => {
+          // W14 + W3 + MC8 before permission.denied (zero existence oracle).
+          if ((await readableForMcp(tx, asker, args.id as Id)) === null) {
+            return { error: "atom.not_found" as const };
+          }
+          if (!(await may(tx, asker, "atom.list", args.id as Id))) {
+            return { error: "permission.denied" as const, permission: "atom.list" };
+          }
+          return {
+            listed: await shapeListedPage(
+              await tx.childrenAs(asker.user, "atom.list", args.id as Id, pageReq, "atom.get"),
+              tx,
+              asker,
+              args.id as Id,
+            ),
+          };
+        }),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+      );
       if ("error" in result) {
         return result.error === "permission.denied"
           ? toolDomainError("permission.denied", { permission: result.permission })
@@ -903,14 +925,14 @@ export async function callTool(
       };
       const held = holdCtxOf();
 
-      const res = await kernel.transaction(async tx => {
+      const res = await writingAs(kernel, asker, async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const parent = await readableForMcp(tx, asker, parentId);
         if (parent === null) throw new AtomError("atom.not_found");
         await refuseCreate(tx, parent, doc);
         const created = await createAtom(tx, asker, gateway, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
         return isHeldNotice(created) ? created : await seenForMcp(tx, asker, created);
-      }, askedBy(asker));
+      });
 
       if (isHeldNotice(res)) {
         return untrustedToolResult({ tool: "atom_create", status: "waiting", held_call: res.held_call }, {});
@@ -959,14 +981,14 @@ export async function callTool(
       };
       const held = holdCtxOf();
 
-      const res = await kernel.transaction(async tx => {
+      const res = await writingAs(kernel, asker, async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
         await refuseUpdate(tx, target, doc);
         const updated = await updateAtom(tx, asker, gateway, id, body, expecting, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
         return isHeldNotice(updated) ? updated : await seenForMcp(tx, asker, updated);
-      }, askedBy(asker));
+      });
 
       if (isHeldNotice(res)) {
         return untrustedToolResult({ tool: "atom_update", status: "waiting", held_call: res.held_call }, {});
@@ -991,7 +1013,7 @@ export async function callTool(
       const parentId = args.parent_id as Id | null;
       const held = holdCtxOf();
 
-      const res = await kernel.transaction(async tx => {
+      const res = await writingAs(kernel, asker, async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST on both `id` and `parent_id`.
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
@@ -1007,7 +1029,7 @@ export async function callTool(
         await assertNoProtectedDescendants(tx, target);
         const moved = await moveAtom(tx, asker, gateway, id, { parent_id: parentId }, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
         return isHeldNotice(moved) ? moved : await seenForMcp(tx, asker, moved);
-      }, askedBy(asker));
+      });
 
       if (isHeldNotice(res)) {
         return untrustedToolResult({ tool: "atom_move", status: "waiting", held_call: res.held_call }, {});
@@ -1037,7 +1059,7 @@ export async function callTool(
       const held = holdCtxOf();
 
       const res = await withCopyGuard(ctx.copyGuard ?? FALLBACK_COPY_GUARD, asker.user, async () =>
-        await kernel.transaction(async tx => {
+        await writingAs(kernel, asker, async tx => {
           // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST on both `id` and `parent_id`.
           const source = await readableForMcp(tx, asker, id);
           if (source === null) throw new AtomError("atom.not_found");
@@ -1060,7 +1082,7 @@ export async function callTool(
           };
           const copied = await copyAtom(tx, asker, gateway, id, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits }, { mcp: true });
           return isHeldNotice(copied) ? copied : await seenForMcp(tx, asker, copied);
-        }, askedBy(asker)),
+        }),
       );
 
       if (isHeldNotice(res)) {
@@ -1081,7 +1103,7 @@ export async function callTool(
 
       const id = args.id as Id;
       const held = holdCtxOf();
-      const removed = await kernel.transaction(async tx => {
+      const removed = await writingAs(kernel, asker, async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
@@ -1094,7 +1116,7 @@ export async function callTool(
           binMode: "required",
           binLimits: ctx.binLimits,
         });
-      }, askedBy(asker));
+      });
 
       if (isHeldNotice(removed)) {
         return untrustedToolResult({ tool: "atom_delete", status: "waiting", held_call: removed.held_call }, {});
@@ -1381,11 +1403,21 @@ export async function callTool(
     }
 
     if (name === "tree") {
-      return await handleTree(ctx, asker, args);
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
+      return await listGate.run(gateTarget.key, signal, () => handleTree(ctx, asker, args), {
+        subKey: gateTarget.subKey,
+        subWaitMax: gateTarget.subWaitMax,
+      });
     }
 
     if (name === "grep") {
-      return await handleGrep(ctx, asker, args);
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
+      return await listGate.run(gateTarget.key, signal, () => handleGrep(ctx, asker, args), {
+        subKey: gateTarget.subKey,
+        subWaitMax: gateTarget.subWaitMax,
+      });
     }
 
     throw new JsonRpcError(-32602, `Unknown tool: ${name}`);

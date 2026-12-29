@@ -13,6 +13,7 @@ import { passwordAtomOf, removePassword } from "../store/passwords";
 import { endSession } from "../store/sessions";
 import { type AskedOf, isAdministrator } from "../store/users";
 import { withSession } from "./shared";
+import { stillStands } from "../store/standing";
 
 const THIRTY_DAYS_MS = 30 * DAY;
 
@@ -200,6 +201,7 @@ export const dismissRecovery = (gate: Gate): Handler => async (req, { id }) => {
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
   await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     if (!(await isAdministrator(tx, asker))) throw new AtomError("atom.not_found");
     const rec = await findRecoveryAtom(tx, id!);
     if (rec === null) throw new AtomError("atom.not_found");
@@ -239,6 +241,7 @@ export const revokeRecovery = (gate: Gate): Handler => async (req, { id }) => {
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
   const sessionsEnded = await kernel.transaction(async tx => {
+    await stillStands(tx, asker);
     if (!(await isAdministrator(tx, asker))) throw new AtomError("atom.not_found");
     const rec = await findRecoveryAtom(tx, id!);
     if (rec === null) throw new AtomError("atom.not_found");

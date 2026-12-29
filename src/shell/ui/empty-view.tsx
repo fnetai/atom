@@ -17,7 +17,7 @@ export function EmptyView({
 }: {
   title: string;
   sign?: "folder" | "atoms" | "bin" | "sites" | "waiting" | "activity" | "vault";
-  action?: { label: string; onClick: () => void; kind?: "plain" | "quiet"; buttonRef?: RefObject<HTMLButtonElement | null> };
+  action?: { label: string; onClick: () => void; kind?: "plain" | "quiet"; busy?: boolean; buttonRef?: RefObject<HTMLButtonElement | null> };
   children?: ComponentChildren;
 }) {
   return (
@@ -28,7 +28,7 @@ export function EmptyView({
         {children ? <p class="empty-sentence">{children}</p> : null}
       </div>
       {action ? (
-        <Button kind={action.kind ?? "plain"} buttonRef={action.buttonRef} onClick={action.onClick}>
+        <Button kind={action.kind ?? "plain"} busy={action.busy} buttonRef={action.buttonRef} onClick={action.onClick}>
           {action.label}
         </Button>
       ) : null}

@@ -24,6 +24,7 @@ import { manifestFor, type BuiltinAppSpec } from "./apps/builtin";
 import { appById } from "./apps/marks";
 import { answer, failure, type Routes } from "./serve";
 import { isAdministrator } from "./store/users";
+import { stillStands } from "./store/standing";
 
 const DEFAULT_SESSION_DRAFT_APP = "@avioos/editor";
 const APP_NAME_MAX_BYTES = 128;
@@ -209,6 +210,8 @@ export function draftRoutes(opts: DraftRoutesOptions): Routes {
         const now = clock();
 
         const resolvedApp = await kernel.reading(async tx => {
+          // A28: the body took its time: who asks still stands.
+          await stillStands(tx, asker);
           const atom = await readable(tx, asker, await tx.get(id!));
           if (atom === null) throw new AtomError("atom.not_found");
           if (!(await may(tx, asker, "atom.edit", atom.id))) {

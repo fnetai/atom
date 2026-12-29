@@ -4,9 +4,9 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
+import { writingAs } from "../asker";
 import { makeAgent } from "../agents/agents";
 import { descriptionOf, nameOf, newAgentSpec, permissionsOf as agentPermissionsOf } from "../agents/spec";
-import { writingAs } from "../asker";
 import { readable } from "../atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { digestOf, same } from "../secrets";
