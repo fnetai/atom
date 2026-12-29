@@ -8,7 +8,7 @@
     "start": "bun --no-env-file src/cli/main.ts serve",
     "build": "bun build --compile --splitting --minify-whitespace --minify-syntax --public-path / --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig --no-compile-autoload-package-json src/cli/main.ts --outfile avioos",
     "try": "bun try/local.ts",
-    "test": "bun test --isolate=modules",
+    "test": "bun test --isolate=modules --timeout=15000",
     "test:fast": "bun scripts/ci/tier.ts --run",
     "test:cluster": "bun scripts/test-cluster.ts",
     "preflight": "bun scripts/preflight/run.ts",

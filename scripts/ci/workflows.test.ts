@@ -193,12 +193,26 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(ci?.permissions).toBeUndefined();
   });
 
-  test("RT6: every run of the suite gives each test file its own modules", () => {
+  test("RT6: every run of the suite gives each test file its own modules and default timeout", () => {
     const repo = resolve(import.meta.dir, "..", "..");
     const text = (path: string) => readFileSync(join(repo, path), "utf8");
-    expect(JSON.parse(text("package.json")).scripts.test).toBe("bun test --isolate=modules");
-    // A run of one named file needs none of it; a run of the suite says `bun run test`.
-    const bare = [".github/workflows/test.yml", "scripts/ci/tier.ts", "scripts/preflight/inner.ts", "scripts/test-cluster.ts"].flatMap(path =>
+    const testScript = JSON.parse(text("package.json")).scripts.test as string;
+    expect(testScript).toBe("bun test --isolate=modules --timeout=15000");
+    const timeoutFlag = /--timeout=\d+/.exec(testScript)?.[0];
+    expect(timeoutFlag).toBe("--timeout=15000");
+    // A run of one named file needs none of --isolate=modules; a run of the suite says `bun run test`.
+    const testWfLines = text(".github/workflows/test.yml").split("\n");
+    const kernelLegLines = testWfLines.filter(line => line.includes("bun test") && line.includes("src/kernel/kernel.test.ts"));
+    expect(kernelLegLines.length).toBeGreaterThan(0);
+    for (const line of kernelLegLines) {
+      expect(line).toContain(timeoutFlag!);
+    }
+    for (const path of ["scripts/ci/tier.ts", "scripts/preflight/inner.ts"]) {
+      const kernelRuns = text(path).split("\n").filter(line => line.includes('"bun", "test"') && line.includes("src/kernel/kernel.test.ts"));
+      expect(kernelRuns.length, path).toBeGreaterThan(0);
+      for (const line of kernelRuns) expect(line, path).toContain("`--timeout=${suiteTimeoutMs}`");
+    }
+    const bare = [".github/workflows/test.yml", "scripts/ci/tier.ts", "scripts/preflight/inner.ts", "scripts/test-cluster.ts", "src/server/testing/chrome.test.ts"].flatMap(path =>
       text(path)
         .split("\n")
         .filter(line => /\bbun test\b|"bun", "test"/.test(line) && !/^\s*(\/\/|\*)/.test(line) && !line.includes("src/kernel/kernel.test.ts"))

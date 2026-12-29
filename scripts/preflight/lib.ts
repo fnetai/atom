@@ -1,8 +1,8 @@
 // Pure helpers for `bun run preflight`: CLI flag parsing, output parsers, formatting,
 // Docker free-space validation, and PowerShell/prlctl seam helpers.
 
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export const ALL_OSES = ["macos", "linux", "windows"] as const;
 export type PreflightOs = (typeof ALL_OSES)[number];
@@ -12,6 +12,30 @@ export const DEFAULT_OSES: readonly PreflightOs[] = ["macos", "linux"];
 
 export const DOCKER_TEST_LABEL = "com.avioos.test=1";
 export const MIN_DOCKER_FREE_MB = 2048;
+
+export const BUN_DEFAULT_TIMEOUT_MS = 5_000;
+// Measured GitHub Ubuntu vs local Linux across 249 tests over 300 ms: median 1.7x slower, p90 2.8x, worst 3.8x.
+export const NEAR_LIMIT_RATIO = 0.3;
+export const NEAR_LIMIT_ADVICE =
+  "GitHub's Linux is slower: usually 1.7 times, for some tests nearly 4 times. Such a test needs a limit of its own or less work. (Bun's reported time includes beforeEach and afterEach hooks; the limit does not.)";
+
+/** Reads the suite default `--timeout=<ms>` from `package.json` `scripts.test`, falling back to Bun's 5 s default. */
+export function readSuiteDefaultTimeoutMs(repoRoot: string): number {
+  const pkgPath = join(repoRoot, "package.json");
+  if (!existsSync(pkgPath)) return BUN_DEFAULT_TIMEOUT_MS;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { scripts?: { test?: unknown } };
+    const testScript = typeof pkg.scripts?.test === "string" ? pkg.scripts.test : "";
+    const m = /--timeout(?:=|\s+)(\d+)/.exec(testScript);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  } catch {
+    return BUN_DEFAULT_TIMEOUT_MS;
+  }
+  return BUN_DEFAULT_TIMEOUT_MS;
+}
 
 export const JSON_BEGIN = "__ATOM_PREFLIGHT_JSON_BEGIN__";
 export const JSON_END = "__ATOM_PREFLIGHT_JSON_END__";
@@ -47,6 +71,31 @@ export interface FailedShardLog {
   logPath: string;
 }
 
+export interface PassedTestTiming {
+  file: string;
+  line: number | null;
+  title: string;
+  ms: number;
+}
+
+export interface NearLimitEntry {
+  file: string;
+  line: number | null;
+  title: string;
+  ms: number;
+  limitMs: number;
+  ratio: number;
+}
+
+export interface UnreadableLimitEntry {
+  file: string;
+  title: string;
+  line: number | null;
+  reason: string;
+}
+
+export type TestLimitResult = { ok: true; limitMs: number } | { ok: false; reason: string };
+
 export interface StepResult {
   ok: boolean;
   ms: number;
@@ -80,6 +129,9 @@ export interface OsPreflightResult {
   slowestFiles: FileTiming[];
   failedTests?: FailedTestEntry[];
   failedLogs?: FailedShardLog[];
+  nearLimitTests?: NearLimitEntry[];
+  unreadableLimits?: UnreadableLimitEntry[];
+  missingJunitReports?: string[];
   error?: string;
 }
 
@@ -517,6 +569,411 @@ export function formatFailedSummaryLines(results: readonly OsPreflightResult[]):
   return lines;
 }
 
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (_m, ent: string) => {
+    if (ent === "amp") return "&";
+    if (ent === "lt") return "<";
+    if (ent === "gt") return ">";
+    if (ent === "quot") return '"';
+    if (ent === "apos") return "'";
+    if (ent.startsWith("#x")) return String.fromCodePoint(Number.parseInt(ent.slice(2), 16));
+    if (ent.startsWith("#")) return String.fromCodePoint(Number.parseInt(ent.slice(1), 10));
+    return _m;
+  });
+}
+
+function readXmlAttr(attrs: string, name: string): string | null {
+  const m = new RegExp(`\\b${name}="([^"]*)"`).exec(attrs);
+  return m ? decodeXmlEntities(m[1]!) : null;
+}
+
+/**
+ * Parses Bun's `--reporter=junit` XML output and returns timings for passed testcases only.
+ * Throws on malformed or truncated XML so callers can turn parse errors into non-fatal warnings.
+ */
+export function parseJunitPassedTests(xml: string): PassedTestTiming[] {
+  if (!xml.includes("<testsuite")) {
+    throw new Error("malformed JUnit XML report (missing <testsuite>)");
+  }
+  const passed: PassedTestTiming[] = [];
+  const stack: Array<{ name: string; isDescribe: boolean }> = [];
+  let sawSuite = false;
+  const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)|<testsuite\b([^>]*?)(\/?)>|<\/testsuite>/g;
+  for (const match of xml.matchAll(re)) {
+    if (match[0] === "</testsuite>") {
+      if (stack.length === 0) {
+        throw new Error("malformed JUnit XML report (unexpected </testsuite>)");
+      }
+      stack.pop();
+      continue;
+    }
+    if (match[3] !== undefined) {
+      sawSuite = true;
+      const attrs = match[3];
+      const selfClosing = match[4] === "/";
+      if (!selfClosing) {
+        const name = readXmlAttr(attrs, "name") ?? "";
+        const file = readXmlAttr(attrs, "file");
+        const hasLine = readXmlAttr(attrs, "line") !== null;
+        const isDescribe = name !== "" && (hasLine || name !== file);
+        stack.push({ name, isDescribe });
+      }
+      continue;
+    }
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/<(?:failure|error|skipped)\b/.test(body)) continue;
+    const file = readXmlAttr(attrs, "file");
+    const name = readXmlAttr(attrs, "name");
+    const rawTime = readXmlAttr(attrs, "time");
+    if (!file || name === null || rawTime === null) continue;
+    const sec = Number(rawTime);
+    if (!Number.isFinite(sec)) continue;
+    const classname = readXmlAttr(attrs, "classname");
+    const rawLine = readXmlAttr(attrs, "line");
+    const line = rawLine !== null && /^\d+$/.test(rawLine) ? Number(rawLine) : null;
+    const describes = stack.filter(s => s.isDescribe).map(s => s.name);
+    const title =
+      describes.length > 0
+        ? [...describes, name].join(" > ")
+        : classname
+          ? [...classname.split(" > ").reverse(), name].join(" > ")
+          : name;
+    passed.push({
+      file,
+      line,
+      title,
+      ms: Math.round(sec * 1000 * 100) / 100,
+    });
+  }
+  if (!sawSuite || stack.length !== 0) {
+    throw new Error("malformed JUnit XML report (unclosed <testsuite>)");
+  }
+  return passed;
+}
+
+/** Never-red wrapper for reading and parsing a JUnit XML report from disk. */
+export function tryReadJunitPassedTests(
+  junitPath: string,
+): { ok: true; tests: PassedTestTiming[] } | { ok: false; reason: string } {
+  try {
+    if (!existsSync(junitPath)) return { ok: false, reason: "did not produce junit.xml" };
+    const xml = readFileSync(junitPath, "utf8");
+    if (xml.trim() === "") return { ok: false, reason: "empty junit.xml report" };
+    return { ok: true, tests: parseJunitPassedTests(xml) };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `could not read junit.xml: ${msg}` };
+  }
+}
+
+function parseTimeoutArg(raw: string | null, defaultLimitMs: number): TestLimitResult {
+  const trimmed = (raw ?? "").trim();
+  if (trimmed === "") return { ok: true, limitMs: defaultLimitMs };
+  if (/^[\d_]+$/.test(trimmed)) {
+    const n = Number(trimmed.replaceAll("_", ""));
+    if (Number.isFinite(n) && n > 0) return { ok: true, limitMs: n };
+    return { ok: false, reason: `unreadable timeout argument: ${trimmed}` };
+  }
+  const obj = /^\{\s*timeout\s*:\s*([\d_]+)\s*,?\s*\}$/.exec(trimmed);
+  if (obj) {
+    const n = Number(obj[1]!.replaceAll("_", ""));
+    if (Number.isFinite(n) && n > 0) return { ok: true, limitMs: n };
+    return { ok: false, reason: `unreadable timeout argument: ${trimmed}` };
+  }
+  return { ok: false, reason: `unreadable timeout argument: ${trimmed}` };
+}
+
+function readSingleLineTimeoutArg(line: string): { found: true; raw: string | null } | { found: false } {
+  const stripped = line.replace(/\s*\/\/.*$/, "").trimEnd();
+  if (!/\);?$/.test(stripped)) return { found: false };
+  const openIdx = stripped.indexOf("(");
+  const closeIdx = stripped.lastIndexOf(")");
+  if (openIdx === -1 || closeIdx <= openIdx) return { found: false };
+  const argsText = stripped.slice(openIdx + 1, closeIdx);
+  // Split top-level comma-separated arguments (respecting quotes and nested brackets).
+  const args: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < argsText.length; i++) {
+    const ch = argsText[i]!;
+    if (quote !== null) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+    } else if (ch === "," && depth === 0) {
+      args.push(argsText.slice(start, i));
+      start = i + 1;
+    }
+  }
+  args.push(argsText.slice(start));
+  if (args.length < 2) return { found: false };
+  return { found: true, raw: args.length >= 3 ? args[2]!.trim() : null };
+}
+
+function tryReadLimitAtLine(
+  absPath: string,
+  lineNum: number,
+  cache: Map<string, string[]>,
+  defaultLimitMs: number,
+): { found: false } | { found: true; result: TestLimitResult } {
+  let lines = cache.get(absPath);
+  if (lines === undefined) {
+    if (!existsSync(absPath)) return { found: false };
+    try {
+      if (!statSync(absPath).isFile()) return { found: false };
+    } catch {
+      return { found: false };
+    }
+    lines = readFileSync(absPath, "utf8").split("\n");
+    cache.set(absPath, lines);
+  }
+  if (lineNum < 1 || lineNum > lines.length) return { found: false };
+  const startLine = lines[lineNum - 1]!;
+  let effectiveLine = lineNum;
+  let m = /^(\s*)(?:test|it|testFn|pgTest)(?:\.(?:skipIf|if|skip|only)\s*\([^)]*\))?\s*\(/.exec(startLine);
+  // Bun's JUnit reporter points `line` at the title string when `test(\n  "title", ...)` wraps onto two lines.
+  if (!m && lineNum >= 2 && /\(\s*$/.test(lines[lineNum - 2]!)) {
+    const prev = /^(\s*)(?:test|it|testFn|pgTest)(?:\.(?:skipIf|if|skip|only)\s*\([^)]*\))?\s*\(/.exec(lines[lineNum - 2]!);
+    if (prev) {
+      effectiveLine = lineNum - 1;
+      m = prev;
+    }
+  }
+  if (!m) return { found: false };
+  const effectiveStart = lines[effectiveLine - 1]!;
+  const indent = m[1]!.length;
+
+  // Form C: single-line test call ending on the same line.
+  const single = readSingleLineTimeoutArg(effectiveStart);
+  if (single.found) {
+    return { found: true, result: parseTimeoutArg(single.raw, defaultLimitMs) };
+  }
+
+  // Form B: multi-line opening `test(\n  "...",\n  async () => {\n  },\n  30_000,\n);`
+  if (/\(\s*$/.test(effectiveStart)) {
+    const closeParen = new RegExp(`^ {${indent}}\\);?\\s*(?://.*)?$`);
+    const bodyClose = new RegExp(`^ {${indent + 2}}\\}(?:,\\s*(.*))?$`);
+    for (let j = effectiveLine; j < lines.length; j++) {
+      if (!closeParen.test(lines[j]!)) continue;
+      for (let k = j - 1; k >= effectiveLine; k--) {
+        const bm = bodyClose.exec(lines[k]!);
+        if (!bm) continue;
+        const inlineTail = (bm[1] ?? "").replace(/\/\/.*$/, "").trim();
+        const extraLines = lines
+          .slice(k + 1, j)
+          .map(l => l.replace(/\/\/.*$/, "").trim())
+          .filter(Boolean);
+        const combined = [inlineTail, ...extraLines].filter(Boolean).join(" ").replace(/,\s*$/, "").trim();
+        return { found: true, result: parseTimeoutArg(combined || null, defaultLimitMs) };
+      }
+      return { found: true, result: { ok: false, reason: `could not find callback end for multi-line test at line ${effectiveLine}` } };
+    }
+    return { found: true, result: { ok: false, reason: `could not find closing paren for multi-line test at line ${effectiveLine}` } };
+  }
+
+  // Form A: standard closing `  });` or `  }, 30_000);` at the test call's indentation.
+  const closeA = new RegExp(`^ {${indent}}\\}(?:,\\s*(.+?))?\\s*\\);?\\s*(?://.*)?$`);
+  for (let j = effectiveLine - 1; j < lines.length; j++) {
+    const cm = closeA.exec(lines[j]!);
+    if (cm) {
+      return { found: true, result: parseTimeoutArg(cm[1] ?? null, defaultLimitMs) };
+    }
+  }
+
+  return { found: true, result: { ok: false, reason: `could not find closing line for test at line ${effectiveLine}` } };
+}
+
+function tryReadContractRuleLimit(
+  repoRoot: string,
+  title: string,
+  cache: Map<string, string[]>,
+  defaultLimitMs: number,
+): { found: false } | { found: true; result: TestLimitResult } {
+  const leaf = title.includes(" > ") ? title.slice(title.lastIndexOf(" > ") + 3) : title;
+  const idMatch = /^([A-Z]+\d+)\s+/.exec(leaf);
+  if (!idMatch) return { found: false };
+  const ruleId = idMatch[1]!;
+  const rulesDir = join(repoRoot, "contract", "rules");
+  if (!existsSync(rulesDir)) return { found: false };
+  let files: string[];
+  try {
+    files = readdirSync(rulesDir).filter(f => f.endsWith(".ts")).sort();
+  } catch {
+    return { found: false };
+  }
+  const hits: TestLimitResult[] = [];
+  for (const name of files) {
+    const absPath = join(rulesDir, name);
+    let lines = cache.get(absPath);
+    if (lines === undefined) {
+      lines = readFileSync(absPath, "utf8").split("\n");
+      cache.set(absPath, lines);
+    }
+    const openRe = new RegExp(`^(\\s*)c\\.rule\\(\\s*${JSON.stringify(ruleId)}\\s*,`);
+    for (let i = 0; i < lines.length; i++) {
+      const m = openRe.exec(lines[i]!);
+      if (!m) continue;
+      const indent = m[1]!.length;
+      const closeRe = new RegExp(`^ {${indent}}\\}(?:,\\s*(.+?))?\\s*\\);?\\s*(?://.*)?$`);
+      let foundClose = false;
+      for (let j = i; j < lines.length; j++) {
+        const cm = closeRe.exec(lines[j]!);
+        if (cm) {
+          hits.push(parseTimeoutArg(cm[1] ?? null, defaultLimitMs));
+          foundClose = true;
+          break;
+        }
+      }
+      if (!foundClose) {
+        hits.push({ ok: false, reason: `could not find closing line for contract rule ${ruleId} in contract/rules/${name}:${i + 1}` });
+      }
+    }
+  }
+  if (hits.length === 1) return { found: true, result: hits[0]! };
+  if (hits.length > 1) return { found: true, result: { ok: false, reason: `multiple contract rules matched ${ruleId}` } };
+  return { found: false };
+}
+
+/** Reads a test's timeout limit from source (falling back to relative imports for shared test helpers and contract rules). */
+export function readTestLimitFromSource(
+  repoRoot: string,
+  file: string,
+  line: number | null,
+  cache: Map<string, string[]> = new Map(),
+  defaultLimitMs: number = readSuiteDefaultTimeoutMs(repoRoot),
+  title?: string,
+): TestLimitResult {
+  if (line === null || line < 1) {
+    return { ok: false, reason: "missing line number in JUnit report" };
+  }
+  const absPath = join(repoRoot, file);
+  const direct = tryReadLimitAtLine(absPath, line, cache, defaultLimitMs);
+  if (direct.found) return direct.result;
+
+  // Bun reports the importing test file alongside the helper's line number for shared test helpers.
+  const lines = cache.get(absPath);
+  if (lines !== undefined) {
+    const dir = dirname(absPath);
+    const hits: TestLimitResult[] = [];
+    const seen = new Set<string>();
+    for (const ln of lines) {
+      const imp = /\bfrom\s+["'](\.[^"']+)["']/.exec(ln);
+      if (!imp) continue;
+      const base = imp[1]!;
+      for (const cand of [join(dir, base), join(dir, `${base}.ts`), join(dir, `${base}.tsx`)]) {
+        if (seen.has(cand)) continue;
+        seen.add(cand);
+        const hit = tryReadLimitAtLine(cand, line, cache, defaultLimitMs);
+        if (hit.found) hits.push(hit.result);
+      }
+    }
+    if (hits.length === 1) return hits[0]!;
+    if (hits.length > 1) {
+      return { ok: false, reason: `ambiguous helper test call at line ${line} referenced from ${file}` };
+    }
+    // Contract suites register rules via `c.rule(id, text, kind, body, timeout?)` inside `contract/rules/*.ts`.
+    if (title && lines.some(ln => /\bfrom\s+["'](?:\.\.\/)+contract["']/.test(ln))) {
+      const ruleHit = tryReadContractRuleLimit(repoRoot, title, cache, defaultLimitMs);
+      if (ruleHit.found) return ruleHit.result;
+    }
+  }
+
+  return { ok: false, reason: `could not locate test call at ${file}:${line}` };
+}
+
+/** Compares passed test timings against their source timeout limits (> 30% is flagged). */
+export function checkTestsNearLimit(
+  tests: readonly PassedTestTiming[],
+  repoRoot: string,
+  opts: { ratio?: number; defaultLimitMs?: number } = {},
+): { nearLimit: NearLimitEntry[]; unreadable: UnreadableLimitEntry[] } {
+  const ratioThreshold = opts.ratio ?? NEAR_LIMIT_RATIO;
+  const defaultLimitMs = opts.defaultLimitMs ?? readSuiteDefaultTimeoutMs(repoRoot);
+  const deduped = new Map<string, PassedTestTiming>();
+  for (const t of tests) {
+    const key = `${t.file}\0${t.line ?? ""}\0${t.title}`;
+    const prev = deduped.get(key);
+    if (prev === undefined || t.ms > prev.ms) deduped.set(key, t);
+  }
+  const cache = new Map<string, string[]>();
+  const nearLimit: NearLimitEntry[] = [];
+  const unreadable: UnreadableLimitEntry[] = [];
+  for (const t of deduped.values()) {
+    const limitRes = readTestLimitFromSource(repoRoot, t.file, t.line, cache, defaultLimitMs, t.title);
+    if (!limitRes.ok) {
+      unreadable.push({ file: t.file, title: t.title, line: t.line, reason: limitRes.reason });
+      continue;
+    }
+    const ratio = t.ms / limitRes.limitMs;
+    if (t.ms > limitRes.limitMs * ratioThreshold) {
+      nearLimit.push({ file: t.file, line: t.line, title: t.title, ms: t.ms, limitMs: limitRes.limitMs, ratio });
+    }
+  }
+  nearLimit.sort((a, b) => b.ratio - a.ratio || b.ms - a.ms);
+  return { nearLimit, unreadable };
+}
+
+/** Never-red wrapper around `checkTestsNearLimit`: turns any unexpected error into a warning. */
+export function tryCheckTestsNearLimit(
+  tests: readonly PassedTestTiming[],
+  repoRoot: string,
+  opts: { ratio?: number; defaultLimitMs?: number } = {},
+  checker: typeof checkTestsNearLimit = checkTestsNearLimit,
+): { nearLimit: NearLimitEntry[]; unreadable: UnreadableLimitEntry[] } {
+  try {
+    return checker(tests, repoRoot, opts);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      nearLimit: [],
+      unreadable: [{ file: "(near-limit check)", title: "check failed", line: null, reason: msg }],
+    };
+  }
+}
+
+/** Formats per-OS near-limit and unreadable-limit test diagnostics under the summary. */
+export function formatNearLimitSummaryLines(results: readonly OsPreflightResult[]): string[] {
+  const lines: string[] = [];
+  for (const res of results) {
+    const near = res.nearLimitTests ?? [];
+    const unreadable = res.unreadableLimits ?? [];
+    if (near.length > 0) {
+      lines.push(`\nNear-limit tests (${res.os}):`);
+      for (const t of near) {
+        const loc = `${t.file}${t.line !== null ? `:${t.line}` : ""}`;
+        lines.push(`  - ${loc}: ${t.title} (${formatDuration(t.ms)} / ${formatDuration(t.limitMs)}, ${Math.round(t.ratio * 100)}%)`);
+      }
+      lines.push(`  ${NEAR_LIMIT_ADVICE}`);
+    }
+    if (unreadable.length > 0) {
+      lines.push(`\nUnreadable test limits (${res.os}):`);
+      for (const u of unreadable) {
+        lines.push(`  - ${u.file}${u.line !== null ? `:${u.line}` : ""}: ${u.title} (${u.reason})`);
+      }
+    }
+    const missingJunit = res.missingJunitReports ?? [];
+    if (missingJunit.length > 0) {
+      lines.push(`\nMissing JUnit reports (${res.os}):`);
+      for (const entry of missingJunit) {
+        lines.push(entry.includes(":") || entry.includes("(") ? `  - ${entry}` : `  - ${entry} did not produce junit.xml`);
+      }
+    }
+  }
+  return lines;
+}
+
 /** Parses `scripts/check-idle.ts` JSON summary output. */
 export function parseIdleOutput(output: string): {
   cpuSeconds: number;
@@ -617,6 +1074,15 @@ export function formatOsSummaryLine(res: OsPreflightResult): string {
   if (res.notifySmoke) {
     parts.push(`notify=${res.notifySmoke.ok ? "ok" : "fail"}`);
   }
+  if ((res.nearLimitTests?.length ?? 0) > 0) {
+    parts.push(`near-limit=${res.nearLimitTests!.length}`);
+  }
+  if ((res.unreadableLimits?.length ?? 0) > 0) {
+    parts.push(`unreadable-limit=${res.unreadableLimits!.length}`);
+  }
+  if ((res.missingJunitReports?.length ?? 0) > 0) {
+    parts.push(`missing-junit=${res.missingJunitReports!.length}`);
+  }
   if (!res.ok && res.error) {
     parts.push(`err=${res.error}`);
   }
@@ -639,7 +1105,10 @@ export function formatPrSummaryLine(report: PreflightReport): string {
           ? ", idle FAIL"
           : "";
     const notify = res.notifySmoke && !res.notifySmoke.ok ? ", notify FAIL" : "";
-    return `${res.os} ${res.ok ? "PASS" : "FAIL"} (${pass}/${pass + fail}${fmt}${idle}${notify}, ${formatDuration(res.ms)})`;
+    const nearLimit = (res.nearLimitTests?.length ?? 0) > 0 ? `, near-limit=${res.nearLimitTests!.length}` : "";
+    const unreadableLimit = (res.unreadableLimits?.length ?? 0) > 0 ? `, unreadable-limit=${res.unreadableLimits!.length}` : "";
+    const missingJunit = (res.missingJunitReports?.length ?? 0) > 0 ? `, missing-junit=${res.missingJunitReports!.length}` : "";
+    return `${res.os} ${res.ok ? "PASS" : "FAIL"} (${pass}/${pass + fail}${fmt}${idle}${notify}${nearLimit}${unreadableLimit}${missingJunit}, ${formatDuration(res.ms)})`;
   });
   if (report.gated) {
     const g = report.gated;

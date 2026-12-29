@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { readSuiteDefaultTimeoutMs } from "../../../scripts/preflight/lib";
 import { assertAllowedSend, chromeOf, clickWhen, expectFocus, goOffline, isFastTier, openChrome, parseCpuRate, patienceAt, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, within, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
@@ -86,13 +87,14 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       rmSync(folder, { recursive: true, force: true });
     }
     // Each beginning (or test) that opens a Chrome has longer than Chrome may take to start.
+    const defaultTimeoutMs = readSuiteDefaultTimeoutMs(REPO_ROOT);
     for (const name of readdirSync(SERVER_DIR).filter(name => name.endsWith(".test.ts"))) {
       const lines = readFileSync(join(SERVER_DIR, name), "utf8").split("\n");
       lines.forEach((line, at) => {
         if (!line.includes("await openChrome(")) return;
         const depth = /^ */.exec(line)![0].length - 2;
         const limit = lines.slice(at).find(after => new RegExp(`^ {${depth}}\\}(, [\\d_]+)?\\);$`).test(after)) ?? "";
-        expect([name, Number(/[\d_]+/.exec(limit)?.[0].replaceAll("_", "") ?? 5000) > START_PATIENCE]).toEqual([name, true]);
+        expect([name, Number(/[\d_]+/.exec(limit)?.[0].replaceAll("_", "") ?? defaultTimeoutMs) > START_PATIENCE]).toEqual([name, true]);
       });
     }
   }, 30_000);
@@ -133,7 +135,7 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
 
   test("all Chrome shell test files skip cleanly in CI fast tier without opening Chrome or throwing", () => {
     const files = chromeShellTestFiles().map(f => join("src/server", f));
-    const ran = Bun.spawnSync(["bun", "test", ...files], {
+    const ran = Bun.spawnSync(["bun", "run", "test", ...files], {
       cwd: REPO_ROOT,
       env: { ...process.env, CI: "true", ATOM_TEST_TIER: "fast", CHROME_BIN: "/nonexistent/chrome" },
       stdout: "pipe",

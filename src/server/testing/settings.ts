@@ -1,5 +1,5 @@
 // Shared test settings helper: gives tests a short 1 s shutdown drain so a stalled
-// request cannot blow past bun test's default 5 s afterAll timeout (CL14 keeps 25 s in production),
+// request cannot cost a file the 15 s suite afterAll limit (5 s in a bare `bun test <file>`; CL14 keeps 25 s in production),
 // and defaults `AVIOOS_UPDATES` to `"no"` so tests never touch the network for updates unless opted in.
 
 import { readSettings, type StartSettings } from "../settings";

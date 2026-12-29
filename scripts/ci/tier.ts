@@ -3,6 +3,7 @@
 
 import { appendFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { readSuiteDefaultTimeoutMs } from "../preflight/lib";
 
 export type CiEvent = "pull_request" | "merge_group" | "schedule" | "workflow_dispatch";
 export type TierKind = "skip" | "fast" | "full";
@@ -218,10 +219,11 @@ if (import.meta.main) {
     code = runInherited(["bun", "run", "test"], { ...process.env, ATOM_TEST_TIER: "fast", ATOM_TEST_FORMATS: undefined }, repoRoot);
     if (code !== 0) process.exit(code);
 
+    const suiteTimeoutMs = readSuiteDefaultTimeoutMs(repoRoot);
     for (const fmt of plan.formats) {
       console.log(`[test:fast] widened store-format leg: format ${fmt}`);
       code = runInherited(
-        ["bun", "test", "src/kernel/kernel.test.ts"],
+        ["bun", "test", `--timeout=${suiteTimeoutMs}`, "src/kernel/kernel.test.ts"],
         { ...process.env, ATOM_TEST_TIER: "fast", ATOM_TEST_FORMATS: String(fmt) },
         repoRoot,
       );

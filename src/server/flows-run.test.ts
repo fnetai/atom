@@ -931,7 +931,7 @@ describe("flows: a run has a time (F10)", () => {
     } finally {
       await long.atom.stop();
     }
-  }, 30_000);
+  }, 60_000);
 });
 
 describe("flows: what bounds a process (F11, F12)", () => {
