@@ -947,41 +947,41 @@ describe("P3 determinism and hygiene guards", () => {
     expect(offenders).toEqual([]);
   });
 
-  test("raw .view-switch-btn click guard catches single-line, optional-chaining, querySelectorAll, and multiline evaluate() calls", () => {
+  test("raw .segmented-btn click guard catches single-line, optional-chaining, querySelectorAll, and multiline evaluate() calls", () => {
     const sample = [
-      `// await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="list"]').click()\`);`,
-      `await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="list"]').click()\`);`,
-      `await p.evaluate(\`document.querySelector(".view-switch-btn")?.click()\`);`,
-      `await p.evaluate(\`[...document.querySelectorAll('.view-switch-btn')][0].click()\`);`,
+      `// await page.evaluate(\`document.querySelector('.segmented-btn[data-view="list"]').click()\`);`,
+      `await page.evaluate(\`document.querySelector('.segmented-btn[data-view="list"]').click()\`);`,
+      `await p.evaluate(\`document.querySelector(".segmented-btn")?.click()\`);`,
+      `await p.evaluate(\`[...document.querySelectorAll('.segmented-btn')][0].click()\`);`,
       `await page.evaluate(`,
-      `  \`document.querySelector('.view-switch-btn[data-view="tiles"]').click()\``,
+      `  \`document.querySelector('.segmented-btn[data-view="tiles"]').click()\``,
       `);`,
-      `expect(await clickWhen(page, \`document.querySelector('.view-switch-btn[data-view="list"]')\`)).toBe(true);`,
-      `await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="tiles"]').focus()\`);`,
-      `const rect = await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="list"]').getBoundingClientRect()\`);`,
+      `expect(await clickWhen(page, \`document.querySelector('.segmented-btn[data-view="list"]')\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector('.segmented-btn[data-view="tiles"]').focus()\`);`,
+      `const rect = await page.evaluate(\`document.querySelector('.segmented-btn[data-view="list"]').getBoundingClientRect()\`);`,
     ].join("\n");
-    expect(findRawViewSwitchClicks("sample.test.ts", sample)).toEqual([
-      `sample.test.ts:2: raw .view-switch-btn click in evaluate() — use clickWhen()`,
-      `sample.test.ts:3: raw .view-switch-btn click in evaluate() — use clickWhen()`,
-      `sample.test.ts:4: raw .view-switch-btn click in evaluate() — use clickWhen()`,
-      `sample.test.ts:5: raw .view-switch-btn click in evaluate() — use clickWhen()`,
+    expect(findRawSegmentedBtnClicks("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:2: raw .segmented-btn click in evaluate() — use clickWhen()`,
+      `sample.test.ts:3: raw .segmented-btn click in evaluate() — use clickWhen()`,
+      `sample.test.ts:4: raw .segmented-btn click in evaluate() — use clickWhen()`,
+      `sample.test.ts:5: raw .segmented-btn click in evaluate() — use clickWhen()`,
     ]);
   });
 
-  test("test files never press .view-switch-btn via raw .click() in evaluate()", () => {
+  test("test files never press .segmented-btn via raw .click() in evaluate()", () => {
     const testFiles = [
       ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel)),
       ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
     ];
     const offenders: string[] = [];
     for (const rel of testFiles) {
-      offenders.push(...findRawViewSwitchClicks(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+      offenders.push(...findRawSegmentedBtnClicks(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
     }
     expect(offenders).toEqual([]);
   });
 });
 
-function findRawViewSwitchClicks(rel: string, rawText: string): string[] {
+function findRawSegmentedBtnClicks(rel: string, rawText: string): string[] {
   const clean = stripJsComments(rawText);
   const out: string[] = [];
   let i = 0;
@@ -1061,8 +1061,8 @@ function findRawViewSwitchClicks(rel: string, rawText: string): string[] {
             depth--;
             if (depth === 0) {
               const body = clean.slice(open + 1, k);
-              if (body.includes("view-switch-btn") && /(?:\?\.|\.)click\s*\(/.test(body)) {
-                out.push(`${rel}:${startLine}: raw .view-switch-btn click in evaluate() — use clickWhen()`);
+              if (body.includes("segmented-btn") && /(?:\?\.|\.)click\s*\(/.test(body)) {
+                out.push(`${rel}:${startLine}: raw .segmented-btn click in evaluate() — use clickWhen()`);
               }
               i = k + 1;
               line = kLine;

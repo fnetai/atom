@@ -86,46 +86,6 @@
   align-items: center;
   gap: var(--space-2);
 }
-.view-switch {
-  display: inline-flex;
-  align-items: center;
-  padding: 0;
-  border-radius: var(--radius-small);
-  background: var(--side);
-  gap: var(--space-1);
-}
-@media (hover: hover) and (pointer: fine) {
-  .view-switch {
-    padding: var(--space-1);
-  }
-}
-.view-switch-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1);
-  min-width: var(--toolbar-control);
-  height: var(--toolbar-control);
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--soft);
-  font: inherit;
-  font-size: var(--text-control);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.view-switch-btn:hover {
-  color: var(--ink);
-}
-.view-switch-btn.active {
-  background: var(--pane);
-  color: var(--ink);
-  box-shadow: 0 var(--hairline) var(--space-1) var(--scrim);
-}
-.view-switch-btn:focus-visible,
 .atoms-tool-btn:focus-visible,
 .explorer-back:focus-visible {
   outline: var(--focus-ring) solid var(--focus);

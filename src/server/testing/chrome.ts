@@ -359,6 +359,18 @@ export async function showPasswordSignIn(page: Page): Promise<void> {
   }
 }
 
+/**
+ * On every page loaded from now on, the live connection stays "connecting" and never opens: for a test about what a person
+ * does before the news arrives (else the news may come first, and the page has moved on), or one that counts requests or
+ * loads more than the 30 pages a minute one person may connect from (LV10): a refused connection makes the page ask who is
+ * signed in, at a moment of its own (LV8). What the page hears live is proved in `shell-live.test.ts`.
+ */
+export async function withoutLiveNews(page: Page): Promise<void> {
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `window.WebSocket = class extends EventTarget { readyState = 0; send() {} close() {} };`,
+  });
+}
+
 /** Notes on every page loaded from now on when the shell's watch is ready, for `watchReady`. */
 export async function followWatch(page: Page): Promise<void> {
   await page.send("Page.addScriptToEvaluateOnNewDocument", {

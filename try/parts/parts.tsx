@@ -449,17 +449,62 @@ function SplitHandleSpecimen({ stuck = false }: { stuck?: boolean }) {
 
 function SegmentedSpecimen() {
   const [val, setVal] = useState<"runs" | "triggers" | "processes">("runs");
+  const [fillVal, setFillVal] = useState<"runs" | "triggers" | "processes">("runs");
+  const [view, setView] = useState<"explorer" | "columns" | "list">("columns");
   return (
-    <SegmentedControl
-      label="Activity view"
-      value={val}
-      onChange={setVal}
-      options={[
-        { id: "runs", label: "Runs", tabId: "parts-tab-runs", panelId: "parts-panel-runs" },
-        { id: "triggers", label: "Triggers", tabId: "parts-tab-triggers", panelId: "parts-panel-triggers" },
-        { id: "processes", label: "Processes", tabId: "parts-tab-processes", panelId: "parts-panel-processes" },
-      ]}
-    />
+    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)", width: "100%" }}>
+      <div>
+        <SegmentedControl
+          label="Activity view"
+          value={val}
+          onChange={setVal}
+          options={[
+            { id: "runs", label: "Runs", tabId: "parts-tab-runs", panelId: "parts-panel-runs" },
+            { id: "triggers", label: "Triggers", tabId: "parts-tab-triggers", panelId: "parts-panel-triggers" },
+            { id: "processes", label: "Processes", tabId: "parts-tab-processes", panelId: "parts-panel-processes" },
+          ]}
+        />
+      </div>
+      <SegmentedControl
+        label="Activity view (fill)"
+        fill
+        value={fillVal}
+        onChange={setFillVal}
+        options={[
+          { id: "runs", label: "Runs", tabId: "parts-fill-runs", panelId: "parts-fill-panel-runs" },
+          { id: "triggers", label: "Triggers", tabId: "parts-fill-triggers", panelId: "parts-fill-panel-triggers" },
+          { id: "processes", label: "Processes", tabId: "parts-fill-processes", panelId: "parts-fill-panel-processes" },
+        ]}
+      />
+      <div>
+        <SegmentedControl
+          mode="group"
+          label="View"
+          value={view}
+          onChange={next => setView(next)}
+          options={[
+            { id: "explorer", label: "Explorer", icon: () => <FolderIcon plain />, showLabel: true, dataView: "explorer" },
+            { id: "columns", label: "Columns", icon: () => <FolderIcon />, showLabel: true, dataView: "columns" },
+            { id: "list", label: "List", icon: () => <DocumentIcon />, showLabel: true, dataView: "list" },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+function BannerBusySpecimen() {
+  const hostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const btn = hostRef.current?.querySelector<HTMLButtonElement>(".banner-action");
+    if (btn && btn.getAttribute("aria-busy") !== "true") btn.click();
+  }, []);
+  return (
+    <div ref={hostRef}>
+      <Banner tone="info" action={{ label: "Try again", onClick: noop, busyMs: 60_000 }}>
+        Live updates paused — avioos can’t be reached.
+      </Banner>
+    </div>
   );
 }
 
@@ -1062,6 +1107,7 @@ const SPECIMENS: readonly Specimen[] = [
 
   { id: "banner/info", part: "Banner", state: "info", render: () => <Banner tone="info">Everything is up to date.</Banner> },
   { id: "banner/info-action", part: "Banner", state: "info-action", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>Item moved to Archive.</Banner> },
+  { id: "banner/busy", part: "Banner", state: "busy", render: () => <BannerBusySpecimen /> },
   { id: "banner/failure", part: "Banner", state: "failure", render: () => <Banner tone="failure" action={{ label: "Try again", onClick: noop }} secondAction={{ label: "Discard", danger: true, onClick: noop }}>Could not save your change.</Banner> },
   { id: "banner/one-line", part: "Banner", state: "one-line", render: () => <Banner tone="info" oneLine action={{ label: "Reload", onClick: noop }}>A newer version is ready.</Banner> },
   { id: "banner/long", part: "Banner", state: "long", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>{`Saved ${LONG_NAME} while waiting for other devices to catch up.`}</Banner> },

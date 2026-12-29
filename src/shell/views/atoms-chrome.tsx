@@ -55,6 +55,7 @@ import { Banner, Button, IconButton, InfoIcon, List, LiveBanner, Pane, TopBar, W
 import { Row } from "../ui/row";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { Empty, EmptyView } from "../ui/empty-view";
+import { SegmentedControl } from "../ui/segmented";
 import {
   ColumnsViewIcon,
   DotsIcon,
@@ -182,7 +183,7 @@ function canMovePlaceFocus(container: HTMLElement | null): boolean {
     scrolledByKeys: keyScrolledThisVisit,
     allowed: active => {
       if (container !== null && active === container) return true;
-      if (active.classList.contains("view-switch-btn")) return true;
+      if (active.classList.contains("segmented-btn")) return true;
       if (active.classList.contains("explorer-back")) return true;
       if (active.classList.contains("top-bar-title")) return !keyScrolledThisVisit();
       if (active.classList.contains("focus-title") || active.classList.contains("focus-title-btn")) return !keyScrolledThisVisit();
@@ -509,7 +510,7 @@ export function AtomsBar({
     const targetView = pendingFocusViewBtn.value;
     if (targetView === null || targetView !== atomsView.value) return;
     pendingFocusViewBtn.value = null;
-    const btn = document.querySelector<HTMLElement>(`.view-switch-btn[data-view="${CSS.escape(targetView)}"]`);
+    const btn = document.querySelector<HTMLElement>(`.segmented-btn[data-view="${CSS.escape(targetView)}"]`);
     btn?.focus({ preventScroll: true });
   }, [fallback]);
 
@@ -655,27 +656,19 @@ export function AtomsBar({
                 {editAction.label ?? (editAction.mode === "edit" ? "Edit" : "Done")}
               </button>
             ) : null}
-            <div class="view-switch" role="group" aria-label="View">
-              {VIEW_MODES.map(mode => {
-                const active = currentView === mode.id;
-                const showLabel = fullLabels;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    class={active ? "view-switch-btn active" : "view-switch-btn"}
-                    data-view={mode.id}
-                    aria-label={mode.label}
-                    title={mode.label}
-                    aria-pressed={active ? "true" : "false"}
-                    onClick={e => switchAtomsView(mode.id, { focusViewBtn: e.detail === 0 })}
-                  >
-                    {mode.icon()}
-                    {showLabel ? <span class="view-switch-label">{mode.label}</span> : null}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              mode="group"
+              label="View"
+              value={currentView}
+              options={VIEW_MODES.map(mode => ({
+                id: mode.id,
+                label: mode.label,
+                icon: mode.icon,
+                showLabel: fullLabels,
+                dataView: mode.id,
+              }))}
+              onChange={(next, fromKeyboard) => switchAtomsView(next, { focusViewBtn: fromKeyboard })}
+            />
             {offerFocus ? (
               <Button
                 kind="quiet"

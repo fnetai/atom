@@ -157,13 +157,13 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     // Explorer hides Bin footer in Focus and restores it on Leave Focus.
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
     await p.go(`${origin}/atoms/${renovationId}`);
-    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".segmented") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-explorer") !== null && document.querySelectorAll('[role="treeitem"]').length >= 2`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector(".tree-bin-foot") === null`)).toBe(true);
 
     // Columns starts at the focused folder (no top FirstLevelColumn, no Garden/My Atoms).
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="columns"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-columns") !== null && document.querySelectorAll(".column").length >= 1`)).toBe(true);
     const colInfo = await p.evaluate<{ hasTopCol: boolean; firstColLabels: string[] }>(`(() => {
       const firstCol = document.querySelector(".column");
@@ -177,7 +177,7 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(colInfo.firstColLabels.some(t => t.includes("Garden"))).toBe(false);
 
     // ArrowLeft from column 0 stays in Renovation and keeps Focus on. The pressed switch takes the focus first.
-    await expectFocus(p, `document.activeElement?.matches('.view-switch-btn[data-view="columns"]') === true`, { label: "the pressed switch, Columns" });
+    await expectFocus(p, `document.activeElement?.matches('.segmented-btn[data-view="columns"]') === true`, { label: "the pressed switch, Columns" });
     await p.evaluate(`document.querySelector(".column [data-col-id]")?.focus()`);
     await expectFocus(p, `document.activeElement?.hasAttribute("data-col-id") === true`, { label: "first column row focused" });
     await pressKey(p, "ArrowLeft", "ArrowLeft", 37);
@@ -186,9 +186,9 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     expect(await p.evaluate<boolean>(`document.querySelector(".focus-desk.focus-on") !== null`)).toBe(true);
 
     // Tiles ArrowLeft on container stays in Renovation.
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="tiles"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-tiles-pane") !== null && document.querySelectorAll("[data-tile-id]").length >= 2`)).toBe(true);
-    await expectFocus(p, `document.activeElement?.matches('.view-switch-btn[data-view="tiles"]') === true`, { label: "the pressed switch, Tiles" });
+    await expectFocus(p, `document.activeElement?.matches('.segmented-btn[data-view="tiles"]') === true`, { label: "the pressed switch, Tiles" });
     await p.evaluate(`document.querySelector(".atoms-tiles-pane")?.focus()`);
     await expectFocus(p, `document.activeElement?.classList.contains("atoms-tiles-pane") === true`, { label: "tiles pane focused" });
     await pressKey(p, "ArrowLeft", "ArrowLeft", 37);
@@ -199,7 +199,7 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     // Leaving Focus brings Bin back in Explorer.
     expect(await clickWhen(p, `document.querySelector(".focus-leave")`)).toBe(true);
     expect(await p.until(`document.querySelector(".side-bar") !== null`)).toBe(true);
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".tree-bin-foot") !== null`)).toBe(true);
   }, 45_000);
 
@@ -207,8 +207,8 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     const p = page!;
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
     await p.go(`${origin}/atoms/${renovationId}`);
-    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".segmented") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".atoms-list-row").length >= 2`)).toBe(true);
 
     // Create a new folder via + New inside Focus.
@@ -514,8 +514,8 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
     await p.go(`${origin}/atoms/${renovationId}`);
-    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".segmented") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".atoms-list-row").length >= 2`)).toBe(true);
 
     // Multi-select two rows: with Info open, count shows in the panel and no bar floats.
@@ -580,8 +580,8 @@ describe.skipIf(chrome === null)("Focus views, Phone, AppView, + New, and Search
     await resize(p, { width: 1440, height: 900, mobile: false }, `document.documentElement.clientWidth === 1440`);
     await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(renovationId)}, ${JSON.stringify(adaId)}]))`);
     await p.go(`${origin}/atoms/${kitchenId}`);
-    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".view-switch") !== null`)).toBe(true);
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector(".segmented") !== null`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
     expect(await p.until(`document.querySelectorAll('[role="treeitem"]').length >= 1`)).toBe(true);
     expect(await clickWhen(p, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent.includes("Budget Plan.md"))`)).toBe(true);
     expect(await p.until(`document.querySelector('.frame-host > iframe[data-frame-state="shown"]') !== null`)).toBe(true);

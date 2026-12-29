@@ -280,7 +280,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector(".top-bar [aria-label='More']") !== null`)).toBe(true);
     // Switch to Columns so the first-level System section & nested vault column assertions below run cleanly.
-    expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('.segmented-btn[data-view="columns"]')`)).toBe(true);
     expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
     expect(await p.press("More")).toBe(true);
     expect(await p.until(`[...document.querySelectorAll('[role="menu"] .atom-menu-label')].some(t => t.textContent === "Show system atoms")`)).toBe(true);

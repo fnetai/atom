@@ -111,7 +111,7 @@ export const embeddedExplorerActive = signal(false);
  * Each request is an object of its own, so that a drawing answers the request it was drawn with and never a newer one.
  */
 export const pendingFocusChosen = signal<object | false>(false);
-/** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
+/** Requests the newly mounted AtomsBar to keep keyboard focus on the activated segmented view button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
 /**
  * Requests Atoms to open a specific atom directly in Edit (or Read, optionally with an explicit app

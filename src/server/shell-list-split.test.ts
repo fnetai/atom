@@ -20,6 +20,7 @@ import {
   showPasswordSignIn,
   typeInPage,
   type Page,
+  withoutLiveNews,
 } from "./testing/chrome";
 import { dragSplitHandle, handlePoint } from "./testing/panes";
 import { testSettings } from "./testing/settings";
@@ -190,17 +191,6 @@ async function goAndWait(p: Page, path: string, selector: string): Promise<void>
     `waiting for ${selector} on ${path}`,
   ).toBe(true);
   await nextFrames(p, 2);
-}
-
-/**
- * On every page loaded from now on, the live connection stays "connecting" and never opens. This suite counts every request
- * of the page, and it loads more than the 30 pages a minute one person may connect from (LV10): a refused connection makes the
- * page ask who is signed in, at a moment of its own (LV8). What the page hears live is proved in `shell-live.test.ts`.
- */
-async function withoutLiveNews(p: Page): Promise<void> {
-  await p.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `window.WebSocket = class extends EventTarget { readyState = 0; send() {} close() {} };`,
-  });
 }
 
 /**

@@ -559,10 +559,17 @@ export function Banner({
 }: {
   tone?: "info" | "failure";
   children: ComponentChildren;
-  action?: { label: string; onClick: () => void };
+  action?: { label: string; onClick: () => void; busyMs?: number };
   secondAction?: { label: string; onClick: () => void; danger?: boolean };
   oneLine?: boolean;
 }) {
+  const [busy, setBusy] = useState(false);
+  const busyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (busyTimer.current !== null) clearTimeout(busyTimer.current);
+    };
+  }, []);
   useEffect(() => {
     if (tone !== "failure") return;
     failureBanners.value++;
@@ -570,6 +577,17 @@ export function Banner({
       failureBanners.value = Math.max(0, failureBanners.value - 1);
     };
   }, [tone]);
+  const pressAction = () => {
+    if (!action || busy) return;
+    if (action.busyMs && action.busyMs > 0) {
+      setBusy(true);
+      busyTimer.current = setTimeout(() => {
+        busyTimer.current = null;
+        setBusy(false);
+      }, action.busyMs);
+    }
+    action.onClick();
+  };
   return (
     <div class={`banner ${tone}${oneLine ? " one-line" : ""}`} role={tone === "failure" ? "alert" : "status"}>
       {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
@@ -577,8 +595,14 @@ export function Banner({
       {action || secondAction ? (
         <span class="banner-actions">
           {action ? (
-            <button type="button" class="banner-action" onClick={action.onClick}>
-              {action.label}
+            <button
+              type="button"
+              class={busy ? "banner-action busy" : "banner-action"}
+              aria-busy={busy ? "true" : undefined}
+              onClick={pressAction}
+            >
+              <span class="banner-action-label">{action.label}</span>
+              {busy ? <span class="spinner" aria-hidden="true" /> : null}
             </button>
           ) : null}
           {secondAction ? (
@@ -601,7 +625,7 @@ export function LiveBanner() {
   const shown = livePaused.value && notice.value?.tone !== "failure" && failureBanners.value === 0;
   const wrapRef = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
-  if (shown && wrapRef.current !== null && typeof document !== "undefined") {
+  if (wrapRef.current !== null && typeof document !== "undefined") {
     hadFocus.current = wrapRef.current.contains(document.activeElement);
   }
   useEffect(() => {
@@ -615,7 +639,7 @@ export function LiveBanner() {
   if (!shown) return null;
   return (
     <div ref={wrapRef}>
-      <Banner tone="info" action={{ label: "Try again", onClick: retryLive }}>
+      <Banner tone="info" action={{ label: "Try again", onClick: retryLive, busyMs: 400 }}>
         {LIVE_PAUSED}
       </Banner>
     </div>
