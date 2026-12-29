@@ -1,3 +1,0 @@
-- Signing out clears the screen at once. If avioos cannot confirm it, it says so and offers *Try again*.
-- Folders with very many atoms open and load steadily. When there may be more, avioos says so and offers *Load more*.
-- Something whose name shows nothing is called "Untitled".

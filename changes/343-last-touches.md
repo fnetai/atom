@@ -1,3 +1,0 @@
-- When a page is slow to load, the keyboard stays where you put it in the meantime.
-- A row that opens something now shows it softly when you point at it, and more clearly when you press it.
-- In Atoms, the *Changed* column has room for the whole date and time in a wide window.

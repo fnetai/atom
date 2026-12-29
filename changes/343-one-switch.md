@@ -1,1 +1,0 @@
-- Activity's sections and Atoms' views now use the same calm switch. *Try again* on the "Live updates paused" banner shows that it is trying, and the keyboard's place moves to the page's title when the connection is back.

@@ -4,6 +4,33 @@ Changes to avioos written for people as each change is made (RT10).
 Each user-visible pull request adds a fragment file under `changes/` (never editing this file directly).
 At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <beta>` and removes the consumed fragments; at each stable release, the beta sections since the last stable move under `## <stable>`.
 
+## 0.1.0-beta.13
+
+Fixes: #343
+
+- This version gives avioos a light touch: calmer buttons, lists and sign-in pages. New are commands in Search, and in You you can rename your passkeys and set or change your password.
+- Before you update, save the files you are editing. If you use the install command, Homebrew or the container, also back up your data. If you come from beta.11 or older, read the notes of beta.12 first: your data gets a new format, and what they say about the copy, the free disk space, PostgreSQL and going back holds for this version too.
+- If you come from beta.12, your data keeps its format, and beta.12 can still open it. To go back after `avioos update`, or after an update from avioos's own page, use `avioos rollback`; your data stays as it is now. If you updated with the install command, do not use `avioos rollback`: it may take you to a version from longer ago. Instead, run the install command again with `| AVIOOS_VERSION=v0.1.0-beta.12 sh` at its end in place of `| sh`, then `avioos start`. In the container, run the image `ghcr.io/fnetai/avioos:0.1.0-beta.12`. Your data stays as it is now there too; put back your backup only if something is wrong with it. With Homebrew, you cannot go back to an older version.
+- After the update, run `avioos start` if you use the install command or Homebrew: only then does the new version run. With several profiles, run it for each: `avioos start --profile <name>`. `avioos update` and an update from avioos's own page restart avioos for you. An avioos that you run yourself with `avioos serve`: stop it and start it again.
+- Search (⌘K, or Ctrl+K elsewhere) now also finds commands, such as *New note*, *Rename*, *Show as List* or *Sign out*. Type `>` to see only commands; on a touch screen, press *Commands*.
+- In You, under *Who you are*, *Ways to sign in* now shows when each passkey was last used and which one is in use here. You can now rename a passkey, and set or change your password as well as remove it, after you confirm it's you.
+- A new passkey you do not name is called after your browser and system, such as "Chrome on Mac", or "Phone or security key". The passkeys you have keep their names.
+- The pages where you sign in, set up avioos, get back in or approve a program are calmer. On a wide screen the form is on one side and part of avioos's mark on the other. The sign-in page shows the address you are signing in to.
+- Buttons are calmer: flat, with slightly rounded corners, and a little smaller when you use a mouse. On a touch screen they stay as large as before. You see clearly when you point at a button and when you press it.
+- Cards, sheets and menus have tighter corners and softer shadows. A page's title no longer gets a frame when you open the page; buttons and fields still show where the keyboard is.
+- In lists, in Atoms and in Search, the row you chose is now filled from edge to edge, and the lines between rows begin under the words.
+- A row that opens something now shows it softly when you point at it, and more clearly when you press it.
+- Activity's sections and Atoms' views are now chosen with the same kind of switch. On the "Live updates paused" banner, *Try again* shows that it is trying; when the connection is back, the keyboard goes on from the page's title.
+- The editor's bar, buttons and menus now look like the rest of avioos.
+- In Atoms' List view, the *Changed* column has room for the whole date and time in a wide window.
+- When a page is slow to load, the keyboard stays where you put it in the meantime.
+- Signing out clears the screen at once. If avioos cannot confirm it, it says so and offers *Try again*.
+- In a large avioos, a search for a common word shows the best of your matches first, and says when there are more.
+- Folders with very many atoms open and load steadily. When there may be more, avioos says so and offers *Load more*.
+- Something whose name shows nothing is called "Untitled".
+- `avioos setup`, `avioos recover` and `avioos key` now name the pages where passkeys and keys are: *You › Who you are* and *Settings › Advanced*.
+- For programs: `PATCH /api/v1/me/ways/:id` renames a passkey. When more than a hundred lists or searches of one person wait (20 for an agent or a key), the next is answered `503 store.busy` with `Retry-After`. `avioos ls` says "More items follow." when a list goes on.
+
 ## 0.1.0-beta.12
 
 Fixes: #309

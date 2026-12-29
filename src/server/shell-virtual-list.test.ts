@@ -85,6 +85,23 @@ async function rowTop(p: Page, id: Id): Promise<number | null> {
   );
 }
 
+/**
+ * Scrolls a list whose order has just changed. The list draws the new rows first and goes to its top a moment later (LV6), once:
+ * a scroll between the two is taken back, and is made again here.
+ */
+async function scrollAfterNewOrder(p: Page, scroll: string, isThere: string): Promise<void> {
+  await waitFor(
+    async () => {
+      await p.evaluate(scroll);
+      await nextFrames(p, 3);
+      return p.evaluate<boolean>(isThere);
+    },
+    Boolean,
+    5000,
+    "scrolled after the new order",
+  );
+}
+
 describe("VirtualList scroll anchoring (LV6)", () => {
   beforeAll(async () => {
     if (chrome === null) return;
@@ -427,12 +444,11 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.list-col-btn')].some(b => b.textContent?.includes("Changed ↓")) && document.querySelector('.atoms-list-grid [data-live-id="${files.at(-1)!.id}"]')?.getAttribute("aria-rowindex") === "2"`), Boolean, 5000, "Changed desc active and drawn");
 
       // Scroll down past top in List and pick the top visible row (movedId) and its neighbour (keepId).
-      await p.evaluate(`(() => {
-        const scroller = document.querySelector('.atoms-list-grid');
-        scroller.scrollTop = 600;
-        scroller.dispatchEvent(new Event("scroll"));
-      })()`);
-      await nextFrames(p, 3);
+      await scrollAfterNewOrder(
+        p,
+        `(() => { const scroller = document.querySelector('.atoms-list-grid'); scroller.scrollTop = 600; scroller.dispatchEvent(new Event("scroll")); })()`,
+        `document.querySelector('.atoms-list-grid').scrollTop > 400`,
+      );
       const picked = await p.evaluate<{ movedId: string; keepId: string; keepTop: number; scrollBefore: number }>(`(() => {
         const scroller = document.querySelector('.atoms-list-grid');
         const headerBottom = document.querySelector('.atoms-list-header')?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top;
@@ -487,8 +503,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog.atom-phone-sheet [aria-label="Order by"] [role="radio"]')].find(r => r.textContent?.includes("Last changed"))`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.sheet')`), Boolean, 5000, "Phone order sheet closed");
       await nextFrames(p, 2);
-      await p.evaluate(`window.scrollTo({ top: 900, behavior: "instant" }); window.dispatchEvent(new Event("scroll"));`);
-      await nextFrames(p, 3);
+      await scrollAfterNewOrder(p, `window.scrollTo({ top: 900, behavior: "instant" }); window.dispatchEvent(new Event("scroll"));`, `window.scrollY > 600`);
       const phonePicked = await p.evaluate<{ movedId: string; keepId: string; keepTop: number; yBefore: number }>(`(() => {
         const barBottom = document.querySelector('.top-bar')?.getBoundingClientRect().bottom ?? 0;
         const rows = [...document.querySelectorAll('.phone-vlist [data-live-id]')].filter(r => r.getBoundingClientRect().top >= barBottom);
