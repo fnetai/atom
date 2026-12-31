@@ -5015,7 +5015,7 @@ export class PostgresKernel implements Kernel {
   }
 
   async #hasLinkWakePg(pg: TransactionSQL): Promise<boolean> {
-    const [row] = await pg<{ one: number }[]>`SELECT 1 AS one FROM link_wake WHERE atom_id = ${WAKE_RUNNING_ID} LIMIT 1`;
+    const [row] = await pg<{ one: number }[]>`SELECT 1 AS one FROM link_wake WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C" LIMIT 1`;
     return row !== undefined;
   }
 

@@ -1,6 +1,6 @@
 // GR1–GR3 (Format 18): orchestrates write-time `'link'`, `'ref'`, and `'trigger'` edge diffs,
 // Bin restore (`to_id = ''` pending carry-over + missing/kept-out targets becoming pending), and
-// Copy edge carry-over. Waking (`link_wake` runtime) belongs to `d3b`; background sweep belongs to `d4`.
+// Copy edge carry-over, and wake enqueueing (`d3b`). Background sweep and daily round belong to `d4`.
 
 import type { Atom, Id, JsonObject } from "../../../contract/model";
 import { wakeKeysOfName, type BinLinkRow, type EdgeKind } from "../../kernel/edges";

@@ -111,12 +111,10 @@ export async function runLinkWakeSlice(
     const batchIds = hasMore ? rawIds.slice(0, limit) : rawIds;
     const nextAfter = batchIds[batchIds.length - 1]!;
 
-    const [atoms, authors, existingEdges, baseCtx] = await Promise.all([
-      tx.getMany(batchIds),
-      tx.textAuthorsByIds(batchIds),
-      tx.edgesFrom(batchIds, "link"),
-      loadEligibility(tx),
-    ]);
+    const atoms = await tx.getMany(batchIds);
+    const authors = await tx.textAuthorsByIds(batchIds);
+    const existingEdges = await tx.edgesFrom(batchIds, "link");
+    const baseCtx = await loadEligibility(tx);
 
     const atomById = new Map<Id, Atom>();
     for (const a of atoms) atomById.set(a.id, a);
@@ -181,10 +179,8 @@ export async function runLinkWakeSlice(
 
     if (candidates.length > 0) {
       // Batch-load live users and (only when present) live agents + sign-in ban ID.
-      const [usersRoot, userAtoms] = await Promise.all([
-        tx.placeByUrn("users"),
-        tx.getMany([...distinctTextBy]),
-      ]);
+      const usersRoot = await tx.placeByUrn("users");
+      const userAtoms = await tx.getMany([...distinctTextBy]);
       const liveUsers = new Set<Id>();
       for (const u of userAtoms) {
         if (u.type === USER_TYPE && usersRoot !== null && u.parent_id === usersRoot.id && u.doc.off !== true) {
@@ -197,11 +193,9 @@ export async function runLinkWakeSlice(
       let agentsRootId: Id | null = null;
       let signInId: Id | null = null;
       if (distinctTextVia.size > 0) {
-        const [agentsRoot, agentAtoms, signInPlace] = await Promise.all([
-          tx.placeByUrn("agents"),
-          tx.getMany([...distinctTextVia]),
-          tx.placeByUrn("settings/sign-in"),
-        ]);
+        const agentsRoot = await tx.placeByUrn("agents");
+        const agentAtoms = await tx.getMany([...distinctTextVia]);
+        const signInPlace = await tx.placeByUrn("settings/sign-in");
         agentsRootId = agentsRoot?.id ?? null;
         signInId = signInPlace?.id ?? null;
         const folderIds = new Set<Id>();
@@ -292,12 +286,24 @@ export async function runLinkWakeSlice(
         }
         const exactRows = await tx.childrenByExactNames(exactPairs);
         const exactMap = indexPlacesByParentAndName(exactRows);
+        const exactParentsByAuthor = new Map<string, Set<Id | null>>();
+        for (const a of authorized) {
+          let ps = exactParentsByAuthor.get(a.authorKey);
+          if (ps === undefined) {
+            ps = new Set();
+            exactParentsByAuthor.set(a.authorKey, ps);
+          }
+          ps.add(a.atom.parent_id);
+          if (a.userdirId !== null) ps.add(a.userdirId);
+        }
         const visExactByAuthor = new Map<string, Set<Id>>();
         const seenExactAuthors = new Set<string>();
         for (const a of authorized) {
           if (seenExactAuthors.has(a.authorKey)) continue;
           seenExactAuthors.add(a.authorKey);
-          visExactByAuthor.set(a.authorKey, await filterVisibleCandidates(tx, a.asker, a.ctx, exactRows));
+          const ownParents = exactParentsByAuthor.get(a.authorKey)!;
+          const ownExactRows = exactRows.filter(r => ownParents.has(r.parent_id));
+          visExactByAuthor.set(a.authorKey, await filterVisibleCandidates(tx, a.asker, a.ctx, ownExactRows));
         }
 
         const resolvedByNote = new Map<Id, Id>();
@@ -346,12 +352,24 @@ export async function runLinkWakeSlice(
             }
           }
 
+          const localParentsByAuthor = new Map<string, Set<Id | null>>();
+          for (const a of needLocalFolded) {
+            let ps = localParentsByAuthor.get(a.authorKey);
+            if (ps === undefined) {
+              ps = new Set();
+              localParentsByAuthor.set(a.authorKey, ps);
+            }
+            ps.add(a.atom.parent_id);
+            if (a.userdirId !== null) ps.add(a.userdirId);
+          }
           const visLocalByAuthor = new Map<string, Set<Id>>();
           const seenLocalAuthors = new Set<string>();
           for (const a of needLocalFolded) {
             if (seenLocalAuthors.has(a.authorKey)) continue;
             seenLocalAuthors.add(a.authorKey);
-            visLocalByAuthor.set(a.authorKey, await filterVisibleCandidates(tx, a.asker, a.ctx, localAllPlaces));
+            const ownParents = localParentsByAuthor.get(a.authorKey)!;
+            const ownLocalRows = localAllPlaces.filter(r => ownParents.has(r.parent_id));
+            visLocalByAuthor.set(a.authorKey, await filterVisibleCandidates(tx, a.asker, a.ctx, ownLocalRows));
           }
 
           const baseCands = [...(localByKey.get(cur.key) ?? []), ...(ext !== null ? (localByKey.get(ext) ?? []) : [])];
@@ -536,10 +554,32 @@ export function openLinkWaker(
     running = true;
     try {
       await pause(0);
-      if (stopped) return;
-      if (!(await kernel.hasLinkWake().catch(() => false))) return;
+      let checkedOnce = false;
       while (!stopped) {
         again = false;
+        if (!checkedOnce) {
+          let has = false;
+          try {
+            has = await kernel.hasLinkWake();
+          } catch (error) {
+            if (error instanceof AtomError && error.code === "store.closed") break;
+            if (error instanceof AtomError && error.code === "store.busy") {
+              again = true;
+              await pause(BUSY_WAIT_MS);
+              continue;
+            }
+            log.error("link wake check failed", error);
+            break;
+          }
+          checkedOnce = true;
+          if (!has) {
+            if (again) {
+              checkedOnce = false;
+              continue;
+            }
+            break;
+          }
+        }
         let res: WakeSliceResult | null = null;
         try {
           res = await runLinkWakeSlice(kernel, {
@@ -558,7 +598,10 @@ export function openLinkWaker(
           break;
         }
         if (res === null) {
-          if (again) continue;
+          if (again) {
+            checkedOnce = false;
+            continue;
+          }
           break;
         }
         lastKey = res.key;

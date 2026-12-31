@@ -1,7 +1,7 @@
 // GR1–GR3 (Format 18): shared constants, eligibility checks, candidate indexing, and match selection
 // for write-time link/ref/trigger sync, waking, and background sweeps.
 
-import type { Atom, Id, JsonObject } from "../../../contract/model";
+import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import { EDGE_CAP_PER_KIND, type LinkCandidate } from "../../kernel/edges";
 import { fold, normalizeNameSep } from "../../kernel/fold";
 import type { KernelReader, Place } from "../../kernel/kernel";
@@ -94,8 +94,9 @@ export async function canWriteLinksForAtom(
   if (asker.agent !== undefined) {
     try {
       await refuseUpdate(tx, atom, undefined);
-    } catch {
-      return false;
+    } catch (error) {
+      if (error instanceof AtomError && error.code === "permission.denied") return false;
+      throw error;
     }
   }
   if (opts.precheckedPerms !== undefined) {
