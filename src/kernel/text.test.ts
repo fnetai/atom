@@ -8,10 +8,21 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AtomError, type Atom } from "../../contract/model";
+import { AtomError, type Atom, type JsonObject } from "../../contract/model";
 import { loadSnapshot, readSnapshot, type Snapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "./kernel";
-import { buildPassage, cutUtf8, extractText, projectFieldsText, TEXT_LIMIT } from "./text";
+import {
+  buildPassage,
+  cutUtf8,
+  extractText,
+  HEADING_LIMIT,
+  parseMarkdownHeadings,
+  PASSAGE_LIMIT,
+  projectFieldsText,
+  scoreTextDoc,
+  TEXT_LIMIT,
+  type SearchPath,
+} from "./text";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-text-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -624,5 +635,153 @@ describe("kernel: searchable text index and sweeps (SR4, SR5, SR7, SR12)", () =>
         try { await kernel.remove(id); } catch {}
       }
     }
+  });
+});
+
+describe("SR16: Markdown heading parser, 5-band scorer, and section-following passages", () => {
+  const mdPaths: SearchPath[] = [
+    { name: "fields", parts: ["fields"], kind: "fields" },
+    { name: "text", parts: ["text"], kind: "string" },
+  ];
+  const plainPaths: SearchPath[] = [{ name: "text", parts: ["text"], kind: "string" }];
+
+  test("parseMarkdownHeadings handles ATX headings and skips YAML front matter and fenced code blocks", () => {
+    const md = [
+      "---",
+      "# Frontmatter Not A Heading",
+      "title: Example",
+      "---",
+      "",
+      "# Title One",
+      "   ## Indented Two ##   ",
+      "    ### Four Spaces Code Not Heading",
+      "```markdown",
+      "# Backtick Fence Not Heading",
+      "```",
+      "~~~md",
+      "## Tilde Fence Not Heading",
+      "~~~",
+      "###### Level Six\tWith Tab",
+      "####### Seven Hashes Not Heading",
+      "#NoSpaceNotHeading",
+      "###   ",
+      "",
+    ].join("\n");
+    expect(parseMarkdownHeadings(md).map(h => h.text)).toEqual([
+      "Title One",
+      "Indented Two",
+      "Level Six With Tab",
+    ]);
+
+    // Front matter closing with `...` is also skipped.
+    const dotClose = "---\n# Inside Dot Close\n...\n\n## Real Heading\n\nBody text.\n";
+    expect(parseMarkdownHeadings(dotClose).map(h => h.text)).toEqual(["Real Heading"]);
+
+    // Leading UTF-8 BOM before front matter is skipped properly.
+    const bomFm = "\uFEFF---\n# Inside BOM FM\n---\n\n# After BOM\n";
+    expect(parseMarkdownHeadings(bomFm).map(h => h.text)).toEqual(["After BOM"]);
+  });
+
+  test("scoreTextDoc assigns all 5 bands plus stale band 5 and supports 1-word and prefix queries", () => {
+    const doc = (text: string, fields?: Record<string, string>): JsonObject =>
+      fields ? { name: "n.md", type: "atom.file.markdown", fields, text } : { name: "n.md", type: "atom.file.markdown", text };
+    const pad12 = "a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12";
+
+    // Band 0: consecutive phrase in Markdown heading
+    expect(scoreTextDoc(doc("# Alpha Beta\n\nUnrelated."), mdPaths, ["alpha", "beta"], true)).toBe(0);
+    // Band 0: single-word prefix (>= 3 chars) in heading
+    expect(scoreTextDoc(doc("## Telemetry Guide\n\nBody."), mdPaths, ["telem"], true)).toBe(0);
+    // Band 1: all words in one heading (not consecutive phrase)
+    expect(scoreTextDoc(doc("## Beta Notes for Alpha\n\nBody."), mdPaths, ["alpha", "beta"], true)).toBe(1);
+    // Band 2: consecutive phrase in body
+    expect(scoreTextDoc(doc("# Intro\n\nWe use alpha beta here."), mdPaths, ["alpha", "beta"], true)).toBe(2);
+    // Band 3: within 10-word window
+    expect(scoreTextDoc(doc("# Intro\n\nalpha one two three four beta."), mdPaths, ["alpha", "beta"], true)).toBe(3);
+    // Band 4: all words beyond 10-word window
+    expect(scoreTextDoc(doc(`# Intro\n\nalpha ${pad12} beta.`), mdPaths, ["alpha", "beta"], true)).toBe(4);
+    // Band 5: stale/unswept (missing word)
+    expect(scoreTextDoc(doc("# Intro\n\nOnly alpha remains."), mdPaths, ["alpha", "beta"], true)).toBe(5);
+    // `#` inside doc.fields or fenced code block or YAML front matter never scores as heading band 0/1.
+    expect(scoreTextDoc(doc("alpha beta", { note: "# alpha beta" }), mdPaths, ["alpha", "beta"], true)).toBe(2);
+    expect(scoreTextDoc(doc("```\n# alpha beta\n```\nalpha " + pad12 + " beta"), mdPaths, ["alpha", "beta"], true)).toBe(2);
+    expect(scoreTextDoc(doc("---\n# alpha beta\n---\nalpha " + pad12 + " beta"), mdPaths, ["alpha", "beta"], true)).toBe(2);
+    expect(buildPassage(doc("```\n# alpha beta\n```\nalpha " + pad12 + " beta"), mdPaths, ["alpha", "beta"], { isMarkdown: true }).heading).toBeUndefined();
+    expect(buildPassage(doc("---\n# alpha beta\n---\nalpha " + pad12 + " beta"), mdPaths, ["alpha", "beta"], { isMarkdown: true }).heading).toBeUndefined();
+    // Truncated YAML front matter at TEXT_LIMIT never treats YAML `#` comments as headings.
+    const bigFields = { pad: "a".repeat(65_500) };
+    const truncDoc = doc("---\n# YAML comment in truncated FM\n---\n# Real", bigFields);
+    expect(scoreTextDoc(truncDoc, mdPaths, ["yaml", "comment"], true)).not.toBe(0);
+    expect(scoreTextDoc(truncDoc, mdPaths, ["yaml", "comment"], true)).not.toBe(1);
+    expect(buildPassage(truncDoc, mdPaths, ["yaml", "comment"], { isMarkdown: true }).heading).toBeUndefined();
+    // Non-Markdown never treats `#` lines as headings.
+    expect(scoreTextDoc({ name: "n.txt", type: "atom.file.text", text: "# Alpha Beta\n\nBody." }, plainPaths, ["alpha", "beta"], false)).toBe(2);
+  });
+
+  test("buildPassage follows winning section, omits heading for non-Markdown/preamble/stale, and handles >160-cp heading", () => {
+    // Winning section anchor does not bleed into preceding section text.
+    const prior = "PRIOR_SECTION_MARKER ".repeat(12);
+    const md = `# Earlier\n\n${prior}\n\n## Target Section\n\nDetails about amber drift here.\n`;
+    const res = buildPassage({ name: "a.md", type: "atom.file.markdown", text: md }, mdPaths, ["amber", "drift"], { isMarkdown: true });
+    expect(res.heading).toBe("Target Section");
+    expect(res.passage.includes("PRIOR_SECTION_MARKER")).toBe(false);
+    expect(res.passage.includes("Target Section")).toBe(true);
+    expect(res.matched.length).toBe(2);
+
+    // Non-Markdown returns no heading.
+    const txtRes = buildPassage({ name: "a.txt", type: "atom.file.text", text: "# Target Section\n\nBody." }, plainPaths, ["target"], { isMarkdown: false });
+    expect(txtRes.heading).toBeUndefined();
+
+    // Preamble before first heading returns no heading.
+    const preRes = buildPassage({ name: "p.md", type: "atom.file.markdown", text: "Preamble cobalt text.\n\n## Later\n\nBody." }, mdPaths, ["cobalt"], { isMarkdown: true });
+    expect(preRes.heading).toBeUndefined();
+
+    // Stale atom returns leading 160 cp, matched: [], heading: undefined.
+    const staleRes = buildPassage({ name: "s.md", type: "atom.file.markdown", text: "## Heading\n\nWords missing." }, mdPaths, ["absent"], { isMarkdown: true });
+    expect(staleRes.heading).toBeUndefined();
+    expect(staleRes.matched).toEqual([]);
+
+    // Heading > 160 code points with matched words near the end: heading capped <= 160 cp,
+    // passage frames the late match while staying inside the heading section.
+    const filler = "intro ".repeat(34);
+    const longMd = `# Before\n\nEARLIER_MARK\n\n## ${filler}Quartz Beacon\n\nSection body.\n`;
+    const longRes = buildPassage({ name: "long.md", type: "atom.file.markdown", text: longMd }, mdPaths, ["quartz", "beacon"], { isMarkdown: true });
+    expect(longRes.heading).toBeDefined();
+    expect([...longRes.heading!].length).toBeLessThanOrEqual(HEADING_LIMIT);
+    expect([...longRes.passage].length).toBeLessThanOrEqual(PASSAGE_LIMIT);
+    expect(longRes.passage.includes("EARLIER_MARK")).toBe(false);
+    expect(longRes.passage.includes("Quartz Beacon")).toBe(true);
+    expect(longRes.matched.length).toBe(2);
+    expect(longRes.matched.map(([s, e]) => longRes.passage.slice(s, e))).toEqual(["Quartz", "Beacon"]);
+
+    // 16,000 headings under 64 KiB cap stay O(N) linear and match the short form's heading and passage.
+    const shortMany = buildPassage(
+      { name: "m.md", type: "atom.file.markdown", text: "# a\nx backup far away y z schedule end" },
+      mdPaths,
+      ["backup", "schedule"],
+      { isMarkdown: true },
+    );
+    const manyText = "# a\n".repeat(16_000) + "x backup far away y z schedule end";
+    expect(Buffer.byteLength(manyText, "utf8")).toBeLessThan(TEXT_LIMIT);
+    const manyRes = buildPassage(
+      { name: "m.md", type: "atom.file.markdown", text: manyText },
+      mdPaths,
+      ["backup", "schedule"],
+      { isMarkdown: true },
+    );
+    expect(manyRes.heading).toBe(shortMany.heading);
+    expect(manyRes.passage.endsWith("x backup far away y z schedule end")).toBe(true);
+    expect(manyRes.matched.map(([s, e]) => manyRes.passage.slice(s, e))).toEqual(["backup", "schedule"]);
+
+    // Many fenced code blocks under 64 KiB cap stay O(N) linear and never surface fake fence headings.
+    const fenceText = "```\n# fake\n```\n".repeat(4_000) + "x backup far away y z schedule end";
+    expect(Buffer.byteLength(fenceText, "utf8")).toBeLessThan(TEXT_LIMIT);
+    const fenceRes = buildPassage(
+      { name: "f.md", type: "atom.file.markdown", text: fenceText },
+      mdPaths,
+      ["backup", "schedule"],
+      { isMarkdown: true },
+    );
+    expect(fenceRes.heading).toBeUndefined();
+    expect(fenceRes.matched.map(([s, e]) => fenceRes.passage.slice(s, e))).toEqual(["backup", "schedule"]);
   });
 });

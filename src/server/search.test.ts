@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
+import { withSearchBounds } from "../kernel/search-rank";
 import type { Asker, Scope } from "./asker";
 import { guardOf } from "./secrets";
 import type { Log } from "./serve";
@@ -999,6 +1000,90 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       expect(combo.body.atoms.map((a: { id: Id }) => a.id)).not.toContain(hiddenNote);
     } finally {
       for (const id of [hiddenNote, hiddenList, hiddenFolder, insideNote, insideSub, outsideNote, rootA, role.id]) {
+        if (await kernel.get(id)) await kernel.remove(id);
+      }
+    }
+  });
+
+  test("SR16: HTTP search returns heading for Markdown matches only and shares one rankBudget across first_in", async () => {
+    const folder = (await kernel.create({ parent_id: work, doc: { name: "sr16-http-folder", type: "atom.folder" } })).id;
+    const sub = (await kernel.create({ parent_id: folder, doc: { name: "sr16-http-sub", type: "atom.folder" } })).id;
+    const md = (parent: Id, name: string, text: string) =>
+      kernel.create({
+        parent_id: parent,
+        doc: {
+          name,
+          type: "atom.file.markdown",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+    const txt = (parent: Id, name: string, text: string) =>
+      kernel.create({
+        parent_id: parent,
+        doc: {
+          name,
+          type: "atom.file.text",
+          content_type: "text/plain",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+
+    const far = "filler ".repeat(14);
+    const created: Id[] = [sub, folder];
+    try {
+      const mdHead = (await md(sub, "head.md", "## SR16 Prism Guide\n\nDetails inside.")).id;
+      created.unshift(mdHead);
+      const mdPre = (await md(folder, "pre.md", "Preamble mentioning sr16prismpre.\n\n## Later\n\nBody.")).id;
+      created.unshift(mdPre);
+      const plain = (await txt(folder, "plain.txt", "# SR16 Prism Guide\n\nPlain text.")).id;
+      created.unshift(plain);
+
+      // Markdown text hit carries heading; name hit and plain text hit omit heading.
+      clockMs += 5000;
+      const rText = await ask({ q: "sr16 prism guide", in: "text" }, as(alice));
+      expect(rText.status).toBe(200);
+      const hitMd = rText.body.atoms.find((a: { id: Id }) => a.id === mdHead);
+      const hitTxt = rText.body.atoms.find((a: { id: Id }) => a.id === plain);
+      expect(hitMd?.heading).toBe("SR16 Prism Guide");
+      expect("heading" in (hitTxt ?? {})).toBe(false);
+
+      const rName = await ask({ q: "head.md", in: "names" }, as(alice));
+      expect(rName.status).toBe(200);
+      const nameHit = rName.body.atoms.find((a: { id: Id }) => a.id === mdHead);
+      expect("heading" in (nameHit ?? {})).toBe(false);
+
+      const rPre = await ask({ q: "sr16prismpre", in: "text" }, as(alice));
+      expect(rPre.status).toBe(200);
+      const preHit = rPre.body.atoms.find((a: { id: Id }) => a.id === mdPre);
+      expect("heading" in (preHit ?? {})).toBe(false);
+
+      // first_in shares ONE rankBudget across both parts.
+      const outOld = (await md(folder, "out-old.md", "## Zircon Relay\n\nOlder heading.")).id;
+      created.unshift(outOld);
+      await Bun.sleep(2);
+      const outNew = (await md(folder, "out-new.md", `zircon ${far} relay.`)).id;
+      created.unshift(outNew);
+      await Bun.sleep(2);
+      const inHit = (await md(sub, "in-hit.md", "## Zircon Relay\n\nInside heading.")).id;
+      created.unshift(inHit);
+
+      clockMs += 5000;
+      const shared = await withSearchBounds({ rankDocsMost: 1 }, () =>
+        ask({ q: "zircon relay", in: "text", first_in: sub }, as(alice)),
+      );
+      expect(shared.status).toBe(200);
+      expect(shared.body.inside).toBe(1);
+      // Part 1 consumed the 1-doc budget, so Part 2 keeps recency order [outNew, outOld].
+      expect(shared.body.atoms.map((a: { id: Id }) => a.id)).toEqual([inHit, outNew, outOld]);
+    } finally {
+      for (const id of created) {
         if (await kernel.get(id)) await kernel.remove(id);
       }
     }

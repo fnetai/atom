@@ -1,0 +1,2 @@
+- Search inside your files now puts the best match first: your words in a heading, then as a phrase, then close together. The line shown comes from that place.
+- Your agents now also get the heading of the section where a search matched in a Markdown file.

@@ -158,6 +158,38 @@ export const EVAL_QUERIES: readonly EvalQuerySpec[] = [
   { id: "fi-11", slice: "files", q: "compact-blobs", in: "text", relevance: { "file-md-adr": 2 }, blocking: true },
   { id: "fi-12", slice: "files", q: "onboarding-guild", in: "text", relevance: { "file-md-onboarding": 2 }, blocking: true },
 
+  // ---- ranking (24: frozen SR16 slice — 16 dev + 8 holdout) ----
+  // Group A: phrase in heading (a) vs newer body-only decoys
+  { id: "rk-01", slice: "ranking", q: "lantern telemetry", in: "text", relevance: { "rk-lantern-head": 2, "rk-lantern-body-phrase": 1 }, blocking: true, holdout: false },
+  { id: "rk-02", slice: "ranking", q: "prism calibration", in: "text", relevance: { "rk-prism-head": 2, "rk-prism-body-phrase": 1 }, blocking: true, holdout: false },
+  { id: "rk-03", slice: "ranking", q: "fjord routing", in: "text", relevance: { "rk-fjord-head": 2, "rk-fjord-body-phrase": 1 }, blocking: true, holdout: false },
+  { id: "rk-04", slice: "ranking", q: "cobalt compaction", in: "text", relevance: { "rk-cobalt-head": 2 }, blocking: true, holdout: false },
+  { id: "rk-05", slice: "ranking", q: "basalt failover", in: "text", relevance: { "rk-basalt-head": 2, "rk-basalt-body-phrase": 1 }, blocking: true, holdout: true },
+  { id: "rk-06", slice: "ranking", q: "obsidian snapshot", in: "text", relevance: { "rk-obsidian-head": 2 }, blocking: true, holdout: true },
+  // Group B: all words in one heading (b) vs newer scattered-body decoys
+  { id: "rk-07", slice: "ranking", q: "spruce scheduler", in: "text", relevance: { "rk-spruce-head": 2 }, blocking: true, holdout: false },
+  { id: "rk-08", slice: "ranking", q: "quartz replication", in: "text", relevance: { "rk-quartz-head": 2 }, blocking: true, holdout: false },
+  { id: "rk-09", slice: "ranking", q: "alder checkpoint", in: "text", relevance: { "rk-alder-head": 2 }, blocking: true, holdout: false },
+  { id: "rk-10", slice: "ranking", q: "lichen quorum", in: "text", relevance: { "rk-lichen-head": 2 }, blocking: true, holdout: true },
+  // Group C: phrase in text (c) vs newer scattered-words decoys
+  { id: "rk-11", slice: "ranking", q: "tundra backfill", in: "text", relevance: { "rk-tundra-phrase": 2 }, blocking: true, holdout: false },
+  { id: "rk-12", slice: "ranking", q: "kelp throttling", in: "text", relevance: { "rk-kelp-phrase": 2 }, blocking: true, holdout: false },
+  { id: "rk-13", slice: "ranking", q: "pewter fencing", in: "text", relevance: { "rk-pewter-phrase": 2 }, blocking: true, holdout: false },
+  { id: "rk-14", slice: "ranking", q: "saffron draining", in: "text", relevance: { "rk-saffron-phrase": 2 }, blocking: true, holdout: true },
+  // Group D: proximity <= 10 words (d) vs newer far-apart decoys
+  { id: "rk-15", slice: "ranking", q: "marble leasehold", in: "text", relevance: { "rk-marble-near": 2 }, blocking: true, holdout: false },
+  { id: "rk-16", slice: "ranking", q: "verdigris watchdog", in: "text", relevance: { "rk-verdigris-near": 2 }, blocking: true, holdout: false },
+  { id: "rk-17", slice: "ranking", q: "ochre tombstone", in: "text", relevance: { "rk-ochre-near": 2 }, blocking: true, holdout: true },
+  { id: "rk-18", slice: "ranking", q: "cinnabar backoff", in: "text", relevance: { "rk-cinnabar-near": 2 }, blocking: true, holdout: true },
+  // Group E: Markdown heading traps (fenced code block & YAML front matter)
+  { id: "rk-19", slice: "ranking", q: "birch heartbeat", in: "text", relevance: { "rk-birch-real": 2 }, blocking: true, holdout: false },
+  { id: "rk-20", slice: "ranking", q: "slate watermark", in: "text", relevance: { "rk-slate-real": 2 }, blocking: true, holdout: true },
+  // Group F: recency-tie cases where newest in the same band SHOULD win
+  { id: "rk-21", slice: "ranking", q: "thistle cadence", in: "text", relevance: { "rk-thistle-new": 2, "rk-thistle-old": 1 }, blocking: true, holdout: false },
+  { id: "rk-22", slice: "ranking", q: "sorrel dispatch", in: "text", relevance: { "rk-sorrel-new": 2, "rk-sorrel-old": 1 }, blocking: true, holdout: false },
+  { id: "rk-23", slice: "ranking", q: "juniper ballast", in: "text", relevance: { "rk-juniper-new": 2, "rk-juniper-old": 1 }, blocking: true, holdout: false },
+  { id: "rk-24", slice: "ranking", q: "yarrow siphon", in: "text", relevance: { "rk-yarrow-new": 2, "rk-yarrow-old": 1 }, blocking: true, holdout: true },
+
   // ---- multilingual smoke slice (16, NON-BLOCKING regression check for SC9/SR1) ----
   { id: "ml-01", slice: "multilingual", q: "isik", in: "names", relevance: { "ml-tr-isik": 2 }, blocking: false },
   { id: "ml-02", slice: "multilingual", q: "IŞIK", in: "names", relevance: { "ml-tr-isik": 2 }, blocking: false },

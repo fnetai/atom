@@ -3,13 +3,20 @@
 // UTF-16 match ranges.
 
 import type { Json, JsonObject, MatchRange } from "../../contract/model";
-import { mapRange, mapText, mergeRanges } from "./fold";
+import { mapRange, mapText, mergeRanges, strip, wordsOf } from "./fold";
+import type { TextBand } from "./search-rank";
 
 /** SR4: maximum bytes of UTF-8 indexed as an atom's text. */
 export const TEXT_LIMIT = 64 * 1024;
 
 /** SR8: maximum code points in a returned passage, including any `…`. */
 export const PASSAGE_LIMIT = 160;
+
+/** SR16: maximum code points in a returned Markdown heading, including any `…`. */
+export const HEADING_LIMIT = 160;
+
+/** SR16: maximum word span (inclusive) qualifying for proximity band 3. */
+export const PROXIMITY_WINDOW_WORDS = 10;
 
 /** SR7, SR11: maximum words accepted in a search query. */
 export const SEARCH_WORDS_MAX = 8;
@@ -51,8 +58,138 @@ export interface SearchPath {
 
 const isObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
 const WORD_RE = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
+const ASCII_WORD_RE = /[a-z0-9]+/g;
+const IS_ASCII = /^[\x00-\x7f]*$/;
 const IS_WORD_CHAR = /[\p{L}\p{N}\p{Co}\p{M}]/u;
 const IS_MARK = /\p{General_Category=M}/u;
+
+/** SR16: parsed ATX heading inside a Markdown document's `doc.text`. */
+export interface MarkdownHeading {
+  text: string;
+  lineStart: number;
+  textStart: number;
+  lineEnd: number;
+  sectionEnd: number;
+}
+
+/**
+ * SR16: parses ATX headings (`#`..`######`) from Markdown text while strictly skipping
+ * top-of-file YAML front matter (`---`..`---`/`...`, matching `parseMarkdownFrontmatter`)
+ * and CommonMark fenced code blocks (```` ``` ```` and `~~~`).
+ */
+export function parseMarkdownHeadings(mdText: string, options?: { truncated?: boolean }): MarkdownHeading[] {
+  const len = mdText.length;
+  if (len === 0) return [];
+
+  let pos = mdText.startsWith("\uFEFF") ? 1 : 0;
+
+  // Skip YAML front matter at top of file (optional BOM already skipped).
+  if (mdText.startsWith("---\n", pos) || mdText.startsWith("---\r\n", pos)) {
+    const openLen = mdText[pos + 3] === "\r" ? 5 : 4;
+    let scan = pos + openLen;
+    let closed = false;
+    while (scan <= len) {
+      const nl = mdText.indexOf("\n", scan);
+      const lineEnd = nl === -1 ? len : nl;
+      const rawEnd = lineEnd > scan && mdText[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
+      const line = mdText.slice(scan, rawEnd);
+      if (line === "---" || line === "...") {
+        pos = nl === -1 ? len : nl + 1;
+        closed = true;
+        break;
+      }
+      if (nl === -1) break;
+      scan = nl + 1;
+    }
+    // Truncated inside front matter by TEXT_LIMIT: never treat YAML `#` comments as headings.
+    if (!closed && options?.truncated === true) return [];
+  }
+
+  const headings: MarkdownHeading[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  while (pos < len) {
+    const lineStart = pos;
+    const nl = mdText.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? len : nl;
+    const rawEnd = lineEnd > lineStart && mdText[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
+    pos = nl === -1 ? len : nl + 1;
+
+    // Count up to 3 leading spaces (4+ spaces is indented code, not a fence or ATX heading).
+    let spaces = 0;
+    let i = lineStart;
+    while (i < rawEnd && spaces < 4 && mdText[i] === " ") {
+      spaces++;
+      i++;
+    }
+    if (spaces >= 4) continue;
+
+    if (fenceChar !== "") {
+      // Check for closing fence: same char, length >= opening fenceLen, followed only by spaces/tabs.
+      let run = 0;
+      while (i + run < rawEnd && mdText[i + run] === fenceChar) run++;
+      if (run >= fenceLen) {
+        let j = i + run;
+        while (j < rawEnd && (mdText[j] === " " || mdText[j] === "\t")) j++;
+        if (j === rawEnd) {
+          fenceChar = "";
+          fenceLen = 0;
+        }
+      }
+      continue;
+    }
+
+    const ch = i < rawEnd ? mdText[i] : "";
+    if (ch === "`" || ch === "~") {
+      let run = 0;
+      while (i + run < rawEnd && mdText[i + run] === ch) run++;
+      if (run >= 3) {
+        // CommonMark: backtick fence info string cannot contain backticks.
+        const tick = ch === "~" ? -1 : mdText.indexOf("`", i + run);
+        if (ch === "~" || tick === -1 || tick >= rawEnd) {
+          fenceChar = ch;
+          fenceLen = run;
+          continue;
+        }
+      }
+      continue;
+    }
+
+    if (ch !== "#") continue;
+    let hashes = 0;
+    while (i + hashes < rawEnd && hashes <= 6 && mdText[i + hashes] === "#") hashes++;
+    if (hashes === 0 || hashes > 6) continue;
+    const afterHashes = i + hashes;
+    if (afterHashes < rawEnd && mdText[afterHashes] !== " " && mdText[afterHashes] !== "\t") continue;
+
+    // Trim leading spaces/tabs after `#` sequence.
+    let textStart = afterHashes;
+    while (textStart < rawEnd && (mdText[textStart] === " " || mdText[textStart] === "\t")) textStart++;
+    // Trim trailing spaces/tabs.
+    let textEnd = rawEnd;
+    while (textEnd > textStart && (mdText[textEnd - 1] === " " || mdText[textEnd - 1] === "\t")) textEnd--;
+    // Strip optional closing `#` sequence preceded by space/tab (or occupying the entire heading).
+    if (textEnd > textStart && mdText[textEnd - 1] === "#") {
+      let hashStart = textEnd;
+      while (hashStart > textStart && mdText[hashStart - 1] === "#") hashStart--;
+      if (hashStart === textStart || mdText[hashStart - 1] === " " || mdText[hashStart - 1] === "\t") {
+        let trimmed = hashStart;
+        while (trimmed > textStart && (mdText[trimmed - 1] === " " || mdText[trimmed - 1] === "\t")) trimmed--;
+        textEnd = trimmed;
+      }
+    }
+    if (textEnd <= textStart) continue;
+
+    const text = mdText.slice(textStart, textEnd).replace(/\t+/g, " ");
+    headings.push({ text, lineStart, textStart, lineEnd: rawEnd, sectionEnd: len });
+  }
+
+  for (let idx = 0; idx + 1 < headings.length; idx++) {
+    headings[idx]!.sectionEnd = headings[idx + 1]!.lineStart;
+  }
+  return headings;
+}
 
 /**
  * SR4, SR5: reads `doc.paths` of a single type atom, keeping only paths where SR4 allows `search`:
@@ -177,13 +314,30 @@ export function projectFieldsText(value: unknown): string {
  * non-empty fields are joined with a blank line between; capped at 64 KiB of UTF-8.
  */
 export function extractText(doc: JsonObject, paths: readonly SearchPath[]): string {
-  if (paths.length === 0) return "";
+  return extractTextWithMarkdown(doc, paths, false).raw;
+}
+
+/**
+ * SR4, SR16: extracts searchable text identically to `extractText`, and when `isMarkdown` is true
+ * also records the bounded `[mdStart, mdEnd)` slice originating from `doc.text` so heading parsing
+ * never inspects `doc.fields` or anything outside `SR4`'s 64 KiB text cap.
+ */
+export function extractTextWithMarkdown(
+  doc: JsonObject,
+  paths: readonly SearchPath[],
+  isMarkdown: boolean,
+): { raw: string; mdSlice: string; mdStart: number; mdEnd: number; mdTruncated: boolean } {
+  if (paths.length === 0) return { raw: "", mdSlice: "", mdStart: -1, mdEnd: -1, mdTruncated: false };
   const blocks: string[] = [];
+  let mdBlockIdx = -1;
   for (const path of paths) {
     const value = fieldAt(doc, path.parts);
     if (value === undefined) continue;
     if (path.kind === "string") {
-      if (typeof value === "string" && value.length > 0) blocks.push(value);
+      if (typeof value === "string" && value.length > 0) {
+        if (isMarkdown && path.name === "text" && mdBlockIdx === -1) mdBlockIdx = blocks.length;
+        blocks.push(value);
+      }
     } else if (path.kind === "fields") {
       const projected = projectFieldsText(value);
       if (projected.length > 0) blocks.push(projected);
@@ -195,8 +349,22 @@ export function extractText(doc: JsonObject, paths: readonly SearchPath[]): stri
       if (lines.length > 0) blocks.push(lines.join("\n"));
     }
   }
-  if (blocks.length === 0) return "";
-  return cutUtf8(blocks.join("\n\n"), TEXT_LIMIT);
+  if (blocks.length === 0) return { raw: "", mdSlice: "", mdStart: -1, mdEnd: -1, mdTruncated: false };
+  let mdStartRaw = -1;
+  let mdEndRaw = -1;
+  if (mdBlockIdx !== -1) {
+    let offset = 0;
+    for (let i = 0; i < mdBlockIdx; i++) offset += blocks[i]!.length + 2;
+    mdStartRaw = offset;
+    mdEndRaw = offset + blocks[mdBlockIdx]!.length;
+  }
+  const joined = blocks.join("\n\n");
+  const raw = cutUtf8(joined, TEXT_LIMIT);
+  if (mdStartRaw === -1 || mdStartRaw >= raw.length) {
+    return { raw, mdSlice: "", mdStart: -1, mdEnd: -1, mdTruncated: false };
+  }
+  const mdEnd = Math.min(mdEndRaw, raw.length);
+  return { raw, mdSlice: raw.slice(mdStartRaw, mdEnd), mdStart: mdStartRaw, mdEnd, mdTruncated: mdEnd < mdEndRaw };
 }
 
 /** SR7: formats 1..8 accent-stripped words as an FTS5 MATCH expression (last word >= 3 chars as prefix). */
@@ -293,11 +461,11 @@ function cpChar(text: string, offsets: readonly number[], cp: number): string {
   return text.slice(offsets[cp]!, offsets[cp + 1]!);
 }
 
-/** Cuts `clean` from code-point 0 to at most `PASSAGE_LIMIT` code points at a word boundary, with `…` counted. */
-function cutLeading(clean: string, offsets: readonly number[]): string {
+/** Cuts `clean` from code-point 0 to at most `maxCodePoints` code points at a word boundary, with `…` counted. */
+function cutLeading(clean: string, offsets: readonly number[], maxCodePoints = PASSAGE_LIMIT): string {
   const total = offsets.length - 1;
-  if (total <= PASSAGE_LIMIT) return clean;
-  let end = PASSAGE_LIMIT - 1; // reserve 1 code point for trailing `…`
+  if (total <= maxCodePoints) return clean;
+  let end = maxCodePoints - 1; // reserve 1 code point for trailing `…`
   // Back off from any trailing combining mark so we never split a base from its marks.
   while (end > 0 && IS_MARK.test(cpChar(clean, offsets, end))) end--;
   // Prefer snapping backward to a word boundary (non-word character) if one lies in the second half.
@@ -305,23 +473,181 @@ function cutLeading(clean: string, offsets: readonly number[]): string {
   while (snapped > 0 && IS_WORD_CHAR.test(cpChar(clean, offsets, snapped)) && IS_WORD_CHAR.test(cpChar(clean, offsets, snapped - 1))) {
     snapped--;
   }
-  if (snapped > 0 && snapped >= Math.floor(PASSAGE_LIMIT / 3)) end = snapped;
+  if (snapped > 0 && snapped >= Math.floor(maxCodePoints / 3)) end = snapped;
   while (end > 0 && clean[offsets[end - 1]!] === " ") end--;
   if (end === 0) {
-    end = PASSAGE_LIMIT - 1;
+    end = maxCodePoints - 1;
     while (end > 1 && IS_MARK.test(cpChar(clean, offsets, end))) end--;
   }
   return `${clean.slice(0, offsets[end]!)}…`;
 }
 
+/** SR16: caps a Markdown heading to `HEADING_LIMIT` code points on a single line. */
+function capHeading(text: string): string {
+  const clean = text.replace(/[\r\n\t]+/g, " ").trim();
+  const offsets = cpOffsetsOf(clean);
+  return cutLeading(clean, offsets, HEADING_LIMIT);
+}
+
+/** Matches a normalized token against query word `k` (last word >= 3 code points as prefix). */
+function wordMatchesQuery(word: string, qWords: readonly string[], k: number, lastIsPrefix: boolean): boolean {
+  const target = qWords[k]!;
+  return k === qWords.length - 1 && lastIsPrefix ? word.startsWith(target) : word === target;
+}
+
+/** Returns the starting index of the first consecutive phrase match of `qWords` in `words`, or `-1`. */
+function findPhraseStart(words: readonly string[], qWords: readonly string[], lastIsPrefix: boolean): number {
+  const qLen = qWords.length;
+  if (qLen === 0 || words.length < qLen) return -1;
+  const first = qWords[0]!;
+  const last = words.length - qLen;
+  for (let i = 0; i <= last; i++) {
+    if (qLen === 1) {
+      if (lastIsPrefix ? words[i]!.startsWith(first) : words[i] === first) return i;
+      continue;
+    }
+    if (words[i] !== first) continue;
+    let ok = true;
+    for (let k = 1; k < qLen; k++) {
+      if (!wordMatchesQuery(words[i + k]!, qWords, k, lastIsPrefix)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+/** Finds whether `words` contains every query word (order-independent), plus the shortest window. */
+function findAllWordsSpan(
+  words: readonly string[],
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+): { firstStart: number; firstEnd: number; bestStart: number; bestEnd: number; bestLen: number } | null {
+  const qLen = qWords.length;
+  if (qLen === 0 || words.length === 0) return null;
+  const lastSeen = new Array<number>(qLen).fill(-1);
+  let seenCount = 0;
+  let firstStart = -1;
+  let firstEnd = -1;
+  let bestStart = -1;
+  let bestEnd = -1;
+  let bestLen = Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    let updated = false;
+    for (let k = 0; k < qLen; k++) {
+      if (wordMatchesQuery(w, qWords, k, lastIsPrefix)) {
+        if (lastSeen[k] === -1) seenCount++;
+        lastSeen[k] = i;
+        updated = true;
+      }
+    }
+    if (updated && seenCount === qLen) {
+      let lo = i;
+      for (let k = 0; k < qLen; k++) {
+        if (lastSeen[k]! < lo) lo = lastSeen[k]!;
+      }
+      if (firstStart === -1) {
+        firstStart = lo;
+        firstEnd = i;
+      }
+      const winLen = i - lo + 1;
+      if (winLen < bestLen) {
+        bestLen = winLen;
+        bestStart = lo;
+        bestEnd = i;
+      }
+    }
+  }
+  return firstStart === -1 ? null : { firstStart, firstEnd, bestStart, bestEnd, bestLen };
+}
+
 /**
- * SR8: builds a passage of at most 160 code points (`…` counted) from `doc`'s SR4 text around
- * the first place holding every word of `qWords`, cut at words, with UTF-16 `matched` ranges in
- * the returned passage. When today's text no longer holds every word (stale, unswept atom),
- * returns its first 160 code points with `matched: []`.
+ * SR16: fast caller-safe local 5-band scorer (zero `mapText` allocations):
+ * - `0`: all query words as a consecutive phrase in one Markdown heading
+ * - `1`: all query words in one Markdown heading
+ * - `2`: all query words as a consecutive phrase in text
+ * - `3`: all query words within a `PROXIMITY_WINDOW_WORDS` (10) word window
+ * - `4`: all query words somewhere in text
+ * - `5`: stale/unswept (missing at least one query word in today's text)
  */
-export function buildPassage(doc: JsonObject, paths: readonly SearchPath[], qWords: readonly string[]): { passage: string; matched: MatchRange[] } {
-  const raw = extractText(doc, paths);
+export function scoreTextDoc(
+  doc: JsonObject,
+  paths: readonly SearchPath[],
+  qWords: readonly string[],
+  isMarkdown: boolean,
+): TextBand {
+  if (qWords.length === 0) return 4;
+  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const { raw, mdSlice, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
+  if (raw.length === 0) return 5;
+
+  if (isMarkdown && mdSlice.length > 0) {
+    const headings = parseMarkdownHeadings(mdSlice, { truncated: mdTruncated });
+    let anyAllInHeading = false;
+    for (const h of headings) {
+      const hWords = IS_ASCII.test(h.text) ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(h.text));
+      if (findPhraseStart(hWords, qWords, lastIsPrefix) !== -1) return 0;
+      if (!anyAllInHeading && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix) !== null) {
+        anyAllInHeading = true;
+      }
+    }
+    if (anyAllInHeading) return 1;
+  }
+
+  const bodyWords = IS_ASCII.test(raw) ? (raw.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(raw));
+  if (findPhraseStart(bodyWords, qWords, lastIsPrefix) !== -1) return 2;
+  const span = findAllWordsSpan(bodyWords, qWords, lastIsPrefix);
+  if (span === null) return 5;
+  return span.bestLen <= PROXIMITY_WINDOW_WORDS ? 3 : 4;
+}
+
+/**
+ * SR8, SR16: builds a monotonically advancing `raw -> clean` offset mapper for
+ * `raw.replace(/[\r\n\t]+/g, " ")` so mapping all Markdown headings in `buildPassage`
+ * runs in a single O(N) linear pass (never rescanning from offset 0 per heading).
+ */
+function makeRawToCleanMapper(raw: string): (rawOffset: number) => number {
+  let rawCursor = 0;
+  let cleanCursor = 0;
+  const limitAll = raw.length;
+  return (rawOffset: number): number => {
+    const limit = Math.min(rawOffset, limitAll);
+    while (rawCursor < limit) {
+      const code = raw.charCodeAt(rawCursor);
+      if (code === 13 || code === 10 || code === 9) {
+        while (rawCursor < limitAll) {
+          const c = raw.charCodeAt(rawCursor);
+          if (c !== 13 && c !== 10 && c !== 9) break;
+          rawCursor++;
+        }
+        cleanCursor += 1;
+      } else {
+        cleanCursor += 1;
+        rawCursor += 1;
+      }
+    }
+    return cleanCursor;
+  };
+}
+
+/**
+ * SR8, SR16: builds a passage of at most 160 code points (`…` counted) from `doc`'s SR4 text
+ * around the winning section or span (`SR16`), cut at words, with UTF-16 `matched` ranges in
+ * the returned passage and optional `heading` (Markdown only, capped at 160 code points).
+ * When today's text no longer holds every word (stale, unswept atom), returns its first 160
+ * code points with `matched: []` and no `heading`.
+ */
+export function buildPassage(
+  doc: JsonObject,
+  paths: readonly SearchPath[],
+  qWords: readonly string[],
+  options?: { isMarkdown?: boolean },
+): { passage: string; matched: MatchRange[]; heading?: string } {
+  const isMarkdown = options?.isMarkdown === true;
+  const { raw, mdSlice, mdStart, mdEnd, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
   // Collapse line breaks and tabs to single spaces so passages read cleanly without double spaces or MK13 newline glyphs.
   const clean = raw.replace(/[\r\n\t]+/g, " ");
   const offsets = cpOffsetsOf(clean);
@@ -330,60 +656,184 @@ export function buildPassage(doc: JsonObject, paths: readonly SearchPath[], qWor
   }
 
   const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
-  const termMatches = (word: string, k: number): boolean => {
-    const target = qWords[k]!;
-    return k === qWords.length - 1 && lastIsPrefix ? word.startsWith(target) : word === target;
-  };
 
-  const mapped = mapText(clean, true);
+  // Tokenize `clean` (fast ASCII path when pure ASCII; full `mapText` otherwise).
   interface Tok {
     word: string;
     uStart: number;
     uEnd: number;
   }
   const tokens: Tok[] = [];
-  for (const m of mapped.text.matchAll(WORD_RE)) {
-    const fStart = m.index!;
-    const fEnd = fStart + m[0].length;
-    const range = mapRange(mapped, fStart, fEnd);
-    if (range !== null) tokens.push({ word: m[0], uStart: range[0], uEnd: range[1] });
-  }
-
-  // Find the first place in the text where every query word has appeared.
-  const lastSeen = new Array<number>(qWords.length).fill(-1);
-  let seenCount = 0;
-  let winStart = -1;
-  let winEnd = -1;
-  for (let i = 0; i < tokens.length; i++) {
-    const word = tokens[i]!.word;
-    for (let k = 0; k < qWords.length; k++) {
-      if (termMatches(word, k)) {
-        if (lastSeen[k] === -1) seenCount++;
-        lastSeen[k] = i;
+  const words: string[] = [];
+  if (IS_ASCII.test(clean)) {
+    const lower = clean.toLowerCase();
+    for (const m of lower.matchAll(ASCII_WORD_RE)) {
+      tokens.push({ word: m[0], uStart: m.index!, uEnd: m.index! + m[0].length });
+      words.push(m[0]);
+    }
+  } else {
+    const mapped = mapText(clean, true);
+    for (const m of mapped.text.matchAll(WORD_RE)) {
+      const fStart = m.index!;
+      const fEnd = fStart + m[0].length;
+      const range = mapRange(mapped, fStart, fEnd);
+      if (range !== null) {
+        tokens.push({ word: m[0], uStart: range[0], uEnd: range[1] });
+        words.push(m[0]);
       }
     }
-    if (seenCount === qWords.length) {
-      winStart = Math.min(...lastSeen);
-      winEnd = Math.max(...lastSeen);
-      break;
+  }
+
+  let anchorHeading: MarkdownHeading | null = null;
+  let winHeadingText: string | undefined;
+  let winStart = -1;
+  let winEnd = -1;
+  let anchorAtStart = false;
+
+  const mdHeadings = isMarkdown && mdSlice.length > 0 ? parseMarkdownHeadings(mdSlice, { truncated: mdTruncated }) : [];
+
+  // 1. Check Markdown headings first (bands 0 and 1).
+  if (mdHeadings.length > 0) {
+    let bestAllHeading: MarkdownHeading | null = null;
+    for (const h of mdHeadings) {
+      const hWords = wordsOf(strip(h.text));
+      if (findPhraseStart(hWords, qWords, lastIsPrefix) !== -1) {
+        anchorHeading = h;
+        winHeadingText = capHeading(h.text);
+        anchorAtStart = true;
+        break;
+      }
+      if (bestAllHeading === null && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix) !== null) {
+        bestAllHeading = h;
+      }
+    }
+    if (anchorHeading === null && bestAllHeading !== null) {
+      anchorHeading = bestAllHeading;
+      winHeadingText = capHeading(bestAllHeading.text);
+      anchorAtStart = true;
     }
   }
 
-  // Stale atom (SR8): today's text no longer holds every word of q.
-  if (winStart === -1) {
-    return { passage: cutLeading(clean, offsets), matched: [] };
+  // 2. Otherwise select winning span in `clean` (bands 2, 3, 4).
+  if (!anchorAtStart) {
+    const phraseIdx = findPhraseStart(words, qWords, lastIsPrefix);
+    if (phraseIdx !== -1) {
+      winStart = phraseIdx;
+      winEnd = phraseIdx + qWords.length - 1;
+    } else {
+      const span = findAllWordsSpan(words, qWords, lastIsPrefix);
+      if (span === null) {
+        // Stale atom (SR8): today's text no longer holds every word of q.
+        return { passage: cutLeading(clean, offsets), matched: [] };
+      }
+      if (span.bestLen <= PROXIMITY_WINDOW_WORDS) {
+        winStart = span.bestStart;
+        winEnd = span.bestEnd;
+      } else {
+        winStart = span.firstStart;
+        winEnd = span.firstEnd;
+      }
+    }
+  }
+
+  // Compute clean UTF-16 floor for enclosing heading in a single linear pass (never rescanning from 0).
+  let sectionFloorCp = 0;
+  const toClean = makeRawToCleanMapper(raw);
+  if (anchorAtStart && anchorHeading !== null) {
+    const hCleanStart = toClean(mdStart + anchorHeading.lineStart);
+    sectionFloorCp = cpIndexAt(offsets, hCleanStart);
+    const hCleanTextStart = toClean(mdStart + anchorHeading.textStart);
+    const hCleanEnd = toClean(mdStart + anchorHeading.lineEnd);
+    const hTokIdx: number[] = [];
+    const hTokWords: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok.uStart >= hCleanTextStart && tok.uEnd <= hCleanEnd) {
+        hTokIdx.push(i);
+        hTokWords.push(tok.word);
+      }
+    }
+    const hPhrase = findPhraseStart(hTokWords, qWords, lastIsPrefix);
+    let localStart = -1;
+    let localEnd = -1;
+    if (hPhrase !== -1) {
+      localStart = hPhrase;
+      localEnd = hPhrase + qWords.length - 1;
+    } else {
+      const hSpan = findAllWordsSpan(hTokWords, qWords, lastIsPrefix);
+      if (hSpan !== null) {
+        localStart = hSpan.bestStart;
+        localEnd = hSpan.bestEnd;
+      }
+    }
+    if (localStart !== -1 && localEnd !== -1) {
+      const matchEndCp = cpIndexAt(offsets, tokens[hTokIdx[localEnd]!]!.uEnd);
+      if (matchEndCp > sectionFloorCp + PASSAGE_LIMIT - 2) {
+        // Heading > PASSAGE_LIMIT with late matched words: frame around the matched tokens, clamped >= sectionFloorCp.
+        anchorAtStart = false;
+        winStart = hTokIdx[localStart]!;
+        winEnd = hTokIdx[localEnd]!;
+      }
+    }
+  } else if (mdHeadings.length > 0 && winStart !== -1) {
+    const mdCleanStart = toClean(mdStart);
+    const tokCleanStart = tokens[winStart]!.uStart;
+    if (tokCleanStart >= mdCleanStart) {
+      let enclosing: MarkdownHeading | null = null;
+      let enclosingCleanStart = -1;
+      for (const h of mdHeadings) {
+        const hCleanStart = toClean(mdStart + h.lineStart);
+        if (hCleanStart <= tokCleanStart) {
+          enclosing = h;
+          enclosingCleanStart = hCleanStart;
+        } else {
+          break;
+        }
+      }
+      const mdCleanEnd = toClean(mdEnd);
+      if (tokCleanStart < mdCleanEnd && enclosing !== null) {
+        winHeadingText = capHeading(enclosing.text);
+        sectionFloorCp = cpIndexAt(offsets, enclosingCleanStart);
+      }
+    }
   }
 
   const total = offsets.length - 1;
   let passage: string;
-  if (total <= PASSAGE_LIMIT) {
+  if (!anchorAtStart && total <= PASSAGE_LIMIT) {
     passage = clean;
+  } else if (anchorAtStart) {
+    // Anchor directly at the winning heading line (never backing up into the prior section).
+    const startCp = sectionFloorCp;
+    const prefixEllipsis = startCp > 0;
+    const roomAfterPrefix = PASSAGE_LIMIT - (prefixEllipsis ? 1 : 0);
+    if (total - startCp <= roomAfterPrefix) {
+      passage = `${prefixEllipsis ? "…" : ""}${clean.slice(offsets[startCp]!)}`;
+    } else {
+      let endCp = startCp + roomAfterPrefix - 1;
+      while (endCp > startCp && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
+      let snapped = endCp;
+      while (
+        snapped > startCp &&
+        IS_WORD_CHAR.test(cpChar(clean, offsets, snapped)) &&
+        IS_WORD_CHAR.test(cpChar(clean, offsets, snapped - 1))
+      ) {
+        snapped--;
+      }
+      if (snapped > startCp && snapped >= startCp + Math.floor(roomAfterPrefix / 2)) endCp = snapped;
+      while (endCp > startCp && clean[offsets[endCp - 1]!] === " ") endCp--;
+      if (endCp <= startCp) {
+        endCp = startCp + roomAfterPrefix - 1;
+        while (endCp > startCp + 1 && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
+      }
+      passage = `${prefixEllipsis ? "…" : ""}${clean.slice(offsets[startCp]!, offsets[endCp]!)}…`;
+    }
   } else {
     const tStartCp = cpIndexAt(offsets, tokens[winStart]!.uStart);
     const tEndCp = cpIndexAt(offsets, tokens[winEnd]!.uEnd);
     const span = tEndCp - tStartCp;
 
-    // Choose start code point with ~35 code points of leading context (or 0 if near the beginning).
+    // Choose start code point with ~35 code points of leading context (clamped to >= sectionFloorCp).
     let startCp: number;
     if (tStartCp <= 40 && tEndCp <= PASSAGE_LIMIT - 1) {
       startCp = 0;
@@ -392,6 +842,9 @@ export function buildPassage(doc: JsonObject, paths: readonly SearchPath[], qWor
       startCp = Math.max(0, tStartCp - lead);
     } else {
       startCp = Math.max(0, tStartCp - 20);
+    }
+    if (sectionFloorCp > startCp && sectionFloorCp <= tStartCp) {
+      startCp = sectionFloorCp;
     }
 
     if (startCp > 0) {
@@ -458,5 +911,9 @@ export function buildPassage(doc: JsonObject, paths: readonly SearchPath[], qWor
     }
   }
 
-  return { passage, matched: mergeRanges(ranges) };
+  return {
+    passage,
+    matched: mergeRanges(ranges),
+    ...(winHeadingText !== undefined ? { heading: winHeadingText } : {}),
+  };
 }

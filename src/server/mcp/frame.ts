@@ -212,7 +212,14 @@ export function frameListPayload(
   extra: { next?: string | null; inside?: number; inside_more?: boolean; more?: boolean },
   limitBytes = LIST_LIMIT_BYTES,
 ): TruncatedListPayload {
-  const sanitized = items.map(item => sanitizeStructured(item) as Record<string, unknown>);
+  const sanitized = items.map(item => {
+    const base = sanitizeStructured(item) as Record<string, unknown>;
+    if (typeof base.heading === "string") {
+      // SR16, MC9: sanitize `heading` once with single-line `mcpShown` (same control/BiDi/Tag handling as names).
+      base.heading = mcpShown((item as Record<string, unknown>).heading as string);
+    }
+    return base;
+  });
   const full: TruncatedListPayload = { atoms: sanitized, ...extra };
   const totalBytes = Buffer.byteLength(mcpJsonStringify(full), "utf8");
   if (totalBytes <= limitBytes) return full;
@@ -257,6 +264,7 @@ export function frameListPayload(
       type: item.type,
       ...(item.found !== undefined ? { found: item.found } : {}),
       ...(item.matched !== undefined ? { matched: item.matched } : {}),
+      ...(typeof item.heading === "string" ? { heading: sliceUtf8Safe(item.heading, 255) } : {}),
       ...(typeof item.passage === "string" ? { passage: sliceUtf8Safe(item.passage, 512) } : {}),
       ...(Array.isArray(item.path) ? { path: item.path } : {}),
       ...(Array.isArray(item.names) ? { names: item.names } : {}),

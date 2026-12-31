@@ -115,6 +115,7 @@ import {
 import {
   classifyNameMatch,
   compareNameHits,
+  compareRankedTextHits,
   compareTextHits,
   drawSearchBudget,
   FILTERED_OUT_MOST,
@@ -125,19 +126,23 @@ import {
   nearWordIn,
   parseStrictIsoTimestamp,
   PLACES_MOST,
+  RANK_BYTES_MOST,
+  RANK_DOCS_MOST,
   recordSearchWork,
   ROOTS_MATCHES_MOST,
   searchBounds,
   subtractPathSpans,
   type NameTier,
+  type TextBand,
 } from "./search-rank";
-export { FILTERED_OUT_MOST, MATCHES_MOST, matchInName, matchNearInName, PLACES_MOST, ROOTS_MATCHES_MOST };
+export { FILTERED_OUT_MOST, MATCHES_MOST, matchInName, matchNearInName, PLACES_MOST, RANK_BYTES_MOST, RANK_DOCS_MOST, ROOTS_MATCHES_MOST };
 import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
 import {
   extractText,
   fingerprintOfPaths,
   ftsQueryOfWords,
   isNonSearchableBuiltinTypeUrn,
+  scoreTextDoc,
   SEARCH_WORDS_MAX,
   searchPathsOfTypeAtom,
   SWEEP_ATOMS_LIMIT,
@@ -335,10 +340,17 @@ export type FindPlace =
   | { readonly outside: Id; readonly places?: readonly Id[]; readonly exact?: boolean }
   | { readonly places: readonly Id[]; readonly exact?: boolean };
 
-/** SR15: internal strict filters for `findAs` (never on `Model.findAs`). */
+/** SR11, SR16: mutable doc/byte budget shared across both parts of `first_in` (never doubled). */
+export interface FindRankBudget {
+  docsLeft: number;
+  bytesLeft: number;
+}
+
+/** SR15, SR16: internal strict filters and ranking budget for `findAs` (never on `Model.findAs`). */
 export interface FindFilters {
   readonly type?: string;
   readonly updatedSince?: string;
+  readonly rankBudget?: FindRankBudget;
 }
 
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
@@ -759,6 +771,7 @@ export const STATEMENTS = {
   // SR13: two-statement text lookup for places and small-folder `first_in` searches so the
   // asker's text rows are always read before walking the word index.
   atomTextRowsByIds: "select id, row from atom_text_row where id in (select value from json_each($ids))",
+  docBytesByIds: "select id, octet_length(doc) as bytes from atom where id in (select value from json_each($ids))",
   findTextByRows:
     "select value as row from json_each($rows) where +value in (select rowid from atom_text where atom_text match $q) order by value desc limit $n",
   nameIndex: "select value from store where name = 'name_index'",
@@ -3589,6 +3602,55 @@ export class SqliteKernel implements Kernel {
     const filteredOutMost = searchBounds.filteredOutMost;
     let filteredOut = 0;
 
+    // SR16: caller-safe local text ranking budget (shared across both parts of `first_in`).
+    const rankBudget: FindRankBudget = filters?.rankBudget ?? {
+      docsLeft: searchBounds.rankDocsMost,
+      bytesLeft: searchBounds.rankBytesMost,
+    };
+    const loadedRows = new Map<Id, Row>();
+    const pathsCache = new Map<string, SearchPath[]>();
+    const searchPathsCached = (typeName: string): SearchPath[] => {
+      let cached = pathsCache.get(typeName);
+      if (cached === undefined) {
+        cached = this.#searchPathsOf(typeName);
+        pathsCache.set(typeName, cached);
+      }
+      return cached;
+    };
+    const rankTextRows = (rows: (Place & { updated_at: string })[]): (Place & { updated_at: string })[] => {
+      if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
+      const candCount = Math.min(rows.length, rankBudget.docsLeft);
+      const cand = rows.slice(0, candCount);
+      const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
+        $ids: JSON.stringify(cand.map(r => r.id)),
+      });
+      const bytesById = new Map<Id, number>();
+      for (const br of byteRows) bytesById.set(br.id, br.bytes);
+
+      const scored: Array<{ row: Place & { updated_at: string }; band: TextBand; id: string; path: string; name: string; updated_at: string }> = [];
+      let consumed = 0;
+      for (const row of cand) {
+        const bytes = bytesById.get(row.id);
+        if (bytes === undefined) {
+          consumed += 1;
+          continue;
+        }
+        if (rankBudget.docsLeft <= 0 || bytes > rankBudget.bytesLeft) break;
+        consumed += 1;
+        const rawRow = this.#get.get(row.id);
+        if (!rawRow) continue;
+        loadedRows.set(row.id, rawRow);
+        rankBudget.docsLeft -= 1;
+        rankBudget.bytesLeft -= bytes;
+        const parsed = JSON.parse(rawRow.doc) as JsonObject;
+        const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown");
+        scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
+      }
+      if (scored.length === 0) return rows;
+      scored.sort((a, b) => compareRankedTextHits(a, b, own));
+      return [...scored.map(s => s.row), ...rows.slice(consumed)];
+    };
+
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
       const byId = new Map<Id, Place & { updated_at: string }>();
       for (const row of candidates) byId.set(row.id, row);
@@ -3650,14 +3712,21 @@ export class SqliteKernel implements Kernel {
               if (row) these.push(row);
             }
             these.sort(compareTextTier);
+            const needText = most + 1 - found.length;
+            const textCollectCap = found.length >= most ? needText : Math.max(needText, rankBudget.docsLeft);
+            const textVisible: (Place & { updated_at: string })[] = [];
             for (const row of these) {
               taken.add(row.id);
               if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
               if (await visible(row)) {
-                if (matchesFilters(row)) found.push({ place: row, found: "text", matched: [] });
+                if (matchesFilters(row)) textVisible.push(row);
                 else if (hasFilters && ++filteredOut >= filteredOutMost) break;
               }
-              if (found.length > most) break;
+              if (textVisible.length >= textCollectCap) break;
+            }
+            const orderedText = found.length >= most ? textVisible : rankTextRows(textVisible);
+            for (const row of orderedText) {
+              found.push({ place: row, found: "text", matched: [] });
             }
           }
         }
@@ -3688,7 +3757,7 @@ export class SqliteKernel implements Kernel {
 
       const qNearChars = nearEligible ? [...strippedQ] : [];
       const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
-        ...toAtom(this.#get.get(hit.place.id)!),
+        ...toAtom(loadedRows.get(hit.place.id) ?? this.#get.get(hit.place.id)!),
         found: hit.found,
         matched:
           hit.found === "name"
@@ -3916,12 +3985,13 @@ export class SqliteKernel implements Kernel {
       }
     }
 
-    // 2. SR7 + SR3: text word index (unless `in === "names"`), newest written first.
+    // 2. SR7 + SR3 + SR16: text word index (unless `in === "names"`), ranked by local bands within SR16 budget.
     if (within !== "names" && qWords.length > 0 && going()) {
       const these: PlaceSeenRow[] = [];
       await run(sqliteSearchSql.text(ftsQueryOfWords(qWords)), row => takeFiltered(row, these));
       these.sort(compareTextTier);
-      for (const row of these) found.push({ place: row, found: "text", matched: [] });
+      const orderedText = found.length >= most ? these : rankTextRows(these);
+      for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
     }
 
     // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
@@ -3942,7 +4012,7 @@ export class SqliteKernel implements Kernel {
 
     const qNearChars = nearEligible ? [...strippedQ] : [];
     const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
-      ...toAtom(this.#get.get(hit.place.id)!),
+      ...toAtom(loadedRows.get(hit.place.id) ?? this.#get.get(hit.place.id)!),
       found: hit.found,
       matched:
         hit.found === "name"

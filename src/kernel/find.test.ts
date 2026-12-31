@@ -1342,4 +1342,126 @@ describe("SR14 multi-place findAs (SQLite)", () => {
       rmSync(file, { force: true });
     }
   });
+
+  test("SR16: 5-band order, own-dir weak band vs elsewhere heading phrase, doc/byte caps, shared first_in budget, and hidden invariance", async () => {
+    const file = join(folder, "sr16-ranking.sqlite");
+    const k = await Kernel.open(file, { unindexed: UNINDEXED });
+    try {
+      await loadSnapshot(asModel(k), await readSnapshot(join(import.meta.dir, "..", "..", "seed", "system.yaml")));
+      const urn = async (name: string) => (await k.byUrn(name))!.id;
+      const alice = (await k.create({ parent_id: await urn("users"), doc: { name: "alice-sr16@example.com", type: "atom.user" } })).id;
+      const bob = (await k.create({ parent_id: await urn("users"), doc: { name: "bob-sr16@example.com", type: "atom.user" } })).id;
+      const ownDir = (await k.create({ parent_id: await urn("userdirs"), doc: { name: alice, type: "atom.user.directory" } })).id;
+      const shared = (await k.create({ parent_id: null, doc: { name: "sr16-shared", type: "atom.folder" } })).id;
+      const hiddenDir = (await k.create({ parent_id: null, doc: { name: "sr16-hidden", type: "atom.folder" } })).id;
+      const role = (await k.create({ parent_id: await urn("roles"), doc: { name: "sr16-reader", type: "atom.role" } })).id;
+      await k.create({ parent_id: role, doc: { name: await urn("permission/atom.get"), type: "atom.role.permission" } });
+      await k.create({ parent_id: role, doc: { name: await urn("permission/atom.list"), type: "atom.role.permission" } });
+      for (const target of [ownDir, shared]) {
+        const list = (await k.create({ parent_id: await urn("rbac"), doc: { name: target, type: "atom.rbac" } })).id;
+        await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: role } });
+      }
+      const hiddenList = (await k.create({ parent_id: await urn("rbac"), doc: { name: hiddenDir, type: "atom.rbac" } })).id;
+      await k.create({ parent_id: hiddenList, doc: { name: bob, type: "atom.rbac.user", role_id: role } });
+
+      const md = (parent: string, name: string, text: string) =>
+        k.create({
+          parent_id: parent,
+          doc: {
+            name,
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(text, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+            text,
+          },
+        });
+      const tick = async () => { await Bun.sleep(2); };
+      const far = "pad ".repeat(14);
+
+      // 1. All 5 bands override recency: oldest is band 0, newest is band 4.
+      const b0 = (await md(shared, "b0.md", "## Velvet Sonar\n\nBody.")).id;
+      await tick();
+      const b1 = (await md(shared, "b1.md", "## Sonar Notes for Velvet\n\nBody.")).id;
+      await tick();
+      const b2 = (await md(shared, "b2.md", "Paragraph mentioning velvet sonar inline.")).id;
+      await tick();
+      const b3 = (await md(shared, "b3.md", "velvet one two three sonar.")).id;
+      await tick();
+      const b4 = (await md(shared, "b4.md", `velvet ${far} sonar.`)).id;
+
+      const bandsRes = await k.findAs(alice, "atom.get", "velvet sonar", 10, undefined, ownDir, "text");
+      expect(bandsRes.atoms.map(a => a.id)).toEqual([b0, b1, b2, b3, b4]);
+
+      // 2. SR3 own directory + weak band (4) beats elsewhere + phrase in heading (0).
+      const ownWeak = (await md(ownDir, "own-weak.md", `velvet ${far} sonar.`)).id;
+      const ownRes = await k.findAs(alice, "atom.get", "velvet sonar", 10, undefined, ownDir, "text");
+      expect(ownRes.atoms.map(a => a.id)).toEqual([ownWeak, b0, b1, b2, b3, b4]);
+
+      // 3. rankDocsMost cap: scored prefix reordered by band, unscored tail in recency order.
+      const cap1 = (await md(shared, "c1.md", "## Copper Gyro\n\nBody.")).id;
+      await tick();
+      const cap2 = (await md(shared, "c2.md", `copper ${far} gyro.`)).id;
+      await tick();
+      const cap3 = (await md(shared, "c3.md", "## Copper Gyro\n\nNewer heading.")).id;
+      await tick();
+      const cap4 = (await md(shared, "c4.md", `copper ${far} gyro newer.`)).id;
+      // With rankDocsMost: 2, only newest 2 (cap4=band4, cap3=band0) are scored -> [cap3, cap4],
+      // then unscored tail (cap2, cap1) follows in recency order!
+      const capped = await withSearchBounds({ rankDocsMost: 2 }, () =>
+        k.findAs(alice, "atom.get", "copper gyro", 10, undefined, ownDir, "text"),
+      );
+      expect(capped.atoms.map(a => a.id)).toEqual([cap3, cap4, cap2, cap1]);
+      expect(capped.more).toBe(false);
+      // Same rankDocsMost: 2 check on the index road (`placesMost: 0`).
+      const cappedIdx = await withSearchBounds({ placesMost: 0, rankDocsMost: 2 }, () =>
+        k.findAs(alice, "atom.get", "copper gyro", 10, undefined, ownDir, "text"),
+      );
+      expect(cappedIdx.atoms.map(a => a.id)).toEqual([cap3, cap4, cap2, cap1]);
+      expect(cappedIdx.more).toBe(false);
+
+      // 4. rankBytesMost stops immediately at the first oversized candidate (never skips to score smaller ones).
+      const sOld = (await md(shared, "s-old.md", "## Amber Plume\n\nSmall heading.")).id;
+      await tick();
+      const sMid = (await md(shared, "s-mid.md", `amber ${far} plume ${"x".repeat(4000)}`)).id;
+      await tick();
+      const sNew = (await md(shared, "s-new.md", `amber ${far} plume.`)).id;
+      const smallBytes = Buffer.byteLength(JSON.stringify((await k.get(sNew))!.doc), "utf8");
+      const byteCapped = await withSearchBounds({ rankBytesMost: smallBytes + 10 }, () =>
+        k.findAs(alice, "atom.get", "amber plume", 10, undefined, ownDir, "text"),
+      );
+      // sNew fits (scored band 4), sMid exceeds remaining bytes -> STOP (sOld is NOT scored).
+      expect(byteCapped.atoms.map(a => a.id)).toEqual([sNew, sMid, sOld]);
+
+      // 5. Shared rankBudget across first_in (`under` + `outside`): never doubles budget.
+      const sub = (await k.create({ parent_id: shared, doc: { name: "sr16-sub", type: "atom.folder" } })).id;
+      await md(sub, "in-1.md", "## Mica Valve\n\nInside.");
+      await tick();
+      const outOld = (await md(shared, "out-old.md", "## Mica Valve\n\nOutside old heading.")).id;
+      await tick();
+      const outNew = (await md(shared, "out-new.md", `mica ${far} valve.`)).id;
+      const budget = { docsLeft: 1, bytesLeft: 1024 * 1024 };
+      const insideRes = await k.findAs(alice, "atom.get", "mica valve", 10, undefined, ownDir, "text", { under: sub }, { rankBudget: budget });
+      expect(insideRes.atoms).toHaveLength(1);
+      expect(budget.docsLeft).toBe(0);
+      const outsideRes = await k.findAs(alice, "atom.get", "mica valve", 10, undefined, ownDir, "text", { outside: sub }, { rankBudget: budget });
+      // Budget exhausted by part 1 -> part 2 stays in recency order [outNew, outOld].
+      expect(outsideRes.atoms.map(a => a.id)).toEqual([outNew, outOld]);
+
+      // 6. Hidden-atom invariance of order and `more` within PLACES_MOST.
+      const before = await k.findAs(alice, "atom.get", "velvet sonar", 3, undefined, ownDir, "text");
+      const hid = (await md(hiddenDir, "hid-velvet.md", "# Velvet Sonar\n\nHidden heading.")).id;
+      const withHid = await k.findAs(alice, "atom.get", "velvet sonar", 3, undefined, ownDir, "text");
+      await k.remove(hid);
+      const after = await k.findAs(alice, "atom.get", "velvet sonar", 3, undefined, ownDir, "text");
+      expect(withHid.atoms.map(a => a.id)).toEqual(before.atoms.map(a => a.id));
+      expect(withHid.more).toBe(before.more);
+      expect(after.atoms.map(a => a.id)).toEqual(before.atoms.map(a => a.id));
+      expect(after.more).toBe(before.more);
+    } finally {
+      await k.close();
+      rmSync(file, { force: true });
+    }
+  });
 });

@@ -78,7 +78,7 @@ queries:
 Cursor) and remote agent clients speaking the Model Context Protocol directly to an Atom, with
 the same permission model and security boundaries as the REST API.
 
-Atom already has a clean HTTP API (`/api/v1`), a search engine (`SR1` to `SR15`), a live
+Atom already has a clean HTTP API (`/api/v1`), a search engine (`SR1` to `SR16`), a live
 change follower (`LV1` to `LV10`), flows at gateway addresses (`F1` to `F14`), and a single
 program with Unix-socket profiles and `0600` tokens (`DI1` to `DI14`). The MCP server adds a
 thin protocol adapter beside `/api/v1` — zero new store tables, zero new runtime dependencies,
@@ -105,7 +105,7 @@ avioos mcp [--profile <name>]                   │  MCP-Protocol-Version: 2025-
 ```
 
 The words are those of `the-api.md` (`W1` to `W24`), `who-is-asking.md` (`A1` to `A56`),
-`permissions.md` (`P1` to `P23`), `the-search.md` (`SR1` to `SR15`), `the-live-updates.md`
+`permissions.md` (`P1` to `P23`), `the-search.md` (`SR1` to `SR16`), `the-live-updates.md`
 (`LV1` to `LV10`), `the-flows-atom-runs.md` (`F1` to `F14`), `the-vault.md` (`VT1` to `VT17`),
 `the-distribution.md` (`DI1` to `DI14`), and `the-shell-changes-atoms.md` (`MK13`).
 
@@ -143,7 +143,7 @@ The words are those of `the-api.md` (`W1` to `W24`), `who-is-asking.md` (`A1` to
 | Rule | |
 | --- | --- |
 | MC5 | **Tools map thinly onto existing Atom operations.** Every MCP CRUD tool delegates to the same shared domain helpers (`src/server/changes.ts`) and permission checks (`P1`–`P23`, `P18` `system.*` translation, `A33` token permissions and `scope.atoms`, `W3` `404` for unreadable atoms, `W14` secret-folder exclusion, `T1`–`T15` type validation, `R12` revision checks, `C1`–`C3` change recording with `by: asker.user`) as `/api/v1`, so a token can never do more through MCP than over REST. `tools/list` returns static compile-time schemas (`MC9`), filtered to tools compatible with the token's declared permissions (respecting `P18`, i.e., `atom.*` or `system.*`: e.g., `atom_list_roots` requires `atom.list` or `system.list`, or `atom.get` / `system.get` for a token limited to places; `atom_move` requires `(atom.delete || system.delete) && (atom.create || system.create)`), with MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and `outputSchema` on every tool. Initial tool set: |
-| | - **`atom_search`** (`POST /api/v1/search`, `SR6`, `SR13`, `SR14`, `SR15`, `SC8`): `{ q, limit?, in?, first_in?, under?, type?, updated_since? }`; works for unbound and place-scoped tokens/agents naming `atom.get` (app frame tokens stay refused, `SH10`/`SH18`); `under` searches strictly inside that folder and cannot be combined with `first_in`; `type` filters by exact `atom.type`; `updated_since` is an inclusive strict ISO-8601 UTC/offset timestamp; with `first_in`, returns `{ atoms, inside, inside_more, more }` in `untrusted_data` and matching counts in `trusted`; filters out `settings/sign-in` (`MC8`); also subject to `SR11`'s 10/s per-principal search limit. |
+| | - **`atom_search`** (`POST /api/v1/search`, `SR6`, `SR13`, `SR14`, `SR15`, `SR16`, `SC8`): `{ q, limit?, in?, first_in?, under?, type?, updated_since? }`; works for unbound and place-scoped tokens/agents naming `atom.get` (app frame tokens stay refused, `SH10`/`SH18`); `under` searches strictly inside that folder and cannot be combined with `first_in`; `type` filters by exact `atom.type`; `updated_since` is an inclusive strict ISO-8601 UTC/offset timestamp; text matches are ranked by caller-safe local bands (`SR16`) with section-following `passage` and optional single-line sanitized `heading` (Markdown only) inside `untrusted_data.atoms`; with `first_in`, returns `{ atoms, inside, inside_more, more }` in `untrusted_data` and matching counts in `trusted`; filters out `settings/sign-in` (`MC8`); also subject to `SR11`'s 10/s per-principal search limit. |
 | | - **`atom_get`** (`GET /api/v1/atoms/:id`): `{ id }`; requires `atom.get` (or `system.get` for `system: true` atoms, `P18`) within token scope; `atom.not_found` alike for missing, unreadable, `W14` secret-folder, or `MC8`-hidden (`settings/sign-in`) atoms. |
 | | - **`atom_list_roots`** (`GET /api/v1/roots`): `{ limit?, after? }`; requires `atom.list` (or `system.list` for `system: true` roots, `P18`), paged via `H15` opaque mark, filtered by token scope (`W7`). For a token limited to places (`scope.atoms !== null`, `A33`), a place needs `atom.get` to be named and `atom.list` before anything below it is shown; answers those maximal readable places in `(sort_key, name, id)` order (H14, breaking ties by id) as `{ id, name, type, path: [id], place: true }` inside `untrusted_data` (`MC9`), paginated from those places alone without reading roots; its tool description states that file tools reach a place by `/` and its name, or by its id when two places share the name or it holds `/`. |
 | | - **`atom_list_children`** (`GET /api/v1/atoms/:id/children`): `{ id, limit?, after? }`; requires `atom.get` and `atom.list` (or `system.*`, `P18`) on `:id`; children where the token holds `atom.list` but not `atom.get` return `{ id, name, type }` alone (`W7`); omits `settings/sign-in` (`MC8`). |
