@@ -247,6 +247,7 @@ export interface FrameLifecycleHooks {
   closeShownImmediate?: (keepRetiringEdit?: boolean) => void;
   syncSpare?: (listed: readonly App[]) => void;
   cancelOpenings?: () => void;
+  cancelColdOpenings?: () => void;
   notifyDrawnClosed?: () => void;
   refuseOpening?: () => void;
   hasPendingEditFocus?: () => boolean;
@@ -271,6 +272,7 @@ export function syncSpareWithAppsIfLoaded(listed: readonly App[]): void {
 }
 
 export function cancelOpeningsIfLoaded(): void {
+  frameHooks.cancelColdOpenings?.();
   frameHooks.cancelOpenings?.();
 }
 
@@ -353,6 +355,7 @@ export const lateFocusOrigin: { current: Element | null } = { current: null };
 export function forget(): void {
   lateFocusOrigin.current = null;
   sheetOpener.current = null;
+  frameHooks.cancelColdOpenings?.();
   frameHooks.cancelOpenings?.();
   frameHooks.teardown?.();
   nameHooks.forget?.();

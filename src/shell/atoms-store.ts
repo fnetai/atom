@@ -12,7 +12,6 @@ import { api, isRetryableStatus } from "./api";
 import { changedList, listedOf, marked, onChange } from "./changing";
 import { levels, mineOnly } from "./first-level";
 import { focusedAtomOn, focusShown } from "./focus";
-import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
 import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
 import { nameOf } from "./names";
@@ -23,12 +22,13 @@ import {
   notifyOpeningFrameInteracted,
   registerOpeningStoreHooks,
   requestExplicitOpening,
+  requestFocusEditFrame,
   requestLiveReloadOpening,
   requestWalkOpening,
-  resolveAppsForAtom,
+  RETIRE_MS,
   setOpeningView,
   showNonFileOpening,
-} from "./opening";
+} from "./opening-load";
 import { scrolled } from "./panes";
 import { releaseHeldFootRoom } from "./ui/foot-room";
 import { atomsOrder, atomsView, setAtomsOrder, setAtomsView, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "./prefs";

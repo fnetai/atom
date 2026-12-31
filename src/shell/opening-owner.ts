@@ -20,19 +20,13 @@
 // `seq` only ever increases, including across cancel, refuse, close, and sign-out, so a late
 // answer from an earlier request can never match a later one.
 
+import { shouldHideDrawnFrame, type OpeningPaneState } from "./opening-pane";
+export { shouldHideDrawnFrame, type OpeningPaneState };
+
 export type OwnerOpenMode = "read" | "edit";
 export type OpeningKind = "walk" | "explicit-mode" | "open-in" | "live-reload" | "reopen";
 export type OpeningPhase = "rest" | "apps" | "open";
 export type SettleOutcome = "opened" | "asked" | "failed" | "no-app" | "replaced";
-
-export type OpeningPaneState =
-  | { kind: "idle" }
-  | { kind: "waiting"; atomId: string }
-  | { kind: "app"; atomId: string; appId: string }
-  | { kind: "folder"; atomId: string }
-  | { kind: "no-app"; atomId: string }
-  | { kind: "unconsented"; atomId: string; appId: string }
-  | { kind: "failed"; atomId: string; message: string };
 
 export interface ActiveOpening {
   seq: number;
@@ -84,6 +78,7 @@ export type OpeningEvent =
   | { type: "sign-out" }
   | { type: "set-view"; showingContent: boolean }
   | { type: "choose-atom"; atomId: string | null }
+  | { type: "adopt-pane"; pane: OpeningPaneState }
   | { type: "show-non-file"; atomId: string; paneKind: "folder" | "no-app" }
   | { type: "request-walk"; atomId: string; immediate: boolean }
   | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode }
@@ -113,11 +108,6 @@ export const OPENING_REST_MS = 60;
 export const OPENING_WAIT_MS = 100;
 /** Delay before hiding another file's drawn frame and showing the waiting sign (UX11). */
 export const OPENING_SWAP_WAIT_MS = 250;
-
-/** UX11: true when a drawn frame must be hidden (navigation seeking or waiting on a slow open). */
-export function shouldHideDrawnFrame(pane: { readonly kind: OpeningPaneState["kind"] }, seeking: boolean): boolean {
-  return seeking || pane.kind === "waiting";
-}
 
 const IDLE_PANE: OpeningPaneState = { kind: "idle" };
 
@@ -874,6 +864,13 @@ function onDrawnClosed(ctx: Context): void {
   }
 }
 
+function onAdoptPane(ctx: Context, event: Extract<OpeningEvent, { type: "adopt-pane" }>): void {
+  // Adopts a pane already drawn while the opener chunk was cold, without emitting a duplicate pane-changed.
+  if (ctx.state.current !== null || ctx.state.drawn !== null || ctx.state.standingAskAtomId !== null) return;
+  if (event.pane.kind === "app" || event.pane.kind === "unconsented") return;
+  ctx.state.pane = event.pane;
+}
+
 /** Pure transition function for all opening state. */
 export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state: OpeningState; effects: OpeningEffect[] } {
   const ctx: Context = {
@@ -898,6 +895,9 @@ export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state:
       break;
     case "choose-atom":
       onChooseAtom(ctx, event);
+      break;
+    case "adopt-pane":
+      onAdoptPane(ctx, event);
       break;
     case "show-non-file":
       onShowNonFile(ctx, event);

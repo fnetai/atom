@@ -1,0 +1,417 @@
+// SH4, SH22, SC3: unit tests for lazy loading of `opening.ts`, `opening-owner.ts`, and `frame-host.ts`
+// via `src/shell/opening-load.ts`. Covers offline / updated / signed_out / generic chunk failures,
+// late-chunk discard after sign-out or cancel, pending state sync, single cold pane (`idle`,
+// `waiting` after 100 ms, `folder`, `no-app`, `failed`), and handoff via `adoptColdPane`.
+
+import { beforeEach, describe, expect, test } from "bun:test";
+import { said } from "../shell/words";
+
+// Load shell modules dynamically so root `bun check` never pulls `preact`'s DOM lib into server checking.
+const OPENING_LOAD_MOD = "../shell/opening-load";
+const ANNOUNCE_MOD = "../shell/announce";
+const STALE_BUILD_MOD = "../shell/stale-build";
+const STATE_MOD = "../shell/state";
+
+type SignalLike<T> = { value: T };
+type PaneLike =
+  | { kind: "idle" }
+  | { kind: "waiting"; atomId: string }
+  | { kind: "folder"; atomId: string }
+  | { kind: "no-app"; atomId: string }
+  | { kind: "failed"; atomId: string; message: string };
+
+type Bundle = {
+  opening: {
+    registerOpeningStoreHooks: (h: unknown) => void;
+    setOpeningView: (v: boolean) => void;
+    chooseOpeningAtom: (id: string | null) => void;
+    adoptColdPane: (pane: PaneLike, atoms: ReadonlyMap<string, unknown>) => void;
+    noteSeekingLoading: (s: boolean) => void;
+    notifyOpeningFrameInteracted: () => void;
+    cancelOpenings: () => void;
+    closeOpened: () => void;
+    showNonFileOpening: (atom: unknown, paneKind: "folder" | "no-app") => void;
+    requestWalkOpening: (atom: unknown, immediate: boolean, keepReopenNotice?: boolean) => void;
+    requestExplicitOpening: (atom: unknown, mode: "read" | "edit") => Promise<string | null>;
+    requestLiveReloadOpening: (app: unknown, atom: unknown, preserveOpenedAt: number, still: () => boolean) => Promise<boolean>;
+  };
+  frameHost: {
+    setShownHidden: (h: boolean) => void;
+    requestFocusEditFrame: (id: string, origin?: unknown) => void;
+  };
+};
+
+interface OpeningLoadApi {
+  RETIRE_MS: number;
+  COLD_WAIT_MS: number;
+  shouldHideDrawnFrame: (pane: { readonly kind: string }, seeking: boolean) => boolean;
+  loadOpening: (opts?: {
+    silent?: boolean;
+    loader?: () => Promise<Bundle>;
+    classify?: () => Promise<"updated" | "signed_out" | "failed" | "offline">;
+  }) => Promise<Bundle | { signedOut: true } | { updated: true } | { failed: { text: string; retry: true } }>;
+  registerOpeningStoreHooks: (h: { onPane: (pane: PaneLike, atoms: Map<string, unknown>, apps: Map<string, unknown>) => void }) => void;
+  setOpeningView: (v: boolean) => void;
+  chooseOpeningAtom: (id: string | null) => void;
+  noteSeekingLoading: (s: boolean) => void;
+  requestFocusEditFrame: (id: string, origin?: unknown) => void;
+  cancelOpenings: () => void;
+  closeOpened: () => void;
+  showNonFileOpening: (atom: { id: string; name: string; type: string }, paneKind: "folder" | "no-app") => void;
+  requestWalkOpening: (atom: { id: string; name: string; type: string }, immediate: boolean, keepReopenNotice?: boolean) => void;
+  requestExplicitOpening: (atom: { id: string; name: string; type: string }, mode: "read" | "edit") => Promise<string | null>;
+  requestLiveReloadOpening: (app: unknown, atom: { id: string; name: string; type: string }, preserveOpenedAt: number, still: () => boolean) => Promise<boolean>;
+  resetOpeningLoadForTest: () => void;
+}
+
+const openingLoad = (await import(OPENING_LOAD_MOD)) as OpeningLoadApi;
+const announceMod = (await import(ANNOUNCE_MOD)) as { forgetShellNotices: () => void };
+const staleBuild = (await import(STALE_BUILD_MOD)) as { clearStaleBuild: () => void; updateReloadNeeded: SignalLike<boolean> };
+const stateMod = (await import(STATE_MOD)) as {
+  me: SignalLike<{ id: string; name: string } | null>;
+  notice: SignalLike<unknown>;
+  cancelOpeningsIfLoaded: () => void;
+  forget: () => void;
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeFakeBundle() {
+  const calls: string[] = [];
+  const adopted: Array<{ pane: PaneLike; atomIds: string[] }> = [];
+  const bundle: Bundle = {
+    opening: {
+      registerOpeningStoreHooks: () => calls.push("registerHooks"),
+      setOpeningView: v => calls.push(`view:${v}`),
+      chooseOpeningAtom: id => calls.push(`choose:${id}`),
+      adoptColdPane: (pane, atoms) => {
+        calls.push(`adopt:${pane.kind}`);
+        adopted.push({ pane, atomIds: [...atoms.keys()] });
+      },
+      noteSeekingLoading: s => calls.push(`seek:${s}`),
+      notifyOpeningFrameInteracted: () => calls.push("interacted"),
+      cancelOpenings: () => calls.push("cancel"),
+      closeOpened: () => calls.push("close"),
+      showNonFileOpening: (_a, k) => calls.push(`nonFile:${k}`),
+      requestWalkOpening: () => calls.push("walk"),
+      requestExplicitOpening: async () => { calls.push("explicit"); return null; },
+      requestLiveReloadOpening: async () => { calls.push("reload"); return true; },
+    },
+    frameHost: {
+      setShownHidden: h => calls.push(`hidden:${h}`),
+      requestFocusEditFrame: id => calls.push(`focusEdit:${id}`),
+    },
+  };
+  return { bundle, calls, adopted };
+}
+
+describe("lazy opening loader (SH4, SH22, SC3)", () => {
+  beforeEach(() => {
+    openingLoad.resetOpeningLoadForTest();
+    staleBuild.clearStaleBuild();
+    stateMod.notice.value = null;
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+  });
+
+  test("RETIRE_MS stays 1000 ms, COLD_WAIT_MS stays 100 ms, and shouldHideDrawnFrame lives here", () => {
+    expect(openingLoad.RETIRE_MS).toBe(1_000);
+    expect(openingLoad.COLD_WAIT_MS).toBe(100);
+    expect(openingLoad.shouldHideDrawnFrame({ kind: "idle" }, false)).toBe(false);
+    expect(openingLoad.shouldHideDrawnFrame({ kind: "idle" }, true)).toBe(true);
+    expect(openingLoad.shouldHideDrawnFrame({ kind: "waiting" }, false)).toBe(true);
+    expect(openingLoad.shouldHideDrawnFrame({ kind: "folder" }, false)).toBe(false);
+  });
+
+  test("SH22: offline chunk fetch returns network.failed and allows retry", async () => {
+    const res = await openingLoad.loadOpening({
+      loader: () => Promise.reject(new TypeError("Failed to fetch")),
+      classify: async () => "offline",
+    });
+    expect(res).toEqual({ failed: { text: said("network.failed"), retry: true } });
+    expect(staleBuild.updateReloadNeeded.value).toBe(false);
+
+    const { bundle } = makeFakeBundle();
+    const retried = await openingLoad.loadOpening({ loader: async () => bundle });
+    expect("opening" in retried).toBe(true);
+  });
+
+  test("SH22: updated build (404) sets updateReloadNeeded and returns updated", async () => {
+    const res = await openingLoad.loadOpening({
+      loader: () => Promise.reject(new TypeError("404 Not Found")),
+      classify: async () => "updated",
+    });
+    expect(res).toEqual({ updated: true });
+    expect(staleBuild.updateReloadNeeded.value).toBe(true);
+  });
+
+  test("SH22: signed_out chunk failure returns signedOut without setting updateReloadNeeded", async () => {
+    const res = await openingLoad.loadOpening({
+      loader: () => Promise.reject(new TypeError("401")),
+      classify: async () => "signed_out",
+    });
+    expect(res).toEqual({ signedOut: true });
+    expect(staleBuild.updateReloadNeeded.value).toBe(false);
+  });
+
+  test("SH22: generic chunk failure returns retryable message", async () => {
+    const res = await openingLoad.loadOpening({
+      loader: () => Promise.reject(new Error("boom")),
+      classify: async () => "failed",
+    });
+    expect(res).toEqual({ failed: { text: "Something didn’t load. Try again.", retry: true } });
+    expect(staleBuild.updateReloadNeeded.value).toBe(false);
+  });
+
+  test("SC3: late chunk resolving after sign-out keeps nothing and flushes no pending state", async () => {
+    const gate = deferred<Bundle>();
+    const { bundle, calls } = makeFakeBundle();
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom("atom-secret");
+    openingLoad.noteSeekingLoading(true);
+    openingLoad.requestFocusEditFrame("atom-secret");
+
+    const inflight = openingLoad.loadOpening({ loader: () => gate.promise });
+    const hookCalls: string[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => hookCalls.push(p.kind) });
+    openingLoad.showNonFileOpening({ id: "folder-secret", name: "Secret", type: "atom.folder" }, "folder");
+    expect(hookCalls).toEqual(["folder"]);
+
+    // Sign out before the chunk finishes loading.
+    announceMod.forgetShellNotices();
+    stateMod.me.value = null;
+    expect(hookCalls).toEqual(["folder", "idle"]);
+
+    gate.resolve(bundle);
+    expect(await inflight).toEqual({ signedOut: true });
+    expect(calls).toEqual([]);
+
+    // Next user signing in does not inherit the previous user's pending view, choice, cold pane, or edit focus.
+    stateMod.me.value = { id: "user-2", name: "Bob" };
+    const { bundle: freshBundle, calls: freshCalls } = makeFakeBundle();
+    const nextRes = await openingLoad.loadOpening({ loader: async () => freshBundle });
+    expect("opening" in nextRes).toBe(true);
+    expect(freshCalls).toContain("registerHooks");
+    expect(freshCalls).not.toContain("view:true");
+    expect(freshCalls).not.toContain("choose:atom-secret");
+    expect(freshCalls).not.toContain("seek:true");
+    expect(freshCalls).not.toContain("focusEdit:atom-secret");
+    expect(freshCalls.some(c => c.startsWith("adopt:"))).toBe(false);
+  });
+
+  test("cold walk shows waiting after 100 ms, never adopts waiting on silent load, and adopts right before opening", async () => {
+    const gate = deferred<Bundle>();
+    const { bundle, calls, adopted } = makeFakeBundle();
+    const panes: PaneLike[] = [];
+    const atom = { id: "atom-slow", name: "Slow.md", type: "atom.file.markdown" };
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    // Prime single-flight loader with a held chunk before pressing the file cold.
+    const silentLoad = openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
+    openingLoad.requestWalkOpening(atom, true);
+    expect(panes).toEqual([]);
+
+    // timer-wait: wait past the 100 ms guard for the cold waiting pane timer to fire
+    await new Promise(r => setTimeout(r, 130));
+    expect(panes).toEqual([{ kind: "waiting", atomId: "atom-slow" }]);
+
+    // Silent load finishes first and must NOT adopt `waiting` while owner.current is null.
+    gate.resolve(bundle);
+    await silentLoad;
+    expect(calls).not.toContain("adopt:waiting");
+
+    // Microtasks flush requestWalkOpening's `.then`, adopting `waiting` right before invoking walk.
+    await new Promise(r => setTimeout(r, 10));
+    expect(adopted).toEqual([{ pane: { kind: "waiting", atomId: "atom-slow" }, atomIds: ["atom-slow"] }]);
+    expect(calls.indexOf("adopt:waiting")).toBeLessThan(calls.indexOf("walk"));
+  });
+
+  test("cold walk chunk failure sets inline failed pane without a separate notice banner", async () => {
+    const panes: PaneLike[] = [];
+    const atomA = { id: "atom-a", name: "Secret.md", type: "atom.file.markdown" };
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    // Prime single-flight loader with a controlled rejecting gate (Bun's local `import()` skips fetch).
+    const gate = deferred<Bundle>();
+    const silentLoad = openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
+    try {
+      openingLoad.requestWalkOpening(atomA, true);
+      gate.reject(new TypeError("offline"));
+      await silentLoad;
+      await new Promise(r => setTimeout(r, 30));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    expect(stateMod.notice.value).toBeNull();
+    expect(panes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
+
+    // Retrying once the chunk succeeds calls `walk`.
+    const { bundle, calls } = makeFakeBundle();
+    const retryGate = deferred<Bundle>();
+    void openingLoad.loadOpening({ silent: true, loader: () => retryGate.promise });
+    openingLoad.requestWalkOpening(atomA, true);
+    retryGate.resolve(bundle);
+    await new Promise(r => setTimeout(r, 20));
+    expect(calls).toContain("walk");
+
+    // Reset to unloaded failed state and verify sign-out clears the failed cold pane.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const signOutPanes: PaneLike[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => signOutPanes.push(p) });
+    const gate2 = deferred<Bundle>();
+    const silent2 = openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
+    globalThis.fetch = (async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
+    try {
+      openingLoad.requestWalkOpening(atomA, true);
+      gate2.reject(new TypeError("offline"));
+      await silent2;
+      await new Promise(r => setTimeout(r, 30));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    expect(signOutPanes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
+    announceMod.forgetShellNotices();
+    stateMod.me.value = { id: "user-2", name: "Bob" };
+    expect(signOutPanes[signOutPanes.length - 1]).toEqual({ kind: "idle" });
+  });
+
+  test("cold folder/no-app pane is adopted on load and cleared by closeOpened / setOpeningView(false)", async () => {
+    const panes: PaneLike[] = [];
+    const { bundle, calls, adopted } = makeFakeBundle();
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    openingLoad.showNonFileOpening({ id: "folder-1", name: "Docs", type: "atom.folder" }, "folder");
+    expect(panes).toEqual([{ kind: "folder", atomId: "folder-1" }]);
+
+    // Unloaded closeOpened clears the cold pane back to idle.
+    openingLoad.closeOpened();
+    expect(panes).toEqual([{ kind: "folder", atomId: "folder-1" }, { kind: "idle" }]);
+
+    // Unloaded setOpeningView(false) clears the cold pane back to idle.
+    openingLoad.showNonFileOpening({ id: "noapp-1", name: "Bin.xyz", type: "atom.file.bin" }, "no-app");
+    openingLoad.setOpeningView(false);
+    expect(panes.at(-1)).toEqual({ kind: "idle" });
+
+    // Showing folder cold and then loading the chunk adopts it with its atom map.
+    openingLoad.showNonFileOpening({ id: "folder-2", name: "Notes", type: "atom.folder" }, "folder");
+    const countBeforeLoad = panes.length;
+    const res = await openingLoad.loadOpening({ loader: async () => bundle });
+    expect("opening" in res).toBe(true);
+    expect(adopted).toEqual([{ pane: { kind: "folder", atomId: "folder-2" }, atomIds: ["folder-2"] }]);
+    expect(calls).toContain("adopt:folder");
+    expect(panes.length).toBe(countBeforeLoad);
+  });
+
+  test("SC3: requestExplicitOpening and requestLiveReloadOpening discard late chunks after sign-out/cancel", async () => {
+    const gate = deferred<Bundle>();
+    const { bundle, calls } = makeFakeBundle();
+    const atom = { id: "atom-1", name: "Note.md", type: "atom.file.markdown" };
+
+    // Prime single-flight loader with a controlled gate before invoking requestExplicitOpening.
+    void openingLoad.loadOpening({ loader: () => gate.promise });
+    const explicitPromise = openingLoad.requestExplicitOpening(atom, "edit");
+    openingLoad.cancelOpenings();
+    gate.resolve(bundle);
+    expect(await explicitPromise).toBeNull();
+    expect(calls).not.toContain("explicit");
+
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const gate2 = deferred<Bundle>();
+    void openingLoad.loadOpening({ loader: () => gate2.promise });
+    const reloadPromise = openingLoad.requestLiveReloadOpening({ id: "app-1" }, atom, 1, () => true);
+    announceMod.forgetShellNotices();
+    stateMod.me.value = null;
+    gate2.resolve(bundle);
+    expect(await reloadPromise).toBe(false);
+    expect(calls).not.toContain("reload");
+  });
+
+  test("syncs pending store hooks and state once loaded, and drops pending edit focus on cancel", async () => {
+    const { bundle, calls } = makeFakeBundle();
+    openingLoad.registerOpeningStoreHooks({ onPane: () => {} });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom("atom-1");
+    openingLoad.requestFocusEditFrame("atom-1");
+    openingLoad.cancelOpenings();
+
+    const res = await openingLoad.loadOpening({ loader: async () => bundle });
+    expect("opening" in res).toBe(true);
+    expect(calls).toContain("registerHooks");
+    expect(calls).toContain("view:true");
+    expect(calls).toContain("choose:atom-1");
+    expect(calls).not.toContain("focusEdit:atom-1");
+  });
+
+  test("leaving the view (cancelOpeningsIfLoaded / forget / setOpeningView(false)) cancels an in-flight cold press", async () => {
+    const atom = { id: "atom-leave", name: "Leave.md", type: "atom.file.markdown" };
+    for (const leave of ["cancelIfLoaded", "forget", "setViewFalse"] as const) {
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-1", name: "Ada" };
+      const panes: PaneLike[] = [];
+      openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+      const gate = deferred<Bundle>();
+      const { bundle, calls } = makeFakeBundle();
+      void openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
+
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atom.id);
+      openingLoad.requestWalkOpening(atom, true);
+      if (leave === "cancelIfLoaded") stateMod.cancelOpeningsIfLoaded();
+      else if (leave === "forget") stateMod.forget();
+      else openingLoad.setOpeningView(false);
+
+      gate.resolve(bundle);
+      await new Promise(r => setTimeout(r, 20));
+      expect(calls).not.toContain("walk");
+    }
+  });
+
+  test("a newer choice or press replaces an older cold press so only the latest opens", async () => {
+    const atomA = { id: "atom-a", name: "A.md", type: "atom.file.markdown" };
+    const atomB = { id: "atom-b", name: "B.md", type: "atom.file.markdown" };
+
+    // Case 1: cold Edit on A, then choose B (walk), then release -> only B opens.
+    const gate1 = deferred<Bundle>();
+    const { bundle: b1, calls: c1 } = makeFakeBundle();
+    void openingLoad.loadOpening({ silent: true, loader: () => gate1.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    const editA = openingLoad.requestExplicitOpening(atomA, "edit");
+    openingLoad.chooseOpeningAtom(atomB.id);
+    openingLoad.requestWalkOpening(atomB, true);
+    gate1.resolve(b1);
+    expect(await editA).toBeNull();
+    await new Promise(r => setTimeout(r, 20));
+    expect(c1).not.toContain("explicit");
+    expect(c1).toContain("walk");
+
+    // Case 2: two cold walks A then B -> only B opens (no wasted lookup for A).
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const gate2 = deferred<Bundle>();
+    const walked: string[] = [];
+    const { bundle: b2 } = makeFakeBundle();
+    b2.opening.requestWalkOpening = (a: unknown) => walked.push((a as { id: string }).id);
+    void openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestWalkOpening(atomA, true);
+    openingLoad.chooseOpeningAtom(atomB.id);
+    openingLoad.requestWalkOpening(atomB, true);
+    gate2.resolve(b2);
+    await new Promise(r => setTimeout(r, 20));
+    expect(walked).toEqual([atomB.id]);
+  });
+});

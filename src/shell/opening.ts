@@ -7,6 +7,7 @@ import { go, here, currentVisit } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
 import { clearPendingFocusEditFrame, discardSpare, endDrawnFrame, leaveFrame, setShownHidden, spareUrlFor } from "./frame-host";
+import { attachOpeningStoreHooks } from "./opening-load";
 import { isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
@@ -565,6 +566,13 @@ export const cancelReopen = () => {
 };
 export const closeOpened = () => dispatch({ type: "close-opened" });
 
+/** Adopts a cold pane already drawn by `opening-load.ts` without emitting a duplicate `pane-changed` effect. */
+export function adoptColdPane(pane: OpeningPaneState, atoms: ReadonlyMap<string, AtomSeen>): void {
+  for (const [id, atom] of atoms) atomById.set(id, atom);
+  const { state } = reduceOpening(ownerState, { type: "adopt-pane", pane });
+  ownerState = state;
+}
+
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
   syncSignedIn();
   remember(atom);
@@ -653,6 +661,7 @@ export function reopen(id: string, atom: AtomSeen, still: () => boolean, afterLo
 }
 
 registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "drawn-closed" }), refuseOpening });
+attachOpeningStoreHooks(registerOpeningStoreHooks);
 if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
 onSignOutClean(() => {
   clearPendingFocusEditFrame();
