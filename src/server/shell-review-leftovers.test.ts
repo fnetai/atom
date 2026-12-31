@@ -894,16 +894,27 @@ if (chrome !== null) {
         await p.go(`${proxy.origin}/atoms/${deepFileId}`);
         expect(
           await p.until(
-            `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.main .crumbs button.crumb[data-crumb-id="${dirId}"]'))`,
+            `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.main .crumbs button.crumb[data-crumb-id]'))`,
           ),
         ).toBe(true);
         await waitFor(() => proxy.viewChunksHeld("explorer") >= 1, "explorer chunk held at 820 px");
-        await p.evaluate(`document.querySelector('.main .crumbs button.crumb[data-crumb-id="${dirId}"]').focus()`);
+        const focusedCrumbId = await p.evaluate<string>(`(() => {
+          const crumb = document.querySelector('.main .crumbs button.crumb[data-crumb-id]');
+          if (!crumb) return "";
+          crumb.focus();
+          return crumb.getAttribute("data-crumb-id") ?? "";
+        })()`);
+        expect(focusedCrumbId).not.toBe("");
 
         proxy.releaseViewChunk("explorer");
         expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null && Boolean(document.querySelector(".atoms-explorer"))`)).toBe(true);
         expect(await p.until(`Boolean(document.querySelector('.main .crumbs button.crumb-more[aria-label="Earlier steps"]'))`)).toBe(true);
         await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(
+          await p.evaluate<boolean>(
+            `document.querySelector('.main .crumbs button.crumb[data-crumb-id="${focusedCrumbId}"]') === null`,
+          ),
+        ).toBe(true);
         await expectFocus(
           p,
           `document.activeElement?.matches('.main .crumbs button.crumb-more[aria-label="Earlier steps"]') === true`,
