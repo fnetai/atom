@@ -1288,4 +1288,173 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect(fillerLatch.state).toBe("on");
     expect((await fillerLatch.status(nowMs)).state).toBe("on");
   });
+
+  test("event loop stays responsive during zero-embed reuse runs (macrotask yield + total work rest)", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue, rawDb } = makeBackdatedDb(file);
+
+    await kernel.vecSetModel(makeModel());
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const n = await createNote(kernel, `reuse-${i}`, `Reuse body text ${i}.`);
+      backdateQueue(n.id, Date.now() - 10_000);
+      ids.push(n.id);
+    }
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    // Re-queue 200 copies (all vectors reused, 0 embedder calls).
+    server.calls.length = 0;
+    const past = Date.now() - 10_000;
+    const ins = rawDb.query(
+      `insert or replace into vec_queue (atom_id, updated_at, token, attempts, retry_at) values (?1, ?2, ?3, 0, 0)`,
+    );
+    const created: string[] = [];
+    for (let i = 0; i < 120; i++) {
+      const id = ids[i % ids.length]!;
+      created.push(id);
+    }
+    // Create 80 distinct notes pre-embedded, then re-queue all 80 with unchanged text.
+    const extra: string[] = [];
+    for (let i = 0; i < 80; i++) {
+      const n = await createNote(kernel, `ev-${i}`, `Event loop body ${i}.`);
+      backdateQueue(n.id, past);
+      extra.push(n.id);
+    }
+    filler.wake();
+    await filler.idle();
+    server.calls.length = 0;
+    for (let i = 0; i < extra.length; i++) {
+      ins.run(extra[i]!, past, `requeue-tok-${i}`);
+    }
+
+    // Measure max timer lag of a 5 ms setInterval while the zero-embed reuse run drains.
+    let lastTick = performance.now();
+    let maxLagMs = 0;
+    let ticks = 0;
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const lag = now - lastTick - 5;
+      if (lag > maxLagMs) maxLagMs = lag;
+      lastTick = now;
+      ticks++;
+    }, 5);
+
+    try {
+      filler.wake();
+      await filler.idle();
+    } finally {
+      clearInterval(timer);
+    }
+
+    expect(server.calls.length).toBe(0);
+    expect(ticks).toBeGreaterThan(0);
+    expect(maxLagMs).toBeLessThan(50);
+  });
+
+  test("beforeSend halts bisection split requests immediately when note is deleted mid-batch", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    await kernel.vecSetModel(makeModel());
+    // Build a note with 6 distinct passages (> 1,500 cp each pair) where passage 3 triggers 400.
+    const parts = Array.from({ length: 6 }, (_, i) =>
+      i === 3
+        ? `POISON bad section ${i}. ${"Bad words carefully spaced. ".repeat(35)}`
+        : `Clean section ${i}. ${"Good words carefully spaced. ".repeat(35)}`,
+    );
+    const note = await createNote(kernel, "bisect-delete", parts.join("\n\n"));
+    backdateQueue(note.id, Date.now() - 10_000);
+
+    server.mode = "refuse_match";
+    let noteTextRequests = 0;
+    server.onRequest = async inputs => {
+      if (inputs.some(t => t.includes("Clean section") || t.includes("POISON bad section"))) {
+        noteTextRequests++;
+        if (noteTextRequests === 1) {
+          // Delete the note right after the very first batch request hits the server.
+          await kernel.remove(note.id);
+        }
+      }
+      return null;
+    };
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      embedBatchSize: 16,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    // Only the 1 initial batch request carried note text; ZERO split requests carried it after delete!
+    expect(noteTextRequests).toBe(1);
+  });
+
+  test("fill total stays steady between syncs and firstFillDone latches even with parked notes", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    await kernel.vecSetModel(makeModel());
+    const n1 = await createNote(kernel, "steady-1", "Steady total one.");
+    const n2 = await createNote(kernel, "steady-2", "Steady total two.");
+    const n3 = await createNote(kernel, "steady-3", "Steady total three.");
+    const bad = await createNote(kernel, "steady-bad", "POISON always parked");
+    let nowMs = Date.now();
+    for (const id of [n1.id, n2.id, n3.id, bad.id]) backdateQueue(id, nowMs - 10_000);
+
+    // Park bad note at +24 h right away so only n1..n3 are due.
+    const { rawDb } = makeBackdatedDb(file);
+    rawDb.query(`update vec_queue set retry_at = ?1 where atom_id = ?2`).run(nowMs + 24 * 60 * 60 * 1_000, bad.id);
+
+    const totals: number[] = [];
+    let fillerRef: VecFiller | null = null;
+    server.onRequest = async inputs => {
+      if (inputs.some(t => t.includes("Steady total")) && fillerRef !== null) {
+        const s = await fillerRef.status(nowMs);
+        if (s.total !== null) totals.push(s.total);
+      }
+      return null;
+    };
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      statsCacheMs: 0,
+      syncDuringFillIntervalMs: 60_000,
+      probeOnStart: false,
+      now: () => nowMs,
+    });
+    fillerRef = filler;
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    // Total never shrinks between index syncs.
+    expect(totals.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < totals.length; i++) {
+      expect(totals[i]!).toBeGreaterThanOrEqual(totals[i - 1]!);
+    }
+    // Even with the parked note in vec_queue, firstFillDone latched "on".
+    expect(filler.state).toBe("on");
+    expect((await filler.status(nowMs)).state).toBe("on");
+    expect((await filler.status(nowMs)).parked).toBe(1);
+  });
 });

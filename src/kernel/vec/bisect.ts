@@ -62,15 +62,19 @@ export async function embedBatchBisected(
   let lastSuccessOrder = 0;
   let lastRefusalOrder = 0;
 
-  const callWithBudget = (slice: readonly string[]) => {
+  const callWithBudget = async (slice: readonly string[], isProbe: boolean) => {
     const remainingMs = deadlineAt - Date.now();
-    if (remainingMs <= 0) return Promise.resolve({ ok: false as const, error: { kind: "timeout" as const } });
+    if (remainingMs <= 0) return { ok: false as const, error: { kind: "timeout" as const } };
+    if (!isProbe && options.beforeSend !== undefined) {
+      const allowed = await options.beforeSend();
+      if (!allowed) return { ok: false as const, error: { kind: "aborted" as const } };
+    }
     requestsMade++;
     return embedOnce(endpoint, slice, { timeoutMs: remainingMs, signal: options.signal });
   };
 
   // Initial whole-batch attempt.
-  const first = await callWithBudget(inputs);
+  const first = await callWithBudget(inputs, false);
   if (first.ok) {
     return {
       ok: true,
@@ -88,7 +92,7 @@ export async function embedBatchBisected(
   }
 
   // Ask ONE known-good sentence to tell server/config fault from bad input text(s).
-  const probe = await callWithBudget([PROBE_SENTENCE]);
+  const probe = await callWithBudget([PROBE_SENTENCE], true);
   if (!probe.ok) {
     return { ok: false, fault: "server", error: probe.error, requestsMade };
   }
@@ -119,7 +123,7 @@ export async function embedBatchBisected(
       return false;
     }
     const slice = inputs.slice(start, end);
-    const res = await callWithBudget(slice);
+    const res = await callWithBudget(slice, false);
     if (res.ok) {
       if (res.dim !== dim) {
         serverFault = { kind: "dim_mismatch" };
@@ -154,10 +158,20 @@ export async function embedBatchBisected(
     if (leftOk) await runRange(mid, inputs.length);
   }
 
+  // If `beforeSend` aborted mid-bisection, stop immediately without sending a trailing probe or returning partial results.
+  if (serverFault !== null && (serverFault as EmbedderError).kind === "aborted") {
+    return {
+      ok: false,
+      fault: "server",
+      error: serverFault,
+      requestsMade,
+    };
+  }
+
   // If bisect ended with refusals after the last success, confirm the server is still healthy.
   let keptRefusals = refusals;
   if (refusals.length > 0 && lastRefusalOrder > lastSuccessOrder) {
-    const confirm = await callWithBudget([PROBE_SENTENCE]);
+    const confirm = await callWithBudget([PROBE_SENTENCE], true);
     if (!confirm.ok) {
       serverFault = confirm.error;
       keptRefusals = refusals.filter(r => r.order < lastSuccessOrder);
