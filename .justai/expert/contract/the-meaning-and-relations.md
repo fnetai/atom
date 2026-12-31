@@ -183,7 +183,8 @@ table-escaped `\|`), and `![[Name]]`.
 - **Safety bounds:** consecutive blank or quote-blank lines with the same number of `>` are
   collapsed before parsing (does not change which links are found). Wiki targets longer than 100
   UTF-8 bytes (up to 1,024 characters) are swapped for short tokens before parsing so names up to
-  the 255-byte key limit work. If a note holds more than 1,000 occurrences of `` \` `` directly
+  the 255-byte key limit work. A name over 100 bytes that holds `[`, `]` or a backslash is linked
+  with a Markdown link. If a note holds more than 1,000 occurrences of `` \` `` directly
   followed by another backtick, each pair is replaced by two control bytes so any touched target is
   refused. Reference definitions longer than 4 KiB, footnotes (`[^...]`), and `[`-prefixed
   destinations are treated as ordinary text followed by a blank line. Tables whose estimated cell

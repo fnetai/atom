@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { FOLDING } from "./fold";
+import { guardMarkdownInput } from "./links-guard";
 import {
   LINK_FINGERPRINT_SAMPLES,
   LINK_KEY_MAX_BYTES,
@@ -333,17 +334,44 @@ describe("GR1–GR3: Bun.markdown.html link extractor", () => {
     expect(extractLinks(`[part1\npart2]: ${"a".repeat(5_000)}\n[x][part1 part2] [[WOk]]`)).toEqual([{ key: "wok", target: "WOk", isPath: false, kind: "wiki" }]);
     expect(extractLinks(`[r]: Target.md\n"line1\nline2\n${"t".repeat(5_000)}"\n[x][r] [[TOk]]`)).toEqual([{ key: "tok", target: "TOk", isPath: false, kind: "wiki" }]);
 
-    // Footnotes and `[`-prefixed destinations become ordinary text with trailing blank line.
+    // Footnotes and `[`-prefixed destinations become ordinary text; multiline footnotes stay intact.
     expect(extractLinks("[^1]: [[Plan]]")).toEqual([{ key: "plan", target: "Plan", isPath: false, kind: "wiki" }]);
     expect(extractLinks("[^1]: [p](Plan.md)")).toEqual([{ key: "plan.md", target: "Plan.md", isPath: false, kind: "markdown" }]);
+    expect(extractLinks("[^1]: see [the long\nlabel](A.md) here")).toEqual([{ key: "a.md", target: "A.md", isPath: false, kind: "markdown" }]);
+    expect(extractLinks("[^1]: First line\n    continued [[Plan]]")).toEqual([{ key: "plan", target: "Plan", isPath: false, kind: "wiki" }]);
+    expect(extractLinks("[^1]: run `a\n[[X]]` now [[Y]]")).toEqual([{ key: "y", target: "Y", isPath: false, kind: "wiki" }]);
     expect(extractLinks("[Decision]: [[Plan]]\n[r]: Target.md\n[x][r]")).toEqual([
       { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
       { key: "target.md", target: "Target.md", isPath: false, kind: "markdown" },
+    ]);
+
+    // Guard unit checks so disabling table guard or lowering guard 1 threshold fails loudly.
+    const pairs101 = `${"\\``".repeat(101)} [[BelowThreshold]]`;
+    expect(guardMarkdownInput(pairs101).text).toBe(pairs101);
+    expect(guardMarkdownInput("| a | b |\n| --- | --- |\n| c | d |\n").tables).toBe(true);
+  });
+
+  test("handles hostile U+E000 runs, restores wiki tokens inside Markdown destinations, and ignores unclosed [[ with later pipe", () => {
+    const u = "Ü".repeat(60);
+    const hostile = `${"\uE000".repeat(60_000)}W [[${u}]]`;
+    const t0 = performance.now();
+    expect(extractLinks(hostile)).toEqual([{ key: u.toLowerCase(), target: u, isPath: false, kind: "wiki" }]);
+    expect(performance.now() - t0).toBeLessThan(150);
+
+    // Token inside a Markdown destination restores original text instead of leaking `\uE000`.
+    const mdTok = extractLinks(`[a](<[[${u}]].md>)`);
+    expect(mdTok).toEqual([{ key: `[[${u.toLowerCase()}]].md`, target: `[[${u}]].md`, isPath: false, kind: "markdown" }]);
+    expect(mdTok[0]!.key.includes("\uE000")).toBe(false);
+
+    // Unclosed `[[` followed by a distant `|` on the same line without `]]` does not swallow an earlier link.
+    expect(extractLinks(`[a](A.md "see [[") ${"word ".repeat(20)}| b`)).toEqual([
+      { key: "a.md", target: "A.md", isPath: false, kind: "markdown" },
     ]);
   });
 
   test("guards huge GFM tables (>200,000 cells) while still finding links inside cells", () => {
     const huge = `${"|a".repeat(128)}\n${"|:-:".repeat(128)}\n${"a\n".repeat(2_000)}| [Inside](Cell.md) | [[CellWiki]] |\n`;
+    expect(guardMarkdownInput(huge).tables).toBe(false);
     const t0 = performance.now();
     const out = extractLinks(huge);
     expect(performance.now() - t0).toBeLessThan(250);

@@ -110,17 +110,33 @@ function findUnescapedChar(line: string, ch: number, from: number): number {
   return -1;
 }
 
-/** Picks a short private-use token prefix that does not occur anywhere in `text`. */
+/** Returns true if `line` (after quote/list markers) starts a reference link definition `[label]:`. */
+function startsWithRefDef(line: string): boolean {
+  const col = skipContainerMarkers(line);
+  if (col >= line.length || line.charCodeAt(col) !== 91) return false;
+  const colon = findDefColon(line, col + 1);
+  if (colon < 0) return false;
+  const badOpen = findUnescapedChar(line, 91, col + 1);
+  const badClose = findUnescapedChar(line, 93, col + 1);
+  return (badOpen < 0 || badOpen >= colon) && (badClose < 0 || badClose >= colon);
+}
+
+/** Picks a short fixed-length private-use token prefix guaranteed absent from `text` in O(N). */
 function unusedWikiPrefix(text: string): string {
-  let prefix = "\uE000W";
-  while (text.includes(prefix)) prefix = `\uE000${prefix}`;
-  return prefix;
+  const used = new Set<string>();
+  const re = /\uE000(\d+)W/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) used.add(m[1]!);
+  for (let n = 0; ; n++) {
+    const key = String(n);
+    if (!used.has(key)) return `\uE000${key}W`;
+  }
 }
 
 /**
- * Swaps wiki targets longer than Bun's 100-byte limit (up to `|`, `\|`, or `]]`; no line end,
- * `[`, `]`, `` ` ``, or `\`; at most `1,024` chars) for short private-use tokens mapped back when
- * reading `data-target`. Code spans and fences still hide them inside Bun.
+ * Swaps wiki targets longer than Bun's 100-byte limit (up to `|`, `\|`, or `]]` when a `]]`
+ * closes later on the same line; no line end, `[`, `]`, `` ` ``, or `\`; at most `1,024` chars)
+ * for short private-use tokens mapped back when reading tags. Code spans and fences still hide them.
  */
 function swapLongWikiTargets(text: string): { text: string; prefix: string | null; targets: Map<string, string> | null } {
   if (!text.includes("[[")) return { text, prefix: null, targets: null };
@@ -129,42 +145,59 @@ function swapLongWikiTargets(text: string): { text: string; prefix: string | nul
   let out = "";
   let copied = 0;
   let p = 0;
+  let lineEnd = -1;
+  let nextClose = -1;
   const len = text.length;
 
   while (p < len) {
     const open = text.indexOf("[[", p);
     if (open < 0) break;
+    if (open >= lineEnd) {
+      const nl = text.indexOf("\n", open);
+      lineEnd = nl < 0 ? len : nl;
+    }
     const tStart = open + 2;
     let end = -1;
+    let sawAliasPipe = false;
     let valid = true;
-    const maxScan = Math.min(len, tStart + WIKI_SWAP_MAX_CHARS + 1);
+    const maxScan = Math.min(lineEnd, tStart + WIKI_SWAP_MAX_CHARS + 1);
     for (let i = tStart; i < maxScan; i++) {
       const c = text.charCodeAt(i);
-      if (c === 10 || c === 91 || c === 96) {
+      if (c === 91 || c === 96) {
         valid = false;
         break;
       }
       if (c === 124) {
-        // Pipe alias separator (`|` or `\|`).
+        // Pipe alias separator (`|`).
         end = i;
+        sawAliasPipe = true;
         break;
       }
       if (c === 92) {
-        if (i + 1 < len && text.charCodeAt(i + 1) === 124) {
+        if (i + 1 < lineEnd && text.charCodeAt(i + 1) === 124) {
           end = i;
+          sawAliasPipe = true;
           break;
         }
         valid = false;
         break;
       }
       if (c === 93) {
-        if (i + 1 < len && text.charCodeAt(i + 1) === 93) {
+        if (i + 1 < lineEnd && text.charCodeAt(i + 1) === 93) {
           end = i;
           break;
         }
         valid = false;
         break;
       }
+    }
+    // For alias forms (`[[target|...]]`), swap only when `]]` actually follows on the same line.
+    if (valid && sawAliasPipe) {
+      if (nextClose !== -2 && nextClose < end + 1) {
+        const found = text.indexOf("]]", end + 1);
+        nextClose = found < 0 ? -2 : found;
+      }
+      if (nextClose < 0 || nextClose >= lineEnd) valid = false;
     }
     if (valid && end > tStart && end - tStart <= WIKI_SWAP_MAX_CHARS) {
       const target = text.slice(tStart, end);
@@ -414,9 +447,9 @@ export function guardMarkdownInput(text: string): GuardedMarkdown {
       }
       if (mustBreak) {
         changed = true;
-        // Insert a blank line (keeping quote markers) so a following definition stays valid.
+        // Insert a blank line (keeping quote markers) only when the next line starts another definition.
         const nextAfter = scanIdx + 1 < defLines.length ? defLines[scanIdx + 1]! : null;
-        if (nextAfter !== null && blankQuoteCount(nextAfter) < 0) {
+        if (nextAfter !== null && startsWithRefDef(nextAfter)) {
           rebuilt.push(quotePrefixOf(defLines[closeLineIdx]!));
         }
       }

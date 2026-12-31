@@ -230,9 +230,32 @@ export function extractLinks(text: string, options?: ExtractLinksOptions): Parse
       value = restored;
     }
     const norm = normalizeLinkTarget(value, kind);
-    if (norm === null || seen.has(norm.key)) return;
-    seen.add(norm.key);
-    out.push({ ...norm, kind });
+    if (norm === null) return;
+    let finalNorm = norm;
+    // Restore swapped wiki tokens if one ended up inside a Markdown destination (after percent-decoding).
+    if (kind === "markdown" && guarded.wikiTokenPrefix !== null && norm.target.includes(guarded.wikiTokenPrefix)) {
+      let unknown = false;
+      const re = new RegExp(`${guarded.wikiTokenPrefix}\\d+`, "g");
+      const restoredTarget = norm.target.replace(re, (tok) => {
+        const orig = guarded.wikiTargets?.get(tok);
+        if (orig === undefined) {
+          unknown = true;
+          return tok;
+        }
+        return orig;
+      });
+      if (unknown || !restoredTarget.isWellFormed() || restoredTarget.length > TARGET_PREFOLD_MAX) return;
+      const restoredKey = fold(restoredTarget);
+      if (restoredKey.length === 0 || utf8.encode(restoredKey).byteLength > LINK_KEY_MAX_BYTES) return;
+      finalNorm = {
+        key: restoredKey,
+        target: restoredTarget,
+        isPath: restoredTarget.includes("/") || restoredTarget === "." || restoredTarget === "..",
+      };
+    }
+    if (seen.has(finalNorm.key)) return;
+    seen.add(finalNorm.key);
+    out.push({ ...finalNorm, kind });
   };
 
   let p = 0;
