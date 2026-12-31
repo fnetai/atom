@@ -954,4 +954,181 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     }
     await key("Escape");
   }, 60_000);
+
+  test("SR16 (D2): shows plain-text MK13-isolated heading with ellipsis and screen-reader sentence above passage, leaving rows without heading unchanged", async () => {
+    const rootId = (await atom!.kernel.byUrn("user/root"))!.id;
+    const mkMd = (name: string, text: string) =>
+      ask("POST", "/api/v1/atoms", {
+        parent_id: ids.work,
+        doc: {
+          name,
+          type: "atom.file.markdown",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+    const mkTxt = (name: string, text: string) =>
+      ask("POST", "/api/v1/atoms", {
+        parent_id: ids.work,
+        doc: {
+          name,
+          type: "atom.file.text",
+          content_type: "text/plain",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+
+    const created: Id[] = [];
+    try {
+      const mdSafe = await mkMd("d2-safe.md", "## Safe <b>Section</b> \u202ed2headingprobe\n\nFinding d2headingprobe in the body.");
+      expect(mdSafe.status).toBe(201);
+      created.push(mdSafe.body.id);
+
+      const mdHeadOnly = await mkMd("d2-headonly.md", "## Only d2headingprobe Here\n\nClean body words without the term.");
+      expect(mdHeadOnly.status).toBe(201);
+      created.push(mdHeadOnly.body.id);
+
+      const mdEmpty = await mkMd("d2-empty.md", "## Empty d2headingprobe Section\n\n## Next\n\nLater text.");
+      expect(mdEmpty.status).toBe(201);
+      created.push(mdEmpty.body.id);
+
+      const mdRtl = await mkMd("d2-rtl.md", "## مراجعة النسخ الاحتياطي الأسبوعية\n\nDetails about d2headingprobe recovery.");
+      expect(mdRtl.status).toBe(201);
+      created.push(mdRtl.body.id);
+
+      const mdLong = await mkMd(
+        "d2-long.md",
+        "## Comprehensive Backup Verification, Off-Site Replication, Point-in-Time Restore Testing, and Regional Failover Procedures for Production Databases\n\nDetails about d2headingprobe recovery."
+      );
+      expect(mdLong.status).toBe(201);
+      created.push(mdLong.body.id);
+
+      const mdName = await mkMd("d2headingprobe-name.md", "## Should Not Show\n\nBody text for name match.");
+      expect(mdName.status).toBe(201);
+      created.push(mdName.body.id);
+
+      const plain = await mkTxt("d2-plain.txt", "# Not A Heading\n\nNote mentioning d2headingprobe without heading.");
+      expect(plain.status).toBe(201);
+      created.push(plain.body.id);
+
+      await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
+      await as("root");
+      await page!.go(origin);
+      expect(await clickWhen(page!, `document.querySelector(".side-search")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".find-input")`)).toBe(true);
+      await typeInFind("d2headingprobe");
+      expect(await page!.until(`document.querySelectorAll("#find-listbox .row.option").length === 7`)).toBe(true);
+
+      const rows = await page!.evaluate<Array<{
+        title: string;
+        heading: string | null;
+        headingMarks: string[];
+        headingHtmlTagCount: number;
+        bdiDir: string | null;
+        hiddenPrefix: string | null;
+        hiddenSuffix: string | null;
+        passage: string | null;
+        passageMarks: string[];
+        headingBeforePassage: boolean;
+        headingAbovePassage: boolean;
+        overflow: string | null;
+        whiteSpace: string | null;
+        textOverflow: string | null;
+        truncated: boolean;
+        singleLine: boolean;
+        fullText: string;
+      }>>(`
+        [...document.querySelectorAll("#find-listbox .row.option")].map(row => {
+          const h = row.querySelector(".find-heading");
+          const p = row.querySelector(".find-passage");
+          const bdi = h ? h.querySelector("bdi") : null;
+          const hidden = h ? [...h.querySelectorAll(".visually-hidden")].map(el => el.textContent) : [];
+          const cs = h ? getComputedStyle(h) : null;
+          const hRect = h ? h.getBoundingClientRect() : null;
+          const pRect = p ? p.getBoundingClientRect() : null;
+          const lineH = cs ? (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4) : 0;
+          return {
+            title: row.querySelector(".row-title")?.textContent ?? "",
+            heading: h ? h.textContent : null,
+            headingMarks: h ? [...h.querySelectorAll("mark.mark")].map(m => m.textContent ?? "") : [],
+            headingHtmlTagCount: bdi ? bdi.querySelectorAll(":not(mark)").length : 0,
+            bdiDir: bdi ? bdi.getAttribute("dir") : null,
+            hiddenPrefix: hidden[0] ?? null,
+            hiddenSuffix: hidden[1] ?? null,
+            passage: p ? p.textContent : null,
+            passageMarks: p ? [...p.querySelectorAll("mark.mark")].map(m => m.textContent ?? "") : [],
+            headingBeforePassage: !!(h && p && (h.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING)),
+            headingAbovePassage: !!(hRect && pRect && hRect.bottom <= pRect.top + 1),
+            overflow: cs ? cs.overflow : null,
+            whiteSpace: cs ? cs.whiteSpace : null,
+            textOverflow: cs ? cs.textOverflow : null,
+            truncated: h ? h.scrollWidth > h.clientWidth : false,
+            singleLine: hRect ? hRect.height <= lineH * 1.4 : false,
+            fullText: row.querySelector(".row-text")?.textContent ?? "",
+          };
+        })
+      `);
+
+      const safeRow = rows.find(r => r.title.includes("d2-safe.md"))!;
+      expect(safeRow.hiddenPrefix).toBe("in section ");
+      expect(safeRow.hiddenSuffix).toBe(". ");
+      expect(safeRow.heading).toContain("Safe <b>Section</b>");
+      expect(safeRow.heading).toContain("‹U+202E›");
+      expect(safeRow.heading).not.toContain("\u202e");
+      expect(safeRow.headingMarks).toEqual(["d2headingprobe"]);
+      expect(safeRow.headingHtmlTagCount).toBe(0);
+      expect(safeRow.bdiDir).toBe("auto");
+      expect(safeRow.passage).toBe("Finding d2headingprobe in the body.");
+      expect(safeRow.passage).not.toContain("##");
+      expect(safeRow.headingBeforePassage).toBe(true);
+      expect(safeRow.headingAbovePassage).toBe(true);
+      expect(safeRow.overflow).toBe("hidden");
+      expect(safeRow.whiteSpace).toBe("nowrap");
+      expect(safeRow.textOverflow).toBe("ellipsis");
+      expect(safeRow.singleLine).toBe(true);
+      expect(safeRow.fullText).toContain("in the text");
+      expect(safeRow.fullText).toContain("in section Safe <b>Section</b> ‹U+202E›d2headingprobe. ");
+
+      const hoRow = rows.find(r => r.title.includes("d2-headonly.md"))!;
+      expect(hoRow.headingMarks).toEqual(["d2headingprobe"]);
+      expect(hoRow.passage).toBe("Clean body words without the term.");
+      expect(hoRow.passageMarks).toEqual([]);
+
+      const emptyRow = rows.find(r => r.title.includes("d2-empty.md"))!;
+      expect(emptyRow.headingMarks).toEqual(["d2headingprobe"]);
+      expect(emptyRow.hiddenPrefix).toBe("in section ");
+      expect(emptyRow.hiddenSuffix).toBeNull();
+      expect(emptyRow.passage).toBeNull();
+
+      const longRow = rows.find(r => r.title.includes("d2-long.md"))!;
+      expect(longRow.truncated).toBe(true);
+      expect(longRow.singleLine).toBe(true);
+      expect(longRow.textOverflow).toBe("ellipsis");
+      expect(longRow.passage).not.toContain("##");
+
+      const rtlRow = rows.find(r => r.title.includes("d2-rtl.md"))!;
+      expect(rtlRow.heading).toContain("مراجعة النسخ الاحتياطي الأسبوعية");
+      expect(rtlRow.bdiDir).toBe("auto");
+      expect(rtlRow.passage).toBe("Details about d2headingprobe recovery.");
+
+      const nameRow = rows.find(r => r.title.includes("d2headingprobe-name.md"))!;
+      expect(nameRow.heading).toBeNull();
+
+      const plainRow = rows.find(r => r.title.includes("d2-plain.txt"))!;
+      expect(plainRow.heading).toBeNull();
+      expect(plainRow.fullText).not.toContain("in section ");
+
+      await key("Escape");
+    } finally {
+      for (const id of created) {
+        await atom!.kernel.remove(id, rootId).catch(() => {});
+      }
+    }
+  }, 60_000);
 });

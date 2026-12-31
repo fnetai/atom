@@ -218,6 +218,8 @@ export function frameListPayload(
       // SR16, MC9: sanitize `heading` once with single-line `mcpShown` (same control/BiDi/Tag handling as names).
       base.heading = mcpShown((item as Record<string, unknown>).heading as string);
     }
+    // SR8, SR16, MC9: `mcpShown` and 255-byte compact truncation change UTF-16 lengths, so omit `heading_matched` on MCP.
+    delete base.heading_matched;
     return base;
   });
   const full: TruncatedListPayload = { atoms: sanitized, ...extra };

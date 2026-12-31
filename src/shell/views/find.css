@@ -130,12 +130,26 @@
 .find-results .row.option {
   min-height: var(--touch);
 }
+/* SR16: optional Markdown section heading above the passage for text matches */
+.find-heading {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-small);
+  font-weight: 500;
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* SR9: passage under the atom's way for text matches (already bounded to <= 160 code points by SR8) */
 .find-passage {
   margin-top: var(--space-1);
   font-size: var(--text-small);
   color: var(--soft);
   overflow-wrap: anywhere;
+}
+.find-heading + .find-passage {
+  margin-top: 0;
 }
 .find-hint {
   flex: none;
