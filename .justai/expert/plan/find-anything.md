@@ -286,8 +286,12 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   **`input_hash`** (exact embedded input incl. title/heading; moving a note leaves it unchanged,
   renaming changes it and re-embeds all passages — 90 passages ≈ `1.1 s`).
   Indexes: **`atom_vec_ix_gen (gen, atom_id, chunk_no)`** for bounded old-gen drains and keyset
-  first-load slices, and unique **`atom_vec_ix_input (atom_id, kind, input_hash)`** (within the
-  current `gen`; lets duplicate passages share one row and keeps a 1-line edit to **1 row**).
+  first-load slices, and unique **`atom_vec_ix_input (atom_id, kind, input_hash)`** across all rows
+  for the atom (no `gen` column; lets duplicate passages share one row and keeps a 1-line edit to
+  **1 row**). When `gen` advances or a changed cutter shifts `chunk_no` for the same input, the
+  writer **deletes the atom's old-gen rows (and any stale row whose `chunk_no` or `input_hash`
+  changed) and inserts the new set in the same transaction** (one atom at a time), leaving zero
+  doubled rows and avoiding both PK and `input_hash` collisions.
   Measured SQLite `dbstat` (4 KiB pages, incl. all indexes + `vec_state` + `vec_queue`):
   **`1,114 B/row`** (`768-d`) and **`1,460 B/row`** (`1024-d`, 3 rows/page, zero overflow).
   **Aligns to `SR4`/`FL9`'s `64 KiB` per-atom text ceiling** and indexes only atoms with text
@@ -338,7 +342,7 @@ comfortably in RAM (roughly `> 500k–1M` `Int8` chunks, `~0.5–1 GiB` per repl
 concurrent semantic queries push `p99 > 250 ms` even with the native `bun:ffi` scan, or a
 multi-replica PostgreSQL cluster exceeds per-pod vector memory or `bytea` scan bandwidth. Until
 then, keeping a thin `VectorIndex` seam (`upsert`, `remove`, `search` returning opaque
-`{ atom_id, chunk_idx, score }` IDs only) leaves that door open with zero extra machinery today.
+`{ atom_id, chunk_no, score }` IDs only) leaves that door open with zero extra machinery today.
 
 ---
 
