@@ -217,6 +217,10 @@ describe("FL16: @avioos/markdown frontmatter, sanitizer URI guards, budget, and 
     expect(slugifyHeading("Security Check")).toBe("security-check");
     expect(slugifyHeading("  Hello, World! (2026)  ")).toBe("hello-world-2026");
     expect(slugifyHeading("!!!")).toBe("section");
+    const t0 = performance.now();
+    // Caps to 30 marks before NFC (a + U+0323 composes to ạ; remaining marks are stripped as non-L/N).
+    expect(slugifyHeading("Heading " + "a" + "\u0301\u0323".repeat(50_000))).toBe("heading-\u1ea1");
+    expect(performance.now() - t0).toBeLessThan(500);
 
     // FL16 / MK13: URL canonicalization exposes IDN punycode, percent-encodes paths, escapes non-ASCII/BiDi in mailto, and refuses invalid URLs.
     expect(formatDisplayLinkUrl("https://ex\u0430mple.com/a\u202Eb")).toEqual({

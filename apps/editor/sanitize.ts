@@ -100,9 +100,13 @@ export function isAllowedLinkHref(raw: string): boolean {
 /** Prefix for generated preview heading IDs so they can never clash with app DOM IDs. */
 export const HEADING_ID_PREFIX = "md-h-";
 
+const OVER_MARK_LIMIT = /\p{General_Category=M}{31}/u;
+const CAP_MARK_RUN = /(\p{General_Category=M}{30})\p{General_Category=M}+/gu;
+
 /** Produces a deterministic URL-safe slug for a Markdown heading or `#fragment`. */
 export function slugifyHeading(raw: string): string {
-  const slug = raw
+  const safe = OVER_MARK_LIMIT.test(raw) ? raw.replace(CAP_MARK_RUN, "$1") : raw;
+  const slug = safe
     .normalize("NFC")
     .trim()
     .toLowerCase()
