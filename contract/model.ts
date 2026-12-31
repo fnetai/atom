@@ -161,6 +161,8 @@ export interface FoundAtom extends Atom {
 export interface Found {
   atoms: FoundAtom[];
   more: boolean;
+  /** SR6, SC7: present and `true` only where the places searched are read directly (SR11), no atom the user may see was found by SR6's three groups, and three or more different words were typed (small words not counted). */
+  partial?: true;
 }
 
 /** A page of what a user may see. */

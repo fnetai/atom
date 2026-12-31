@@ -521,7 +521,7 @@ export function classifyNameMatch(
 }
 
 /** SR3: true when `place` sits at or below the user's own directory `own`. */
-function isOwnPath(path: string, own: string | undefined): boolean {
+export function isOwnPath(path: string, own: string | undefined): boolean {
   return own !== undefined && path.split(SEPARATOR).includes(own);
 }
 
@@ -577,6 +577,31 @@ export function compareRankedTextHits(
     (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );
+}
+
+/**
+ * SR6, SR7, SC7: minimum distinct query words required for the zero-hit partial fallback.
+ * Returns `null` when fewer than 3 distinct words remain after dropping function words
+ * (1- and 2-word queries stay empty rather than returning single-word matches).
+ * For `N >= 3`: `need = max(2, ceil(N / 2))`.
+ */
+export function partialNeedOf(uniqueWordCount: number): number | null {
+  if (uniqueWordCount < 3) return null;
+  return Math.max(2, Math.ceil(uniqueWordCount / 2));
+}
+
+/** SR6, SR16: partial fallback hit ordered by more distinct matched words first, then SR16 as it is. */
+export interface PartialRankedPlace extends RankedTextPlace {
+  readonly matchedWords: number;
+}
+
+/** SR6, SR16: orders partial fallback hits by more matched words first, then SR16 (`compareRankedTextHits`). */
+export function comparePartialTextHits(
+  a: PartialRankedPlace,
+  b: PartialRankedPlace,
+  own: string | undefined,
+): number {
+  return b.matchedWords - a.matchedWords || compareRankedTextHits(a, b, own);
 }
 
 /**

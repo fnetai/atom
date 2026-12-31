@@ -43,6 +43,7 @@ interface SearchAtom {
   names: string[];
   found: "name" | "text" | "near";
   matched: [number, number][];
+  name_matched?: [number, number][];
   passage?: string;
   heading?: string;
   heading_matched?: [number, number][];
@@ -79,6 +80,8 @@ const FOUND_WORDS: Record<SearchAtom["found"], string> = {
   text: "in the text",
   near: "near",
 };
+
+const PARTIAL_NOTE = "No atom found with all your words. These have some of them.";
 
 /** SR9: marks a matched piece of text in search results using its own contrast-checked tokens (UX4). */
 function Mark({ children }: { children: ComponentChildren }) {
@@ -224,6 +227,8 @@ export function Find() {
   // The words `foundAtoms` answers: until the answer to what is typed now comes, the atoms of the words before are still shown.
   const [foundFor, setFoundFor] = useState("");
   const [foundInside, setFoundInside] = useState<number | null>(null);
+  const [foundPartial, setFoundPartial] = useState(false);
+  const [announcedPartial, setAnnouncedPartial] = useState("");
   const [insideMore, setInsideMore] = useState(false);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -362,6 +367,8 @@ export function Find() {
     if (trimmed === "" || commandOnly) {
       setFoundAtoms([]);
       setFoundInside(null);
+      setFoundPartial(false);
+      setAnnouncedPartial("");
       setFoundFolderName(null);
       setInsideMore(false);
       setMore(false);
@@ -372,6 +379,8 @@ export function Find() {
     if (trimmed.length > 100 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
       setFoundAtoms([]);
       setFoundInside(null);
+      setFoundPartial(false);
+      setAnnouncedPartial("");
       setFoundFolderName(null);
       setInsideMore(false);
       setMore(false);
@@ -391,7 +400,7 @@ export function Find() {
       const activeController = new AbortController();
       controller = activeController;
       const body = searchFirstIn !== null ? { q: trimmed, first_in: searchFirstIn } : { q: trimmed };
-      void api<{ atoms: SearchAtom[]; more: boolean; inside?: number; inside_more?: boolean }>("/api/v1/search", {
+      void api<{ atoms: SearchAtom[]; more: boolean; partial?: true; inside?: number; inside_more?: boolean }>("/api/v1/search", {
         method: "POST",
         body,
         signal: activeController.signal,
@@ -400,6 +409,8 @@ export function Find() {
         if (searchFirstIn !== null && answer.status === 404) {
           // SR11: the focused folder is gone or unreadable; ending Focus clears `firstInId` so the effect searches once without it.
           setFoundInside(null);
+          setFoundPartial(false);
+          setAnnouncedPartial("");
           setFoundFolderName(null);
           setInsideMore(false);
           endFocusGone();
@@ -408,7 +419,10 @@ export function Find() {
         setBusy(false);
         setFoundFor(trimmed);
         if (answer.ok && answer.data !== null) {
+          const isPartial = answer.data.partial === true;
           setFoundAtoms(answer.data.atoms);
+          setFoundPartial(isPartial);
+          if (!isPartial) setAnnouncedPartial("");
           setMore(answer.data.more);
           setFoundInside(searchFirstIn !== null ? (answer.data.inside ?? 0) : null);
           setFoundFolderName(searchFirstIn !== null ? searchFolderName : null);
@@ -417,6 +431,8 @@ export function Find() {
         } else {
           setFoundAtoms([]);
           setFoundInside(null);
+          setFoundPartial(false);
+          setAnnouncedPartial("");
           setFoundFolderName(null);
           setInsideMore(false);
           setMore(false);
@@ -430,6 +446,17 @@ export function Find() {
       controller?.abort();
     };
   }, [trimmed, commandOnly, attempt, firstInId]);
+
+  // SC7: announce the partial fallback sentence about 1 second after typing settles, once per partial run.
+  useEffect(() => {
+    if (!foundPartial || commandOnly || trimmed === "") {
+      setAnnouncedPartial("");
+      return;
+    }
+    if (busy || announcedPartial === PARTIAL_NOTE) return;
+    const t = setTimeout(() => setAnnouncedPartial(PARTIAL_NOTE), 1000);
+    return () => clearTimeout(t);
+  }, [trimmed, commandOnly, foundPartial, busy, announcedPartial]);
 
   const viewCmds = useMemo(() => viewCommands({ ...snapshot, infoOpen: infoOpenNow }), [snapshot, infoOpenNow]);
   const avioosCmds = useMemo(() => avioosCommands({ ...snapshot, activeAgentCount }), [snapshot, activeAgentCount]);
@@ -542,13 +569,24 @@ export function Find() {
         const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
         const shownTitle = atomTitle(atom);
         const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
-        const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;
+        const markPartialTitle = foundPartial && atom.found === "text" && Array.isArray(atom.name_matched) && atom.name_matched.length > 0 && shownTitle === atom.name;
+        const reason = foundPartial
+          ? atom.found === "name"
+            ? "some words in the name"
+            : "some words in the text"
+          : (FOUND_WORDS[atom.found] ?? FOUND_WORDS.name);
         const hasHeading = atom.found === "text" && typeof atom.heading === "string" && atom.heading.trim() !== "";
         const hasPassage = atom.found === "text" && typeof atom.passage === "string" && atom.passage.length > 0;
         items.push({
           key: `atom:${atom.id}`,
           group,
-          title: markTitle ? <Marked text={shownTitle} ranges={atom.matched} /> : <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
+          title: markTitle ? (
+            <Marked text={shownTitle} ranges={atom.matched} />
+          ) : markPartialTitle ? (
+            <Marked text={shownTitle} ranges={atom.name_matched!} />
+          ) : (
+            <bdi dir="auto">{plainShown(shownTitle)}</bdi>
+          ),
           detail: wayText ? (
             <>
               {kindWord}
@@ -695,6 +733,8 @@ export function Find() {
     if (entries.length > 0) groups.push({ id, label, entries });
   }
 
+  const firstAtomGroupId = groups.find(g => isAtomGroup(g.id))?.id ?? null;
+
   return (
     <div class="find-scrim" onClick={event => event.target === event.currentTarget && dismiss()}>
       <div class="find-box" role="dialog" aria-modal="true" aria-label="Search" ref={boxRef}>
@@ -764,10 +804,14 @@ export function Find() {
             {error.text}
           </Banner>
         ) : null}
+        <p class="visually-hidden" role="status">{announcedPartial}</p>
         <div class="find-body">
           <div id={LISTBOX_ID} role="listbox" aria-label="Search results" class="find-results">
             {groups.map(group => (
               <Section key={group.id} id={`find-group-${group.id}`} title={group.label} options>
+                {foundPartial && group.id === firstAtomGroupId ? (
+                  <p class="section-note" aria-hidden="true">{PARTIAL_NOTE}</p>
+                ) : null}
                 <ul class="list" role="presentation">
                   {group.entries.map(({ item, index }) => (
                     <Row
@@ -804,7 +848,11 @@ export function Find() {
         ) : null}
         {!busy && !commandOnly && !atomsHeld && (more || insideMore) ? (
           <p class="find-hint" role="status">
-            {insideMore ? "There may be more. Type more of the name." : "More matches exist — type a longer name to narrow it down."}
+            {foundPartial || (foundAtoms.length === 0 && !insideMore)
+              ? "There may be more. Try other words."
+              : insideMore
+                ? "There may be more. Type more of the name."
+                : "More matches exist — type a longer name to narrow it down."}
           </p>
         ) : null}
       </div>

@@ -1461,12 +1461,17 @@ export function registerSearchPlacesTests(opts: {
         const index = await withSearchBounds({ placesMost: 0 }, () =>
           kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within),
         );
-        expect([q, within, direct.atoms.map(a => [a.id, a.found, a.matched]), direct.more]).toEqual([
-          q,
-          within,
-          index.atoms.map(a => [a.id, a.found, a.matched]),
-          index.more,
-        ]);
+        if (direct.partial === true) {
+          // SR6: partial fallback runs on the places road only; the index road stays empty with `partial` absent.
+          expect([q, within, index.atoms, "partial" in index]).toEqual([q, within, [], false]);
+        } else {
+          expect([q, within, direct.atoms.map(a => [a.id, a.found, a.matched]), direct.more]).toEqual([
+            q,
+            within,
+            index.atoms.map(a => [a.id, a.found, a.matched]),
+            index.more,
+          ]);
+        }
         const ids = direct.atoms.map(a => a.id);
         expect(new Set(ids).size).toBe(ids.length);
         for (const id of ids) expect(hiddenIds.has(id)).toBe(false);
@@ -1660,6 +1665,278 @@ export function registerSearchPlacesTests(opts: {
         ),
       );
       expect(workWithBudget.work.rowsRead).toBeGreaterThan(workWithForms.work.rowsRead);
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: SR6, SR16, SR17, SC7 zero-hit partial fallback invariants across both roads`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice-part", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "team-part", type: "atom.folder" } });
+      const sub = await kernel.create({ parent_id: team.id, doc: { name: "sub-part", type: "atom.folder" } });
+      const hidden = await kernel.create({ parent_id: team.id, doc: { name: "hidden-part", type: "atom.folder" } });
+      const hiddenRoot = await kernel.create({ parent_id: null, doc: { name: "hidden-root-part", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      await makeClosed(kernel, hidden);
+      await makeClosed(kernel, hiddenRoot);
+
+      const md = (parent: string, nameStr: string, text: string) =>
+        kernel.create({
+          parent_id: parent,
+          doc: {
+            name: nameStr,
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(text, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+            text,
+          },
+        });
+
+      // Ensure `placesMost: 0` runs the real index road.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 20; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `ppad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      const docFour = await md(sub.id, "backup-runbook.md", "## Offline schedule\n\nTest restore drills weekly.");
+      await Bun.sleep(2);
+      const docThreeHigh = await md(sub.id, "notes-a.md", "## Offline backup\n\nKeep offline backup schedule ready.");
+      await Bun.sleep(2);
+      const docThreeLow = await md(sub.id, "notes-b.md", "Keep offline and backup plus restore ready.");
+      await Bun.sleep(2);
+      const docTwo = await md(sub.id, "notes-two.md", "Only offline backup here.");
+      await Bun.sleep(2);
+      const docNameOnly = await md(team.id, "offline-backup-schedule.md", "Unrelated body text.");
+
+      const checkDirect = async (q: string, within: SearchIn = "all", under?: string, from?: string) => {
+        const scope = under !== undefined ? { under } : undefined;
+        return await kernel.findAs(alice.id, "atom.get", q, 10, undefined, from, within, scope);
+      };
+
+      const checkIndexEmpty = async (q: string, within: SearchIn = "all") => {
+        const index = await withSearchBounds({ placesMost: 0 }, () =>
+          kernel.findAs(alice.id, "atom.get", q, 10, undefined, undefined, within),
+        );
+        expect([q, within, "index-no-partial", index.atoms, "partial" in index]).toEqual([
+          q,
+          within,
+          "index-no-partial",
+          [],
+          false,
+        ]);
+        return index;
+      };
+
+      // 1. 1- and 2-word queries (and repeated words collapsing to < 3 distinct words) stay empty with `partial` ABSENT.
+      const rOne = await checkDirect("missingword", "all");
+      expect(rOne.atoms).toEqual([]);
+      expect("partial" in rOne).toBe(false);
+      const rTwo = await checkDirect("offline missingword", "all");
+      expect(rTwo.atoms).toEqual([]);
+      expect("partial" in rTwo).toBe(false);
+      // Function words dropped before counting N: "the offline of a missingword" -> N = 2 -> empty.
+      const rTwoFunc = await checkDirect("the offline of a missingword", "all");
+      expect(rTwoFunc.atoms).toEqual([]);
+      expect("partial" in rTwoFunc).toBe(false);
+      // Distinct words counted: "offline offline missingword" -> N = 2 -> empty.
+      const rDup = await checkDirect("offline offline missingword", "all");
+      expect(rDup.atoms).toEqual([]);
+      expect("partial" in rDup).toBe(false);
+
+      // 2. N = 5 -> need = max(2, ceil(5 / 2)) = 3, name + text counted together, ordered by more matched words then SR16.
+      const rFive = await checkDirect("offline backup schedule restore playbook", "all");
+      expect(rFive.partial).toBe(true);
+      expect(rFive.atoms.map(a => a.id)).toEqual([docFour.id, docThreeHigh.id, docThreeLow.id, docNameOnly.id]);
+      expect(rFive.atoms.some(a => a.id === docTwo.id)).toBe(false);
+      const nameHit = rFive.atoms.find(a => a.id === docNameOnly.id)!;
+      expect(nameHit.found).toBe("name");
+      expect(nameHit.matched.map(([s, e]) => nameHit.name.slice(s, e))).toEqual(["offline", "backup", "schedule"]);
+      // Index road runs NO partial fallback (`atoms: []`, `partial` absent).
+      await checkIndexEmpty("offline backup schedule restore playbook", "all");
+
+      // 3. `in: "names"` (name-only), `in: "text"` (text-only), `{ under }`, and Fast Path A small folder in a large store.
+      const rNames = await checkDirect("offline backup schedule restore playbook", "names");
+      expect(rNames.partial).toBe(true);
+      expect(rNames.atoms.map(a => [a.id, a.found])).toEqual([[docNameOnly.id, "name"]]);
+      expect(rNames.atoms[0]!.matched.map(([s, e]) => rNames.atoms[0]!.name.slice(s, e))).toEqual(["offline", "backup", "schedule"]);
+      const rText = await checkDirect("offline backup schedule restore playbook", "text");
+      expect(rText.partial).toBe(true);
+      // All three hold 3 body words: docThreeHigh is band 0 (heading); docFour and docThreeLow are band 3 (docFour shorter -> higher BM25 TF).
+      expect(rText.atoms.map(a => a.id)).toEqual([docThreeHigh.id, docFour.id, docThreeLow.id]);
+      const rUnder = await checkDirect("offline backup schedule restore playbook", "all", sub.id);
+      expect(rUnder.partial).toBe(true);
+      expect(rUnder.atoms.map(a => a.id)).toEqual([docFour.id, docThreeHigh.id, docThreeLow.id]);
+      const rFastPathA = await withSearchBounds({ placesMost: 0 }, () =>
+        kernel.findAs(alice.id, "atom.get", "offline backup schedule restore playbook", 10, undefined, undefined, "all", { under: sub.id }),
+      );
+      expect(rFastPathA.partial).toBe(true);
+      expect(rFastPathA.atoms.map(a => a.id)).toEqual([docFour.id, docThreeHigh.id, docThreeLow.id]);
+
+      // 4. Never runs when ANY visible hit matches (full match omits `partial`).
+      const rFull = await checkDirect("offline backup schedule", "all");
+      expect("partial" in rFull).toBe(false);
+      expect(rFull.atoms.length).toBeGreaterThan(0);
+
+      // 5. Half-typed last word: >= 3 cp prefix matches in full; 1-2 cp whole word only keeps partial fallback.
+      const rPrefix = await checkDirect("offline backup sched", "text");
+      expect("partial" in rPrefix).toBe(false);
+      expect(rPrefix.atoms.length).toBeGreaterThan(0);
+      const rShort = await checkDirect("offline backup sc", "text");
+      expect(rShort.partial).toBe(true);
+
+      // 6. Hidden atoms change neither rows, nor `partial`, nor `more` (and closed roots change zero statements too).
+      const qHidden = "offline backup schedule restore playbook";
+      const qHiddenOnly = "nonexistentone nonexistenttwo nonexistentthree";
+      const measureDirect = (q: string) =>
+        withSearchWorkCounter(() => kernel.findAs(alice.id, "atom.get", q, 10, undefined, undefined, "all"));
+      const beforeRoot = await measureDirect(qHidden);
+      const beforeZero = await measureDirect(qHiddenOnly);
+      await md(hiddenRoot.id, "hidden-root-all-words.md", qHidden);
+      await md(hiddenRoot.id, "hidden-root-zero.md", qHiddenOnly);
+      const afterRoot = await measureDirect(qHidden);
+      const afterZero = await measureDirect(qHiddenOnly);
+      // Closed root must not stop partial fallback or change statement counts.
+      expect(afterRoot.result.atoms.map(a => a.id)).toEqual(beforeRoot.result.atoms.map(a => a.id));
+      expect(afterRoot.result.partial).toBe(beforeRoot.result.partial);
+      expect(afterRoot.result.more).toBe(beforeRoot.result.more);
+      expect(afterRoot.work.statements).toBe(beforeRoot.work.statements);
+      // Closed root must not start partial fallback or change statement counts.
+      expect(afterZero.result.atoms).toEqual([]);
+      expect("partial" in afterZero.result).toBe(false);
+      expect(afterZero.result.more).toBe(beforeZero.result.more);
+      expect(afterZero.work.statements).toBe(beforeZero.work.statements);
+      // Closed subfolder inside a readable root changes neither rows, nor `partial`, nor `more`.
+      await md(hidden.id, "hidden-all-words.md", qHidden);
+      const afterSub = await measureDirect(qHidden);
+      expect(afterSub.result.atoms.map(a => a.id)).toEqual(beforeRoot.result.atoms.map(a => a.id));
+      expect(afterSub.result.partial).toBe(beforeRoot.result.partial);
+      expect(afterSub.result.more).toBe(beforeRoot.result.more);
+
+      // 7. Respects remaining shared budget (`rankDocsMost: 1` sets `more: true`).
+      const rBudget = await withSearchBounds({ rankDocsMost: 1 }, () =>
+        kernel.findAs(alice.id, "atom.get", qHidden, 10, undefined, undefined, "text"),
+      );
+      expect(rBudget.more).toBe(true);
+
+      // 8. Word forms apply in text only (never in names), and own-directory atoms win ties.
+      const formBody = await md(team.id, "form-body.md", "We deployed twice and kformsched drills.");
+      const formName = await md(team.id, "deployed-kformsched.md", "Unrelated filler text.");
+      const rFormPart = await checkDirect("deploying kformsched kformmiss", "all");
+      expect(rFormPart.partial).toBe(true);
+      expect(rFormPart.atoms.map(a => a.id)).toEqual([formBody.id]);
+      expect(rFormPart.atoms.some(a => a.id === formName.id)).toBe(false);
+
+      const aliceDir = await kernel.create({ parent_id: team.id, doc: { name: "alice-own-part", type: "atom.folder" } });
+      const ownOld = await md(aliceDir.id, "own-tie.md", "kowntiealpha kowntiebeta kowntiegamma filler.");
+      await Bun.sleep(2);
+      const otherNew = await md(team.id, "other-tie.md", "kowntiealpha kowntiebeta kowntiegamma filler.");
+      const rOwn = await checkDirect("kowntiealpha kowntiebeta kowntiegamma kowntiedelta kowntieeps", "text", undefined, aliceDir.id);
+      expect(rOwn.partial).toBe(true);
+      expect(rOwn.atoms.map(a => a.id)).toEqual([ownOld.id, otherNew.id]);
+
+      // 9. More than 100 qualifying candidates still read top 100 docs, placing the 4-of-5 target first with `more: true`.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 150; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `k1-${i}.md`, type: "atom.file.text", text: "konealpha konebeta konegamma filler" } });
+        }
+      });
+      const k1Target = await md(team.id, "k1-target.md", "konealpha konebeta konegamma konedelta");
+      const rK1 = await checkDirect("konealpha konebeta konegamma konedelta koneeps", "all");
+      expect(rK1.partial).toBe(true);
+      expect(rK1.more).toBe(true);
+      expect(rK1.atoms[0]?.id).toBe(k1Target.id);
+
+      // 10. Pre-sorting chooses more distinct known words before own directory; a word in both name and text counts once.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 100; i++) {
+          await tx.create({ parent_id: aliceDir.id, doc: { name: `k2-${i}.md`, type: "atom.file.text", text: "ktwoalpha filler" } });
+        }
+      });
+      const k2Target = await md(team.id, "k2-target.md", "ktwoalpha ktwobeta ktwogamma ktwodelta");
+      const rK2 = await checkDirect("ktwoalpha ktwobeta ktwogamma ktwodelta ktwoeps", "all", undefined, aliceDir.id);
+      expect(rK2.partial).toBe(true);
+      expect(rK2.more).toBe(false);
+      expect(rK2.atoms.map(a => a.id)).toEqual([k2Target.id]);
+      const k2SameWord = await md(team.id, "ktwosame-a.md", "ktwosamea filler");
+      const k2TwoWords = await md(team.id, "k2-two.md", "ktwosamea ktwosameb filler");
+      const rK2Distinct = await checkDirect("ktwosamea ktwosameb ktwosamec", "all");
+      expect(rK2Distinct.atoms.map(a => a.id)).toEqual([k2TwoWords.id]);
+      expect(rK2Distinct.atoms.some(a => a.id === k2SameWord.id)).toBe(false);
+
+      // 11. Candidates holding fewer than `need` words across all unique query words are dropped before reading docs.
+      const k3Target = await md(team.id, "k3-target.md", "kthschedule kthab kthcd");
+      await Bun.sleep(2);
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 120; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `kthab kthcd ${i}`, type: "atom.folder" } });
+        }
+      });
+      const rK3 = await checkDirect("kthab kthcd kthschedule kthplaybook kthcalendar", "all");
+      expect(rK3.partial).toBe(true);
+      expect(rK3.more).toBe(false);
+      expect(rK3.atoms.map(a => a.id)).toEqual([k3Target.id]);
+
+      // 12. 100 notes holding two non-target words do not crowd out the single 3-of-5 target (`more: false`).
+      const k1bTarget = await md(team.id, "k1b-target.md", "k1bsched k1bab k1bcd");
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 100; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `k1b-${i}.md`, type: "atom.file.text", text: "k1bplay k1bcal" } });
+        }
+      });
+      const rK1b = await checkDirect("k1bab k1bcd k1bsched k1bplay k1bcal", "all");
+      expect(rK1b.partial).toBe(true);
+      expect(rK1b.more).toBe(false);
+      expect(rK1b.atoms.map(a => a.id)).toEqual([k1bTarget.id]);
+
+      // 13. 101 notes holding only 1 word in name and filler text cannot reach `need` -> empty, `more: false`.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 101; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `kledger ${i}`, type: "atom.file.text", text: "lorem" } });
+        }
+      });
+      const rK1c = await checkDirect("kledger kxylo kquux", "all");
+      expect(rK1c.atoms).toEqual([]);
+      expect(rK1c.more).toBe(false);
+      expect("partial" in rK1c).toBe(false);
+
+      // 14. 101 textless folders holding 1 word in name cannot reach `need` -> empty, `more: false`.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 101; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `kfourreport ${i}`, type: "atom.folder" } });
+        }
+      });
+      const rK4 = await checkDirect("kfourreport kfourxylo kfourquux", "all");
+      expect(rK4.atoms).toEqual([]);
+      expect(rK4.more).toBe(false);
+      expect("partial" in rK4).toBe(false);
+
+      // 15. Filtered `auto` mode skips rows already checked by full tiers so `filteredOut` is never double-counted.
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 2600; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `kvel kharb kalp ${i}`, type: "atom.folder" } });
+        }
+      });
+      const velNote = await md(team.id, "kvel-note.md", "kvel kharb");
+      const rVelAuto = await kernel.findAs(alice.id, "atom.get", "kvel kharb kalp", 10, undefined, undefined, "all", undefined, {
+        type: "atom.file.markdown",
+      });
+      const rVelOnly = await kernel.findAs(alice.id, "atom.get", "kvel kharb kalp", 10, undefined, undefined, "all", undefined, {
+        type: "atom.file.markdown",
+        partial: "only",
+      });
+      expect(rVelAuto.partial).toBe(true);
+      expect(rVelAuto.more).toBe(false);
+      expect(rVelAuto.atoms.map(a => a.id)).toEqual([velNote.id]);
+      expect(rVelOnly.partial).toBe(true);
+      expect(rVelOnly.more).toBe(false);
+      expect(rVelOnly.atoms.map(a => a.id)).toEqual([velNote.id]);
     } finally {
       await close();
     }

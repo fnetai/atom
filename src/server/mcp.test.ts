@@ -2763,8 +2763,76 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
       expect(cHead).not.toContain("\t");
       expect(cHead).not.toContain("\u202e");
       expect(cHead).not.toContain("\u{E0001}");
+
+      // SR6, MC9: frameListPayload preserves partial: true and omits HTTP-only name_matched on MCP.
+      const partFramed = frameListPayload(
+        [{ id: "id2", name: "backup-guide.md", type: "atom.file.markdown", found: "text", matched: [[0, 7]], name_matched: [[0, 6]], passage: "restore weekly" }],
+        { more: false, partial: true },
+        1024,
+      );
+      expect(partFramed.partial).toBe(true);
+      expect("name_matched" in partFramed.atoms[0]!).toBe(false);
+      expect("partial" in frameListPayload([], { more: false }, 1024)).toBe(false);
       expect(cHead).toContain("‹U+202E›");
       expect(cHead).toContain("‹U+E0001›");
+
+      // SR6, SR13, MC5: end-to-end atom_search MCP calls return partial: true in both trusted and untrusted_data, omit name_matched, and keep full first_in non-partial.
+      const e2e = await srv.kernel.transaction(async tx => {
+        const sub = await tx.create({ parent_id: (await tx.get(made.mdId))!.parent_id, doc: { name: "mcp-fi-sub", type: "atom.folder" } });
+        const mkM = (parent_id: Id, name: string, text: string) =>
+          tx.create({
+            parent_id,
+            doc: {
+              name,
+              type: "atom.file.markdown",
+              content_type: "text/markdown",
+              encoding: "utf-8",
+              size: Buffer.byteLength(text, "utf8"),
+              sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+              text,
+            },
+          });
+        const partDoc = await mkM(sub.id, "mcpbackup-guide.md", "## Mcpoffline mcpschedule\n\nMcprestore drills.");
+        const fullOut = await mkM((await tx.get(made.mdId))!.parent_id!, "mcp-full-out.md", "mcpoffline mcpschedule mcpfullword");
+        return { subId: sub.id, partId: partDoc.id, fullOutId: fullOut.id };
+      });
+      const rMcpPart = await rpcPost(
+        srv,
+        made.token,
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atom_search", arguments: { q: "mcpoffline mcpbackup mcpschedule mcprestore mcpmissing" } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const bMcpPart = (await rMcpPart.json()) as {
+        result: {
+          structuredContent: {
+            trusted: Record<string, unknown>;
+            untrusted_data: { partial?: true; atoms: Array<{ id: Id; name_matched?: unknown }> };
+          };
+        };
+      };
+      expect(bMcpPart.result.structuredContent.trusted.partial).toBe(true);
+      expect(bMcpPart.result.structuredContent.untrusted_data.partial).toBe(true);
+      const mcpHit = bMcpPart.result.structuredContent.untrusted_data.atoms.find(a => a.id === e2e.partId)!;
+      expect("name_matched" in mcpHit).toBe(false);
+
+      const rMcpFull = await rpcPost(
+        srv,
+        made.token,
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_search", arguments: { q: "mcpoffline mcpschedule mcpfullword", first_in: e2e.subId } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const bMcpFull = (await rMcpFull.json()) as {
+        result: {
+          structuredContent: {
+            trusted: Record<string, unknown>;
+            untrusted_data: { inside: number; partial?: true; atoms: Array<{ id: Id }> };
+          };
+        };
+      };
+      expect("partial" in bMcpFull.result.structuredContent.trusted).toBe(false);
+      expect("partial" in bMcpFull.result.structuredContent.untrusted_data).toBe(false);
+      expect(bMcpFull.result.structuredContent.untrusted_data.inside).toBe(0);
+      expect(bMcpFull.result.structuredContent.untrusted_data.atoms.map(a => a.id)).toEqual([e2e.fullOutId]);
     } finally {
       await srv.stop();
     }

@@ -1115,6 +1115,116 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       expect(formHit.heading_matched.map(([s, e]: [number, number]) => formHit.heading.slice(s, e))).toEqual(["Deployment", "Checklist"]);
       expect(formHit.passage).toBe("We deployed services cleanly.");
       expect(formHit.matched.map(([s, e]: [number, number]) => formHit.passage.slice(s, e))).toEqual(["deployed"]);
+      expect("partial" in rForm.body).toBe(false);
+
+      // SR6, SC7: zero-hit partial fallback returns partial: true and optional HTTP-only name_matched; 2-word query omits partial.
+      const partialMd = (await md(folder, "backup-guide.md", "## Offline schedule\n\nTest restore weekly.")).id;
+      created.unshift(partialMd);
+      clockMs += 5000;
+      const rTwo = await ask({ q: "offline nonexistentword", in: "all" }, as(alice));
+      expect(rTwo.status).toBe(200);
+      expect(rTwo.body.atoms).toEqual([]);
+      expect("partial" in rTwo.body).toBe(false);
+
+      const rPart = await ask({ q: "offline backup schedule restore playbook", in: "all" }, as(alice));
+      expect(rPart.status).toBe(200);
+      expect(rPart.body.partial).toBe(true);
+      const pHit = rPart.body.atoms.find((a: { id: Id }) => a.id === partialMd)!;
+      expect(pHit.found).toBe("text");
+      expect(pHit.name_matched.map(([s, e]: [number, number]) => pHit.name.slice(s, e))).toEqual(["backup"]);
+      expect(pHit.heading_matched.map(([s, e]: [number, number]) => pHit.heading.slice(s, e))).toEqual(["Offline", "schedule"]);
+      expect(pHit.matched.map(([s, e]: [number, number]) => pHit.passage.slice(s, e))).toEqual(["restore"]);
+
+      // SR13, SR6: first_in decides partial fallback for both parts together; partial inside never steals budget from full outside.
+      const fiSub = (await kernel.create({ parent_id: folder, doc: { name: "fi-part-sub", type: "atom.folder" } })).id;
+      created.unshift(fiSub);
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 100; i++) {
+          const text = "cobalt harbor filler";
+          const a = await tx.create({
+            parent_id: fiSub,
+            doc: {
+              name: `fi-part-${i}.md`,
+              type: "atom.file.markdown",
+              content_type: "text/markdown",
+              encoding: "utf-8",
+              size: Buffer.byteLength(text, "utf8"),
+              sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+              text,
+            },
+          });
+          created.unshift(a.id);
+        }
+      });
+      const fiBestOut = (await md(folder, "fi-best-out.md", "## Cobalt harbor lantern\n\nFull heading match.")).id;
+      created.unshift(fiBestOut);
+      for (let i = 0; i < 30; i++) {
+        await Bun.sleep(1);
+        const w = (await md(folder, `fi-weak-out-${i}.md`, `cobalt ${far} harbor ${far} lantern`)).id;
+        created.unshift(w);
+      }
+      clockMs += 5000;
+      const rFiOutFull = await ask({ q: "cobalt harbor lantern", limit: 5, first_in: fiSub }, as(alice));
+      expect(rFiOutFull.status).toBe(200);
+      expect("partial" in rFiOutFull.body).toBe(false);
+      expect(rFiOutFull.body.inside).toBe(0);
+      expect(rFiOutFull.body.atoms[0]?.id).toBe(fiBestOut);
+
+      // Full inside + partial outside -> inside full match only, outside empty, partial absent.
+      const fiFullIn = (await md(fiSub, "fi-full-in.md", "jade compass beacon")).id;
+      created.unshift(fiFullIn);
+      const fiPartOut = (await md(folder, "fi-part-out.md", "jade compass only")).id;
+      created.unshift(fiPartOut);
+      clockMs += 5000;
+      const rFiInFull = await ask({ q: "jade compass beacon", limit: 5, first_in: fiSub }, as(alice));
+      expect(rFiInFull.status).toBe(200);
+      expect("partial" in rFiInFull.body).toBe(false);
+      expect(rFiInFull.body.inside).toBe(1);
+      expect(rFiInFull.body.atoms.map((a: { id: Id }) => a.id)).toEqual([fiFullIn]);
+
+      // Partial in both parts (no full match anywhere) -> both returned with partial: true.
+      const fiBothIn = (await md(fiSub, "fi-both-in.md", "amber quartz drift")).id;
+      created.unshift(fiBothIn);
+      const fiBothOut = (await md(folder, "fi-both-out.md", "amber quartz drift")).id;
+      created.unshift(fiBothOut);
+      clockMs += 5000;
+      const rFiBothPart = await ask({ q: "amber quartz drift missingword", limit: 5, first_in: fiSub }, as(alice));
+      expect(rFiBothPart.status).toBe(200);
+      expect(rFiBothPart.body.partial).toBe(true);
+      expect(rFiBothPart.body.inside).toBe(1);
+      expect(rFiBothPart.body.atoms.map((a: { id: Id }) => a.id)).toEqual([fiBothIn, fiBothOut]);
+
+      // SR13, SR6: 100 below-threshold notes in focused folder do not hide an outside 4-of-5 partial match.
+      const fiSubLow = (await kernel.create({ parent_id: folder, doc: { name: "fi-low-sub", type: "atom.folder" } })).id;
+      created.unshift(fiSubLow);
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 100; i++) {
+          const text = `p1aalpha remark ${i}`;
+          const a = await tx.create({
+            parent_id: fiSubLow,
+            doc: {
+              name: `fi-low-${i}.md`,
+              type: "atom.file.markdown",
+              content_type: "text/markdown",
+              encoding: "utf-8",
+              size: Buffer.byteLength(text, "utf8"),
+              sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+              text,
+            },
+          });
+          created.unshift(a.id);
+        }
+      });
+      const fiHighOut = (await md(folder, "fi-high-out.md", "p1aalpha p1abeta p1agamma p1adelta")).id;
+      created.unshift(fiHighOut);
+      clockMs += 5000;
+      const rFiHighOut = await ask({ q: "p1aalpha p1abeta p1agamma p1adelta p1aeps", limit: 10, first_in: fiSubLow }, as(alice));
+      expect(rFiHighOut.status).toBe(200);
+      expect(rFiHighOut.body.partial).toBe(true);
+      expect(rFiHighOut.body.inside).toBe(0);
+      expect(rFiHighOut.body.inside_more).toBe(false);
+      expect(rFiHighOut.body.more).toBe(false);
+      expect(rFiHighOut.body.atoms.map((a: { id: Id }) => a.id)).toEqual([fiHighOut]);
     } finally {
       for (const id of created) {
         if (await kernel.get(id)) await kernel.remove(id);

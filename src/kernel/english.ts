@@ -715,6 +715,31 @@ export function pgTsFormsQueryOf(plan: EnglishFormPlan): string {
     .join(" & ");
 }
 
+/** SR17, SR6: SQLite FTS5 expression for one query word (expanded whole-word OR group when eligible, last-word prefix only on the typed word). */
+export function ftsSlotQueryOf(word: string, isPrefix: boolean, slot?: EnglishFormSlot | null): string {
+  if (slot && slot.formsSet !== null) {
+    return `(${slot.forms
+      .map((f, idx) => {
+        const quoted = `"${f.replaceAll('"', '""')}"`;
+        return idx === 0 && slot.isPrefix ? `${quoted}*` : quoted;
+      })
+      .join(" OR ")})`;
+  }
+  const quoted = `"${word.replaceAll('"', '""')}"`;
+  return isPrefix ? `${quoted}*` : quoted;
+}
+
+/** SR17, CL4, SR6: PostgreSQL `tsquery` expression for one query word (expanded whole-word `|` group when eligible, last-word prefix only on the typed word). */
+export function pgTsSlotQueryOf(word: string, isPrefix: boolean, slot?: EnglishFormSlot | null): string {
+  const esc = (s: string) => s.replaceAll("\\", "\\\\").replaceAll("'", "''");
+  if (slot && slot.formsSet !== null) {
+    return `(${slot.forms
+      .map((f, idx) => `'${esc(f)}'${idx === 0 && slot.isPrefix ? ":*" : ""}`)
+      .join(" | ")})`;
+  }
+  return `'${esc(word)}'${isPrefix ? ":*" : ""}`;
+}
+
 /** SR17, CL4: PostgreSQL `tsquery` literal matching English word forms while excluding hits that already match all exact words. */
 export function pgTsFormsOnlyQueryOf(plan: EnglishFormPlan, exactTsQuery: string): string {
   return `(${pgTsFormsQueryOf(plan)}) & !(${exactTsQuery})`;

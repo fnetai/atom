@@ -8,8 +8,8 @@ import { AtomError, NAME_LIMIT, type FoundAtom, type FoundHow, type Id, type Jso
 import { englishFormQueryPlan, reduceSearchWords, type EnglishFormPlan } from "../../kernel/english";
 import { strip, wordsOf } from "../../kernel/fold";
 import type { FindFilters, FindRankBudget, Kernel, KernelReader, Place } from "../../kernel/kernel";
-import { parseStrictIsoTimestamp, searchBounds } from "../../kernel/search-rank";
-import { buildPassage, SEARCH_WORDS_MAX, type SearchPath } from "../../kernel/text";
+import { parseStrictIsoTimestamp, partialNeedOf, searchBounds } from "../../kernel/search-rank";
+import { buildPassage, matchPartialNameIn, SEARCH_WORDS_MAX, type SearchPath } from "../../kernel/text";
 import type { AgentReads } from "../agents/reads";
 import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
@@ -31,7 +31,7 @@ export function searchPrincipalOf(asker: Asker): string {
   return asker.agent !== undefined ? `agent:${asker.agent.id}` : `user:${asker.user}`;
 }
 
-/** What a search answers of an atom: its identity, way, how it was found, matched UTF-16 ranges, passage, and optional Markdown heading for text. */
+/** What a search answers of an atom: its identity, way, how it was found, matched UTF-16 ranges, passage, and optional Markdown heading or name ranges for text. */
 export interface SearchSeen {
   id: Id;
   name: string;
@@ -40,14 +40,15 @@ export interface SearchSeen {
   names: string[];
   found: FoundHow;
   matched: MatchRange[];
+  name_matched?: MatchRange[];
   passage?: string;
   heading?: string;
   heading_matched?: MatchRange[];
 }
 
 export type SearchOutcome =
-  | { atoms: SearchSeen[]; more: boolean }
-  | { atoms: SearchSeen[]; inside: number; inside_more: boolean; more: boolean };
+  | { atoms: SearchSeen[]; more: boolean; partial?: true }
+  | { atoms: SearchSeen[]; inside: number; inside_more: boolean; more: boolean; partial?: true };
 
 /** SR11: sliding-window per-principal rate limiter (one per Atom instance). */
 export class SearchRate {
@@ -176,6 +177,8 @@ async function seenOf(
   formPlan: EnglishFormPlan | null,
   placeIds?: ReadonlySet<Id> | null,
   exact = false,
+  partial = false,
+  within: SearchIn = "all",
 ): Promise<SearchSeen[]> {
   const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
   const pathsByType = new Map<string, SearchPath[]>();
@@ -215,7 +218,9 @@ async function seenOf(
       const { passage, matched, heading, heading_matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords, {
         isMarkdown: atom.type === "atom.file.markdown",
         formPlan,
+        partial,
       });
+      const nameMatched = partial && within !== "text" ? matchPartialNameIn(atom.name, qWords) : [];
       out.push({
         id: atom.id,
         name: atom.name,
@@ -224,6 +229,7 @@ async function seenOf(
         names,
         found: "text",
         matched,
+        ...(nameMatched.length > 0 ? { name_matched: nameMatched } : {}),
         passage,
         ...(heading !== undefined ? { heading, heading_matched } : {}),
       });
@@ -322,29 +328,57 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
     exact = asker.scope?.exact === true;
     base = { places: places.map(p => p.id), exact };
   }
-  const ask = (scope?: { under: Id } | { outside: Id }) => {
+  const ask = (scope?: { under: Id } | { outside: Id }, partialMode?: "auto" | "never" | "only") => {
     const place = scope !== undefined ? (base ? { ...scope, ...base } : scope) : base;
-    return tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, place, filters);
+    const reqFilters = partialMode !== undefined ? { ...filters, partial: partialMode } : filters;
+    return tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, place, reqFilters);
   };
-  const seen = (atoms: FoundAtom[]) => seenOf(tx, atoms, own, qWords, formPlan, placeIds, exact);
+  const seen = (atoms: FoundAtom[], partial = false) => seenOf(tx, atoms, own, qWords, formPlan, placeIds, exact, partial, opts.in);
 
   if (opts.under !== undefined) {
     const target = await validateFolderTarget(tx, asker, also, own, opts.under, placeIds, exact);
-    const { atoms, more } = await ask({ under: target.id });
-    return { atoms: await seen(atoms), more };
+    const { atoms, more, partial } = await ask({ under: target.id });
+    return { atoms: await seen(atoms, partial === true), more, ...(partial ? { partial: true as const } : {}) };
   }
   if (opts.first_in === undefined) {
-    const { atoms, more } = await ask();
-    return { atoms: await seen(atoms), more };
+    const { atoms, more, partial } = await ask();
+    return { atoms: await seen(atoms, partial === true), more, ...(partial ? { partial: true as const } : {}) };
   }
   const target = await validateFolderTarget(tx, asker, also, own, opts.first_in, placeIds, exact);
-  const insideRes = await ask({ under: target.id });
-  const outsideRes = await ask({ outside: target.id });
+  // SR13, SR6: decide partial fallback for both parts together so a partial part never steals
+  // reading budget from a full match or marks a full match partial.
+  const insideFull = await ask({ under: target.id }, "never");
+  const outsideFull = await ask({ outside: target.id }, "never");
+  if (insideFull.atoms.length > 0 || outsideFull.atoms.length > 0) {
+    const insideSeen = await seen(insideFull.atoms, false);
+    const outsideSeen = await seen(outsideFull.atoms, false);
+    return {
+      atoms: [...insideSeen, ...outsideSeen],
+      inside: insideFull.atoms.length,
+      inside_more: insideFull.more,
+      more: outsideFull.more,
+    };
+  }
+  const canPartial = /\s/.test(opts.q.trim()) && partialNeedOf(new Set(qWords).size) !== null;
+  if (!canPartial) {
+    return {
+      atoms: [],
+      inside: 0,
+      inside_more: insideFull.more,
+      more: outsideFull.more,
+    };
+  }
+  const insidePart = !insideFull.more ? await ask({ under: target.id }, "only") : { atoms: [], more: false };
+  const outsidePart = !outsideFull.more ? await ask({ outside: target.id }, "only") : { atoms: [], more: false };
+  const insideSeen = await seen(insidePart.atoms, insidePart.partial === true);
+  const outsideSeen = await seen(outsidePart.atoms, outsidePart.partial === true);
+  const anyPartial = insidePart.partial === true || outsidePart.partial === true;
   return {
-    atoms: await seen([...insideRes.atoms, ...outsideRes.atoms]),
-    inside: insideRes.atoms.length,
-    inside_more: insideRes.more,
-    more: outsideRes.more,
+    atoms: [...insideSeen, ...outsideSeen],
+    inside: insidePart.atoms.length,
+    inside_more: insideFull.more || insidePart.more,
+    more: outsideFull.more || outsidePart.more,
+    ...(anyPartial ? { partial: true as const } : {}),
   };
 }
 

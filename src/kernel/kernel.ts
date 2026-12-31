@@ -63,7 +63,7 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
-import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, reduceSearchWords, type EnglishFormPlan } from "./english";
+import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, ftsSlotQueryOf, reduceSearchWords, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
@@ -119,7 +119,9 @@ import {
 import {
   classifyNameKey,
   compareNameHits,
+  comparePartialTextHits,
   compareTextHits,
+  isOwnPath,
   drawSearchBudget,
   FILTERED_OUT_MOST,
   MATCHES_MOST,
@@ -136,6 +138,7 @@ import {
   nearMultiWordIn,
   nearWordIn,
   parseStrictIsoTimestamp,
+  partialNeedOf,
   PLACES_MOST,
   RANK_BYTES_MOST,
   RANK_DOCS_MOST,
@@ -144,6 +147,7 @@ import {
   searchBounds,
   subtractPathSpans,
   type NameTier,
+  type PartialRankedPlace,
   type RankedTextBatch,
   type RankedTextPlace,
 } from "./search-rank";
@@ -154,6 +158,10 @@ import {
   fingerprintOfPaths,
   ftsQueryOfWords,
   isNonSearchableBuiltinTypeUrn,
+  compilePartialNameMatcher,
+  matchPartialNameIn,
+  popcount8,
+  scorePartialMatch,
   scoreTextMatch,
   SEARCH_WORDS_MAX,
   searchPathsOfTypeAtom,
@@ -358,11 +366,12 @@ export interface FindRankBudget {
   bytesLeft: number;
 }
 
-/** SR15, SR16: internal strict filters and ranking budget for `findAs` (never on `Model.findAs`). */
+/** SR15, SR16, SR6: internal strict filters, ranking budget, and partial mode for `findAs` (never on `Model.findAs`). */
 export interface FindFilters {
   readonly type?: string;
   readonly updatedSince?: string;
   readonly rankBudget?: FindRankBudget;
+  readonly partial?: "auto" | "never" | "only";
 }
 
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
@@ -784,8 +793,12 @@ export const STATEMENTS = {
   // asker's text rows are always read before walking the word index.
   atomTextRowsByIds: "select id, row from atom_text_row where id in (select value from json_each($ids))",
   docBytesByIds: "select id, octet_length(doc) as bytes from atom where id in (select value from json_each($ids))",
+  atomsByIds:
+    "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via from atom where id in (select value from json_each($ids))",
   findTextByRows:
     "select value as row from json_each($rows) where +value in (select rowid from atom_text where atom_text match $q) order by value desc limit $n",
+  findTextByRowsUnordered:
+    "select value as row from json_each($rows) where +value in (select rowid from atom_text where atom_text match $q)",
   nameIndex: "select value from store where name = 'name_index'",
   // SC12: the ids below an atom whose names are in the full-text table, to take them out of it.
   textedBelow: `select id from name_row where id in (select id from atom where ${inSubtree(1)})`,
@@ -3514,6 +3527,10 @@ export class SqliteKernel implements Kernel {
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
     const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
     const formPlan = within !== "names" && qWords.length > 0 ? englishFormQueryPlan(said, qWords) : null;
+    const uniqQWords = [...new Set(qWords)];
+    const partialMode = filters?.partial ?? "auto";
+    const needPartial = partialMode !== "never" && /\s/.test(said) ? partialNeedOf(uniqQWords.length) : null;
+    const lastQIsPrefix = qWords.length > 0 && [...qWords[qWords.length - 1]!].length >= 3;
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
@@ -3703,15 +3720,173 @@ export class SqliteKernel implements Kernel {
       return batch;
     };
 
+    // SR6, SR16: shared partial fallback ranker used on the places road when 0 full hits were found (`N >= 3`).
+    type PartialCandidate = {
+      row: PlaceSeenRow;
+      own: boolean;
+      nameMask: number;
+      textMask: number;
+      knownWords: number;
+      nameHits: number;
+      hitViaText: boolean;
+    };
+    const comparePartialCandidate = (a: PartialCandidate, b: PartialCandidate) =>
+      b.knownWords - a.knownWords ||
+      (a.own ? 0 : 1) - (b.own ? 0 : 1) ||
+      b.nameHits - a.nameHits ||
+      (b.hitViaText ? 1 : 0) - (a.hitViaText ? 1 : 0) ||
+      (a.row.updated_at < b.row.updated_at ? 1 : a.row.updated_at > b.row.updated_at ? -1 : 0) ||
+      (a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0);
+
+    const finalizePartial = (
+      candMap: Map<Id, PartialCandidate>,
+      partialMore: boolean,
+    ): Found => {
+      if (candMap.size === 0 || needPartial === null) {
+        return { atoms: [], more: partialMore };
+      }
+      const list = [...candMap.values()].sort(comparePartialCandidate);
+      if (within === "names") {
+        const kept = list.filter(c => c.nameHits >= needPartial);
+        if (kept.length === 0) return { atoms: [], more: partialMore };
+        kept.sort(
+          (a, b) => b.nameHits - a.nameHits || compareNameHits(a.row, b.row, own),
+        );
+        const picked = kept.slice(0, most);
+        const atoms: FoundAtom[] = picked.map(c => ({
+          ...toAtom(loadedRows.get(c.row.id) ?? this.#get.get(c.row.id)!),
+          found: "name",
+          matched: matchPartialNameIn(c.row.name, qWords),
+        }));
+        return { atoms, more: kept.length > most || partialMore, partial: true };
+      }
+
+      const candRows = list.slice(0, Math.max(0, rankBudget.docsLeft)).map(c => c.row);
+      const bytesById = new Map<Id, number>();
+      if (candRows.length > 0 && rankBudget.docsLeft > 0 && rankBudget.bytesLeft > 0) {
+        const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
+          $ids: JSON.stringify(candRows.map(r => r.id)),
+        });
+        for (const br of byteRows) bytesById.set(br.id, br.bytes);
+      }
+
+      const ranked: Array<{ row: PlaceSeenRow; found: "name" | "text" } & PartialRankedPlace> = [];
+      const toReadIds: Id[] = [];
+      let readStopped = false;
+      let budgetExceeded = list.length > candRows.length || (candRows.length > 0 && rankBudget.bytesLeft <= 0);
+      for (const c of list) {
+        if (readStopped) break;
+        const bytes = bytesById.get(c.row.id);
+        if (bytes !== undefined && rankBudget.docsLeft > 0 && bytes <= rankBudget.bytesLeft) {
+          toReadIds.push(c.row.id);
+          rankBudget.docsLeft -= 1;
+          rankBudget.bytesLeft -= bytes;
+        } else {
+          readStopped = true;
+          budgetExceeded = true;
+        }
+      }
+      const toReadSet = new Set(toReadIds);
+      const missingLoad = toReadIds.filter(id => !loadedRows.has(id));
+      if (missingLoad.length > 0) {
+        const wholeRows = prepare<Row>(STATEMENTS.atomsByIds).all({ $ids: JSON.stringify(missingLoad) });
+        for (const wr of wholeRows) loadedRows.set(wr.id, wr);
+      }
+      for (const c of list) {
+        if (toReadSet.has(c.row.id)) {
+          const rawRow = loadedRows.get(c.row.id);
+          if (rawRow) {
+            const parsed = JSON.parse(rawRow.doc) as JsonObject;
+            const sc = scorePartialMatch(
+              parsed,
+              c.row.name,
+              searchPathsCached(c.row.type),
+              qWords,
+              c.row.type === "atom.file.markdown",
+              { includeName: within !== "text", includeText: true, formPlan },
+            );
+            if (sc.matchedWords >= needPartial) {
+              ranked.push({
+                row: c.row,
+                found: sc.bodyMatchedWords > 0 ? "text" : "name",
+                matchedWords: sc.matchedWords,
+                band: sc.band,
+                isForm: sc.isForm,
+                nameHits: sc.nameHits,
+                tfScore: sc.tfScore,
+                id: c.row.id,
+                path: c.row.path,
+                name: c.row.name,
+                updated_at: c.row.updated_at,
+              });
+            }
+            continue;
+          }
+        }
+        if (within !== "text" && c.nameHits >= needPartial) {
+          ranked.push({
+            row: c.row,
+            found: "name",
+            matchedWords: c.nameHits,
+            band: 5,
+            isForm: false,
+            nameHits: c.nameHits,
+            tfScore: 0,
+            id: c.row.id,
+            path: c.row.path,
+            name: c.row.name,
+            updated_at: c.row.updated_at,
+          });
+        }
+      }
+      if (ranked.length === 0) return { atoms: [], more: partialMore || budgetExceeded };
+      ranked.sort((a, b) => comparePartialTextHits(a, b, own));
+      const picked = ranked.slice(0, most);
+      const atoms: FoundAtom[] = picked.map(r => ({
+        ...toAtom(loadedRows.get(r.row.id) ?? this.#get.get(r.row.id)!),
+        found: r.found,
+        matched: r.found === "name" ? matchPartialNameIn(r.row.name, qWords) : [],
+      }));
+      return { atoms, more: ranked.length > most || partialMore || budgetExceeded, partial: true };
+    };
+
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
       const byId = new Map<Id, Place & { updated_at: string }>();
-      for (const row of candidates) byId.set(row.id, row);
+      const idxById = new Map<Id, number>();
+      for (let i = 0; i < candidates.length; i++) {
+        const row = candidates[i]!;
+        byId.set(row.id, row);
+        idxById.set(row.id, i);
+      }
       const sepOnly = isSeparatorOnly(qComp);
       const normTarget = sepOnly ? qComp : normalizeNameSep(qComp);
       const normTargetLen = sepOnly ? qCompLen : [...normTarget].length;
       const strippedByIdx = new Array<string | undefined>(candidates.length);
+      let cachedPlaceText: { rowToId: Map<number, string>; rowNums: number[]; rowNumsJson: string; textIdSet: Set<string> } | null | undefined;
+      const loadPlaceText = (ids: readonly string[]) => {
+        if (cachedPlaceText !== undefined) return cachedPlaceText;
+        if (ids.length === 0) {
+          cachedPlaceText = null;
+          return null;
+        }
+        const placeRows = prepare<TextRowMap>(STATEMENTS.atomTextRowsByIds).all({ $ids: JSON.stringify(ids) });
+        if (placeRows.length === 0) {
+          cachedPlaceText = null;
+          return null;
+        }
+        const rowToId = new Map<number, string>();
+        const rowNums: number[] = [];
+        const textIdSet = new Set<string>();
+        for (const pr of placeRows) {
+          rowToId.set(pr.row, pr.id);
+          rowNums.push(pr.row);
+          textIdSet.add(pr.id);
+        }
+        cachedPlaceText = { rowToId, rowNums, rowNumsJson: JSON.stringify(rowNums), textIdSet };
+        return cachedPlaceText;
+      };
 
-      if (within !== "text") {
+      if (partialMode !== "only" && within !== "text") {
         const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
           equal: [],
           begins: [],
@@ -3754,20 +3929,15 @@ export class SqliteKernel implements Kernel {
         }
       }
 
-      if (within !== "names" && qWords.length > 0 && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+      if (partialMode !== "only" && within !== "names" && qWords.length > 0 && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
         const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
         if (textIds.length > 0) {
           // SR13: always read the asker's text rows first before matching words in FTS5.
-          const placeRows = prepare<TextRowMap>(STATEMENTS.atomTextRowsByIds).all({ $ids: JSON.stringify(textIds) });
-          if (placeRows.length > 0) {
-            const rowToId = new Map<number, string>();
-            const rowNums: number[] = [];
-            for (const pr of placeRows) {
-              rowToId.set(pr.row, pr.id);
-              rowNums.push(pr.row);
-            }
+          const placeText = loadPlaceText(candidates.map(r => r.id));
+          if (placeText !== null) {
+            const { rowToId, rowNums, rowNumsJson } = placeText;
             const read = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
-              $rows: JSON.stringify(rowNums),
+              $rows: rowNumsJson,
               $q: ftsQueryOfWords(qWords),
               $n: rowNums.length,
             });
@@ -3886,7 +4056,7 @@ export class SqliteKernel implements Kernel {
         }
       }
 
-      if ((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+      if (partialMode !== "only" && (nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
         const qNearChars = nearEligible ? [...strippedQ] : [];
         if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
           const these: (Place & { updated_at: string })[] = [];
@@ -3909,6 +4079,108 @@ export class SqliteKernel implements Kernel {
             }
             if (found.length > most) break;
           }
+        }
+      }
+
+      // SR6, SR7, SC7: zero-hit partial fallback (`N >= 3`, `need = max(2, ceil(N / 2))`) on the places road only, inside the remaining shared budget.
+      if (partialMode !== "never" && found.length === 0 && needPartial !== null && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+        const n = candidates.length;
+        const matcher = compilePartialNameMatcher(qWords);
+        const nameMasks = new Uint8Array(n);
+        const textMasks = new Uint8Array(n);
+        const hitText = new Uint8Array(n);
+
+        if (within !== "text") {
+          for (let i = 0; i < n; i++) {
+            nameMasks[i] = matcher.nameMaskOf(candidates[i]!.name);
+          }
+        }
+        if (within !== "names" && n > 0) {
+          const placeText = loadPlaceText(candidates.map(r => r.id));
+          if (placeText !== null) {
+            const { rowToId, rowNumsJson } = placeText;
+            const rowToIdx = new Map<number, number>();
+            for (const [rn, id] of rowToId) {
+              const idx = idxById.get(id);
+              if (idx !== undefined) rowToIdx.set(rn, idx);
+            }
+            const stmt = prepare<TextRowHit>(STATEMENTS.findTextByRowsUnordered);
+            for (let s = 0; s < matcher.uniqueSlots.length; s++) {
+              const k = matcher.uniqueSlots[s]!;
+              const bit = 1 << s;
+              const isLast = k === qWords.length - 1 && lastQIsPrefix;
+              const slot = formPlan?.slots[k] ?? null;
+              const read = stmt.all({
+                $rows: rowNumsJson,
+                $q: ftsSlotQueryOf(qWords[k]!, isLast, slot),
+              });
+              for (const { row: rowNum } of read) {
+                const idx = rowToIdx.get(rowNum);
+                if (idx === undefined) continue;
+                hitText[idx] = 1;
+                textMasks[idx] = textMasks[idx]! | bit;
+              }
+            }
+          }
+        }
+
+        const buckets: number[][] = Array.from({ length: 9 }, () => []);
+        const checkOwn = own !== undefined;
+        const nameHitsArr = within !== "text" ? new Uint8Array(n) : null;
+        const ownFlags = checkOwn ? new Uint8Array(n) : null;
+        let eligibleCount = 0;
+        for (let i = 0; i < n; i++) {
+          const nm = nameMasks[i]!;
+          const tm = textMasks[i]!;
+          const kw = popcount8(nm | tm);
+          if (kw < needPartial) continue;
+          if (nameHitsArr !== null) nameHitsArr[i] = popcount8(nm);
+          if (ownFlags !== null && isOwnPath(candidates[i]!.path, own)) ownFlags[i] = 1;
+          buckets[kw]!.push(i);
+          eligibleCount++;
+        }
+        if (eligibleCount > 0) {
+          const visibleCands = new Map<Id, PartialCandidate>();
+          const cmpIdx = (a: number, b: number) => {
+            if (ownFlags !== null && ownFlags[a] !== ownFlags[b]) return ownFlags[b]! - ownFlags[a]!;
+            if (nameHitsArr !== null && nameHitsArr[b] !== nameHitsArr[a]) return nameHitsArr[b]! - nameHitsArr[a]!;
+            const hta = hitText[a]!;
+            const htb = hitText[b]!;
+            if (htb !== hta) return htb - hta;
+            const ra = candidates[a]!;
+            const rb = candidates[b]!;
+            if (ra.updated_at !== rb.updated_at) return ra.updated_at < rb.updated_at ? 1 : -1;
+            return ra.id < rb.id ? -1 : ra.id > rb.id ? 1 : 0;
+          };
+          outer: for (let kw = 8; kw >= needPartial; kw--) {
+            const bucket = buckets[kw]!;
+            if (bucket.length === 0) continue;
+            if (bucket.length > 1) bucket.sort(cmpIdx);
+            for (const idx of bucket) {
+              if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost || visibleCands.size >= FIND_READS) break outer;
+              const row = candidates[idx]!;
+              if (taken.has(row.id)) continue;
+              taken.add(row.id);
+              if (await visible(row)) {
+                if (matchesFilters(row)) {
+                  const nm = nameMasks[idx]!;
+                  visibleCands.set(row.id, {
+                    row,
+                    own: ownFlags !== null && ownFlags[idx] === 1,
+                    nameMask: nm,
+                    textMask: textMasks[idx]!,
+                    knownWords: kw,
+                    nameHits: nameHitsArr !== null ? nameHitsArr[idx]! : 0,
+                    hitViaText: hitText[idx] === 1,
+                  });
+                } else if (hasFilters && ++filteredOut >= filteredOutMost) {
+                  break outer;
+                }
+              }
+            }
+          }
+          const moreStop = hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost || visibleCands.size >= FIND_READS;
+          return finalizePartial(visibleCands, moreStop);
         }
       }
 
@@ -4054,6 +4326,9 @@ export class SqliteKernel implements Kernel {
         return await scoreCandidates(candidates);
       }
     }
+
+    // Partial-only pass never runs on the index road (SR6: places road only).
+    if (partialMode === "only") return { atoms: [], more: false };
 
     let work = everywhere
       ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, qWords)
