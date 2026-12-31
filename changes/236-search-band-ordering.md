@@ -1,0 +1,2 @@
+- Search inside your files puts the best place first, also when it holds another form of your word: for `deploying`, a heading with `Deployment` comes before a mention in the text.
+- Between equally good matches, a file with your words in its name comes first, then one that uses them more often for its length.

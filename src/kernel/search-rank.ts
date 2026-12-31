@@ -544,18 +544,77 @@ export function compareTextHits(a: RankablePlace, b: RankablePlace, own: string 
   );
 }
 
-/** SR16, SR3: ordering inside the scored text prefix: own first, best band, newest, id. */
+/** SR16, SR6: scored text hit carrying local band, kind (exact vs word form), name-hit count, and doc-local TF score. */
+export interface RankedTextPlace extends RankablePlace {
+  readonly band: TextBand;
+  readonly isForm: boolean;
+  readonly nameHits: number;
+  readonly tfScore: number;
+}
+
+/** SR16, SR6: scored prefix plus unscored overflow returned by `rankTextRows` / `rankFormRows`. */
+export interface RankedTextBatch<T extends RankablePlace> {
+  readonly scored: Array<{ readonly row: T } & RankedTextPlace>;
+  readonly unscored: readonly T[];
+}
+
+/**
+ * SR16, SR6, SR3: ordering inside scored text hits: own directory first, band ascending,
+ * exact before word form in the same band, more query words in the atom's own name, higher
+ * doc-local length-normalised term frequency, newest first, id ascending.
+ */
 export function compareRankedTextHits(
-  a: RankablePlace & { readonly band: TextBand },
-  b: RankablePlace & { readonly band: TextBand },
+  a: RankedTextPlace,
+  b: RankedTextPlace,
   own: string | undefined,
 ): number {
   return (
     (isOwnPath(a.path, own) ? 0 : 1) - (isOwnPath(b.path, own) ? 0 : 1) ||
     a.band - b.band ||
+    (a.isForm ? 1 : 0) - (b.isForm ? 1 : 0) ||
+    b.nameHits - a.nameHits ||
+    b.tfScore - a.tfScore ||
     (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );
+}
+
+/**
+ * SR6, SR16, SR17: merges exact and word-form ranking batches together by `compareRankedTextHits`,
+ * followed by any unscored overflow ordered by own directory, exact before form, newest first, id ascending.
+ * When not every exact match could be read (`exact.unscored` is non-empty), all exact matches (scored
+ * then unscored) come before all word forms (scored then unscored).
+ */
+export function mergeRankedTextBatches<T extends RankablePlace>(
+  exact: RankedTextBatch<T>,
+  forms: RankedTextBatch<T>,
+  own: string | undefined,
+): T[] {
+  const compareOverflow = (a: T, b: T) =>
+    (isOwnPath(a.path, own) ? 0 : 1) - (isOwnPath(b.path, own) ? 0 : 1) ||
+    (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+  if (exact.unscored.length > 0) {
+    const exactScored = [...exact.scored].sort((a, b) => compareRankedTextHits(a, b, own));
+    const exactUnscored = [...exact.unscored].sort(compareOverflow);
+    const formScored = [...forms.scored].sort((a, b) => compareRankedTextHits(a, b, own));
+    const formUnscored = [...forms.unscored].sort(compareOverflow);
+    return [
+      ...exactScored.map(s => s.row),
+      ...exactUnscored,
+      ...formScored.map(s => s.row),
+      ...formUnscored,
+    ];
+  }
+
+  const scored = [...exact.scored, ...forms.scored];
+  scored.sort((a, b) => compareRankedTextHits(a, b, own));
+  if (forms.unscored.length === 0) {
+    return scored.map(s => s.row);
+  }
+  const formUnscored = [...forms.unscored].sort(compareOverflow);
+  return [...scored.map(s => s.row), ...formUnscored];
 }
 
 const STRICT_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|([+-])(\d{2}):(\d{2}))$/;

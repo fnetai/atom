@@ -19,6 +19,18 @@ export const HEADING_LIMIT = 160;
 /** SR16: maximum word span (inclusive) qualifying for proximity band 3. */
 export const PROXIMITY_WINDOW_WORDS = 10;
 
+/** SR16: standard BM25 length-normalised term-frequency constants (zero store-wide stats / zero IDF). */
+export const TF_K1 = 1.2;
+export const TF_B = 0.75;
+export const TF_AVG_WORDS = 500;
+
+/** SR16: per-document local ranking score computed solely from one visible atom's own name and text. */
+export interface TextMatchScore {
+  readonly band: TextBand;
+  readonly nameHits: number;
+  readonly tfScore: number;
+}
+
 /** SR7, SR11: maximum words accepted in a search query. */
 export const SEARCH_WORDS_MAX = 8;
 
@@ -570,6 +582,107 @@ function findAllWordsSpan(
 }
 
 /**
+ * SR16, SR17: fast caller-safe local scorer returning the 5-band tier (plus stale band 5),
+ * distinct query words matched in the atom's own `name`, and doc-local length-normalised term
+ * frequency (`TF_K1 = 1.2`, `TF_B = 0.75`, `TF_AVG_WORDS = 500`, zero cross-atom counts).
+ */
+export function scoreTextMatch(
+  doc: JsonObject,
+  name: string,
+  paths: readonly SearchPath[],
+  qWords: readonly string[],
+  isMarkdown: boolean,
+  formPlan?: EnglishFormPlan | null,
+  rawQWords?: readonly string[],
+): TextMatchScore {
+  if (qWords.length === 0) return { band: 4, nameHits: 0, tfScore: 0 };
+  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const checkRaw = rawQWords !== undefined && rawQWords.length > qWords.length && rawQWords.length <= 16;
+  const rawLastIsPrefix = checkRaw ? [...rawQWords[rawQWords.length - 1]!].length >= 3 : false;
+  const formSlots = formPlan?.slots ?? null;
+
+  // Deduplicate query words from the end so the last word's prefix/form slot wins if repeated.
+  const seenWords = new Set<string>();
+  const uniqueSlots: number[] = [];
+  for (let k = qWords.length - 1; k >= 0; k--) {
+    const w = qWords[k]!;
+    if (seenWords.has(w)) continue;
+    seenWords.add(w);
+    uniqueSlots.push(k);
+  }
+
+  let nameHits = 0;
+  if (name.length > 0) {
+    const nameWords = IS_ASCII.test(name) ? (name.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(name));
+    if (nameWords.length > 0) {
+      for (const k of uniqueSlots) {
+        if (nameWords.some(nw => wordMatchesQuery(nw, qWords, k, lastIsPrefix, formSlots))) {
+          nameHits++;
+        }
+      }
+    }
+  }
+
+  const { raw, mdSlice, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
+  if (raw.length === 0) return { band: 5, nameHits, tfScore: 0 };
+
+  let headingBand: 0 | 1 | null = null;
+  if (isMarkdown && mdSlice.length > 0) {
+    const headings = parseMarkdownHeadings(mdSlice, { truncated: mdTruncated });
+    let anyAllInHeading = false;
+    for (const h of headings) {
+      const hWords = IS_ASCII.test(h.text) ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(h.text));
+      if (findPhraseStart(hWords, qWords, lastIsPrefix, formSlots) !== -1) {
+        headingBand = 0;
+        break;
+      }
+      if (checkRaw && findPhraseStart(hWords, rawQWords, rawLastIsPrefix, null) !== -1) {
+        headingBand = 0;
+        break;
+      }
+      if (!anyAllInHeading && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix, formSlots) !== null) {
+        anyAllInHeading = true;
+      }
+    }
+    if (headingBand === null && anyAllInHeading) headingBand = 1;
+  }
+
+  const bodyWords = IS_ASCII.test(raw) ? (raw.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(raw));
+  let band: TextBand;
+  if (headingBand !== null) {
+    band = headingBand;
+  } else if (findPhraseStart(bodyWords, qWords, lastIsPrefix, formSlots) !== -1) {
+    band = 2;
+  } else if (checkRaw && findPhraseStart(bodyWords, rawQWords, rawLastIsPrefix, null) !== -1) {
+    band = 2;
+  } else {
+    const span = findAllWordsSpan(bodyWords, qWords, lastIsPrefix, formSlots);
+    band = span === null ? 5 : span.bestLen <= PROXIMITY_WINDOW_WORDS ? 3 : 4;
+  }
+
+  let tfScore = 0;
+  if (bodyWords.length > 0) {
+    const counts = new Float64Array(uniqueSlots.length);
+    for (let i = 0; i < bodyWords.length; i++) {
+      const w = bodyWords[i]!;
+      for (let s = 0; s < uniqueSlots.length; s++) {
+        if (wordMatchesQuery(w, qWords, uniqueSlots[s]!, lastIsPrefix, formSlots)) {
+          counts[s]! += 1;
+        }
+      }
+    }
+    const denomBase = TF_K1 * (1 - TF_B + TF_B * (bodyWords.length / TF_AVG_WORDS));
+    const numMult = TF_K1 + 1;
+    for (let s = 0; s < uniqueSlots.length; s++) {
+      const tf = counts[s]!;
+      if (tf > 0) tfScore += (tf * numMult) / (tf + denomBase);
+    }
+  }
+
+  return { band, nameHits, tfScore };
+}
+
+/**
  * SR16, SR17: fast caller-safe local 5-band scorer (zero `mapText` allocations):
  * - `0`: all query words as a consecutive phrase in one Markdown heading
  * - `1`: all query words in one Markdown heading
@@ -586,34 +699,7 @@ export function scoreTextDoc(
   formPlan?: EnglishFormPlan | null,
   rawQWords?: readonly string[],
 ): TextBand {
-  if (qWords.length === 0) return 4;
-  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
-  const checkRaw = rawQWords !== undefined && rawQWords.length > qWords.length && rawQWords.length <= 16;
-  const rawLastIsPrefix = checkRaw ? [...rawQWords[rawQWords.length - 1]!].length >= 3 : false;
-  const formSlots = formPlan?.slots ?? null;
-  const { raw, mdSlice, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
-  if (raw.length === 0) return 5;
-
-  if (isMarkdown && mdSlice.length > 0) {
-    const headings = parseMarkdownHeadings(mdSlice, { truncated: mdTruncated });
-    let anyAllInHeading = false;
-    for (const h of headings) {
-      const hWords = IS_ASCII.test(h.text) ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(h.text));
-      if (findPhraseStart(hWords, qWords, lastIsPrefix, formSlots) !== -1) return 0;
-      if (checkRaw && findPhraseStart(hWords, rawQWords, rawLastIsPrefix, null) !== -1) return 0;
-      if (!anyAllInHeading && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix, formSlots) !== null) {
-        anyAllInHeading = true;
-      }
-    }
-    if (anyAllInHeading) return 1;
-  }
-
-  const bodyWords = IS_ASCII.test(raw) ? (raw.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(raw));
-  if (findPhraseStart(bodyWords, qWords, lastIsPrefix, formSlots) !== -1) return 2;
-  if (checkRaw && findPhraseStart(bodyWords, rawQWords, rawLastIsPrefix, null) !== -1) return 2;
-  const span = findAllWordsSpan(bodyWords, qWords, lastIsPrefix, formSlots);
-  if (span === null) return 5;
-  return span.bestLen <= PROXIMITY_WINDOW_WORDS ? 3 : 4;
+  return scoreTextMatch(doc, "", paths, qWords, isMarkdown, formPlan, rawQWords).band;
 }
 
 /**
