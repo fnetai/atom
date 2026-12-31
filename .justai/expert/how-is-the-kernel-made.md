@@ -41,8 +41,12 @@ queries:
   - "How much work does one answer of the kernel do at most?"
   - "How does the kernel list a subtree as a user?"
   - "subtreeAs"
+  - "Where is the search code of the kernel?"
 
   # Noun/keyword phrases
+  - "src/kernel/search/"
+  - "findAsSqlite"
+  - "findAsPg"
   - "Kernel"
   - "Kernel.open"
   - "asModel"
@@ -293,7 +297,12 @@ the same rule as a read of the whole index, and a question took longer the large
 was. As steps it does not. The statements of the operations are in one list, `STATEMENTS`
 in `kernel.ts`, and a test asks the store for its plan of each and fails when one of them
 reads the whole table. (Opening and upgrading a store has statements of its own, in
-`store.ts`.) No statement reads into a doc: what a grant says is read in code, so a doc
+`store.ts`.) The statements of a search are built in `src/kernel/search/`, five modules for each
+store: `sqlite.ts` and `postgres.ts` run a search (`findAsSqlite`, `findAsPg`), `*-index.ts` is
+the road over the index, `*-places.ts` the road over the asker's places, `*-partial.ts` the answer
+when no atom holds every word, and `*-words.ts` writes, rebuilds and sweeps the search tables.
+What both stores share is in `src/kernel/search-rank.ts`. Tests ask for the plans of these too
+(`sqliteSearchSql`, `pgSearchSql`). No statement reads into a doc: what a grant says is read in code, so a doc
 that the store's own reader of JSON would refuse cannot stop a question.
 
 ## A mark is sealed

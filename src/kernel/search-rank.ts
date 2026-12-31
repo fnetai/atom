@@ -39,7 +39,7 @@ export const FILTERED_OUT_MOST = 5_000;
 export const RANK_DOCS_MOST = 100;
 /** SR11, SR16: maximum total serialized `atom.doc` UTF-8 bytes read for text ranking per search (shared across both parts of `first_in`). */
 export const RANK_BYTES_MOST = 2 * 1024 * 1024;
-/** SC8, SC9, SR11: search input and per-search result/read limits shared by SQLite and PostgreSQL kernels. */
+/** SC8, SC11, SR11: the longest text a search looks for, how many it answers (when not said, and at most), and how many visible matches it collects at most. */
 export const FIND_TEXT_MOST = 100;
 export const FIND_LIMIT = 20;
 export const FIND_LIMIT_MOST = 50;

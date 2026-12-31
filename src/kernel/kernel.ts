@@ -4756,15 +4756,7 @@ export class SqliteKernel implements Kernel {
     return also ? { atoms, next, held: seen.map(one => one.held === true) } : { atoms, next };
   }
 
-  /**
-   * P18. Which permission is asked of an atom: one named `atom.<x>` is asked of a system
-   * atom as `system.<x>`; where there is no `system.<x>`, nothing is asked, and nobody
-   * holds it there. Each is found once, when it is first needed.
-   */
-  /**
-   * SC12: the folders kept out of the index of names, as the store has them now: read at each
-   * write, so that an Atom that opened the store with another list writes by the store's.
-   */
+  /** What the search index upkeep in `search/sqlite-words.ts` needs of this kernel: its statements and its list of folders kept out. */
   #wordsHost(): SqliteWordsHost {
     return {
       db: this.#db,

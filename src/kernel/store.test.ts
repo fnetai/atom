@@ -1584,6 +1584,14 @@ describe("kernel: store", () => {
     expect(
       pgUpdates.every(m => (m.index! > writerStart && m.index! < writerEnd) || (m.index! > bfStart && m.index! < bfEnd)),
     ).toBe(true);
+
+    const searchDir = Bun.fileURLToPath(new URL("./search", import.meta.url));
+    for (const name of readdirSync(searchDir)) {
+      if (!name.endsWith(".ts")) continue;
+      const src = readFileSync(join(searchDir, name), "utf8");
+      expect([...src.matchAll(/INSERT\s+INTO\s+atom\s*\(/gi)]).toHaveLength(0);
+      expect(updateWritesNameOrKey(src)).toHaveLength(0);
+    }
   });
 
   test("#309 H14 Commit 2 (SQLite): ordering, empty-key chars, 63x U+1D160 mark, v1 marks -> page 1, stale row, and renamed/deleted cursor", async () => {

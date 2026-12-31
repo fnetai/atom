@@ -1,5 +1,5 @@
 // SR6, SR7, SR16, SC7, CL4: PostgreSQL places-road zero-hit partial word fallback (`N >= 3`).
-// Extracted verbatim from `src/kernel/postgres.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { TransactionSQL } from "bun";
 import type { Atom, Found, FoundAtom, Id, JsonObject, SearchIn } from "../../../contract/model";

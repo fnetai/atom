@@ -1,5 +1,5 @@
 // SR11, SR12, SR13, SR16, SR17, CL4: PostgreSQL places-road SQL builders and exact/form/near candidate scoring.
-// Extracted verbatim from `src/kernel/postgres.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { TransactionSQL } from "bun";
 import type { Atom, Found, FoundAtom, FoundHow, Id, MatchRange, SearchIn } from "../../../contract/model";

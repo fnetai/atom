@@ -1,5 +1,5 @@
 // SR11, SR12, SR13, SR16, SR17: SQLite places-road SQL builders and exact/form/near candidate scoring.
-// Extracted verbatim from `src/kernel/kernel.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { Atom, Found, FoundAtom, FoundHow, Id, MatchRange, SearchIn } from "../../../contract/model";
 import { ftsFormsQueryOf, type EnglishFormPlan } from "../english";

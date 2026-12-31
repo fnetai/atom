@@ -1,5 +1,5 @@
 // SC12, SR1, SR2, SR4, SR5, SR7, SR10: SQLite name, body-text, and type-search index upkeep.
-// Extracted verbatim from `src/kernel/kernel.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { Database, Statement } from "bun:sqlite";
 import { PAGE_LIMIT, type Id, type JsonObject } from "../../../contract/model";
@@ -22,6 +22,7 @@ import {
 const ATOM_TYPE = "atom.type";
 const BASE_TYPE = "atom";
 
+/** SC12: what `store` keeps of the index of names: the folders kept out of it, and the folding its keys were made with. */
 export interface SqliteNameIndex {
   folders: string[];
   fold: string;
@@ -398,7 +399,9 @@ export function rebuildSearchIndexesSqlite(host: SqliteWordsHost, folders: reado
 
 /**
  * SR5: runs one bounded sweep batch (<= 1,000 atoms, <= 4 MiB of text, <= 64 MiB of docs read
- * before the write transaction begins, oldest first).
+ * before the write transaction begins, oldest first). Skips atoms whose revision changed, that
+ * were removed, retyped, or moved below a secret folder between read and write. Updates
+ * `type_search` with the fingerprint the text was read with once the type's end is reached.
  */
 export async function sweepBatchSqlite(
   host: SqliteWordsHost,

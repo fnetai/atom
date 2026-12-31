@@ -1,5 +1,5 @@
 // SC12, SR1, SR2, SR4, SR5, SR7, SR10, CL4: PostgreSQL name, body-text, and type-search index upkeep.
-// Extracted verbatim from `src/kernel/postgres.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { SQL, TransactionSQL } from "bun";
 import { AtomError, PAGE_LIMIT, type Id, type JsonObject } from "../../../contract/model";

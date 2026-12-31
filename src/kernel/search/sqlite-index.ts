@@ -1,5 +1,5 @@
 // SR1, SR2, SR3, SR7, SR11, SR16, SR17: SQLite index-road SQL builders and tiered index search.
-// Extracted verbatim from `src/kernel/kernel.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { Atom, Found, FoundAtom, Id, SearchIn } from "../../../contract/model";
 import { ftsFormsOnlyQueryOf, type EnglishFormPlan } from "../english";

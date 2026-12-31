@@ -1,6 +1,6 @@
 // SC8–SC11, SR1–SR3, SR6, SR7, SR11–SR17: SQLite search orchestration (`findAs`), road choice,
 // visibility checks, shared ranking budget, and Fast Path A.
-// Extracted verbatim from `src/kernel/kernel.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { Database } from "bun:sqlite";
 import { AtomError, PAGE_LIMIT, type Atom, type Found, type Id, type JsonObject, type SearchIn } from "../../../contract/model";

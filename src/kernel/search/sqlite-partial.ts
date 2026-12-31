@@ -1,5 +1,5 @@
 // SR6, SR7, SR16, SC7: SQLite places-road zero-hit partial word fallback (`N >= 3`).
-// Extracted verbatim from `src/kernel/kernel.ts` with plain arguments (zero circular imports).
+// Takes what it needs of the kernel as arguments; imports only types from ../kernel, so there is no cycle at run time.
 
 import type { Atom, Found, FoundAtom, Id, JsonObject, SearchIn } from "../../../contract/model";
 import type { EnglishFormPlan } from "../english";
