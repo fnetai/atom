@@ -4,7 +4,7 @@
 
 import type { ComponentChildren } from "preact";
 import { effect, untracked } from "@preact/signals";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, go } from "../address";
 import { onSignOutClean } from "../announce";
 import {
@@ -527,7 +527,7 @@ export function AtomsBar({
     });
 
   // Keep keyboard focus on the activated view button when the newly mounted view's AtomsBar renders (radio-group feel).
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (fallback) return;
     const targetView = pendingFocusViewBtn.value;
     if (targetView === null || targetView !== atomsView.value) return;

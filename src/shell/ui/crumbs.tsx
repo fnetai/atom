@@ -145,7 +145,7 @@ export function Crumbs({ items, heading = false, omitMoreWhenTight = false }: { 
               {isLast && heading ? (
                 item.onClick ? (
                   <h1 class="crumb-h1 top-bar-title" tabindex={-1}>
-                    <button type="button" class={cls} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
+                    <button type="button" class={cls} data-crumb-id={item.key} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
                       {item.label}
                     </button>
                   </h1>
@@ -155,7 +155,7 @@ export function Crumbs({ items, heading = false, omitMoreWhenTight = false }: { 
                   </h1>
                 )
               ) : item.onClick ? (
-                <button type="button" class={cls} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
+                <button type="button" class={cls} data-crumb-id={item.key} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
                   {item.label}
                 </button>
               ) : (

@@ -6,7 +6,8 @@
 import type { ComponentChildren, ComponentType } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { passTitleFocusOn, refocusPending } from "../address";
+import { clearPendingFocus, passTitleFocusOn, refocusPending } from "../address";
+import { onSignOutClean } from "../announce";
 import {
   chosenSettled,
   clearWalkTimers,
@@ -25,7 +26,7 @@ import { ensureFocusReady, runFocusAction } from "../focus-load";
 import { isFolder, resolveShortcutFocusTarget } from "../kinds";
 import { closeOpened, noteSeekingLoading, prefetchOpening, setShownHidden, shouldHideDrawnFrame } from "../opening-load";
 import { atomsView } from "../prefs";
-import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, finding, inspecting, openFind, opened, pendingFocusViewBtn, seeking, way } from "../state";
+import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, currentVisit, findViewTitle, finding, inspecting, openFind, opened, pendingFocusChosen, pendingFocusViewBtn, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
@@ -74,8 +75,24 @@ function AtomsViewWaiting() {
   return <AtomsViewWaitingBar mod={mod} />;
 }
 
+type WaitingBarHandoff =
+  | { kind: "open-menu"; label: string; visit: number }
+  | { kind: "view"; view: string; visit: number }
+  | { kind: "crumb"; id: string; visit: number }
+  | { kind: "label"; label: string; visit: number }
+  | { kind: "text"; text: string; visit: number }
+  | { kind: "title"; visit: number };
+
+let waitingBarHandoff: WaitingBarHandoff | null = null;
+onSignOutClean(() => {
+  waitingBarHandoff = null;
+});
+
 function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
-  useLayoutEffect(() => passTitleFocusOn, []);
+  useLayoutEffect(() => {
+    applyWaitingBarHandoff();
+    return captureWaitingBarHandoff;
+  }, []);
   const folderPath = mod.activeFolderPath(way.value);
   const making = mod.useNewFolder(folderPath);
   return (
@@ -96,21 +113,124 @@ function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
 }
 
 /**
- * UX5: a view that has come brings its own bar in the place of the waiting view's. A menu or sheet
- * open from that one closes with it, so it is opened again from the same button. Nothing is kept
- * after that: where the new bar has no such button, it stays closed.
+ * UX4, UX5, PA7: a view that has come brings its own bar in place of the waiting view's.
+ * Capture any open menu or focused control before the waiting bar unmounts so focus (or the open
+ * menu) hands over in the same commit, never dropping to `body` or letting late row focus steal it.
  */
-function keepBarOpen(): void {
-  const name = document.querySelector('.main:has(.atoms-view-waiting) .top-bar button[aria-expanded="true"]')?.getAttribute("aria-label");
-  if (!name) return;
-  // The focus is in what is open, so a view chosen by key no longer takes it to its own button.
-  pendingFocusViewBtn.value = null;
-  setTimeout(() => {
-    const button = document.querySelector<HTMLElement>(`.main .top-bar button[aria-label="${CSS.escape(name)}"][aria-expanded="false"]`);
-    // The focus comes back to the button that has it when a menu or sheet opens.
-    button?.focus({ preventScroll: true });
-    button?.click();
-  });
+function captureWaitingBarHandoff(): void {
+  const bar = document.querySelector(".main:has(.atoms-view-waiting) .top-bar");
+  if (bar === null) return;
+  const visit = currentVisit();
+  const openLabel = bar.querySelector('button[aria-expanded="true"]')?.getAttribute("aria-label");
+  if (openLabel) {
+    // The focus is in what is open, so a view chosen by key no longer takes it to its own button.
+    pendingFocusViewBtn.value = null;
+    waitingBarHandoff = { kind: "open-menu", label: openLabel, visit };
+    return;
+  }
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body || active === document.documentElement) return;
+  if (active === findViewTitle()) {
+    waitingBarHandoff = { kind: "title", visit };
+    passTitleFocusOn();
+    return;
+  }
+  if (!bar.contains(active)) return;
+  const view = active.getAttribute("data-view");
+  if (view) {
+    waitingBarHandoff = { kind: "view", view, visit };
+    return;
+  }
+  const crumbId = active.getAttribute("data-crumb-id");
+  if (crumbId) {
+    waitingBarHandoff = { kind: "crumb", id: crumbId, visit };
+    return;
+  }
+  const label = active.getAttribute("aria-label");
+  if (label) {
+    waitingBarHandoff = { kind: "label", label, visit };
+    return;
+  }
+  const text = active.tagName === "BUTTON" ? active.textContent?.trim() : "";
+  if (text) {
+    waitingBarHandoff = { kind: "text", text, visit };
+    return;
+  }
+  waitingBarHandoff = { kind: "title", visit };
+}
+
+function findBarMatch(handoff: Exclude<WaitingBarHandoff, { kind: "open-menu" }>): HTMLElement | null {
+  const bar = document.querySelector(".main .top-bar");
+  if (handoff.kind === "title") return findViewTitle();
+  if (bar === null) return null;
+  if (handoff.kind === "view") {
+    return bar.querySelector<HTMLElement>(`.segmented-btn[data-view="${CSS.escape(handoff.view)}"]`);
+  }
+  if (handoff.kind === "crumb") {
+    return bar.querySelector<HTMLElement>(`button.crumb[data-crumb-id="${CSS.escape(handoff.id)}"]`);
+  }
+  if (handoff.kind === "label") {
+    return bar.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(handoff.label)}"]`);
+  }
+  for (const btn of bar.querySelectorAll<HTMLElement>("button")) {
+    if (btn.textContent?.trim() === handoff.text) return btn;
+  }
+  return null;
+}
+
+function applyWaitingBarHandoff(): void {
+  const handoff = waitingBarHandoff;
+  if (handoff === null) return;
+  waitingBarHandoff = null;
+  if (handoff.visit !== currentVisit()) return;
+  if (handoff.kind === "open-menu") {
+    const reopen = (): boolean => {
+      const button = document.querySelector<HTMLElement>(
+        `.main .top-bar button[aria-label="${CSS.escape(handoff.label)}"][aria-expanded="false"]`,
+      );
+      if (button === null) return false;
+      pendingFocusChosen.value = false;
+      clearPendingFocus();
+      button.focus({ preventScroll: true });
+      button.click();
+      return true;
+    };
+    if (!reopen()) {
+      const visit = handoff.visit;
+      setTimeout(() => {
+        if (currentVisit() !== visit) return;
+        if (!reopen()) {
+          const cur = document.activeElement;
+          if (cur === null || cur === document.body || cur === document.documentElement) {
+            pendingFocusChosen.value = false;
+            clearPendingFocus();
+            findViewTitle()?.focus({ preventScroll: true });
+          }
+        }
+      });
+    }
+    return;
+  }
+  const active = document.activeElement;
+  if (active !== null && active !== document.body && active !== document.documentElement && active.isConnected) return;
+  const matched = findBarMatch(handoff);
+  if (handoff.kind !== "title") pendingFocusChosen.value = false;
+  clearPendingFocus();
+  if (matched !== null) {
+    matched.focus({ preventScroll: true });
+    return;
+  }
+  const title = findViewTitle();
+  title?.focus({ preventScroll: true });
+  if (handoff.kind === "label" && handoff.label === "Earlier steps") {
+    const visit = handoff.visit;
+    setTimeout(() => {
+      if (currentVisit() !== visit) return;
+      const cur = document.activeElement;
+      if (cur !== title && cur !== document.body && cur !== document.documentElement) return;
+      findBarMatch(handoff)?.focus({ preventScroll: true });
+    });
+  }
 }
 
 function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType & { prepare: () => Promise<ComponentType> } {
@@ -141,7 +261,6 @@ function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => Comp
       void prepare().then(
         c => {
           if (gone) return;
-          keepBarOpen();
           setComp(() => c);
         },
         () => {
@@ -155,6 +274,9 @@ function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => Comp
         gone = true;
       };
     }, [attempt]);
+    useLayoutEffect(() => {
+      if (Comp !== null) applyWaitingBarHandoff();
+    }, [Comp]);
     useEffect(() => {
       if (Comp !== null) refocusPending();
     }, [Comp]);
