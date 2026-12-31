@@ -37,14 +37,17 @@ import {
   fold,
   hasAccents,
   ID_NAMED_TYPES,
+  isSeparatorOnly,
+  nameIndexText,
   NEAR_QUERY_MAX,
   NEAR_QUERY_MIN,
+  normalizeNameSep,
   SORTING,
   strip,
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
-import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, type EnglishFormPlan } from "./english";
+import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, reduceSearchWords, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import type {
   AgentReadBatch,
@@ -70,17 +73,21 @@ import type {
   WriteTx,
 } from "./kernel";
 import {
-  classifyNameMatch,
+  classifyNameKey,
   compareNameHits,
   compareRankedTextHits,
   compareTextHits,
   drawSearchBudget,
   MATCHES_MOST,
   matchInName,
+  matchNameWordsInName,
   matchNearInName,
   matchNearMultiWordInName,
   multiWordNearPlan,
   NAME_TIERS,
+  nameWordsMatch,
+  nameWordsMatchKey,
+  nameWordsPlan,
   nearMultiWordIn,
   nearPiecesOf,
   nearWordIn,
@@ -796,7 +803,9 @@ export function buildPgPlacesQuerySql(opts: {
   includeNames: boolean;
   accented: boolean;
   qComp: string;
+  sepOnly?: boolean;
   nearPieces?: readonly string[] | null;
+  wordsProbe?: string | null;
   includeText: boolean;
   tsQuery: string;
   tsFormsQuery?: string | null;
@@ -809,24 +818,31 @@ export function buildPgPlacesQuerySql(opts: {
   }
   const branches: string[] = [];
   if (opts.includeNames) {
-    if (opts.nearPieces && opts.nearPieces.length > 0) {
+    if (opts.sepOnly) {
+      params.push(opts.qComp);
+      branches.push(`SELECT p.id FROM places p WHERE strpos(p.name, $${params.length}) > 0`);
+    } else {
+      const col = opts.accented ? "name" : "plain";
       const checks: string[] = [];
-      if (opts.accented) {
+      if (opts.nearPieces && opts.nearPieces.length > 0) {
+        if (opts.accented) {
+          params.push(opts.qComp);
+          checks.push(`strpos(n.name, $${params.length}) > 0`);
+        }
+        for (const piece of opts.nearPieces) {
+          params.push(piece);
+          checks.push(`strpos(n.plain, $${params.length}) > 0`);
+        }
+      } else {
         params.push(opts.qComp);
-        checks.push(`strpos(n.name, $${params.length}) > 0`);
+        checks.push(`strpos(n.${col}, $${params.length}) > 0`);
       }
-      for (const piece of opts.nearPieces) {
-        params.push(piece);
-        checks.push(`strpos(n.plain, $${params.length}) > 0`);
+      if (opts.wordsProbe) {
+        params.push(opts.wordsProbe);
+        checks.push(`strpos(n.${col}, $${params.length}) > 0`);
       }
       branches.push(
         `SELECT p.id FROM places p CROSS JOIN LATERAL (SELECT 1 FROM name_text n WHERE n.id = p.id AND (${checks.join(" OR ")}) LIMIT 1) h`,
-      );
-    } else {
-      params.push(opts.qComp);
-      const col = opts.accented ? "name" : "plain";
-      branches.push(
-        `SELECT p.id FROM places p CROSS JOIN LATERAL (SELECT 1 FROM name_text n WHERE n.id = p.id AND strpos(n.${col}, $${params.length}) > 0 LIMIT 1) h`,
       );
     }
   }
@@ -2914,8 +2930,8 @@ export class PostgresKernel implements Kernel {
     if (isIndexed) {
       const keys = this.#keysOf(row.name);
       const dels = delKeysOfName(row.name);
-      const folded = fold(row.name);
-      const plain = strip(row.name);
+      const folded = nameIndexText(fold(row.name));
+      const plain = nameIndexText(strip(row.name));
       const nameTrgm = trigramsOf(folded);
       const plainTrgm = trigramsOf(plain);
       const kWords = keys.map(x => x[0]);
@@ -4608,8 +4624,8 @@ export class PostgresKernel implements Kernel {
           dIds.push(row.id);
           if (dIds.length >= BATCH_TUPLES) await flushDels();
         }
-        const folded = fold(row.name);
-        const plain = strip(row.name);
+        const folded = nameIndexText(fold(row.name));
+        const plain = nameIndexText(strip(row.name));
         nameTextBatch.push({
           id: row.id,
           name: folded,
@@ -4741,8 +4757,10 @@ export class PostgresKernel implements Kernel {
     if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
     if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
     const strippedQ = strip(said);
-    const qWords = wordsOf(strippedQ);
-    if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
+    const rawQWords = wordsOf(strippedQ);
+    // SR7: drop English function words when any other word remains, then ignore words past SEARCH_WORDS_MAX.
+    const { words: qWords, droppedFunctionWords } = reduceSearchWords(rawQWords, SEARCH_WORDS_MAX);
+    const scoreRawQWords = droppedFunctionWords ? rawQWords : undefined;
     const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
     const own = from === undefined ? undefined : text(from, "from");
     let filterType: string | undefined;
@@ -5023,6 +5041,9 @@ export class PostgresKernel implements Kernel {
     const accented = hasAccents(said);
     const qComp = accented ? fold(said) : strippedQ;
     const qCompLen = [...qComp].length;
+    const qNameKey = isSeparatorOnly(qComp) ? qComp : normalizeNameSep(qComp);
+    const qNameKeyLen = [...qNameKey].length;
+    const nwPlan = within !== "text" ? nameWordsPlan(qComp, SEARCH_WORDS_MAX) : null;
     const nearEligible =
       within !== "text" &&
       qCompLen >= NEAR_QUERY_MIN &&
@@ -5142,7 +5163,7 @@ export class PostgresKernel implements Kernel {
         if (!norm) continue;
         const parsed = JSON.parse(norm.doc) as JsonObject;
         const paths = await searchPathsCached(row.type);
-        const band = scoreTextDoc(parsed, paths, qWords, row.type === "atom.file.markdown", activeFormPlan);
+        const band = scoreTextDoc(parsed, paths, qWords, row.type === "atom.file.markdown", activeFormPlan, scoreRawQWords);
         scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
       }
       if (scored.length === 0) return rows;
@@ -5214,16 +5235,32 @@ export class PostgresKernel implements Kernel {
         else if (hasFilters) filteredOut++;
       };
 
+      const sepOnly = isSeparatorOnly(qComp);
+      const normTarget = sepOnly ? qComp : normalizeNameSep(qComp);
+      const normTargetLen = sepOnly ? qCompLen : [...normTarget].length;
+      const strippedByIdx = new Array<string | undefined>(candidates.length);
+
       if (within !== "text") {
         const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
           equal: [],
           begins: [],
           word: [],
           holds: [],
+          words: [],
         };
-        for (const row of candidates) {
-          const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
+        for (let i = 0; i < candidates.length; i++) {
+          const row = candidates[i]!;
+          let rawKey: string;
+          if (!accented) {
+            const s = strip(row.name);
+            strippedByIdx[i] = s;
+            rawKey = s;
+          } else {
+            rawKey = fold(row.name);
+          }
+          const tier = classifyNameKey(rawKey, sepOnly, normTarget, normTargetLen);
           if (tier !== null) buckets[tier].push(row);
+          else if (nwPlan !== null && nameWordsMatchKey(rawKey, nwPlan)) buckets.words.push(row);
         }
         for (const tier of NAME_TIERS) {
           const bucket = buckets[tier];
@@ -5269,43 +5306,66 @@ export class PostgresKernel implements Kernel {
           for (const row of orderedText) {
             found.push({ place: row, found: "text", matched: [] });
           }
-          // SR17: English word-form matches strictly after exact text and before near typos.
-          if (formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-            const remTextIds = textIds.filter(id => !taken.has(id));
-            if (remTextIds.length > 0) {
-              const tsFormsQuery = pgTsFormsQueryOf(formPlan);
-              const formRead = await pg<{ id: string }[]>`
-                SELECT id FROM atom_text
-                WHERE id = ANY(${pg.array(remTextIds, "TEXT")})
-                  AND tsv @@ ${tsFormsQuery}::tsquery
-                ORDER BY seq DESC
-                LIMIT ${remTextIds.length}
-              `;
-              recordSearchWork(formRead.length);
-              const formHits: (Place & { updated_at: string })[] = [];
-              for (const { id } of formRead) {
-                if (taken.has(id)) continue;
-                const row = byId.get(id);
-                if (row) formHits.push(row);
-              }
-              formHits.sort(compareTextTier);
-              const needForms = most + 1 - found.length;
-              const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
-              const formVisible: (Place & { updated_at: string })[] = [];
-              await checkSorted(
-                formHits,
-                row => row,
-                row => {
-                  if (matchesFilters(row)) formVisible.push(row);
-                  else if (hasFilters) filteredOut++;
-                },
-                () => formVisible.length >= formCollectCap,
-              );
-              const orderedForms = found.length >= most ? formVisible : await rankFormRows(formVisible);
-              for (const row of orderedForms) {
-                found.push({ place: row, found: "text", matched: [] });
-              }
+          const runNearPlaces = async (): Promise<void> => {
+            if (!((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
+            const qNearChars = nearEligible ? [...strippedQ] : [];
+            if (multiNear === null && (qNearChars.length < NEAR_QUERY_MIN || qNearChars.length > NEAR_QUERY_MAX)) return;
+            const nearList: (Place & { updated_at: string })[] = [];
+            for (let i = 0; i < candidates.length; i++) {
+              const row = candidates[i]!;
+              if (taken.has(row.id)) continue;
+              const plain = strippedByIdx[i] ?? (strippedByIdx[i] = strip(row.name));
+              const ok = multiNear !== null ? nearMultiWordIn(plain, multiNear) : nearWordIn(plain, qNearChars);
+              if (!ok) continue;
+              nearList.push(row);
             }
+            nearList.sort(compareNameTier);
+            await checkSorted(nearList, row => row, row => pushIfMatch(row, { place: row, found: "near" }));
+          };
+          const runFormsPlaces = async (): Promise<void> => {
+            if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
+            const remTextIds = textIds.filter(id => !taken.has(id));
+            if (remTextIds.length === 0) return;
+            const tsFormsQuery = pgTsFormsQueryOf(formPlan);
+            const formRead = await pg<{ id: string }[]>`
+              SELECT id FROM atom_text
+              WHERE id = ANY(${pg.array(remTextIds, "TEXT")})
+                AND tsv @@ ${tsFormsQuery}::tsquery
+              ORDER BY seq DESC
+              LIMIT ${remTextIds.length}
+            `;
+            recordSearchWork(formRead.length);
+            const formHits: (Place & { updated_at: string })[] = [];
+            for (const { id } of formRead) {
+              if (taken.has(id)) continue;
+              const row = byId.get(id);
+              if (row) formHits.push(row);
+            }
+            formHits.sort(compareTextTier);
+            const needForms = most + 1 - found.length;
+            const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
+            const formVisible: (Place & { updated_at: string })[] = [];
+            await checkSorted(
+              formHits,
+              row => row,
+              row => {
+                if (matchesFilters(row)) formVisible.push(row);
+                else if (hasFilters) filteredOut++;
+              },
+              () => formVisible.length >= formCollectCap,
+            );
+            const orderedForms = found.length >= most ? formVisible : await rankFormRows(formVisible);
+            for (const row of orderedForms) {
+              found.push({ place: row, found: "text", matched: [] });
+            }
+          };
+          // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
+          if (textVisible.length === 0) {
+            await runNearPlaces();
+            await runFormsPlaces();
+          } else {
+            await runFormsPlaces();
+            await runNearPlaces();
           }
         }
       }
@@ -5314,9 +5374,11 @@ export class PostgresKernel implements Kernel {
         const qNearChars = nearEligible ? [...strippedQ] : [];
         if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
           const these: (Place & { updated_at: string })[] = [];
-          for (const row of candidates) {
+          for (let i = 0; i < candidates.length; i++) {
+            const row = candidates[i]!;
             if (taken.has(row.id)) continue;
-            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
+            const plain = strippedByIdx[i] ?? (strippedByIdx[i] = strip(row.name));
+            const ok = multiNear !== null ? nearMultiWordIn(plain, multiNear) : nearWordIn(plain, qNearChars);
             if (!ok) continue;
             these.push(row);
           }
@@ -5340,7 +5402,9 @@ export class PostgresKernel implements Kernel {
             found: hit.found,
             matched:
               hit.found === "name"
-                ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
+                ? hit.tier === "words"
+                  ? matchNameWordsInName(hit.place.name, nwPlan!, accented)
+                  : matchInName(hit.place.name, qComp, !accented, hit.tier!)
                 : hit.found === "near"
                   ? multiNear !== null
                     ? matchNearMultiWordInName(hit.place.name, multiNear)
@@ -5423,8 +5487,10 @@ export class PostgresKernel implements Kernel {
         outHi,
         includeNames,
         accented,
-        qComp,
+        qComp: qNameKey,
+        sepOnly: isSeparatorOnly(qComp),
         nearPieces,
+        wordsProbe: nwPlan?.probe ?? null,
         includeText,
         tsQuery,
         tsFormsQuery,
@@ -5506,13 +5572,13 @@ export class PostgresKernel implements Kernel {
 
     trackClosedRanges = true;
     ownPathNow = boundPlaces !== null ? null : (ownAt?.path ?? null);
-    const budgetWords = wordsOf(fold(said));
     let work = everywhere
-      ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, budgetWords)
-      : drawSearchBudget(MATCHES_MOST, searchBounds.matchesMost, user, within, budgetWords);
+      ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, qWords)
+      : drawSearchBudget(MATCHES_MOST, searchBounds.matchesMost, user, within, qWords);
     let visibleLeft = FIND_READS;
     let visibleStopped = false;
     let workCapHit = false;
+    let subCapHit = false;
     const PAGE_OF = FIND_READS + 1;
     const currentPlaceFilter = (): PgPlaceFilter => ({
       everywhere,
@@ -5531,17 +5597,29 @@ export class PostgresKernel implements Kernel {
       srcOf: () => PgSearchSource,
       advance: (last: PgMatchRow) => void,
       take: (row: Place & { updated_at: string }) => Promise<boolean>,
+      opts?: {
+        match?: (row: Place & { updated_at: string }) => boolean;
+        subBudget?: { left: number; hit: boolean };
+      },
     ): Promise<void> => {
       if (work <= 0) {
         workCapHit = true;
         return;
       }
-      const countQ = pgSearchSql.tierCount(srcOf(), work + 1);
+      const sub = opts?.subBudget;
+      if (sub !== undefined && sub.left <= 0) {
+        sub.hit = true;
+        subCapHit = true;
+        return;
+      }
+      const cap = sub !== undefined ? Math.min(work, sub.left) : work;
+      const countQ = pgSearchSql.tierCount(srcOf(), cap + 1);
       const many = (((await pg.unsafe(countQ.sql, countQ.params)) as { n: number }[])[0]?.n ?? 0);
       recordSearchWork(many);
-      let tierLeft = Math.min(many, work);
-      const tierCut = many > work;
+      let tierLeft = Math.min(many, cap);
+      const tierCut = many > cap;
       work -= tierLeft;
+      if (sub !== undefined) sub.left -= tierLeft;
 
       // SR11, CL4: always execute page 1 so 0 vs 1 hidden match runs the same statements.
       // With a filter, grow the visibility slice 64 -> 128 -> 256 -> 512 (never counting unreached rows).
@@ -5554,16 +5632,22 @@ export class PostgresKernel implements Kernel {
         for (let i = 0; i < rows.length; ) {
           const slice = rows.slice(i, i + visSlice);
           i += slice.length;
-          const need: (Place & { updated_at: string })[] = [];
-          for (const raw of slice) {
-            if (!taken.has(raw.id) && !ID_NAMED_TYPES.has(raw.type)) need.push(normalizePlaceWithAt(raw));
-          }
-          if (need.length > 0) await prepareVisible(need);
+          const matchedRows: (Place & { updated_at: string })[] = [];
           for (const raw of slice) {
             if (taken.has(raw.id)) continue;
-            taken.add(raw.id);
+            if (ID_NAMED_TYPES.has(raw.type)) {
+              taken.add(raw.id);
+              continue;
+            }
             const row = normalizePlaceWithAt(raw);
-            if (ID_NAMED_TYPES.has(row.type) || !(await take(row))) {
+            if (opts?.match !== undefined && !opts.match(row)) continue;
+            matchedRows.push(row);
+          }
+          if (matchedRows.length > 0) await prepareVisible(matchedRows);
+          for (const row of matchedRows) {
+            if (taken.has(row.id)) continue;
+            taken.add(row.id);
+            if (!(await take(row))) {
               if (visibleStopped) return;
               if (hiddenAsked >= LIST_LOOK_AT_MOST) {
                 workCapHit = true;
@@ -5584,7 +5668,14 @@ export class PostgresKernel implements Kernel {
         if (tierLeft <= 0) break;
         advance(last);
       } while (tierLeft > 0);
-      if (tierCut) workCapHit = true;
+      if (tierCut) {
+        if (sub !== undefined && work > 0) {
+          sub.hit = true;
+          subCapHit = true;
+        } else {
+          workCapHit = true;
+        }
+      }
     };
     const going = () => found.length <= most && !visibleStopped && !workCapHit;
     const FAR = "\u{10FFFF}";
@@ -5602,15 +5693,15 @@ export class PostgresKernel implements Kernel {
     if (within !== "text") {
       const wWhole = accented ? 0 : 2;
       const wWord = accented ? 1 : 3;
-      const end = qComp + FAR;
-      const qTrigrams = qCompLen >= 3 ? trigramsOf(qComp) : [];
+      const end = qNameKey + FAR;
+      const qTrigrams = qNameKeyLen >= 3 ? trigramsOf(qNameKey) : [];
 
-      const runNameKey = async (kind: NameTier, word: number, eq: boolean): Promise<void> => {
+      const runNameKey = async (kind: Exclude<NameTier, "words">, word: number, eq: boolean, target = qNameKey, rangeEnd = end, skipExact = kind === "begins"): Promise<void> => {
         const these: (Place & { updated_at: string })[] = [];
-        let curKey = qComp;
-        let curId = eq ? "" : kind === "begins" ? FAR : "";
+        let curKey = target;
+        let curId = eq ? "" : skipExact ? FAR : "";
         await runPgTier(
-          () => pgSearchSql.nameKey(word, qComp, eq, curKey, curId, end),
+          () => pgSearchSql.nameKey(word, target, eq, curKey, curId, rangeEnd),
           last => {
             curKey = last.ckey!;
             curId = last.cid!;
@@ -5625,11 +5716,11 @@ export class PostgresKernel implements Kernel {
       if (going()) await runNameKey("begins", wWhole, false);
       if (going()) await runNameKey("word", wWord, false);
 
-      if (qCompLen >= 3 && qTrigrams.length > 0 && going()) {
+      if (qNameKeyLen >= 3 && qTrigrams.length > 0 && going()) {
         const these: (Place & { updated_at: string })[] = [];
         let afterId = "";
         await runPgTier(
-          () => pgSearchSql.holds(accented, qTrigrams, qComp, afterId),
+          () => pgSearchSql.holds(accented, qTrigrams, qNameKey, afterId),
           last => {
             afterId = last.cid!;
           },
@@ -5638,9 +5729,40 @@ export class PostgresKernel implements Kernel {
         these.sort(compareNameTier);
         for (const row of these) found.push({ place: row, found: "name", tier: "holds" });
       }
+
+      if (nwPlan !== null && going()) {
+        const probeEnd = nwPlan.probe + FAR;
+        const wordHits: (Place & { updated_at: string })[] = [];
+        const wordsBudget = { left: Math.floor(work / 2), hit: false };
+        if (wordsBudget.left <= 0) {
+          subCapHit = true;
+        } else {
+          const probeWord = async (wordIdx: number): Promise<void> => {
+            let curKey = nwPlan.probe;
+            let curId = "";
+            await runPgTier(
+              () => pgSearchSql.nameKey(wordIdx, nwPlan.probe, false, curKey, curId, probeEnd),
+              last => {
+                curKey = last.ckey!;
+                curId = last.cid!;
+              },
+              row => takeFiltered(row, wordHits),
+              {
+                match: row => nameWordsMatch(row.name, nwPlan, accented),
+                subBudget: wordsBudget,
+              },
+            );
+          };
+          await probeWord(wWhole);
+          if (going() && !wordsBudget.hit) await probeWord(wWord);
+          wordHits.sort(compareNameTier);
+          for (const row of wordHits) found.push({ place: row, found: "name", tier: "words" });
+        }
+      }
     }
 
     // 2. SR7 + SR3 + SR16 + CL4: matches-leading text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC`).
+    let exactTextCount = 0;
     if (within !== "names" && qWords.length > 0 && going()) {
       const tsQuery = pgTsQueryOf(qWords);
       const these: (Place & { updated_at: string })[] = [];
@@ -5653,13 +5775,14 @@ export class PostgresKernel implements Kernel {
         row => takeFiltered(row, these),
       );
       these.sort(compareTextTier);
+      exactTextCount = these.length;
       const orderedText = found.length >= most ? these : await rankTextRows(these);
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
     }
 
-    // 2b. SR17 + SR3 + SR16 + CL4: English word-form matches strictly after exact text and before near typos.
-    // Excludes exact hits via `& !(exact)` so exact rows are never read or charged against the index budget twice.
-    if (formPlan !== null && going()) {
+    const runFormsIndex = async (): Promise<void> => {
+      // 2b. SR17 + SR3 + SR16 + CL4: English word-form matches (excludes exact hits via `& !(exact)`).
+      if (formPlan === null || !going()) return;
       const tsFormsQuery = pgTsFormsOnlyQueryOf(formPlan, pgTsQueryOf(qWords));
       const these: (Place & { updated_at: string })[] = [];
       let beforeSeq: string | null = null;
@@ -5684,10 +5807,16 @@ export class PostgresKernel implements Kernel {
       these.sort(compareTextTier);
       const orderedForms = found.length >= most ? these : await rankFormRows(these);
       for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
-    }
+    };
 
-    // 3. SR2 + SR3 + CL4: matches-leading near tier (one-edit Damerau-Levenshtein via `name_del`, single- or multi-word).
-    if (delKeys.length > 0 && going()) {
+    const runNearIndex = async (beforeForms: boolean): Promise<void> => {
+      // 3. SR2 + SR3 + CL4: matches-leading near tier (one-edit Damerau-Levenshtein via `name_del`, single- or multi-word).
+      if (!(delKeys.length > 0 && going())) return;
+      const nearBudget = beforeForms ? { left: Math.floor(work / 2), hit: false } : undefined;
+      if (nearBudget !== undefined && nearBudget.left <= 0) {
+        subCapHit = true;
+        return;
+      }
       const qNearChars = nearEligible ? [...strippedQ] : [];
       const these: (Place & { updated_at: string })[] = [];
       for (const delKey of delKeys) {
@@ -5697,15 +5826,25 @@ export class PostgresKernel implements Kernel {
           last => {
             afterId = last.cid!;
           },
-          async row => {
-            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
-            return ok && (await takeFiltered(row, these));
+          row => takeFiltered(row, these),
+          {
+            match: row => (multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars)),
+            ...(nearBudget !== undefined ? { subBudget: nearBudget } : {}),
           },
         );
-        if (visibleStopped || workCapHit) break;
+        if (visibleStopped || workCapHit || (nearBudget?.hit ?? false)) break;
       }
       these.sort(compareNameTier);
       for (const place of these) found.push({ place, found: "near" });
+    };
+
+    // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
+    if (exactTextCount === 0) {
+      await runNearIndex(within !== "names" && formPlan !== null);
+      await runFormsIndex();
+    } else {
+      await runFormsIndex();
+      await runNearIndex(false);
     }
 
     const picked = found.slice(0, most);
@@ -5723,7 +5862,9 @@ export class PostgresKernel implements Kernel {
           found: hit.found,
           matched:
             hit.found === "name"
-              ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
+              ? hit.tier === "words"
+                ? matchNameWordsInName(hit.place.name, nwPlan!, accented)
+                : matchInName(hit.place.name, qComp, !accented, hit.tier!)
               : hit.found === "near"
                 ? multiNear !== null
                   ? matchNearMultiWordInName(hit.place.name, multiNear)
@@ -5732,7 +5873,7 @@ export class PostgresKernel implements Kernel {
         });
       }
     }
-    return { atoms, more: found.length > most || visibleStopped || workCapHit };
+    return { atoms, more: found.length > most || visibleStopped || workCapHit || subCapHit };
   }
 
   // ---- Permission-filtered listings (P5, P10, P11, P14, P19, P20, P23) ----
@@ -6895,10 +7036,14 @@ export class PostgresKernel implements Kernel {
 
   #keysOf(name: string): [number, string][] {
     const add = (base: number, key: string, out: [number, string][]) => {
-      out.push([base, key]);
-      const chars = [...key];
+      const norm = normalizeNameSep(key);
+      out.push([base, norm]);
+      const chars = [...norm];
       for (let i = 1; i < chars.length; i++) {
-        if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) out.push([base + 1, chars.slice(i).join("")]);
+        if (chars[i - 1] === " " && chars[i] !== " ") out.push([base + 1, chars.slice(i).join("")]);
+      }
+      if (key.length > 0 && WORD_BREAKS.has(key[0]!) && key !== norm) {
+        out.push([base, key]);
       }
     };
     const keys: [number, string][] = [];
@@ -7034,8 +7179,8 @@ export class PostgresKernel implements Kernel {
     for (const id of unique) {
       const [atom] = await pg<{ name: string; path: string; urn: string | null }[]>`SELECT name, path, urn FROM atom WHERE id = ${id}`;
       if (atom && (await this.#indexedPg(pg, atom.path, atom.urn))) {
-        const folded = fold(atom.name);
-        const plain = strip(atom.name);
+        const folded = nameIndexText(fold(atom.name));
+        const plain = nameIndexText(strip(atom.name));
         const nameTrgm = trigramsOf(folded);
         const plainTrgm = trigramsOf(plain);
         await pg`
@@ -7407,6 +7552,15 @@ export class PostgresKernel implements Kernel {
       const ctx = this.#als.getStore()!;
       if ((await readMark(ctx.pg)) === SORTING) return;
       await backfillSortKeysPg(ctx.pg);
+      const [niRow] = await ctx.pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+      if (niRow) {
+        const parsed = JSON.parse(niRow.value) as NameIndex | string[];
+        const folders = Array.isArray(parsed) ? parsed : (parsed.folders ?? []);
+        await ctx.pg`
+          INSERT INTO store (name, value) VALUES ('name_index', ${JSON.stringify({ folders, fold: "" })})
+          ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+        `;
+      }
     });
   }
 

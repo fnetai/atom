@@ -594,6 +594,38 @@ export interface EnglishFormPlan {
 }
 
 /**
+ * SR7: closed list of English function words dropped from text matching when at least one
+ * non-function word remains. Negation and direction particles (`not`, `no`, `never`, `out`, `up`,
+ * `off`, `down`, `over`, `under`, `all`, `one`, `none`) and ambiguous short words (`may`, `it`,
+ * `us`, `will`) are intentionally kept.
+ */
+export const ENGLISH_FUNCTION_WORDS: ReadonlySet<string> = new Set([
+  "a", "an", "the",
+  "of", "to", "in", "on", "at", "by", "for", "with", "from", "into", "about", "as", "than", "then",
+  "and", "or", "but", "if", "so", "when", "while", "where", "because", "that", "which", "who", "whom", "whose", "what", "how", "why",
+  "i", "me", "my", "mine", "you", "your", "yours", "he", "him", "his", "she", "her", "hers", "its", "we", "our", "ours", "they", "them", "their", "theirs",
+  "this", "these", "those",
+  "am", "is", "are", "was", "were", "be", "been", "being",
+  "do", "does", "did", "have", "has", "had",
+  "would", "can", "could", "should", "might", "must", "shall",
+]);
+
+/**
+ * SR7: drops English function words when at least one other word remains, then keeps at most
+ * `maxWords` words. If only function words were typed (e.g. `"to be"`), all words stay.
+ */
+export function reduceSearchWords(
+  words: readonly string[],
+  maxWords = 8,
+): { words: string[]; droppedFunctionWords: boolean } {
+  const kept = words.filter(w => !ENGLISH_FUNCTION_WORDS.has(w));
+  if (kept.length > 0 && kept.length < words.length) {
+    return { words: kept.slice(0, maxWords), droppedFunctionWords: true };
+  }
+  return { words: words.slice(0, maxWords), droppedFunctionWords: false };
+}
+
+/**
  * SR17: builds an English word-form query plan mapping each normalized `qWords[k]` to its raw
  * token from `rawQ`. Non-ASCII tokens, identifiers (`camelCase`, `snake_case`, `SCREAMING_SNAKE`),
  * and words under 4 letters stay strictly exact (`formsSet: null`). Returns `null` when zero slots

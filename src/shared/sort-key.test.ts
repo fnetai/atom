@@ -25,8 +25,8 @@ describe("shared fold and sortKey (#309, Part 3)", () => {
     }
   });
 
-  test("FOLDING fingerprint stays unchanged after compacting the table; SORTING is 16 hex chars", () => {
-    expect(FOLDING).toBe("007c2aa0c38ae22c");
+  test("FOLDING fingerprint covers SR1 separator normalization; SORTING is 16 hex chars", () => {
+    expect(FOLDING).toBe("1cdb640f6f31a6f2");
     expect(SORTING).toMatch(/^[0-9a-f]{16}$/);
   });
 

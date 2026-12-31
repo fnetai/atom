@@ -29,6 +29,75 @@ const IS_MARK = /\p{General_Category=M}/u;
 /** SC9, SR2: characters that separate words in an atom's name. */
 export const WORD_BREAKS = new Set([" ", ".", "_", "-"]);
 
+const SEP_RUN = /[ ._-]+/g;
+const SEP_TRIPLE = /[ ._-]{3,}/;
+
+/** SC9, SR1: true when `s` is non-empty and consists solely of name word separators (` `, `.`, `_`, `-`). */
+export function isSeparatorOnly(s: string): boolean {
+  if (s.length === 0) return false;
+  for (const ch of s) {
+    if (!WORD_BREAKS.has(ch)) return false;
+  }
+  return true;
+}
+
+/** SC9, SR1: collapses runs of ` `, `.`, `_`, `-` into a single space while preserving a leading/trailing separator. */
+export function normalizeNameSep(s: string): string {
+  return s.replace(SEP_RUN, " ");
+}
+
+/**
+ * SC9, SR1: string indexed into `name_text` (SQLite FTS5 trigram / PG `trgm`). Keeps the raw
+ * key after `\u001f` only when it contains a 3+ separator run so separator-only `holds` queries
+ * (such as `"---"` or `"..."`) stay exact without bloating normal names.
+ */
+export function nameIndexText(key: string): string {
+  const norm = normalizeNameSep(key);
+  return SEP_TRIPLE.test(key) ? `${norm}\u001f${key}` : norm;
+}
+
+/**
+ * SR1, SR6: builds a folded or accent-stripped view of a name with runs of word separators (` `, `.`, `_`, `-`)
+ * collapsed to a single space whose UTF-16 span covers the whole separator run in `src`.
+ */
+export function mapName(src: string, stripped: boolean): MappedText {
+  const mapped = mapText(src, stripped);
+  let out = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const srcText = mapped.text;
+  let i = 0;
+  while (i < srcText.length) {
+    const cp = srcText.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const ch = String.fromCodePoint(cp);
+    if (WORD_BREAKS.has(ch)) {
+      const runStart = mapped.starts[i]!;
+      let runEnd = mapped.ends[i + step - 1]!;
+      let j = i + step;
+      while (j < srcText.length) {
+        const ncp = srcText.codePointAt(j)!;
+        const nstep = ncp > 0xffff ? 2 : 1;
+        if (!WORD_BREAKS.has(String.fromCodePoint(ncp))) break;
+        runEnd = mapped.ends[j + nstep - 1]!;
+        j += nstep;
+      }
+      out += " ";
+      starts.push(runStart);
+      ends.push(runEnd);
+      i = j;
+    } else {
+      out += srcText.slice(i, i + step);
+      for (let k = i; k < i + step; k++) {
+        starts.push(mapped.starts[k]!);
+        ends.push(mapped.ends[k]!);
+      }
+      i += step;
+    }
+  }
+  return { text: out, starts, ends };
+}
+
 /** SR7: word matcher aligned with SQLite FTS5 `unicode61 categories 'L* N* Co M*'`. */
 const TEXT_WORD = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
 
@@ -264,7 +333,7 @@ export function isOneEdit(a: readonly string[], b: readonly string[]): boolean {
  * found again from the name or text it was made of.
  */
 export const FOLDING: string = (() => {
-  let all = "";
+  let all = "f1a-sep-v1\0";
   for (let cp = 0x20; cp <= 0xffff; cp++) {
     if (cp >= 0xd800 && cp <= 0xdfff) continue;
     const c = String.fromCodePoint(cp);

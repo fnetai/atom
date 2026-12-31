@@ -1491,7 +1491,13 @@ describe("SR2 (E1): multi-word 1-edit name typos on existing name_del", () => {
       const docSingleDup = (await k.create({ parent_id: shared, doc: { name: "Zeta", type: "atom" } })).id;
       const docLen3 = (await k.create({ parent_id: shared, doc: { name: "Foo Barz", type: "atom" } })).id;
 
-      const checkBothRoads = async (q: string, expectIds: string[], expectPieces?: string[], within: "all" | "names" | "text" = "all") => {
+      const checkBothRoads = async (
+        q: string,
+        expectIds: string[],
+        expectPieces?: string[],
+        within: "all" | "names" | "text" = "all",
+        expectFound: "near" | "name" = "near",
+      ) => {
         const direct = await k.findAs(alice, "atom.get", q, 20, undefined, undefined, within);
         const index = await withSearchBounds({ placesMost: 0 }, () =>
           k.findAs(alice, "atom.get", q, 20, undefined, undefined, within),
@@ -1500,7 +1506,7 @@ describe("SR2 (E1): multi-word 1-edit name typos on existing name_del", () => {
         expect([q, "index", index.atoms.map(a => a.id)]).toEqual([q, "index", expectIds]);
         if (expectPieces !== undefined && direct.atoms.length === 1) {
           const hit = direct.atoms[0]!;
-          expect(hit.found).toBe("near");
+          expect(hit.found).toBe(expectFound);
           expect(hit.matched.map(([s, e]) => hit.name.slice(s, e))).toEqual(expectPieces);
         }
       };
@@ -1519,8 +1525,8 @@ describe("SR2 (E1): multi-word 1-edit name typos on existing name_del", () => {
       await checkBothRoads("sqlit concurrncy", []);
       // 2) 2 edits in 1 word
       await checkBothRoads("sqlite concurrcy", []);
-      // 3) 0-edit out-of-order exact words (never triggers near)
-      await checkBothRoads("beta alpha", []);
+      // 3) SR1: 0-edit out-of-order exact words match in the fifth name tier (`found: "name"`, never `"near"`)
+      await checkBothRoads("beta alpha", [docOrder], ["Alpha", "Beta"], "all", "name");
       // 4) len-3 word typo (len 3 is exact-only)
       await checkBothRoads("fop barz", []);
       // 5) duplicate query word against single name word

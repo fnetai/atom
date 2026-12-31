@@ -17,7 +17,7 @@ import type { ProfileEnv } from "../cli/profiles";
 import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
 import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
-import { SORTING } from "./fold";
+import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
@@ -3402,6 +3402,95 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         expect(after.more).toBe(before.more);
       } finally {
         await k.close();
+      }
+    });
+  }, 120_000);
+
+  pgTest("ST19, SR10: missing or different store.sorting marks name_index in the same tx so rebuild survives a crash and preserves folders (PostgreSQL)", async () => {
+    await withFreshDb(async url => {
+      const unindexed = ["sessions", "vault", "runs", "agents", "held"];
+      const expectedFolders = [...unindexed].sort();
+      const k = await Kernel.open(url, { unindexed });
+      try {
+        await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+        const rootUser = (await k.byUrn("user/root"))!;
+        const note = await k.create({ parent_id: null, doc: { name: "late-note.md", type: "atom.file.markdown", text: "rolling deploy check" } });
+        const lists = (await k.byUrn("rbac"))!;
+        const list = await k.create({ parent_id: lists.id, doc: { name: note.id, type: "atom.rbac" } });
+        const role = (await k.byUrn("role/owner"))!;
+        await k.create({ parent_id: list.id, doc: { name: rootUser.id, type: "atom.rbac.user", role_id: role.id } });
+        await k.close();
+
+        // Case 1: missing `sorting` + rebuild fails once -> `name_index.fold` is blanked in `#settleSortingPg`'s tx
+        // while keeping `folders` intact, so the next start still rebuilds without passing `unindexed`.
+        const raw = new SQL(parsePostgresUrl(url));
+        await raw`DELETE FROM store WHERE name = 'sorting'`;
+        await raw`DELETE FROM name_key WHERE id = ${note.id}`;
+        await raw`INSERT INTO name_key (word, key, id) VALUES (0, 'staleoldkey', ${note.id})`;
+        await raw.unsafe(`
+          CREATE OR REPLACE FUNCTION fail_name_rebuild_fn() RETURNS trigger AS $$
+          BEGIN
+            RAISE EXCEPTION 'simulated rebuild fail';
+          END;
+          $$ LANGUAGE plpgsql;
+          CREATE TRIGGER fail_name_rebuild BEFORE DELETE ON name_key
+          FOR EACH STATEMENT EXECUTE FUNCTION fail_name_rebuild_fn();
+        `);
+        await raw.close();
+
+        let failed = false;
+        try {
+          const bad = await Kernel.open(url);
+          await bad.close();
+        } catch {
+          failed = true;
+        }
+        expect(failed).toBe(true);
+
+        const rawMid = new SQL(parsePostgresUrl(url));
+        await rawMid.unsafe(`DROP TRIGGER fail_name_rebuild ON name_key; DROP FUNCTION fail_name_rebuild_fn();`);
+        const [midSorting] = await rawMid<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        const [midNiRow] = await rawMid<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+        await rawMid.close();
+        expect(midSorting?.value).toBe(SORTING);
+        expect(JSON.parse(midNiRow!.value)).toEqual({ folders: expectedFolders, fold: "" });
+
+        const k2 = await Kernel.open(url);
+        const raw2 = new SQL(parsePostgresUrl(url));
+        const staleRows = await raw2<{ key: string }[]>`SELECT key FROM name_key WHERE id = ${note.id} AND key = 'staleoldkey'`;
+        const [ni2Row] = await raw2<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+        await raw2.close();
+        try {
+          expect(staleRows.length).toBe(0);
+          expect(JSON.parse(ni2Row!.value)).toEqual({ folders: expectedFolders, fold: FOLDING });
+          const found = await k2.findAs(rootUser.id, "atom.get", "late note", 10, undefined, undefined, "names");
+          expect(found.atoms.map(a => a.id)).toEqual([note.id]);
+        } finally {
+          await k2.close();
+        }
+
+        // Case 2: `sorting` holds a different value (not missing) -> still rebuilds names.
+        const raw3 = new SQL(parsePostgresUrl(url));
+        await raw3`UPDATE store SET value = 'other-sorting-value' WHERE name = 'sorting'`;
+        await raw3`DELETE FROM name_key WHERE id = ${note.id}`;
+        await raw3`INSERT INTO name_key (word, key, id) VALUES (0, 'staleoldkey2', ${note.id})`;
+        await raw3.close();
+
+        const k3 = await Kernel.open(url);
+        const raw3r = new SQL(parsePostgresUrl(url));
+        const [s3] = await raw3r<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        const stale2 = await raw3r<{ key: string }[]>`SELECT key FROM name_key WHERE id = ${note.id} AND key = 'staleoldkey2'`;
+        await raw3r.close();
+        try {
+          expect(s3?.value).toBe(SORTING);
+          expect(stale2.length).toBe(0);
+          const found3 = await k3.findAs(rootUser.id, "atom.get", "late note", 10, undefined, undefined, "names");
+          expect(found3.atoms.map(a => a.id)).toEqual([note.id]);
+        } finally {
+          await k3.close();
+        }
+      } finally {
+        await k.close().catch(() => {});
       }
     });
   }, 120_000);

@@ -3,6 +3,7 @@
 // small-folder searches produce identical tiers, match ranges, and order.
 
 import type { MatchRange } from "../../contract/model";
+import { reduceSearchWords } from "./english";
 import {
   WORD_BREAKS,
   NEAR_QUERY_MIN,
@@ -12,18 +13,21 @@ import {
   delKeysOfWord,
   fold,
   isOneEdit,
+  isSeparatorOnly,
+  mapName,
   mapRange,
   mapText,
   mergeRanges,
   nameWordSpans,
+  normalizeNameSep,
   strip,
   wordsOf,
 } from "./fold";
 import { SEPARATOR } from "./rules";
 
-export type NameTier = "equal" | "begins" | "word" | "holds";
+export type NameTier = "equal" | "begins" | "word" | "holds" | "words";
 
-export const NAME_TIERS: readonly NameTier[] = ["equal", "begins", "word", "holds"];
+export const NAME_TIERS: readonly NameTier[] = ["equal", "begins", "word", "holds", "words"];
 
 /** SR11: bounds shared by SQLite and PostgreSQL search kernels. */
 export const PLACES_MOST = 20_000;
@@ -61,8 +65,8 @@ const SEARCH_BUDGET_KEY = crypto.getRandomValues(new Uint8Array(32));
 /**
  * SR11: derives an index-row budget near `0.9 * cap` (Laplace draw with scale `0.008 * cap`,
  * clipped to `[floor(0.8 * cap), cap]`) using a process-local random HMAC-SHA-256 key over the
- * asker's user id, `in` (`within`), and the query's ordered words folded with accents kept
- * (excluding `limit` and `first_in`). Returns `fixed` when tests pin it.
+ * asker's user id, `in` (`within`), and the ordered words SR7 searches for (reduced, accents
+ * taken off, up to eight; excluding `limit` and `first_in`). Returns `fixed` when tests pin it.
  */
 export function drawSearchBudget(
   cap: number,
@@ -75,9 +79,9 @@ export function drawSearchBudget(
   const min = Math.floor(cap * 0.8);
   const middle = 0.9 * cap;
   const scale = 0.008 * cap;
-  const orderedFolded = words.flatMap(w => wordsOf(fold(w)));
+  const { words: orderedReduced } = reduceSearchWords(words.flatMap(w => wordsOf(strip(w))), 8);
   const hasher = new Bun.CryptoHasher("sha256", SEARCH_BUDGET_KEY);
-  hasher.update(JSON.stringify([user, within, orderedFolded]));
+  hasher.update(JSON.stringify([user, within, orderedReduced]));
   const digest = hasher.digest();
   const view = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
   const n = view.getUint16(0, false) * 0x1_0000_0000 + view.getUint32(2, false);
@@ -174,12 +178,14 @@ export interface RankablePlace {
   readonly updated_at: string;
 }
 
-/** SR6: maps a name-tier match (`needle` in folded or stripped form) back to UTF-16 ranges in `name`. */
-export function matchInName(name: string, needle: string, stripped: boolean, tier: NameTier): MatchRange[] {
+/** SR6, SR1: maps a name-tier match (`needle` in folded or stripped form) back to UTF-16 ranges in `name`. */
+export function matchInName(name: string, needle: string, stripped: boolean, tier: Exclude<NameTier, "words">): MatchRange[] {
   if (tier === "equal") return name.length > 0 ? [[0, name.length]] : [];
-  const mapped = mapText(name, stripped);
+  const sepOnly = isSeparatorOnly(needle);
+  const mapped = sepOnly ? mapText(name, stripped) : mapName(name, stripped);
+  const target = sepOnly ? needle : normalizeNameSep(needle);
   if (tier === "begins") {
-    const r = mapRange(mapped, 0, needle.length);
+    const r = mapRange(mapped, 0, target.length);
     return r === null ? [] : [r];
   }
   if (tier === "word") {
@@ -187,19 +193,101 @@ export function matchInName(name: string, needle: string, stripped: boolean, tie
     for (let i = 0; i < mapped.text.length; ) {
       const cp = mapped.text.codePointAt(i)!;
       const ch = String.fromCodePoint(cp);
-      const isBreak = WORD_BREAKS.has(ch);
-      if (i > 0 && prevBreak && !isBreak && mapped.text.startsWith(needle, i)) {
-        const r = mapRange(mapped, i, i + needle.length);
+      const isBreak = sepOnly ? WORD_BREAKS.has(ch) : ch === " ";
+      if (i > 0 && prevBreak && !isBreak && mapped.text.startsWith(target, i)) {
+        const r = mapRange(mapped, i, i + target.length);
         return r === null ? [] : [r];
       }
       prevBreak = isBreak;
       i += cp > 0xffff ? 2 : 1;
     }
   }
-  const at = mapped.text.indexOf(needle);
+  const at = mapped.text.indexOf(target);
   if (at === -1) return [];
-  const r = mapRange(mapped, at, at + needle.length);
+  const r = mapRange(mapped, at, at + target.length);
   return r === null ? [] : [r];
+}
+
+/** SR1 (SC9): plan for the fifth name tier (`words`): every kept query word begins a distinct name word in any order. */
+export interface NameWordsPlan {
+  readonly words: string[];
+  /** Longest query word (tie by earliest index), probed via `name_key` (`word = w` and `w + 1`). */
+  readonly probe: string;
+}
+
+/** SR1: builds a `words` tier plan from `qComp` (already folded or stripped), or `null` when ineligible. */
+export function nameWordsPlan(qComp: string, maxWords = 8): NameWordsPlan | null {
+  if (isSeparatorOnly(qComp)) return null;
+  const raw = nameWordSpans(qComp).map(s => s.word);
+  if (raw.length === 0) return null;
+  const { words: reduced, droppedFunctionWords } = reduceSearchWords(raw, maxWords);
+  const words = [...new Set(reduced)];
+  if (words.length < 2 && !(droppedFunctionWords && words.length === 1)) return null;
+  let probe = words[0]!;
+  for (let i = 1; i < words.length; i++) {
+    if ([...words[i]!].length > [...probe].length) probe = words[i]!;
+  }
+  if ([...probe].length < 3) return null;
+  return { words, probe };
+}
+
+/** SR1: exact 1-to-1 bipartite matching where every `qw` begins (`startsWith`) a distinct name span. */
+function matchNameWordsIndices(
+  nameSpans: readonly { word: string }[],
+  qWords: readonly string[],
+): number[] | null {
+  if (nameSpans.length < qWords.length) return null;
+  const matchSpanForQ = new Array<number>(qWords.length).fill(-1);
+  const matchQForSpan = new Array<number>(nameSpans.length).fill(-1);
+  // Most constrained first (longest query word) for fast backtracking.
+  const order = qWords.map((_, i) => i).sort((a, b) => qWords[b]!.length - qWords[a]!.length || a - b);
+
+  const tryMatch = (qi: number, seen: Uint8Array): boolean => {
+    const qw = qWords[qi]!;
+    for (let ni = 0; ni < nameSpans.length; ni++) {
+      if (seen[ni] === 1 || !nameSpans[ni]!.word.startsWith(qw)) continue;
+      seen[ni] = 1;
+      const prev = matchQForSpan[ni]!;
+      if (prev === -1 || tryMatch(prev, seen)) {
+        matchQForSpan[ni] = qi;
+        matchSpanForQ[qi] = ni;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const qi of order) {
+    const seen = new Uint8Array(nameSpans.length);
+    if (!tryMatch(qi, seen)) return null;
+  }
+  return matchSpanForQ;
+}
+
+/** SR1: true when every kept word in `plan` begins a distinct word of a pre-folded/stripped name key. */
+export function nameWordsMatchKey(rawKey: string, plan: NameWordsPlan): boolean {
+  return matchNameWordsIndices(nameWordSpans(rawKey), plan.words) !== null;
+}
+
+/** SR1: true when every kept word in `plan` begins a distinct word of `name`. */
+export function nameWordsMatch(name: string, plan: NameWordsPlan, accented: boolean): boolean {
+  const key = accented ? fold(name) : strip(name);
+  return nameWordsMatchKey(key, plan);
+}
+
+/** SR1, SR6: maps every matched word prefix in the `words` tier back to UTF-16 ranges in `name`. */
+export function matchNameWordsInName(name: string, plan: NameWordsPlan, accented: boolean): MatchRange[] {
+  const mapped = mapText(name, !accented);
+  const spans = nameWordSpans(mapped.text);
+  const indices = matchNameWordsIndices(spans, plan.words);
+  if (indices === null) return [];
+  const ranges: MatchRange[] = [];
+  for (let qi = 0; qi < plan.words.length; qi++) {
+    const span = spans[indices[qi]!]!;
+    const r = mapRange(mapped, span.start, span.start + plan.words[qi]!.length);
+    if (r !== null) ranges.push(r);
+  }
+  return mergeRanges(ranges);
 }
 
 /** SR2: maximum words in a multi-word 1-edit name query (matches SR7's 8-word limit without circular import). */
@@ -388,31 +476,48 @@ export function nearPiecesOf(strippedQ: string): [string, string, string] | null
 }
 
 /**
+ * SC9, SR1, SR13: classifies one pre-folded/stripped name key into its highest matching tier
+ * (`equal`, `begins`, `word`, or `holds`), or `null` when it does not match.
+ */
+export function classifyNameKey(
+  rawKey: string,
+  sepOnly: boolean,
+  normTarget: string,
+  normTargetLen: number,
+): Exclude<NameTier, "words"> | null {
+  const key = sepOnly ? rawKey : normalizeNameSep(rawKey);
+  if (!key.includes(normTarget)) return null;
+  if (key === normTarget) return "equal";
+  if (key > normTarget && key.startsWith(normTarget)) return "begins";
+  let prevBreak = false;
+  for (let i = 0; i < key.length; ) {
+    const cp = key.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const isBreak = sepOnly ? WORD_BREAKS.has(ch) : ch === " ";
+    if (i > 0 && prevBreak && !isBreak && key.startsWith(normTarget, i)) return "word";
+    prevBreak = isBreak;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  if (normTargetLen >= 3 && key.includes(normTarget)) return "holds";
+  return null;
+}
+
+/**
  * SC9, SR1, SR13: classifies one atom's name into its highest matching tier (`equal`, `begins`,
  * `word`, or `holds`) against an already folded/stripped `qComp`, or `null` when it does not match.
- * Matched UTF-16 ranges are computed lazily only for answered hits (`matchInName`).
+ * Spaces, `.`, `_`, and `-` compare alike (runs collapsed to one space) unless `qComp` is only separators.
  */
 export function classifyNameMatch(
   name: string,
   qComp: string,
   qCompLen: number,
   accented: boolean,
-): NameTier | null {
-  const key = accented ? fold(name) : strip(name);
-  if (!key.includes(qComp)) return null;
-  if (key === qComp) return "equal";
-  if (key > qComp && key.startsWith(qComp)) return "begins";
-  let prevBreak = false;
-  for (let i = 0; i < key.length; ) {
-    const cp = key.codePointAt(i)!;
-    const ch = String.fromCodePoint(cp);
-    const isBreak = WORD_BREAKS.has(ch);
-    if (i > 0 && prevBreak && !isBreak && key.startsWith(qComp, i)) return "word";
-    prevBreak = isBreak;
-    i += cp > 0xffff ? 2 : 1;
-  }
-  if (qCompLen >= 3 && key.includes(qComp)) return "holds";
-  return null;
+): Exclude<NameTier, "words"> | null {
+  const sepOnly = isSeparatorOnly(qComp);
+  const rawKey = accented ? fold(name) : strip(name);
+  const target = sepOnly ? qComp : normalizeNameSep(qComp);
+  const targetLen = sepOnly ? qCompLen : [...target].length;
+  return classifyNameKey(rawKey, sepOnly, target, targetLen);
 }
 
 /** SR3: true when `place` sits at or below the user's own directory `own`. */

@@ -737,7 +737,7 @@ export function registerSearchPlacesTests(opts: {
     }
   }, 60_000);
 
-  testFn(`${name}: SR11 index row budget uses HMAC Laplace near nine tenths for user, in, and ordered folded words`, async () => {
+  testFn(`${name}: SR11 index row budget uses HMAC Laplace near nine tenths for user, in, and ordered SR7 words`, async () => {
     for (const cap of [MATCHES_MOST, ROOTS_MATCHES_MOST]) {
       const min = Math.floor(cap * 0.8);
       const middle = 0.9 * cap;
@@ -747,10 +747,17 @@ export function registerSearchPlacesTests(opts: {
       expect(base).toBeGreaterThanOrEqual(min);
       expect(base).toBeLessThanOrEqual(cap);
       expect(Number.isFinite(base)).toBe(true);
-      // Same user, `in`, and ordered folded words (case folded, accents kept).
+      // Same user, `in`, and ordered reduced accent-stripped words (cut at eight).
       expect(drawSearchBudget(cap, null, "alice", "names", ["alpha", "BETA"])).toBe(base);
+      expect(drawSearchBudget(cap, null, "alice", "names", ["cafe"])).toBe(drawSearchBudget(cap, null, "alice", "names", ["café"]));
+      expect(drawSearchBudget(cap, null, "alice", "text", ["zebra"])).toBe(drawSearchBudget(cap, null, "alice", "text", ["the", "zebra"]));
+      expect(
+        drawSearchBudget(cap, null, "alice", "text", ["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8"]),
+      ).toBe(
+        drawSearchBudget(cap, null, "alice", "text", ["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9"]),
+      );
 
-      // `in`, word order, repetition, and accents each count.
+      // `in`, word order, and repetition each count.
       expect(
         Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "beta"]) !== drawSearchBudget(cap, null, `u${i}`, "text", ["alpha", "beta"])).some(Boolean),
       ).toBe(true);
@@ -759,9 +766,6 @@ export function registerSearchPlacesTests(opts: {
       ).toBe(true);
       expect(
         Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "beta"]) !== drawSearchBudget(cap, null, `u${i}`, "names", ["alpha", "alpha", "beta"])).some(Boolean),
-      ).toBe(true);
-      expect(
-        Array.from({ length: 20 }, (_, i) => drawSearchBudget(cap, null, `u${i}`, "names", ["cafe"]) !== drawSearchBudget(cap, null, `u${i}`, "names", ["café"])).some(Boolean),
       ).toBe(true);
 
       // Over 2,000 users: all numbers lie in [0.8 * cap, cap] and more than half within 1.5 scales of the middle.
@@ -876,9 +880,11 @@ export function registerSearchPlacesTests(opts: {
       expect(result.atoms.map(a => a.id)).toEqual([ownHit.id]);
       expect(result.more).toBe(false);
       // On PostgreSQL, cutting Alice's home out of the closed `homes` span skips the remaining closed matches.
+      // With the 5th `words` name tier, `wWhole` and `wWord` probes add 4 statements (10 -> 14) and 5,002 rowsRead
+      // (5,001 counted in `wWhole` + 1 visible row returned; `tierPage` still skips the 5,000 closed rows).
       if (kernel.kind === "postgres") {
-        expect(work.statements).toBe(10);
-        expect(work.rowsRead).toBe(11_006);
+        expect(work.statements).toBe(14);
+        expect(work.rowsRead).toBe(16_008);
       }
     } finally {
       await close();
@@ -915,13 +921,17 @@ export function registerSearchPlacesTests(opts: {
         expect(index.atoms[0]!.matched).toEqual(direct.atoms[0]!.matched);
       }
 
-      // 2 edits & 0-edit out-of-order rejected on both roads.
-      for (const q of ["harbr scheudle", "schedule harbor"]) {
-        const direct = await kernel.findAs(alice.id, "atom.get", q, 20);
-        const index = await withSearchBounds({ placesMost: 0 }, () => kernel.findAs(alice.id, "atom.get", q, 20));
-        expect(direct.atoms).toEqual([]);
-        expect(index.atoms).toEqual([]);
-      }
+      // 2 edits rejected on both roads.
+      const twoEditDirect = await kernel.findAs(alice.id, "atom.get", "harbr scheudle", 20);
+      const twoEditIndex = await withSearchBounds({ placesMost: 0 }, () => kernel.findAs(alice.id, "atom.get", "harbr scheudle", 20));
+      expect(twoEditDirect.atoms).toEqual([]);
+      expect(twoEditIndex.atoms).toEqual([]);
+
+      // SR1: 0-edit out-of-order words match in the fifth name tier (`found: "name"`, never `"near"`).
+      const ooDirect = await kernel.findAs(alice.id, "atom.get", "schedule harbor", 20);
+      const ooIndex = await withSearchBounds({ placesMost: 0 }, () => kernel.findAs(alice.id, "atom.get", "schedule harbor", 20));
+      expect(ooDirect.atoms.map(a => [a.name, a.found])).toEqual([["Harbor Schedule Guide", "name"]]);
+      expect(ooIndex.atoms.map(a => [a.name, a.found, a.matched])).toEqual(ooDirect.atoms.map(a => [a.name, a.found, a.matched]));
     } finally {
       await close();
     }
@@ -1119,4 +1129,349 @@ export function registerSearchPlacesTests(opts: {
       await close();
     }
   }, 60_000);
+
+  testFn(`${name}: SR1, SR6, SR7 parity across places and real index roads`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice-sr167", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "team-sr167", type: "atom.folder" } });
+      const inside = await kernel.create({ parent_id: team.id, doc: { name: "inside-sr167", type: "atom.folder" } });
+      const hidden = await kernel.create({ parent_id: null, doc: { name: "hidden-sr167", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      await makeClosed(kernel, hidden);
+
+      // Seed > FIND_READS (1,000) visible padding atoms so `placesMost: 0` takes the real index road (never Fast Path A).
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 20; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `zpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      const md = (parentId: string, fileName: string, text: string) =>
+        kernel.create({
+          parent_id: parentId,
+          doc: {
+            name: fileName,
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(text, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+            text,
+          },
+        });
+
+      const openQ = await md(team.id, "open-questions.md", "# Open\n\nStill undecided.");
+      const openQQ = await md(team.id, "open--double.md", "Double separator test.");
+      const dotEnv = await md(team.id, ".env", "ENV_FLAG=1");
+      const dashOne = await md(team.id, "-dash.md", "Leading single dash.");
+      const dashTwo = await md(team.id, "--two.md", "Leading double dash.");
+      const dashOnly = await md(team.id, "a---b.md", "Triple dash name.");
+      const recChg = await md(team.id, "the-record-of-changes.md", "History of edits.");
+      const bud2026 = await md(team.id, "2026 budget.md", "Annual numbers.");
+      const budNotes = await md(team.id, "budget notes.md", "We asked acme for the budget.");
+      const budAcme = await md(team.id, "budget acme.md", "Supplier agreement.");
+      const harborGuide = await md(team.id, "harbor guide.md", "all harbors and triggers");
+      const failList = await md(team.id, "failure list.md", "Deployments of failures");
+      const fails = await md(team.id, "failures.md", "Error codes list.");
+      const trig = await md(team.id, "triggers.md", "List of failures and errors.");
+      // Literal phrase older than reduced-only hit.
+      const act = await md(team.id, "activity.md", "You can cancel a run at any time.");
+      await Bun.sleep(5);
+      const act2 = await md(team.id, "run-helper.md", "Cancel the run cleanly.");
+      const hiddenExact = await md(hidden.id, "hidden-failurs.md", "failurs exact hidden text");
+      expect(hiddenExact.id).toBeTruthy();
+
+      // Exact + word form + near name in one query (outside) and no exact text inside (`first_in` per-part order, SR13).
+      const sculptNearIn = await md(inside.id, "sculptng-in.md", "Inside typo file.");
+      const sculptFormIn = await md(inside.id, "form-in.md", "We sculpted clay earlier.");
+      const sculptNearOut = await md(team.id, "sculptng-out.md", "Outside typo file.");
+      const sculptFormOut = await md(team.id, "form-out.md", "We sculpted marble earlier.");
+      const sculptExactOut = await md(team.id, "exact-out.md", "Guide to sculpting stone.");
+
+      // Only exact text is in an atom already found by name ("Further" in SR6).
+      const carvingTitle = await md(team.id, "carving-title.md", "Notes about carving timber.");
+      const carvingNear = await md(team.id, "carvng.md", "Near typo name.");
+      const carvingForm = await md(team.id, "wood-notes.md", "We carved cedar panels.");
+
+      // Words past the 8th are ignored (SR7).
+      const eightWords = await md(
+        team.id,
+        "eight-words.md",
+        "kestrel lantern mosaic orchard prism quartz summit velvet",
+      );
+      // Out-of-order short words (`< 3` chars each) stay excluded from SR1's fifth `words` name tier.
+      await md(team.id, "x alpha b.md", "Short word probe note.");
+
+      // Confirm `placesMost: 0` actually executes the index road (not Fast Path A).
+      const indexCheck = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0 }, () => kernel.findAs(alice.id, "atom.get", "budget acme", 20)),
+      );
+      expect(indexCheck.work.statements).toBeGreaterThan(4);
+
+      const both = async (q: string, within: "all" | "names" | "text" = "all") => {
+        const direct = await kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within);
+        const index = await withSearchBounds({ placesMost: 0 }, () =>
+          kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within),
+        );
+        expect([q, "parity", direct.atoms.map(a => [a.id, a.found, a.matched]), direct.more]).toEqual([
+          q,
+          "parity",
+          index.atoms.map(a => [a.id, a.found, a.matched]),
+          index.more,
+        ]);
+        return direct;
+      };
+
+      // SR1: separators treated alike, `.env` & `env`, separator-only 1/2/3 chars preserved on both stores & roads.
+      const rOpen = await both("open questions", "names");
+      expect(rOpen.atoms.map(a => [a.id, a.matched])).toEqual([[openQ.id, [[0, 14]]]]);
+      const rOpenPartial = await both("open ques", "names");
+      expect(rOpenPartial.atoms.map(a => [a.id, a.matched])).toEqual([[openQ.id, [[0, 9]]]]);
+      const rDouble = await both("open double", "names");
+      expect(rDouble.atoms.map(a => [a.id, a.matched])).toEqual([[openQQ.id, [[0, 12]]]]);
+      expect((await both(".env", "names")).atoms.map(a => a.id)).toEqual([dotEnv.id]);
+      expect((await both("env", "names")).atoms.map(a => a.id)).toEqual([dotEnv.id]);
+      expect((await both(".", "names")).atoms.map(a => a.id)).toContain(dotEnv.id);
+      expect((await both("-", "names")).atoms.map(a => a.id)).toContain(dashOne.id);
+      expect((await both("--", "names")).atoms.map(a => a.id)).toContain(dashTwo.id);
+      expect((await both("---", "names")).atoms.map(a => a.id)).toEqual([dashOnly.id]);
+
+      // SR1, SR6, SR7: fifth name tier `words` and non-matching name probes keep text/near hits on both roads.
+      expect((await both("record changes", "names")).atoms.map(a => [a.id, a.found])).toEqual([[recChg.id, "name"]]);
+      expect((await both("budget 2026", "names")).atoms.map(a => [a.id, a.found])).toEqual([[bud2026.id, "name"]]);
+      const rTheBudget = (await both("the budget", "names")).atoms.map(a => a.id);
+      expect(rTheBudget.slice(0, 2).sort()).toEqual([budAcme.id, bud2026.id].sort());
+      expect(rTheBudget.slice(2)).toEqual([budNotes.id]);
+      // SR1 direct checks: short-word-only queries skip `words`; repeated words count once.
+      expect((await both("b x", "names")).atoms).toEqual([]);
+      expect((await both("the budget budget", "names")).atoms.map(a => a.id)).toContain(bud2026.id);
+      expect((await both("budget budget", "names")).atoms).toEqual([]);
+
+      const rBudAcme = await both("budget acme", "all");
+      expect(rBudAcme.atoms.map(a => [a.id, a.found])).toEqual([
+        [budAcme.id, "name"],
+        [budNotes.id, "text"],
+      ]);
+      expect(rBudAcme.more).toBe(false);
+
+      const rHarbor = await both("harbor trigger", "all");
+      expect(rHarbor.atoms.map(a => [a.id, a.found])).toEqual([[harborGuide.id, "text"]]);
+      expect(rHarbor.more).toBe(false);
+
+      const rDeployFail = await both("deploying failure", "all");
+      expect(rDeployFail.atoms.map(a => [a.id, a.found])).toEqual([[failList.id, "text"]]);
+      expect(rDeployFail.more).toBe(false);
+
+      const rBudAcmee = await both("budget acmee", "names");
+      expect(rBudAcmee.atoms.map(a => [a.id, a.found])).toEqual([[budAcme.id, "near"]]);
+
+      // SR6: hidden exact hit does not count -> near precedes body forms.
+      const rFailurs = await both("failurs", "all");
+      expect(rFailurs.atoms.map(a => [a.id, a.found])).toEqual([
+        [fails.id, "near"],
+        [failList.id, "near"],
+        [trig.id, "text"],
+      ]);
+
+      // SR6: exact text + word form + near name in one query -> exact, form, near.
+      const rSculpt = await both("sculpting", "all");
+      expect(rSculpt.atoms.map(a => a.found)).toEqual(["text", "text", "text", "near", "near"]);
+      expect(rSculpt.atoms[0]!.id).toBe(sculptExactOut.id);
+      expect(rSculpt.atoms.slice(1, 3).map(a => a.id).sort()).toEqual([sculptFormIn.id, sculptFormOut.id].sort());
+      expect(rSculpt.atoms.slice(3, 5).map(a => a.id).sort()).toEqual([sculptNearIn.id, sculptNearOut.id].sort());
+
+      // SR6 ("Further"): when the only exact text is already found by name, near precedes form.
+      const rCarving = await both("carving", "all");
+      expect(rCarving.atoms.map(a => [a.id, a.found])).toEqual([
+        [carvingTitle.id, "name"],
+        [carvingNear.id, "near"],
+        [carvingForm.id, "text"],
+      ]);
+
+      // SR13: `first_in` decides order separately per part (inside: near -> form; outside: exact -> form -> near).
+      const pInDirect = await kernel.findAs(alice.id, "atom.get", "sculpting", 20, undefined, undefined, "all", { under: inside.id });
+      const pOutDirect = await kernel.findAs(alice.id, "atom.get", "sculpting", 20, undefined, undefined, "all", { outside: inside.id });
+      expect(pInDirect.atoms.map(a => [a.id, a.found])).toEqual([
+        [sculptNearIn.id, "near"],
+        [sculptFormIn.id, "text"],
+      ]);
+      expect(pOutDirect.atoms.map(a => [a.id, a.found])).toEqual([
+        [sculptExactOut.id, "text"],
+        [sculptFormOut.id, "text"],
+        [sculptNearOut.id, "near"],
+      ]);
+      const pInIdx = await withSearchBounds({ placesMost: 0 }, () =>
+        kernel.findAs(alice.id, "atom.get", "sculpting", 20, undefined, undefined, "all", { under: inside.id }),
+      );
+      const pOutIdx = await withSearchBounds({ placesMost: 0 }, () =>
+        kernel.findAs(alice.id, "atom.get", "sculpting", 20, undefined, undefined, "all", { outside: inside.id }),
+      );
+      expect(pInIdx.atoms.map(a => [a.id, a.found])).toEqual(pInDirect.atoms.map(a => [a.id, a.found]));
+      expect(pOutIdx.atoms.map(a => [a.id, a.found])).toEqual(pOutDirect.atoms.map(a => [a.id, a.found]));
+
+      // SR7: literal phrase beats newer reduced-only hit (exact order, not sorted).
+      const rCancel = await both("cancel a run", "text");
+      expect(rCancel.atoms.map(a => a.id)).toEqual([act.id, act2.id]);
+
+      // SR7: atom holding first 8 content words but not the 9th is found on both roads.
+      const rEight = await both("kestrel lantern mosaic orchard prism quartz summit velvet zephyr", "text");
+      expect(rEight.atoms.map(a => a.id)).toEqual([eightWords.id]);
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: SR11 half-of-remaining bounds on words and near-before-forms keep later tiers running with more: true`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice-subb", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "team-subb", type: "atom.folder" } });
+      const hidden = await kernel.create({ parent_id: null, doc: { name: "hidden-subb", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      await makeClosed(kernel, hidden);
+
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 20; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `spad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+        for (let i = 0; i < 300; i++) {
+          await tx.create({ parent_id: hidden.id, doc: { name: `invoice-${i}`, type: "atom" } });
+          await tx.create({ parent_id: hidden.id, doc: { name: `settlementz-${i}`, type: "atom" } });
+        }
+      });
+      const acmeDoc = await kernel.create({
+        parent_id: team.id,
+        doc: { name: "acme.md", type: "atom.file.markdown", text: "invoice for acme" },
+      });
+      const settleDoc = await kernel.create({
+        parent_id: team.id,
+        doc: { name: "claim.md", type: "atom.file.markdown", text: "we read the settlement report" },
+      });
+
+      const rInv = await withSearchBounds({ placesMost: 0, matchesMost: 200 }, () =>
+        kernel.findAs(alice.id, "atom.get", "invoice acme", 20),
+      );
+      expect(rInv.atoms.map(a => a.id)).toContain(acmeDoc.id);
+      expect(rInv.more).toBe(true);
+
+      const rSet = await withSearchBounds({ placesMost: 0, matchesMost: 200 }, () =>
+        kernel.findAs(alice.id, "atom.get", "settlements", 20),
+      );
+      expect(rSet.atoms.map(a => a.id)).toContain(settleDoc.id);
+      expect(rSet.more).toBe(true);
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: SR1, SR6, SR7 deterministic 300-query random parity across places and real index roads`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice-rnd", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "team-rnd", type: "atom.folder" } });
+      const hidden = await kernel.create({ parent_id: null, doc: { name: "hidden-rnd", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      await makeClosed(kernel, hidden);
+
+      let seed = 0x51a7c3d9;
+      const rand = () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length)]!;
+
+      const vocab = [
+        "alpha", "beta", "budget", "harbor", "trigger", "deploy", "deploying",
+        "failure", "cancel", "run", "running", "note", "open", "question",
+        "record", "change", "cafe", "café", "Işık", "ogrenci", "2026", "acme",
+        "b", "x", "in", "the", "of", "may", "it",
+      ];
+      const seps = [" ", "-", "_", ".", "--", "---"];
+      const hiddenIds = new Set<string>();
+
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 20; i++) {
+          await tx.create({ parent_id: team.id, doc: { name: `rpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+        const oddNames = [
+          ".env", "-dash.md", "--two.md", "a---b.md", "percent%name.md",
+          'quote"name.md', "apos'name.md", "slash\\name.md", "Işık planı.md",
+          "café--résumé.md", "b b b.md", "open--questions.md",
+        ];
+        for (const nm of oddNames) {
+          await tx.create({
+            parent_id: team.id,
+            doc: { name: nm, type: "atom.file.markdown", text: `${pick(vocab)} ${pick(vocab)} ${pick(vocab)}` },
+          });
+        }
+        for (let i = 0; i < 90; i++) {
+          const nm = `${pick(vocab)}${pick(seps)}${pick(vocab)}${rand() < 0.4 ? pick(seps) + pick(vocab) : ""}${rand() < 0.3 ? ".md" : ""}`;
+          const bodyWords = Array.from({ length: 2 + Math.floor(rand() * 8) }, () => pick(vocab)).join(" ");
+          await tx.create({
+            parent_id: team.id,
+            doc: { name: nm, type: "atom.file.markdown", text: bodyWords },
+          });
+        }
+        for (let i = 0; i < 30; i++) {
+          const nm = `${pick(vocab)}${pick(seps)}${pick(vocab)}.md`;
+          const bodyWords = Array.from({ length: 3 }, () => pick(vocab)).join(" ");
+          const h = await tx.create({
+            parent_id: hidden.id,
+            doc: { name: nm, type: "atom.file.markdown", text: bodyWords },
+          });
+          hiddenIds.add(h.id);
+        }
+      });
+
+      const modes: readonly SearchIn[] = ["all", "names", "text"];
+      const typo = (w: string): string => {
+        if (w.length < 4) return w;
+        const arr = [...w];
+        const i = 1 + Math.floor(rand() * (arr.length - 2));
+        if (rand() < 0.5) [arr[i], arr[i + 1]] = [arr[i + 1]!, arr[i]!];
+        else arr[i] = arr[i] === "z" ? "q" : "z";
+        return arr.join("");
+      };
+
+      const fixedQueries = [".", "-", "--", "---", ".env", "b b b b b b b b", "may it", "budget acme", "harbor trigger"];
+      for (let i = 0; i < 300; i++) {
+        let q: string;
+        if (i < fixedQueries.length) {
+          q = fixedQueries[i]!;
+        } else {
+          const wc = 1 + Math.floor(rand() * 4);
+          const ws = Array.from({ length: wc }, () => {
+            const w = pick(vocab);
+            return rand() < 0.2 ? typo(w) : w;
+          });
+          q = ws.join(rand() < 0.25 ? pick(seps) : " ");
+        }
+        const within = pick(modes);
+        const direct = await kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within);
+        const index = await withSearchBounds({ placesMost: 0 }, () =>
+          kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within),
+        );
+        expect([q, within, direct.atoms.map(a => [a.id, a.found, a.matched]), direct.more]).toEqual([
+          q,
+          within,
+          index.atoms.map(a => [a.id, a.found, a.matched]),
+          index.more,
+        ]);
+        const ids = direct.atoms.map(a => a.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        for (const id of ids) expect(hiddenIds.has(id)).toBe(false);
+      }
+    } finally {
+      await close();
+    }
+  }, 180_000);
 }

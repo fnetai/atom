@@ -584,9 +584,12 @@ export function scoreTextDoc(
   qWords: readonly string[],
   isMarkdown: boolean,
   formPlan?: EnglishFormPlan | null,
+  rawQWords?: readonly string[],
 ): TextBand {
   if (qWords.length === 0) return 4;
   const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const checkRaw = rawQWords !== undefined && rawQWords.length > qWords.length && rawQWords.length <= 16;
+  const rawLastIsPrefix = checkRaw ? [...rawQWords[rawQWords.length - 1]!].length >= 3 : false;
   const formSlots = formPlan?.slots ?? null;
   const { raw, mdSlice, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
   if (raw.length === 0) return 5;
@@ -597,6 +600,7 @@ export function scoreTextDoc(
     for (const h of headings) {
       const hWords = IS_ASCII.test(h.text) ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(h.text));
       if (findPhraseStart(hWords, qWords, lastIsPrefix, formSlots) !== -1) return 0;
+      if (checkRaw && findPhraseStart(hWords, rawQWords, rawLastIsPrefix, null) !== -1) return 0;
       if (!anyAllInHeading && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix, formSlots) !== null) {
         anyAllInHeading = true;
       }
@@ -606,6 +610,7 @@ export function scoreTextDoc(
 
   const bodyWords = IS_ASCII.test(raw) ? (raw.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(raw));
   if (findPhraseStart(bodyWords, qWords, lastIsPrefix, formSlots) !== -1) return 2;
+  if (checkRaw && findPhraseStart(bodyWords, rawQWords, rawLastIsPrefix, null) !== -1) return 2;
   const span = findAllWordsSpan(bodyWords, qWords, lastIsPrefix, formSlots);
   if (span === null) return 5;
   return span.bestLen <= PROXIMITY_WINDOW_WORDS ? 3 : 4;

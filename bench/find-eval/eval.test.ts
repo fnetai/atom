@@ -118,6 +118,7 @@ describe("find-eval runner (#235)", () => {
     expect(report.privacy.checks.find(c => c.name === "filtered_isolation")?.ok).toBe(true);
     expect(report.privacy.checks.find(c => c.name === "ranking_hidden_invariance")?.ok).toBe(true);
     expect(report.rankingDev.queries).toBe(16);
+    expect(report.docs.overall.queries).toBe(50);
     expect(report.rankingHoldout.queries).toBe(8);
     expect(report.typoHoldout.queries).toBe(8);
     expect(report.stemmingHoldout.queries).toBe(8);

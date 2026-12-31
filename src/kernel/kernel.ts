@@ -48,19 +48,22 @@ import {
   hasAccents,
   ID_NAMED_TYPES,
   isOneEdit,
+  isSeparatorOnly,
   mapRange,
   mapText,
+  nameIndexText,
   nameWordSpans,
   NEAR_QUERY_MAX,
   NEAR_QUERY_MIN,
   NEAR_WORD_MAX,
   NEAR_WORD_MIN,
+  normalizeNameSep,
   SORTING,
   strip,
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
-import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, type EnglishFormPlan } from "./english";
+import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, reduceSearchWords, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
@@ -114,7 +117,7 @@ import {
   textOrNull,
 } from "./rules";
 import {
-  classifyNameMatch,
+  classifyNameKey,
   compareNameHits,
   compareRankedTextHits,
   compareTextHits,
@@ -122,10 +125,14 @@ import {
   FILTERED_OUT_MOST,
   MATCHES_MOST,
   matchInName,
+  matchNameWordsInName,
   matchNearInName,
   matchNearMultiWordInName,
   multiWordNearPlan,
   NAME_TIERS,
+  nameWordsMatch,
+  nameWordsMatchKey,
+  nameWordsPlan,
   nearMultiWordIn,
   nearWordIn,
   parseStrictIsoTimestamp,
@@ -3313,9 +3320,10 @@ export class SqliteKernel implements Kernel {
     // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
     if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
     const strippedQ = strip(said);
-    const qWords = wordsOf(strippedQ);
-    // SR7: more than eight words is refused, with `in: "names"` too.
-    if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
+    const rawQWords = wordsOf(strippedQ);
+    // SR7: drop English function words when any other word remains, then ignore words past SEARCH_WORDS_MAX.
+    const { words: qWords, droppedFunctionWords } = reduceSearchWords(rawQWords, SEARCH_WORDS_MAX);
+    const scoreRawQWords = droppedFunctionWords ? rawQWords : undefined;
     const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
     const own = from === undefined ? undefined : text(from, "from");
     let filterType: string | undefined;
@@ -3495,6 +3503,9 @@ export class SqliteKernel implements Kernel {
     const accented = hasAccents(said);
     const qComp = accented ? fold(said) : strippedQ;
     const qCompLen = [...qComp].length;
+    const qNameKey = isSeparatorOnly(qComp) ? qComp : normalizeNameSep(qComp);
+    const qNameKeyLen = [...qNameKey].length;
+    const nwPlan = within !== "text" ? nameWordsPlan(qComp, SEARCH_WORDS_MAX) : null;
     const nearEligible =
       within !== "text" &&
       qCompLen >= NEAR_QUERY_MIN &&
@@ -3653,7 +3664,14 @@ export class SqliteKernel implements Kernel {
         activeBudget.docsLeft -= 1;
         activeBudget.bytesLeft -= bytes;
         const parsed = JSON.parse(rawRow.doc) as JsonObject;
-        const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown", activeFormPlan);
+        const band = scoreTextDoc(
+          parsed,
+          searchPathsCached(row.type),
+          qWords,
+          row.type === "atom.file.markdown",
+          activeFormPlan,
+          scoreRawQWords,
+        );
         scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
       }
       if (scored.length === 0) return rows;
@@ -3674,6 +3692,10 @@ export class SqliteKernel implements Kernel {
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
       const byId = new Map<Id, Place & { updated_at: string }>();
       for (const row of candidates) byId.set(row.id, row);
+      const sepOnly = isSeparatorOnly(qComp);
+      const normTarget = sepOnly ? qComp : normalizeNameSep(qComp);
+      const normTargetLen = sepOnly ? qCompLen : [...normTarget].length;
+      const strippedByIdx = new Array<string | undefined>(candidates.length);
 
       if (within !== "text") {
         const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
@@ -3681,10 +3703,21 @@ export class SqliteKernel implements Kernel {
           begins: [],
           word: [],
           holds: [],
+          words: [],
         };
-        for (const row of candidates) {
-          const tier = classifyNameMatch(row.name, qComp, qCompLen, accented);
+        for (let i = 0; i < candidates.length; i++) {
+          const row = candidates[i]!;
+          let rawKey: string;
+          if (!accented) {
+            const s = strip(row.name);
+            strippedByIdx[i] = s;
+            rawKey = s;
+          } else {
+            rawKey = fold(row.name);
+          }
+          const tier = classifyNameKey(rawKey, sepOnly, normTarget, normTargetLen);
           if (tier !== null) buckets[tier].push(row);
+          else if (nwPlan !== null && nameWordsMatchKey(rawKey, nwPlan)) buckets.words.push(row);
         }
         for (const tier of NAME_TIERS) {
           const bucket = buckets[tier];
@@ -3748,40 +3781,72 @@ export class SqliteKernel implements Kernel {
             for (const row of orderedText) {
               found.push({ place: row, found: "text", matched: [] });
             }
-            // SR17: English word-form matches strictly after exact text and before near typos.
-            if (formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-              const remRowNums = rowNums.filter(rn => !taken.has(rowToId.get(rn)!));
-              if (remRowNums.length > 0) {
-                const formRead = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
-                  $rows: JSON.stringify(remRowNums),
-                  $q: ftsFormsQueryOf(formPlan),
-                  $n: remRowNums.length,
-                });
-                const formHits: (Place & { updated_at: string })[] = [];
-                for (const { row: rowNum } of formRead) {
-                  const id = rowToId.get(rowNum);
-                  if (id === undefined || taken.has(id)) continue;
-                  const row = byId.get(id);
-                  if (row) formHits.push(row);
-                }
-                formHits.sort(compareTextTier);
-                const needForms = most + 1 - found.length;
-                const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
-                const formVisible: (Place & { updated_at: string })[] = [];
-                for (const row of formHits) {
-                  taken.add(row.id);
-                  if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-                  if (await visible(row)) {
-                    if (matchesFilters(row)) formVisible.push(row);
-                    else if (hasFilters && ++filteredOut >= filteredOutMost) break;
-                  }
-                  if (formVisible.length >= formCollectCap) break;
-                }
-                const orderedForms = found.length >= most ? formVisible : rankFormRows(formVisible);
-                for (const row of orderedForms) {
-                  found.push({ place: row, found: "text", matched: [] });
-                }
+            const runNearPlaces = async (): Promise<void> => {
+              if (!((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
+              const qNearChars = nearEligible ? [...strippedQ] : [];
+              if (multiNear === null && (qNearChars.length < NEAR_QUERY_MIN || qNearChars.length > NEAR_QUERY_MAX)) return;
+              const nearList: (Place & { updated_at: string })[] = [];
+              for (let i = 0; i < candidates.length; i++) {
+                const row = candidates[i]!;
+                if (taken.has(row.id)) continue;
+                if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+                const plain = strippedByIdx[i] ?? (strippedByIdx[i] = strip(row.name));
+                const ok = multiNear !== null ? nearMultiWordIn(plain, multiNear) : nearWordIn(plain, qNearChars);
+                if (!ok) continue;
+                taken.add(row.id);
+                nearList.push(row);
               }
+              nearList.sort(compareNameTier);
+              for (const place of nearList) {
+                if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+                if (await visible(place)) {
+                  if (matchesFilters(place)) found.push({ place, found: "near" });
+                  else if (hasFilters && ++filteredOut >= filteredOutMost) break;
+                }
+                if (found.length > most) break;
+              }
+            };
+            const runFormsPlaces = async (): Promise<void> => {
+              if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
+              const remRowNums = rowNums.filter(rn => !taken.has(rowToId.get(rn)!));
+              if (remRowNums.length === 0) return;
+              const formRead = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
+                $rows: JSON.stringify(remRowNums),
+                $q: ftsFormsQueryOf(formPlan),
+                $n: remRowNums.length,
+              });
+              const formHits: (Place & { updated_at: string })[] = [];
+              for (const { row: rowNum } of formRead) {
+                const id = rowToId.get(rowNum);
+                if (id === undefined || taken.has(id)) continue;
+                const row = byId.get(id);
+                if (row) formHits.push(row);
+              }
+              formHits.sort(compareTextTier);
+              const needForms = most + 1 - found.length;
+              const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
+              const formVisible: (Place & { updated_at: string })[] = [];
+              for (const row of formHits) {
+                taken.add(row.id);
+                if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+                if (await visible(row)) {
+                  if (matchesFilters(row)) formVisible.push(row);
+                  else if (hasFilters && ++filteredOut >= filteredOutMost) break;
+                }
+                if (formVisible.length >= formCollectCap) break;
+              }
+              const orderedForms = found.length >= most ? formVisible : rankFormRows(formVisible);
+              for (const row of orderedForms) {
+                found.push({ place: row, found: "text", matched: [] });
+              }
+            };
+            // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
+            if (textVisible.length === 0) {
+              await runNearPlaces();
+              await runFormsPlaces();
+            } else {
+              await runFormsPlaces();
+              await runNearPlaces();
             }
           }
         }
@@ -3791,10 +3856,12 @@ export class SqliteKernel implements Kernel {
         const qNearChars = nearEligible ? [...strippedQ] : [];
         if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
           const these: (Place & { updated_at: string })[] = [];
-          for (const row of candidates) {
+          for (let i = 0; i < candidates.length; i++) {
+            const row = candidates[i]!;
             if (taken.has(row.id)) continue;
             if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
+            const plain = strippedByIdx[i] ?? (strippedByIdx[i] = strip(row.name));
+            const ok = multiNear !== null ? nearMultiWordIn(plain, multiNear) : nearWordIn(plain, qNearChars);
             if (!ok) continue;
             taken.add(row.id);
             these.push(row);
@@ -3817,7 +3884,9 @@ export class SqliteKernel implements Kernel {
         found: hit.found,
         matched:
           hit.found === "name"
-            ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
+            ? hit.tier === "words"
+              ? matchNameWordsInName(hit.place.name, nwPlan!, accented)
+              : matchInName(hit.place.name, qComp, !accented, hit.tier!)
             : hit.found === "near"
               ? multiNear !== null
                 ? matchNearMultiWordInName(hit.place.name, multiNear)
@@ -3952,27 +4021,40 @@ export class SqliteKernel implements Kernel {
       }
     }
 
-    const budgetWords = wordsOf(fold(said));
     let work = everywhere
-      ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, budgetWords)
-      : drawSearchBudget(MATCHES_MOST, searchBounds.matchesMost, user, within, budgetWords);
+      ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, qWords)
+      : drawSearchBudget(MATCHES_MOST, searchBounds.matchesMost, user, within, qWords);
     let visibleLeft = FIND_READS;
     let visibleStopped = false;
     let workCapHit = false;
+    let subCapHit = false;
     const PAGE_OF = FIND_READS + 1;
 
-    const run = async (src: SqliteSearchSource, take: (row: PlaceSeenRow) => Promise<boolean>): Promise<void> => {
+    const run = async (
+      src: SqliteSearchSource,
+      take: (row: PlaceSeenRow) => Promise<boolean>,
+      opts?: { match?: (row: PlaceSeenRow) => boolean; subBudget?: { left: number; hit: boolean } },
+    ): Promise<void> => {
       if (work <= 0) {
         workCapHit = true;
         return;
       }
-      const args: SqlParams = { ...src.bind, ...src.start };
-      const many = prepare<CountRow>(sqliteSearchSql.tierCount(src)).getCount({ ...args, $n: work + 1 });
-      let cut: CutRow | null = null;
-      if (many > work) {
-        cut = prepare<CutRow>(sqliteSearchSql.tierCut(src)).get({ ...args, $n: work });
+      const sub = opts?.subBudget;
+      if (sub !== undefined && sub.left <= 0) {
+        sub.hit = true;
+        subCapHit = true;
+        return;
       }
-      work -= Math.min(many, work);
+      const cap = sub !== undefined ? Math.min(work, sub.left) : work;
+      const args: SqlParams = { ...src.bind, ...src.start };
+      const many = prepare<CountRow>(sqliteSearchSql.tierCount(src)).getCount({ ...args, $n: cap + 1 });
+      let cut: CutRow | null = null;
+      if (many > cap) {
+        cut = prepare<CutRow>(sqliteSearchSql.tierCut(src)).get({ ...args, $n: cap });
+      }
+      const spent = Math.min(many, cap);
+      work -= spent;
+      if (sub !== undefined) sub.left -= spent;
       const bySpans = boundPlaces !== null;
       const st = prepare<MatchRow>(sqliteSearchSql.tierPage(src, everywhere, cut !== null, bySpans));
       let cur: SqlParams = src.start;
@@ -3995,8 +4077,13 @@ export class SqliteKernel implements Kernel {
         const rows = st.all(all);
         for (const row of rows) {
           if (taken.has(row.id)) continue;
+          if (ID_NAMED_TYPES.has(row.type)) {
+            taken.add(row.id);
+            continue;
+          }
+          if (opts?.match !== undefined && !opts.match(row)) continue;
           taken.add(row.id);
-          if (ID_NAMED_TYPES.has(row.type) || !(await take(row))) {
+          if (!(await take(row))) {
             if (visibleStopped) return;
             if (hiddenAsked >= LIST_LOOK_AT_MOST) {
               workCapHit = true;
@@ -4013,7 +4100,14 @@ export class SqliteKernel implements Kernel {
         const last = rows[rows.length - 1]!;
         cur = last.ckey !== undefined ? { $key: last.ckey, $cur: last.cur } : { $cur: last.cur };
       }
-      if (cut !== null) workCapHit = true;
+      if (cut !== null) {
+        if (sub !== undefined && work > 0) {
+          sub.hit = true;
+          subCapHit = true;
+        } else {
+          workCapHit = true;
+        }
+      }
     };
 
     const takeFiltered = async (row: PlaceSeenRow, these: PlaceSeenRow[]): Promise<boolean> => {
@@ -4035,49 +4129,91 @@ export class SqliteKernel implements Kernel {
     // 1. SC9 + SR1 + SR3: name tiers (unless `in === "text"`).
     if (within !== "text") {
       const w = accented ? 0 : 2;
-      await runNameTier("equal", sqliteSearchSql.nameKey(w, qComp, true));
-      if (going()) await runNameTier("begins", sqliteSearchSql.nameKey(w, qComp, false));
-      if (going()) await runNameTier("word", sqliteSearchSql.nameKey(w + 1, qComp, false, ""));
-      if (qCompLen >= 3 && going()) {
-        await runNameTier("holds", sqliteSearchSql.holds(accented, qComp));
+      await runNameTier("equal", sqliteSearchSql.nameKey(w, qNameKey, true));
+      if (going()) await runNameTier("begins", sqliteSearchSql.nameKey(w, qNameKey, false));
+      if (going()) await runNameTier("word", sqliteSearchSql.nameKey(w + 1, qNameKey, false, ""));
+      if (qNameKeyLen >= 3 && going()) {
+        await runNameTier("holds", sqliteSearchSql.holds(accented, qNameKey));
+      }
+      if (nwPlan !== null && going()) {
+        const these: PlaceSeenRow[] = [];
+        const wordsBudget = { left: Math.floor(work / 2), hit: false };
+        if (wordsBudget.left <= 0) {
+          subCapHit = true;
+        } else {
+          const probeWord = async (wordIdx: number): Promise<void> => {
+            await run(
+              sqliteSearchSql.nameKey(wordIdx, nwPlan.probe, false, ""),
+              row => takeFiltered(row, these),
+              {
+                match: row => nameWordsMatch(row.name, nwPlan, accented),
+                subBudget: wordsBudget,
+              },
+            );
+          };
+          await probeWord(w);
+          if (going() && !wordsBudget.hit) await probeWord(w + 1);
+          these.sort(compareNameTier);
+          for (const row of these) found.push({ place: row, found: "name", tier: "words" });
+        }
       }
     }
 
     // 2. SR7 + SR3 + SR16: text word index (unless `in === "names"`), ranked by local bands within SR16 budget.
+    let exactTextCount = 0;
     if (within !== "names" && qWords.length > 0 && going()) {
       const these: PlaceSeenRow[] = [];
       await run(sqliteSearchSql.text(ftsQueryOfWords(qWords)), row => takeFiltered(row, these));
       these.sort(compareTextTier);
+      exactTextCount = these.length;
       const orderedText = found.length >= most ? these : rankTextRows(these);
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
     }
 
-    // 2b. SR17 + SR3 + SR16: English word-form matches strictly after exact text and before near typos.
-    // Excludes exact hits via FTS5 `NOT` so exact rows are never read or charged against the index budget twice.
-    if (formPlan !== null && going()) {
+    const runFormsIndex = async (): Promise<void> => {
+      // 2b. SR17 + SR3 + SR16: English word-form matches (excludes exact hits via FTS5 `NOT`).
+      if (formPlan === null || !going()) return;
       const these: PlaceSeenRow[] = [];
       await run(sqliteSearchSql.text(ftsFormsOnlyQueryOf(formPlan, ftsQueryOfWords(qWords))), row => takeFiltered(row, these));
       these.sort(compareTextTier);
       const orderedForms = found.length >= most ? these : rankFormRows(these);
       for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
-    }
+    };
 
-    // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars, or 1 edited word in a 2..8 word query), after name and text.
-    if ((nearEligible || multiNear !== null) && going()) {
+    const runNearIndex = async (beforeForms: boolean): Promise<void> => {
+      // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars, or 1 edited word in a 2..8 word query).
+      if (!((nearEligible || multiNear !== null) && going())) return;
       const qNearChars = nearEligible ? [...strippedQ] : [];
-      if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
-        const delKeys = multiNear !== null ? multiNear.delKeys : delKeysOfWord(strippedQ);
-        const these: PlaceSeenRow[] = [];
-        for (const delKey of delKeys) {
-          await run(sqliteSearchSql.near(delKey), async row => {
-            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
-            return ok && (await takeFiltered(row, these));
-          });
-          if (visibleStopped || workCapHit) break;
-        }
-        these.sort(compareNameTier);
-        for (const place of these) found.push({ place, found: "near" });
+      if (multiNear === null && (qNearChars.length < NEAR_QUERY_MIN || qNearChars.length > NEAR_QUERY_MAX)) return;
+      const nearBudget = beforeForms ? { left: Math.floor(work / 2), hit: false } : undefined;
+      if (nearBudget !== undefined && nearBudget.left <= 0) {
+        subCapHit = true;
+        return;
       }
+      const delKeys = multiNear !== null ? multiNear.delKeys : delKeysOfWord(strippedQ);
+      const these: PlaceSeenRow[] = [];
+      for (const delKey of delKeys) {
+        await run(
+          sqliteSearchSql.near(delKey),
+          row => takeFiltered(row, these),
+          {
+            match: row => (multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars)),
+            ...(nearBudget !== undefined ? { subBudget: nearBudget } : {}),
+          },
+        );
+        if (visibleStopped || workCapHit || (nearBudget?.hit ?? false)) break;
+      }
+      these.sort(compareNameTier);
+      for (const place of these) found.push({ place, found: "near" });
+    };
+
+    // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
+    if (exactTextCount === 0) {
+      await runNearIndex(within !== "names" && formPlan !== null);
+      await runFormsIndex();
+    } else {
+      await runFormsIndex();
+      await runNearIndex(false);
     }
 
     const qNearChars = nearEligible ? [...strippedQ] : [];
@@ -4086,14 +4222,16 @@ export class SqliteKernel implements Kernel {
       found: hit.found,
       matched:
         hit.found === "name"
-          ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
+          ? hit.tier === "words"
+            ? matchNameWordsInName(hit.place.name, nwPlan!, accented)
+            : matchInName(hit.place.name, qComp, !accented, hit.tier!)
           : hit.found === "near"
             ? multiNear !== null
               ? matchNearMultiWordInName(hit.place.name, multiNear)
               : matchNearInName(hit.place.name, qNearChars)
             : (hit.matched ?? []),
     }));
-    return { atoms, more: found.length > most || visibleStopped || workCapHit };
+    return { atoms, more: found.length > most || visibleStopped || workCapHit || subCapHit };
   }
 
   #childrenAsSync(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): PageAs {
@@ -5770,13 +5908,17 @@ export class SqliteKernel implements Kernel {
     return true;
   }
 
-  /** SC9, SR1: keys of a name: folded (word 0, 1) and accent-stripped (word 2, 3). */
+  /** SC9, SR1: keys of a name: separator-normalized folded (word 0, 1) and accent-stripped (word 2, 3), plus raw key when starting with a separator. */
   #keysOf(name: string): [number, string][] {
     const add = (base: number, key: string, out: [number, string][]) => {
-      out.push([base, key]);
-      const chars = [...key];
+      const norm = normalizeNameSep(key);
+      out.push([base, norm]);
+      const chars = [...norm];
       for (let i = 1; i < chars.length; i++) {
-        if (WORD_BREAKS.has(chars[i - 1]!) && !WORD_BREAKS.has(chars[i]!)) out.push([base + 1, chars.slice(i).join("")]);
+        if (chars[i - 1] === " " && chars[i] !== " ") out.push([base + 1, chars.slice(i).join("")]);
+      }
+      if (key.length > 0 && WORD_BREAKS.has(key[0]!) && key !== norm) {
+        out.push([base, key]);
       }
     };
     const keys: [number, string][] = [];
@@ -5837,8 +5979,8 @@ export class SqliteKernel implements Kernel {
       }
       const atom = this.#nameOf.get(id);
       if (atom && this.#indexed(atom.path, atom.urn)) {
-        // Folded (SC9) and accent-stripped (SR1).
-        const put = this.#nameTextPut.run(fold(atom.name), strip(atom.name)) as { lastInsertRowid: number | bigint };
+        // Folded (SC9) and accent-stripped (SR1) separator-normalized forms.
+        const put = this.#nameTextPut.run(nameIndexText(fold(atom.name)), nameIndexText(strip(atom.name))) as { lastInsertRowid: number | bigint };
         this.#nameRowPut.run(id, Number(put.lastInsertRowid));
       }
     }
@@ -6032,6 +6174,12 @@ export class SqliteKernel implements Kernel {
       .transaction(() => {
         if (current() === SORTING) return;
         backfillSortKeysSqlite(this.#db);
+        const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
+        if (row) {
+          const parsed = JSON.parse(row.value) as NameIndex | string[];
+          const folders = Array.isArray(parsed) ? parsed : (parsed.folders ?? []);
+          this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify({ folders, fold: "" }));
+        }
       })
       .immediate();
   }

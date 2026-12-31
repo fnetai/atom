@@ -10,7 +10,7 @@ import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, PAGE_LIMIT, type ErrorCode
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, sqliteSearchSql, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
-import { SORTING } from "./fold";
+import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
 import { backfillSortKeysSqlite, FORMAT, NEEDS, openStore, PLAN, STEPS, type Plan } from "./store";
 import { compareNames, sortKey } from "../shared/sort-key";
@@ -893,11 +893,11 @@ describe("kernel: store", () => {
       ["Café Résumé", "name"],
       ["Field Notes", "text"],
     ]);
-    // SR2: deletion keys built on upgrade (`in: "names"` checks name near directly; `in: "all"` also finds `cafe` in text via SR17 before `near`)
+    // SR2, SR6: deletion keys built on upgrade; with no exact text hit for `cafee`, `near` name comes before SR17 text forms.
     expect((await upgraded.findAs(admin.id, "atom.get", "cafee", undefined, undefined, undefined, "names")).atoms.map(a => [a.name, a.found])).toEqual([["Café Résumé", "near"]]);
     expect((await upgraded.findAs(admin.id, "atom.get", "cafee")).atoms.map(a => [a.name, a.found])).toEqual([
-      ["Field Notes", "text"],
       ["Café Résumé", "near"],
+      ["Field Notes", "text"],
     ]);
     // SR5: text indexed from `body` (`search: true`), while `author` (`ref: true, search: true`) was passed over
     expect((await upgraded.findAs(admin.id, "atom.get", "harbor")).atoms.map(a => [a.name, a.found])).toEqual([["Field Notes", "text"]]);
@@ -3363,6 +3363,99 @@ describe("kernel: store", () => {
       expect(visCap.truncated).toBe(true);
     } finally {
       await k.close();
+    }
+  });
+
+  test("ST19, SR10: missing or different store.sorting marks name_index in the same tx so rebuild survives a crash and preserves folders", async () => {
+    const file = newFile();
+    const k = await Kernel.open(file, { unindexed: ["sessions", "vault"] });
+    try {
+      await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+      const rootUser = (await k.byUrn("user/root"))!;
+      const note = await k.create({ parent_id: null, doc: { name: "late-note.md", type: "atom.file.markdown", text: "rolling deploy check" } });
+      const lists = (await k.byUrn("rbac"))!;
+      const list = await k.create({ parent_id: lists.id, doc: { name: note.id, type: "atom.rbac" } });
+      const role = (await k.byUrn("role/owner"))!;
+      await k.create({ parent_id: list.id, doc: { name: rootUser.id, type: "atom.rbac.user", role_id: role.id } });
+      await k.close();
+
+      // Case 1: missing `sorting` + rebuild fails once -> `name_index.fold` is blanked in `#settleSorting`'s tx
+      // while keeping `folders` intact, so the next start still rebuilds without needing `unindexed`.
+      const raw = new Database(file);
+      raw.prepare("delete from store where name = 'sorting'").run();
+      raw.prepare("delete from name_key where id = ?1").run(note.id);
+      raw.prepare("insert into name_key (word, key, id) values (0, 'staleoldkey', ?1)").run(note.id);
+      raw.run("create trigger fail_name_rebuild before delete on name_key begin select raise(abort, 'simulated rebuild fail'); end;");
+      raw.close();
+
+      let failed = false;
+      try {
+        const bad = await Kernel.open(file);
+        await bad.close();
+      } catch {
+        failed = true;
+      }
+      expect(failed).toBe(true);
+
+      const rawMid = new Database(file);
+      rawMid.run("drop trigger fail_name_rebuild");
+      const midSorting = rawMid.query("select value from store where name = 'sorting'").get() as { value: string } | null;
+      const midNi = JSON.parse((rawMid.query("select value from store where name = 'name_index'").get() as { value: string }).value) as { folders: string[]; fold: string };
+      rawMid.close();
+      expect(midSorting?.value).toBe(SORTING);
+      expect(midNi).toEqual({ folders: ["sessions", "vault"], fold: "" });
+
+      const k2 = await Kernel.open(file);
+      try {
+        const raw2 = new Database(file, { readonly: true });
+        const staleRows = raw2.query("select key from name_key where id = ?1 and key = 'staleoldkey'").all(note.id);
+        const ni2 = JSON.parse((raw2.query("select value from store where name = 'name_index'").get() as { value: string }).value) as { folders: string[]; fold: string };
+        raw2.close();
+        expect(staleRows).toEqual([]);
+        expect(ni2).toEqual({ folders: ["sessions", "vault"], fold: FOLDING });
+        const found = await k2.findAs(rootUser.id, "atom.get", "late note", 10, undefined, undefined, "names");
+        expect(found.atoms.map(a => a.id)).toEqual([note.id]);
+      } finally {
+        await k2.close();
+      }
+
+      // Case 2: `sorting` holds a different value (not missing) -> still rebuilds names.
+      const raw3 = new Database(file);
+      raw3.prepare("update store set value = 'other-sorting-value' where name = 'sorting'").run();
+      raw3.prepare("delete from name_key where id = ?1").run(note.id);
+      raw3.prepare("insert into name_key (word, key, id) values (0, 'staleoldkey2', ?1)").run(note.id);
+      raw3.close();
+
+      const k3 = await Kernel.open(file);
+      try {
+        const raw3r = new Database(file, { readonly: true });
+        const s3 = raw3r.query("select value from store where name = 'sorting'").get() as { value: string } | null;
+        const stale2 = raw3r.query("select key from name_key where id = ?1 and key = 'staleoldkey2'").all(note.id);
+        raw3r.close();
+        expect(s3?.value).toBe(SORTING);
+        expect(stale2).toEqual([]);
+        expect((await k3.findAs(rootUser.id, "atom.get", "late note", 10, undefined, undefined, "names")).atoms.map(a => a.id)).toEqual([note.id]);
+      } finally {
+        await k3.close();
+      }
+
+      // Case 3: legacy array shape in `name_index` + missing `sorting` preserves `folders`.
+      const raw4 = new Database(file);
+      raw4.prepare("delete from store where name = 'sorting'").run();
+      raw4.prepare("update store set value = '[\"sessions\",\"vault\"]' where name = 'name_index'").run();
+      raw4.close();
+
+      const k4 = await Kernel.open(file);
+      try {
+        const raw4r = new Database(file, { readonly: true });
+        const ni4 = JSON.parse((raw4r.query("select value from store where name = 'name_index'").get() as { value: string }).value) as { folders: string[]; fold: string };
+        raw4r.close();
+        expect(ni4).toEqual({ folders: ["sessions", "vault"], fold: FOLDING });
+      } finally {
+        await k4.close();
+      }
+    } finally {
+      await k.close().catch(() => {});
     }
   });
 });

@@ -2,7 +2,7 @@
 // Basic Multilingual Plane, on the SQLite this Atom runs with (macOS's own, or Bun's on Linux).
 
 import { describe, expect, test } from "bun:test";
-import { fold, foldChar, hasAccents, mapRange, mapText, strip } from "./fold";
+import { fold, foldChar, hasAccents, isSeparatorOnly, mapName, mapRange, mapText, nameIndexText, normalizeNameSep, strip } from "./fold";
 import { foldClasses } from "./fold-classes";
 
 describe("the folding of names (SC9)", () => {
@@ -89,5 +89,30 @@ describe("the folding of names (SC9)", () => {
     const at = mapped.text.indexOf("cafe");
     const range = mapRange(mapped, at, at + 4)!;
     expect(decomposed.slice(range[0], range[1])).toBe("cafe\u0301");
+  });
+
+  test("SR1: name separator normalization, separator-only preservation, and UTF-16 span mapping", () => {
+    expect(isSeparatorOnly("-")).toBe(true);
+    expect(isSeparatorOnly("._- ")).toBe(true);
+    expect(isSeparatorOnly(".env")).toBe(false);
+    expect(isSeparatorOnly("")).toBe(false);
+
+    expect(normalizeNameSep("open-questions.md")).toBe("open questions md");
+    expect(normalizeNameSep("open--questions.md")).toBe("open questions md");
+    expect(normalizeNameSep(".env")).toBe(" env");
+    expect(normalizeNameSep("v1.2.3")).toBe("v1 2 3");
+
+    expect(nameIndexText("open-questions.md")).toBe("open questions md");
+    expect(nameIndexText("a---b.md")).toBe("a b md\u001fa---b.md");
+
+    const mapped = mapName("open--questions.md", true);
+    expect(mapped.text).toBe("open questions md");
+    const r = mapRange(mapped, 0, "open questions".length)!;
+    expect("open--questions.md".slice(r[0], r[1])).toBe("open--questions");
+
+    const envMapped = mapName(".env", true);
+    expect(envMapped.text).toBe(" env");
+    const er = mapRange(envMapped, 1, 4)!;
+    expect(".env".slice(er[0], er[1])).toBe("env");
   });
 });
