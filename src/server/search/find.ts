@@ -5,11 +5,11 @@
 // which is told nothing above its place. Rate-limited per principal per Atom (SR11).
 
 import { AtomError, NAME_LIMIT, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
-import { englishFormQueryPlan, type EnglishFormPlan } from "../../kernel/english";
+import { englishFormQueryPlan, reduceSearchWords, type EnglishFormPlan } from "../../kernel/english";
 import { strip, wordsOf } from "../../kernel/fold";
 import type { FindFilters, FindRankBudget, Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { parseStrictIsoTimestamp, searchBounds } from "../../kernel/search-rank";
-import { buildPassage, type SearchPath } from "../../kernel/text";
+import { buildPassage, SEARCH_WORDS_MAX, type SearchPath } from "../../kernel/text";
 import type { AgentReads } from "../agents/reads";
 import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
@@ -295,7 +295,7 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
   const also = await searchAlso(tx, { scope: asker.scope, excludeSignIn: opts.excludeSignIn });
   // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
   const own = (await directoryOf(tx, asker.user))?.id;
-  const qWords = wordsOf(strip(opts.q.trim()));
+  const qWords = reduceSearchWords(wordsOf(strip(opts.q.trim())), SEARCH_WORDS_MAX).words;
   const formPlan = opts.in !== "names" && qWords.length > 0 ? englishFormQueryPlan(opts.q, qWords) : null;
   // SR11, SR16: one shared doc/byte ranking budget over the whole search (including both parts of `first_in`).
   const rankBudget: FindRankBudget = {

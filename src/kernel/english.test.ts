@@ -9,6 +9,7 @@ import {
   isEnglishWordEligible,
   pgTsFormsQueryOf,
   porter2Stem,
+  reduceSearchWords,
 } from "./english";
 import { strip, wordsOf } from "./fold";
 
@@ -335,5 +336,40 @@ describe("SR17: English word-form expansion (query-time Porter2)", () => {
     expect(pg).toContain("('running':* | ");
     expect(pg).toContain("'run'");
     expect(pg).not.toContain("'run':*");
+  });
+
+  test("SR7: reduceSearchWords drops function words, keeps negation/direction/may/it/us/will, keeps all-function queries, and truncates past 8", () => {
+    expect(reduceSearchWords(wordsOf(strip("cancel a run")))).toEqual({
+      words: ["cancel", "run"],
+      droppedFunctionWords: true,
+    });
+    expect(reduceSearchWords(wordsOf(strip("to be")))).toEqual({
+      words: ["to", "be"],
+      droppedFunctionWords: false,
+    });
+    expect(reduceSearchWords(wordsOf(strip("not out up off down all one")))).toEqual({
+      words: ["not", "out", "up", "off", "down", "all", "one"],
+      droppedFunctionWords: false,
+    });
+    expect(reduceSearchWords(wordsOf(strip("may 2026")))).toEqual({
+      words: ["may", "2026"],
+      droppedFunctionWords: false,
+    });
+    expect(reduceSearchWords(wordsOf(strip("it budget")))).toEqual({
+      words: ["it", "budget"],
+      droppedFunctionWords: false,
+    });
+    expect(reduceSearchWords(wordsOf(strip("us tax will")))).toEqual({
+      words: ["us", "tax", "will"],
+      droppedFunctionWords: false,
+    });
+    expect(reduceSearchWords(wordsOf(strip("give a colleague a url to what i am looking at")))).toEqual({
+      words: ["give", "colleague", "url", "looking"],
+      droppedFunctionWords: true,
+    });
+    expect(reduceSearchWords(wordsOf(strip("w1 w2 w3 w4 w5 w6 w7 w8 w9 w10")))).toEqual({
+      words: ["w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8"],
+      droppedFunctionWords: false,
+    });
   });
 });

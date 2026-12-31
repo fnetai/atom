@@ -485,15 +485,13 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
     const secretGrantList = (await kernel.create({ parent_id: rbac, doc: { name: sessionsFolder, type: "atom.rbac" } })).id;
     const signInFolder = (await kernel.byUrn("settings/sign-in"))!.id;
 
-    // Spy on `tx.findAs` via a separate tiny server instance would need wrapping; instead verify zero search index
-    // queries run on refusal by also passing a > 8-word `q`? No, `findAs` checks word count inside `findAs`!
-    // Passing a 9-word `q` returns 400 ONLY if `findAs` was called, whereas refusing `first_in` BEFORE `findAs` returns 404!
-    const nineWords = "one two three four five six seven eight nine";
-    const missingRes = await ask({ q: nineWords, first_in: "no-such-id-0" }, as(alice));
-    const privRes = await ask({ q: nineWords, first_in: privFolder }, as(alice));
-    const privListRes = await ask({ q: nineWords, first_in: privList }, as(alice));
-    const secretRes = await ask({ q: nineWords, first_in: sessionsFolder }, as(root));
-    const govSecretRes = await ask({ q: nineWords, first_in: secretGrantList }, as(root));
+    // Passing a 101-char `q` (> FIND_TEXT_MOST) returns 400 ONLY if `findAs` was called, whereas refusing `first_in` BEFORE `findAs` returns 404!
+    const tooLong = "a".repeat(101);
+    const missingRes = await ask({ q: tooLong, first_in: "no-such-id-0" }, as(alice));
+    const privRes = await ask({ q: tooLong, first_in: privFolder }, as(alice));
+    const privListRes = await ask({ q: tooLong, first_in: privList }, as(alice));
+    const secretRes = await ask({ q: tooLong, first_in: sessionsFolder }, as(root));
+    const govSecretRes = await ask({ q: tooLong, first_in: secretGrantList }, as(root));
     for (const [label, res] of [
       ["missing", missingRes],
       ["unreadable", privRes],
@@ -520,7 +518,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
     const withSys = await ask({ q: "nested", first_in: sysFolder }, { as: root, token: { permissions: ["atom.get", "system.get"] } });
     expect(withSys.status).toBe(200);
 
-    // Agent with `settings/sign-in` gets 404 before searching (proven via `nineWords`).
+    // Agent with `settings/sign-in` gets 404 before searching (proven via `tooLong`).
     // Also verify an unreadable parent above a granted subfolder returns 404.
     const parentUnreadable = (await kernel.create({ parent_id: null, doc: { name: "UnreadableParent5a", type: "atom.folder" } })).id;
     const childGranted = (await kernel.create({ parent_id: parentUnreadable, doc: { name: "GrantedChild5a", type: "atom.folder" } })).id;
@@ -529,7 +527,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
     const finderRole = (await kernel.child((await kernel.byUrn("roles"))!.id, "finder"))!;
     const cGrant = (await kernel.create({ parent_id: cList, doc: { name: alice, type: "atom.rbac.user", role_id: finderRole.id } })).id;
     try {
-      const childUnderHiddenParent = await ask({ q: nineWords, first_in: childGranted }, as(alice));
+      const childUnderHiddenParent = await ask({ q: tooLong, first_in: childGranted }, as(alice));
       expect([childUnderHiddenParent.status, childUnderHiddenParent.body]).toEqual([404, { error: "atom.not_found" }]);
     } finally {
       if (await kernel.get(cGrant)) await kernel.remove(cGrant);
@@ -559,7 +557,7 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
       const rSignIn = await fetch(`http://127.0.0.1:${agentSignIn.port}${S}`, {
         method: "POST",
         headers: { host: `localhost:${agentSignIn.port}`, "content-type": "application/json" },
-        body: JSON.stringify({ q: nineWords, first_in: agSignIn }),
+        body: JSON.stringify({ q: tooLong, first_in: agSignIn }),
       });
       expect([rSignIn.status, await rSignIn.json()]).toEqual([404, { error: "atom.not_found" }]);
       const rOk = await fetch(`http://127.0.0.1:${agentSignIn.port}${S}`, {
@@ -821,11 +819,11 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       expect((await ask({ q: "" }, { as: alice, token: { permissions: ["atom.get"], atoms: [] } })).status).toBe(400);
       expect((await ask({ q: "PlaceNeedleSR14", first_in: placeA }, { as: alice, token: { permissions: ["atom.get"], atoms: [] } })).status).toBe(404);
 
-      // `first_in` ancestor of allowed place -> 404 BEFORE index/word-count check (proven via 9 words).
-      const nineWords = "one two three four five six seven eight nine";
-      expect((await ask({ q: nineWords, first_in: hiddenParent }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA] } })).status).toBe(404);
-      // `first_in` outside allowed places -> 404 BEFORE word-count check.
-      expect((await ask({ q: nineWords, first_in: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA] } })).status).toBe(404);
+      // `first_in` ancestor of allowed place -> 404 BEFORE index/length check (proven via 101 chars > FIND_TEXT_MOST).
+      const tooLong = "a".repeat(101);
+      expect((await ask({ q: tooLong, first_in: hiddenParent }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA] } })).status).toBe(404);
+      // `first_in` outside allowed places -> 404 BEFORE length check.
+      expect((await ask({ q: tooLong, first_in: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA] } })).status).toBe(404);
 
       // `first_in` on allowed place itself -> 200, descendants in part 1, place itself in part 2.
       const selfRes = await ask({ q: "PlaceNeedleSR14", first_in: placeB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } });
@@ -845,7 +843,7 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       expect(exactFirstIn.body.inside).toBe(0);
       expect(exactFirstIn.body.inside_more).toBe(false);
       expect(exactFirstIn.body.atoms.map((a: { id: Id }) => a.id)).toEqual([placeB]);
-      expect((await ask({ q: nineWords, first_in: hitB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeB], exact: true } })).status).toBe(404);
+      expect((await ask({ q: tooLong, first_in: hitB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeB], exact: true } })).status).toBe(404);
 
       // Outside matches (50 matching atoms) change neither results, order, more, nor inside_more.
       clockMs += 5000;
@@ -863,7 +861,7 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       const afterRevoke = await ask({ q: "PlaceNeedleSR14" }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } });
       expect(afterRevoke.status).toBe(200);
       expect(afterRevoke.body.atoms.map((a: { id: Id }) => a.id)).toEqual([hitA]);
-      expect((await ask({ q: nineWords, first_in: placeB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } })).status).toBe(404);
+      expect((await ask({ q: tooLong, first_in: placeB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } })).status).toBe(404);
     } finally {
       for (const id of [grantA, grantB, listA, listB, hiddenParent, placeB, outsideDir]) {
         if (await kernel.get(id)) await kernel.remove(id);
@@ -946,7 +944,7 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
     const hiddenNote = (await kernel.create({ parent_id: hiddenFolder, doc: { name: "SR15Needle Hidden", type: "sr15.hiddenonly" } })).id;
     try {
       clockMs += 5000;
-      const nineWords = "one two three four five six seven eight nine";
+      const tooLong = "a".repeat(101);
       // `under` + `first_in` refused with 400.
       expect((await ask({ q: "SR15Needle", under: rootA, first_in: rootA }, as(alice))).status).toBe(400);
       // Malformed `under`, `type`, `updated_since` refused with 400.
@@ -957,10 +955,10 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       expect((await ask({ q: "SR15Needle", updated_since: "2026-02-30T00:00:00Z" }, as(alice))).status).toBe(400);
       expect((await ask({ q: "SR15Needle", updated_since: "2026-03-01T00:00:00" }, as(alice))).status).toBe(400);
 
-      // Non-oracle 404 before word-count check for missing, unreadable, and outside-place `under`.
-      expect((await ask({ q: nineWords, under: "nonexistent-sr15" }, as(alice))).status).toBe(404);
-      expect((await ask({ q: nineWords, under: hiddenFolder }, as(alice))).status).toBe(404);
-      expect((await ask({ q: nineWords, under: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [rootA] } })).status).toBe(404);
+      // Non-oracle 404 before length check for missing, unreadable, and outside-place `under`.
+      expect((await ask({ q: tooLong, under: "nonexistent-sr15" }, as(alice))).status).toBe(404);
+      expect((await ask({ q: tooLong, under: hiddenFolder }, as(alice))).status).toBe(404);
+      expect((await ask({ q: tooLong, under: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [rootA] } })).status).toBe(404);
 
       // `under` searches strictly below target (excludes target itself) and returns { atoms, more } without inside/inside_more.
       const underRes = await ask({ q: "SR15Needle", under: rootA }, as(alice));

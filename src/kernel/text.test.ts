@@ -284,7 +284,7 @@ describe("kernel: searchable text index and sweeps (SR4, SR5, SR7, SR12)", () =>
     await kernel.remove(noteType.id);
   });
 
-  test("SR7 words, prefix on last >= 3 chars, whole on 1-2 chars, quotes/operators safe, >8 words refused (with in:names too), last-written-first, and SR12 hidden-atom order invariance", async () => {
+  test("SR7 words, prefix on last >= 3 chars, whole on 1-2 chars, quotes/operators safe, >8 words ignored past the eighth, last-written-first, and SR12 hidden-atom order invariance", async () => {
     const types = (await kernel.byUrn("types"))!;
     const t = await kernel.create({
       parent_id: types.id,
@@ -314,11 +314,18 @@ describe("kernel: searchable text index and sweeps (SR4, SR5, SR7, SR12)", () =>
       expect((await kernel.findAs(alice.id, "atom.get", 'OR NOT NEAR', 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["memo-2"]);
       expect((await kernel.findAs(alice.id, "atom.get", '"hello"', 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["memo-3"]);
 
-      // More than 8 words refused, with `in: "names"` too
+      // SR7: literal typed phrase scores band 0/2 ahead of reduced-only band 1/3
+      const mdPaths = [{ name: "text", parts: ["text"], kind: "string" as const }];
+      expect(scoreTextDoc({ text: "You can cancel a run anytime." }, mdPaths, ["cancel", "run"], true, null, ["cancel", "a", "run"])).toBe(2);
+      expect(scoreTextDoc({ text: "You can cancel the run anytime." }, mdPaths, ["cancel", "run"], true, null, ["cancel", "a", "run"])).toBe(3);
+      expect(scoreTextDoc({ text: "# Cancel a run\n\nBody." }, mdPaths, ["cancel", "run"], true, null, ["cancel", "a", "run"])).toBe(0);
+      expect(scoreTextDoc({ text: "# Cancel the run\n\nBody." }, mdPaths, ["cancel", "run"], true, null, ["cancel", "a", "run"])).toBe(1);
+
+      // SR7: words beyond the eighth content word are ignored
       const nine = "one two three four five six seven eight nine";
-      expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", nine, 20, undefined, undefined, "text"))).toBe("input.invalid");
-      expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", nine, 20, undefined, undefined, "names"))).toBe("input.invalid");
-      expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", nine, 20, undefined, undefined, "all"))).toBe("input.invalid");
+      expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", nine, 20, undefined, undefined, "text"))).toBe("nothing");
+      expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", nine, 20, undefined, undefined, "names"))).toBe("nothing");
+      expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", nine, 20, undefined, undefined, "all"))).toBe("nothing");
       // Exactly 8 words is accepted
       expect(await codeOf(() => kernel.findAs(alice.id, "atom.get", "one two three four five six seven eight", 20, undefined, undefined, "text"))).toBe("nothing");
 

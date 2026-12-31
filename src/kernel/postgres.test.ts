@@ -17,7 +17,7 @@ import type { ProfileEnv } from "../cli/profiles";
 import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
 import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
-import { SORTING } from "./fold";
+import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
@@ -3402,6 +3402,255 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         expect(after.more).toBe(before.more);
       } finally {
         await k.close();
+      }
+    });
+  }, 120_000);
+
+  pgTest("rebuildSearchIndexesPg: batched cursor rebuild matches per-atom writes row for row across hard names, texts, drafts, bin, and secret folders", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["sessions", "vault", "runs", "agents", "held"] });
+      try {
+        await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+        await k.sweep();
+        const rootUser = (await k.byUrn("user/root"))!;
+        const vault = (await k.byUrn("vault"))!;
+        const folder = await k.create({ parent_id: null, doc: { name: "rb-parity", type: "atom.folder" } });
+        const rbacDir = (await k.byUrn("rbac"))!;
+        const rbList = await k.create({ parent_id: rbacDir.id, doc: { name: folder.id, type: "atom.rbac" } });
+        const ownerRole = (await k.byUrn("role/owner"))!;
+        await k.create({ parent_id: rbList.id, doc: { name: rootUser.id, type: "atom.rbac.user", role_id: ownerRole.id } });
+
+        const mkMd = (parentId: string, name: string, text: string) =>
+          k.create({
+            parent_id: parentId,
+            doc: {
+              name,
+              type: "atom.file.markdown",
+              content_type: "text/markdown",
+              encoding: "utf-8",
+              size: Buffer.byteLength(text, "utf8"),
+              sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+              text,
+            },
+          });
+
+        // Hard names & texts: $, quotes, backslashes, braces, BiDi, combining marks, Turkish i, emoji, CJK, separators, long name, ~64 KiB body, >2046B token.
+        const longName = `${"öğrenci-".repeat(20)}end.md`; // 240+ UTF-8 bytes
+        const bigToken = "z".repeat(2100);
+        const bigBody = `Price $100 $$ $HOME $foo$bar 'single' "double" \\slash \`tick\` {braces}\n\u202eRTL cafe\u0301 İı öğrenci 🎉 東京\n${bigToken}\n${"alpha beta gamma ".repeat(3500)}`;
+
+        const a1 = await mkMd(folder.id, "price-$100-$HOME-$$-foo$bar.md", "Dollar $1 $$ $HOME 'a' \"b\" \\c {d}");
+        await Bun.sleep(2);
+        const a2 = await mkMd(folder.id, "cafe\u0301-İı-öğrenci-🎉-東京.md", "Combining cafe\u0301 and emoji 🎉 and 東京");
+        await Bun.sleep(2);
+        const a3 = await mkMd(folder.id, "a---b.md", "Triple separator note");
+        await Bun.sleep(2);
+        await mkMd(folder.id, ".env", "ENV_SECRET_KEY_LIKE=sample");
+        await Bun.sleep(2);
+        await mkMd(folder.id, "open--questions.md", "Double hyphen 'quoted' \\path");
+        await Bun.sleep(2);
+        await mkMd(folder.id, longName, bigBody);
+        await Bun.sleep(2);
+        await k.create({ parent_id: folder.id, doc: { name: "plain-\u202e-edge-'\"\\{}", type: "atom" } });
+        // Update a1 to verify updated_at ASC / seq ordering survives rebuild.
+        await Bun.sleep(2);
+        await k.update(a1.id, {
+          doc: {
+            ...a1.doc,
+            text: "Updated $100 $$ $HOME 'a' \"b\" \\c {d}",
+          },
+        });
+
+        // Draft (stored in `draft`, never indexed).
+        await k.putDraft({
+          userId: rootUser.id,
+          atomId: a2.id,
+          app: "@avioos/editor",
+          revision: 1,
+          base: null,
+          text: "DRAFT_CANARY_REBUILD_9911",
+          at: Date.now(),
+        });
+
+        // Binned atom (removed from `atom`, stored in `bin_atom`, never indexed).
+        const binned = await mkMd(folder.id, "binned-item.md", "BIN_CANARY_REBUILD_9922");
+        const binStats = await k.subtreeBinStats(binned.id, 5000, 32 * 1024 * 1024);
+        await k.moveToBin({
+          atomId: binned.id,
+          binId: "rb-bin-1",
+          ownerId: rootUser.id,
+          by: rootUser.id,
+          byVia: null,
+          byAllowedBy: null,
+          fromParent: folder.id,
+          name: binned.name,
+          rootId: binned.id,
+          rootType: binned.type,
+          at: Date.now(),
+          atoms: binStats!.atoms,
+          bytes: binStats!.bytes,
+          grants: [],
+          shareCount: 0,
+        });
+
+        // Secret folder atom (excluded via `unindexed`).
+        await k.create({
+          parent_id: vault.id,
+          doc: { name: "SECRET_CANARY_REBUILD_9933", type: "vault.secret" },
+        });
+        await k.close();
+
+        const raw = new SQL(parsePostgresUrl(url));
+        const dumpTables = async () => {
+          const nameKey = await raw<{ word: number; key: string; id: string }[]>`
+            SELECT word, key, id FROM name_key ORDER BY word ASC, key COLLATE "C" ASC, id COLLATE "C" ASC
+          `;
+          const nameDel = await raw<{ del: string; id: string }[]>`
+            SELECT del, id FROM name_del ORDER BY del COLLATE "C" ASC, id COLLATE "C" ASC
+          `;
+          const nameText = await raw<{ id: string; name: string; plain: string; name_trgm: string[]; plain_trgm: string[] }[]>`
+            SELECT id, name, plain, name_trgm, plain_trgm FROM name_text ORDER BY id COLLATE "C" ASC
+          `;
+          const atomText = await raw<{ id: string; tsv: string }[]>`
+            SELECT id, tsv::text AS tsv FROM atom_text ORDER BY id COLLATE "C" ASC
+          `;
+          const atomTextOrder = await raw<{ id: string }[]>`
+            SELECT id FROM atom_text ORDER BY seq ASC
+          `;
+          const typeSearch = await raw<{ type: string; fingerprint: string }[]>`
+            SELECT type, fingerprint FROM type_search ORDER BY type COLLATE "C" ASC
+          `;
+          return { nameKey, nameDel, nameText, atomText, atomTextOrder, typeSearch };
+        };
+
+        const before = await dumpTables();
+        // Force a FOLDING rebuild on reopen.
+        const [ni] = await raw<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+        const parsedNi = JSON.parse(ni!.value) as { folders: string[]; fold: string };
+        parsedNi.fold = "stale-folding-rebuild-test";
+        await raw`UPDATE store SET value = ${JSON.stringify(parsedNi)} WHERE name = 'name_index'`;
+
+        const k2 = await Kernel.open(url, { unindexed: ["sessions", "vault", "runs", "agents", "held"] });
+        const after = await dumpTables();
+        const [textSeqRow] = await raw<{ value: string }[]>`SELECT value FROM store WHERE name = 'text_seq'`;
+        await raw.close();
+
+        try {
+          expect(after.typeSearch).toEqual(before.typeSearch);
+          expect(after.typeSearch.map(r => r.type)).toEqual([
+            "atom.file",
+            "atom.file.json",
+            "atom.file.markdown",
+            "atom.file.text",
+            "atom.file.yaml",
+          ]);
+          expect(after.nameKey).toEqual(before.nameKey);
+          expect(after.nameDel).toEqual(before.nameDel);
+          expect(after.nameText).toEqual(before.nameText);
+          expect(after.atomText).toEqual(before.atomText);
+          expect(after.atomTextOrder).toEqual(before.atomTextOrder);
+          expect(Number(textSeqRow!.value)).toBe(after.atomText.length);
+
+          // Spot-check search returns expected items and zero draft/bin/secret canaries.
+          expect((await k2.findAs(rootUser.id, "atom.get", "open questions", 10, undefined, undefined, "names")).atoms.length).toBe(1);
+          expect((await k2.findAs(rootUser.id, "atom.get", "a---b", 10, undefined, undefined, "names")).atoms.map(a => a.id)).toEqual([a3.id]);
+          expect((await k2.findAs(rootUser.id, "atom.get", "DRAFT_CANARY_REBUILD_9911", 10)).atoms).toEqual([]);
+          expect((await k2.findAs(rootUser.id, "atom.get", "BIN_CANARY_REBUILD_9922", 10)).atoms).toEqual([]);
+          expect((await k2.findAs(rootUser.id, "atom.get", "SECRET_CANARY_REBUILD_9933", 10)).atoms).toEqual([]);
+        } finally {
+          await k2.close();
+        }
+      } finally {
+        await k.close().catch(() => {});
+      }
+    });
+  }, 120_000);
+
+  pgTest("ST19, SR10: missing or different store.sorting marks name_index in the same tx so rebuild survives a crash and preserves folders (PostgreSQL)", async () => {
+    await withFreshDb(async url => {
+      const unindexed = ["sessions", "vault", "runs", "agents", "held"];
+      const expectedFolders = [...unindexed].sort();
+      const k = await Kernel.open(url, { unindexed });
+      try {
+        await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+        const rootUser = (await k.byUrn("user/root"))!;
+        const note = await k.create({ parent_id: null, doc: { name: "late-note.md", type: "atom.file.markdown", text: "rolling deploy check" } });
+        const lists = (await k.byUrn("rbac"))!;
+        const list = await k.create({ parent_id: lists.id, doc: { name: note.id, type: "atom.rbac" } });
+        const role = (await k.byUrn("role/owner"))!;
+        await k.create({ parent_id: list.id, doc: { name: rootUser.id, type: "atom.rbac.user", role_id: role.id } });
+        await k.close();
+
+        // Case 1: missing `sorting` + rebuild fails once -> `name_index.fold` is blanked in `#settleSortingPg`'s tx
+        // while keeping `folders` intact, so the next start still rebuilds without passing `unindexed`.
+        const raw = new SQL(parsePostgresUrl(url));
+        await raw`DELETE FROM store WHERE name = 'sorting'`;
+        await raw`DELETE FROM name_key WHERE id = ${note.id}`;
+        await raw`INSERT INTO name_key (word, key, id) VALUES (0, 'staleoldkey', ${note.id})`;
+        await raw.unsafe(`
+          CREATE OR REPLACE FUNCTION fail_name_rebuild_fn() RETURNS trigger AS $$
+          BEGIN
+            RAISE EXCEPTION 'simulated rebuild fail';
+          END;
+          $$ LANGUAGE plpgsql;
+          CREATE TRIGGER fail_name_rebuild BEFORE DELETE ON name_key
+          FOR EACH STATEMENT EXECUTE FUNCTION fail_name_rebuild_fn();
+        `);
+        await raw.close();
+
+        let failed = false;
+        try {
+          const bad = await Kernel.open(url);
+          await bad.close();
+        } catch {
+          failed = true;
+        }
+        expect(failed).toBe(true);
+
+        const rawMid = new SQL(parsePostgresUrl(url));
+        await rawMid.unsafe(`DROP TRIGGER fail_name_rebuild ON name_key; DROP FUNCTION fail_name_rebuild_fn();`);
+        const [midSorting] = await rawMid<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        const [midNiRow] = await rawMid<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+        await rawMid.close();
+        expect(midSorting?.value).toBe(SORTING);
+        expect(JSON.parse(midNiRow!.value)).toEqual({ folders: expectedFolders, fold: "" });
+
+        const k2 = await Kernel.open(url);
+        const raw2 = new SQL(parsePostgresUrl(url));
+        const staleRows = await raw2<{ key: string }[]>`SELECT key FROM name_key WHERE id = ${note.id} AND key = 'staleoldkey'`;
+        const [ni2Row] = await raw2<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+        await raw2.close();
+        try {
+          expect(staleRows.length).toBe(0);
+          expect(JSON.parse(ni2Row!.value)).toEqual({ folders: expectedFolders, fold: FOLDING });
+          const found = await k2.findAs(rootUser.id, "atom.get", "late note", 10, undefined, undefined, "names");
+          expect(found.atoms.map(a => a.id)).toEqual([note.id]);
+        } finally {
+          await k2.close();
+        }
+
+        // Case 2: `sorting` holds a different value (not missing) -> still rebuilds names.
+        const raw3 = new SQL(parsePostgresUrl(url));
+        await raw3`UPDATE store SET value = 'other-sorting-value' WHERE name = 'sorting'`;
+        await raw3`DELETE FROM name_key WHERE id = ${note.id}`;
+        await raw3`INSERT INTO name_key (word, key, id) VALUES (0, 'staleoldkey2', ${note.id})`;
+        await raw3.close();
+
+        const k3 = await Kernel.open(url);
+        const raw3r = new SQL(parsePostgresUrl(url));
+        const [s3] = await raw3r<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        const stale2 = await raw3r<{ key: string }[]>`SELECT key FROM name_key WHERE id = ${note.id} AND key = 'staleoldkey2'`;
+        await raw3r.close();
+        try {
+          expect(s3?.value).toBe(SORTING);
+          expect(stale2.length).toBe(0);
+          const found3 = await k3.findAs(rootUser.id, "atom.get", "late note", 10, undefined, undefined, "names");
+          expect(found3.atoms.map(a => a.id)).toEqual([note.id]);
+        } finally {
+          await k3.close();
+        }
+      } finally {
+        await k.close().catch(() => {});
       }
     });
   }, 120_000);

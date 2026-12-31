@@ -2607,8 +2607,8 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
         expect(((await res.json()) as { error: { code: number } }).error.code).toBe(-32602);
       }
 
-      // Non-oracle `atom.not_found` before word-limit check for missing, unreadable, and `settings/sign-in`.
-      const nineWords = "one two three four five six seven eight nine";
+      // Non-oracle `atom.not_found` before query-length check (> FIND_TEXT_MOST) for missing, unreadable, and `settings/sign-in`.
+      const tooLong = "a".repeat(101);
       for (const [tok, sid, badUnder] of [
         [made.aliceToken, aliceSess.sessionId, "nonexistent-sr15"],
         [made.aliceToken, aliceSess.sessionId, made.hiddenId],
@@ -2617,7 +2617,7 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
         const nfRes = await rpcPost(
           srv,
           tok,
-          { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "atom_search", arguments: { q: nineWords, under: badUnder } } },
+          { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "atom_search", arguments: { q: tooLong, under: badUnder } } },
           { "mcp-session-id": sid },
         );
         const nfBody = (await nfRes.json()) as { result: { isError: boolean; structuredContent: { error: string } } };

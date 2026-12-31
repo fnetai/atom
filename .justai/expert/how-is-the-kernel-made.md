@@ -346,7 +346,7 @@ Opening a store goes in this order:
    of the copy, gives it the mode of the store and then its name, and runs the steps.
    Several Atoms that open an older store at the same moment wait for the first, and find
    nothing left to do.
-5. What is derived and missing is made (ST3), and when `store['sorting']` differs, sort keys are made anew (`#settleSorting`), before the index of names.
+5. What is derived and missing is made (ST3), and when `store['sorting']` differs, sort keys are made anew (`#settleSorting`), and then the indexes of names and text.
 
 **The order of names, and how it changes.** `sortKey` in `src/shared/sort-key.ts` makes the key, for the kernel, the server and the shell alike: the name folded and without accents (`src/shared/fold.ts`), each run of the digits 0 to 9 ordered as a number, zeros in front ignored. To change its rules: change `sortKey` and raise `SORTING_VERSION` in `src/kernel/fold.ts`. That is not a format: each Atom makes the keys anew when it next opens the store (ST19). A change of the folding changes `FOLDING`, and so the keys and the index of names. Never write `sort_key` elsewhere than in `#writeAtomRow` and `#writeAtomPg`.
 

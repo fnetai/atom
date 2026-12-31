@@ -170,6 +170,34 @@ export interface ScaleMetrics {
   queriesRun: number;
 }
 
+export interface DocsEvalSummary {
+  overall: {
+    queries: number;
+    recall1: number;
+    recall3: number;
+    recall5: number;
+    recall10: number;
+    mrr10: number;
+    ndcg10: number;
+  };
+  byKind: Array<{
+    kind: string;
+    queries: number;
+    recall1: number;
+    recall3: number;
+    recall5: number;
+    recall10: number;
+    mrr10: number;
+  }>;
+  outcomes: Array<{
+    id: string;
+    kind: string;
+    q: string;
+    rank: number | null;
+    topPaths: string[];
+  }>;
+}
+
 export interface EvalReport {
   backend: "sqlite" | "postgres";
   format: number;
@@ -198,6 +226,8 @@ export interface EvalReport {
   typoHoldout: SliceMetrics;
   stemmingHoldout: SliceMetrics;
   multilingual: SliceMetrics;
+  /** Part F1 (#236): seen 50-query slice over the frozen front-matter-stripped `.justai` Markdown snapshot at `1d62f6a7`. */
+  docs: DocsEvalSummary;
   privacy: PrivacyGateReport;
   scale: ScaleMetrics | null;
   outcomes: QueryOutcome[];

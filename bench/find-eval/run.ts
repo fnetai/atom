@@ -15,7 +15,9 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { readFileSync } from "node:fs";
 import type { Id, JsonObject } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { strip, wordsOf } from "../../src/kernel/fold";
@@ -41,10 +43,12 @@ import {
   SECRET_TEXT_NESTED_CANARY,
   SIGN_IN_CANARY,
 } from "./corpus";
+import { DOCS_EVAL_QUERIES } from "./docs-queries";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
 import type {
   CorpusAtomSpec,
+  DocsEvalSummary,
   EvalReport,
   PrivacyCheckResult,
   QueryOutcome,
@@ -1172,6 +1176,7 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
       });
       privacy.ok = privacy.checks.every(c => c.ok);
 
+      const docs = await runDocsEval(pgUrl);
       const scaleMetrics = scale > 0 ? await runScaleBench(scale, pgUrl) : null;
 
       return {
@@ -1189,8 +1194,126 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         typoHoldout: agg.typoHoldout,
         stemmingHoldout: agg.stemmingHoldout,
         multilingual: agg.multilingual,
+        docs,
         privacy,
         scale: scaleMetrics,
+        outcomes,
+      };
+    } finally {
+      await kernel.close();
+    }
+  } finally {
+    if (pgTmp !== null) await pgTmp.drop();
+    if (dir !== null) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Part F1 (#236): runs the seen 50-query `docs` slice over the frozen front-matter-stripped `.justai` Markdown snapshot. */
+export async function runDocsEval(pgUrl?: string): Promise<DocsEvalSummary> {
+  const fixturePath = Bun.fileURLToPath(new URL("./fixtures/docs-1d62f6a7.json.gz", import.meta.url));
+  const rawDocs = JSON.parse(gunzipSync(readFileSync(fixturePath)).toString("utf8")) as Array<{ path: string; text: string }>;
+  const dir = pgUrl === undefined ? mkdtempSync(join(tmpdir(), "find-eval-docs-")) : null;
+  const pgTmp = pgUrl !== undefined ? await createTempPgDb(pgUrl) : null;
+  const kernel =
+    pgTmp !== null
+      ? await Kernel.open(pgTmp.url)
+      : await Kernel.open(join(dir!, "docs.sqlite"));
+  try {
+    try {
+      await loadSnapshot(asModel(kernel), await readSnapshot(Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url))));
+      const users = (await kernel.byUrn("users"))!;
+      const roles = (await kernel.byUrn("roles"))!;
+      const rbac = (await kernel.byUrn("rbac"))!;
+      const permGet = (await kernel.byUrn("permission/atom.get"))!;
+      const reader = await kernel.create({ parent_id: users.id, doc: { name: "reader@docs.local", type: "atom.user" } });
+      const role = await kernel.create({ parent_id: roles.id, doc: { name: "docs-reader", type: "atom.role" } });
+      await kernel.create({ parent_id: role.id, doc: { name: permGet.id, type: "atom.role.permission" } });
+      const rootFolder = await kernel.create({ parent_id: null, doc: { name: ".justai", type: "atom.folder" } });
+      const list = await kernel.create({ parent_id: rbac.id, doc: { name: rootFolder.id, type: "atom.rbac" } });
+      await kernel.create({ parent_id: list.id, doc: { name: reader.id, type: "atom.rbac.user", role_id: role.id } });
+
+      const folders = new Map<string, Id>([["", rootFolder.id]]);
+      const ensureFolder = async (relDir: string): Promise<Id> => {
+        const clean = relDir === "." ? "" : relDir;
+        const hit = folders.get(clean);
+        if (hit !== undefined) return hit;
+        const created = await kernel.create({
+          parent_id: await ensureFolder(dirname(clean)),
+          doc: { name: basename(clean), type: "atom.folder" },
+        });
+        folders.set(clean, created.id);
+        return created.id;
+      };
+
+      const idToRel = new Map<Id, string>();
+      for (const d of rawDocs) {
+        const parentId = await ensureFolder(dirname(d.path));
+        const atom = await kernel.create({
+          parent_id: parentId,
+          doc: {
+            name: basename(d.path),
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(d.text, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(d.text).digest("hex"),
+            text: d.text,
+          },
+        });
+        idToRel.set(atom.id, d.path);
+      }
+
+      const outcomes: DocsEvalSummary["outcomes"] = [];
+      const ndcgs: number[] = [];
+      for (const spec of DOCS_EVAL_QUERIES) {
+        const res = await kernel.reading(async tx => {
+          const also = await searchAlso(tx, { excludeSignIn: false });
+          return await tx.findAs(reader.id, "atom.get", spec.q, 10, also, undefined, "all");
+        });
+        const topPaths = res.atoms.map(a => idToRel.get(a.id) ?? a.name);
+        const rel: Record<string, 1 | 2> = {};
+        for (const w of spec.want) rel[w] = 2;
+        let rank: number | null = null;
+        for (let i = 0; i < topPaths.length; i++) {
+          if (spec.want.includes(topPaths[i]!)) {
+            rank = i + 1;
+            break;
+          }
+        }
+        ndcgs.push(ndcgAtK(topPaths, rel, 10));
+        outcomes.push({ id: spec.id, kind: spec.kind, q: spec.q, rank, topPaths: topPaths.slice(0, 3) });
+      }
+
+      const hitRate = (list: typeof outcomes, k: number) =>
+        list.length === 0 ? 0 : list.filter(o => o.rank !== null && o.rank <= k).length / list.length;
+      const mrrRate = (list: typeof outcomes) =>
+        list.length === 0 ? 0 : list.reduce((s, o) => s + (o.rank !== null && o.rank <= 10 ? 1 / o.rank : 0), 0) / list.length;
+
+      const kinds = [...new Set(outcomes.map(o => o.kind))].sort();
+      const byKind = kinds.map(kind => {
+        const list = outcomes.filter(o => o.kind === kind);
+        return {
+          kind,
+          queries: list.length,
+          recall1: hitRate(list, 1),
+          recall3: hitRate(list, 3),
+          recall5: hitRate(list, 5),
+          recall10: hitRate(list, 10),
+          mrr10: mrrRate(list),
+        };
+      });
+
+      return {
+        overall: {
+          queries: outcomes.length,
+          recall1: hitRate(outcomes, 1),
+          recall3: hitRate(outcomes, 3),
+          recall5: hitRate(outcomes, 5),
+          recall10: hitRate(outcomes, 10),
+          mrr10: mrrRate(outcomes),
+          ndcg10: ndcgs.length === 0 ? 0 : ndcgs.reduce((a, b) => a + b, 0) / ndcgs.length,
+        },
+        byKind,
         outcomes,
       };
     } finally {
@@ -1224,6 +1347,16 @@ function printSummary(report: EvalReport): void {
   console.log(`${fmtRow(report.stemmingHoldout)}  (E2 frozen holdout)`);
   console.log(`${fmtRow(report.firstIn)}  (SR13 two-part)`);
   console.log(`${fmtRow(report.multilingual)}  (non-blocking)`);
+  console.log("-".repeat(108));
+  const d = report.docs.overall;
+  console.log(
+    `${"docs (seen 1d62f6a7)".padEnd(22)}     n=${String(d.queries).padStart(3)}  R@1=${d.recall1.toFixed(3)}  R@3=${d.recall3.toFixed(3)}  R@5=${d.recall5.toFixed(3)}  R@10=${d.recall10.toFixed(3)}  MRR@10=${d.mrr10.toFixed(3)}  nDCG@10=${d.ndcg10.toFixed(3)}`,
+  );
+  for (const k of report.docs.byKind) {
+    console.log(
+      `  docs:${k.kind.padEnd(15)}     n=${String(k.queries).padStart(3)}  R@1=${k.recall1.toFixed(3)}  R@3=${k.recall3.toFixed(3)}  R@5=${k.recall5.toFixed(3)}  R@10=${k.recall10.toFixed(3)}  MRR@10=${k.mrr10.toFixed(3)}`,
+    );
+  }
   console.log("");
   console.log(`Privacy gate: ${report.privacy.ok ? "PASS" : "FAIL"}`);
   for (const c of report.privacy.checks) {
@@ -1292,6 +1425,7 @@ if (import.meta.main) {
         typoHoldout: report.typoHoldout,
         stemmingHoldout: report.stemmingHoldout,
         multilingual: report.multilingual,
+        docs: report.docs,
         privacy: report.privacy,
         scale: report.scale,
       }),
