@@ -15,7 +15,7 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
 import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
-import { englishFormQueryPlan, pgTsFormsQueryOf } from "./english";
+import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
 import { SORTING } from "./fold";
 import { Marks } from "./mark";
@@ -2885,16 +2885,17 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         assertNoSeq("places lead 500 tops", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${placesQ.sql}`, placesQ.params), 1000);
 
         // SR17: English word-form query keeps atom_text_ix_tsv on index road (matching `#findAsPg`'s local
-        // `enable_seqscan = off`) and atom_text_pkey on places road natively.
+        // `enable_seqscan = off` and `& !(exact)` exclusion) and atom_text_pkey on places road natively.
         const formPlan = englishFormQueryPlan("deploying", ["deploying"])!;
         const tsFormsQuery = pgTsFormsQueryOf(formPlan);
-        const qForms = pgSearchSql.tierPage(pgSearchSql.text(tsFormsQuery, null), baseFilter, 100, FIND_READS + 1);
+        const tsFormsOnlyQuery = pgTsFormsOnlyQueryOf(formPlan, "'deploying':*");
+        const qForms = pgSearchSql.tierPage(pgSearchSql.text(tsFormsOnlyQuery, null), baseFilter, 100, FIND_READS + 1);
         const formsPlanRaw = await raw.begin(async tx => {
           await tx`SELECT set_config('enable_seqscan', 'off', true)`;
           return await tx.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qForms.sql}`, qForms.params);
         });
         expect(JSON.stringify(formsPlanRaw)).toContain("atom_text_ix_tsv");
-        assertNoSeq("SR17 forms atom_text 500 tops (budget 100)", formsPlanRaw, 100);
+        assertNoSeq("SR17 forms-only atom_text 500 tops (budget 100)", formsPlanRaw, 100);
 
         const placesQForms = buildPgPlacesQuerySql({
           loArr,

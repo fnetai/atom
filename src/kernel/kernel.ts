@@ -60,7 +60,7 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
-import { englishFormQueryPlan, ftsFormsQueryOf, type EnglishFormPlan } from "./english";
+import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
@@ -3626,9 +3626,10 @@ export class SqliteKernel implements Kernel {
     const rankTextRows = (
       rows: (Place & { updated_at: string })[],
       activeFormPlan?: EnglishFormPlan | null,
+      activeBudget: FindRankBudget = rankBudget,
     ): (Place & { updated_at: string })[] => {
-      if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
-      const candCount = Math.min(rows.length, rankBudget.docsLeft);
+      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) return rows;
+      const candCount = Math.min(rows.length, activeBudget.docsLeft);
       const cand = rows.slice(0, candCount);
       const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
         $ids: JSON.stringify(cand.map(r => r.id)),
@@ -3644,13 +3645,13 @@ export class SqliteKernel implements Kernel {
           consumed += 1;
           continue;
         }
-        if (rankBudget.docsLeft <= 0 || bytes > rankBudget.bytesLeft) break;
+        if (activeBudget.docsLeft <= 0 || bytes > activeBudget.bytesLeft) break;
         consumed += 1;
         const rawRow = this.#get.get(row.id);
         if (!rawRow) continue;
         loadedRows.set(row.id, rawRow);
-        rankBudget.docsLeft -= 1;
-        rankBudget.bytesLeft -= bytes;
+        activeBudget.docsLeft -= 1;
+        activeBudget.bytesLeft -= bytes;
         const parsed = JSON.parse(rawRow.doc) as JsonObject;
         const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown", activeFormPlan);
         scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
@@ -3658,6 +3659,16 @@ export class SqliteKernel implements Kernel {
       if (scored.length === 0) return rows;
       scored.sort((a, b) => compareRankedTextHits(a, b, own));
       return [...scored.map(s => s.row), ...rows.slice(consumed)];
+    };
+    // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
+    const rankFormRows = (rows: (Place & { updated_at: string })[]): (Place & { updated_at: string })[] => {
+      const startDocs = Math.floor(rankBudget.docsLeft / 2);
+      const startBytes = Math.floor(rankBudget.bytesLeft / 2);
+      const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
+      const ordered = rankTextRows(rows, formPlan, formBudget);
+      rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
+      rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
+      return ordered;
     };
 
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
@@ -3755,7 +3766,7 @@ export class SqliteKernel implements Kernel {
                 }
                 formHits.sort(compareTextTier);
                 const needForms = most + 1 - found.length;
-                const formCollectCap = found.length >= most ? needForms : Math.max(needForms, rankBudget.docsLeft);
+                const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
                 const formVisible: (Place & { updated_at: string })[] = [];
                 for (const row of formHits) {
                   taken.add(row.id);
@@ -3766,7 +3777,7 @@ export class SqliteKernel implements Kernel {
                   }
                   if (formVisible.length >= formCollectCap) break;
                 }
-                const orderedForms = found.length >= most ? formVisible : rankTextRows(formVisible, formPlan);
+                const orderedForms = found.length >= most ? formVisible : rankFormRows(formVisible);
                 for (const row of orderedForms) {
                   found.push({ place: row, found: "text", matched: [] });
                 }
@@ -4042,11 +4053,12 @@ export class SqliteKernel implements Kernel {
     }
 
     // 2b. SR17 + SR3 + SR16: English word-form matches strictly after exact text and before near typos.
+    // Excludes exact hits via FTS5 `NOT` so exact rows are never read or charged against the index budget twice.
     if (formPlan !== null && going()) {
       const these: PlaceSeenRow[] = [];
-      await run(sqliteSearchSql.text(ftsFormsQueryOf(formPlan)), row => takeFiltered(row, these));
+      await run(sqliteSearchSql.text(ftsFormsOnlyQueryOf(formPlan, ftsQueryOfWords(qWords))), row => takeFiltered(row, these));
       these.sort(compareTextTier);
-      const orderedForms = found.length >= most ? these : rankTextRows(these, formPlan);
+      const orderedForms = found.length >= most ? these : rankFormRows(these);
       for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
     }
 

@@ -44,7 +44,7 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
-import { englishFormQueryPlan, pgTsFormsQueryOf, type EnglishFormPlan } from "./english";
+import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import type {
   AgentReadBatch,
@@ -5102,9 +5102,10 @@ export class PostgresKernel implements Kernel {
     const rankTextRows = async (
       rows: (Place & { updated_at: string })[],
       activeFormPlan?: EnglishFormPlan | null,
+      activeBudget: FindRankBudget = rankBudget,
     ): Promise<(Place & { updated_at: string })[]> => {
-      if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
-      const candCount = Math.min(rows.length, rankBudget.docsLeft);
+      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) return rows;
+      const candCount = Math.min(rows.length, activeBudget.docsLeft);
       const cand = rows.slice(0, candCount);
       const byteRows = await pg<{ id: Id; bytes: number }[]>`
         SELECT id, octet_length(doc)::int AS bytes FROM atom WHERE id = ANY(${pg.array(cand.map(r => r.id), "TEXT")})
@@ -5121,11 +5122,11 @@ export class PostgresKernel implements Kernel {
           consumed += 1;
           continue;
         }
-        if (rankBudget.docsLeft <= 0 || bytes > rankBudget.bytesLeft) break;
+        if (activeBudget.docsLeft <= 0 || bytes > activeBudget.bytesLeft) break;
         consumed += 1;
         toScore.push(row);
-        rankBudget.docsLeft -= 1;
-        rankBudget.bytesLeft -= bytes;
+        activeBudget.docsLeft -= 1;
+        activeBudget.bytesLeft -= bytes;
       }
       if (toScore.length === 0) return rows;
 
@@ -5147,6 +5148,16 @@ export class PostgresKernel implements Kernel {
       if (scored.length === 0) return rows;
       scored.sort((a, b) => compareRankedTextHits(a, b, own));
       return [...scored.map(s => s.row), ...rows.slice(consumed)];
+    };
+    // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
+    const rankFormRows = async (rows: (Place & { updated_at: string })[]): Promise<(Place & { updated_at: string })[]> => {
+      const startDocs = Math.floor(rankBudget.docsLeft / 2);
+      const startBytes = Math.floor(rankBudget.bytesLeft / 2);
+      const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
+      const ordered = await rankTextRows(rows, formPlan, formBudget);
+      rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
+      rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
+      return ordered;
     };
 
     const VISIBLE_SLICE = 64;
@@ -5279,7 +5290,7 @@ export class PostgresKernel implements Kernel {
               }
               formHits.sort(compareTextTier);
               const needForms = most + 1 - found.length;
-              const formCollectCap = found.length >= most ? needForms : Math.max(needForms, rankBudget.docsLeft);
+              const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
               const formVisible: (Place & { updated_at: string })[] = [];
               await checkSorted(
                 formHits,
@@ -5290,7 +5301,7 @@ export class PostgresKernel implements Kernel {
                 },
                 () => formVisible.length >= formCollectCap,
               );
-              const orderedForms = found.length >= most ? formVisible : await rankTextRows(formVisible, formPlan);
+              const orderedForms = found.length >= most ? formVisible : await rankFormRows(formVisible);
               for (const row of orderedForms) {
                 found.push({ place: row, found: "text", matched: [] });
               }
@@ -5647,8 +5658,9 @@ export class PostgresKernel implements Kernel {
     }
 
     // 2b. SR17 + SR3 + SR16 + CL4: English word-form matches strictly after exact text and before near typos.
+    // Excludes exact hits via `& !(exact)` so exact rows are never read or charged against the index budget twice.
     if (formPlan !== null && going()) {
-      const tsFormsQuery = pgTsFormsQueryOf(formPlan);
+      const tsFormsQuery = pgTsFormsOnlyQueryOf(formPlan, pgTsQueryOf(qWords));
       const these: (Place & { updated_at: string })[] = [];
       let beforeSeq: string | null = null;
       // CL4, SR17: PG's `tsquerysel` inflates selectivity for multi-form OR `tsquery` (~0.5% per missing lexeme),
@@ -5670,7 +5682,7 @@ export class PostgresKernel implements Kernel {
         await pg`SELECT set_config('enable_seqscan', ${prevSeqScan}, true)`;
       }
       these.sort(compareTextTier);
-      const orderedForms = found.length >= most ? these : await rankTextRows(these, formPlan);
+      const orderedForms = found.length >= most ? these : await rankFormRows(these);
       for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
     }
 

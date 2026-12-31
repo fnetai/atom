@@ -1019,4 +1019,104 @@ export function registerSearchPlacesTests(opts: {
       await close();
     }
   }, 60_000);
+
+  testFn(`${name}: SR17 (E2) forms tier uses at most half of remaining rankBudget so first_in outside exact hits stay ranked`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@e2b.test", type: "atom.user" } });
+      const inside = await kernel.create({ parent_id: null, doc: { name: "InsideE2B", type: "atom.folder" } });
+      await grantViewer(kernel, inside, alice);
+      const outside = await kernel.create({ parent_id: null, doc: { name: "OutsideE2B", type: "atom.folder" } });
+      await grantViewer(kernel, outside, alice);
+
+      const mkMd = (parent: string, nameStr: string, text: string) => ({
+        parent_id: parent,
+        doc: {
+          name: nameStr,
+          type: "atom.file.markdown",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 120; i++) {
+          await tx.create(mkMd(inside.id, `in-${String(i).padStart(3, "0")}.md`, "we deployed the service yesterday"));
+        }
+      });
+      const outHeading = await kernel.create(mkMd(outside.id, "out-heading.md", "# Deploying service\n\nOlder heading."));
+      await Bun.sleep(5);
+      const pad = "filler ".repeat(20);
+      const outScattered = await kernel.create(mkMd(outside.id, "out-scat.md", `deploying ${pad} service`));
+
+      const rankBudget = { docsLeft: 100, bytesLeft: 2 * 1024 * 1024 };
+      const part1 = await kernel.findAs(alice.id, "atom.get", "deploying service", 5, undefined, undefined, "all", { under: inside.id }, { rankBudget });
+      expect(part1.atoms.length).toBe(5);
+      // Forms tier in part 1 may spend at most half (50 of 100 docs), leaving >= 50 docs for part 2 exact hits.
+      expect(rankBudget.docsLeft).toBeGreaterThanOrEqual(50);
+      const part2 = await kernel.findAs(alice.id, "atom.get", "deploying service", 5, undefined, undefined, "all", { outside: inside.id }, { rankBudget });
+      expect(part2.atoms.map(a => a.id)).toEqual([outHeading.id, outScattered.id]);
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  testFn(`${name}: SR17 (E2) index road excludes exact hits from forms query (no double-charge starving near) while keeping mixed exact+form hits`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@e2x.test", type: "atom.user" } });
+      const openDir = await kernel.create({ parent_id: null, doc: { name: "OpenE2X", type: "atom.folder" } });
+      await grantViewer(kernel, openDir, alice);
+      const hiddenDir = await kernel.create({ parent_id: null, doc: { name: "HidE2X", type: "atom.folder" } });
+      await makeClosed(kernel, hiddenDir);
+
+      const mkMd = (parent: string, nameStr: string, text: string) => ({
+        parent_id: parent,
+        doc: {
+          name: nameStr,
+          type: "atom.file.markdown",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 1100; i++) {
+          await tx.create({ parent_id: openDir.id, doc: { name: `pad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+        for (let i = 0; i < 60; i++) {
+          await tx.create(mkMd(hiddenDir.id, `hid-${String(i).padStart(2, "0")}.md`, `secret deploying note ${i}`));
+        }
+      });
+      const nearHit = await kernel.create({ parent_id: openDir.id, doc: { name: "Deployng", type: "atom" } });
+      // Mixed query doc: one word exact ("deploying"), the other a form ("services").
+      const mixedHit = await kernel.create(mkMd(openDir.id, "mix-note.md", "deploying multiple services safely"));
+
+      const res = await withSearchBounds({ matchesMost: 100, placesMost: 0 }, () =>
+        kernel.findAs(alice.id, "atom.get", "deploying", 10),
+      );
+      expect(res.atoms.map(a => [a.id, a.found])).toEqual([
+        [mixedHit.id, "text"],
+        [nearHit.id, "near"],
+      ]);
+      expect(res.more).toBe(false);
+
+      const resMix = await withSearchBounds({ placesMost: 0 }, () =>
+        kernel.findAs(alice.id, "atom.get", "deploying service", 10, undefined, undefined, "text"),
+      );
+      expect(resMix.atoms.map(a => a.id)).toContain(mixedHit.id);
+    } finally {
+      await close();
+    }
+  }, 60_000);
 }

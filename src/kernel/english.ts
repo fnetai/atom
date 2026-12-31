@@ -663,6 +663,11 @@ export function ftsFormsQueryOf(plan: EnglishFormPlan): string {
     .join(" AND ");
 }
 
+/** SR17: SQLite FTS5 MATCH query matching English word forms while excluding hits that already match all exact words. */
+export function ftsFormsOnlyQueryOf(plan: EnglishFormPlan, exactFtsQuery: string): string {
+  return `(${ftsFormsQueryOf(plan)}) NOT (${exactFtsQuery})`;
+}
+
 /** SR17, CL4: PostgreSQL `tsquery` literal using whole-word `|` groups for expanded English slots (last-word prefix applies only to the typed exact word). */
 export function pgTsFormsQueryOf(plan: EnglishFormPlan): string {
   const esc = (s: string) => s.replaceAll("\\", "\\\\").replaceAll("'", "''");
@@ -676,4 +681,9 @@ export function pgTsFormsQueryOf(plan: EnglishFormPlan): string {
       return `'${esc(slot.exact)}'${slot.isPrefix ? ":*" : ""}`;
     })
     .join(" & ");
+}
+
+/** SR17, CL4: PostgreSQL `tsquery` literal matching English word forms while excluding hits that already match all exact words. */
+export function pgTsFormsOnlyQueryOf(plan: EnglishFormPlan, exactTsQuery: string): string {
+  return `(${pgTsFormsQueryOf(plan)}) & !(${exactTsQuery})`;
 }
