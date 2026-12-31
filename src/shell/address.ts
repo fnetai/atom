@@ -423,6 +423,7 @@ async function runShow(
   }
   finding.value = false;
   commandSheet.value = null;
+  stepPopPending.value = false;
   if (pendingLiveNotice === null || notice.value?.text !== pendingLiveNotice || notice.value.tone !== "info" || notice.value.action !== undefined) {
     notice.value = null;
   }
@@ -815,7 +816,10 @@ export function follow(): void {
     if (replace !== null) {
       const targetAddress = addressOf(replace.target);
       writeStep("replace", targetAddress, { pos: position, ...(replace.focus !== undefined ? { focus: replace.focus } : {}) });
-      if (me.value === null) return;
+      if (me.value === null) {
+        stepPopPending.value = false;
+        return;
+      }
       if (replace.target.place === "sites") site.value = null;
       else if (replace.target.place === "activity") {
         activity.value = { tab: replace.target.tab, id: replace.target.id };

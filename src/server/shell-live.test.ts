@@ -2168,13 +2168,17 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const user = await makeTestUser("lv7-reopen-gone");
     const p = await openChrome(chrome!);
     const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "reopen-top", type: "atom.folder" } })).body.id as Id;
-    const standFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "StandGone", type: "atom.folder" } })).body.id as Id;
+    const midFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "MidGone", type: "atom.folder" } })).body.id as Id;
+    const standFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: midFolder, doc: { name: "StandGone", type: "atom.folder" } })).body.id as Id;
     const openFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: standFolder, doc: { name: "OpenDoc.md", type: "atom.file.markdown", text: "open\n" } })).body.id as Id;
     const livingFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "LivingBox", type: "atom.folder" } })).body.id as Id;
     const goneFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: livingFolder, doc: { name: "GoneDoc.md", type: "atom.file.markdown", text: "gone\n" } })).body.id as Id;
     const aliveFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: livingFolder, doc: { name: "AliveDoc.md", type: "atom.file.markdown", text: "alive\n" } })).body.id as Id;
     const offlineFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "OfflineBox", type: "atom.folder" } })).body.id as Id;
     const offlineFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: offlineFolder, doc: { name: "OffDoc.md", type: "atom.file.markdown", text: "off\n" } })).body.id as Id;
+    const phoneTop = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "PhoneTop", type: "atom.folder" } })).body.id as Id;
+    const phoneStand = (await adminAsk("POST", "/api/v1/atoms", { parent_id: phoneTop, doc: { name: "PhoneStand", type: "atom.folder" } })).body.id as Id;
+    const phoneFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: phoneStand, doc: { name: "PhoneDoc.md", type: "atom.file.markdown", text: "phone\n" } })).body.id as Id;
     try {
       await withoutLiveNews(p);
       await p.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -2249,7 +2253,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "OpenDoc visible",
       );
-      expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${midFolder}`)).status).toBe(200);
       await p.evaluate(`window.__holdId = ${JSON.stringify(standFolder)}; window.__heldCount = 0; window.__waiters = []; window.__watchBanner();`);
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${openFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<number>(`window.__heldCount`), n => n >= 1, 5000, `standing folder check held (standFolder=${standFolder})`);
@@ -2274,7 +2278,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           })`),
         s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
         5000,
-        `onReopenFailed stepped up to surviving ancestor (topId=${topId}, standFolder=${standFolder}, openFile=${openFile})`,
+        `onReopenFailed stepped past two deleted levels to surviving ancestor (topId=${topId}, midFolder=${midFolder}, standFolder=${standFolder}, openFile=${openFile})`,
       );
       expect(after1.hasRetry).toBe(false);
       expect(after1.removals).toBe(0);
@@ -2334,6 +2338,56 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         `offline folder stepped up once online (topId=${topId}, offlineFolder=${offlineFolder}, offlineFile=${offlineFile})`,
       );
+
+      // 4. Phone (390x844): gone file in gone folder lands in the surviving folder, and Back does not enter the dead folder.
+      const phone = await openChrome(chrome!);
+      try {
+        await withoutLiveNews(phone);
+        await phone.go(`${origin}/`);
+        await resize(phone, 390, 844, true);
+        await showPasswordSignIn(phone);
+        await phone.evaluate(`(() => {
+          const n = document.querySelector('input[name="name"]');
+          const pw = document.querySelector('input[name="password"]');
+          n.value = ${JSON.stringify(user.creds.name)};
+          pw.value = ${JSON.stringify(user.creds.password)};
+          document.querySelector('form').requestSubmit();
+        })()`);
+        await waitFor(() => phone.evaluate<boolean>(`Boolean(document.querySelector('.shell'))`), Boolean, 5000, "phone signed-in shell");
+        await phone.go(`${origin}/atoms/${phoneTop}`);
+        await waitFor(
+          () => phone.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${phoneStand}"]'))`),
+          Boolean,
+          5000,
+          "PhoneStand row visible",
+        );
+        expect(await clickWhen(phone, `document.querySelector('[data-live-id="${phoneStand}"]')`)).toBe(true);
+        await waitFor(
+          () => phone.evaluate<boolean>(`location.pathname === "/atoms/${phoneStand}" && Boolean(document.querySelector('[data-live-id="${phoneFile}"]'))`),
+          Boolean,
+          5000,
+          "PhoneDoc row visible in PhoneStand",
+        );
+        expect((await adminAsk("DELETE", `/api/v1/atoms/${phoneStand}`)).status).toBe(200);
+        expect(await clickWhen(phone, `document.querySelector('[data-live-id="${phoneFile}"]')`)).toBe(true);
+        await waitFor(
+          () =>
+            phone.evaluate<{ path: string; banner: string }>(`({
+              path: location.pathname,
+              banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+            })`),
+          s => s.path === `/atoms/${phoneTop}` && s.banner === VIEW_GONE,
+          5000,
+          `phone stepped up to living folder (phoneTop=${phoneTop}, phoneStand=${phoneStand}, phoneFile=${phoneFile})`,
+        );
+        await phone.evaluate(`history.back();`);
+        await nextFrames(phone, 4);
+        // timer-wait: confirm Back does not enter the deleted phone folder
+        await Bun.sleep(150);
+        expect(await phone.evaluate<string>(`location.pathname`)).not.toBe(`/atoms/${phoneStand}`);
+      } finally {
+        await phone.close();
+      }
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
       await p.close();

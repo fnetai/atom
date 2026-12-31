@@ -1458,7 +1458,7 @@ registerOpeningStoreHooks({
     reopenNoticeText = message;
     if (message === VIEW_GONE) {
       reopenFailed = null;
-      // C4, UX5, LV7: show the calm notice and step to the standing folder at once, then re-check
+      // UX5, LV7: show the calm notice and step to the standing folder at once, then re-check
       // that folder quietly so a gone standing folder still steps up to the nearest surviving one.
       const who = me.value?.id ?? null;
       const visit = currentVisit();
