@@ -11,18 +11,18 @@ tags:
 
 summary: |
   Contract rules for optional meaning search, relations (`atom_edge`, `atom_link_pending`,
-  backlinks, related atoms), and the `ask` tool (rules SM1 to SM10 and GR1 to GR7 — **designed,
-  not built**). Written in a person's words first, with storage, privacy, and operational
+  backlinks, related atoms), and the `ask` tool (rules SM1 to SM12 and GR1 to GR7 — **designed,
+  not built**). Written in a person's words first, with storage, privacy, fairness, and operational
   mechanics after. Covers what stays unchanged without a model, what enabling a model costs in
-  disk, memory, and time, what leaves the machine (nothing with a local model), non-admin Settings
-  visibility, Vault/CL16 key storage, turning it off in bounded batches (noting SQLite file size),
-  live `content_hash` freshness on passage body text, deterministic word rescue alongside meaning,
-  two-request ⌘K search, `anchor_key` + `atom_link_pending` wiki-links, and caller-visible-only
-  `related` links and `sure` confidence levels.
+  disk, memory, and time, everyone's exact Settings wording, what leaves the machine, turning it
+  off in bounded steps, live passage-only `content_hash` freshness, `probe_vec` similarity weight
+  checks, `vec_state` replica catch-up, deterministic word rescue alongside meaning, the two-request
+  ⌘K box ("Close in meaning"), and rename-safe writer-private links (`anchor_key` +
+  `atom_link_pending`, keeping `doc` free of `target_id`).
 
 queries:
   - "What does turning on meaning search cost in disk, memory, and time?"
-  - "Does my text leave this machine if I turn on meaning search?"
+  - "Does my text leave this avioos if I turn on meaning search?"
   - "How do I turn off meaning search, and what gets deleted?"
   - "What works when no embedding model is configured?"
   - "How does the ask tool answer questions in plain sentences?"
@@ -32,7 +32,7 @@ queries:
   - "How do wiki-links and backlinks survive renames without leaking hidden atoms?"
   - "Are meaning search and relations built yet?"
 
-  - "SM1 to SM10"
+  - "SM1 to SM12"
   - "GR1 to GR7"
   - "ask"
   - "backlinks"
@@ -40,16 +40,20 @@ queries:
   - "sure"
   - "catching_up"
   - "atom_vec"
+  - "vec_state"
+  - "vec_queue"
   - "atom_edge"
   - "atom_link_pending"
 ---
 
 # Meaning, relations, and `ask`
 
-> **Status: Designed, not built.** Nothing in this chapter is live in Atom yet. Rules `SM1`–`SM10`
-> and `GR1`–`GR7` fix the promised behaviour before code begins. They build on top of
+> **Status: Designed, not built.** Nothing in this chapter is live in Atom yet. Rules `SM1`–`SM12`
+> and `GR1`–`GR7` fix the promised behaviour before code begins. They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC8`–`MC10`),
-> and `who-is-asking.md` (`A27`, `A47`).
+> `the-cloud.md` (`CL1`–`CL16`), `the-distribution.md` (`DI14`), and `who-is-asking.md` (`A27`, `A47`).
+> Companion rule updates needed when built: `A27`, `A47`, `VT` (vault key origin binding), `CL`
+> (single-filler lease rule), and `DI14` (idle list gains *"nothing waiting to be embedded"*).
 
 ## What stays the same without a model
 
@@ -57,63 +61,62 @@ Nothing in Atom requires an embedding model:
 - Name, text, English word-form, near-name, and partial word search (`the-search.md`) work exactly
   as they do today.
 - `ask` (`POST /api/v1/ask` and MCP `ask`) answers using words, word forms, and partial word
-  matching, reporting `meaning: "off"` and keeping `sure` at `middling` at most unless every word
-  appears inside one passage.
+  matching, reporting `meaning: "off"`, returning `score: null`, and keeping `sure` at `middling`
+  at most unless every `SR7` query word appears inside one passage.
 - Wiki-links (`[[Name]]`), Markdown links, backlinks, and `related` atoms work purely from the
   store's edges and tree structure.
-- Unconfigured instances spend **zero** extra disk for vectors, **zero** extra memory, **zero**
-  background timers, and **zero** idle CPU (`DI14`). When a model is enabled and `vec_queue` is
-  empty, the fill worker stops completely with zero polling timers (`DI14`).
+- With no model configured (or with a model enabled and nothing waiting to be embedded), no
+  background fill timers run (`DI14`).
 
-## Turning meaning on and off (in plain words)
+## What people see (accepted words)
 
-- **What it costs:**
-  - *Disk:* about **2–2.6 MiB** per 1,000 atoms (~2.5 chunks/atom) for `768-d` to `1024-d` `Int8`
-    vectors, or **210–275 MiB** per 100,000 atoms. With no model configured, cost is zero.
-  - *Memory:* about **1.9–2.5 MiB** per 1,000 atoms, or **185–250 MiB** per 100,000 atoms, loaded
-    asynchronously after opening.
-  - *Time:* queries take under **1–8 ms** for the vector scan with the native library (up to
-    500,000 rows on M4 Max). Embedding existing notes runs newest-first in the background
-    (~19–66 passages/s on M4 Max depending on model) and can stop and resume across restarts while
-    word search keeps answering immediately.
-- **What leaves the machine (and who is told):**
-  - With a **local** model (loopback HTTP `127.0.0.1`/`[::1]` or Unix socket): **nothing leaves
-    the machine.**
-  - With a **private-network plain HTTP** model (such as a cluster model service): allowed **from
-    start settings (`A47`) only**, and counts as leaving the machine.
-  - With a **remote HTTPS** model (explicit opt-in only, start settings `A47` or administrator
-    session with fresh `A27` proof, refused to agents and `/mcp`): **all users' searchable
-    (`search: true`) atom text and every `ask`/search question are sent to that endpoint.**
-  - Any API key for a remote or private-network model lives in **Vault** or a `CL16` `*_FILE` start
-    setting — never in `store['vec_model']`, never in logs, never in `ST8` exports. Question text
-    is never logged.
-  - **Every signed-in person** sees one plain status line in Settings saying whether meaning is on
-    or off and whether text stays on this machine or leaves it (endpoints and keys are never shown
-    to non-admins).
-- **How to turn it off, and what happens:** an administrator (or start setting) disables the
-  model. Readers stop using old vectors immediately and the in-memory matrix clears at once. Atom
-  increments the generation (`gen`), stops the queue worker, clears `store['vec_model']`, and
-  removes old rows from `atom_vec` and `vec_queue` in bounded background batches (`<= 2,000`
-  rows/tx) so large stores do not stall. On SQLite, freed pages are reused internally and the
-  file on disk does not shrink automatically without a manual compact (`VACUUM`). Exports (`ST8`)
-  never contain derived vectors or edges.
+- **Settings line (every signed-in person):**
+  - Off: *"Search by meaning is off."*
+  - Local model: *"Search by meaning is on. Your text stays in this avioos."*
+  - Outside service: *"Search by meaning is on. Your atoms and what you search for are sent to a service outside this avioos."*
+  - When an administrator switches to the third state, each signed-in person is told once. No
+    endpoint URL or key is shown to non-administrators.
+- **Administrator screen:** atoms done and total, estimated time left once measured, disk needed,
+  and last error. Turning off states plainly that anything already sent to an external service
+  stays with that service.
+- **`⌘K` search box:** heading **"Close in meaning"**, shown below word hits (in Focus, one group
+  after `"Everywhere else"`). Only `high` and `middling` hits appear (at most five; all `low` = no
+  group). No scores, no badges, no yellow marks. Atoms already shown by words are never repeated.
+  Typing `>` sends nothing. A chosen row stays chosen and nothing scrolls when meaning arrives.
+  - Words find nothing while meaning is coming: *"No atom found with these words. Looking for what is close in meaning…"*
+  - Word results already on screen: no waiting sign.
+  - `unavailable` or `catching_up`: silent in the box.
+- **Links in Info (no new screen):** sections **"Links to"**, **"Linked from"**, and **"Related"**;
+  five rows shown, then **"Show all"**; empty sections omitted; no totals.
+
+## What turning it on costs
+
+- *Disk:* about **2–2.6 MiB** per 1,000 atoms (~2.5 chunks/atom) for `768-d` to `1024-d` `Int8`
+  vectors, or **210–275 MiB** per 100,000 atoms. Zero when off.
+- *Memory:* about **1.9–2.5 MiB** per 1,000 atoms, or **185–250 MiB** per 100,000 atoms, loaded
+  asynchronously in slices (`<= 5,000` rows per slice).
+- *Time:* filling existing notes runs newest-first in the background and can stop and resume across
+  restarts while word search keeps answering immediately. On SQLite, freed pages after turning off
+  or rebuilding are reused internally; the file on disk shrinks only on manual `VACUUM`.
 
 ---
 
-## Meaning and `ask` rules (`SM1`–`SM10`, designed, not built)
+## Meaning and `ask` rules (`SM1`–`SM12`, designed, not built)
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |
-| **SM1** | **Always optional, one door.** Search and `ask` always answer without a model, using words, forms, and partial word matching. Turning a model on enriches the same `ask` tool and `⌘K` box rather than adding a second search. *(Mechanics: `meaning` reports `"on" | "off" | "catching_up" | "unavailable"`.)* |
-| **SM2** | **Plain questions in, usable passages out.** `ask` (`POST /api/v1/ask` and MCP `ask`) accepts `{ question, limit? (1..10, default 5), under?, type?, updated_since? }` (same `SR15` filter rules and non-oracle `404`). Permissions match `atom_search` (`SR14`, `AG2`, `MC8`, `MC9`, `SH10`/`SH18`): requires `atom.get`, supports unbound and place-scoped personal/agent tokens (`scope.atoms`), refuses guests and sandboxed app frame tokens, unconditionally excludes `settings/sign-in` on `/mcp`, shares `SearchRate` / `MC10` / `AG17` limits, and records `agentReads`. Each hit returns `id`, `path`, `name`, `heading`, `text` (whole paragraphs, up to ~1,500 code points), `updated_at`, `score`, `sure` (`high` / `middling` / `low`), `found_by` (`words` / `meaning` / `both`), and up to 3 `related` atoms. At most **two passages per atom**. |
-| **SM3** | **Honest certainty (`sure`), including uncalibrated models.** Nearest neighbours are not always answers. Known, measured models ship with calibrated `(sure_high, sure_mid)` beside `model_fp`. When the best hit is `low`, `ask` says so first (*"Nothing sure was found."*). Without a model, `sure` never exceeds `middling` unless all query words appear in one passage. For any **uncalibrated** model endpoint, `ask` returns raw `score` verbatim, **never reports `high`** (capped at `middling`, with `low` below a conservative floor `0.25`, and reports `calibrated: false`) rather than guessing `high` from store-noise self-calibration. |
-| **SM4** | **Questions at the head of a document.** A Markdown file may list `queries:` in its frontmatter. Each question is indexed as its own row (`kind = 'question'`, up to 24 per atom) to lead callers to the atom, and is never returned as a passage. When a `kind = 'question'` row matches atom `A`, Atom scores `A`'s live `kind = 'passage'` rows against the query vector and returns **`A`'s highest-scoring live passage** (or its opening passage if none). **`max(question_score, best_passage_score)`** decides `sure`. Works as words even when no model is enabled. Bullet lists of links are skipped as passages. |
-| **SM5** | **Meaning plus deterministic word rescue; two-request `⌘K`.** `ask` **always runs words too** alongside meaning so unembedded atoms (just written, past 128 rows, or waiting during a fill) are never hidden. Joining avoids blind rank fusion: **(1)** exact name hits (folded/stripped name equals or holds all query words) come first (`found_by: "words"` or `"both"`); **(2)** when the best meaning hit is not `high` and a word-matched passage holds **all** meaningful query words (IDs, error text, file names), that passage sits ahead of `middling`/`low` meaning hits; **(3)** meaning passages follow by score (`found_by: "meaning"` or `"both"`); **(4)** any remaining visible word-matched atom with **no valid live vector row** is answered from words (all-words-in-one-passage ahead of partial hits). This join is measured on the 50-question set before shipping (nothing may drop). **In `⌘K`:** words answer immediately by themselves. Meaning is a **separate second request** sent only after a typing pause (`~500 ms` settle delay, aborting prior requests so keystrokes never leave the machine on remote endpoints) with a `5 s` timeout (tolerating cold local model load). When it arrives, hits appear below word hits under `"By meaning"` without moving anything above them or stealing focus. |
-| **SM6** | **Never return stale or copied text.** Vector rows store **no text or heading copy** — only `gen`, `path_key`, UTF-16 offsets (`start_u16`, `end_u16`, `heading_u16`), `vec`, and `content_hash`. `content_hash` hashes **the passage body text only** (not the atom title), so renaming an atom keeps all existing rows valid and serving while enqueuing a background refill with the new title prefix. Writes keep existing rows so small edits do not silence untouched passages. At read time, Atom re-cuts the passage from the live document under the caller's rights and compares `content_hash` (falling back to matching the hash across the live document's chunks if text shifted above it). Mismatched rows are dropped. |
-| **SM7** | **Exact permissions, two-road scan, no secret leaks.** Only `SR4`/`FL9` `search: true` paths outside `SECRET_FOLDERS` and `governedSecret` enter `atom_vec` or leave toward an embedder (`settings/sign-in` banned on `/mcp` per `MC8`). Narrow scopes (`under`, small `scope.atoms`) pass allowed slot IDs into the scan; wide scopes scan all living slots and check `SC10`/`W3`/`W14`/`MC8` + `content_hash` live until `limit` hits are found or `LIST_LOOK_AT_MOST` (`2,000`) closed answers are spent. Drafts are never indexed. Deleting, moving into a secret folder, or sending to the Bin removes rows in the same transaction. |
-| **SM8** | **Privacy-safe `catching_up`, single filler, query priority, and `DI14`.** `meaning: "catching_up"` is true only during a global model rebuild or when a bounded check (`<= 64` rows) finds an unembedded atom the caller may `atom.get` in their scope — never revealing another user's private write. In a multi-replica cluster, **at most one replica** fills `vec_queue` at a time via an operational lease (`CL9`/`CL10` `process_state`/`ephemeral` with TTL + heartbeat). Live `ask`/`⌘K` embedding calls take priority over background fill batches (filler pauses while queries are active) and enforce a strict concurrency/wait cap (`<= 4` in flight, `<= 16` waiting; excess answers immediately with words + `meaning: "unavailable"`). When `vec_queue` is empty, the fill worker stops with zero polling timers (`DI14`). `ask` and the second `⌘K` meaning request wait up to **5 s**; on timeout or error, callers keep the words answer with `meaning: "unavailable"`. |
-| **SM9** | **Weight-change detection, clean rebuild, and bounded deletion.** `store['vec_model']` records `(model_id, dim, quant, prefix_id)`, server model digest (when reported), **and** `probe_hash` (hash of the `Int8` vector produced for one fixed ASCII probe sentence at startup/config change), plus `gen` and calibrated `sure` thresholds. A change in any identity field, digest, or `probe_hash` increments `gen` immediately (so readers ignore stale-`gen` rows at once), refills `vec_queue` newest-first in bounded, stoppable, resumable batches outside write transactions, and drains prior-`gen` rows in bounded background batches (`<= 2,000` rows/tx). On SQLite, freed pages are reused internally and disk file size drops only on manual `VACUUM`. |
-| **SM10** | **Single-store layout and fallback.** `atom_vec` is a normal `ROWID` table on SQLite (avoiding `WITHOUT ROWID` overflow bloat at `1024-d Int8`) and plain `bytea` on stock PostgreSQL 16+ (zero required extensions). Up to `128` rows per atom (`24` questions + body chunks). Exact `Int8` scan runs in the native `bun:ffi` library with TypeScript as fallback and parity check. Multi-replica RAM matrices tail `change.number` (`C1`–`C9`). |
+| **SM1** | **Always optional, one door.** Search and `ask` always answer without a model, using words, forms, and partial word matching (`SR6`, `SR7`). Turning a model on enriches the same `ask` tool and `⌘K` box rather than adding a second search. |
+| **SM2** | **Plain questions in, usable passages out.** **Request:** `ask` (`POST /api/v1/ask` and MCP `ask`) accepts `{ question, limit? (1..10, default 5), under?, type?, updated_since? }` (`question <= 1,000` code points; `SR15` filter rules and non-oracle `404`). **Who may call:** same as `atom_search` (`SR14`, `AG2`, `MC8`, `MC9`, `SH10`/`SH18`) — requires `atom.get`, allows unbound and place-scoped personal/agent tokens (`scope.atoms`), refuses guests and sandboxed app frame tokens, unconditionally excludes `settings/sign-in` on `/mcp`, shares `SearchRate` / `MC10` / `AG17`, and records `agentReads`. **Answer shape:** `{ passages, meaning: "on" \| "off" \| "catching_up" \| "unavailable", calibrated: boolean, more: boolean, nothing_sure: boolean }`; each passage has `{ id, path, name, heading, text (whole paragraphs, <= 1,500 cp), updated_at, score: number \| null, sure: "high" \| "middling" \| "low", found_by: "words" \| "meaning" \| "both" \| "question", related }`, at most **two passages per atom**. Errors reuse `permission.denied`, `atom.not_found`, `search.too_many`, `mcp.too_many`, and validation `400`. |
+| **SM3** | **Honest certainty (`sure`).** `sure` means **how closely a passage matches the question, never truth** (stated in the MCP tool description). Known, measured models ship with calibrated `(sure_high, sure_mid)` beside their identity. When `passages` is empty or the best hit is `low`, `nothing_sure` is `true` and the answer leads with *"Nothing sure was found."* Without a model: `score: null`, `calibrated: false`, exact name match is `high`, all `SR7` words in one passage is `middling`, otherwise `low`. For an **uncalibrated** model endpoint: raw `score` is returned verbatim, `calibrated: false`, and `sure` is **capped at `middling`** (`low` below `0.25`) — never guessing `high` from store-noise self-calibration. |
+| **SM4** | **Questions at the head of a document.** A Markdown file may list `queries:` in its frontmatter (up to 24 rows per atom). Each question is embedded as its own `kind = 'question'` row that raises the atom's rank and is never returned as a passage; `queries:` is also cut out of what a words answer may return as a passage. When a `kind = 'question'` row matches atom `A`, Atom scores `A`'s live `kind = 'passage'` rows and returns **`A`'s highest-scoring live passage** (opening passage if none). **`sure` comes from the passage** and is **at most `middling`** when only the question matched (`found_by: "question"`). Bullet lists of links are skipped as passages. |
+| **SM5** | **Combining meaning and words without hurting meaning.** **In `ask`:** words always run alongside meaning so unembedded atoms (just written, past the row cap, or waiting during a fill) are never hidden. Deterministic order (no blind rank fusion): **(1)** exact name hits (folded/stripped name equals or holds all `SR7` query words) come first (`found_by: "words"` or `"both"`); **(2)** when no meaning hit is `high` and a word-matched passage holds **all** `SR7` query words (IDs, error text, file names), that passage precedes `middling`/`low` meaning hits; **(3)** meaning passages follow by score; **(4)** any remaining visible word-matched atom with **no valid live vector row** is answered from words (all words in one passage ahead of partial hits). **In `⌘K`:** words answer immediately by themselves. Meaning is a separate second request sent only after a typing pause (`~500 ms`, aborting stale requests so keystrokes never leave on an external model) with a `5 s` timeout, rendering **"Close in meaning"** below word hits under the display rules above. |
+| **SM6** | **Live `content_hash` freshness, no text copy, no lock across network waits.** Vector rows store **no text or heading copy** — only `gen`, `path_key`, UTF-16 offsets (`start_u16`, `end_u16`, `heading_u16`), `vec`, `content_hash` (hash of **passage body text only**, excluding the atom title so renames keep rows serving), and `input_hash` (hash of the exact embedded input including title/heading so editing 1 chunk in 90 re-embeds only 1 chunk). Writes keep existing rows and enqueue the atom. **No lock, reading, or transaction is held while waiting for a model:** embed first, then open one `kernel.reading` snapshot to run words, catch-up, scan, live `content_hash` check (fast path at stored offset, fallback hash match across live chunks), permissions, and `related`. Mismatched rows are dropped. Vectors are **treated as the text itself**: same database file, dumps, and upgrade copies; no door returns raw vectors; excluded from `ST8` exports. |
+| **SM7** | **Exact permissions, two-road scan, and `SR4` text ceiling.** Only `SR4`/`FL9` `search: true` paths (**keeping `SR4`'s `64 KiB` per-atom text ceiling** so words and meaning index one consistent set) outside `SECRET_FOLDERS` and `governedSecret` enter `atom_vec` or leave toward a model (`settings/sign-in` banned on `/mcp` per `MC8`). **Narrow road:** used whenever the caller's places hold `<= 20,000` atoms (each closed folder counts once) — passes allowed slot IDs into the scan. **Wide road:** scans all living slots, checks up to **`1,000` candidates** and `SR16`'s **`100` docs / `2 MiB`** for live checks (plus `LIST_LOOK_AT_MOST = 2,000` closed answers), then sets `more: true`. `sure`, best hit, and `nothing_sure` are computed **strictly from hits left after all checks**. Residual latency and early-stop behaviour match `SR12`. Drafts are never indexed. Delete, Bin, or coming to lie below a folder kept out (`SC12`) deletes rows in the same transaction. |
+| **SM8** | **Status, single filler, fair turns, and `DI14`.** **Status:** `meaning: "catching_up"` is reported from the caller's own visible scope (bounded lookup without letting 64 hidden rows mask a caller's own dirty row) or a global rebuild; otherwise `"on"`, `"off"`, or `"unavailable"` (timeout/error). **Filler:** `vec_queue(atom_id PK, updated_at, token)` with index `(updated_at desc, atom_id)`. Writes delete by `(atom_id, token)`; missing row, changed `gen`, or ineligible atom discards the result (re-checked right before sending). Wait until an atom is quiet for a few seconds before embedding; take turns across writers. In a cluster, one filler holds a lease (dedicated `CL` rule, database clock, one expiry timer only when the queue is non-empty); two simultaneous fillers remain harmless thanks to `token`. **Fair turns:** turns alternate across people, a person's own question precedes their agents', up to `4` in flight, waiting inside the `5 s` budget with a per-person wait cap so one caller cannot starve others; the filler gets at least one batch every few seconds. Empty `vec_queue` stops the worker with zero polling timers (`DI14`). |
+| **SM9** | **Monotonic `gen`, `probe_vec` similarity, and hostile model servers.** `store['vec_gen']` lives on its own, **only increases**, and is never cleared when turning off. `atom_vec` carries index `(gen, atom_id, chunk_idx)` for draining old generations in bounded background batches (`<= 2,000` rows/tx). `store['vec_model']` records `(model_id, dim, quant, prefix_id)`, server model digest (when reported), and **`probe_vec`** (the vector of one fixed ASCII probe sentence, compared by **cosine similarity**: `< 0.99` triggers rebuild, tolerating 1-bit GPU/Ollama rounding differences). **Hostile or broken model server:** no redirects, TLS verified, response body capped by `batch × dim`, exact vector count and dim (`<= 4,096`), finite non-zero length else reject the whole batch; growing backoff; a text refused 3 times is set aside. An unreachable server changes no generation. |
+| **SM10** | **Replica catch-up and native parity.** The native (`bun:ffi`) and TypeScript scans produce the **exact same rows and scores** (lower row index wins ties). Vectors are not entries in `change` (`C1`). Replicas track `vec_state(atom_id PK, seq, gen, rows)` with `store['vec_seq']` incremented under `STORE_WRITE_LOCK`; queries catch up bounded before scanning (no timer). Each RAM slot keeps its `seq`, and any hit whose stored `seq` differs is dropped (also catching a moved `chunk_idx`). First load runs asynchronously in slices of `<= 5,000` rows. *(Layout details live in `plan/find-anything.md`.)* |
+| **SM11** | **What leaves the machine and who sets a model.** Only **start settings (`A47`)** or an **administrator session with fresh proof (`A27`)** may configure or change a model — never a token, agent, or `/mcp` (including for local models). Private-network plain HTTP (e.g. a cluster service) is allowed **from start settings (`A47`) only** and counts as leaving the machine. Remote HTTPS requires explicit opt-in and disclosure. API keys live in **Vault** or a `CL16` `*_FILE` start setting **bound to the endpoint's origin** — never in `store['vec_model']`, never in logs, never in `ST8` exports. Neither question text nor passage text is logged. With a local address, Atom sends text only to this machine (a local server may still forward elsewhere). Every signed-in person sees the Settings line above. |
+| **SM12** | **Turning off.** Once off, no answer uses a vector, nothing is sent to the model, RAM clears at once, `store['vec_gen']` advances, and old `atom_vec`/`vec_queue` rows drain in bounded background batches (`<= 2,000` rows/tx). Turning off warns administrators that anything already sent stays with the outside service. |
 
 ---
 
@@ -121,12 +124,12 @@ Nothing in Atom requires an embedding model:
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |
-| **GR1** | **One relations table, keeping `doc` free of hidden IDs.** `doc` stays pure Markdown text (**no `target_id` stored inside `doc.links`**, so a reader of `doc` never sees an unreadable `target_id`). `atom_edge(from_id, to_id, kind, weight, anchor_key)` stores resolved edges for `'link'` (Markdown links and `[[Name]]` wiki-links, consolidating `FL17`), `'ref'` (type paths marked `ref: true`), and `'trigger'` (`urn: type/trigger` targets); `anchor_key` holds the folded link name written in `from_id` (empty for `ref`/`trigger`). Derived `atom_link_pending(from_id, key)` stores unresolved folded link names. `parent` is read directly from `atom.parent_id` without duplication. Self-loops and non-positive weights are refused; capped at `<= 500` edges per atom per kind. |
-| **GR2** | **Links wake when created and survive renames without leaking hidden names.** When saving `from_id`, for each `[[Text]]` in the note: **(1)** if `fold(Text)` matches an existing `atom_edge.anchor_key` for `from_id` whose `to_id` still exists and the **writer can `atom.get(to_id)`**, preserve that `to_id` even if the target was renamed; **(2)** otherwise resolve `fold(Text)` **only among atoms the writer can `atom.get`** (`SC10`/`W3`/`W14`) — preferring same parent, then writer's own directory, then a unique match; **(3)** unmatched or ambiguous names store a row in `atom_link_pending(from_id, fold(Text))`; **(4)** removed `[[Text]]` drops the edge or pending row. When a new atom is created (or renamed/moved out of a secret folder) with folded name `K`, Atom promotes `atom_link_pending` rows with `key = K` **only where the creator/actor holds `atom.get` on `from_id`** (never revealing hidden notes) and resolves `to_id = newAtom.id`. Backlinks and `related` still enforce `SC10`/`W3`/`W14`/`MC8` live on every read. |
-| **GR3** | **Secret areas stay out completely.** Access grants (`atom.rbac*`), `runs`, `firings`, all `SECRET_FOLDERS`, `governedSecret` grant lists, and drafts never enter `atom_edge` or `atom_link_pending`. `settings/sign-in` is filtered on read for agents and unconditionally for `/mcp` (`MC8`). Delete, Bin, and move into a secret folder delete incoming and outgoing edges and pending rows in the same transaction. Both tables are excluded from `ST8` exports. |
-| **GR4** | **Backlinks never leak counts or hidden sources.** `GET /api/v1/atoms/:id/backlinks` and MCP `atom_backlinks` scan `atom_edge_ix_to` within `SC11`'s bound (`<= 1,000` scanned rows), check `SC10`/`W3`/`W14`/`MC8` live on every `from_id`, and never expose a raw `COUNT(*)` over `atom_edge`. |
-| **GR5** | **Related atoms walk only what the caller may see.** `GET /api/v1/atoms/:id/related` and MCP `atom_related` run bounded 1–2 hop BFS or sparse Personalized PageRank (6 steps, bounded visited set) checking permissions *before* pushing each neighbour and normalizing probabilities strictly over caller-visible outgoing edges (never raw total out-degree). Works with no model. |
-| **GR6** | **How `ask` uses relations.** Under each passage, `ask` shows at most **3 `related` atoms** (`{ id, name, why }`), where `why` is `"links to"`, `"linked from"`, `"references"`, `"referenced by"`, or `"same parent"` (explicit links first, siblings last). Every entry is checked live inside the same `kernel.reading` snapshot; `related` never displaces direct passage hits or carries a fabricated score. |
+| **GR1** | **One relations table, keeping `doc` free of hidden IDs.** `doc` stays pure Markdown text (**no `target_id` inside `doc.links`**). `atom_edge` uses PK **`(from_id, kind, anchor_key, to_id)`** and index **`(to_id, kind, from_id, anchor_key)`**, with `check (from_id != to_id)` and `weight > 0`. For `kind = 'link'`, at most one `to_id` per `(from_id, anchor_key)`; `anchor_key` holds the folded written name (`<= 255` bytes; empty for `'ref'` and `'trigger'`). `atom_link_pending(from_id, key)` with index **`(key, from_id)`** holds unresolved folded names. `parent` is read directly from `atom.parent_id` without duplication. **Only `link` anchors are not derivable:** `ST8` snapshots carry `links: [{ from, key, to }]` (import loads them before parsing; re-parse keeps existing anchors; Bin keeps the anchors of what it holds). `'ref'` and `'trigger'` are rebuilt from atoms. Cap: `<= 500` edges per atom per kind; link 501 and beyond stay plain text with no edge row. |
+| **GR2** | **Rename-safe links, unchanged targets, and safe waking.** Skip parsing when text did not change; write only the diff. **Unchanged links:** if `fold(Text)` matches an existing `anchor_key -> to_id` for `from_id` whose `to_id` still exists, **keep it whoever saves** (no rights check; prevents another person's typo fix from dropping a link). If the saver may not `atom.get(to_id)`, they are answered identically to an unresolved link (absent and closed targets get the same answer). **New links:** resolve `fold(Text)` **only among atoms the writer can `atom.get`** (`SC10`/`W3`/`W14`), matching `Plan.md` for `[[Plan]]` (Markdown extension ignored, exact name first), preferring same parent, then writer's own directory, then a unique match; **at most `64` candidates per name** (more counts as ambiguous). Unmatched or ambiguous names enter `atom_link_pending`. **Deleting a target:** its incoming `atom_edge` rows move back to `atom_link_pending(from_id, anchor_key)` in the same transaction so Bin restore or recreating the name wakes them. **Waking:** when an atom is created (or renamed / leaves a kept-out area) with folded name `K`, a pending row wakes **only when the note's last writer (`updated_by`) may `atom.get` the new atom AND (`newAtom` lies in the note's folder OR the maker may update the note)** — otherwise the row stays waiting for the next save. Ambiguous names are re-resolved, never given to the newest; the maker is told nothing. At most **`200` pending links wake per write** (rest in background batches). |
+| **GR3** | **Secret areas stay out; format 17 fills existing notes safely.** Access grants (`atom.rbac*`), `runs`, `firings`, all `SECRET_FOLDERS`, `governedSecret` grant lists, and drafts never enter `atom_edge` or `atom_link_pending`. `settings/sign-in` is filtered on read for agents and unconditionally for `/mcp` (`MC8`). An atom that **comes to lie below a folder kept out (`SC12`)**, is deleted, or moves to Bin deletes its incoming/outgoing `atom_edge` rows (demoting incoming `link` rows to pending on delete/Bin) and pending rows in the same transaction. **Existing notes:** Format **17** (step **d**) creates empty tables; a resumable `SR5`-style background sweep (`1,000` atoms/tx, parser fingerprint in `store`, using each note's `updated_by`) fills them; also runs after snapshot load. Reads indicate when the sweep is unfinished. |
+| **GR4** | **Backlinks never leak counts, names, or paths.** `GET /api/v1/atoms/:id/backlinks` and MCP `atom_backlinks` follow `atom_search` callers/rates (`SearchRate`/`MC10`/`AG17`, `SR14`/`AG2` — an agent limited to one folder never gets the name or path of a note outside it). Scans `atom_edge_ix_to` under `SR11`'s bounds (`1,000` visible, `2,000` closed) with `more: true`, checks `SC10`/`W3`/`W14`/`MC8` live on every `from_id`, returns each `from_id` **at most once** as `{ id, name, path, kind }`, and never exposes a raw `COUNT(*)`. |
+| **GR5** | **Related atoms: bounded BFS over visible edges only.** `GET /api/v1/atoms/:id/related` and MCP `atom_related` use **bounded 1–2 hop BFS** (visited set capped, same callers/rates/bounds/`SR14`/`AG2` as `GR4`; PageRank deferred until it shows a measured gain). Permissions are checked *before* pushing each neighbour into the queue. Works with no model. |
+| **GR6** | **How `ask` uses relations.** Under each passage, `ask` shows at most **3 `related` atoms** (`{ id, name, why }`), where `why` is `"links to"`, `"linked from"`, `"references"`, `"referenced by"`, or `"same parent"` (explicit links first, siblings last, inspecting at most `20` siblings). Every entry is checked live inside the same `kernel.reading` snapshot (respecting `SR14`/`AG2`); `related` never displaces direct passage hits or carries a fabricated score. |
 | **GR7** | **Untrusted content framing on `/mcp`.** Names, paths, passages, headings, and any link labels returned by `ask`, `atom_backlinks`, or `atom_related` are wrapped in `MC9` untrusted framing with `plainShown` / Unicode-Tag escaping and `64 KiB` caps. |
 
 ---
@@ -134,18 +137,19 @@ Nothing in Atom requires an embedding model:
 ## Threat summary (checked against every rule above)
 
 - **Hidden atom or secret-folder leak:** checked by write-time `SECRET_FOLDERS`/`governedSecret`
-  exclusion (`SM7`, `GR3`), writer-scoped link resolution and pending promotion (`GR2`), read-time
-  `SC10`/`W3`/`W14`/`MC8` checks inside the `kernel.reading` snapshot (`SM7`, `GR4`, `GR5`, `GR6`),
-  and caller-scoped `catching_up` (`SM8`).
+  exclusion (`SM7`, `GR3`), writer-scoped link resolution and `updated_by`/folder/update-rights
+  waking (`GR2`), read-time `SC10`/`W3`/`W14`/`MC8`/`SR14`/`AG2` checks inside the `kernel.reading`
+  snapshot (`SM7`, `GR4`, `GR5`, `GR6`), and caller-scoped `catching_up` (`SM8`).
 - **Stale passage after edit/delete/move:** `atom_vec` stores no text, and every hit is checked
-  live against `atom.doc` via `content_hash` and `SC10`/`W3`/`W14`/`MC8` inside the same
-  `kernel.reading` snapshot (`SM6`, `SM7`).
+  live against `atom.doc` via `content_hash`, RAM `seq` matching `vec_state.seq`, and
+  `SC10`/`W3`/`W14`/`MC8` inside the same `kernel.reading` snapshot (`SM6`, `SM7`, `SM10`).
 - **Remote or private-network embedder disclosure:** disabled by default; private-network plain
   HTTP is start-settings-only (`A47`); remote HTTPS requires `A47` or admin `A27` proof, audit
-  entry, refusal to agents/`/mcp`, Vault or `CL16` key storage (never `store['vec_model']` or logs),
-  never logs question text, and displays one plain status line in Settings for every signed-in
-  person (`SM1`, `SM7`).
+  entry, refusal to agents/`/mcp`, Vault or origin-bound `CL16` key storage, no question/passage/key
+  logging, and the Settings line for every signed-in person (`SM11`, `SM12`).
+- **Hostile or drifting model server:** no redirects, TLS verified, bounded body, exact count/dim,
+  finite non-zero checks, 3-strike quarantine, monotonic `gen`, and cosine `probe_vec` check (`SM9`).
 - **Existence oracle via scores, degrees, `target_id`, or counts:** no `target_id` inside `doc`,
-  no global IDF, no global PageRank, no raw `COUNT(*)`, no global `catching_up`, and PPR
-  normalizes over caller-visible outgoing edges only (`SM3`, `SM8`, `GR1`, `GR2`, `GR4`, `GR5`).
+  no global IDF, no global PageRank, no raw `COUNT(*)`, identical answer for absent and closed
+  link targets, and bounded BFS over visible edges only (`SM3`, `SM8`, `GR1`, `GR2`, `GR4`, `GR5`).
   Residual bounded timing matches `SR12`.

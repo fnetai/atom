@@ -100,7 +100,8 @@ avioos must stay simple, flexible, extendable and powerful. The model is VS Code
 1. A small core that is useful with nothing added: Atom (the tree, permissions, the record) and
    word search.
 2. Everything else is a **package**, the built-in ones too, through the same door: the Markdown
-   app, semantic search, an embedding model, Qdrant, graph algorithms, flows.
+   app, flows, and optional service runtimes. (Core meaning search and relations live in the store
+   itself per `find-anything.md`.)
 3. A package says in a **manifest** what it contributes (**contribution points**). The core knows
    the contribution points, never the packages.
 4. A package wakes when it is needed; one nobody turns on costs nothing (DI14).
@@ -220,10 +221,9 @@ Compared with TUF 1.0.37: one root key (no threshold) is acceptable for a person
   becomes the install consent (PK13) for apps from any source, with the same proof.
 - **Releases**: the key pattern (root, version, freshness, rotation) is DI7's, reused per repository.
 - **Vault**: holds each repository's version and freshness keys as a class of their own; the root key stays offline (PK2).
-- **Find (#233)**: the package store's search is find's first real customer (all bound sources, locally);
-  semantic search, the embedder, Qdrant and graph become packages with contribution points
-  `search.provider`, `embedder`, `service` and `mcp.tools`. This supersedes the delivery planned in
-  `find-anything.md` (`avioos vector install`, #239): Qdrant comes as a `service` package instead.
+- **Find (#233)**: the package store's search is find's first real customer (all bound sources, locally).
+  Core meaning search and relations now live in Atom's own store (`the-meaning-and-relations.md`);
+  Qdrant (`#239`) is deferred unless a measured limit fires (`find-anything.md` §5).
 - **Peer protocol (step 8)**: when it exists, it is one more way to reach a repository; the trust
   (PK6, PK8) does not change.
 - **Payment (later)**: a version may say it is paid; nothing here assumes free, nothing here pays.
