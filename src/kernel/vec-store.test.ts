@@ -590,6 +590,23 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       expect(parseVecModelState(JSON.stringify({ ...base, sure_mid: -1.5 }))).toBeNull();
       expect(parseVecModelState(JSON.stringify({ ...base, probe_vec: [1e39, 0, 0, 0, 0, 0, 0, 0] }))).toBeNull();
       expect(parseVecModelState(JSON.stringify(base))).not.toBeNull();
+
+      // Searchable -> non-searchable type change on an atom WITH existing vectors must still enqueue so vecWriteAtom cleans it up.
+      const typesRow = (await t.kernel.byUrn("types"))!;
+      await t.kernel.create({
+        parent_id: typesRow.id,
+        doc: { name: "plain", type: "atom.type", paths: [{ name: "text", type: "string", search: false }] },
+      });
+      const { gen } = await t.kernel.vecMeta();
+      const switched = await t.kernel.create({ parent_id: null, doc: { name: "SwitchMe", type: "note", text: "had vectors" } });
+      const [claim1] = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+      expect(claim1?.atomId).toBe(switched.id);
+      expect((await t.kernel.vecWriteAtom({ atomId: switched.id, gen, token: claim1!.token, rows: [makeRow(0, "sw1")] })).ok).toBe(true);
+      await t.kernel.update(switched.id, { doc: { name: "SwitchMe", type: "plain", text: "now non-searchable" } });
+      const [claim2] = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 120_000, quietMs: 0 });
+      expect(claim2?.atomId).toBe(switched.id);
+      expect(await t.kernel.vecWriteAtom({ atomId: switched.id, gen, token: claim2!.token, rows: [makeRow(0, "sw2")] })).toEqual({ ok: false, reason: "ineligible" });
+      expect((await t.kernel.vecReadAtomRows([switched.id], gen)).size).toBe(0);
     } finally {
       await t.cleanup();
     }

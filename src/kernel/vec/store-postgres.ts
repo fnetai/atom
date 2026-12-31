@@ -593,12 +593,16 @@ export async function vecAdvanceBackfillPg(
 export async function vecEnqueueManyPg(host: PgVecHost, pg: TransactionSQL, atomIds: readonly Id[]): Promise<void> {
   if (atomIds.length === 0) return;
   const unique = [...new Set(atomIds)];
-  const [unindexed, rows] = await Promise.all([
-    host.loadUnindexedPaths(pg),
-    pg<{ id: string; path: string; type: string; urn: string | null }[]>`
-      SELECT id, path, type, urn FROM atom WHERE id = ANY(${pg.array(unique, "TEXT")})
-    `,
-  ]);
+  const unindexed = await host.loadUnindexedPaths(pg);
+  const rows = await pg<{ id: string; path: string; type: string; urn: string | null; has_vec: boolean }[]>`
+    SELECT a.id, a.path, a.type, a.urn,
+      (
+        EXISTS (SELECT 1 FROM atom_vec v WHERE v.atom_id = a.id)
+        OR EXISTS (SELECT 1 FROM vec_state s WHERE s.atom_id = a.id AND s.rows > 0)
+      ) AS has_vec
+    FROM atom a
+    WHERE a.id = ANY(${pg.array(unique, "TEXT")})
+  `;
   const searchableByType = new Map<string, boolean>();
   const eligible: Id[] = [];
   for (const r of rows) {
@@ -608,7 +612,7 @@ export async function vecEnqueueManyPg(host: PgVecHost, pg: TransactionSQL, atom
       searchable = (await host.searchPathsOf(pg, r.type)).length > 0;
       searchableByType.set(r.type, searchable);
     }
-    if (!searchable) continue;
+    if (!searchable && !r.has_vec) continue;
     eligible.push(r.id);
   }
   if (eligible.length === 0) return;

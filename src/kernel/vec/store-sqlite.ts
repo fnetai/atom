@@ -453,6 +453,8 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
        attempts = 0,
        retry_at = 0`,
   );
+  const hasVecRow = db.query<{ n: number }, [string]>(`select 1 as n from atom_vec where atom_id = ?1 limit 1`);
+  const hasLiveState = db.query<{ n: number }, [string]>(`select 1 as n from vec_state where atom_id = ?1 and rows > 0 limit 1`);
   for (const aid of new Set(atomIds)) {
     const place = host.getAtomPlace(aid);
     if (place === null || !host.indexed(place.path, place.urn)) continue;
@@ -461,7 +463,7 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
       searchable = host.searchPathsOf(place.type).length > 0;
       searchableByType.set(place.type, searchable);
     }
-    if (!searchable) continue;
+    if (!searchable && hasVecRow.get(aid) === null && hasLiveState.get(aid) === null) continue;
     up.run(aid, nowMs, host.newId());
   }
 }

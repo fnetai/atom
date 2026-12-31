@@ -2642,12 +2642,18 @@ export class PostgresKernel implements Kernel {
                 CASE
                   WHEN name = 'vec_model' THEN
                     CASE
-                      WHEN pg_input_is_valid(value, 'jsonb')
-                        AND jsonb_typeof(value::jsonb) = 'object'
-                        AND (value::jsonb->>'quant') = 'int8'
-                        AND (value::jsonb->>'dim') ~ '^[0-9]+$'
-                        AND (value::jsonb->>'dim')::int BETWEEN 1 AND 4096
-                      THEN (value::jsonb->>'dim')
+                      WHEN pg_input_is_valid(value, 'jsonb') THEN
+                        CASE
+                          WHEN jsonb_typeof(value::jsonb) = 'object'
+                            AND (value::jsonb->>'quant') = 'int8'
+                            AND (value::jsonb->>'dim') ~ '^[1-9][0-9]{0,3}$'
+                          THEN
+                            CASE
+                              WHEN (value::jsonb->>'dim')::int <= 4096 THEN (value::jsonb->>'dim')
+                              ELSE NULL
+                            END
+                          ELSE NULL
+                        END
                       ELSE NULL
                     END
                   ELSE value
