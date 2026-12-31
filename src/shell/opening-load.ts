@@ -120,6 +120,7 @@ type ColdOpeningEvent =
 let coldPane: OpeningPaneState = IDLE_PANE;
 const coldAtoms = new Map<string, AtomSeen>();
 let coldWaitTimer: ReturnType<typeof setTimeout> | null = null;
+let coldWaitAtomId: string | null = null;
 let coldQueue: ColdOpeningEvent[] = [];
 
 function sameColdPane(a: OpeningPaneState, b: OpeningPaneState): boolean {
@@ -146,6 +147,7 @@ function clearColdWaitTimer(): void {
     clearTimeout(coldWaitTimer);
     coldWaitTimer = null;
   }
+  coldWaitAtomId = null;
 }
 
 function setColdPane(next: OpeningPaneState, atom?: AtomSeen): void {
@@ -218,8 +220,10 @@ registerFrameHooks({
 
 function startColdWaitTimer(atom: AtomSeen, press: OpeningPress): void {
   clearColdWaitTimer();
+  coldWaitAtomId = atom.id;
   coldWaitTimer = setTimeout(() => {
     coldWaitTimer = null;
+    coldWaitAtomId = null;
     if (!press.still()) return;
     setColdPane({ kind: "waiting", atomId: atom.id }, atom);
   }, COLD_WAIT_MS);
@@ -464,9 +468,13 @@ export function chooseOpeningAtom(atomId: string | null): void {
     if (!hasColdFor(atomId)) cancelColdOpenings();
     else settleOtherColdEvents(atomId);
   }
-  if (coldPane.kind === "waiting" && coldPane.atomId !== atomId) {
+  const staleWaiting = coldPane.kind === "waiting" && coldPane.atomId !== atomId;
+  const staleTimer = coldWaitTimer !== null && coldWaitAtomId !== atomId;
+  if (staleWaiting || staleTimer) {
     clearColdWaitTimer();
-    setColdPane(IDLE_PANE);
+    if (staleWaiting) setColdPane(IDLE_PANE);
+    const next = coldQueue[0];
+    if (next !== undefined) startColdWaitTimer(next.atom, captureOpeningPress(true));
   }
 }
 
@@ -571,6 +579,9 @@ export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReope
   // so `reduceOpening` holds and replays it instead of letting the walk kill the user's press.
   if (coldQueue.length > 0 && hasColdFor(atom.id)) {
     coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice, startedAt: Date.now() });
+    if (coldWaitTimer === null && !(coldPane.kind === "waiting" && coldPane.atomId === atom.id)) {
+      startColdWaitTimer(atom, captureOpeningPress(true));
+    }
     return;
   }
   if (pendingChosenId !== undefined && pendingChosenId !== atom.id) return;
@@ -605,6 +616,8 @@ export function requestExplicitOpening(
     if (!keepStanding) {
       startColdWaitTimer(atom, press);
       driveColdLoad(press);
+    } else if (coldWaitTimer === null && !(coldPane.kind === "waiting" && coldPane.atomId === atom.id)) {
+      startColdWaitTimer(atom, press);
     }
   });
 }
