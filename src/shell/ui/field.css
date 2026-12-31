@@ -53,6 +53,12 @@
 .field-error:empty {
   display: none;
 }
+.field-error-held {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  visibility: hidden;
+}
 .field-error .icon {
   margin-top: 0.125rem;
 }

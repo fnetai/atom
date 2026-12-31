@@ -1,0 +1,1 @@
+- When deleting from the Bin fails, the question stays open and says so, with *Try again* where that can help.

@@ -1064,3 +1064,40 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
     }
   });
 });
+
+describe("retry-wait helper and retryable 5xx failures (UX5, MK10)", () => {
+  test("failureOf marks status 0 and 5xx as retryable only", () => {
+    expect(changingActions.failureOf("delete", { ok: false, status: 0, data: null }, "Notes").retry).toBe(true);
+    expect(changingActions.failureOf("delete", { ok: false, status: 500, data: null }, "Notes").retry).toBe(true);
+    expect(changingActions.failureOf("rename", { ok: false, status: 503, data: null }, "Notes").retry).toBe(true);
+    expect(
+      changingActions.failureOf("move", { ok: false, status: 401, data: { error: "session.ended" } as unknown as null }, "Notes").retry,
+    ).toBeUndefined();
+    expect(
+      changingActions.failureOf("rename", { ok: false, status: 409, data: { error: "atom.name_taken" } as unknown as null }, "Notes").retry,
+    ).toBeUndefined();
+  });
+
+  test("failNotBefore holds fast failures to minMs, passes through late ones, and cancels on abort", async () => {
+    const { RETRY_FAIL_MIN_MS, failNotBefore, nowMs } = await import("../shell/retry-wait");
+    expect(RETRY_FAIL_MIN_MS).toBe(400);
+
+    // Fast failure is held until minMs has elapsed.
+    const t0 = nowMs();
+    expect(await failNotBefore(t0, 120)).toBe(true);
+    expect(nowMs() - t0).toBeGreaterThanOrEqual(110);
+
+    // Already past minMs resolves immediately.
+    const t1 = nowMs();
+    expect(await failNotBefore(t1 - 500, 400)).toBe(true);
+    expect(nowMs() - t1).toBeLessThan(50);
+
+    // AbortSignal resolves false immediately without waiting out minMs.
+    const ac = new AbortController();
+    const t2 = nowMs();
+    const pending = failNotBefore(t2, 400, ac.signal);
+    ac.abort();
+    expect(await pending).toBe(false);
+    expect(nowMs() - t2).toBeLessThan(100);
+  });
+});

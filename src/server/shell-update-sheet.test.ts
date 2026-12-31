@@ -559,5 +559,36 @@ if (chrome !== null) {
         expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet"))`)).toBe(true);
       });
     }, 60_000);
+
+    test("desktop (1280x800): fast repeated chunk failure holds Update banner to 400 ms with spinner and fresh node; retry success is immediate", async () => {
+      await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+        proxy.setMode("fail");
+        await p.go(`${proxy.origin}/settings/updates`);
+        expect(await p.until(`Boolean(document.querySelector(".settings-version-card .button.primary"))`)).toBe(true);
+
+        // First fast failure shows the inline banner.
+        expect(await clickWhen(p, `document.querySelector(".settings-version-card .button.primary")`, { focus: true })).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector(".settings-version-card .banner.failure"))`)).toBe(true);
+        await p.evaluate(`window.__prevUpdBanner = document.querySelector(".settings-version-card .banner.failure")`);
+
+        // Second fast failure clears the banner, shows the spinner during the 400 ms hold, and mounts a fresh node.
+        const tRetry = Date.now();
+        expect(await clickWhen(p, `document.querySelector(".settings-version-card .button.primary")`, { focus: true })).toBe(true);
+        expect(await p.until(`!document.querySelector(".settings-version-card .banner.failure")`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector(".settings-version-card .button.primary .spinner"))`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector(".settings-version-card .banner.failure"))`)).toBe(true);
+        expect(Date.now() - tRetry).toBeGreaterThanOrEqual(380);
+        expect(
+          await p.evaluate<boolean>(`document.querySelector(".settings-version-card .banner.failure") !== window.__prevUpdBanner`),
+        ).toBe(true);
+
+        // Retry that succeeds opens the sheet immediately without a 400 ms delay.
+        proxy.setMode("pass");
+        const tSuccess = Date.now();
+        expect(await clickWhen(p, `document.querySelector(".settings-version-card .button.primary")`, { focus: true })).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet"))`)).toBe(true);
+        expect(Date.now() - tSuccess).toBeLessThan(350);
+      });
+    }, 60_000);
   });
 }

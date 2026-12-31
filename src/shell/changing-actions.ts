@@ -46,7 +46,9 @@ export function failureOf(action: Action, answer: Answer, name: string, folder?:
     case "atom.too_many":
       return { text: "This holds too much to delete at once.", final: true };
     default:
-      return { text: said(error) };
+      return answer.status >= 500
+        ? { text: said(error), retry: true }
+        : { text: said(error) };
   }
 }
 
