@@ -104,12 +104,14 @@ import type {
   VecWriteAtomResult,
 } from "./vec-store";
 import {
+  isIndexedFromPaths,
   vecAdvanceBackfillPg,
   vecClaimQueuePg,
   vecDrainOldGenPg,
   vecDropSubtreeByIdsPg,
   vecDropSubtreeByPathPg,
   vecEnqueueManyPg,
+  vecEnqueueSweptPg,
   vecFailQueuePg,
   vecMetaPg,
   vecPruneFloorPg,
@@ -741,8 +743,8 @@ interface PgWriteState {
   bodyOps: Id[];
   /** SM8b (Format 19): atom ids to enqueue into `vec_queue` at commit (only populated when `vecModelActive` is true). */
   vecOps: Id[];
-  /** Pre-loaded `store['vec_model']` presence from the single-RTT `STORE_WRITE_LOCK` preload (zero extra RTTs when OFF). */
-  vecModelActive: boolean;
+  /** Pre-loaded `store['vec_model'].dim` from the single-RTT `STORE_WRITE_LOCK` preload (`null` when OFF; never loads `probe_vec`). */
+  vecDim: number | null;
   /** Pre-loaded `store['vec_gen']` from the single-RTT `STORE_WRITE_LOCK` preload (`null` when meaning was never enabled). */
   vecGen: number | null;
   changeLast: number | null;
@@ -1820,8 +1822,12 @@ export class PostgresKernel implements Kernel {
 
   #vecHost(): PgVecHost {
     return {
-      getAtom: (pg, id) => this.#getRowPg(pg, id),
-      indexed: (pg, path, urn) => this.#indexedPg(pg, path, urn),
+      loadUnindexedPaths: async pg => {
+        const listed = new Set(await this.#listedPg(pg));
+        if (listed.size === 0) return { listed, paths: [] };
+        const rows = await pg<{ path: string }[]>`SELECT path FROM atom WHERE urn = ANY(${pg.array([...listed], "TEXT")})`;
+        return { listed, paths: rows.map(r => r.path) };
+      },
       searchPathsOf: (pg, typeName) => this.#searchPathsOfPg(pg, typeName),
       newId,
     };
@@ -1836,20 +1842,22 @@ export class PostgresKernel implements Kernel {
   vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
     return this.#writeOp(undefined, async (pg, ws) => {
       const res = await vecSetModelPg(pg, model);
-      ws.vecModelActive = model !== null;
+      ws.vecDim = model !== null ? model.dim : null;
       ws.vecGen = res.gen;
       return res;
     });
   }
 
-  /** SM6 (Format 19): diffs and replaces one atom's `atom_vec` rows in one multi-row INSERT RTT (deletes stale rows before inserts). */
+  /** SM6 (Format 19): diffs and replaces one atom's `atom_vec` rows in <= 6 RTTs (deletes stale rows before inserts). */
   async vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult> {
     const atomId = text(input.atomId, "atom_id");
     const token = text(input.token, "token");
     if (!Number.isInteger(input.gen) || input.gen < 0) {
       throw new AtomError("input.invalid", "gen must be a non-negative integer");
     }
-    return await this.#writeOp(undefined, pg => vecWriteAtomPg(this.#vecHost(), pg, { ...input, token }, atomId));
+    return await this.#writeOp(undefined, (pg, ws) =>
+      vecWriteAtomPg(this.#vecHost(), pg, { vecDim: ws.vecDim, vecGen: ws.vecGen }, { ...input, token }, atomId),
+    );
   }
 
   /** SM10 (Format 19): lean first-load slice selecting only `(atom_id, chunk_no, kind, vec)` outside `STORE_WRITE_LOCK`. */
@@ -1925,7 +1933,9 @@ export class PostgresKernel implements Kernel {
 
   /** SM8b (Format 19): fills `vec_queue` with up to `limit` (<= 500) unindexed atoms and advances `store['vec_fill_after']` atomically. */
   vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult> {
-    return this.#writeOp(undefined, pg => vecAdvanceBackfillPg(this.#vecHost(), pg, limit));
+    return this.#writeOp(undefined, (pg, ws) =>
+      vecAdvanceBackfillPg(this.#vecHost(), pg, { vecDim: ws.vecDim, vecGen: ws.vecGen }, limit),
+    );
   }
 
   /** AG13, ST12, ST13: operational daily read count upsert outside `STORE_WRITE_LOCK` (zero C1 changes, skips deleted agents). */
@@ -2005,6 +2015,12 @@ export class PostgresKernel implements Kernel {
         readOp: fn => this.#readOp(undefined, fn),
         writeOp: fn => this.#writeOp(undefined, fn),
         sweepPending: () => this.sweepPending(),
+        onSwept: async (pg, ws, items) => {
+          const full = ws as PgWriteState;
+          if (full.vecDim !== null && items.length > 0) {
+            await vecEnqueueSweptPg(pg, items, newId);
+          }
+        },
       },
       options,
     );
@@ -2314,7 +2330,7 @@ export class PostgresKernel implements Kernel {
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
-    const savedVecModelActive = ws.vecModelActive;
+    const savedVecDim = ws.vecDim;
     const savedVecGen = ws.vecGen;
     const savedChangeLast = ws.changeLast;
     const savedChangeDirty = ws.changeDirty;
@@ -2337,7 +2353,7 @@ export class PostgresKernel implements Kernel {
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
-      ws.vecModelActive = savedVecModelActive;
+      ws.vecDim = savedVecDim;
       ws.vecGen = savedVecGen;
       ws.changeLast = savedChangeLast;
       ws.changeDirty = savedChangeDirty;
@@ -2479,7 +2495,7 @@ export class PostgresKernel implements Kernel {
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
-      let savedVecModelActive = false;
+      let savedVecDim: number | null = null;
       let savedVecGen: number | null = null;
       let savedChangeLast: number | null = null;
       let savedChangeDirty = false;
@@ -2497,7 +2513,7 @@ export class PostgresKernel implements Kernel {
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
-        savedVecModelActive = ws.vecModelActive;
+        savedVecDim = ws.vecDim;
         savedVecGen = ws.vecGen;
         savedChangeLast = ws.changeLast;
         savedChangeDirty = ws.changeDirty;
@@ -2546,7 +2562,7 @@ export class PostgresKernel implements Kernel {
             ws.textOps.length = savedTextLen;
             ws.bodyOps.length = savedBodyLen;
             ws.vecOps.length = savedVecLen;
-            ws.vecModelActive = savedVecModelActive;
+            ws.vecDim = savedVecDim;
             ws.vecGen = savedVecGen;
             ws.changeLast = savedChangeLast;
             ws.changeDirty = savedChangeDirty;
@@ -2575,7 +2591,7 @@ export class PostgresKernel implements Kernel {
       textOps: [],
       bodyOps: [],
       vecOps: [],
-      vecModelActive: false,
+      vecDim: null,
       vecGen: null,
       changeLast: null,
       changeDirty: false,
@@ -2620,20 +2636,23 @@ export class PostgresKernel implements Kernel {
               `;
               await pgTx`SELECT pg_advisory_xact_lock(${STORE_WRITE_LOCK})`;
             }
-            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq, vec_model, vec_gen under STORE_WRITE_LOCK.
-            const metaRows = await pgTx<{ name: string; value: string }[]>`
-              SELECT name, value FROM store WHERE name IN ('format', 'name_index', 'change_last', 'text_seq', 'vec_model', 'vec_gen')
+            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq, vec_model.dim, vec_gen under STORE_WRITE_LOCK.
+            const metaRows = await pgTx<{ name: string; value: string | null }[]>`
+              SELECT name, CASE WHEN name = 'vec_model' THEN (value::jsonb->>'dim') ELSE value END AS value
+              FROM store
+              WHERE name IN ('format', 'name_index', 'change_last', 'text_seq', 'vec_model', 'vec_gen')
               UNION ALL
               SELECT '_lt', set_config('lock_timeout', '0', true)
             `;
             let liveFormat: number | null = null;
             let rawNameIndex: string | null = null;
             for (const r of metaRows) {
+              if (r.value === null) continue;
               if (r.name === "format") liveFormat = /^[1-9]\d*$/.test(r.value) ? Number(r.value) : NaN;
               else if (r.name === "name_index") rawNameIndex = r.value;
               else if (r.name === "change_last") ws.changeLast = Number(r.value);
               else if (r.name === "text_seq") ws.textSeq = Number(r.value);
-              else if (r.name === "vec_model") ws.vecModelActive = r.value.length > 0;
+              else if (r.name === "vec_model") ws.vecDim = /^\d+$/.test(r.value) ? Number(r.value) : null;
               else if (r.name === "vec_gen") ws.vecGen = /^\d+$/.test(r.value) ? Number(r.value) : null;
             }
             if (liveFormat === null || !Number.isInteger(liveFormat)) {
@@ -2680,7 +2699,7 @@ export class PostgresKernel implements Kernel {
           try {
             await this.#writeTextsPg(pgTx, ws, true);
             await this.#writeBodyTextsPg(pgTx, ws, true);
-            if (ws.vecOps.length > 0 && ws.vecModelActive) {
+            if (ws.vecOps.length > 0 && ws.vecDim !== null) {
               await vecEnqueueManyPg(pgTx, ws.vecOps, newId);
               ws.vecOps.length = 0;
             }
@@ -3051,7 +3070,7 @@ export class PostgresKernel implements Kernel {
         ws.freshCreated.set(id, { type: row.type, doc: row.doc, indexed: true });
         if (typeDefFound) {
           ws.bodyOps.push(id);
-          if (ws.vecModelActive) ws.vecOps.push(id);
+          if (ws.vecDim !== null) ws.vecOps.push(id);
         }
       }
     } else {
@@ -3224,8 +3243,6 @@ export class PostgresKernel implements Kernel {
     };
     const renamed = updated.name !== row.name;
     const typeChanged = updated.type !== row.type;
-    let isIndexedNow = false;
-
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
@@ -3241,35 +3258,40 @@ export class PostgresKernel implements Kernel {
       const subRows = await pg<{ id: string; path: string; name: string; type: string; urn: string | null }[]>`
         SELECT id, path, name, type, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
       `;
+      const unindexed = await this.#vecHost().loadUnindexedPaths(pg);
+      const searchableByType = new Map<string, boolean>();
       for (const atom of subRows) {
-        if (await this.#indexedPg(pg, atom.path, atom.urn)) {
+        if (isIndexedFromPaths(unindexed, atom.path, atom.urn)) {
           await this.#indexPg(pg, ws, atom.id, atom.name);
-          if (listedBefore && ws.vecModelActive && (await this.#searchPathsOfPg(pg, atom.type)).length > 0) {
-            ws.vecOps.push(atom.id);
+          if (listedBefore && ws.vecDim !== null) {
+            let searchable = searchableByType.get(atom.type);
+            if (searchable === undefined) {
+              searchable = (await this.#searchPathsOfPg(pg, atom.type)).length > 0;
+              searchableByType.set(atom.type, searchable);
+            }
+            if (searchable) ws.vecOps.push(atom.id);
           }
         }
       }
-      isIndexedNow = await this.#indexedPg(pg, row.path, urn, ws);
     } else {
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
-      isIndexedNow = isIndexed;
       if (wasIndexed && (!isIndexed || renamed)) await this.#unindexNamePg(pg, ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) await this.#indexNamePg(pg, ws, id, updated.name);
       ws.freshCreated.delete(id);
       if (wasIndexed || isIndexed) ws.bodyOps.push(id);
       if (
-        ws.vecModelActive &&
+        ws.vecDim !== null &&
         isIndexed &&
         (renamed || !docUnchanged || typeChanged || !wasIndexed) &&
         ((await this.#searchPathsOfPg(pg, updated.type)).length > 0 || (await this.#searchPathsOfPg(pg, row.type)).length > 0)
       ) {
         ws.vecOps.push(id);
       }
-    }
-    if (wasIndexed && !isIndexedNow && ws.vecGen !== null) {
-      const { lower: under, upper: over } = below(row.path);
-      await vecDropSubtreeByPathPg(pg, row.path, under, over, ws.vecGen);
+      if (wasIndexed && !isIndexed && ws.vecGen !== null) {
+        const { lower: under, upper: over } = below(row.path);
+        await vecDropSubtreeByPathPg(pg, row.path, under, over, ws.vecGen);
+      }
     }
 
     if ((await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) || (await this.#touchesTypesPg(pg, row.parent_id, updated.type, urn))) {
@@ -5268,7 +5290,7 @@ export class PostgresKernel implements Kernel {
 
         const searchPaths = await pathsForType(row.type);
         if (searchPaths.length > 0) {
-          if (ws.vecModelActive) ws.vecOps.push(row.id);
+          if (ws.vecDim !== null) ws.vecOps.push(row.id);
           const body = strip(extractText(JSON.parse(row.doc) as JsonObject, searchPaths));
           if (body !== "") {
             const tokens = pgTokensOf(body);

@@ -20,6 +20,7 @@ import {
   type RawVecRow,
   type VecBackfillResult,
   type VecConfigState,
+  type VecDiffRow,
   type VecLoadRow,
   type VecModelState,
   type VecQueueItem,
@@ -27,15 +28,33 @@ import {
   type VecSliceCursor,
   type VecSlicePage,
   type VecStateRow,
+  type VecSweepItem,
   type VecWriteAtomInput,
   type VecWriteAtomResult,
 } from "../vec-store";
 
+export interface PgVecPreload {
+  readonly vecDim: number | null;
+  readonly vecGen: number | null;
+}
+
+export interface PgUnindexedPaths {
+  readonly listed: ReadonlySet<string>;
+  readonly paths: readonly string[];
+}
+
 export interface PgVecHost {
-  readonly getAtom: (pg: TransactionSQL, id: Id) => Promise<{ id: Id; path: string; type: string; urn: string | null } | null>;
-  readonly indexed: (pg: TransactionSQL, path: string, urn: string | null) => Promise<boolean>;
+  readonly loadUnindexedPaths: (pg: TransactionSQL) => Promise<PgUnindexedPaths>;
   readonly searchPathsOf: (pg: TransactionSQL, typeName: string) => Promise<readonly unknown[]>;
   readonly newId: () => Id;
+}
+
+export function isIndexedFromPaths(unindexed: PgUnindexedPaths, path: string, urn: string | null): boolean {
+  if (urn !== null && unindexed.listed.has(urn)) return false;
+  for (const root of unindexed.paths) {
+    if (path === root || path.startsWith(root + "/")) return false;
+  }
+  return true;
 }
 
 async function storeGet(pg: TransactionSQL, name: string): Promise<string | null> {
@@ -54,22 +73,6 @@ async function storeDel(pg: TransactionSQL, name: string): Promise<void> {
   await pg`DELETE FROM store WHERE name = ${name}`;
 }
 
-async function nextSeq(pg: TransactionSQL): Promise<number> {
-  const [row] = await pg<{ seq: string | number }[]>`
-    WITH cur AS (
-      SELECT GREATEST(
-        COALESCE((SELECT value::bigint FROM store WHERE name = ${VEC_STORE_KEYS.seq}), 0),
-        COALESCE((SELECT max(seq) FROM vec_state), 0)
-      ) + 1 AS next_seq
-    )
-    INSERT INTO store (name, value)
-    SELECT ${VEC_STORE_KEYS.seq}, next_seq::text FROM cur
-    ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
-    RETURNING value::bigint AS seq
-  `;
-  return Number(row!.seq);
-}
-
 function mapFullRow(r: RawVecRow): VecRowRecord {
   return {
     atomId: r.atom_id,
@@ -86,12 +89,27 @@ function mapFullRow(r: RawVecRow): VecRowRecord {
   };
 }
 
-async function readAtomRowsForId(pg: TransactionSQL, atomId: Id): Promise<VecRowRecord[]> {
-  const rows = await pg<RawVecRow[]>`
-    SELECT atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash
+async function readDiffRowsForId(pg: TransactionSQL, atomId: Id): Promise<VecDiffRow[]> {
+  type DiffRaw = {
+    chunk_no: number;
+    gen: number;
+    kind: "passage" | "question";
+    path_key: string;
+    content_hash: Uint8Array;
+    input_hash: Uint8Array;
+  };
+  const rows = await pg<DiffRaw[]>`
+    SELECT chunk_no, gen, kind, path_key, content_hash, input_hash
     FROM atom_vec WHERE atom_id = ${atomId} ORDER BY chunk_no ASC
   `;
-  return rows.map(mapFullRow);
+  return rows.map(r => ({
+    chunkNo: Number(r.chunk_no),
+    gen: Number(r.gen),
+    kind: r.kind,
+    pathKey: r.path_key,
+    contentHash: toUint8Copy(r.content_hash),
+    inputHash: toUint8Copy(r.input_hash),
+  }));
 }
 
 export async function vecMetaPg(pg: TransactionSQL): Promise<VecConfigState> {
@@ -124,119 +142,201 @@ export async function vecSetModelPg(pg: TransactionSQL, model: VecModelState | n
   return { gen: nextGen, seq };
 }
 
+/**
+ * SM6 (Format 19): compact <= 6 RTT write under `STORE_WRITE_LOCK`.
+ * Uses preloaded `(vecDim, vecGen)` (0 RTTs for off/gen/dim checks), one combined probe SELECT
+ * (queue token + atom place + `vec_state`, NO `doc`), lean diff read (NO `vec` blob), optional
+ * delete-before-insert, and one combined multi-CTE commit (`atom_vec` insert + `vec_seq` bump +
+ * `vec_state` upsert + `vec_queue` delete).
+ */
 export async function vecWriteAtomPg(
   host: PgVecHost,
   pg: TransactionSQL,
+  preload: PgVecPreload,
   input: VecWriteAtomInput,
   atomId: Id,
 ): Promise<VecWriteAtomResult> {
-  const model = parseVecModelState(await storeGet(pg, VEC_STORE_KEYS.model));
-  if (model === null) return { ok: false, reason: "off" };
-
-  const currentGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  if (preload.vecDim === null) return { ok: false, reason: "off" };
+  const currentGen = preload.vecGen ?? 0;
   if (currentGen !== input.gen) return { ok: false, reason: "gen_mismatch" };
 
-  // Validate every vector byte length against the active model's dim inside STORE_WRITE_LOCK.
-  const expectedBytes = model.dim + 4;
+  const expectedBytes = preload.vecDim + 4;
   for (const row of input.rows) {
     if (row.vec.byteLength !== expectedBytes) {
       return { ok: false, reason: "dim_mismatch" };
     }
   }
 
-  // Required token check prevents a slow backfill read from overwriting a newer fresh save.
-  const [qRow] = await pg<{ token: string }[]>`SELECT token FROM vec_queue WHERE atom_id = ${atomId}`;
-  if (!qRow || qRow.token !== input.token) {
+  // RTT 1: queue token + atom place/type/urn (no `doc`) + current `vec_state` in one query.
+  const [probe] = await pg<{
+    q_token: string | null;
+    a_id: string | null;
+    a_path: string | null;
+    a_type: string | null;
+    a_urn: string | null;
+    s_gen: number | null;
+    s_rows: number | null;
+  }[]>`
+    SELECT
+      (SELECT token FROM vec_queue WHERE atom_id = ${atomId}) AS q_token,
+      a.id AS a_id,
+      a.path AS a_path,
+      a.type AS a_type,
+      a.urn AS a_urn,
+      s.gen AS s_gen,
+      s.rows AS s_rows
+    FROM (SELECT ${atomId}::text AS id) k
+    LEFT JOIN atom a ON a.id = k.id
+    LEFT JOIN vec_state s ON s.atom_id = k.id
+  `;
+  if (!probe || probe.q_token !== input.token) {
     return { ok: false, reason: "stale_token" };
   }
 
-  const atomRow = await host.getAtom(pg, atomId);
-  const eligible =
-    atomRow !== null &&
-    (await host.indexed(pg, atomRow.path, atomRow.urn)) &&
-    (input.rows.length === 0 || (await host.searchPathsOf(pg, atomRow.type)).length > 0);
+  let eligible = probe.a_id !== null && probe.a_path !== null && probe.a_type !== null;
+  if (eligible) {
+    const unindexed = await host.loadUnindexedPaths(pg);
+    eligible = isIndexedFromPaths(unindexed, probe.a_path!, probe.a_urn);
+  }
+  if (eligible && input.rows.length > 0) {
+    eligible = (await host.searchPathsOf(pg, probe.a_type!)).length > 0;
+  }
   if (!eligible) {
-    const [hadVec] = await pg<{ n: number }[]>`SELECT 1 AS n FROM atom_vec WHERE atom_id = ${atomId} LIMIT 1`;
-    const [hadLiveState] = await pg<{ n: number }[]>`SELECT 1 AS n FROM vec_state WHERE atom_id = ${atomId} AND rows > 0`;
-    if (hadVec !== undefined || hadLiveState !== undefined) {
-      await pg`DELETE FROM atom_vec WHERE atom_id = ${atomId}`;
-      const seq = await nextSeq(pg);
-      await pg`
-        INSERT INTO vec_state (atom_id, seq, gen, rows)
-        VALUES (${atomId}, ${seq}, ${currentGen}, 0)
-        ON CONFLICT (atom_id) DO UPDATE SET seq = EXCLUDED.seq, gen = EXCLUDED.gen, rows = 0
-      `;
-    }
-    await pg`DELETE FROM vec_queue WHERE atom_id = ${atomId} AND token = ${input.token}`;
+    // One combined CTE cleans up stale `atom_vec`, bumps `vec_state(rows=0, seq)`, and deletes `vec_queue`.
+    await pg`
+      WITH
+        del_v AS (DELETE FROM atom_vec WHERE atom_id = ${atomId} RETURNING 1),
+        had_live AS (SELECT 1 FROM vec_state WHERE atom_id = ${atomId} AND rows > 0),
+        needs_bump AS (SELECT 1 WHERE EXISTS (SELECT 1 FROM del_v) OR EXISTS (SELECT 1 FROM had_live)),
+        cur AS (
+          SELECT GREATEST(
+            COALESCE((SELECT value::bigint FROM store WHERE name = ${VEC_STORE_KEYS.seq}), 0),
+            COALESCE((SELECT max(seq) FROM vec_state), 0)
+          ) + 1 AS next_seq
+          FROM needs_bump
+        ),
+        bump AS (
+          INSERT INTO store (name, value)
+          SELECT ${VEC_STORE_KEYS.seq}, next_seq::text FROM cur
+          ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+        ),
+        st AS (
+          INSERT INTO vec_state (atom_id, seq, gen, rows)
+          SELECT ${atomId}, next_seq, ${currentGen}, 0 FROM cur
+          ON CONFLICT (atom_id) DO UPDATE SET seq = EXCLUDED.seq, gen = EXCLUDED.gen, rows = 0
+        )
+      DELETE FROM vec_queue WHERE atom_id = ${atomId} AND token = ${input.token}
+    `;
     return { ok: false, reason: "ineligible" };
   }
 
   validateVecRowBatch(input.rows);
-  const existing = await readAtomRowsForId(pg, atomId);
+  // RTT 2: read existing rows without `vec` blob or offsets.
+  const existing = await readDiffRowsForId(pg, atomId);
   const { toDelete, toInsert } = diffVecAtomRows(existing, input.rows, input.gen);
-  const [stateRow] = await pg<{ seq: string | number; gen: number; rows: number }[]>`
-    SELECT seq, gen, rows FROM vec_state WHERE atom_id = ${atomId}
-  `;
-  const stateMatches = stateRow !== undefined && Number(stateRow.gen) === input.gen && Number(stateRow.rows) === input.rows.length;
+  const stateMatches = probe.s_gen !== null && probe.s_rows !== null && Number(probe.s_gen) === input.gen && Number(probe.s_rows) === input.rows.length;
 
-  let nextSeqVal: number | null = null;
-  if (toDelete.length > 0 || toInsert.length > 0 || !stateMatches) {
-    if (toDelete.length > 0) {
-      const delChunks = toDelete.map(r => r.chunkNo);
-      await pg`DELETE FROM atom_vec WHERE atom_id = ${atomId} AND chunk_no = ANY(${pg.array(delChunks, "INT4")})`;
-    }
-    if (toInsert.length > 0) {
-      // Single multi-row INSERT RTT inside STORE_WRITE_LOCK (zero per-passage round trips).
-      const payload = toInsert.map(row => ({
-        chunk_no: row.chunkNo,
-        kind: row.kind,
-        path_key: row.pathKey,
-        start_u16: row.startU16,
-        end_u16: row.endU16,
-        heading_u16: row.headingU16,
-        vec_hex: bytesToHex(row.vec),
-        content_hex: bytesToHex(row.contentHash),
-        input_hex: bytesToHex(row.inputHash),
-      }));
-      await pg`
-        INSERT INTO atom_vec (atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash)
-        SELECT
-          ${atomId},
-          x.chunk_no,
-          ${input.gen},
-          x.kind,
-          x.path_key,
-          x.start_u16,
-          x.end_u16,
-          x.heading_u16,
-          decode(x.vec_hex, 'hex'),
-          decode(x.content_hex, 'hex'),
-          decode(x.input_hex, 'hex')
-        FROM jsonb_to_recordset(CAST(${JSON.stringify(payload)} AS text)::jsonb) AS x(
-          chunk_no integer,
-          kind text,
-          path_key text,
-          start_u16 integer,
-          end_u16 integer,
-          heading_u16 integer,
-          vec_hex text,
-          content_hex text,
-          input_hex text
-        )
-      `;
-    }
-    nextSeqVal = await nextSeq(pg);
-    await pg`
-      INSERT INTO vec_state (atom_id, seq, gen, rows)
-      VALUES (${atomId}, ${nextSeqVal}, ${input.gen}, ${input.rows.length})
-      ON CONFLICT (atom_id) DO UPDATE SET seq = EXCLUDED.seq, gen = EXCLUDED.gen, rows = EXCLUDED.rows
-    `;
+  if (toDelete.length === 0 && toInsert.length === 0 && stateMatches) {
+    await pg`DELETE FROM vec_queue WHERE atom_id = ${atomId} AND token = ${input.token}`;
+    return { ok: true, seq: null, written: 0, deleted: 0, rows: input.rows.length };
   }
 
-  await pg`DELETE FROM vec_queue WHERE atom_id = ${atomId} AND token = ${input.token}`;
+  // Delete before insert so shifted `chunk_no` or bumped `gen` never collides on PK or `(atom_id, kind, input_hash)`.
+  if (toDelete.length > 0) {
+    const delChunks = toDelete.map(r => r.chunkNo);
+    await pg`DELETE FROM atom_vec WHERE atom_id = ${atomId} AND chunk_no = ANY(${pg.array(delChunks, "INT4")})`;
+  }
+
+  // Final single RTT: multi-row insert (if any) + `vec_seq` bump + `vec_state` upsert + `vec_queue` delete.
+  const payload = toInsert.map(row => ({
+    chunk_no: row.chunkNo,
+    kind: row.kind,
+    path_key: row.pathKey,
+    start_u16: row.startU16,
+    end_u16: row.endU16,
+    heading_u16: row.headingU16,
+    vec_hex: bytesToHex(row.vec),
+    content_hex: bytesToHex(row.contentHash),
+    input_hex: bytesToHex(row.inputHash),
+  }));
+  const [seqRow] =
+    toInsert.length > 0
+      ? await pg<{ next_seq: string | number }[]>`
+          WITH
+            ins AS (
+              INSERT INTO atom_vec (atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash)
+              SELECT
+                ${atomId},
+                x.chunk_no,
+                ${input.gen},
+                x.kind,
+                x.path_key,
+                x.start_u16,
+                x.end_u16,
+                x.heading_u16,
+                decode(x.vec_hex, 'hex'),
+                decode(x.content_hex, 'hex'),
+                decode(x.input_hex, 'hex')
+              FROM jsonb_to_recordset(CAST(${JSON.stringify(payload)} AS text)::jsonb) AS x(
+                chunk_no integer,
+                kind text,
+                path_key text,
+                start_u16 integer,
+                end_u16 integer,
+                heading_u16 integer,
+                vec_hex text,
+                content_hex text,
+                input_hex text
+              )
+            ),
+            cur AS (
+              SELECT GREATEST(
+                COALESCE((SELECT value::bigint FROM store WHERE name = ${VEC_STORE_KEYS.seq}), 0),
+                COALESCE((SELECT max(seq) FROM vec_state), 0)
+              ) + 1 AS next_seq
+            ),
+            bump AS (
+              INSERT INTO store (name, value)
+              SELECT ${VEC_STORE_KEYS.seq}, next_seq::text FROM cur
+              ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+            ),
+            st AS (
+              INSERT INTO vec_state (atom_id, seq, gen, rows)
+              SELECT ${atomId}, next_seq, ${input.gen}, ${input.rows.length} FROM cur
+              ON CONFLICT (atom_id) DO UPDATE SET seq = EXCLUDED.seq, gen = EXCLUDED.gen, rows = EXCLUDED.rows
+            ),
+            dq AS (
+              DELETE FROM vec_queue WHERE atom_id = ${atomId} AND token = ${input.token}
+            )
+          SELECT next_seq FROM cur
+        `
+      : await pg<{ next_seq: string | number }[]>`
+          WITH
+            cur AS (
+              SELECT GREATEST(
+                COALESCE((SELECT value::bigint FROM store WHERE name = ${VEC_STORE_KEYS.seq}), 0),
+                COALESCE((SELECT max(seq) FROM vec_state), 0)
+              ) + 1 AS next_seq
+            ),
+            bump AS (
+              INSERT INTO store (name, value)
+              SELECT ${VEC_STORE_KEYS.seq}, next_seq::text FROM cur
+              ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+            ),
+            st AS (
+              INSERT INTO vec_state (atom_id, seq, gen, rows)
+              SELECT ${atomId}, next_seq, ${input.gen}, ${input.rows.length} FROM cur
+              ON CONFLICT (atom_id) DO UPDATE SET seq = EXCLUDED.seq, gen = EXCLUDED.gen, rows = EXCLUDED.rows
+            ),
+            dq AS (
+              DELETE FROM vec_queue WHERE atom_id = ${atomId} AND token = ${input.token}
+            )
+          SELECT next_seq FROM cur
+        `;
+
   return {
     ok: true,
-    seq: nextSeqVal,
+    seq: Number(seqRow!.next_seq),
     written: toInsert.length,
     deleted: toDelete.length,
     rows: input.rows.length,
@@ -339,12 +439,20 @@ export async function vecDrainOldGenPg(
   return { deleted: batch.length, more };
 }
 
+/** Clamps `maxSeq` to the live `vec_seq` so `vec_floor` can never advance past it and cause reload loops. */
 export async function vecPruneFloorPg(
   pg: TransactionSQL,
   maxSeq: number,
   limit = VEC_DRAIN_LIMIT,
 ): Promise<{ pruned: number; floor: number }> {
-  const upper = Math.max(0, Math.floor(maxSeq));
+  const [liveRow] = await pg<{ live_seq: string | number }[]>`
+    SELECT GREATEST(
+      COALESCE((SELECT value::bigint FROM store WHERE name = ${VEC_STORE_KEYS.seq}), 0),
+      COALESCE((SELECT max(seq) FROM vec_state), 0)
+    ) AS live_seq
+  `;
+  const liveSeq = Number(liveRow?.live_seq ?? 0);
+  const upper = Math.min(Math.max(0, Math.floor(maxSeq)), liveSeq);
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);
   const oldFloor = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.floor));
   const rows = await pg<{ atom_id: string; seq: string | number }[]>`
@@ -412,31 +520,38 @@ export async function vecFailQueuePg(
 
 /**
  * SM8b: bounded backfill that ONLY fills `vec_queue` inside one transaction and advances
- * `store['vec_fill_after']` atomically. Uses each atom's own `updated_at` with `ON CONFLICT DO NOTHING`
- * so fresh saves keep priority and are never overwritten. Deletes `vec_fill_after` when finished
- * (`null` = finished, `""` = start from beginning).
+ * `store['vec_fill_after']` atomically. Resolves kept-out folder paths ONCE and `searchPathsOf`
+ * ONCE per distinct type so 500 notes of 1 type stay well under ~12 SQL statements.
  */
 export async function vecAdvanceBackfillPg(
   host: PgVecHost,
   pg: TransactionSQL,
+  preload: PgVecPreload,
   limit = VEC_BACKFILL_BATCH,
 ): Promise<VecBackfillResult> {
-  const model = parseVecModelState(await storeGet(pg, VEC_STORE_KEYS.model));
-  if (model === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
+  if (preload.vecDim === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
   const cursor = await storeGet(pg, VEC_STORE_KEYS.fillAfter);
   if (cursor === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
 
-  const currentGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  const currentGen = preload.vecGen ?? 0;
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_BACKFILL_BATCH);
   const rows = await pg<{ id: string; path: string; type: string; urn: string | null; updated_at: string }[]>`
     SELECT id, path, type, urn, updated_at FROM atom WHERE id > ${cursor} ORDER BY id ASC LIMIT ${cap}
   `;
 
+  const unindexed = rows.length > 0 ? await host.loadUnindexedPaths(pg) : null;
+  const searchableByType = new Map<string, boolean>();
   const eligibleIds: string[] = [];
   const eligibleAts: number[] = [];
   const eligibleTokens: string[] = [];
   for (const r of rows) {
-    if (!(await host.indexed(pg, r.path, r.urn)) || (await host.searchPathsOf(pg, r.type)).length === 0) continue;
+    if (!isIndexedFromPaths(unindexed!, r.path, r.urn)) continue;
+    let searchable = searchableByType.get(r.type);
+    if (searchable === undefined) {
+      searchable = (await host.searchPathsOf(pg, r.type)).length > 0;
+      searchableByType.set(r.type, searchable);
+    }
+    if (!searchable) continue;
     const ms = Date.parse(r.updated_at);
     eligibleIds.push(r.id);
     eligibleAts.push(Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0);
@@ -469,7 +584,7 @@ export async function vecAdvanceBackfillPg(
   return { enqueued, scanned: rows.length, done: false, cursor: nextCursor };
 }
 
-/** Batched single-statement enqueue (caller only invokes when `ws.vecModelActive === true`). */
+/** Batched single-statement enqueue (caller only invokes when `ws.vecDim !== null`). */
 export async function vecEnqueueManyPg(pg: TransactionSQL, atomIds: readonly Id[], newId: () => Id): Promise<void> {
   if (atomIds.length === 0) return;
   const unique = [...new Set(atomIds)];
@@ -483,6 +598,34 @@ export async function vecEnqueueManyPg(pg: TransactionSQL, atomIds: readonly Id[
       FROM UNNEST(${pg.array(slice, "TEXT")}::text[], ${pg.array(tokens, "TEXT")}::text[]) AS u(id, tok)
       ON CONFLICT (atom_id) DO UPDATE SET
         updated_at = EXCLUDED.updated_at,
+        token = EXCLUDED.token,
+        attempts = 0,
+        retry_at = 0
+    `;
+  }
+}
+
+/**
+ * Type-sweep enqueue helper: always issues a NEW `token` (invalidating any in-flight write cut with
+ * old paths) while keeping `updated_at = GREATEST(existing, atom's own)` so swept atoms stay behind fresh saves.
+ */
+export async function vecEnqueueSweptPg(pg: TransactionSQL, items: readonly VecSweepItem[], newId: () => Id): Promise<void> {
+  if (items.length === 0) return;
+  for (let i = 0; i < items.length; i += 2_000) {
+    const slice = items.slice(i, i + 2_000);
+    const ids = slice.map(item => item.id);
+    const ats = slice.map(item => item.updatedAt);
+    const tokens = slice.map(() => newId());
+    await pg`
+      INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
+      SELECT u.id, u.at, u.tok, 0, 0
+      FROM UNNEST(
+        ${pg.array(ids, "TEXT")}::text[],
+        ${pg.array(ats, "INT8")}::bigint[],
+        ${pg.array(tokens, "TEXT")}::text[]
+      ) AS u(id, at, tok)
+      ON CONFLICT (atom_id) DO UPDATE SET
+        updated_at = GREATEST(vec_queue.updated_at, EXCLUDED.updated_at),
         token = EXCLUDED.token,
         attempts = 0,
         retry_at = 0

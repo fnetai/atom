@@ -19,6 +19,7 @@ import {
   type RawVecRow,
   type VecBackfillResult,
   type VecConfigState,
+  type VecDiffRow,
   type VecLoadRow,
   type VecModelState,
   type VecQueueItem,
@@ -26,13 +27,14 @@ import {
   type VecSliceCursor,
   type VecSlicePage,
   type VecStateRow,
+  type VecSweepItem,
   type VecWriteAtomInput,
   type VecWriteAtomResult,
 } from "../vec-store";
 
 export interface SqliteVecHost {
   readonly db: Database;
-  readonly getAtom: (id: Id) => { id: Id; path: string; type: string; urn: string | null } | null;
+  readonly getAtomPlace: (id: Id) => { id: Id; path: string; type: string; urn: string | null } | null;
   readonly indexed: (path: string, urn: string | null) => boolean;
   readonly searchPathsOf: (typeName: string) => readonly unknown[];
   readonly newId: () => Id;
@@ -77,14 +79,29 @@ function mapFullRow(r: RawVecRow): VecRowRecord {
   };
 }
 
-function readAtomRowsForId(db: Database, atomId: Id): VecRowRecord[] {
+function readDiffRowsForId(db: Database, atomId: Id): VecDiffRow[] {
+  type DiffRaw = {
+    chunk_no: number;
+    gen: number;
+    kind: "passage" | "question";
+    path_key: string;
+    content_hash: Uint8Array;
+    input_hash: Uint8Array;
+  };
   return db
-    .query<RawVecRow, [string]>(
-      `select atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash
+    .query<DiffRaw, [string]>(
+      `select chunk_no, gen, kind, path_key, content_hash, input_hash
        from atom_vec where atom_id = ?1 order by chunk_no asc`,
     )
     .all(atomId)
-    .map(mapFullRow);
+    .map(r => ({
+      chunkNo: r.chunk_no,
+      gen: r.gen,
+      kind: r.kind,
+      pathKey: r.path_key,
+      contentHash: toUint8Copy(r.content_hash),
+      inputHash: toUint8Copy(r.input_hash),
+    }));
 }
 
 export function vecMetaSqlite(host: SqliteVecHost): VecConfigState {
@@ -137,7 +154,7 @@ export function vecWriteAtomSqlite(host: SqliteVecHost, input: VecWriteAtomInput
     return { ok: false, reason: "stale_token" };
   }
 
-  const atomRow = host.getAtom(atomId);
+  const atomRow = host.getAtomPlace(atomId);
   const eligible =
     atomRow !== null &&
     host.indexed(atomRow.path, atomRow.urn) &&
@@ -159,7 +176,7 @@ export function vecWriteAtomSqlite(host: SqliteVecHost, input: VecWriteAtomInput
   }
 
   validateVecRowBatch(input.rows);
-  const existing = readAtomRowsForId(db, atomId);
+  const existing = readDiffRowsForId(db, atomId);
   const { toDelete, toInsert } = diffVecAtomRows(existing, input.rows, input.gen);
   const stateRow = db
     .query<{ seq: number; gen: number; rows: number }, [string]>(`select seq, gen, rows from vec_state where atom_id = ?1`)
@@ -304,7 +321,9 @@ export function vecDrainOldGenSqlite(host: SqliteVecHost, currentGen: number, li
 
 export function vecPruneFloorSqlite(host: SqliteVecHost, maxSeq: number, limit = VEC_DRAIN_LIMIT): { pruned: number; floor: number } {
   const db = host.db;
-  const upper = Math.max(0, Math.floor(maxSeq));
+  const maxRow = db.query<{ n: number | null }, []>(`select max(seq) as n from vec_state`).get();
+  const liveSeq = Math.max(parseVecCounter(storeGet(db, VEC_STORE_KEYS.seq)), maxRow?.n ?? 0);
+  const upper = Math.min(Math.max(0, Math.floor(maxSeq)), liveSeq);
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);
   const oldFloor = parseVecCounter(storeGet(db, VEC_STORE_KEYS.floor));
   const rows = db
@@ -431,6 +450,28 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
   );
   for (const aid of new Set(atomIds)) {
     up.run(aid, nowMs, host.newId());
+  }
+}
+
+/**
+ * Type-sweep enqueue helper: always issues a NEW `token` (invalidating any in-flight write cut with
+ * old paths) while keeping `updated_at = max(existing, atom's own)` so swept atoms stay behind fresh saves.
+ */
+export function vecEnqueueSweptSqlite(host: SqliteVecHost, items: readonly VecSweepItem[]): void {
+  if (items.length === 0) return;
+  const db = host.db;
+  if (storeGet(db, VEC_STORE_KEYS.model) === null) return;
+  const up = db.query<unknown, [string, number, string]>(
+    `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
+     values (?1, ?2, ?3, 0, 0)
+     on conflict (atom_id) do update set
+       updated_at = max(vec_queue.updated_at, excluded.updated_at),
+       token = excluded.token,
+       attempts = 0,
+       retry_at = 0`,
+  );
+  for (const item of items) {
+    up.run(item.id, item.updatedAt, host.newId());
   }
 }
 

@@ -80,6 +80,7 @@ import {
   vecDrainOldGenSqlite,
   vecDropSubtreeSqlite,
   vecEnqueueManySqlite,
+  vecEnqueueSweptSqlite,
   vecFailQueueSqlite,
   vecMetaSqlite,
   vecPruneFloorSqlite,
@@ -1590,7 +1591,12 @@ export class SqliteKernel implements Kernel {
   #vecHost(): SqliteVecHost {
     return {
       db: this.#db,
-      getAtom: id => this.#get.get(id),
+      getAtomPlace: id =>
+        this.#db
+          .query<{ id: string; path: string; type: string; urn: string | null }, [string]>(
+            `select id, path, type, urn from atom where id = ?1`,
+          )
+          .get(id),
       indexed: (path, urn) => this.#indexed(path, urn),
       searchPathsOf: typeName => this.#searchPathsOf(typeName),
       newId,
@@ -1727,6 +1733,7 @@ export class SqliteKernel implements Kernel {
         readOp: fn => this.#readOp(undefined, fn),
         writeOp: fn => this.#writeOp(undefined, fn),
         sweepPending: () => this.sweepPending(),
+        onSwept: items => vecEnqueueSweptSqlite(this.#vecHost(), items),
       },
       options,
     );
@@ -2136,7 +2143,6 @@ export class SqliteKernel implements Kernel {
     };
     const renamed = updated.name !== row.name;
     const typeChanged = updated.type !== row.type;
-    let isIndexedNow = false;
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
@@ -2166,11 +2172,9 @@ export class SqliteKernel implements Kernel {
           if (this.#indexed(s.path, s.urn) && this.#searchPathsOf(s.type).length > 0) this.#vecEnqueueSync(ws, s.id);
         }
       }
-      isIndexedNow = this.#indexed(row.path, urn);
     } else {
       this.#writeAtomRow(ws, { kind: "update", row: updated });
       const isIndexed = this.#indexed(row.path, urn);
-      isIndexedNow = isIndexed;
       if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) this.#indexName(ws, id, updated.name);
       // SR5: every revision-bumping write on an indexed (or formerly indexed) atom keeps `atom_text`
@@ -2183,10 +2187,10 @@ export class SqliteKernel implements Kernel {
       ) {
         this.#vecEnqueueSync(ws, id);
       }
-    }
-    if (wasIndexed && !isIndexedNow) {
-      const { lower: under, upper: over } = below(row.path);
-      this.#vecDropSubtreeSync(row.path, under, over);
+      if (wasIndexed && !isIndexed) {
+        const { lower: under, upper: over } = below(row.path);
+        this.#vecDropSubtreeSync(row.path, under, over);
+      }
     }
     if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(row.parent_id, updated.type, urn)) ws.typesTouched = true;
     // C2: what it was, where its name or its type is another now.

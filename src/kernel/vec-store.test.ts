@@ -464,6 +464,9 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
 
       expect(await t.kernel.vecPruneFloor(seqBeforeRemove + 3, 1)).toEqual({ pruned: 1, floor: seqBeforeRemove + 1 });
       expect(await t.kernel.vecPruneFloor(seqBeforeRemove + 3, 100)).toEqual({ pruned: 2, floor: seqBeforeRemove + 3 });
+      // Item #5: maxSeq above live vec_seq clamps to live vec_seq (never triggers infinite reload).
+      const liveSeq = (await t.kernel.vecMeta()).seq;
+      expect(await t.kernel.vecPruneFloor(liveSeq + 999_999, 100)).toEqual({ pruned: 0, floor: liveSeq });
       expect((await t.kernel.vecReadStateSince(0, 20)).map(s => s.atomId)).toEqual([keep.id]);
 
       const exportedKeys: string[] = [];
@@ -479,6 +482,56 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       expect(exportedKeys).not.toContain("atom_vec");
       expect(exportedKeys).not.toContain("vec_state");
       expect(exportedKeys).not.toContain("vec_queue");
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  test("Item #1: type definition search added/removed enqueues swept atoms with new token preserving max updated_at", async () => {
+    const t = await openTempSqlite();
+    try {
+      const types = await t.kernel.create({ parent_id: null, urn: "types", doc: { name: "Types", type: "atom.folder", system: true } });
+      const tDef = await t.kernel.create({
+        parent_id: types.id,
+        doc: { name: "memo", type: "atom.type", paths: [{ name: "text", type: "string", search: false }] },
+      });
+      const memo = await t.kernel.create({ parent_id: null, doc: { name: "M1", type: "memo", text: "searchable later" } });
+
+      const { gen } = await t.kernel.vecSetModel(makeModel());
+      expect((await t.kernel.vecAdvanceBackfill(500)).done).toBe(true);
+      expect((await t.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
+
+      // Adding `search: true` triggers word sweep -> enqueues `memo` into vec_queue with a new token.
+      await t.kernel.update(tDef.id, { doc: { name: "memo", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+      await t.kernel.sweep();
+      const q1 = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+      expect(q1.map(q => q.atomId)).toEqual([memo.id]);
+
+      const wrote = await t.kernel.vecWriteAtom({ atomId: memo.id, gen, token: q1[0]!.token, rows: [makeRow(0, "m1")] });
+      expect(wrote.ok).toBe(true);
+
+      // Removing last `search: true` path triggers sweep -> re-queues `memo` so vecWriteAtom drops old rows via ineligible.
+      await t.kernel.update(tDef.id, { doc: { name: "memo", type: "atom.type", paths: [{ name: "text", type: "string", search: false }] } });
+      await t.kernel.sweep();
+      const q2 = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+      expect(q2.map(q => q.atomId)).toEqual([memo.id]);
+      const seqBefore = (await t.kernel.vecMeta()).seq;
+      expect(await t.kernel.vecWriteAtom({ atomId: memo.id, gen, token: q2[0]!.token, rows: [makeRow(0, "m1")] })).toEqual({ ok: false, reason: "ineligible" });
+      expect((await t.kernel.vecReadAtomRows([memo.id], gen)).size).toBe(0);
+      expect(await t.kernel.vecReadStateSince(seqBefore, 10)).toEqual([{ atomId: memo.id, seq: seqBefore + 1, gen, rows: 0 }]);
+
+      // Swept atom already in queue gets a NEW token while keeping max(existing, atom's own) updated_at.
+      const futureMs = Date.now() + 500_000;
+      const rw = new Database(t.file);
+      rw.query(`insert into vec_queue (atom_id, updated_at, token, attempts, retry_at) values (?, ?, 'old-tok', 0, 0)`).run(memo.id, futureMs);
+      rw.close(true);
+      await t.kernel.update(tDef.id, { doc: { name: "memo", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+      await t.kernel.sweep();
+      const ro = new Database(t.file, { readonly: true });
+      const rowAfter = ro.query<{ token: string; updated_at: number }, [string]>(`select token, updated_at from vec_queue where atom_id = ?`).get(memo.id);
+      ro.close(true);
+      expect(rowAfter?.token).not.toBe("old-tok");
+      expect(rowAfter?.updated_at).toBe(futureMs);
     } finally {
       await t.cleanup();
     }

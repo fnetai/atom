@@ -4274,10 +4274,28 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         expect(deltas.every(d => d.rows === 0 && d.seq > seqBefore)).toBe(true);
         expect((await k.vecReadSlice(g1, null)).rows.map(r => r.atomId)).toEqual([keep.id]);
 
-        // Prune ONLY rows = 0 entries.
+        // Prune ONLY rows = 0 entries, and clamp maxSeq to live vec_seq (Item #5).
         const prune = await k.vecPruneFloor(seqBefore + 2, 100);
         expect(prune).toEqual({ pruned: 2, floor: seqBefore + 2 });
+        const liveSeq = (await k.vecMeta()).seq;
+        expect(await k.vecPruneFloor(liveSeq + 999_999, 100)).toEqual({ pruned: 0, floor: liveSeq });
         expect((await k.vecReadStateSince(0, 20)).map(s => s.atomId)).toEqual([keep.id]);
+
+        // Item #1: type without search -> note -> model on -> backfill done -> add search -> sweep queues note.
+        const typesRow = (await k.byUrn("types"))!;
+        const memoDef = await k.create({
+          parent_id: typesRow.id,
+          doc: { name: "pgmemo", type: "atom.type", paths: [{ name: "text", type: "string", search: false }] },
+        });
+        const memo = await k.create({ parent_id: null, doc: { name: "PGM1", type: "pgmemo", text: "later" } });
+        await k.vecSetModel(model("pg-sweep-model"));
+        expect((await k.vecAdvanceBackfill(500)).done).toBe(true);
+        // Drain any backfill entries for old notes so only sweep enqueue shows up.
+        await raw`DELETE FROM vec_queue`;
+        await k.update(memoDef.id, { doc: { name: "pgmemo", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+        await k.sweep();
+        const sweptQ = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+        expect(sweptQ.map(q => q.atomId)).toEqual([memo.id]);
 
         // Unique index on (atom_id, kind, input_hash) enforced without gen column.
         const [idxRow] = await raw<{ indexdef: string }[]>`
@@ -4288,7 +4306,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
 
         // Turn off keeps vec_gen monotonic and drains old rows.
         const { gen: gOff } = await k.vecSetModel(null);
-        expect(gOff).toBe(g1 + 1);
+        expect(gOff).toBeGreaterThan(g1);
         expect(await k.vecDrainOldGen(gOff, 100)).toEqual({ deleted: 1, more: false });
       } finally {
         await raw.close();

@@ -196,14 +196,6 @@ export function validateVecRowInput(row: VecRowInput): void {
   }
 }
 
-function hexOf(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    out += bytes[i]!.toString(16).padStart(2, "0");
-  }
-  return out;
-}
-
 /** Validates every row plus batch-level uniqueness of `chunk_no` and `(kind, input_hash)`. */
 export function validateVecRowBatch(rows: readonly VecRowInput[]): void {
   const seenChunks = new Set<number>();
@@ -214,7 +206,7 @@ export function validateVecRowBatch(rows: readonly VecRowInput[]): void {
       throw new Error(`Duplicate atom_vec chunk_no in batch: ${row.chunkNo}`);
     }
     seenChunks.add(row.chunkNo);
-    const inputKey = `${row.kind}:${hexOf(row.inputHash)}`;
+    const inputKey = `${row.kind}:${bytesToHex(row.inputHash)}`;
     if (seenInputs.has(inputKey)) {
       throw new Error(`Duplicate atom_vec (kind, input_hash) in batch for kind=${row.kind}`);
     }
@@ -329,17 +321,33 @@ export function toUint8Copy(value: Uint8Array | ArrayBufferView): Uint8Array {
   return Uint8Array.from(view);
 }
 
+/** Lean existing row read during `vecWriteAtom` diffing (omits `vec` blob and offset hints). */
+export interface VecDiffRow {
+  readonly chunkNo: number;
+  readonly gen: number;
+  readonly kind: PassageKind;
+  readonly pathKey: string;
+  readonly contentHash: Uint8Array;
+  readonly inputHash: Uint8Array;
+}
+
+/** Swept atom metadata handed from word sweep Phase 2 to `vec_queue` enqueue. */
+export interface VecSweepItem {
+  readonly id: Id;
+  readonly updatedAt: number;
+}
+
 /** Normalizes `atom_vec` row replacement order: returns exact rows to delete and rows to insert.
  * SM6: offsets (`start_u16`, `end_u16`, `heading_u16`) are hints only and are intentionally NOT
  * compared, so shifting earlier passages never rewrites unchanged rows.
  */
 export function diffVecAtomRows(
-  existing: readonly VecRowRecord[],
+  existing: readonly VecDiffRow[],
   next: readonly VecRowInput[],
   gen: number,
-): { toDelete: VecRowRecord[]; toInsert: VecRowInput[] } {
+): { toDelete: VecDiffRow[]; toInsert: VecRowInput[] } {
   const keptChunkNos = new Set<number>();
-  const toDelete: VecRowRecord[] = [];
+  const toDelete: VecDiffRow[] = [];
   const nextByChunk = new Map<number, VecRowInput>();
   for (const row of next) {
     nextByChunk.set(row.chunkNo, row);
