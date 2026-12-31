@@ -1458,16 +1458,14 @@ registerOpeningStoreHooks({
     reopenNoticeText = message;
     if (message === VIEW_GONE) {
       reopenFailed = null;
-      // C4, UX5: 403/404 on apps lookup is calm (info tone, no Try again) and steps up to the folder.
+      const who = me.value?.id ?? null;
+      if (who === null) return;
+      const visit = currentVisit();
       const curWay = way.value;
-      const parent = curWay.at(-1);
-      const nextWay = curWay.length > 0 ? curWay : levels.value?.mine ? [levels.value.mine] : [];
-      const targetId = parent?.id ?? (mineOnly.value ? (levels.value?.mine?.id ?? null) : null);
-      notice.value = { text: message, tone: "info" };
-      void import("./address-routes").then(m => {
-        const gone = failedAtomId !== undefined ? [addressOf({ place: "atoms", id: failedAtomId })] : [];
-        m.stepUpFromGone({ place: "atoms", id: targetId }, gone, message, nextWay);
-      });
+      const expectedTailId = curWay.at(-1)?.id ?? null;
+      const prevAncestors = failedAtomId !== undefined && expectedTailId === failedAtomId ? curWay.slice(0, -1) : curWay;
+      const gone = failedAtomId !== undefined ? [addressOf({ place: "atoms", id: failedAtomId })] : [];
+      void import("./live-sync").then(m => m.stepUpToNearestSurviving(prevAncestors, who, visit, gone, expectedTailId));
       return;
     }
     if (failedAtomId !== undefined && (opened.value === null || opened.value.atom.id !== failedAtomId)) {

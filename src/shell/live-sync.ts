@@ -79,6 +79,47 @@ export async function nearestSurviving(
   return { found: null, deadIds };
 }
 
+/**
+ * LV7: resolves the nearest surviving readable ancestor from `ancestors` and steps up cleanly,
+ * recording skipped dead ancestors in `gone` and honoring Focus and `"unreachable"` fallback.
+ */
+export async function stepUpToNearestSurviving(
+  ancestors: readonly AtomSeen[],
+  who: string,
+  visit: number,
+  initialGone: readonly string[],
+  expectedTailId?: string | null,
+): Promise<void> {
+  const stale = () =>
+    me.value?.id !== who ||
+    currentVisit() !== visit ||
+    (expectedTailId !== undefined && (way.value.at(-1)?.id ?? null) !== expectedTailId);
+  if (stale()) return;
+  const res = await nearestSurviving(ancestors, who);
+  if (stale()) return;
+  if (res === "unreachable") {
+    const activeFocus = focusOn.value;
+    const focusIdx = activeFocus !== null ? ancestors.findIndex(a => a.id === activeFocus.id) : -1;
+    if (focusIdx >= 0 && activeFocus !== null) {
+      stepUpFromGone({ place: "atoms", id: activeFocus.id }, initialGone, VIEW_GONE, ancestors.slice(0, focusIdx + 1));
+      rememberPendingWayRetry(activeFocus.id);
+    } else {
+      const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
+      stepUpFromGone({ place: "atoms", id: null }, initialGone, VIEW_GONE, fallbackWay);
+    }
+    return;
+  }
+  const gonePaths = [...initialGone, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
+  if (res.found !== null) {
+    stepUpFromGoneWithFocus({ place: "atoms", id: res.found.at(-1)!.id }, gonePaths, res.found);
+  } else {
+    await firstLevel(true);
+    if (stale()) return;
+    const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
+    stepUpFromGoneWithFocus({ place: "atoms", id: null }, gonePaths, fallbackWay);
+  }
+}
+
 /** Handles global `apps` refresh (Home & shared cache for next ⌘K open; open ⌘K freezes its own snapshot, LV6). */
 function refreshApps(who: string): void {
   scheduleRefresh("apps", async () => {

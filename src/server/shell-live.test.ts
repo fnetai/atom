@@ -16,7 +16,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, withoutLiveNews, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -1989,13 +1989,29 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         source: `(() => {
           window.__origFetch = window.fetch.bind(window);
           window.__errStatus = 0;
+          window.__holdStand = false;
+          window.__heldStandCount = 0;
+          window.__openFile404Count = 0;
+          window.__standWaiters = [];
+          window.__releaseStand = () => {
+            window.__holdStand = false;
+            for (const fn of window.__standWaiters.splice(0)) fn();
+          };
           window.fetch = async (input, init) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
             if (window.__errStatus && url.includes("/api/v1/atoms/${errFolder}/children")) {
               const st = window.__errStatus;
               return new Response(JSON.stringify({ error: st === 403 ? "permission.denied" : "atom.missing" }), { status: st, headers: { "content-type": "application/json" } });
             }
-            return window.__origFetch(input, init);
+            if (window.__holdStand && url.includes("/api/v1/atoms/${standFolder}")) {
+              window.__heldStandCount++;
+              await new Promise(resolve => window.__standWaiters.push(resolve));
+            }
+            const res = await window.__origFetch(input, init);
+            if (url.includes("/api/v1/atoms/${openFile}") && res.status === 404) {
+              window.__openFile404Count++;
+            }
+            return res;
           };
         })()`,
       });
@@ -2060,7 +2076,21 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting StandBox");
       expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
+      await p5.evaluate(`window.__holdStand = true; window.__heldStandCount = 0; window.__openFile404Count = 0; window.__standWaiters = [];`);
       await p5.evaluate(`history.back();`);
+      await waitFor(
+        () => p5.evaluate<boolean>(`window.__openFile404Count >= 1 && window.__heldStandCount >= 1`),
+        Boolean,
+        5000,
+        `openFile 404 completed while standFolder held (topId=${topId}, standFolder=${standFolder}, openFile=${openFile})`,
+      );
+      await p5.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      const midGoneFolder = await p5.evaluate<{ path: string; banner: string }>(`({
+        path: location.pathname,
+        banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+      })`);
+      expect(midGoneFolder.path === `/atoms/${standFolder}` && midGoneFolder.banner === VIEW_GONE).toBe(false);
+      await p5.evaluate(`window.__releaseStand();`);
       const afterGoneFolder = await waitFor(
         () =>
           p5.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean }>(`({
@@ -2071,7 +2101,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           })`),
         s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
         5000,
-        "stepped up from deleted standing folder with VIEW_GONE",
+        `stepped up from deleted standing folder with VIEW_GONE (topId=${topId}, standFolder=${standFolder}, openFile=${openFile})`,
       );
       expect(afterGoneFolder.activeTag).not.toBe("BODY");
       expect(afterGoneFolder.hasRetry).toBe(false);
@@ -2096,6 +2126,58 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p5.close();
     }
   }, 90_000);
+
+  test("LV7: onReopenFailed with VIEW_GONE steps up to nearest surviving ancestor when standing folder is also gone", async () => {
+    const user = await makeTestUser("lv7-reopen-gone");
+    const p = await openChrome(chrome!);
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "reopen-top", type: "atom.folder" } })).body.id as Id;
+    const standFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "StandGone", type: "atom.folder" } })).body.id as Id;
+    const openFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: standFolder, doc: { name: "OpenDoc.md", type: "atom.file.markdown", text: "open\n" } })).body.id as Id;
+    try {
+      await withoutLiveNews(p);
+      await resize(p, 1280, 800, false);
+      await p.go(`${origin}/`);
+      await showPasswordSignIn(p);
+      await p.evaluate(`(() => {
+        const n = document.querySelector('input[name="name"]');
+        const pw = document.querySelector('input[name="password"]');
+        n.value = ${JSON.stringify(user.creds.name)};
+        pw.value = ${JSON.stringify(user.creds.password)};
+        document.querySelector('form').requestSubmit();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.shell'))`), Boolean, 5000, "signed-in shell");
+      await p.go(`${origin}/atoms/${standFolder}`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("OpenDoc.md") === true`),
+        Boolean,
+        5000,
+        "OpenDoc visible",
+      );
+
+      // Delete the standing folder with no live WebSocket updates so only onReopenFailed(VIEW_GONE) runs when opening OpenDoc.md.
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${openFile}"]')`)).toBe(true);
+
+      const after = await waitFor(
+        () =>
+          p.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean }>(`({
+            path: location.pathname,
+            banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+            activeTag: document.activeElement?.tagName ?? "",
+            hasRetry: [...document.querySelectorAll(".explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+          })`),
+        s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
+        5000,
+        `onReopenFailed stepped up to surviving ancestor (topId=${topId}, standFolder=${standFolder}, openFile=${openFile})`,
+      );
+      expect(after.activeTag).not.toBe("BODY");
+      expect(after.hasRetry).toBe(false);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p.close();
+    }
+  }, 60_000);
 
   /** Evaluates an expression inside the shown embedded app iframe. */
   async function evalInEditFrame<T>(p: Page, expression: string): Promise<T> {
