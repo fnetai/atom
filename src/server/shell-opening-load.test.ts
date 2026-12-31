@@ -101,7 +101,7 @@ function makeFakeBundle() {
       cancelOpenings: () => calls.push("cancel"),
       closeOpened: () => calls.push("close"),
       showNonFileOpening: (_a, k) => calls.push(`nonFile:${k}`),
-      requestWalkOpening: () => calls.push("walk"),
+      requestWalkOpening: (_a, _imm) => calls.push("walk"),
       requestExplicitOpening: async () => { calls.push("explicit"); return null; },
       requestLiveReloadOpening: async () => { calls.push("reload"); return true; },
     },
@@ -413,5 +413,78 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     gate2.resolve(b2);
     await new Promise(r => setTimeout(r, 20));
     expect(walked).toEqual([atomB.id]);
+  });
+
+  test("cold explicit Edit is kept when automatic same-atom walk arrives, and walk+walk keeps immediate", async () => {
+    const atomA = { id: "atom-a", name: "Note.md", type: "atom.file.markdown" };
+
+    // Case 1: cold Edit on A followed by automatic walk for A -> both reach the owner in order (explicit, then walk).
+    const gate1 = deferred<Bundle>();
+    const { bundle: b1, calls: c1 } = makeFakeBundle();
+    void openingLoad.loadOpening({ silent: true, loader: () => gate1.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestFocusEditFrame(atomA.id);
+    const editA = openingLoad.requestExplicitOpening(atomA, "edit");
+    openingLoad.requestWalkOpening(atomA, true);
+    gate1.resolve(b1);
+    expect(await editA).toBeNull();
+    await new Promise(r => setTimeout(r, 20));
+    expect(c1.indexOf("explicit")).toBeGreaterThan(-1);
+    expect(c1.indexOf("walk")).toBeGreaterThan(c1.indexOf("explicit"));
+
+    // Case 2: walk(A, immediate=true) then walk(A, immediate=false) -> only one walk with immediate=true.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const gate2 = deferred<Bundle>();
+    const walkCalls: Array<{ id: string; imm: boolean }> = [];
+    const { bundle: b2 } = makeFakeBundle();
+    b2.opening.requestWalkOpening = (a: unknown, imm: boolean) => walkCalls.push({ id: (a as { id: string }).id, imm });
+    void openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestWalkOpening(atomA, true);
+    openingLoad.requestWalkOpening(atomA, false);
+    gate2.resolve(b2);
+    await new Promise(r => setTimeout(r, 20));
+    expect(walkCalls).toEqual([{ id: atomA.id, imm: true }]);
+
+    // Case 3: walk(A, immediate=false) then walk(A, immediate=true) -> only one walk with immediate=true.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const gate3 = deferred<Bundle>();
+    const walkCalls3: Array<{ id: string; imm: boolean }> = [];
+    const { bundle: b3 } = makeFakeBundle();
+    b3.opening.requestWalkOpening = (a: unknown, imm: boolean) => walkCalls3.push({ id: (a as { id: string }).id, imm });
+    void openingLoad.loadOpening({ silent: true, loader: () => gate3.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestWalkOpening(atomA, false);
+    openingLoad.requestWalkOpening(atomA, true);
+    gate3.resolve(b3);
+    await new Promise(r => setTimeout(r, 20));
+    expect(walkCalls3).toEqual([{ id: atomA.id, imm: true }]);
+  });
+
+  test("cold explicit chunk failure sets inline failed pane and still returns error text", async () => {
+    const atomA = { id: "atom-a", name: "Note.md", type: "atom.file.markdown" };
+    const panes: PaneLike[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    const gate = deferred<Bundle>();
+    const silentLoad = openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
+    const origFetch = globalThis.fetch;
+    let errText: string | null = null;
+    globalThis.fetch = (async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
+    try {
+      const p = openingLoad.requestExplicitOpening(atomA, "edit");
+      gate.reject(new TypeError("offline"));
+      await silentLoad;
+      errText = await p;
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    expect(errText).toBe("Something didn’t load. Try again.");
+    expect(panes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
   });
 });

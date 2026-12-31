@@ -57,7 +57,13 @@ let pendingEditFocus: { atomId: string; origin?: Element | null } | null = null;
 let coldPane: OpeningPaneState = IDLE_PANE;
 const coldAtoms = new Map<string, AtomSeen>();
 let coldWaitTimer: ReturnType<typeof setTimeout> | null = null;
-let coldRequest: { atomId: string; openGen: number } | null = null;
+let coldRequest: {
+  atomId: string;
+  kind: "walk" | "explicit";
+  immediate: boolean;
+  keepReopenNotice: boolean;
+  openGen: number;
+} | null = null;
 
 function sameColdPane(a: OpeningPaneState, b: OpeningPaneState): boolean {
   if (a === b) return true;
@@ -348,17 +354,36 @@ export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReope
     loaded.opening.requestWalkOpening(atom, immediate, keepReopenNotice);
     return;
   }
+  // Same-atom walk behind a standing cold explicit: keep both in order so the owner's hold rule preserves Edit.
+  if (coldRequest !== null && coldRequest.kind === "explicit" && coldRequest.atomId === atom.id) {
+    const press = captureOpeningPress(true);
+    void loadOpening({ press }).then(res => {
+      if (!press.still()) return;
+      if ("opening" in res) {
+        syncPendingInto(res, true);
+        res.opening.requestWalkOpening(atom, immediate, keepReopenNotice);
+      }
+    });
+    return;
+  }
+  // Repeated walk for the same atom: merge `immediate` / `keepReopenNotice` without restarting the wait timer.
+  if (coldRequest !== null && coldRequest.kind === "walk" && coldRequest.atomId === atom.id) {
+    coldRequest.immediate = coldRequest.immediate || immediate;
+    coldRequest.keepReopenNotice = coldRequest.keepReopenNotice || keepReopenNotice;
+    return;
+  }
   openGen++;
   const press = captureOpeningPress(true);
-  coldRequest = { atomId: atom.id, openGen: press.openGen };
+  const req = { atomId: atom.id, kind: "walk" as const, immediate, keepReopenNotice, openGen: press.openGen };
+  coldRequest = req;
   startColdWaitTimer(atom, press);
   void loadOpening({ press }).then(res => {
     if (!press.still()) return;
-    if (coldRequest?.openGen === press.openGen) coldRequest = null;
+    if (coldRequest === req) coldRequest = null;
     clearColdWaitTimer();
     if ("opening" in res) {
       syncPendingInto(res, true);
-      res.opening.requestWalkOpening(atom, immediate, keepReopenNotice);
+      res.opening.requestWalkOpening(atom, req.immediate, req.keepReopenNotice);
     } else if ("failed" in res) {
       setColdPane({ kind: "failed", atomId: atom.id, message: res.failed.text }, atom);
     } else if ("updated" in res && coldPane.kind === "waiting") {
@@ -382,21 +407,23 @@ export function requestExplicitOpening(
   }
   openGen++;
   const press = captureOpeningPress(true);
-  coldRequest = { atomId: atom.id, openGen: press.openGen };
+  const req = { atomId: atom.id, kind: "explicit" as const, immediate: true, keepReopenNotice: false, openGen: press.openGen };
+  coldRequest = req;
   startColdWaitTimer(atom, press);
   return loadOpening({ press }).then(res => {
     if (!press.still()) return null;
-    if (coldRequest?.openGen === press.openGen) coldRequest = null;
+    if (coldRequest === req) coldRequest = null;
     clearColdWaitTimer();
     if ("opening" in res) {
       syncPendingInto(res, true);
       return res.opening.requestExplicitOpening(atom, mode, explicitApp, consent, initialCaret);
     }
-    if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
     if ("failed" in res) {
       pendingEditFocus = null;
+      setColdPane({ kind: "failed", atomId: atom.id, message: res.failed.text }, atom);
       return res.failed.text;
     }
+    if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
     return null;
   });
 }

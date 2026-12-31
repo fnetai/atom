@@ -368,4 +368,24 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
       expect(proxy.openReqCount()).toBe(0);
     });
   }, 60_000);
+
+  test("desktop: New note from Home while chunk is held still opens in Edit mode after chunk arrives", async () => {
+    await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+      // Hold the lazy opening facade while still on Home before pressing New note.
+      proxy.setMode("hold");
+      expect(await clickWhen(p, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New note")`)).toBe(true);
+      expect(await p.until(`Boolean(document.querySelector('dialog[open] input'))`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Create")`)).toBe(true);
+      await waitForProxy(() => proxy.held(), "opening chunk held after New note from Home");
+
+      proxy.release();
+      expect(await p.until(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
+      // In Edit mode the editor action button reads "Done" rather than "Edit".
+      expect(
+        await p.until(
+          `[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Done") && ![...document.querySelectorAll('.top-bar button, .explorer-head button')].some(b => b.textContent?.trim() === "Edit")`,
+        ),
+      ).toBe(true);
+    });
+  }, 60_000);
 });
