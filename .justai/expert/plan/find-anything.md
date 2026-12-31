@@ -276,32 +276,47 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
     500-link save. Pending rows wake only when who last wrote the note's text may `atom.get` the
     new atom AND (`newAtom` shares the note's parent OR maker may update the note).
 
-### 4.2 Later format (step e — vectors and queue)
+### 4.2 Format 19 (step e — vectors and queue)
 
-- **`atom_vec` (SQLite normal `ROWID` table, PG plain table):**
-  `(atom_id, chunk_idx)` PK, `gen`, `kind` (`'passage' | 'question'`), `path_key`, `start_u16`,
-  `end_u16`, `heading_u16` (UTF-16 code units), `vec` (`blob` / `bytea`), **`content_hash`**
-  (passage body text only), **`input_hash`** (exact embedded input incl. title/heading).
-  Index: **`atom_vec_ix_gen (gen, atom_id, chunk_idx)`** for bounded background drains.
-  **Aligns to `SR4`/`FL9`'s `64 KiB` per-atom text ceiling** so words and meaning index one
-  consistent set (raising asynchronously past `64 KiB` is a separate future change once measured).
-- **`vec_state` (`STRICT, WITHOUT ROWID` on SQLite):**
+- **`atom_vec` (SQLite normal `ROWID`, `STRICT`; PG plain table, `COLLATE "C"`, `bytea`):**
+  `(atom_id, chunk_no)` PK, `gen`, `kind` (`'passage' | 'question'`), `path_key`, `start_u16`,
+  `end_u16`, `heading_u16` (UTF-16 offset **hints** only — never rewritten when earlier passages
+  shift; fallback cuts live text once — measured **`71.4 ms`** worst-case for 100 × 64 KiB notes),
+  `vec` (`blob` / `bytea`, `dim + 4` B), **`content_hash`** (passage body text only),
+  **`input_hash`** (exact embedded input incl. title/heading; moving a note leaves it unchanged,
+  renaming changes it and re-embeds all passages — 90 passages ≈ `1.1 s`).
+  Indexes: **`atom_vec_ix_gen (gen, atom_id, chunk_no)`** for bounded old-gen drains and keyset
+  first-load slices, and unique **`atom_vec_ix_input (atom_id, kind, input_hash)`** (within the
+  current `gen`; lets duplicate passages share one row and keeps a 1-line edit to **1 row**).
+  Measured SQLite `dbstat` (4 KiB pages, incl. all indexes + `vec_state` + `vec_queue`):
+  **`1,114 B/row`** (`768-d`) and **`1,460 B/row`** (`1024-d`, 3 rows/page, zero overflow).
+  **Aligns to `SR4`/`FL9`'s `64 KiB` per-atom text ceiling** and indexes only atoms with text
+  (`search: true` path yielding at least one passage).
+- **`vec_state` (`STRICT, WITHOUT ROWID` on SQLite; PG plain table, `bigint` `seq`):**
   `(atom_id PK, seq, gen, rows)` with **`store['vec_seq']`** incremented under `STORE_WRITE_LOCK`,
   a **unique index on `seq`**, and pruning **only `rows = 0` entries** up to **`store['vec_floor']`**
-  (replicas behind `vec_floor` reload). Replicas catch up bounded before each scan (no timer); RAM
-  slots carry `seq`, dropping hits whose stored `seq` differs (catching moved `chunk_idx`).
-- **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite):**
-  `(atom_id PK, updated_at, token)`, index **`(updated_at desc, atom_id)`**. Quiet time **`5 s`**
-  (tunable in step `e`); filler batch deadline. Write deletes by `(atom_id, token)` so concurrent
-  fillers are harmless; single active filler uses a dedicated `CL` lease rule (database clock, one
-  expiry timer only when non-empty).
+  (replicas behind `vec_floor` reload). Subtree deletes bump `vec_seq` in **one statement**
+  (`row_number()`). Replicas catch up bounded before each scan (no timer); RAM slots carry `seq`,
+  dropping hits whose stored `seq` differs. First load uses keyset slices over `atom_vec_ix_gen`
+  (**`<= 2,000` rows on SQLite** — measured `0.77 ms` on M4 Max — and **`5,000` rows on PG**
+  outside `STORE_WRITE_LOCK`).
+- **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite; PG plain table):**
+  `(atom_id PK, updated_at, token, attempts, retry_at)`, index **`(updated_at desc, atom_id)`**.
+  Quiet time **`5 s`** (tunable in step `e`); claiming pushes `retry_at` ahead by **`60 s`** so
+  dead replicas release work automatically. Write transactions check **`store['vec_model']`**
+  inside the transaction (single condition in PG statement; never a stale in-memory flag). Existing
+  stores backfill via bounded **`store['vec_fill_after']`** cursor (serving `vec_queue` first).
+- **RAM budget:** default cap `clamp(floor(machineBytes * 0.25), 64 MiB, 2 GiB)` (using container
+  cgroup limits where present, overrideable via `A47` start setting only). Settings shows
+  `"Nearly full"` from ~80%; exceeding the cap drops all RAM segments immediately, stops the
+  filler, serves words (`meaning: "unavailable"`), and shows `"Needs more memory"`.
 - **Model state:** `store['vec_gen']` lives on its own (monotonically increasing, never cleared).
   `store['vec_model']` holds `{ model_id, dim, quant, prefix_id, digest, probe_vec, sure_high,
   sure_mid, calibrated }`. Compare `probe_vec` by **cosine similarity** (`< 0.99` triggers rebuild,
   tolerating 1-bit GPU/Ollama rounding differences). Keys live in **Vault** or origin-bound `CL16`
   `*_FILE` start settings. *(Settings note: with Ollama, cloud-tagged models are forwarded by the
   local server to an outside service; Settings must query `/api/show` and check `remote_host` before
-  claiming a model stays on this machine.)*
+  claiming a model stays in this avioos.)*
 - **No lock across model calls:** embed first, then open one `kernel.reading` snapshot for words,
   catch-up, scan, live `content_hash`, permissions, and `related`.
 - **Two-road filter:** narrow road whenever caller's places hold `<= 20,000` atoms (counted as
