@@ -35,6 +35,7 @@ export interface ActiveOpening {
   atomId: string;
   appId: string | null;
   mode: OwnerOpenMode;
+  caret?: "end";
   embedded: boolean;
   afterLoading?: boolean;
   waitedMs?: number;
@@ -45,6 +46,7 @@ export interface DrawnFrame {
   atomId: string;
   appId: string;
   mode: OwnerOpenMode;
+  caret?: "end";
   embedded: boolean;
 }
 
@@ -82,7 +84,7 @@ export type OpeningEvent =
   | { type: "adopt-pane"; pane: OpeningPaneState }
   | { type: "show-non-file"; atomId: string; paneKind: "folder" | "no-app" }
   | { type: "request-walk"; atomId: string; immediate: boolean; waitedMs?: number }
-  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode; waitedMs?: number }
+  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode; caret?: "end"; waitedMs?: number }
   | { type: "request-open-in"; atomId: string; appId: string; mode: OwnerOpenMode }
   | { type: "request-reopen"; atomId: string; appId: string; afterLoading?: boolean }
   | { type: "request-live-reload"; atomId: string; appId: string }
@@ -151,7 +153,7 @@ function samePane(a: OpeningPaneState, b: OpeningPaneState): boolean {
     case "unconsented":
       return b.kind === "unconsented" && a.atomId === b.atomId && a.appId === b.appId;
     case "failed":
-      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message;
+      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message && a.mode === b.mode && a.caret === b.caret;
   }
 }
 
@@ -302,6 +304,7 @@ function startOpening(
   phase: OpeningPhase = appId !== null ? "open" : "apps",
   afterLoading?: boolean,
   waitedMs?: number,
+  caret?: "end",
 ): void {
   const seq = ++ctx.state.seq;
   const active: ActiveOpening = {
@@ -311,6 +314,7 @@ function startOpening(
     atomId,
     appId,
     mode,
+    ...(caret !== undefined ? { caret } : {}),
     embedded,
     ...(afterLoading ? { afterLoading: true } : {}),
     ...(waitedMs !== undefined && waitedMs > 0 ? { waitedMs } : {}),
@@ -476,7 +480,7 @@ function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type
     ctx.state.heldWalk = null;
   }
   clearCurrent(ctx);
-  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true, undefined, undefined, event.waitedMs);
+  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true, undefined, undefined, event.waitedMs, event.caret);
 }
 
 function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "request-open-in" }>): void {
@@ -604,7 +608,12 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
     if (state.drawn !== null && state.drawn.embedded) {
       closeDrawn(ctx, "closed");
     }
-    setPane(ctx, { kind: "failed", atomId: active.atomId, message: event.failedMessage });
+    setPane(ctx, {
+      kind: "failed",
+      atomId: active.atomId,
+      message: event.failedMessage,
+      ...(active.mode === "edit" ? { mode: "edit", ...(active.caret !== undefined ? { caret: active.caret } : {}) } : {}),
+    });
     emitSettled(ctx, active, "failed", event.failedMessage);
     return;
   }
@@ -732,7 +741,12 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
   const nextPane: OpeningPaneState =
     outcome.kind === "unconsented"
       ? { kind: "unconsented", atomId: active.atomId, appId: outcome.appId }
-      : { kind: "failed", atomId: active.atomId, message: outcome.message };
+      : {
+          kind: "failed",
+          atomId: active.atomId,
+          message: outcome.message,
+          ...(active.mode === "edit" ? { mode: "edit", ...(active.caret !== undefined ? { caret: active.caret } : {}) } : {}),
+        };
   const settledOutcome: SettleOutcome = outcome.kind === "unconsented" ? "asked" : "failed";
   const message = outcome.kind === "failed" ? outcome.message : undefined;
 

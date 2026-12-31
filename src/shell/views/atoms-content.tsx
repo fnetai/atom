@@ -15,6 +15,7 @@ import {
   foldersVersion,
   leaveOpenSurface,
   openContentMode,
+  retryFailedContent,
   scheduleExplorerContent,
   selectAtom,
   siblingNavOf,
@@ -350,7 +351,7 @@ export function AtomsContent({
               {state.message === VIEW_GONE ? (
                 <Banner tone="info">{state.message}</Banner>
               ) : (
-                <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); focusViewTitle(); scheduleExplorerContent(atom, true); } }}>
+                <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); focusViewTitle(); retryFailedContent(atom); } }}>
                   {state.message}
                 </Banner>
               )}

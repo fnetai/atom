@@ -195,8 +195,10 @@ export function Consent({
       <div ref={statusRef} class="consent-status" role="status" aria-live="polite">
         {changedText ? (
           <div class="banner info">
-            <InfoIcon />
-            <span class="banner-text">{changedText}</span>
+            <span class="banner-lead">
+              <InfoIcon />
+              <span class="banner-text">{changedText}</span>
+            </span>
           </div>
         ) : null}
       </div>

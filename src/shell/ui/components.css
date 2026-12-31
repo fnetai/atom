@@ -720,8 +720,15 @@
 .banner .icon {
   margin-top: 0.1em;
 }
-.banner-text {
+.banner-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
   flex: 1 1 12rem;
+  min-width: 0;
+}
+.banner-text {
+  flex: 1 1 0;
   min-width: 0;
 }
 /* MK13: a name in a Banner on one line */

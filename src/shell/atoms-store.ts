@@ -40,6 +40,7 @@ import {
   chosenAtom,
   chosenId,
   deletedWhileEditing,
+  lateFocusOrigin,
   markFrameInteracted,
   me,
   notice,
@@ -107,7 +108,7 @@ export type ExplorerContentState =
   | { kind: "folder"; atom: AtomSeen }
   | { kind: "no-app"; atom: AtomSeen }
   | { kind: "unconsented"; atom: AtomSeen; app: App }
-  | { kind: "failed"; atom: AtomSeen; message: string };
+  | { kind: "failed"; atom: AtomSeen; message: string; mode?: OpenMode; caret?: "end" };
 
 /** Reactive version counter bumped whenever any entry in `folderMap` changes. */
 export const foldersVersion = signal(0);
@@ -697,7 +698,10 @@ export async function loadMoreFolder(folderId: string): Promise<void> {
     if (stepped === null) return;
     const latest = folderMap.get(folderId);
     if (latest === undefined) return;
-    if (stepped.err !== null && !isRetryableStatus(stepped.status)) return failFolder(folderId, stepped.status, stepped.err, startedAt);
+    if (stepped.err !== null && !isRetryableStatus(stepped.status)) {
+      announce(stepped.err);
+      return failFolder(folderId, stepped.status, stepped.err, startedAt);
+    }
     if (wasRetry && stepped.err !== null) announce("Still didn't load.");
     if (stepped.pages === 0 && stepped.err !== null) {
       putFolderEntry(folderId, { ...latest, loadingMore: false, moreError: stepped.err });
@@ -776,6 +780,7 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
     pendingFocusViewBtn.value = next;
   } else {
     pendingFocusViewBtn.value = null;
+    lateFocusOrigin.current = typeof document !== "undefined" ? document.activeElement : null;
     requestFocusChosen();
   }
   void setAtomsView(next);
@@ -1319,6 +1324,17 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   requestWalkOpening(atom, immediate);
 }
 
+/** Replays a failed opening in the mode it was asked for (keeping edit/caret across retries). */
+export function retryFailedContent(atom: AtomSeen): void {
+  const cur = contentState.value;
+  if (cur.kind === "failed" && cur.atom.id === atom.id && cur.mode === "edit") {
+    requestFocusEditFrame(atom.id);
+    void openContentMode(atom, "edit", undefined, undefined, cur.caret);
+    return;
+  }
+  scheduleExplorerContent(atom, true);
+}
+
 /** Returns adjacent siblings of `chosenId` in the current folder for Previous / Next controls. */
 export function siblingNavOf(list: readonly AtomSeen[]): { prev: AtomSeen | null; next: AtomSeen | null; index: number } {
   const id = chosenId.value;
@@ -1551,7 +1567,13 @@ registerOpeningStoreHooks({
       const app = apps.get(pane.appId);
       if (app) contentState.value = { kind: "unconsented", atom, app };
     } else if (k === "failed") {
-      contentState.value = { kind: "failed", atom, message: pane.message };
+      contentState.value = {
+        kind: "failed",
+        atom,
+        message: pane.message,
+        ...(pane.mode !== undefined ? { mode: pane.mode } : {}),
+        ...(pane.caret !== undefined ? { caret: pane.caret } : {}),
+      };
     } else {
       contentState.value = { kind: k, atom };
     }

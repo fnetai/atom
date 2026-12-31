@@ -136,7 +136,7 @@ function sameColdPane(a: OpeningPaneState, b: OpeningPaneState): boolean {
     case "no-app":
       return b.kind === "no-app" && a.atomId === b.atomId;
     case "failed":
-      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message;
+      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message && a.mode === b.mode && a.caret === b.caret;
     default:
       return false;
   }
@@ -291,10 +291,16 @@ function driveColdLoad(press: OpeningPress): void {
     clearColdWaitTimer();
     if ("failed" in res) {
       let failAtom: AtomSeen | undefined;
+      let failMode: OpenMode | undefined;
+      let failCaret: "end" | undefined;
       for (let i = coldQueue.length - 1; i >= 0; i--) {
         const ev = coldQueue[i]!;
         if (ev.kind === "walk" || ev.kind === "explicit") {
           failAtom = ev.atom;
+          if (ev.kind === "explicit") {
+            failMode = ev.mode;
+            failCaret = ev.initialCaret;
+          }
           break;
         }
       }
@@ -304,7 +310,15 @@ function driveColdLoad(press: OpeningPress): void {
       settleColdQueue({ failed: res.failed.text });
       if (failAtom !== undefined) {
         pendingEditFocus = null;
-        setColdPane({ kind: "failed", atomId: failAtom.id, message: res.failed.text }, failAtom);
+        setColdPane(
+          {
+            kind: "failed",
+            atomId: failAtom.id,
+            message: res.failed.text,
+            ...(failMode === "edit" ? { mode: "edit", ...(failCaret !== undefined ? { caret: failCaret } : {}) } : {}),
+          },
+          failAtom,
+        );
       }
       return;
     }

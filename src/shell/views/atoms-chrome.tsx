@@ -186,7 +186,6 @@ function canMovePlaceFocus(container: HTMLElement | null): boolean {
     scrolledByKeys: keyScrolledThisVisit,
     allowed: active => {
       if (container !== null && active === container) return true;
-      if (active.classList.contains("segmented-btn")) return true;
       if (active.classList.contains("explorer-back")) return true;
       if (active.classList.contains("top-bar-title")) return !keyScrolledThisVisit();
       if (active.classList.contains("focus-title") || active.classList.contains("focus-title-btn")) return !keyScrolledThisVisit();

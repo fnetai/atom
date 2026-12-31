@@ -211,7 +211,12 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
   ) {
     if (ev.type === "apps-answered" && ev.seq === prevCurrent.seq && prevCurrent.phase === "apps" && ev.appId === null) {
       if (ev.failedMessage !== undefined) {
-        expect(state.pane).toEqual({ kind: "failed", atomId: prevCurrent.atomId, message: ev.failedMessage });
+        expect(state.pane).toEqual({
+          kind: "failed",
+          atomId: prevCurrent.atomId,
+          message: ev.failedMessage,
+          ...(prevCurrent.mode === "edit" ? { mode: "edit", ...(prevCurrent.caret !== undefined ? { caret: prevCurrent.caret } : {}) } : {}),
+        });
       } else if (ev.goneMessage !== undefined) {
         expect(state.pane.kind).not.toBe("failed");
         expect(state.pane.kind).not.toBe("no-app");
@@ -229,7 +234,12 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
       } else if (ev.outcome.kind === "unconsented") {
         expect(state.pane).toEqual({ kind: "unconsented", atomId: prevCurrent.atomId, appId: ev.outcome.appId });
       } else if (ev.outcome.kind === "failed") {
-        expect(state.pane).toEqual({ kind: "failed", atomId: prevCurrent.atomId, message: ev.outcome.message });
+        expect(state.pane).toEqual({
+          kind: "failed",
+          atomId: prevCurrent.atomId,
+          message: ev.outcome.message,
+          ...(prevCurrent.mode === "edit" ? { mode: "edit", ...(prevCurrent.caret !== undefined ? { caret: prevCurrent.caret } : {}) } : {}),
+        });
       }
     }
   }
@@ -1665,5 +1675,32 @@ describe("opening-owner exhaustive order check", () => {
     const chosenB = reduceOpening(sim.state, { type: "choose-atom", atomId: B }).state;
     const rSwap = reduceOpening(chosenB, { type: "request-walk", atomId: B, immediate: true, waitedMs: 70 });
     expect(rSwap.effects).toContainEqual({ type: "timer", which: "wait", seq: rSwap.state.current!.seq, ms: 180 });
+  });
+
+  test("failed explicit edit opening preserves mode and caret across repeated retries", () => {
+    const sim = makeSim([
+      { type: "sign-in" },
+      { type: "set-view", showingContent: true },
+      { type: "choose-atom", atomId: A },
+    ]);
+
+    // 1st attempt fails during apps lookup -> keeps mode: "edit", caret: "end".
+    step(sim, { type: "request-explicit-mode", atomId: A, appId: null, mode: "edit", caret: "end" });
+    step(sim, { type: "apps-answered", seq: sim.state.current!.seq, appId: null, failedMessage: "Couldn’t find apps." });
+    expect(sim.state.pane).toEqual({ kind: "failed", atomId: A, message: "Couldn’t find apps.", mode: "edit", caret: "end" });
+
+    // 2nd attempt (retry with saved mode/caret) fails during /open -> STILL keeps mode: "edit", caret: "end".
+    step(sim, { type: "request-explicit-mode", atomId: A, appId: null, mode: "edit", caret: "end" });
+    const seq2 = sim.state.current!.seq;
+    step(sim, { type: "apps-answered", seq: seq2, appId: APP1 });
+    step(sim, { type: "open-answered", seq: seq2, outcome: { kind: "failed", message: "Open failed." } });
+    expect(sim.state.pane).toEqual({ kind: "failed", atomId: A, message: "Open failed.", mode: "edit", caret: "end" });
+
+    // 3rd attempt (retry again) still opens in edit mode.
+    step(sim, { type: "request-explicit-mode", atomId: A, appId: null, mode: "edit", caret: "end" });
+    const seq3 = sim.state.current!.seq;
+    step(sim, { type: "apps-answered", seq: seq3, appId: APP1 });
+    const openFx = step(sim, { type: "open-answered", seq: seq3, outcome: { kind: "opened", frame: "/f/a", appId: APP1, mode: "edit" } });
+    expect(openFx.some(e => e.type === "draw-frame" && e.mode === "edit")).toBe(true);
   });
 });

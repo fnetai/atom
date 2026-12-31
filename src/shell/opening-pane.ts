@@ -8,7 +8,7 @@ export type OpeningPaneState =
   | { kind: "folder"; atomId: string }
   | { kind: "no-app"; atomId: string }
   | { kind: "unconsented"; atomId: string; appId: string }
-  | { kind: "failed"; atomId: string; message: string };
+  | { kind: "failed"; atomId: string; message: string; mode?: "read" | "edit"; caret?: "end" };
 
 /** UX11: true when a drawn frame must be hidden (navigation seeking or waiting on a slow open). */
 export function shouldHideDrawnFrame(pane: { readonly kind: OpeningPaneState["kind"] }, seeking: boolean): boolean {

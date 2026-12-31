@@ -18,6 +18,7 @@ import {
   openAtom,
   openContentMode,
   orderChangeSeq,
+  retryFailedContent,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -256,7 +257,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
             {state.message === VIEW_GONE ? (
               <Banner tone="info">{state.message}</Banner>
             ) : (
-              <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); focusViewTitle(); scheduleExplorerContent(atom, true); } }}>
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); focusViewTitle(); retryFailedContent(atom); } }}>
                 {state.message}
               </Banner>
             )}
