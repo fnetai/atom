@@ -220,6 +220,7 @@ export function AtomsBin() {
       return;
     }
     if (!res.ok || res.data === null) {
+      if (quiet) return;
       set({
         loading: false,
         loadingMore: false,

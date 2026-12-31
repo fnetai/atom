@@ -28,6 +28,7 @@ interface FailedPressProxy {
   port: number;
   setBinDeleteOne: (mode: DeleteMode) => void;
   setBinEmpty: (mode: DeleteMode) => void;
+  setBinList: (mode: DeleteMode) => void;
   setAtomDelete: (mode: DeleteMode) => void;
   setAtomRename: (mode: DeleteMode) => void;
   setHoldMove: (on: boolean) => void;
@@ -42,6 +43,7 @@ interface FailedPressProxy {
 function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
   let binDeleteOne: DeleteMode = "pass";
   let binEmpty: DeleteMode = "pass";
+  let binList: DeleteMode = "pass";
   let atomDelete: DeleteMode = "pass";
   let atomRename: DeleteMode = "pass";
   let holdMove = false;
@@ -76,6 +78,10 @@ function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
         if (holdMove) {
           await new Promise<void>(resolve => moveWaiters.push(resolve));
         }
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/v1/me/bin") {
+        if (binList === "500") return Response.json({ error: "server.failed" }, { status: 500 });
       }
 
       if (req.method === "DELETE") {
@@ -156,6 +162,7 @@ function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
     port,
     setBinDeleteOne: m => (binDeleteOne = m),
     setBinEmpty: m => (binEmpty = m),
+    setBinList: m => (binList = m),
     setAtomDelete: m => (atomDelete = m),
     setAtomRename: m => (atomRename = m),
     setHoldMove: on => {
@@ -291,6 +298,7 @@ if (chrome !== null) {
     beforeEach(() => {
       proxy.setBinDeleteOne("pass");
       proxy.setBinEmpty("pass");
+      proxy.setBinList("pass");
       proxy.setAtomDelete("pass");
       proxy.setAtomRename("pass");
       proxy.setHoldMove(false);
@@ -470,7 +478,22 @@ if (chrome !== null) {
         expect(await p.until(`document.querySelector(".main .banner.info")?.textContent?.includes("no longer in the Bin") === true`)).toBe(true);
         expect(await p.until(`![...document.querySelectorAll(".atoms-bin-row")].some(r => r.textContent?.includes("DeskBinA.txt"))`)).toBe(true);
 
+        // Empty Bin + quiet refresh both failing with 500 keep the visible rows intact after Cancel.
+        proxy.setBinEmpty("500");
+        proxy.setBinList("500");
+        await p.evaluate(`[...document.querySelectorAll(".atoms-bin-pane button")].find(b => b.textContent?.trim() === "Empty Bin").click()`);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger"))`)).toBe(true);
+        await p.evaluate(`document.querySelector("dialog[open] .button.danger").click()`);
+        expect(await p.until(`Boolean(document.querySelector('dialog[open] .sheet-line.failure[role="alert"]'))`)).toBe(true);
+        expect(await p.evaluate<string>(`document.querySelector("dialog[open] .button.danger").textContent.trim()`)).toBe("Try again");
+        await nextFrames(p, 3);
+        await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+        expect(await p.until(`!document.querySelector("dialog[open]")`)).toBe(true);
+        expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".atoms-bin-row")].some(r => r.textContent?.includes("DeskBinB.txt"))`)).toBe(true);
+        expect(await p.evaluate<boolean>(`Boolean(document.querySelector(".main .banner.failure"))`)).toBe(false);
+
         // Empty Bin fast 500 stays open with error inside & "Try again", then succeeds on retry.
+        proxy.setBinList("pass");
         proxy.setBinEmpty("500");
         await p.evaluate(`[...document.querySelectorAll(".atoms-bin-pane button")].find(b => b.textContent?.trim() === "Empty Bin").click()`);
         expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger"))`)).toBe(true);
