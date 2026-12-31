@@ -428,5 +428,98 @@ if (chrome !== null) {
         await p.close();
       }
     }, 60_000);
+
+    test("UX4: opening and escaping a menu while a slow folder loads does not steal focus from the toolbar", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+
+        await p.go(`${proxy.origin}/atoms`);
+        expect(await p.until(`[...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("ManyItems"))`)).toBe(true);
+
+        // Enter ManyItems via Enter while children load is held -> old row origin disconnects with pendingFocusChosen armed.
+        proxy.setHoldChildren(true);
+        await p.evaluate(`[...document.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes("ManyItems"))?.focus()`);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        await waitFor(() => proxy.childrenHeld() >= 1, "ManyItems children held");
+
+        // Person puts focus on the view switch, then opens and Escapes the More menu while the folder still loads.
+        expect(await p.until(`Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`)).toBe(true);
+        await p.evaluate(`document.querySelector('.segmented-btn[data-view="tiles"]').focus()`);
+        expect(await clickWhen(p, `document.querySelector('button.atoms-tool-btn[aria-label="More"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        expect(await p.until(`document.querySelector(".atom-menu") === null`)).toBe(true);
+        await expectFocus(
+          p,
+          `document.activeElement?.matches('button.atoms-tool-btn[aria-label="More"], .segmented-btn[data-view="tiles"]') === true`,
+          { label: "Escape from More menu returned focus to toolbar" },
+        );
+        const keptSelector = await p.evaluate<string>(
+          `document.activeElement?.matches('button.atoms-tool-btn[aria-label="More"]') ? 'button.atoms-tool-btn[aria-label="More"]' : '.segmented-btn[data-view="tiles"]'`,
+        );
+
+        // Release the slow folder load -> focus must STAY on the toolbar button (not stolen to Item 001.txt).
+        proxy.releaseChildren();
+        expect(await p.until(`[...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("Item 001.txt"))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        await expectFocus(p, `document.activeElement === document.querySelector(${JSON.stringify(keptSelector)})`, {
+          label: "Toolbar button kept focus after More menu Escape and slow folder load completed",
+        });
+      } finally {
+        await p.close();
+      }
+    }, 60_000);
+    test("UX4: adoptReturnedFocusOrigin ignores a disconnected origin outside the closing surface", () => {
+      const code = `
+        import { installShellGlobals } from "./src/server/testing/shell-globals";
+        import { adoptReturnedFocusOrigin, canApplyLateFocus } from "./src/shell/late-focus";
+        import { lateFocusOrigin } from "./src/shell/state";
+        const body = { tagName: "BODY" };
+        const docEl = { tagName: "HTML" };
+        class FakeEl {
+          tagName = "BUTTON";
+          isContentEditable = false;
+          constructor(isConnected, children = []) {
+            this.isConnected = isConnected;
+            this.children = children;
+          }
+          contains(x) {
+            return this === x || this.children.includes(x);
+          }
+        }
+        const oldRow = new FakeEl(false);
+        const switcher = new FakeEl(true);
+        const menuItem = new FakeEl(false);
+        const menu = new FakeEl(false, [menuItem]);
+        const prevHtml = globalThis.HTMLElement;
+        const restore = installShellGlobals({
+          document: { body, documentElement: docEl, activeElement: switcher, querySelector: () => null },
+        });
+        globalThis.HTMLElement = FakeEl;
+        try {
+          lateFocusOrigin.current = oldRow;
+          adoptReturnedFocusOrigin(menu, switcher);
+          if (lateFocusOrigin.current !== oldRow) throw new Error("adopted disconnected origin outside surface");
+          if (canApplyLateFocus() !== false) throw new Error("canApplyLateFocus returned true for outside origin");
+
+          lateFocusOrigin.current = menuItem;
+          adoptReturnedFocusOrigin(menu, switcher);
+          if (lateFocusOrigin.current !== switcher) throw new Error("did not adopt origin inside detached surface");
+          if (canApplyLateFocus() !== true) throw new Error("canApplyLateFocus returned false after adopting surface origin");
+        } finally {
+          if (prevHtml === undefined) delete globalThis.HTMLElement;
+          else globalThis.HTMLElement = prevHtml;
+          restore();
+        }
+      `;
+      const res = Bun.spawnSync(["bun", "-e", code], { cwd: process.cwd(), stdout: "pipe", stderr: "pipe" });
+      expect(res.exitCode, new TextDecoder().decode(res.stderr)).toBe(0);
+    });
   });
 }
