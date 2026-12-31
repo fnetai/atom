@@ -1134,7 +1134,7 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
       expect(await p.evaluate<boolean>(`document.querySelector('dialog[open]').textContent.includes("Optional")`)).toBe(true);
       await setVal('dialog[open] input[type="password"]', tempPw);
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Create a passkey")`)).toBe(true);
-      expect(await p.until(`document.querySelector('dialog[open]') === null && document.querySelector('ul[aria-labelledby="you-signing-in"] [data-way-id]') !== null`)).toBe(true);
+      expect(await p.until(`document.querySelector('dialog[open]') === null && [...document.querySelectorAll('ul[aria-labelledby="you-signing-in"] [data-way-id]')].some(r => r.textContent?.includes("Passkey"))`)).toBe(true);
       const addedInfo = await p.evaluate<{ id: string; title: string; text: string; live: string }>(`(() => {
         const row = [...document.querySelectorAll('ul[aria-labelledby="you-signing-in"] [data-way-id]')].find(r => r.textContent.includes("Passkey"));
         const title = row?.querySelector(".ld-card-title")?.textContent?.trim() ?? "";

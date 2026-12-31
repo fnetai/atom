@@ -548,20 +548,28 @@ describe.skipIf(chrome === null)("SC7 commands in Search in Chrome", () => {
 
         // Outside `>`: "sign out" matches ONLY careful command -> nothing selected, Enter does nothing.
         await openFindBox(p);
+        const searchBeforeSignOut = await p.evaluate<number>(`performance.getEntriesByType("resource").length`);
         await typeInFind(p, "sign out");
         expect(await p.until(`document.getElementById("find-group-commands") !== null`)).toBe(true);
-        // timer-wait: past the 120 ms guard confirm "sign out" does not match any atom
-        await Bun.sleep(220);
+        expect(
+          await p.until(
+            `performance.getEntriesByType("resource").slice(${searchBeforeSignOut}).some(e => e.name.includes("/api/v1/search") && e.responseEnd > 0) && document.querySelector(".find-box .waiting") === null && document.querySelector('.find-hint[role="status"]')?.textContent?.trim() === "Press ↓ to choose, then Enter."`,
+          ),
+        ).toBe(true);
         expect(await p.evaluate<string | null>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBeNull();
         expect(await p.evaluate<string>(`document.querySelector('.find-hint[role="status"]')?.textContent?.trim() ?? ""`)).toBe("Press ↓ to choose, then Enter.");
         await pressKey(p, "Enter");
         expect(await p.evaluate<boolean>(`document.querySelector(".find-box") !== null`)).toBe(true);
 
         // Outside `>`: "stop all agents" matches ONLY careful command -> ArrowDown + Enter opens confirm sheet with Cancel focused.
+        const searchBeforeStop = await p.evaluate<number>(`performance.getEntriesByType("resource").length`);
         await typeInFind(p, "stop all agents");
         expect(await p.until(`document.getElementById("find-opt-cmd:avioos:stop-all-agents") !== null`)).toBe(true);
-        // timer-wait: past the 120 ms guard confirm "stop all agents" does not match any atom
-        await Bun.sleep(220);
+        expect(
+          await p.until(
+            `performance.getEntriesByType("resource").slice(${searchBeforeStop}).some(e => e.name.includes("/api/v1/search") && e.responseEnd > 0) && document.querySelector(".find-box .waiting") === null && document.querySelector('.find-hint[role="status"]')?.textContent?.trim() === "Press ↓ to choose, then Enter."`,
+          ),
+        ).toBe(true);
         expect(await p.evaluate<string | null>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBeNull();
         await pressKey(p, "Enter");
         expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] .sheet-title") === null && document.querySelector(".find-box") !== null`)).toBe(true);
@@ -576,10 +584,14 @@ describe.skipIf(chrome === null)("SC7 commands in Search in Chrome", () => {
 
         // Outside `>`: "move to bin" matches ONLY careful command -> ArrowDown + Enter moves to Bin and shows Undo toast.
         await openFindBox(p);
+        const searchBeforeBin = await p.evaluate<number>(`performance.getEntriesByType("resource").length`);
         await typeInFind(p, "move to bin");
         expect(await p.until(`document.getElementById("find-group-commands") !== null`)).toBe(true);
-        // timer-wait: past the 120 ms guard confirm "move to bin" does not match any atom
-        await Bun.sleep(220);
+        expect(
+          await p.until(
+            `performance.getEntriesByType("resource").slice(${searchBeforeBin}).some(e => e.name.includes("/api/v1/search") && e.responseEnd > 0) && document.querySelector(".find-box .waiting") === null && document.querySelector('.find-hint[role="status"]')?.textContent?.trim() === "Press ↓ to choose, then Enter."`,
+          ),
+        ).toBe(true);
         expect(await p.evaluate<string | null>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBeNull();
         await pressKey(p, "ArrowDown");
         await pressKey(p, "Enter");
@@ -801,7 +813,7 @@ describe.skipIf(chrome === null)("SC7 commands in Search in Chrome", () => {
       // Phone 390 px touch: >= 44 px rows, zero shortcuts drawn, quiet Commands button writes `>` and keeps focus in input.
       await resize(p, { width: 390, height: 844, mobile: true }, shellReady(844));
       await p.go(`${origin}/atoms/${ids.thoughts}`);
-      expect(await p.until(`document.querySelector('button[aria-label="Search"]') !== null`)).toBe(true);
+      expect(await p.until(`document.querySelector('[data-pane="phone:list:${ids.thoughts}"]') !== null && document.querySelector('button[aria-label="Search"]') !== null`)).toBe(true);
       await clickWhen(p, `document.querySelector('button[aria-label="Search"]')`);
       expect(await p.until(`document.querySelector(".find-input") !== null`)).toBe(true);
       const touchBtn = await p.evaluate<{ found: boolean; height: number; bottom: number; textLeft: number; headingLeft: number; fontSize: string; cancelFontSize: string }>(`(() => {

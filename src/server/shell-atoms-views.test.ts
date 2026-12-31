@@ -9,7 +9,9 @@ import type { Id } from "../../contract/model";
 import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
+import { digestOf, guardOf } from "./secrets";
 import { start, type Started } from "./start";
+import { makeSession } from "./store/sessions";
 import { chromeOf, clickWhen, expectFocus, followWatch, nextFrames, openChrome, pressFindKey, pressMouse, requireChromeInCi, resize, shellReady, showPasswordSignIn, typeInPage, untilLaidOut, watchReady, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
@@ -542,139 +544,209 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
   }, 60_000);
 
   test("watch while live: scrolled far down preserves choice & scroll; remote delete moves choice to neighbour; remote delete while editing keeps edit frame + warning banner; local delete moves choice to neighbour", async () => {
-    await setViewport(1280, 800);
-
-    // 1. Live update while scrolled past page 5 in Huge folder does NOT move choice or jump scroll.
-    await page!.go(`${origin}/atoms/${ids.huge}`);
-    expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
-    expect(await page!.until(`document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
-    // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
-    const rowH = await page!.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
-    for (let step = 0; step < 12; step++) {
-      const prevH = await page!.evaluate<number>(`document.querySelector(".atoms-list-grid").scrollHeight`);
-      await page!.evaluate(`(() => { const g = document.querySelector(".atoms-list-grid"); g.scrollTop = g.scrollHeight; })()`);
-      if (prevH >= Math.ceil(580 * rowH)) break;
-      await page!.until(`document.querySelector(".atoms-list-grid").scrollHeight > ${prevH}`);
-      if (await page!.evaluate<boolean>(`document.querySelector(".atoms-list-grid").scrollHeight >= ${Math.ceil(580 * rowH)}`)) break;
-    }
-    await page!.evaluate(`document.querySelector(".atoms-list-grid").scrollTop = ${Math.round(550 * rowH)}`);
-    expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row .list-name-text")].some(e => e.textContent?.trim() === "row-0550.txt")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".atoms-list-row")].find(r => r.querySelector(".list-name-text")?.textContent?.trim() === "row-0550.txt").click()`);
-    const beforeScroll = await page!.evaluate<number>(`document.querySelector(".atoms-list-grid").scrollTop`);
-    expect(beforeScroll).toBeGreaterThan(5000);
-
-    // Trigger live update by creating a new sibling atom at the top of Huge.
-    await page!.evaluate(`(() => {
-      window.__hugeOrigFetch = window.fetch.bind(window);
-      window.__hugeReadsInFlight = 0;
-      window.__hugeReadsDone = 0;
-      window.fetch = (...args) => {
-        const u = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0]?.url ?? "";
-        const track = u.includes(${JSON.stringify(`/atoms/${ids.huge}/`)});
-        if (track) window.__hugeReadsInFlight++;
-        return window.__hugeOrigFetch(...args).finally(() => {
-          if (track) {
-            window.__hugeReadsInFlight = Math.max(0, window.__hugeReadsInFlight - 1);
-            window.__hugeReadsDone++;
-          }
+    // Dedicated user + browser page so earlier tests sharing `admin` never crowd the 30/10s per-user watch window.
+    const k = atom!.kernel;
+    let watchUserId!: Id;
+    let watchAuthMemberId!: Id;
+    let watchDir!: Id;
+    let watchNotes!: Id;
+    let watchHuge!: Id;
+    await k.transaction(async tx => {
+      const users = (await tx.byUrn("users"))!;
+      const userdirs = (await tx.byUrn("userdirs"))!;
+      const rbac = (await tx.byUrn("rbac"))!;
+      const ownerRole = (await tx.byUrn("role/owner"))!;
+      const authMembers = (await tx.byUrn("group/authenticated/members"))!;
+      watchUserId = (await tx.create({ parent_id: users.id, doc: { name: "watch-live@atom.test", type: "atom.user" } })).id;
+      watchAuthMemberId = (await tx.create({ parent_id: authMembers.id, doc: { name: watchUserId, type: "atom.group.member", system: true } })).id;
+      watchDir = (await tx.create({ parent_id: userdirs.id, doc: { name: watchUserId, type: "atom.user.directory" } })).id;
+      const list = await tx.create({ parent_id: rbac.id, doc: { name: watchDir, type: "atom.rbac", system: true } });
+      await tx.create({ parent_id: list.id, doc: { name: watchUserId, type: "atom.rbac.user", role_id: ownerRole.id, system: true } });
+      watchNotes = (await tx.create({ parent_id: watchDir, doc: { name: "Notes", type: "atom.folder" } })).id;
+      await tx.create({ parent_id: watchNotes, doc: { name: "alpha.md", type: "atom.file.markdown", text: "# Alpha\n\nsurvivor" } });
+      watchHuge = (await tx.create({ parent_id: watchDir, doc: { name: "Huge", type: "atom.folder" } })).id;
+      for (let i = 0; i < 1005; i++) {
+        await tx.create({
+          parent_id: watchHuge,
+          doc: { name: `row-${String(i).padStart(4, "0")}.txt`, type: "atom.file.text", text: `line ${i}` },
         });
-      };
-    })()`);
-    const resBeforeLive = await page!.evaluate<number>(`performance.getEntriesByType("resource").length`);
-    const liveAdded = (
-      await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.huge, doc: { name: "aaa-live-ping.txt", type: "atom.file.text", text: "ping" } })
-    ).body.id as Id;
+      }
+    });
+    const watchToken = (await makeSession(k, watchUserId, "password")).token;
+    const watchCookie = `${atom!.gate.cookie}=${watchToken}`;
+    const watchGuard = guardOf(atom!.gate.key, digestOf(watchToken));
+    const watchAsk = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+      const headers: Record<string, string> = { host: `localhost:${atom!.port}`, origin, cookie: watchCookie };
+      if (method !== "GET") headers["x-atom-guard"] = watchGuard;
+      if (body !== undefined) headers["content-type"] = "application/json";
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      return { status: res.status, body: text === "" ? null : JSON.parse(text) };
+    };
+    const watchPage = await openChrome(chrome!);
     try {
-      expect(
-        await page!.until(
-          `window.__hugeReadsDone >= 1 && window.__hugeReadsInFlight === 0 && performance.getEntriesByType("resource").slice(${resBeforeLive}).some(e => e.name.includes(${JSON.stringify(`/atoms/${ids.huge}/`)}) && e.responseEnd > 0)`,
-        ),
-      ).toBe(true);
-      // timer-wait: confirm WS live refresh does not move choice or jump scroll past page 5
-      await Bun.sleep(200);
-      expect(await page!.until(`window.__hugeReadsInFlight === 0`)).toBe(true);
-      const afterLive = await page!.evaluate<{ scroll: number; selected: string | null }>(`({
-        scroll: document.querySelector(".atoms-list-grid").scrollTop,
-        selected: document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() ?? null,
-      })`);
-      expect(Math.abs(afterLive.scroll - beforeScroll)).toBeLessThan(120);
-      expect(afterLive.selected).toBe("row-0550.txt");
-    } finally {
-      await page!.evaluate(`if (window.__hugeOrigFetch) { window.fetch = window.__hugeOrigFetch; delete window.__hugeOrigFetch; }`).catch(() => {});
-      await adminAsk("DELETE", `/api/v1/atoms/${liveAdded}`);
-    }
+      await followWatch(watchPage);
+      await watchPage.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await watchPage.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await resize(watchPage, { width: 1280, height: 800, mobile: false }, shellReady(800));
+      await watchPage.send("Network.enable");
+      await watchPage.send("Network.setCookie", {
+        name: atom!.gate.cookie,
+        value: watchToken,
+        url: origin,
+        httpOnly: true,
+        sameSite: "Lax",
+      });
 
-    // 2. Remote delete of chosen atom in Explorer moves choice cleanly to surviving neighbour.
-    expect(await clickWhen(page!, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
-    const victim1 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-victim.md", type: "atom.file.markdown", text: "bye" } })).body.id as Id;
-    const watchesBefore = atom!.watch.watchCount;
-    await page!.go(`${origin}/atoms/${ids.notes}`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-victim.md")`)).toBe(true);
-    // Wait for the new page's WS watch handshake before remote mutations.
-    const watchDeadline = Date.now() + 5000;
-    while (atom!.watch.watchCount < watchesBefore + 1 && Date.now() < watchDeadline) {
-      // timer-wait: wait for WS watch handshake on the opened folder
-      await Bun.sleep(25);
-    }
-    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-victim.md").click()`);
-    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-victim.md"`)).toBe(true);
-    expect((await adminAsk("DELETE", `/api/v1/atoms/${victim1}`)).status).toBe(200);
-    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "aaa-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
+      // 1. Live update while scrolled past page 5 in Huge folder does NOT move choice or jump scroll.
+      await watchPage.go(`${origin}/atoms/${watchHuge}`);
+      expect(await clickWhen(watchPage, `document.querySelector('.segmented-btn[data-view="list"]')`)).toBe(true);
+      expect(await watchPage.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+      expect(await watchPage.until(`document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
+      expect(await watchReady(watchPage)).toBe(true);
+      // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
+      const rowH = await watchPage.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
+      for (let step = 0; step < 12; step++) {
+        const prevH = await watchPage.evaluate<number>(`document.querySelector(".atoms-list-grid").scrollHeight`);
+        await watchPage.evaluate(`(() => { const g = document.querySelector(".atoms-list-grid"); g.scrollTop = g.scrollHeight; })()`);
+        if (prevH >= Math.ceil(580 * rowH)) break;
+        await watchPage.until(`document.querySelector(".atoms-list-grid").scrollHeight > ${prevH}`);
+        if (await watchPage.evaluate<boolean>(`document.querySelector(".atoms-list-grid").scrollHeight >= ${Math.ceil(580 * rowH)}`)) break;
+      }
+      await watchPage.evaluate(`document.querySelector(".atoms-list-grid").scrollTop = ${Math.round(550 * rowH)}`);
+      expect(await watchPage.until(`[...document.querySelectorAll(".atoms-list-row .list-name-text")].some(e => e.textContent?.trim() === "row-0550.txt")`)).toBe(true);
+      await watchPage.evaluate(`[...document.querySelectorAll(".atoms-list-row")].find(r => r.querySelector(".list-name-text")?.textContent?.trim() === "row-0550.txt").click()`);
+      const beforeScroll = await watchPage.evaluate<number>(`document.querySelector(".atoms-list-grid").scrollTop`);
+      expect(beforeScroll).toBeGreaterThan(5000);
 
-    // 3. Remote delete while actively EDITING keeps edit frame open + shows warning banner (never discards typed text!).
-    const editVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-edit-victim.md", type: "atom.file.markdown", text: "keep this text" } })).body.id as Id;
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-victim.md")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-victim.md").click()`);
-    expect(await clickWhen(page!, `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-edit-victim.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
-    expect((await adminAsk("DELETE", `/api/v1/atoms/${editVictim}`)).status).toBe(200);
-    expect(await page!.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+      // Trigger live update by creating a new sibling atom at the top of Huge.
+      await watchPage.evaluate(`(() => {
+        window.__hugeOrigFetch = window.fetch.bind(window);
+        window.__hugeReadsInFlight = 0;
+        window.__hugeReadsDone = 0;
+        window.fetch = (...args) => {
+          const u = typeof args[0] === "string" ? args[0] : args[0] instanceof URL ? args[0].href : args[0]?.url ?? "";
+          const track = u.includes(${JSON.stringify(`/atoms/${watchHuge}/`)});
+          if (track) window.__hugeReadsInFlight++;
+          return window.__hugeOrigFetch(...args).finally(() => {
+            if (track) {
+              window.__hugeReadsInFlight = Math.max(0, window.__hugeReadsInFlight - 1);
+              window.__hugeReadsDone++;
+            }
+          });
+        };
+      })()`);
+      const resBeforeLive = await watchPage.evaluate<number>(`performance.getEntriesByType("resource").length`);
+      const liveRes = await watchAsk("POST", "/api/v1/atoms", { parent_id: watchHuge, doc: { name: "aaa-live-ping.txt", type: "atom.file.text", text: "ping" } });
+      expect(liveRes.status).toBe(201);
+      const liveAdded = liveRes.body.id as Id;
+      try {
+        expect(
+          await watchPage.until(
+            `window.__hugeReadsDone >= 1 && window.__hugeReadsInFlight === 0 && performance.getEntriesByType("resource").slice(${resBeforeLive}).some(e => e.name.includes(${JSON.stringify(`/atoms/${watchHuge}/`)}) && e.responseEnd > 0)`,
+          ),
+        ).toBe(true);
+        // timer-wait: confirm WS live refresh does not move choice or jump scroll past page 5
+        await Bun.sleep(200);
+        expect(await watchPage.until(`window.__hugeReadsInFlight === 0`)).toBe(true);
+        const afterLive = await watchPage.evaluate<{ scroll: number; selected: string | null }>(`({
+          scroll: document.querySelector(".atoms-list-grid").scrollTop,
+          selected: document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() ?? null,
+        })`);
+        expect(Math.abs(afterLive.scroll - beforeScroll)).toBeLessThan(120);
+        expect(afterLive.selected).toBe("row-0550.txt");
+      } finally {
+        await watchPage.evaluate(`if (window.__hugeOrigFetch) { window.fetch = window.__hugeOrigFetch; delete window.__hugeOrigFetch; }`).catch(() => {});
+        await watchAsk("DELETE", `/api/v1/atoms/${liveAdded}`);
+      }
 
-    // 3b. Held live answer across a visit change on the same open edit file retries and still shows the deleted banner.
-    const editVisitVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-edit-visit.md", type: "atom.file.markdown", text: "keep across visit" } })).body.id as Id;
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-visit.md")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-visit.md").click()`);
-    expect(await clickWhen(page!, `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-edit-visit.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null && document.querySelector(".banner.failure") === null`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const orig = window.fetch.bind(window);
-      window.__origVisitFetch = orig;
-      window.__releaseVisitAtom = null;
-      window.__visitAtomCalls = 0;
-      window.fetch = (input, init) => {
-        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        const m = (init?.method ?? "GET").toUpperCase();
-        if (m === "GET" && u.endsWith(${JSON.stringify(`/api/v1/atoms/${editVisitVictim}`)})) {
-          window.__visitAtomCalls++;
-          if (window.__visitAtomCalls === 1) {
-            return new Promise(resolve => { window.__releaseVisitAtom = () => resolve(orig(input, init)); });
+      // 2. Remote delete of chosen atom in Explorer moves choice cleanly to surviving neighbour.
+      expect(await clickWhen(watchPage, `document.querySelector('.segmented-btn[data-view="explorer"]')`)).toBe(true);
+      const victim1Res = await watchAsk("POST", "/api/v1/atoms", { parent_id: watchNotes, doc: { name: "aaa-victim.md", type: "atom.file.markdown", text: "bye" } });
+      expect(victim1Res.status).toBe(201);
+      const victim1 = victim1Res.body.id as Id;
+      await watchPage.go(`${origin}/atoms/${watchNotes}`);
+      expect(await watchPage.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-victim.md")`)).toBe(true);
+      expect(await watchReady(watchPage)).toBe(true);
+      await watchPage.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-victim.md").click()`);
+      expect(await watchPage.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-victim.md"`)).toBe(true);
+      expect((await watchAsk("DELETE", `/api/v1/atoms/${victim1}`)).status).toBe(200);
+      expect(await watchPage.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "aaa-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
+
+      // 3. Remote delete while actively EDITING keeps edit frame open + shows warning banner (never discards typed text!).
+      const editVictimRes = await watchAsk("POST", "/api/v1/atoms", { parent_id: watchNotes, doc: { name: "aaa-edit-victim.md", type: "atom.file.markdown", text: "keep this text" } });
+      expect(editVictimRes.status).toBe(201);
+      const editVictim = editVictimRes.body.id as Id;
+      expect(await watchPage.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-victim.md")`)).toBe(true);
+      await watchPage.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-victim.md").click()`);
+      expect(await clickWhen(watchPage, `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-edit-victim.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
+      expect(await watchPage.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+      expect((await watchAsk("DELETE", `/api/v1/atoms/${editVictim}`)).status).toBe(200);
+      expect(await watchPage.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+
+      // 3b. Held live answer across a visit change on the same open edit file retries and still shows the deleted banner.
+      const editVisitVictimRes = await watchAsk("POST", "/api/v1/atoms", { parent_id: watchNotes, doc: { name: "aaa-edit-visit.md", type: "atom.file.markdown", text: "keep across visit" } });
+      expect(editVisitVictimRes.status).toBe(201);
+      const editVisitVictim = editVisitVictimRes.body.id as Id;
+      expect(await watchPage.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-visit.md")`)).toBe(true);
+      await watchPage.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-visit.md").click()`);
+      expect(await clickWhen(watchPage, `document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-edit-visit.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
+      expect(await watchPage.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null && document.querySelector(".banner.failure") === null`)).toBe(true);
+      await watchPage.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origVisitFetch = orig;
+        window.__releaseVisitAtom = null;
+        window.__visitAtomCalls = 0;
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const m = (init?.method ?? "GET").toUpperCase();
+          if (m === "GET" && u.endsWith(${JSON.stringify(`/api/v1/atoms/${editVisitVictim}`)})) {
+            window.__visitAtomCalls++;
+            if (window.__visitAtomCalls === 1) {
+              return new Promise(resolve => { window.__releaseVisitAtom = () => resolve(orig(input, init)); });
+            }
           }
-        }
-        return orig(input, init);
-      };
-    })()`);
-    expect((await adminAsk("DELETE", `/api/v1/atoms/${editVisitVictim}`)).status).toBe(200);
-    expect(await page!.until(`typeof window.__releaseVisitAtom === "function"`)).toBe(true);
-    // Bump visit on the exact same open folder/file/app (popstate at /atoms/<notes> does not refetch the file itself).
-    expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/atoms/${ids.notes}`);
-    await page!.evaluate(`window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }))`);
-    await nextFrames(page!, 2);
-    await page!.evaluate(`window.__releaseVisitAtom()`);
-    expect(await page!.until(`window.__visitAtomCalls >= 2 && (document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.")`)).toBe(true);
-    await page!.evaluate(`window.fetch = window.__origVisitFetch; delete window.__origVisitFetch;`);
+          return orig(input, init);
+        };
+      })()`);
+      expect((await watchAsk("DELETE", `/api/v1/atoms/${editVisitVictim}`)).status).toBe(200);
+      expect(await watchPage.until(`typeof window.__releaseVisitAtom === "function"`)).toBe(true);
+      // Bump visit on the exact same open folder/file/app (popstate at /atoms/<notes> does not refetch the file itself).
+      expect(await watchPage.evaluate<string>(`location.pathname`)).toBe(`/atoms/${watchNotes}`);
+      await watchPage.evaluate(`window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }))`);
+      await nextFrames(watchPage, 2);
+      await watchPage.evaluate(`window.__releaseVisitAtom()`);
+      expect(await watchPage.until(`window.__visitAtomCalls >= 2 && (document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.")`)).toBe(true);
+      await watchPage.evaluate(`window.fetch = window.__origVisitFetch; delete window.__origVisitFetch;`);
 
-    // 4. Local Move to Bin via Inspector moves choice to surviving neighbour and shows Undo toast.
-    const localVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-local-victim.md", type: "atom.file.markdown", text: "local" } })).body.id as Id;
-    await page!.go(`${origin}/atoms/${ids.notes}`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-local-victim.md")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-local-victim.md").click()`);
-    expect(await page!.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-local-victim.md"`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
-    expect(await clickWhen(page!, `document.querySelector('[data-live-id="inspector:actions"]')`)).toBe(true);
-    expect(await clickWhen(page!, `[...document.querySelectorAll(".atom-menu-item")].find(r => r.textContent?.includes("Move to Bin"))`)).toBe(true);
-    expect(await page!.until(`document.querySelector(".bin-toast .bin-toast-undo") !== null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
-    expect(await atom!.kernel.get(localVictim)).toBeNull();
+      // 4. Local Move to Bin via Inspector moves choice to surviving neighbour and shows Undo toast.
+      const localVictimRes = await watchAsk("POST", "/api/v1/atoms", { parent_id: watchNotes, doc: { name: "aaa-local-victim.md", type: "atom.file.markdown", text: "local" } });
+      expect(localVictimRes.status).toBe(201);
+      const localVictim = localVictimRes.body.id as Id;
+      await watchPage.go(`${origin}/atoms/${watchNotes}`);
+      expect(await watchPage.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-local-victim.md")`)).toBe(true);
+      await watchPage.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-local-victim.md").click()`);
+      expect(await watchPage.until(`document.querySelector(".crumbs .crumb-last")?.textContent?.trim() === "aaa-local-victim.md"`)).toBe(true);
+      await watchPage.evaluate(`document.querySelector('.top-bar button[aria-label="Info"]').click()`);
+      expect(await clickWhen(watchPage, `document.querySelector('[data-live-id="inspector:actions"]')`)).toBe(true);
+      expect(await clickWhen(watchPage, `[...document.querySelectorAll(".atom-menu-item")].find(r => r.textContent?.includes("Move to Bin"))`)).toBe(true);
+      expect(await watchPage.until(`document.querySelector(".bin-toast .bin-toast-undo") !== null && document.querySelector(".crumbs .crumb-last")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
+      expect(await k.get(localVictim)).toBeNull();
+    } finally {
+      await watchPage.close();
+      await k.remove(watchDir).catch(() => {});
+      await k.remove(watchAuthMemberId).catch(() => {});
+      await k.remove(watchUserId).catch(() => {});
+    }
   }, 60_000);
 
   test("fast walk over 200 Markdown atoms: 60 ms rest debounce prevents /open flooding, and rested switching stays fast", async () => {
