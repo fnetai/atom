@@ -4225,6 +4225,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
             rows: [{ ...row(0, "bad"), vec: vecBytes(4, 1) }],
           }),
         ).toEqual({ ok: false, reason: "dim_mismatch" });
+        await raw`DELETE FROM vec_queue WHERE atom_id = ${n1.id} AND token = 'pg-dim'`;
 
         // Item #4 & #5: 90-passage single multi-row INSERT; shifted offsets write only the 1 edited row.
         const rows90 = Array.from({ length: 90 }, (_, i) => row(i, `pg-${i}`));
