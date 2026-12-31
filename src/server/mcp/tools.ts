@@ -18,11 +18,11 @@ import {
 } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
 import type { BinLimits } from "../../kernel/format14";
-import type { AgentTrailLimits, Kernel, KernelReader, Place } from "../../kernel/kernel";
+import type { AgentTrailLimits, Kernel, KernelReader } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
 import { may, within, writingAs, type Asker, type Scope } from "../asker";
-import { out, readable, SECRET_FOLDERS } from "../atoms";
+import { out, readable } from "../atoms";
 import { createAtom, mayDo, moveAtom, removeAtom, updateAtom, type HoldContext } from "../changes";
 import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "../copy";
 import { ListAborted, ListingGate, listingGateParams } from "../list-gate";
@@ -39,6 +39,7 @@ import { hostNamed, PARTS_DEEP, partsOf } from "../gateway/walk";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
 import type { SearchRate } from "../search/find";
+import { searchAlso } from "../search/predicate";
 import { STATUS, waitSeconds } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
@@ -750,34 +751,8 @@ export async function callTool(
 
       const found = await listGate.run(gateTarget.key, signal, () =>
         kernel.reading(async tx => {
-          const secretPlaces: Place[] = [];
-          for (const urn of SECRET_FOLDERS) {
-            const place = await tx.placeByUrn(urn);
-            if (place !== null) secretPlaces.push(place);
-          }
-          const secretIds = new Set(secretPlaces.map(place => place.id));
-          const signInPlace = await tx.placeByUrn(SIGN_IN_SETTINGS_URN);
-          const rbac = await tx.placeByUrn("rbac");
-          const underSecret = (path: string): boolean => secretPlaces.some(folder => path === folder.path || path.startsWith(`${folder.path}/`));
-          const governedSecret = async (place: Place): Promise<boolean> => {
-            if (rbac === null) return false;
-            const prefix = `${rbac.path}/`;
-            if (!place.path.startsWith(prefix)) return false;
-            const rest = place.path.slice(prefix.length);
-            const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
-            const list = listId === place.id ? place : await tx.place(listId);
-            if (list === null || list.type !== "atom.rbac") return false;
-            const target = await tx.place(list.name);
-            return target !== null && underSecret(target.path);
-          };
-          const isSignIn = (place: Place): boolean =>
-            signInPlace !== null && (place.id === signInPlace.id || place.path.startsWith(`${signInPlace.path}/`));
-          const scope = asker.scope;
-          const also = async (place: Place): Promise<boolean> =>
-            !secretIds.has(place.id) &&
-            !(await governedSecret(place)) &&
-            !isSignIn(place) &&
-            scope.permissions.includes(place.system ? "system.get" : "atom.get");
+          // SC10, SR12, W14, MC8: unconditional `settings/sign-in` ban for all `/mcp` callers.
+          const also = await searchAlso(tx, { scope: asker.scope, excludeSignIn: true });
           const own = (await directoryOf(tx, asker.user))?.id;
           const { atoms, more } = await tx.findAs(asker.user, "atom.get", args.q as string, limit, also, own, withinMode);
           const qWords = wordsOf(strip((args.q as string).trim()));

@@ -668,3 +668,12 @@ export const SECRET_FILE_FM_CANARY = "CANARYSEC_FILE_FM_5522";
 
 /** Unique canary string stamped onto `settings/sign-in` in `run.ts` (MC8 agent/MCP exclusion check). */
 export const SIGN_IN_CANARY = "CANARY_SIGN_IN_SETTINGS_9182";
+
+/** Canaries for per-user drafts (Format 14/15; must never appear in shared search indexes or hits). */
+export const DRAFT_OWN_CANARY = "CANARY_DRAFT_OWN_3841";
+export const DRAFT_OTHER_CANARY = "CANARY_DRAFT_OTHER_3842";
+
+/** Canaries for a live `atom.file.markdown` atom moved into the Bin (Format 14; purged from indexes). */
+export const BIN_NAME_CANARY = "CANARY_BIN_NAME_6101";
+export const BIN_BODY_CANARY = "CANARY_BIN_BODY_6102";
+export const BIN_FM_CANARY = "CANARY_BIN_FM_6103";

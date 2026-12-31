@@ -1,6 +1,7 @@
 // Part 1 (#235): deterministic tests for the English-first Find evaluation harness and privacy gate.
 
 import { describe, expect, test } from "bun:test";
+import { FORMAT } from "../../src/kernel/store";
 import { buildCorpus, ORACLE_HIDDEN_ATOMS, SIGN_IN_CANARY } from "./corpus";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
@@ -39,6 +40,7 @@ describe("find-eval dataset invariants (#235)", () => {
     expect(nonBlocking.length).toBeGreaterThanOrEqual(15);
 
     const queryIds = new Set<string>();
+    const folderSet = new Set(corpus.filter(a => a.visibility === "visible").map(a => a.folder.join("/")));
     for (const q of EVAL_QUERIES) {
       expect(queryIds.has(q.id)).toBe(false);
       queryIds.add(q.id);
@@ -50,6 +52,8 @@ describe("find-eval dataset invariants (#235)", () => {
         if (q.blocking) expect(enVisible.has(target)).toBe(true);
         else expect(mlVisible.has(target)).toBe(true);
       }
+      expect((q.slice === "scoped")).toBe(q.under !== undefined);
+      if (q.under !== undefined) expect(folderSet.has(q.under)).toBe(true);
       if (q.seedSlug !== undefined) expect(enVisible.has(q.seedSlug)).toBe(true);
     }
 
@@ -93,11 +97,14 @@ describe("find-eval runner (#235)", () => {
   test("passes privacy gate and produces finite English-first baseline metrics on SQLite", async () => {
     const report = await runEval({ scale: 0 });
     expect(report.backend).toBe("sqlite");
+    expect(report.format).toBe(FORMAT);
     expect(report.privacy.ok).toBe(true);
-    expect(report.privacy.checks.length).toBeGreaterThanOrEqual(6);
+    expect(report.privacy.checks.length).toBeGreaterThanOrEqual(8);
     for (const check of report.privacy.checks) {
       expect(check.ok).toBe(true);
     }
+    expect(report.privacy.checks.find(c => c.name === "drafts_excluded")?.ok).toBe(true);
+    expect(report.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
 
     const overall = report.english.overall;
     expect(overall.queries).toBeGreaterThanOrEqual(100);
@@ -112,6 +119,9 @@ describe("find-eval runner (#235)", () => {
     expect(exact.recall5).toBeGreaterThanOrEqual(0.9);
     const files = report.english.slices.find(s => s.slice === "files")!;
     expect(files.recall5).toBeGreaterThanOrEqual(0.9);
+    const scoped = report.english.slices.find(s => s.slice === "scoped")!;
+    expect(report.firstIn.queries).toBe(scoped.queries);
+    expect(report.firstIn.mrr10).toBeGreaterThanOrEqual(scoped.mrr10);
     // Non-blocking multilingual smoke slice verifies existing SC9/SR1 still works cleanly.
     expect(report.multilingual.recall5).toBeGreaterThanOrEqual(0.7);
   });
@@ -120,7 +130,12 @@ describe("find-eval runner (#235)", () => {
     const sqlite = await runEval({ scale: 0 });
     const pg = await runEval({ scale: 0, pgUrl: PG_URL });
     expect(pg.backend).toBe("postgres");
+    expect(pg.format).toBe(FORMAT);
     expect(pg.privacy.ok).toBe(true);
+    expect(pg.privacy.checks.length).toBeGreaterThanOrEqual(8);
+    expect(pg.privacy.checks.find(c => c.name === "drafts_excluded")?.ok).toBe(true);
+    expect(pg.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
     expect(Math.abs(pg.english.overall.mrr10 - sqlite.english.overall.mrr10)).toBeLessThan(0.05);
-  });
+    expect(Math.abs(pg.firstIn.mrr10 - sqlite.firstIn.mrr10)).toBeLessThan(0.05);
+  }, 60_000);
 });

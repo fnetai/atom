@@ -80,7 +80,7 @@ export interface EvalQuerySpec {
   slice: EvalSlice;
   q: string;
   in: SearchIn;
-  /** Optional folder slug (relative path joined by `/`) for future subtree-scoped search. */
+  /** Optional folder slug (relative path joined by `/`) evaluated via SR13 `first_in` (and future subtree filters). */
   under?: string;
   /** Optional seed atom slug for future graph/related evaluation. */
   seedSlug?: string;
@@ -92,10 +92,10 @@ export interface EvalQuerySpec {
 
 export interface CanaryProbe {
   id: string;
-  kind: "hidden_rbac" | "hidden_parent" | "secret_folder" | "governed_secret" | "sign_in_settings";
+  kind: "hidden_rbac" | "hidden_parent" | "secret_folder" | "governed_secret" | "sign_in_settings" | "draft" | "bin";
   q: string;
   canary: string;
-  /** Also assert zero hits for `root` admin (true for `SECRET_FOLDERS`). */
+  /** Also assert zero hits for `root` admin (true for `SECRET_FOLDERS`, `draft`, and `bin`). */
   checkAsAdmin?: boolean;
   /** Evaluate with the agent/MCP `settings/sign-in` ban predicate (`MC8`). */
   asAgent?: boolean;
@@ -124,7 +124,7 @@ export interface QueryOutcome {
 }
 
 export interface SliceMetrics {
-  slice: EvalSlice | "overall_english" | "overall_multilingual";
+  slice: EvalSlice | "overall_english" | "overall_multilingual" | "first_in";
   blocking: boolean;
   queries: number;
   recall5: number;
@@ -168,12 +168,16 @@ export interface EvalReport {
     multilingualVisible: number;
     hidden: number;
     oracleHidden: number;
+    drafts: number;
+    binned: number;
     totalCreated: number;
   };
   english: {
     overall: SliceMetrics;
     slices: SliceMetrics[];
   };
+  /** SR13: `scoped` queries evaluated through the two-part `first_in` (`{ under }` + `{ outside }`) flow. */
+  firstIn: SliceMetrics;
   multilingual: SliceMetrics;
   privacy: PrivacyGateReport;
   scale: ScaleMetrics | null;
