@@ -72,8 +72,8 @@ what they keep needs more:
 - a name typed with a slip;
 - and, in a list, to see why each result is there.
 
-This part adds those, keeping everything SC8 to SC13 promise. Search by meaning (embeddings, a
-model run locally) is a later part of its own.
+This part adds those, keeping everything SC8 to SC13 promise. Search by meaning, relations, and
+`ask` are designed in `the-meaning-and-relations.md` (not built).
 
 ## What is decided, and why
 
@@ -130,7 +130,7 @@ The road is chosen by how many atoms lie in the asker's places, and by whether t
 | | |
 | --- | --- |
 | Store-wide relevance ranking (BM25) | BM25 and its kin weigh by the whole store; `SR16` uses only each visible atom's own name and text. |
-| Search by meaning | Embeddings from a model run on the Atom, a vector index, and the fusion of both lists: a later part, as a provider of search beside the built-in index, with permissions still asked inside Atom (SR12). |
+| Search by meaning | Optional embeddings and `ask`, kept in the same store with exact permissions still asked inside Atom: designed in `the-meaning-and-relations.md` (`SM1`–`SM12`, not built). |
 | Two typos | One edit, found exactly (SR2). Two would be found by chance, or cost much more. |
 | Body-text typos (`text_del`) | Not in this part: forgiving typos inside document body text would add a large derived deletion index per atom; SR2 covers single-word and multi-word name typos on the existing `name_del` keys. |
 | Words of Thai, Chinese or Japanese | `unicode61` does not cut a run of these into words: `東京` finds a text that begins a run with it, not one inside. A segmenter is a later part. |

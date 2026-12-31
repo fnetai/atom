@@ -55,7 +55,6 @@ queries:
   - "cgroup scope subreaper"
   - "orphan process"
   - "fork bomb"
-  - "keep Qdrant running with avioos"
   - "NOTE_FORK NOTE_TRACK macOS"
   - "PROC_PIDUNIQIDENTIFIERINFO"
   - "p_uniqueid p_puniqueid flavor 17"
@@ -220,7 +219,7 @@ Measured on 2026-12-22 with Bun 1.5.0 on macOS 27.3 arm64 (native + compiled har
 | DI14 | An idle Atom keeps no process | A service that runs is not idle; one that is turned on and not needed has no process |
 | PK14 | A process's memory is not bounded | PT5, where the system can |
 | PK21 | A package's service starts when it is needed and stops when idle | The same by default; a package may say always on, and the administrator sees it at install (PK13) and again when turning it on (decision 4 below) |
-| `find-anything.md` §3.5 | Qdrant's output in log files; never started by a cluster's pods | PT6: in memory; PT11: by one Atom, or not at all. §3.5 follows what is decided here |
+| `find-anything.md` §5 | Qdrant as a service (deferred) | Single-store design keeps vectors in Atom's own store (`the-meaning-and-relations.md`); Qdrant is deferred unless a measured limit fires. If revisited, PT6 and PT11 apply. |
 
 ## In what order
 
@@ -230,7 +229,7 @@ Measured on 2026-12-22 with Bun 1.5.0 on macOS 27.3 arm64 (native + compiled har
 | 2 | Records, following and ending the whole tree, what an Atom that is gone left (PT1 to PT3, PT12). First its trials, above | 1 |
 | 3 | Seeing it: trees, what they hold, the end of the output, *End* (PT6, PT7) | 2 |
 | 4 | Limits, and cgroups on Linux (PT4, PT5) | 2 |
-| 5 | Services (PT8 to PT11) | 2 to 4, and the manifest (Part 1 of the package store). It brings the `service` point that Part 6 of the store lists: Qdrant is one, and an embedder may bring one |
+| 5 | Services (PT8 to PT11) | 2 to 4, and the manifest (Part 1 of the package store). It brings the `service` point that Part 6 of the store lists (an embedder runtime may bring one; Qdrant is deferred per `find-anything.md` §5) |
 | 6 | More than one runner, and which of them runs what | Cloud |
 
 ## What it is not
@@ -276,6 +275,6 @@ What the readings found, for the chapter to settle:
 - `../contract/the-cloud.md`: CL11 to CL14, the runner and stopping
 - `../where-is-atom-today.md`: the chapters in order, *Services* among them
 - `store-and-repositories.md`: PK13, PK14, PK20, PK21, packages that run code
-- `find-anything.md`: §3.5, Qdrant as a service
+- `find-anything.md`: §5, when an external vector index such as Qdrant would be revisited
 - fnetai/cli#515: Flownet's contract for the processes of a step
 - Linux: https://man7.org/linux/man-pages/man2/pr_set_child_subreaper.2const.html, https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
