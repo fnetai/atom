@@ -1,0 +1,4 @@
+- Switching views in Atoms with the keyboard keeps the focus on the view you chose while the folder loads.
+- Try again after a new note could not open now opens it ready to write.
+- A message in a narrow column keeps its icon beside its words.
+- A screen reader now says when loading more of a folder is not allowed.

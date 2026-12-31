@@ -153,7 +153,7 @@ function samePane(a: OpeningPaneState, b: OpeningPaneState): boolean {
     case "unconsented":
       return b.kind === "unconsented" && a.atomId === b.atomId && a.appId === b.appId;
     case "failed":
-      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message && a.mode === b.mode && a.caret === b.caret;
+      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message && a.mode === b.mode && a.caret === b.caret && a.appId === b.appId;
   }
 }
 
@@ -612,7 +612,9 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
       kind: "failed",
       atomId: active.atomId,
       message: event.failedMessage,
-      ...(active.mode === "edit" ? { mode: "edit", ...(active.caret !== undefined ? { caret: active.caret } : {}) } : {}),
+      ...(active.mode === "edit"
+        ? { mode: "edit", ...(active.caret !== undefined ? { caret: active.caret } : {}), ...(active.appId !== null ? { appId: active.appId } : {}) }
+        : {}),
     });
     emitSettled(ctx, active, "failed", event.failedMessage);
     return;
@@ -745,7 +747,9 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
           kind: "failed",
           atomId: active.atomId,
           message: outcome.message,
-          ...(active.mode === "edit" ? { mode: "edit", ...(active.caret !== undefined ? { caret: active.caret } : {}) } : {}),
+          ...(active.mode === "edit"
+            ? { mode: "edit", ...(active.caret !== undefined ? { caret: active.caret } : {}), ...(active.appId !== null ? { appId: active.appId } : {}) }
+            : {}),
         };
   const settledOutcome: SettleOutcome = outcome.kind === "unconsented" ? "asked" : "failed";
   const message = outcome.kind === "failed" ? outcome.message : undefined;

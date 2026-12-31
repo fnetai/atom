@@ -108,7 +108,7 @@ export type ExplorerContentState =
   | { kind: "folder"; atom: AtomSeen }
   | { kind: "no-app"; atom: AtomSeen }
   | { kind: "unconsented"; atom: AtomSeen; app: App }
-  | { kind: "failed"; atom: AtomSeen; message: string; mode?: OpenMode; caret?: "end" };
+  | { kind: "failed"; atom: AtomSeen; message: string; mode?: OpenMode; caret?: "end"; app?: App };
 
 /** Reactive version counter bumped whenever any entry in `folderMap` changes. */
 export const foldersVersion = signal(0);
@@ -699,8 +699,22 @@ export async function loadMoreFolder(folderId: string): Promise<void> {
     const latest = folderMap.get(folderId);
     if (latest === undefined) return;
     if (stepped.err !== null && !isRetryableStatus(stepped.status)) {
+      const hadFocusInList =
+        typeof document !== "undefined" &&
+        document.activeElement?.closest(`[role="grid"], [role="listbox"], [role="tree"], .atoms-more, .tree-more-row, .tree-failed-row`) != null;
       announce(stepped.err);
-      return failFolder(folderId, stepped.status, stepped.err, startedAt);
+      failFolder(folderId, stepped.status, stepped.err, startedAt);
+      if (hadFocusInList) {
+        requestAnimationFrame(() => {
+          const ae = document.activeElement;
+          if (ae !== null && ae !== document.body && ae !== document.documentElement) return;
+          const target =
+            document.querySelector<HTMLElement>(`.main [role="grid"], .main [role="listbox"], .main [role="tree"]`) ??
+            document.querySelector<HTMLElement>("h1, .top-bar-title");
+          target?.focus({ preventScroll: true });
+        });
+      }
+      return;
     }
     if (wasRetry && stepped.err !== null) announce("Still didn't load.");
     if (stepped.pages === 0 && stepped.err !== null) {
@@ -1329,7 +1343,7 @@ export function retryFailedContent(atom: AtomSeen): void {
   const cur = contentState.value;
   if (cur.kind === "failed" && cur.atom.id === atom.id && cur.mode === "edit") {
     requestFocusEditFrame(atom.id);
-    void openContentMode(atom, "edit", undefined, undefined, cur.caret);
+    void openContentMode(atom, "edit", cur.app, undefined, cur.caret);
     return;
   }
   scheduleExplorerContent(atom, true);
@@ -1567,12 +1581,17 @@ registerOpeningStoreHooks({
       const app = apps.get(pane.appId);
       if (app) contentState.value = { kind: "unconsented", atom, app };
     } else if (k === "failed") {
+      const app =
+        pane.appId !== undefined
+          ? (apps.get(pane.appId) ?? (opened.value?.app.id === pane.appId ? opened.value.app : undefined))
+          : undefined;
       contentState.value = {
         kind: "failed",
         atom,
         message: pane.message,
         ...(pane.mode !== undefined ? { mode: pane.mode } : {}),
         ...(pane.caret !== undefined ? { caret: pane.caret } : {}),
+        ...(app !== undefined ? { app } : {}),
       };
     } else {
       contentState.value = { kind: k, atom };

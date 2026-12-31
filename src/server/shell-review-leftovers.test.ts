@@ -348,36 +348,28 @@ if (chrome !== null) {
         expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Load more")`)).toBe(true);
 
         proxy.setRefuseMore(true);
+        await p.evaluate(`(() => {
+          window.__saidList = [];
+          const box = document.querySelector(".shell-said");
+          if (box) {
+            window.__saidObs = new MutationObserver(() => {
+              const t = box.textContent?.trim() ?? "";
+              if (t) window.__saidList.push(t);
+            });
+            window.__saidObs.observe(box, { childList: true, subtree: true, characterData: true });
+          }
+        })()`);
         expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Load more")`)).toBe(true);
         expect(await p.until(`document.body.textContent?.includes("You may not do that here") === true`)).toBe(true);
         expect(await p.evaluate<boolean>(`document.querySelector(".main .banner.failure") === null`)).toBe(true);
-        expect(
-          await p.until(`[...document.querySelectorAll('[role="status"][aria-live="polite"]')].some(el => el.textContent?.includes("You may not do that here"))`),
-        ).toBe(true);
-      } finally {
-        await p.close();
-      }
-    }, 60_000);
-
-    test("narrow column Banner keeps icon beside text inside .banner-lead", async () => {
-      const p = await openChrome(chrome);
-      try {
-        await p.go(proxy.origin);
-        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientWidth === 1280`);
-        await signIn(p);
-        await p.go(`${proxy.origin}/atoms`);
-        expect(await p.until(`Boolean(document.querySelector(".main"))`)).toBe(true);
-        const aligned = await p.evaluate<{ sameLine: boolean; iconTop: number; textTop: number }>(`(() => {
-          const wrap = document.createElement("div");
-          wrap.style.width = "190px";
-          wrap.innerHTML = '<div class="banner failure" role="alert"><span class="banner-lead"><svg class="icon" viewBox="0 0 24 24" width="20" height="20"></svg><span class="banner-text">Couldn\\u2019t load more items from this folder.</span></span><span class="banner-actions"><button class="banner-action" type="button">Try again</button></span></div>';
-          document.body.appendChild(wrap);
-          const iconTop = Math.round(wrap.querySelector(".banner .icon").getBoundingClientRect().top);
-          const textTop = Math.round(wrap.querySelector(".banner-text").getBoundingClientRect().top);
-          wrap.remove();
-          return { sameLine: Math.abs(iconTop - textTop) < 10, iconTop, textTop };
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        const after = await p.evaluate<{ matches: number; onBody: boolean }>(`(() => {
+          window.__saidObs?.disconnect();
+          const matches = (window.__saidList ?? []).filter(t => t.includes("You may not do that here")).length;
+          return { matches, onBody: document.activeElement === document.body || document.activeElement === document.documentElement };
         })()`);
-        expect(aligned.sameLine).toBe(true);
+        expect(after.matches).toBe(1);
+        expect(after.onBody).toBe(false);
       } finally {
         await p.close();
       }

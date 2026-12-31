@@ -179,7 +179,7 @@ export function AtomsBanners({ waiting = true }: { waiting?: boolean } = {}) {
 
 /**
  * Shared late-focus check for Atoms views (PA7, UX4): delegates to `canApplyLateFocus` with
- * Atoms' allowed resting controls (container, view switcher, back button, title, unconsented box).
+ * Atoms' allowed resting controls (container, back button, title, unconsented box).
  */
 function canMovePlaceFocus(container: HTMLElement | null): boolean {
   return canApplyLateFocus({

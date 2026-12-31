@@ -718,7 +718,7 @@
   line-height: var(--line-height);
 }
 .banner .icon {
-  margin-top: 0.1em;
+  margin-top: calc((1lh - var(--icon)) / 2);
 }
 .banner-lead {
   display: flex;

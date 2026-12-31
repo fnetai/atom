@@ -22,7 +22,7 @@ type PaneLike =
   | { kind: "waiting"; atomId: string }
   | { kind: "folder"; atomId: string }
   | { kind: "no-app"; atomId: string }
-  | { kind: "failed"; atomId: string; message: string; mode?: "read" | "edit"; caret?: "end" };
+  | { kind: "failed"; atomId: string; message: string; mode?: "read" | "edit"; caret?: "end"; appId?: string };
 
 type Bundle = {
   opening: {
