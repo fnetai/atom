@@ -440,16 +440,22 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     const spareSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame-spare").src`);
 
     // Proof of modulepreload: BEFORE props arrive on the spare frame, `#atom-app` MUST have 0 children (zero app module execution)
-    // AND performance.getEntriesByType('resource') inside the spare already contains the preloaded entry JS!
-    const spareProbe = await evalInFrameBySrc<{ children: number; entryResources: number }>(
-      spareSrc,
-      `({
-        children: document.getElementById("atom-app")?.children.length ?? -1,
-        entryResources: performance.getEntriesByType("resource").filter(r => r.name.includes("/frames/") && r.name.endsWith("/index.js")).length,
-      })`,
-    );
-    expect(spareProbe.children).toBe(0);
-    expect(spareProbe.entryResources).toBe(1);
+    // AND performance.getEntriesByType('resource') inside the spare contains the preloaded entry JS.
+    // Wait because modulepreload need not hold back the frame's `load` event and the timing entry lands after its response ends.
+    let spareProbe: { children: number; entryResources: number } = { children: -1, entryResources: 0 };
+    expect(
+      await waitUntil(async () => {
+        spareProbe = await evalInFrameBySrc<{ children: number; entryResources: number }>(
+          spareSrc,
+          `({
+            children: document.getElementById("atom-app")?.children.length ?? -1,
+            entryResources: performance.getEntriesByType("resource").filter(r => r.name.includes("/frames/") && r.name.endsWith("/index.js")).length,
+          })`,
+        );
+        return spareProbe.children === 0 && spareProbe.entryResources === 1;
+      }),
+    ).toBe(true);
+    expect(spareProbe).toEqual({ children: 0, entryResources: 1 });
 
     // Snapshot the spare DOM element before adopting it!
     await page.evaluate(`window.__spare1 = document.querySelector("iframe.app-frame-spare")`);
