@@ -930,7 +930,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         running,
         servicePid: running ? svc.pid : undefined,
       });
-      const vectorScan = (ctx.probeVectorScan ?? (() => probeVecScanBackend({ env, platform, arch: ctx.arch, execPath: ctx.execPath })))();
+      const vectorScan = (ctx.probeVectorScan ?? (() => probeVecScanBackend({ platform, arch: ctx.arch, execPath: ctx.execPath, dataDirPath: dataDir(env, platform) })))();
       const out = {
         profile: profile.name,
         running,

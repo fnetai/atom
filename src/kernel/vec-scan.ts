@@ -15,7 +15,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { dlopen, type Library } from "bun:ffi";
-import { dataDir, type EnvMap } from "../cli/paths";
 
 /** Compile-time embedded Linux `#![no_std]` `.so` (injected only by release/CI Linux `bun build --compile`). */
 declare const __AVIOOS_VEC_SO_B64__: string | undefined;
@@ -68,8 +67,6 @@ export interface VecScannerOptions {
   arch?: string;
   /** Owner-only avioos data directory used when materializing embedded Linux bytes. */
   dataDirPath?: string;
-  /** Optional environment map used to resolve the default `dataDir` in compiled Linux mode. */
-  env?: EnvMap;
   /** Optional embedded library bytes for single-file Linux builds. */
   embeddedBytes?: Uint8Array | null;
   /** Single-line warning sink (defaults to `console.warn`). */
@@ -436,16 +433,19 @@ function resolveCandidate(opts: VecScannerOptions): ResolveResult {
         };
       }
       const embedded = opts.embeddedBytes !== undefined ? opts.embeddedBytes : defaultEmbeddedBytes();
-      const targetDataDir = opts.dataDirPath ?? dataDir(opts.env ?? process.env, platform);
-      if (embedded && embedded.byteLength > 0 && targetDataDir) {
+      if (embedded && embedded.byteLength > 0) {
+        if (!opts.dataDirPath) {
+          // Compiled Linux binary without a caller-provided data directory: fall back quietly to TS.
+          return { status: "absent", silent: true };
+        }
         const expected = sha256Hex(embedded);
-        const materialized = materializeEmbeddedVecLib(targetDataDir, embedded, expected);
+        const materialized = materializeEmbeddedVecLib(opts.dataDirPath, embedded, expected);
         return {
           status: "found",
           candidate: {
             kind: "cache",
             path: materialized,
-            dataDirPath: resolve(targetDataDir),
+            dataDirPath: resolve(opts.dataDirPath),
             nativeDirPath: dirname(materialized),
             expectedSha256: expected,
           },

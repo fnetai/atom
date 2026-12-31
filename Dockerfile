@@ -74,10 +74,19 @@ RUN set -eu; \
       -C strip=symbols \
       -o /out/libavioos_vec.so; \
     UNDEF="$(nm -D --undefined-only /out/libavioos_vec.so)"; \
-    test -z "${UNDEF}"; \
-    ! nm /out/libavioos_vec.so.unstripped | grep -E 'panicking|rust_begin_unwind|libc|memcpy|memmove|memset'; \
-    ! readelf -d /out/libavioos_vec.so | grep -E 'NEEDED|TEXTREL|EXECSTACK'; \
-    ! readelf -lW /out/libavioos_vec.so | grep -E 'GNU_STACK.*RWE'; \
+    if [ -n "${UNDEF}" ]; then echo "Unexpected undefined symbols: ${UNDEF}" >&2; exit 1; fi; \
+    ALL_SYMS="$(nm /out/libavioos_vec.so.unstripped)"; \
+    if printf '%s\n' "${ALL_SYMS}" | grep -Eq 'panicking|rust_begin_unwind|libc|memcpy|memmove|memset'; then \
+      echo "Forbidden symbol in unstripped libavioos_vec.so" >&2; exit 1; \
+    fi; \
+    DYN_SEC="$(readelf -d /out/libavioos_vec.so)"; \
+    if printf '%s\n' "${DYN_SEC}" | grep -Eq 'NEEDED|TEXTREL|EXECSTACK'; then \
+      echo "Unexpected ELF dynamic entries: ${DYN_SEC}" >&2; exit 1; \
+    fi; \
+    PH_SEC="$(readelf -lW /out/libavioos_vec.so)"; \
+    if printf '%s\n' "${PH_SEC}" | grep -Eq 'GNU_STACK.*RWE'; then \
+      echo "Executable GNU_STACK in libavioos_vec.so" >&2; exit 1; \
+    fi; \
     rm -f /out/libavioos_vec.so.unstripped; \
     chmod 0755 /out/libavioos_vec.so
 

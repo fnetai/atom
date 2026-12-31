@@ -252,6 +252,16 @@ jobs:
               test "${STATUS_RC}" -eq 3
               printf "%s\n" "${STATUS_JSON}" | grep -q "\"vector_scan\":\"native\""
             '
+      - name: Build Dockerfile and verify nonroot native vector-scan (linux-arm64)
+        run: |
+          set -euo pipefail
+          DOCKER_BUILDKIT=1 docker build --tag atom-vec-ci:local .
+          trap 'docker rmi -f atom-vec-ci:local >/dev/null 2>&1 || true' EXIT
+          STATUS_RC=0
+          STATUS_JSON="$(docker run --rm -e HOME=/data -e XDG_DATA_HOME=/data/xdg -e XDG_CONFIG_HOME=/data/cfg atom-vec-ci:local status --json)" || STATUS_RC=$?
+          printf 'container status (rc=%s): %s\n' "${STATUS_RC}" "${STATUS_JSON}"
+          test "${STATUS_RC}" -eq 3
+          printf '%s\n' "${STATUS_JSON}" | grep -q '"vector_scan":"native"'
 
   ci:
     needs: [plan, docs, fast, formats, full, native-arm64]

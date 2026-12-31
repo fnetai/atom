@@ -293,6 +293,19 @@ describe("vec loader fallback, trust, and cache rules", () => {
     expect(cacheScanner.backend()).toBe(VEC_BACKEND_TS);
     expect(warnCache.length).toBe(1);
     expect(warnCache[0]).toContain("unsafe ownership or permissions");
+
+    // Compiled Linux with embeddedBytes and no caller-provided dataDirPath falls back quietly to TS.
+    const noDirWarns: string[] = [];
+    const noDirScanner = createVecScanner({
+      isCompiled: true,
+      execPath: join(makeTmpDir("vec-no-dir-"), "bin", "avioos"),
+      platform: "linux",
+      arch: "x64",
+      embeddedBytes: payload,
+      warn: m => noDirWarns.push(m),
+    });
+    expect(noDirScanner.backend()).toBe(VEC_BACKEND_TS);
+    expect(noDirWarns.length).toBe(0);
   });
 });
 

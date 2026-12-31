@@ -892,5 +892,76 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(armJob?.permissions).toBeUndefined();
     expect(armJob?.secrets).toBeUndefined();
     expect(needsList(parsed.jobs?.ci?.needs)).toContain("native-arm64");
+    const armRuns = allStepRuns(armJob);
+    expect(armRuns).toContain("docker build");
+    expect(armRuns).toContain('"vector_scan":"native"');
+    expect(armRuns).not.toContain("${{");
+  });
+
+  test("RT12: no Dockerfile RUN, workflow run:, or .sh script uses a `! ` negated statement under set -e", () => {
+    const findNegatedStatements = (script: string): string[] => {
+      const hits: string[] = [];
+      const joined = script.replace(/\\\r?\n/g, " ");
+      const lines = joined.split(/\r?\n/);
+      const stmtBangRe = /(?:^|[;\n]|&&|\|\||\bthen\b|\bdo\b|\belse\b)[ \t]*![ \t]+[^\s=]/;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed === "" || trimmed.startsWith("#")) continue;
+        if (stmtBangRe.test(line)) hits.push(trimmed);
+      }
+      return hits;
+    };
+
+    // Self-checks: catches POSIX `set -e`-bypassing `! cmd | grep`, allows `if ! ...` and `test ! -e`.
+    expect(findNegatedStatements("set -eu;\n  ! nm foo | grep bar;")).toEqual(["! nm foo | grep bar;"]);
+    expect(findNegatedStatements("set -eu; ! readelf -d a | grep NEEDED;")).toEqual(["set -eu; ! readelf -d a | grep NEEDED;"]);
+    expect(findNegatedStatements("if ! grep -q a b; then exit 1; fi")).toEqual([]);
+    expect(findNegatedStatements("test ! -e /tmp/foo")).toEqual([]);
+    expect(findNegatedStatements("find . \\( ! -type f ! -type d \\)")).toEqual([]);
+
+    const offenders: string[] = [];
+
+    // 1. Dockerfile RUN instructions
+    const dfRaw = readFileSync(join(REPO_ROOT, "Dockerfile"), "utf8");
+    const dfJoined = dfRaw.replace(/\\\r?\n/g, " ");
+    for (const line of dfJoined.split(/\r?\n/)) {
+      const m = /^RUN\s+(.*)$/.exec(line.trim());
+      if (m) {
+        for (const hit of findNegatedStatements(m[1]!)) {
+          offenders.push(`Dockerfile: ${hit}`);
+        }
+      }
+    }
+
+    // 2. All .github/workflows/*.yml run: steps
+    for (const wfFile of readdirSync(WORKFLOWS_DIR).filter(f => f.endsWith(".yml") || f.endsWith(".yaml"))) {
+      const { parsed } = readWorkflow(wfFile);
+      for (const [jobName, job] of Object.entries(parsed.jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (typeof step.run !== "string") continue;
+          for (const hit of findNegatedStatements(step.run)) {
+            offenders.push(`.github/workflows/${wfFile} (${jobName}): ${hit}`);
+          }
+        }
+      }
+    }
+
+    // 3. All tracked/repo *.sh scripts (skip node_modules, .git, dist)
+    const walkSh = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist") continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walkSh(full);
+        else if (entry.name.endsWith(".sh")) {
+          const text = readFileSync(full, "utf8");
+          for (const hit of findNegatedStatements(text)) {
+            offenders.push(`${full.slice(REPO_ROOT.length + 1)}: ${hit}`);
+          }
+        }
+      }
+    };
+    walkSh(REPO_ROOT);
+
+    expect(offenders).toEqual([]);
   });
 });

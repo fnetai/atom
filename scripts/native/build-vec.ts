@@ -165,19 +165,13 @@ function verifyNoForbiddenSymbols(unstrippedPath: string, strippedPath: string, 
         throw new Error(`Forbidden dynamic symbol matching ${JSON.stringify(forbidden)} found in ${strippedPath}`);
       }
     }
-    const readelfCheck = Bun.spawnSync(["readelf", "-d", strippedPath], { stdout: "pipe", stderr: "pipe" });
-    if (readelfCheck.exitCode === 0) {
-      const dynText = readelfCheck.stdout.toString();
-      if (/NEEDED|TEXTREL|EXECSTACK/.test(dynText)) {
-        throw new Error(`Unexpected ELF dynamic entries in ${strippedPath}:\n${dynText}`);
-      }
+    const dynText = runCapture(["readelf", "-d", strippedPath]);
+    if (/NEEDED|TEXTREL|EXECSTACK/.test(dynText)) {
+      throw new Error(`Unexpected ELF dynamic entries in ${strippedPath}:\n${dynText}`);
     }
-    const phCheck = Bun.spawnSync(["readelf", "-lW", strippedPath], { stdout: "pipe", stderr: "pipe" });
-    if (phCheck.exitCode === 0) {
-      const phText = phCheck.stdout.toString();
-      if (/GNU_STACK[^\n]*\bRWE\b/.test(phText)) {
-        throw new Error(`Executable GNU_STACK in ${strippedPath}:\n${phText}`);
-      }
+    const phText = runCapture(["readelf", "-lW", strippedPath]);
+    if (/GNU_STACK[^\n]*\bRWE\b/.test(phText)) {
+      throw new Error(`Executable GNU_STACK in ${strippedPath}:\n${phText}`);
     }
   }
 }
