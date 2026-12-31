@@ -256,8 +256,12 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   link wakes beyond the 200 examined per write (keeping maker's agent/token; gone = no rights).
 - **Format 17 `atom.text_by`:** nullable column updated only when `doc` text changes (never on
   moves); the initial sweep takes `updated_by` as the nearest known for existing notes.
-- **Bin anchors:** keeps **both outgoing and incoming anchors** `(bin_id, from_id, key, to_id)` so
-  restoring a renamed target restores links whose pending row still waits (`GR2`).
+- **Bin anchors:** keeps **both outgoing and incoming anchors** `(bin_id, from_id, key, to_id)` and
+  `text_by` so restoring puts `text_by` back (keeping waiting links' rights) and restores links
+  whose pending row still waits (`GR2`).
+- **Copy:** a copied note keeps its links' targets (or the copied target when copied together); the
+  copy's `text_by` is the copier, and a target they may not `atom.get` is answered as unresolved
+  (`GR2`).
 - **Snapshot export/import (`ST8`):** atoms first, then `links` (only when both ends are in the
     stream, hash-covered; import validates and never fails on a bad link; sweep keeps them).
 - **Existing notes:** Format 17 creates empty tables; resumable `SR5`-style sweep (`1,000`
