@@ -3,7 +3,7 @@
 // Copy edge carry-over. Waking (`link_wake` runtime) belongs to `d3b`; background sweep belongs to `d4`.
 
 import type { Atom, Id, JsonObject } from "../../../contract/model";
-import type { BinLinkRow, EdgeKind } from "../../kernel/edges";
+import { wakeKeysOfName, type BinLinkRow, type EdgeKind } from "../../kernel/edges";
 import type { BulkAtomInsert } from "../../kernel/format14";
 import type { KernelWriter, Place } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
@@ -15,6 +15,7 @@ import { resolveNameLinks } from "./resolve-names";
 import { resolvePathLinks } from "./resolve-paths";
 import {
   asPathArray,
+  canWriteLinksForAtom,
   COPY_LINK_CHECK_MAX,
   docNonTextChanged,
   filterVisibleCandidates,
@@ -27,6 +28,7 @@ import {
   LINK_LOOKS_MAX,
   LINK_VISIBLE_MAX,
   loadEligibility,
+  type EligibilityCtx,
   type LinkBudget,
 } from "./shared";
 
@@ -70,7 +72,7 @@ export async function syncAtomEdgesOnSave(
   if (!needLinkSync && !docOrTypeChanged) return;
 
   const ctx = await loadEligibility(tx, asker);
-  if (!(await isEligiblePlace(ctx, { id: atom.id, path: atom.path, type: atom.type, name: atom.name }))) {
+  if (!(await canWriteLinksForAtom(tx, asker, atom, ctx))) {
     return;
   }
 
@@ -270,6 +272,37 @@ export async function restoreBinLinks(
   });
 
   await tx.applyBulkEdgeOps({ insertEdges, deletePending, insertPending });
+
+  if (restoredById.size > 0) {
+    const wakeKeys = new Set<string>();
+    for (const a of restoredById.values()) {
+      for (const k of wakeKeysOfName(a.name)) wakeKeys.add(k);
+    }
+    if (wakeKeys.size > 0) await tx.enqueueLinkWakes([...wakeKeys]);
+  }
+}
+
+/**
+ * GR2 (d3b): enqueues background wake rows for an eligible atom's folded name (and optional old
+ * name on rename, plus stripped `.md` base). Performs zero inline resolution.
+ */
+export async function enqueueWakesForAtomNames(
+  tx: KernelWriter,
+  atom: Atom,
+  opts?: { extraNames?: readonly string[]; ctx?: EligibilityCtx },
+): Promise<number> {
+  const keys = new Set<string>(wakeKeysOfName(atom.name));
+  if (opts?.extraNames) {
+    for (const name of opts.extraNames) {
+      for (const k of wakeKeysOfName(name)) keys.add(k);
+    }
+  }
+  if (keys.size === 0) return 0;
+  const ctx = opts?.ctx ?? (await loadEligibility(tx));
+  if (!(await isEligiblePlace(ctx, { id: atom.id, path: atom.path, type: atom.type, name: atom.name }))) {
+    return 0;
+  }
+  return await tx.enqueueLinkWakes([...keys]);
 }
 
 /**

@@ -380,6 +380,11 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.exportLinksBatch)).toContain("USING COVERING INDEX atom_edge_ix_link_one");
     expect(plan(STATEMENTS.exportLinksBatch)).not.toContain("TEMP B-TREE");
     expect(plan(STATEMENTS.exportLinksBatch)).not.toMatch(/^SCAN/m);
+    // GR2 (d3b): link_wake and atom_link_pending queries use indexes with zero full-table SCANs.
+    expect(plan(`select from_id from atom_link_pending indexed by atom_link_pending_ix_key where key = ?1 and from_id > ?2 order by from_id asc limit ?3`)).toContain("atom_link_pending_ix_key");
+    expect(plan(`select from_id from atom_link_pending indexed by atom_link_pending_ix_key where key = ?1 and from_id > ?2 order by from_id asc limit ?3`)).not.toContain("TEMP B-TREE");
+    expect(plan(`select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 order by key asc limit 1`)).toContain("link_wake_ix_atom");
+    expect(plan(`select 1 as one from link_wake where atom_id = ?1 limit 1`)).toContain("link_wake_ix_atom");
     db.close(true);
   });
 

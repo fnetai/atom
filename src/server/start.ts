@@ -63,6 +63,7 @@ import { protectedRoutes } from "./protected";
 import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
+import { openLinkWaker, type LinkWaker } from "./links/wake";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
 import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
 import { framed } from "./apps/frames";
@@ -121,6 +122,8 @@ export interface Started extends Serving {
   mcp: McpHub;
   /** SR5: background text-index sweeper for type search-path changes. */
   sweeper: Sweeper;
+  /** GR2 (d3b), DI14: background key-based link waker (0 timers at idle). */
+  linkWaker: LinkWaker;
   /** DI9: daily installation-wide update checker. */
   updates: UpdatesController;
   /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
@@ -453,6 +456,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs });
     cleanup.push(() => runs.stop());
     // AG9, AG10, DI14: held calls sweeper (0 timers at idle; armed only while calls wait or allow).
+    const linkWaker = openLinkWaker(kernel, log, { now: clock });
+    cleanup.push(() => linkWaker.stop());
     const heldCalls = openHeldCalls({
       kernel,
       log,
@@ -678,6 +683,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       watch,
       mcp,
       sweeper,
+      linkWaker,
       updates,
       processStateSync,
       heldCalls,
@@ -695,6 +701,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         updates.stop();
         await Promise.all([
           sweeper.stop(),
+          linkWaker.stop(),
           fires.stop(),
           following.stop(),
           runs.stop(),

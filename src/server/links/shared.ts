@@ -1,7 +1,7 @@
 // GR1–GR3 (Format 18): shared constants, eligibility checks, candidate indexing, and match selection
 // for write-time link/ref/trigger sync, waking, and background sweeps.
 
-import type { Id, JsonObject } from "../../../contract/model";
+import type { Atom, Id, JsonObject } from "../../../contract/model";
 import { EDGE_CAP_PER_KIND, type LinkCandidate } from "../../kernel/edges";
 import { fold, normalizeNameSep } from "../../kernel/fold";
 import type { KernelReader, Place } from "../../kernel/kernel";
@@ -9,6 +9,7 @@ import { LINK_KEY_MAX_BYTES } from "../../kernel/links";
 import { SEPARATOR } from "../../kernel/rules";
 import { within, type Asker } from "../asker";
 import { out } from "../atoms";
+import { refuseUpdate } from "../mcp/bans";
 
 /** GR2: visible matches inspected per target before treating a name as ambiguous. */
 export const LINK_VISIBLE_MAX = 64;
@@ -64,6 +65,51 @@ export async function isEligiblePlace(
   if (GRANT_TYPES.has(item.type)) return false;
   if (ctx.unindexed.size > 0 && item.path.some(seg => ctx.unindexed.has(seg))) return false;
   if (await ctx.hidden.ofReach({ id: item.id, path: [...item.path], type: item.type, name: item.name })) return false;
+  return true;
+}
+
+/**
+ * GR2 (d3b): single eligibility and access check shared by save and wake.
+ * "A wake does what the author's own next save would do, and nothing else."
+ */
+export async function canWriteLinksForAtom(
+  tx: KernelReader,
+  asker: Asker,
+  atom: Atom,
+  ctx?: EligibilityCtx,
+  opts?: {
+    checkAccess?: boolean;
+    precheckedPerms?: ReadonlySet<string>;
+    scopeCache?: Map<Id, boolean>;
+  },
+): Promise<boolean> {
+  const elig = ctx ?? (await loadEligibility(tx, asker));
+  if (!(await isEligiblePlace(elig, { id: atom.id, path: atom.path, type: atom.type, name: atom.name }))) {
+    return false;
+  }
+  if (elig.signInId !== null && atom.path.includes(elig.signInId)) {
+    return false;
+  }
+  if (!opts?.checkAccess) return true;
+  if (asker.agent !== undefined) {
+    try {
+      await refuseUpdate(tx, atom, undefined);
+    } catch {
+      return false;
+    }
+  }
+  if (opts.precheckedPerms !== undefined) {
+    if (!opts.precheckedPerms.has("atom.get") || !opts.precheckedPerms.has("atom.edit")) return false;
+  } else {
+    const held = await tx.canMany(asker.user, ["atom.get", "atom.edit"], [atom.id]);
+    const perms = held.get(atom.id);
+    if (!perms?.has("atom.get") || !perms?.has("atom.edit")) return false;
+  }
+  if (asker.scope !== undefined) {
+    const meta = { id: atom.id, parent_id: atom.parent_id, system: atom.system };
+    if (!(await within(tx, asker.scope, "atom.get", meta, opts.scopeCache))) return false;
+    if (!(await within(tx, asker.scope, "atom.edit", meta, opts.scopeCache))) return false;
+  }
   return true;
 }
 

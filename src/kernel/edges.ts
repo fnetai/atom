@@ -10,6 +10,31 @@ export const EDGE_CAP_PER_KIND = 500;
 export const LINK_EXPORT_BATCH = 500;
 /** ST8 (GR1): batch size when validating and inserting `'link'` edges during import. */
 export const LINK_IMPORT_BATCH = 500;
+/** GR1/GR2 (d3b): sentinel `link_wake.atom_id` values (contain `/` so they never collide with atom IDs). */
+export const WAKE_RUNNING_ID = "/running";
+export const WAKE_AGAIN_ID = "/again";
+/** GR2 (d3b): default number of `atom_link_pending` rows processed per key per wake slice. */
+export const WAKE_SLICE_LIMIT = 20;
+
+/**
+ * GR2 (d3b): returns folded wake keys for an atom name (plus stripped `.md` base when applicable).
+ * Names containing `/` or malformed UTF-16 wake nothing.
+ */
+export function wakeKeysOfName(name: string): string[] {
+  if (name.length === 0 || name.includes("/") || !name.isWellFormed()) return [];
+  const out = new Set<string>();
+  const full = fold(name);
+  if (full.length > 0 && full.length <= LINK_KEY_MAX_BYTES && utf8Encoder.encode(full).length <= LINK_KEY_MAX_BYTES) {
+    out.add(full);
+  }
+  if (name.toLowerCase().endsWith(".md") && name.length > 3) {
+    const base = fold(name.slice(0, -3));
+    if (base.length > 0 && base.length <= LINK_KEY_MAX_BYTES && utf8Encoder.encode(base).length <= LINK_KEY_MAX_BYTES) {
+      out.add(base);
+    }
+  }
+  return [...out];
+}
 
 export type EdgeKind = "link" | "ref" | "trigger";
 

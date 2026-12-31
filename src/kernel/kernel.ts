@@ -43,6 +43,8 @@ import {
   isValidImportedLinkRow,
   LINK_EXPORT_BATCH,
   LINK_IMPORT_BATCH,
+  WAKE_AGAIN_ID,
+  WAKE_RUNNING_ID,
   type BinLinkRow,
   type BulkEdgeOps,
   type EdgeDiff,
@@ -488,6 +490,14 @@ export interface KernelReader {
   atomsByFoldedKeys(foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): Promise<FoldedLookupResult>;
   /** GR2 (Format 18): reads children of `parentIds` through `atom_ix_sibling` (bounded per parent and total) for in-memory folding when a key hits its limit. */
   childrenPlacesBounded(parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): Promise<FolderScanResult>;
+  /** GR1–GR2 (d3b): batch-reads internal `text_by`/`text_via` authors for `ids` (one SQL statement). */
+  textAuthorsByIds(ids: readonly Id[]): Promise<Map<Id, { text_by: string | null; text_via: string | null }>>;
+  /** GR2 (d3b): whether `link_wake` holds any active `"/running"` row. */
+  hasLinkWake(): Promise<boolean>;
+  /** GR2 (d3b): next `atom_link_pending` source IDs for `key` strictly after `afterFromId`. */
+  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<Id[]>;
+  /** GR2 (d3b): next `"/running"` wake key strictly after `afterKey`, wrapping to the first key. */
+  linkWakeCursor(afterKey: string): Promise<{ key: string; after_from_id: string } | null>;
   /** #297: whether any atom id stored in `binId` already exists in live `atom`. */
   binIdsTaken(binId: Id): Promise<boolean>;
   /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
@@ -542,6 +552,10 @@ export interface KernelWriter extends KernelReader {
   applyEdgeDiff(diff: EdgeDiff): Promise<void>;
   /** GR1–GR2 (Format 18): applies batched bulk edge/pending mutations; executes zero SQL statements when all arrays are empty. */
   applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void>;
+  /** GR2 (d3b): enqueues `"/running"` (or `"/again"`) wake rows for distinct keys that currently wait in `atom_link_pending`. */
+  enqueueLinkWakes(keys: readonly string[]): Promise<number>;
+  /** GR2 (d3b): advances a `"/running"` wake cursor or removes it and promotes `"/again"` when finished. */
+  finishLinkWake(key: string, afterFromId: string, done: boolean): Promise<void>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
   tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
@@ -606,6 +620,7 @@ export interface Kernel extends ReadTx, WriteTx {
   vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
+  onLinkWake(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
   sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }>;
   sweep(): Promise<number>;
@@ -640,6 +655,7 @@ interface WriteState {
   by: Maker | null;
   committedPaths: string[];
   typesTouched: boolean;
+  linkWakeEnqueued: boolean;
   /** SC12: append-only log of atom ids whose `name_text` row needs syncing at commit (O(1) savepoint rollback). */
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
@@ -944,6 +960,8 @@ export class SqliteKernel implements Kernel {
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
   /** SR5: listeners notified after an outermost write transaction that touched a type commits. */
   readonly #onTypeChange = new Set<() => void>();
+  /** GR2 (d3b): listeners notified after an outermost write transaction enqueues a `link_wake` row. */
+  readonly #onLinkWake = new Set<() => void>();
   /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
   #sweepCursor: SqliteSweepCursor | null = null;
 
@@ -1500,12 +1518,36 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit));
   }
 
+  textAuthorsByIds(ids: readonly Id[]): Promise<Map<Id, { text_by: string | null; text_via: string | null }>> {
+    return this.#readOp(undefined, () => this.#textAuthorsByIdsSync(ids));
+  }
+
+  hasLinkWake(): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#hasLinkWakeSync());
+  }
+
+  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, () => this.#pendingLinksForKeySync(key, afterFromId, limit));
+  }
+
+  linkWakeCursor(afterKey: string): Promise<{ key: string; after_from_id: string } | null> {
+    return this.#readOp(undefined, () => this.#linkWakeCursorSync(afterKey));
+  }
+
   applyEdgeDiff(diff: EdgeDiff): Promise<void> {
     return this.#writeOp(undefined, () => this.#applyEdgeDiffSync(diff));
   }
 
   applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void> {
     return this.#writeOp(undefined, () => this.#applyBulkEdgeOpsSync(ops));
+  }
+
+  enqueueLinkWakes(keys: readonly string[]): Promise<number> {
+    return this.#writeOp(undefined, ws => this.#enqueueLinkWakesSync(ws, keys));
+  }
+
+  finishLinkWake(key: string, afterFromId: string, done: boolean): Promise<void> {
+    return this.#writeOp(undefined, () => this.#finishLinkWakeSync(key, afterFromId, done));
   }
 
   binIdsTaken(binId: Id): Promise<boolean> {
@@ -1708,6 +1750,13 @@ export class SqliteKernel implements Kernel {
     this.#onTypeChange.add(listener);
     return () => {
       this.#onTypeChange.delete(listener);
+    };
+  }
+
+  onLinkWake(listener: () => void): () => void {
+    this.#onLinkWake.add(listener);
+    return () => {
+      this.#onLinkWake.delete(listener);
     };
   }
 
@@ -3444,6 +3493,81 @@ export class SqliteKernel implements Kernel {
     }
   }
 
+  #textAuthorsByIdsSync(ids: readonly Id[]): Map<Id, { text_by: string | null; text_via: string | null }> {
+    const out = new Map<Id, { text_by: string | null; text_via: string | null }>();
+    if (ids.length === 0) return out;
+    const unique = [...new Set(ids)];
+    const rows = this.#db
+      .query<{ id: string; text_by: string | null; text_via: string | null }, [string]>(
+        `select id, text_by, text_via from atom where id in (select value from json_each(?1))`,
+      )
+      .all(JSON.stringify(unique));
+    for (const r of rows) out.set(r.id, { text_by: r.text_by, text_via: r.text_via });
+    return out;
+  }
+
+  #hasLinkWakeSync(): boolean {
+    const row = this.#db.query<{ one: number }, [string]>(`select 1 as one from link_wake where atom_id = ?1 limit 1`).get(WAKE_RUNNING_ID);
+    return row !== null;
+  }
+
+  #pendingLinksForKeySync(key: string, afterFromId: string, limit: number): Id[] {
+    if (limit <= 0) return [];
+    const rows = this.#db
+      .query<{ from_id: string }, [string, string, number]>(
+        `select from_id from atom_link_pending indexed by atom_link_pending_ix_key where key = ?1 and from_id > ?2 order by from_id asc limit ?3`,
+      )
+      .all(key, afterFromId, limit);
+    return rows.map(r => r.from_id);
+  }
+
+  #linkWakeCursorSync(afterKey: string): { key: string; after_from_id: string } | null {
+    const next = this.#db
+      .query<{ key: string; after_from_id: string }, [string, string]>(
+        `select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 order by key asc limit 1`,
+      )
+      .get(WAKE_RUNNING_ID, afterKey);
+    if (next !== null) return next;
+    return this.#db
+      .query<{ key: string; after_from_id: string }, [string]>(
+        `select key, after_from_id from link_wake where atom_id = ?1 order by key asc limit 1`,
+      )
+      .get(WAKE_RUNNING_ID);
+  }
+
+  #enqueueLinkWakesSync(ws: WriteState, keys: readonly string[]): number {
+    if (keys.length === 0) return 0;
+    const unique = [...new Set(keys)];
+    const info = this.#db
+      .query<unknown, [string, string, string]>(
+        `insert or ignore into link_wake (key, atom_id, after_from_id)
+         select w.key,
+                case when exists (select 1 from link_wake r where r.key = w.key and r.atom_id = ?2)
+                     then ?3 else ?2 end,
+                ''
+         from (select distinct value as key from json_each(?1)) w
+         where exists (select 1 from atom_link_pending p where p.key = w.key)`,
+      )
+      .run(JSON.stringify(unique), WAKE_RUNNING_ID, WAKE_AGAIN_ID);
+    if (info.changes > 0) ws.linkWakeEnqueued = true;
+    return info.changes;
+  }
+
+  #finishLinkWakeSync(key: string, afterFromId: string, done: boolean): void {
+    if (!done) {
+      this.#db
+        .query<unknown, [string, string, string]>(`update link_wake set after_from_id = ?1 where key = ?2 and atom_id = ?3`)
+        .run(afterFromId, key, WAKE_RUNNING_ID);
+      return;
+    }
+    this.#db.query<unknown, [string, string]>(`delete from link_wake where key = ?1 and atom_id = ?2`).run(key, WAKE_RUNNING_ID);
+    this.#db
+      .query<unknown, [string, string, string]>(
+        `update link_wake set atom_id = ?2, after_from_id = '' where key = ?1 and atom_id = ?3`,
+      )
+      .run(key, WAKE_RUNNING_ID, WAKE_AGAIN_ID);
+  }
+
   #applyBulkEdgeOpsSync(ops: BulkEdgeOps): void {
     const delE = ops.deleteEdges;
     const insE = ops.insertEdges;
@@ -4606,6 +4730,7 @@ export class SqliteKernel implements Kernel {
         this.#closing = false;
         this.#onCommit.clear();
         this.#onTypeChange.clear();
+        this.#onLinkWake.clear();
         releaseFileWriteLockRef(this.#fileKey, this.#fileWriteLock);
         this.#db.close(true);
       } finally {
@@ -4831,6 +4956,7 @@ export class SqliteKernel implements Kernel {
   #writeOpInside<T>(ws: WriteState, fn: (ws: WriteState) => T): T {
     const savedLen = ws.committedPaths.length;
     const savedTypesTouched = ws.typesTouched;
+    const savedLinkWakeEnqueued = ws.linkWakeEnqueued;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
@@ -4845,6 +4971,7 @@ export class SqliteKernel implements Kernel {
     } catch (error) {
       ws.committedPaths.length = savedLen;
       ws.typesTouched = savedTypesTouched;
+      ws.linkWakeEnqueued = savedLinkWakeEnqueued;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
@@ -4865,7 +4992,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeEnqueued: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4906,7 +5033,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeEnqueued: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -5072,6 +5199,7 @@ export class SqliteKernel implements Kernel {
       let savedBy: Maker | null = null;
       let savedLen = 0;
       let savedTypesTouched = false;
+      let savedLinkWakeEnqueued = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
@@ -5096,6 +5224,7 @@ export class SqliteKernel implements Kernel {
         savedByCaptured = true;
         savedLen = ws.committedPaths.length;
         savedTypesTouched = ws.typesTouched;
+        savedLinkWakeEnqueued = ws.linkWakeEnqueued;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
@@ -5124,6 +5253,7 @@ export class SqliteKernel implements Kernel {
         if (savedByCaptured && this.#isCtxActive(outer)) {
           ws.committedPaths.length = savedLen;
           ws.typesTouched = savedTypesTouched;
+          ws.linkWakeEnqueued = savedLinkWakeEnqueued;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
           ws.vecOps.length = savedVecLen;
@@ -5162,7 +5292,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeEnqueued: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5251,6 +5381,15 @@ export class SqliteKernel implements Kernel {
         }
       }
     }
+    if (ws.linkWakeEnqueued && this.#onLinkWake.size > 0) {
+      for (const listener of this.#onLinkWake) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
   }
 
   #makeReadTx(ctx: TxContext): ReadTx {
@@ -5312,6 +5451,10 @@ export class SqliteKernel implements Kernel {
       childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit)),
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit)),
+      textAuthorsByIds: ids => this.#readOp(ctx, () => this.#textAuthorsByIdsSync(ids)),
+      hasLinkWake: () => this.#readOp(ctx, () => this.#hasLinkWakeSync()),
+      pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, () => this.#pendingLinksForKeySync(key, afterFromId, limit)),
+      linkWakeCursor: afterKey => this.#readOp(ctx, () => this.#linkWakeCursorSync(afterKey)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
@@ -5386,6 +5529,10 @@ export class SqliteKernel implements Kernel {
       childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit)),
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit)),
+      textAuthorsByIds: ids => this.#readOp(ctx, () => this.#textAuthorsByIdsSync(ids)),
+      hasLinkWake: () => this.#readOp(ctx, () => this.#hasLinkWakeSync()),
+      pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, () => this.#pendingLinksForKeySync(key, afterFromId, limit)),
+      linkWakeCursor: afterKey => this.#readOp(ctx, () => this.#linkWakeCursorSync(afterKey)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
@@ -5414,6 +5561,8 @@ export class SqliteKernel implements Kernel {
       insertBulkSubtree: input => this.#writeOp(ctx, ws => this.#insertBulkSubtreeSync(ws, input)),
       applyEdgeDiff: diff => this.#writeOp(ctx, () => this.#applyEdgeDiffSync(diff)),
       applyBulkEdgeOps: ops => this.#writeOp(ctx, () => this.#applyBulkEdgeOpsSync(ops)),
+      enqueueLinkWakes: keys => this.#writeOp(ctx, ws => this.#enqueueLinkWakesSync(ws, keys)),
+      finishLinkWake: (key, afterFromId, done) => this.#writeOp(ctx, () => this.#finishLinkWakeSync(key, afterFromId, done)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };

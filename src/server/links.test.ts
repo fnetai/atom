@@ -300,13 +300,18 @@ async function runCoreScenario(rig: Rig) {
 
   const undoPlan = await rig.ask("POST", `/api/v1/bin/${planBinId}/undo`, { session: rig.alice });
   expect(undoPlan.status).toBe(200);
+  // GR2 (d3b): restoring `plan` enqueues a background wake that resolves `[[Plan]]`, while path link `sub/plan` waits for save/d4.
+  await rig.atom.linkWaker.drain();
   const afterPlanBack = await rig.snapshotEdges();
-  // Because `note` was restored while `plan` was gone, `plan` and `sub/plan` remain pending until next save/d3b.
+  expect(afterPlanBack.edges.filter(e => e.from_id === note.id).map(e => [e.anchor_key, e.to_id])).toEqual([
+    ["../space/sib", sib.id],
+    ["./sib", sib.id],
+    ["plan", plan.id],
+  ]);
   expect(afterPlanBack.pending.filter(p => p.from_id === note.id).map(p => p.key)).toEqual([
     "/abs",
     "index",
     "later",
-    "plan",
     "sub/plan",
   ]);
 
@@ -323,8 +328,8 @@ async function runCoreScenario(rig: Rig) {
   expect(whilePlanOut.pending.filter(p => p.from_id === note.id).map(p => p.key)).toContain("plan");
   expect(whilePlanOut.pending.filter(p => p.from_id === note.id).map(p => p.key)).toContain("sub/plan");
 
-  // Restore `plan` (creates a collision name first so `restore` puts it back under a new name while restoring incoming edges!).
-  await rig.ask("POST", "/api/v1/atoms", { session: rig.alice, body: { parent_id: sub.id, doc: { name: "Plan.md", type: "atom", text: "replacement" } } });
+  // Restore `plan` (creates a collision name directly via kernel without firing a `d3b` wake so `restore` puts it back under a new name while deterministically reclaiming both incoming edges!).
+  await rig.kernel.create({ parent_id: sub.id, doc: { name: "Plan.md", type: "atom", text: "replacement" } }, rig.aliceId);
   const restored = await rig.ask("POST", `/api/v1/me/bin/${planBinId2}/restore`, { session: rig.alice });
   const finalRestore = restored.status === 200 ? restored : await rig.ask("POST", `/api/v1/bin/${planBinId2}/restore`, { session: rig.admin });
   expect([finalRestore.status, finalRestore.body?.error]).toEqual([200, undefined]);
