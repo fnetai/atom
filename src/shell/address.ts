@@ -5,7 +5,7 @@
 // back closes them. Going up a stack by its
 // way back takes the step the browser's back would, and never adds one.
 
-import { batch } from "@preact/signals";
+import { batch, signal } from "@preact/signals";
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
 import { announce, asShown, movedBanner, sheetOpen } from "./announce";
 import { focusedAtomOn, focusHead, focusInside, focusLoading, focusOn, readStoredFocus, setFocus, validFocus, type FocusPair } from "./focus";
@@ -423,7 +423,10 @@ async function runShow(
   }
   finding.value = false;
   commandSheet.value = null;
-  notice.value = null;
+  stepPopPending.value = false;
+  if (pendingLiveNotice === null || notice.value?.text !== pendingLiveNotice || notice.value.tone !== "info" || notice.value.action !== undefined) {
+    notice.value = null;
+  }
   if (
     pendingOpenMode.value !== null &&
     (view?.place !== "atoms" || view.bin === true || (view.id !== pendingOpenMode.value.id && step.chosen !== pendingOpenMode.value.id))
@@ -753,6 +756,9 @@ export function replacePath(pathname: string, cleanStep = false): void {
   writeStep("replace", pathname, cleanStep ? { pos: nowPos } : now);
 }
 
+/** True while `stepUpFromGone`'s programmatic `history.go(...)` is waiting for its `popstate` event (LV7). */
+export const stepPopPending = signal(false);
+
 /** Internal bridge for lazily loaded `address-routes.ts` (SH4). */
 export const _nav = {
   trail,
@@ -771,6 +777,9 @@ export const _nav = {
   },
   setPendingReplace: (r: { target: View; message: string; nextWay?: AtomSeen[]; focus?: FocusPair | null } | null) => {
     pendingReplace = r;
+  },
+  setStepPopPending: (v: boolean) => {
+    stepPopPending.value = v;
   },
   suppressNextPopFocusAnnounce: () => {
     suppressPopFocusAnnounce = true;
@@ -807,7 +816,10 @@ export function follow(): void {
     if (replace !== null) {
       const targetAddress = addressOf(replace.target);
       writeStep("replace", targetAddress, { pos: position, ...(replace.focus !== undefined ? { focus: replace.focus } : {}) });
-      if (me.value === null) return;
+      if (me.value === null) {
+        stepPopPending.value = false;
+        return;
+      }
       if (replace.target.place === "sites") site.value = null;
       else if (replace.target.place === "activity") {
         activity.value = { tab: replace.target.tab, id: replace.target.id };
@@ -815,6 +827,7 @@ export function follow(): void {
       } else if (replace.target.place === "atoms" && replace.nextWay !== undefined) way.value = replace.nextWay;
       pendingLiveNotice = replace.message;
       move(null, () => show(replace.target, {}));
+      stepPopPending.value = false;
       return;
     }
     // A way back the browser drew itself (a swipe) is not drawn again (UX18).
@@ -822,11 +835,15 @@ export function follow(): void {
     const direction = drawn || noSlide ? null : moveOf(step);
     current = step;
     trail.set(position, { path: location.pathname, stepped: stepped(step), focus: step.focus?.[0] ?? null });
-    if (me.value === null) return;
+    if (me.value === null) {
+      stepPopPending.value = false;
+      return;
+    }
     const isLiveStepUp = pendingLiveNotice !== null;
     const view = viewOf(location.pathname);
     const nextStep = isLiveStepUp && view?.place === "atoms" ? { ...step, chosen: null, open: false } : step;
     move(direction, () => show(view, nextStep, true, !isLiveStepUp));
+    stepPopPending.value = false;
   });
 }
 
@@ -842,6 +859,7 @@ export function forgetTrail(): void {
   suppressNextMove = false;
   suppressPopFocusAnnounce = false;
   pendingReplace = null;
+  stepPopPending.value = false;
   pendingFocus = false;
 }
 

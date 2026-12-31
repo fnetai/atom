@@ -1458,15 +1458,30 @@ registerOpeningStoreHooks({
     reopenNoticeText = message;
     if (message === VIEW_GONE) {
       reopenFailed = null;
-      // C4, UX5: 403/404 on apps lookup is calm (info tone, no Try again) and steps up to the folder.
+      // UX5, LV7: show the calm notice and step to the standing folder at once, then re-check
+      // that folder quietly so a gone standing folder still steps up to the nearest surviving one.
+      const who = me.value?.id ?? null;
+      const visit = currentVisit();
       const curWay = way.value;
+      const expectedTailId = curWay.at(-1)?.id ?? null;
       const parent = curWay.at(-1);
       const nextWay = curWay.length > 0 ? curWay : levels.value?.mine ? [levels.value.mine] : [];
       const targetId = parent?.id ?? (mineOnly.value ? (levels.value?.mine?.id ?? null) : null);
-      notice.value = { text: message, tone: "info" };
+      if (notice.value?.text !== message || notice.value.tone !== "info" || notice.value.action !== undefined) {
+        notice.value = { text: message, tone: "info" };
+      }
       void import("./address-routes").then(m => {
+        if (who === null || me.value?.id !== who || currentVisit() !== visit || (way.value.at(-1)?.id ?? null) !== expectedTailId) return;
         const gone = failedAtomId !== undefined ? [addressOf({ place: "atoms", id: failedAtomId })] : [];
         m.stepUpFromGone({ place: "atoms", id: targetId }, gone, message, nextWay);
+        if (targetId !== null) {
+          void import("./live-sync").then(
+            l => {
+              if (me.value?.id === who) l.rememberPendingWayRetry(targetId, true);
+            },
+            () => undefined,
+          );
+        }
       });
       return;
     }
