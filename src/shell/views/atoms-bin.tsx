@@ -11,6 +11,7 @@ import { api } from "../api";
 import { focusRow } from "../changing";
 import { iconKindOf } from "../kinds";
 import { nameOf } from "../names";
+import { RETRY_FAIL_MIN_MS, failNotBefore, nowMs } from "../retry-wait";
 import { me, openFind, type AtomSeen } from "../state";
 import { ActionMenu, MoreButton } from "../ui/action-menu";
 import { Banner, Button, Pane, Section, TopBar, Waiting } from "../ui/components";
@@ -142,17 +143,45 @@ export function AtomsBin() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      confirmAbortRef.current?.abort();
     };
   }, []);
   const [banner, setBanner] = useState<{ tone: "info" | "failure"; text: string; showAtomId?: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowMenu, setRowMenu] = useState<{ scope: BinScope; entry: BinEntrySeen; anchorEl: HTMLElement } | null>(null);
-  const [confirm, setConfirm] = useState<
+  type ConfirmState =
     | { kind: "delete"; scope: BinScope; entry: BinEntrySeen }
-    | { kind: "empty"; scope: BinScope }
-    | null
-  >(null);
+    | { kind: "empty"; scope: BinScope };
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmHolding, setConfirmHolding] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirmHoldingError, setConfirmHoldingError] = useState<string | null>(null);
+  const [confirmHadError, setConfirmHadError] = useState(false);
+  const [confirmFailSeq, setConfirmFailSeq] = useState(0);
+  const confirmAbortRef = useRef<AbortController | null>(null);
+  const confirmGenRef = useRef(0);
+
+  const resetConfirmState = () => {
+    confirmAbortRef.current?.abort();
+    confirmAbortRef.current = null;
+    confirmGenRef.current++;
+    setConfirmBusy(false);
+    setConfirmHolding(false);
+    setConfirmError(null);
+    setConfirmHoldingError(null);
+    setConfirmHadError(false);
+  };
+
+  const openConfirm = (next: ConfirmState) => {
+    resetConfirmState();
+    setConfirm(next);
+  };
+
+  const closeConfirm = () => {
+    resetConfirmState();
+    setConfirm(null);
+  };
 
   const closeRowMenu = (restoreFocus: boolean, reason?: "anchor-gone") => {
     const prev = rowMenu;
@@ -322,48 +351,97 @@ export function AtomsBin() {
   };
 
   const confirmDelete = async () => {
-    if (confirm === null) return;
+    if (confirm === null || confirmBusy) return;
+    const target = confirm;
     const who = me.value?.id ?? null;
     if (who === null) return;
+    const isRetry = confirmError !== null;
+    const prevError = confirmError;
+    const startedAt = nowMs();
+    confirmAbortRef.current?.abort();
+    const ac = new AbortController();
+    confirmAbortRef.current = ac;
+    const gen = ++confirmGenRef.current;
+    const stillOpen = () => same(who) && confirmGenRef.current === gen && !ac.signal.aborted;
+
     setConfirmBusy(true);
+    setConfirmHolding(false);
     setBanner(null);
-    if (confirm.kind === "delete") {
+    if (isRetry) {
+      setConfirmHoldingError(prevError);
+      setConfirmError(null);
+    }
+
+    if (target.kind === "delete") {
       const endpoint =
-        confirm.scope === "me"
-          ? `/api/v1/me/bin/${encodeURIComponent(confirm.entry.id)}`
-          : `/api/v1/bin/${encodeURIComponent(confirm.entry.id)}`;
+        target.scope === "me"
+          ? `/api/v1/me/bin/${encodeURIComponent(target.entry.id)}`
+          : `/api/v1/bin/${encodeURIComponent(target.entry.id)}`;
       const res = await api<{ deleted?: string; error?: string }>(endpoint, { method: "DELETE" });
-      if (!same(who)) return;
-      setConfirmBusy(false);
-      if (!res.ok) {
-        setBanner({ tone: "failure", text: said(res.data?.error) });
-        setConfirm(null);
+      if (!stillOpen()) return;
+      if (res.status === 404) {
+        closeConfirm();
+        const set = target.scope === "me" ? setMine : setShared;
+        set(s => ({ ...s, entries: s.entries.filter(e => e.id !== target.entry.id) }));
+        const msg = `“${asShown(nameOrUntitled(target.entry.name))}” is no longer in the Bin.`;
+        setBanner({ tone: "info", text: msg });
+        announce(msg);
+        void loadSection(target.scope);
         return;
       }
-      const set = confirm.scope === "me" ? setMine : setShared;
-      set(s => ({ ...s, entries: s.entries.filter(e => e.id !== confirm.entry.id) }));
-      const msg = `Deleted “${asShown(nameOrUntitled(confirm.entry.name))}” for good.`;
+      if (!res.ok) {
+        const errText = said(res.data?.error);
+        if (isRetry) {
+          setConfirmHolding(true);
+          const show = await failNotBefore(startedAt, RETRY_FAIL_MIN_MS, ac.signal);
+          if (!show || !stillOpen()) return;
+        }
+        setConfirmHolding(false);
+        setConfirmBusy(false);
+        setConfirmHoldingError(null);
+        setConfirmHadError(true);
+        setConfirmFailSeq(n => n + 1);
+        setConfirmError(errText);
+        return;
+      }
+      closeConfirm();
+      const set = target.scope === "me" ? setMine : setShared;
+      set(s => ({ ...s, entries: s.entries.filter(e => e.id !== target.entry.id) }));
+      const msg = `Deleted “${asShown(nameOrUntitled(target.entry.name))}” for good.`;
       setBanner({ tone: "info", text: msg });
       announce(msg);
-      setConfirm(null);
       return;
     }
 
-    const endpoint = confirm.scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
+    const endpoint = target.scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     const res = await api<{ deleted_entries?: number; error?: string }>(endpoint, { method: "DELETE" });
-    if (!same(who)) return;
-    setConfirmBusy(false);
+    if (!stillOpen()) return;
     if (!res.ok) {
-      setBanner({ tone: "failure", text: said(res.data?.error) });
-      setConfirm(null);
+      if (res.status === 404) {
+        closeConfirm();
+        void loadSection(target.scope);
+        return;
+      }
+      const errText = said(res.data?.error);
+      if (isRetry) {
+        setConfirmHolding(true);
+        const show = await failNotBefore(startedAt, RETRY_FAIL_MIN_MS, ac.signal);
+        if (!show || !stillOpen()) return;
+      }
+      setConfirmHolding(false);
+      setConfirmBusy(false);
+      setConfirmHoldingError(null);
+      setConfirmHadError(true);
+      setConfirmFailSeq(n => n + 1);
+      setConfirmError(errText);
       return;
     }
-    const set = confirm.scope === "me" ? setMine : setShared;
+    closeConfirm();
+    const set = target.scope === "me" ? setMine : setShared;
     set(s => ({ ...s, entries: [], next: null }));
-    const msg = confirm.scope === "me" ? "Your Bin is now empty." : "Shared Bin is now empty.";
+    const msg = target.scope === "me" ? "Your Bin is now empty." : "Shared Bin is now empty.";
     setBanner({ tone: "info", text: msg });
     announce(msg);
-    setConfirm(null);
   };
 
   const dual = dualRef.current;
@@ -474,7 +552,7 @@ export function AtomsBin() {
           title={heading}
           action={
             state.entries.length > 0
-              ? { label: "Empty Bin", onClick: () => setConfirm({ kind: "empty", scope }), danger: true }
+              ? { label: "Empty Bin", onClick: () => openConfirm({ kind: "empty", scope }), danger: true }
               : undefined
           }
         >
@@ -528,7 +606,7 @@ export function AtomsBin() {
               ) : mine.entries.length > 0 ? (
                 <div class="atoms-bin-note-row">
                   <p class="atoms-bin-note">What you delete stays here for 30 days.</p>
-                  <Button kind="danger" size="small" onClick={() => setConfirm({ kind: "empty", scope: "me" })}>
+                  <Button kind="danger" size="small" onClick={() => openConfirm({ kind: "empty", scope: "me" })}>
                     Empty Bin
                   </Button>
                 </div>
@@ -555,7 +633,7 @@ export function AtomsBin() {
                   dataAction: "delete-permanent",
                   onSelect: () => {
                     const target = rowMenu;
-                    setConfirm({ kind: "delete", scope: target.scope, entry: target.entry });
+                    openConfirm({ kind: "delete", scope: target.scope, entry: target.entry });
                   },
                 },
               ],
@@ -575,18 +653,28 @@ export function AtomsBin() {
           }
           cancel="Cancel"
           primary={{
-            label: confirm.kind === "delete" ? "Delete for good" : "Empty Bin",
+            label: confirmHadError ? "Try again" : confirm.kind === "delete" ? "Delete for good" : "Empty Bin",
             danger: true,
             busy: confirmBusy,
+            closable: confirmHolding,
             onClick: () => void confirmDelete(),
           }}
-          onClose={() => setConfirm(null)}
+          onClose={closeConfirm}
         >
           <p class="sheet-words">
             {confirm.kind === "delete"
               ? "This cannot be undone."
               : "Everything in this Bin will be deleted for good. This cannot be undone."}
           </p>
+          {confirmError !== null ? (
+            <p key={`err-${confirmFailSeq}`} class="sheet-line failure" role="alert">
+              {confirmError}
+            </p>
+          ) : confirmHoldingError !== null ? (
+            <p key={`hold-${confirmFailSeq}`} class="sheet-line" aria-hidden="true" style={{ visibility: "hidden" }}>
+              {confirmHoldingError}
+            </p>
+          ) : null}
         </Sheet>
       ) : null}
     </>

@@ -8,6 +8,7 @@ export function Field({
   label,
   hidden,
   error,
+  reserveError,
   description,
   optional,
   hint,
@@ -17,6 +18,8 @@ export function Field({
   label: ComponentChildren;
   hidden?: boolean;
   error?: string;
+  /** Keeps the previous error's height invisibly while retrying so the sheet does not jump (UX5). */
+  reserveError?: string;
   description?: ComponentChildren;
   optional?: boolean;
   hint?: string;
@@ -42,14 +45,19 @@ export function Field({
           {hint}
         </span>
       ) : null}
-      <span class="field-error" id={`${own}-error`} role="status" aria-live="polite">
-        {error ? (
-          <>
-            <AlertIcon small />
-            <span>{error}</span>
-          </>
-        ) : null}
-      </span>
+      {error ? (
+        <span key="err" class="field-error" id={`${own}-error`} role="status" aria-live="polite">
+          <AlertIcon small />
+          <span>{error}</span>
+        </span>
+      ) : reserveError ? (
+        <span key="hold" class="field-error" aria-hidden="true" style={{ visibility: "hidden" }}>
+          <AlertIcon small />
+          <span>{reserveError}</span>
+        </span>
+      ) : (
+        <span class="field-error" id={`${own}-error`} role="status" aria-live="polite" />
+      )}
     </div>
   );
 }

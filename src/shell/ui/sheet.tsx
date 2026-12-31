@@ -70,6 +70,8 @@ export interface SheetAction {
   disabled?: boolean;
   danger?: boolean;
   busy?: boolean;
+  /** Allows closing the sheet while busy (e.g. during a post-failure retry hold after the request already ended). */
+  closable?: boolean;
   /** How a reader of the screen hears it, where that says more than its word (MK6). */
   name?: string;
 }
@@ -123,8 +125,9 @@ export function Sheet({
   const dialog = useRef<HTMLDialogElement>(null);
   const wasDanger = useRef(danger);
   const unmounting = useRef(false);
-  const busyRef = useRef(primary?.busy === true);
-  busyRef.current = primary?.busy === true;
+  const locked = primary?.busy === true && primary?.closable !== true;
+  const busyRef = useRef(locked);
+  busyRef.current = locked;
   const close = useRef(onClose);
   // MK11: while its action's answer is on its way, the sheet stays: a change is never made behind a closed sheet.
   close.current = () => {

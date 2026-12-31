@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { onSignOutClean } from "../announce";
+import { RETRY_FAIL_MIN_MS, failNotBefore, nowMs } from "../retry-wait";
 import { classifyChunkFailure, updateReloadNeeded } from "../stale-build";
 import { me, sheetOpener } from "../state";
 import { ensureCss } from "../ui/css";
@@ -111,6 +112,8 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
   const mountedRef = useRef(true);
   const loadingRef = useRef(false);
   const openRef = useRef(false);
+  const errorRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const pressGenRef = useRef(0);
   const resetKeyRef = useRef(resetKey);
   if (resetKeyRef.current !== resetKey) {
@@ -119,17 +122,20 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
   }
   loadingRef.current = loading;
   openRef.current = open;
+  errorRef.current = error;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       pressGenRef.current++;
+      abortRef.current?.abort();
     };
   }, []);
 
   useEffect(() => {
     pressGenRef.current++;
+    abortRef.current?.abort();
     setLoading(false);
     setSlowLoading(false);
     setError(null);
@@ -138,6 +144,7 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
   useEffect(() => {
     return onSignOutClean(() => {
       pressGenRef.current++;
+      abortRef.current?.abort();
       if (!mountedRef.current) return;
       setLoading(false);
       setSlowLoading(false);
@@ -171,6 +178,11 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
 
   const triggerOpen = (ev?: MouseEvent) => {
     if (loadingRef.current || openRef.current) return;
+    const isRetry = errorRef.current !== null;
+    const startedAt = nowMs();
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     setError(null);
     const opener =
       ev?.currentTarget instanceof HTMLElement
@@ -194,14 +206,22 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
       startGen === signOutGen &&
       (me.value?.id ?? null) === startWho;
     setLoading(true);
-    void loadUpdateSheet().then(res => {
+    void loadUpdateSheet().then(async res => {
       if (!mountedRef.current || !stillSame()) return;
-      setLoading(false);
-      if ("signedOut" in res || "updated" in res) return;
+      if ("signedOut" in res || "updated" in res) {
+        setLoading(false);
+        return;
+      }
       if ("failed" in res) {
+        if (isRetry) {
+          const show = await failNotBefore(startedAt, RETRY_FAIL_MIN_MS, ac.signal);
+          if (!show || !mountedRef.current || !stillSame()) return;
+        }
+        setLoading(false);
         setError(res.failed.text);
         return;
       }
+      setLoading(false);
       if (opener !== null && opener.isConnected) sheetOpener.current = opener;
       setMod(() => res);
       setOpen(true);
