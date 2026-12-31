@@ -28,6 +28,8 @@ import { buildPgPartialPlacesQuerySql } from "./search/postgres-partial";
 import { buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST } from "./search/postgres-places";
 import { FIND_READS, MATCHES_MOST, nearPiecesOf, ROOTS_MATCHES_MOST, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { FORMAT } from "./store";
+import { packQuantizedVec } from "./vec/quantize";
+import type { VecModelState, VecRowInput } from "./vec-store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
 
@@ -4133,6 +4135,124 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }, 120_000);
+
+  pgTest("SM6–SM12 Format 19 PG parity: schema, unique (atom_id, kind, input_hash), 1-line edit diff, gen bump, move zero-write, delete/kept-out row_number vec_seq, prune, claim, and ST8", async () => {
+    const hash32 = (seed: string) => new Uint8Array(new Bun.CryptoHasher("sha256").update(seed).digest());
+    const vecBytes = (dim: number, seed: number) => {
+      const vals = new Int8Array(dim);
+      let s = seed >>> 0;
+      for (let i = 0; i < dim; i++) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        vals[i] = ((s >>> 24) % 255) - 127;
+      }
+      return packQuantizedVec({ values: vals, scale: 0.01 });
+    };
+    const model = (modelId = "pg-test-embed"): VecModelState => ({
+      model_id: modelId,
+      dim: 8,
+      quant: "int8",
+      prefix_id: "none",
+      digest: "sha256:pg",
+      probe_vec: [1, 0, 0, 0, 0, 0, 0, 0],
+      sure_high: 0.65,
+      sure_mid: 0.45,
+      calibrated: true,
+    });
+    const row = (chunkNo: number, seed: string, kind: "passage" | "question" = "passage"): VecRowInput => ({
+      chunkNo,
+      kind,
+      pathKey: "text",
+      startU16: chunkNo * 10,
+      endU16: chunkNo * 10 + 9,
+      headingU16: -1,
+      vec: vecBytes(8, chunkNo + seed.length * 100),
+      contentHash: hash32(`body:${seed}`),
+      inputHash: hash32(`input:${seed}`),
+    });
+
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        const types = await k.create({ parent_id: null, urn: "types", doc: { name: "Types", type: "atom.folder", system: true } });
+        await k.create({ parent_id: types.id, doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+
+        const f1 = await k.create({ parent_id: null, doc: { name: "F1", type: "atom.folder" } });
+        const f2 = await k.create({ parent_id: null, doc: { name: "F2", type: "atom.folder" } });
+        const keep = await k.create({ parent_id: null, doc: { name: "Keep", type: "note", text: "alive" } });
+
+        // Model off: zero vec_queue rows.
+        await k.create({ parent_id: f1.id, doc: { name: "Off", type: "note", text: "off" } });
+        expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
+
+        // Turn model on.
+        const { gen: g1 } = await k.vecSetModel(model());
+        const n1 = await k.create({ parent_id: f1.id, doc: { name: "N1", type: "note", text: "one" } });
+        const n2 = await k.create({ parent_id: f1.id, doc: { name: "N2", type: "note", text: "two" } });
+        const sharedInput = hash32("pg-shared-input");
+
+        // Same input_hash allowed across passage vs question; rejected within same kind.
+        expect(
+          await k.vecWriteAtom({
+            atomId: n1.id,
+            gen: g1,
+            rows: [
+              { ...row(0, "p0", "passage"), inputHash: sharedInput },
+              { ...row(1, "q1", "question"), inputHash: sharedInput },
+            ],
+          }),
+        ).toEqual({ ok: true, seq: 1, written: 2, deleted: 0, rows: 2 });
+
+        // 1-line edit in 90-passage note writes 1 row.
+        const rows90 = Array.from({ length: 90 }, (_, i) => row(i, `pg-${i}`));
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, rows: rows90 })).toEqual({ ok: true, seq: 2, written: 90, deleted: 0, rows: 90 });
+        const edited90 = rows90.map((r, i) => (i === 17 ? row(17, "pg-17-edit") : r));
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, rows: edited90 })).toEqual({ ok: true, seq: 3, written: 1, deleted: 1, rows: 90 });
+
+        // Same-tx delete-before-insert on cutter shift & gen bump.
+        const shifted = [{ ...edited90[1]!, chunkNo: 0 }, { ...edited90[0]!, chunkNo: 1 }, ...edited90.slice(2)];
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, rows: shifted })).toEqual({ ok: true, seq: 4, written: 2, deleted: 2, rows: 90 });
+
+        // Move leaves vec_queue empty; rename enqueues.
+        await k.vecWriteAtom({ atomId: keep.id, gen: g1, rows: [row(0, "keep")] });
+        const claimedBefore = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+        expect(claimedBefore.length).toBe(0);
+        await k.move(keep.id, f2.id);
+        expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
+        await k.update(keep.id, { doc: { name: "KeepRenamed", type: "note", text: "alive" } });
+        const afterRename = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+        expect(afterRename.map(q => q.atomId)).toEqual([keep.id]);
+
+        // Subtree delete removes atom_vec + vec_queue and bumps vec_state (rows=0) in one CTE.
+        const seqBefore = (await k.vecMeta()).seq;
+        await k.remove(f1.id);
+        const deltas = await k.vecReadStateSince(seqBefore, 20);
+        expect(deltas.length).toBe(2);
+        expect(deltas.every(d => d.rows === 0 && d.seq > seqBefore)).toBe(true);
+        expect((await k.vecReadSlice(g1, null)).rows.map(r => r.atomId)).toEqual([keep.id]);
+
+        // Prune ONLY rows = 0 entries.
+        const prune = await k.vecPruneFloor(seqBefore + 2, 100);
+        expect(prune).toEqual({ pruned: 2, floor: seqBefore + 2 });
+        expect((await k.vecReadStateSince(0, 20)).map(s => s.atomId)).toEqual([keep.id]);
+
+        // Unique index on (atom_id, kind, input_hash) enforced without gen column.
+        const [idxRow] = await raw<{ indexdef: string }[]>`
+          SELECT indexdef FROM pg_indexes WHERE tablename = 'atom_vec' AND indexname = 'atom_vec_ix_input'
+        `;
+        expect(idxRow?.indexdef.toLowerCase()).toContain("unique");
+        expect(idxRow?.indexdef.toLowerCase()).toContain("(atom_id, kind, input_hash)");
+
+        // Turn off keeps vec_gen monotonic and drains old rows.
+        const { gen: gOff } = await k.vecSetModel(null);
+        expect(gOff).toBe(g1 + 1);
+        expect(await k.vecDrainOldGen(gOff, 100)).toEqual({ deleted: 1, more: false });
+      } finally {
+        await raw.close();
+        await k.close().catch(() => {});
       }
     });
   }, 120_000);
