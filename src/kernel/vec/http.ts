@@ -16,6 +16,9 @@ import type { EmbedderError, EmbedderErrorKind, ResolvedTarget } from "./address
 /** Maximum bytes buffered from an HTTP 400 error body solely to detect context-length truncation. */
 export const ERROR_BODY_CAP = 16 * 1024;
 
+/** Maximum time spent attempting to connect to a non-final resolved address before trying the next. */
+export const CONNECT_FALLBACK_MS = 1_000;
+
 function makeDecompressor(encoding: string, maxDecodedBytes: number): Transform | null | "identity" {
   // Note: Bun 1.5.0 ignores `maxOutputLength` on streaming zlib decompressors, so `sendOneTarget`
   // strictly enforces both wire bytes (`res.on("data")`) and decoded bytes (`stream.on("data")`).
@@ -37,6 +40,7 @@ function sendOneTarget(
   body: string,
   maxBytes: number,
   timeoutMs: number,
+  connectTimeoutMs: number | null,
   callerSignal?: AbortSignal,
 ): Promise<SingleHttpResult> {
   return new Promise(resolve => {
@@ -44,13 +48,22 @@ function sendOneTarget(
     let timedOut = false;
     let aborted = false;
     let destroyedByUs = false;
-    let gotResponse = false;
+    let socketConnected = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let connectTimer: ReturnType<typeof setTimeout> | null = null;
     let activeReq: http.ClientRequest | null = null;
     let activeRes: http.IncomingMessage | null = null;
     let activeDecomp: Transform | null = null;
 
+    const clearConnectTimer = () => {
+      if (connectTimer !== null) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+    };
+
     const cleanup = () => {
+      clearConnectTimer();
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -99,6 +112,15 @@ function sendOneTarget(
     }, Math.min(2_147_483_647, Math.max(1, timeoutMs)));
     if (typeof timer.unref === "function") timer.unref();
 
+    if (connectTimeoutMs !== null && connectTimeoutMs < timeoutMs) {
+      connectTimer = setTimeout(() => {
+        if (socketConnected || settled) return;
+        destroyAll();
+        finish({ ok: false, error: { kind: "timeout" }, connectFailed: true });
+      }, Math.min(2_147_483_647, Math.max(1, connectTimeoutMs)));
+      if (typeof connectTimer.unref === "function") connectTimer.unref();
+    }
+
     const commonOpts: http.RequestOptions =
       target.transport === "unix"
         ? {
@@ -119,7 +141,8 @@ function sendOneTarget(
           };
 
     const onResponse = (res: http.IncomingMessage) => {
-      gotResponse = true;
+      socketConnected = true;
+      clearConnectTimer();
       activeRes = res;
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400) {
@@ -236,11 +259,22 @@ function sendOneTarget(
             )
           : http.request(commonOpts, onResponse);
       activeReq = req;
+      req.on("socket", sock => {
+        const markConnected = () => {
+          socketConnected = true;
+          clearConnectTimer();
+        };
+        if (!sock.connecting) {
+          markConnected();
+        } else {
+          sock.once(target.transport === "https" ? "secureConnect" : "connect", markConnected);
+        }
+      });
 
       req.on("error", () => {
         if (aborted) return finish({ ok: false, error: { kind: "aborted" }, connectFailed: false });
         if (timedOut) return finish({ ok: false, error: { kind: "timeout" }, connectFailed: false });
-        finish({ ok: false, error: { kind: "unreachable" }, connectFailed: !gotResponse });
+        finish({ ok: false, error: { kind: "unreachable" }, connectFailed: !socketConnected });
       });
 
       req.end(body);
@@ -271,10 +305,12 @@ export async function sendHttpWithFallback(
     const remainingMs = deadlineAt - Date.now();
     if (callerSignal?.aborted) return { ok: false, error: { kind: "aborted" } };
     if (remainingMs <= 0) return { ok: false, error: { kind: "timeout" } };
-    const res = await sendOneTarget(targets[i]!, headers, body, maxBytes, remainingMs, callerSignal);
+    const isLast = i === targets.length - 1;
+    const connectTimeoutMs = isLast ? null : Math.min(CONNECT_FALLBACK_MS, remainingMs);
+    const res = await sendOneTarget(targets[i]!, headers, body, maxBytes, remainingMs, connectTimeoutMs, callerSignal);
     if (res.ok) return res;
     lastError = res.error;
-    // Only fall back to the next resolved address when the connection itself failed before any response.
+    // Only fall back to the next resolved address when the socket itself failed to connect.
     if (!res.connectFailed) return { ok: false, error: res.error };
   }
   return { ok: false, error: lastError };

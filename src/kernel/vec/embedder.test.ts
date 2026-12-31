@@ -579,7 +579,7 @@ describe("vec/embedder hostile server bounds, OpenAI index ordering, bisection, 
             const res = await embedBatchBisected(ep, batchTexts);
             expect(res.ok).toBe(true);
             if (!res.ok) break;
-            expect(res.requestsMade).toBeLessThanOrEqual(2 * batchTexts.length + 1);
+            expect(res.requestsMade).toBeLessThanOrEqual(2 * batchTexts.length + 2);
             for (let k = 0; k < remaining.length; k++) {
               const idx = remaining[k]!;
               if (res.vectors[k] !== null) done.add(idx);
@@ -615,6 +615,70 @@ describe("vec/embedder hostile server bounds, OpenAI index ordering, bisection, 
       }
     } finally {
       srv.stop(true);
+    }
+
+    // Server dies right after the initial probe passes: confirmation probe drops all refusals as server fault.
+    let probeSeen = 0;
+    let calls = 0;
+    const dieAfterProbe = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { input: string[] };
+        calls++;
+        if (body.input.length === 1 && body.input[0] === PROBE_SENTENCE) {
+          probeSeen++;
+          if (probeSeen === 1) return Response.json({ embeddings: [[0.6, 0.8]] });
+          return Response.json({ error: "swapping model" }, { status: 500 });
+        }
+        return Response.json({ error: "swapping model" }, { status: 500 });
+      },
+    });
+    try {
+      const ep = { protocol: "ollama" as const, url: `http://127.0.0.1:${dieAfterProbe.port}`, model: "m", expectedDim: 2 };
+      const r = await embedBatchBisected(ep, ["a", "b", "c", "d"]);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.fault).toBe("server");
+        expect(r.error).toEqual({ kind: "http_status", status: 500 });
+        expect(r.requestsMade).toBeLessThanOrEqual(2 * 4 + 2);
+      }
+      expect(probeSeen).toBe(2);
+    } finally {
+      dieAfterProbe.stop(true);
+    }
+
+    // Server dies halfway through the batch: keeps first-half vectors, drops trailing refusals, sets serverFault.
+    let dead = false;
+    let halfProbes = 0;
+    const dieHalfway = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { input: string[] };
+        if (body.input.length === 1 && body.input[0] === PROBE_SENTENCE) {
+          halfProbes++;
+          if (halfProbes === 1) return Response.json({ embeddings: [[0.6, 0.8]] });
+          return Response.json({ error: "oom" }, { status: 500 });
+        }
+        if (dead || body.input.includes("d")) {
+          if (body.input.length <= 2 && body.input.includes("c")) dead = true;
+          return Response.json({ error: "oom" }, { status: 500 });
+        }
+        return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
+      },
+    });
+    try {
+      const ep = { protocol: "ollama" as const, url: `http://127.0.0.1:${dieHalfway.port}`, model: "m", expectedDim: 2 };
+      const r = await embedBatchBisected(ep, ["a", "b", "c", "d"]);
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(r.vectors[0]).not.toBeNull();
+        expect(r.vectors[1]).not.toBeNull();
+        expect(r.refusedIndices).toEqual([]);
+        expect(r.serverFault).toEqual({ kind: "http_status", status: 500 });
+        expect(r.requestsMade).toBeLessThanOrEqual(2 * 4 + 2);
+      }
+    } finally {
+      dieHalfway.stop(true);
     }
   });
 

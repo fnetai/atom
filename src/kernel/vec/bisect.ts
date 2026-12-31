@@ -5,7 +5,9 @@
 // - Probe fails -> `{ ok: false, fault: "server" }` (no text strikes, stop immediately).
 // - Probe passes -> bisects the batch to completion (even when every text fails); every single-item
 //   failure is reported in `refusedIndices` so the filler can count strikes and quarantine bad texts.
-// - Total requests made are strictly bounded to `2 * inputs.length + 1`.
+// - If bisect ends with refusals after the last success, asks `PROBE_SENTENCE` once more: if the
+//   server died mid-batch, drops those trailing refusals, keeps succeeded vectors, and sets `serverFault`.
+// - Total requests made are strictly bounded to `2 * inputs.length + 2`.
 
 import {
   embedOnce,
@@ -48,14 +50,17 @@ export async function embedBatchBisected(
   }
 
   const deadlineAt = Date.now() + (options.timeoutMs ?? FILLER_TIMEOUT_MS);
-  const maxRequests = 2 * inputs.length + 1;
+  const maxRequests = 2 * inputs.length + 2;
   const vectors: (Float32Array | null)[] = new Array(inputs.length).fill(null);
-  const refusedIndices: number[] = [];
+  const refusals: { index: number; order: number }[] = [];
   let dim: number | null = endpoint.expectedDim ?? null;
   let digest: string | null = null;
   let requestsMade = 0;
   let probeChecked = false;
   let serverFault: EmbedderError | null = null;
+  let opSeq = 0;
+  let lastSuccessOrder = 0;
+  let lastRefusalOrder = 0;
 
   const callWithBudget = (slice: readonly string[]) => {
     const remainingMs = deadlineAt - Date.now();
@@ -109,7 +114,7 @@ export async function embedBatchBisected(
 
   // Probe passed: bisect all sub-ranges to completion.
   const runRange = async (start: number, end: number): Promise<boolean> => {
-    if (requestsMade >= maxRequests) {
+    if (requestsMade >= maxRequests - 1) {
       serverFault = { kind: "timeout" };
       return false;
     }
@@ -124,6 +129,7 @@ export async function embedBatchBisected(
       for (let i = 0; i < res.vectors.length; i++) {
         vectors[start + i] = res.vectors[i]!;
       }
+      lastSuccessOrder = ++opSeq;
       return true;
     }
 
@@ -132,7 +138,9 @@ export async function embedBatchBisected(
       return false;
     }
     if (slice.length === 1) {
-      refusedIndices.push(start);
+      const order = ++opSeq;
+      lastRefusalOrder = order;
+      refusals.push({ index: start, order });
       return true;
     }
     const mid = start + Math.floor(slice.length / 2);
@@ -146,9 +154,25 @@ export async function embedBatchBisected(
     if (leftOk) await runRange(mid, inputs.length);
   }
 
-  // When probe passed, even an all-bad batch returns ok: true with every index in refusedIndices.
-  if (serverFault !== null && refusedIndices.length === 0 && !vectors.some(v => v !== null)) {
-    return { ok: false, fault: "server", error: serverFault, requestsMade };
+  // If bisect ended with refusals after the last success, confirm the server is still healthy.
+  let keptRefusals = refusals;
+  if (refusals.length > 0 && lastRefusalOrder > lastSuccessOrder) {
+    const confirm = await callWithBudget([PROBE_SENTENCE]);
+    if (!confirm.ok) {
+      serverFault = confirm.error;
+      keptRefusals = refusals.filter(r => r.order < lastSuccessOrder);
+    }
+  }
+
+  const refusedIndices = keptRefusals.map(r => r.index);
+  const anySucceeded = vectors.some(v => v !== null);
+  if (!anySucceeded && refusedIndices.length === 0) {
+    return {
+      ok: false,
+      fault: "server",
+      error: serverFault ?? { kind: "invalid_response" },
+      requestsMade,
+    };
   }
 
   return {
