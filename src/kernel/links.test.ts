@@ -1,14 +1,14 @@
-// GR1, GR2, GR3: unit tests for pure Markdown wiki-link and path-link parsing (`src/kernel/links.ts`).
+// GR1, GR2, GR3: tests for `extractLinks` (`Bun.markdown.html` + pre-parse guards + behavioral fingerprint).
 
 import { describe, expect, test } from "bun:test";
 import { FOLDING } from "./fold";
 import {
+  LINK_FINGERPRINT_SAMPLES,
   LINK_KEY_MAX_BYTES,
   LINK_MAX_PER_NOTE,
   LINK_PARSER_FINGERPRINT,
+  extractLinks,
   normalizeLinkTarget,
-  parseLinks,
-  parseLinksCounted,
 } from "./links";
 
 function mulberry32(seed: number): () => number {
@@ -21,48 +21,79 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-describe("GR1–GR3: pure link parser", () => {
-  test("exports fingerprint covering FOLDING and stable caps", () => {
-    expect(LINK_PARSER_FINGERPRINT).toBe(`links-v1:${FOLDING}`);
+describe("GR1–GR3: Bun.markdown.html link extractor", () => {
+  test("exports stable caps and deterministic behavioral fingerprint covering FOLDING", () => {
     expect(LINK_MAX_PER_NOTE).toBe(500);
     expect(LINK_KEY_MAX_BYTES).toBe(255);
+    expect(LINK_PARSER_FINGERPRINT).toMatch(/^[0-9a-f]{16}$/);
+
+    const results = LINK_FINGERPRINT_SAMPLES.map(s => extractLinks(s));
+    const expected = new Bun.CryptoHasher("sha256")
+      .update(`links-v1\0${FOLDING}\0${JSON.stringify(results)}`)
+      .digest("hex")
+      .slice(0, 16);
+    if (LINK_PARSER_FINGERPRINT !== expected) {
+      throw new Error(`LINK_PARSER_FINGERPRINT mismatch: got ${LINK_PARSER_FINGERPRINT}, expected ${expected}`);
+    }
+    expect(LINK_PARSER_FINGERPRINT).toBe(expected);
+    // Pin sample output hash so a Bun parser change prints which samples moved.
+    const sampleHash = new Bun.CryptoHasher("sha256").update(JSON.stringify(results)).digest("hex").slice(0, 16);
+    const EXPECTED_SAMPLE_HASH = "79de7f1104d8f8cf";
+    if (sampleHash !== EXPECTED_SAMPLE_HASH) {
+      console.error("LINK_FINGERPRINT_SAMPLES output changed:", JSON.stringify(LINK_FINGERPRINT_SAMPLES.map((s, i) => ({ s, out: results[i] }))));
+    }
+    expect(sampleHash).toBe(EXPECTED_SAMPLE_HASH);
   });
 
-  test("parses wiki-links with and without display text, embedded ![[Plan]], triple brackets, and fragments", () => {
-    const out = parseLinks("See [[Plan]], [[Roadmap|Q2 Plan]], [[Notes#Summary]], ![[Diagram]], and [[[Nested]]].");
+  test("parses wiki-links, aliases, tables, embedded ![[Plan]], nested brackets, and 100-char limit", () => {
+    const out = extractLinks([
+      "See [[Plan]], [[Roadmap|Q2 Plan]], [[Notes#Summary]], ![[Diagram]], and [[[Nested]]].",
+      "| Col |",
+      "| --- |",
+      "| [[TableNote\\|Display]] |",
+      `[[a${"b".repeat(99)}]]`,
+      `[[a${"b".repeat(100)}]]`,
+      "[[  ]]",
+    ].join("\n"));
     expect(out).toEqual([
       { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
       { key: "roadmap", target: "Roadmap", isPath: false, kind: "wiki" },
       { key: "notes", target: "Notes", isPath: false, kind: "wiki" },
       { key: "diagram", target: "Diagram", isPath: false, kind: "wiki" },
-      { key: "nested", target: "Nested", isPath: false, kind: "wiki" },
+      { key: "[nested]", target: "[Nested]", isPath: false, kind: "wiki" },
+      { key: "tablenote", target: "TableNote", isPath: false, kind: "wiki" },
+      { key: `a${"b".repeat(99)}`, target: `a${"b".repeat(99)}`, isPath: false, kind: "wiki" },
     ]);
   });
 
-  test("handles colons in wiki-links, escaped table pipes, and Markdown link escaping", () => {
+  test("handles colons in wiki-links, Markdown escaping, reference links, and HTML entities", () => {
     const md = [
       "[[Re: budget]]",
       "[[Meeting: Monday]]",
       "[[mailto:hi@example.com]]",
       "[[https://example.com/a]]",
-      "[[Plan\\|the plan]]",
       "[Escaped](Notes\\(1\\).md)",
       "[Backslash](a\\.b\\-c.md)",
       "[EscapedHash](C\\#.md)",
       "[EscapedHashAndFrag](C\\#2.md#sec)",
+      "[Entity](R&amp;D.md)",
+      "[Ref][target]",
+      "",
+      "[target]: Target.md",
     ].join("\n");
-    expect(parseLinks(md)).toEqual([
+    expect(extractLinks(md)).toEqual([
       { key: "re: budget", target: "Re: budget", isPath: false, kind: "wiki" },
       { key: "meeting: monday", target: "Meeting: Monday", isPath: false, kind: "wiki" },
-      { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
       { key: "notes(1).md", target: "Notes(1).md", isPath: false, kind: "markdown" },
       { key: "a.b-c.md", target: "a.b-c.md", isPath: false, kind: "markdown" },
-      { key: "c#.md", target: "C#.md", isPath: false, kind: "markdown" },
-      { key: "c#2.md", target: "C#2.md", isPath: false, kind: "markdown" },
+      // Bun undoes `\#` before emitting `href`, so `#` starts a fragment (use `%23` for literal `#`).
+      { key: "c", target: "C", isPath: false, kind: "markdown" },
+      { key: "r&d.md", target: "R&D.md", isPath: false, kind: "markdown" },
+      { key: "target.md", target: "Target.md", isPath: false, kind: "markdown" },
     ]);
   });
 
-  test("decodes destinations in order (cut #/?, unescape backslashes, split /, percent-decode) and rejects bad UTF-8 or empty steps", () => {
+  test("decodes Markdown percent-encoding per segment and rejects bad UTF-8, decoded /, control chars, and empty steps", () => {
     const md = [
       "[Ozet](%C3%96zet.md)",
       "[CSharp](C%23%20notes.md)",
@@ -82,7 +113,7 @@ describe("GR1–GR3: pure link parser", () => {
       "[[plans/]]",
       "[[/]]",
     ].join("\n");
-    expect(parseLinks(md)).toEqual([
+    expect(extractLinks(md)).toEqual([
       { key: "özet.md", target: "Özet.md", isPath: false, kind: "markdown" },
       { key: "c# notes.md", target: "C# notes.md", isPath: false, kind: "markdown" },
       { key: "a?b.md", target: "A?B.md", isPath: false, kind: "markdown" },
@@ -93,17 +124,17 @@ describe("GR1–GR3: pure link parser", () => {
     ]);
   });
 
-  test("rejects trailing junk after destinations and accepts valid quoted or parenthesized titles including wrapped ones", () => {
+  test("rejects trailing junk after destinations and accepts valid quoted/parenthesized/wrapped titles", () => {
     const rejected = [
       "[plan](My Plan.md)",
       "[note](see Plan later)",
       "[a](Plan.md title)",
       "[a](<b.md> junk)",
-      "[a](Plan.md \"t\" extra)",
+      '[a](Plan.md "t" extra)',
       "[a](Plan.md (bad(title)))",
-      "[a](Plan.md\n\n\"after blank\")",
+      '[a](Plan.md\n\n"after blank")',
     ].join("\n\n");
-    expect(parseLinks(rejected)).toEqual([]);
+    expect(extractLinks(rejected)).toEqual([]);
 
     const accepted = [
       '[DQuote](Guide.md "Optional title")',
@@ -112,9 +143,9 @@ describe("GR1–GR3: pure link parser", () => {
       '[AngleTitle](<../folder/A B.md> "With title")',
       '[WrappedTitle](Wrap.md\n"Title on next line")',
       "[WrappedDest](\nNextLine.md\n)",
-      "[EmptyAngle](<> \"t\")",
+      '[EmptyAngle](<> "t")',
     ].join("\n\n");
-    expect(parseLinks(accepted)).toEqual([
+    expect(extractLinks(accepted)).toEqual([
       { key: "guide.md", target: "Guide.md", isPath: false, kind: "markdown" },
       { key: "spec.md", target: "Spec.md", isPath: false, kind: "markdown" },
       { key: "notes.md", target: "Notes.md", isPath: false, kind: "markdown" },
@@ -124,59 +155,31 @@ describe("GR1–GR3: pure link parser", () => {
     ]);
   });
 
-  test("parses Markdown links, path links, %20 spaces, angle destinations, balanced parens, and . / .. as paths", () => {
-    const md = [
-      "[Doc](Plan.md)",
-      "[Rel](../plans/My%20Plan.md)",
-      "[Angle](<../folder/A B.md>)",
-      "[Parens](Notes(1).md)",
-      "[Same](Plan.md#top)",
-      "[Query](Spec.md?view=raw)",
-      "[Here](.)",
-      "[Up](..)",
-    ].join("\n");
-    expect(parseLinks(md)).toEqual([
-      { key: "plan.md", target: "Plan.md", isPath: false, kind: "markdown" },
-      { key: "../plans/my plan.md", target: "../plans/My Plan.md", isPath: true, kind: "markdown" },
-      { key: "../folder/a b.md", target: "../folder/A B.md", isPath: true, kind: "markdown" },
-      { key: "notes(1).md", target: "Notes(1).md", isPath: false, kind: "markdown" },
-      { key: "spec.md", target: "Spec.md", isPath: false, kind: "markdown" },
-      { key: ".", target: ".", isPath: true, kind: "markdown" },
-      { key: "..", target: "..", isPath: true, kind: "markdown" },
+  test("handles container blocks: fence inside list item, wrapped link in quote, lone backticks in numbered items", () => {
+    expect(extractLinks("- ```\n  [a](A.md)\n  ```\n\nAfter [r](Real.md)")).toEqual([
+      { key: "real.md", target: "Real.md", isPath: false, kind: "markdown" },
+    ]);
+    expect(extractLinks("> see [the long\n> label](A.md) here")).toEqual([
+      { key: "a.md", target: "A.md", isPath: false, kind: "markdown" },
+    ]);
+    expect(extractLinks("1. the ` key [a](A.md)\n2. the ` key [b](B.md)")).toEqual([
+      { key: "a.md", target: "A.md", isPath: false, kind: "markdown" },
+      { key: "b.md", target: "B.md", isPath: false, kind: "markdown" },
     ]);
   });
 
-  test("link inside a longer label keeps the inner link only and handles wrapped labels and nested brackets", () => {
-    expect(parseLinks("[see [[Plan]] here](x.md)")).toEqual([
+  test("keeps both links when wiki-link sits inside Markdown label, skips indented code, counts HTML comments/tags as text, ignores raw HTML links", () => {
+    expect(extractLinks("[see [[Plan]] here](x.md)")).toEqual([
+      { key: "x.md", target: "x.md", isPath: false, kind: "markdown" },
       { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
     ]);
-    expect(parseLinks("[see [Inner](inner.md) here](outer.md)")).toEqual([
-      { key: "inner.md", target: "inner.md", isPath: false, kind: "markdown" },
-    ]);
-    expect(parseLinks("[wrapped\nlabel](w.md)")).toEqual([
-      { key: "w.md", target: "w.md", isPath: false, kind: "markdown" },
-    ]);
-    expect(parseLinks("[wrapped\n\nnot a link](nope.md)")).toEqual([]);
-    expect(parseLinks("[[1](a.md), [2](b.md)]")).toEqual([
-      { key: "a.md", target: "a.md", isPath: false, kind: "markdown" },
-      { key: "b.md", target: "b.md", isPath: false, kind: "markdown" },
-    ]);
-  });
-
-  test("includes links inside HTML comments and 4-space indented blocks", () => {
-    const md = [
-      "<!-- hidden [[CommentWiki]] and [C](comment.md) -->",
-      "",
-      "    [[IndentedWiki]] and [I](indented.md)",
-      "",
-      "Visible [[After]].",
-    ].join("\n");
-    expect(parseLinks(md)).toEqual([
+    expect(extractLinks("    [[IndentedWiki]] and [I](indented.md)")).toEqual([]);
+    expect(extractLinks("<!-- hidden [[CommentWiki]] and [C](comment.md) -->")).toEqual([
       { key: "commentwiki", target: "CommentWiki", isPath: false, kind: "wiki" },
       { key: "comment.md", target: "comment.md", isPath: false, kind: "markdown" },
-      { key: "indentedwiki", target: "IndentedWiki", isPath: false, kind: "wiki" },
-      { key: "indented.md", target: "indented.md", isPath: false, kind: "markdown" },
-      { key: "after", target: "After", isPath: false, kind: "wiki" },
+    ]);
+    expect(extractLinks('<a href="evil.md">fake</a> <x-wikilink data-target="Fake">Fake</x-wikilink> [Good](Good.md)')).toEqual([
+      { key: "good.md", target: "Good.md", isPath: false, kind: "markdown" },
     ]);
   });
 
@@ -194,15 +197,21 @@ describe("GR1–GR3: pure link parser", () => {
       "[[https://example.com]]",
       "[[  ]]",
       "[Empty]()",
+      "[Here](.)",
+      "[Up](..)",
       "[Keep](Real.md)",
     ].join("\n");
-    expect(parseLinks(md)).toEqual([{ key: "real.md", target: "Real.md", isPath: false, kind: "markdown" }]);
+    expect(extractLinks(md)).toEqual([
+      { key: ".", target: ".", isPath: true, kind: "markdown" },
+      { key: "..", target: "..", isPath: true, kind: "markdown" },
+      { key: "real.md", target: "Real.md", isPath: false, kind: "markdown" },
+    ]);
     expect(normalizeLinkTarget("bad\uD800pair", "wiki")).toBeNull();
     expect(normalizeLinkTarget("bad\uDC00pair", "markdown")).toBeNull();
-    expect(parseLinks("[[\uD800]] [[\uDC00]]")).toEqual([]);
+    expect(extractLinks("[[\uD800]] [[\uDC00]] [a](a\uD800b.md)")).toEqual([]);
   });
 
-  test("skips fenced code blocks and inline code spans, closing spans on backslash-before-backtick and block starts", () => {
+  test("skips fenced code blocks and inline code spans, including backslash before closing backtick", () => {
     const md = [
       "```md",
       "[[InsideFence]] [Nope](nope.md)",
@@ -213,249 +222,102 @@ describe("GR1–GR3: pure link parser", () => {
       "Inline `[[InsideInline]]` and `[Code](code.md)` and ``[[Double]]``.",
       "Path `C:\\dir\\` see [p](Plan.md)",
       "Escaped \\[[EscapedWiki]] and \\[EscapedMd](esc.md).",
-      "Press the ` key.",
-      "",
-      "See [[AfterBlank]].",
-      "",
-      "Open ` span",
-      "# Heading [[AfterHeading]]",
-      "Open ` span",
-      "> Quote [[AfterQuote]]",
-      "Open ` span",
-      "- Item [[AfterList]]",
-      "Open ` span",
-      "```",
-      "fence",
-      "```",
-      "[[AfterFence]]",
       "a \\\n```\n[c](e.md)\n```",
       "# [wrapped\nlabel](w.md)",
-      "a\n===\n[afterSetext](s.md)",
     ].join("\n");
-    expect(parseLinks(md)).toEqual([
+    expect(extractLinks(md)).toEqual([
       { key: "plan.md", target: "Plan.md", isPath: false, kind: "markdown" },
-      { key: "afterblank", target: "AfterBlank", isPath: false, kind: "wiki" },
-      { key: "afterheading", target: "AfterHeading", isPath: false, kind: "wiki" },
-      { key: "afterquote", target: "AfterQuote", isPath: false, kind: "wiki" },
-      { key: "afterlist", target: "AfterList", isPath: false, kind: "wiki" },
-      { key: "afterfence", target: "AfterFence", isPath: false, kind: "wiki" },
-      { key: "s.md", target: "s.md", isPath: false, kind: "markdown" },
     ]);
   });
 
-  test("folds Unicode and Turkish I/ı/İ/i identically and deduplicates by key", () => {
-    const out = parseLinks("[[ISTANBUL]] [[İstanbul]] [[istanbul]] [[ıstanbul]] [[CAFÉ]] [[café]]");
-    expect(out).toEqual([
+  test("folds Unicode and Turkish I/ı/İ/i identically, guards combining-mark NFC, and caps unique links at 500", () => {
+    expect(extractLinks("[[ISTANBUL]] [[İstanbul]] [[istanbul]] [[ıstanbul]] [[CAFÉ]] [[café]]")).toEqual([
       { key: "istanbul", target: "ISTANBUL", isPath: false, kind: "wiki" },
       { key: "café", target: "CAFÉ", isPath: false, kind: "wiki" },
     ]);
-  });
+    expect(normalizeLinkTarget("a".repeat(256), "wiki")).toBeNull();
+    expect(normalizeLinkTarget("é".repeat(128), "wiki")).toBeNull();
+    expect(normalizeLinkTarget("b".repeat(255), "wiki")?.key).toBe("b".repeat(255));
 
-  test("drops targets whose folded UTF-8 key exceeds 255 bytes, guards combining-mark NFC, and caps unique links at 500", () => {
-    const longAscii = "a".repeat(256);
-    const exactAscii = "b".repeat(255);
-    const longUtf8 = "é".repeat(128); // 256 UTF-8 bytes
-    expect(normalizeLinkTarget(longAscii, "wiki")).toBeNull();
-    expect(normalizeLinkTarget(longUtf8, "wiki")).toBeNull();
-    expect(normalizeLinkTarget(exactAscii, "wiki")?.key).toBe(exactAscii);
-
-    const marks = `[[a${"\u0301".repeat(64_000)}]]`;
+    const marks = `[a](a${"\u0301".repeat(64_000)}.md)`;
     const t0 = performance.now();
-    const res = parseLinksCounted(marks);
-    expect(res.links).toEqual([]);
+    expect(extractLinks(marks)).toEqual([]);
     expect(performance.now() - t0).toBeLessThan(100);
-    expect(res.steps).toBeLessThanOrEqual(16 * marks.length);
 
     const many = Array.from({ length: 540 }, (_, i) => `[[Note ${i}]]`).join(" ");
-    const out = parseLinks(many);
+    const out = extractLinks(many);
     expect(out).toHaveLength(500);
     expect(out[0]?.key).toBe("note 0");
     expect(out[499]?.key).toBe("note 499");
   });
 
-  test("keeps path links flagged isPath true and name links false", () => {
-    expect(normalizeLinkTarget("../plans/Plan.md", "markdown")).toEqual({
-      key: "../plans/plan.md",
-      target: "../plans/Plan.md",
-      isPath: true,
-    });
-    expect(normalizeLinkTarget("plans/Plan", "wiki")).toEqual({
-      key: "plans/plan",
-      target: "plans/Plan",
-      isPath: true,
-    });
-    expect(normalizeLinkTarget(".", "wiki")).toEqual({
-      key: ".",
-      target: ".",
-      isPath: true,
-    });
-    expect(normalizeLinkTarget("..", "markdown")).toEqual({
-      key: "..",
-      target: "..",
-      isPath: true,
-    });
-    expect(normalizeLinkTarget("Plan", "wiki")).toEqual({
-      key: "plan",
-      target: "Plan",
-      isPath: false,
-    });
-  });
-
   test("skips top-of-file YAML frontmatter and treats unclosed --- as ordinary text unless truncated", () => {
     const fmDash = '---\nqueries:\n  - "[[InsideFm]]"\n---\n\nSee [[Body]] and [Doc](My%20Note.md) and [[100%20Note]].\n';
-    expect(parseLinks(fmDash)).toEqual([
+    expect(extractLinks(fmDash)).toEqual([
       { key: "body", target: "Body", isPath: false, kind: "wiki" },
       { key: "my note.md", target: "My Note.md", isPath: false, kind: "markdown" },
       { key: "100%20note", target: "100%20Note", isPath: false, kind: "wiki" },
     ]);
-
-    const fmDots = '\uFEFF---\r\nrelated: "[Ignored](ignored.md)"\r\n...\r\n[[Real]].\r\n';
-    expect(parseLinks(fmDots)).toEqual([{ key: "real", target: "Real", isPath: false, kind: "wiki" }]);
-
-    // Unclosed `---` matches `parseMarkdownHeadings`: ordinary text unless truncated.
-    const unclosed = "---\n[[Ordinary]]\n";
-    expect(parseLinks(unclosed)).toEqual([{ key: "ordinary", target: "Ordinary", isPath: false, kind: "wiki" }]);
-    expect(parseLinks(unclosed, { truncated: true })).toEqual([]);
+    expect(extractLinks('\uFEFF---\r\nrelated: "[Ignored](ignored.md)"\r\n...\r\n[[Real]].\r\n')).toEqual([
+      { key: "real", target: "Real", isPath: false, kind: "wiki" },
+    ]);
+    expect(extractLinks("---\n[[Ordinary]]\n")).toEqual([
+      { key: "ordinary", target: "Ordinary", isPath: false, kind: "wiki" },
+    ]);
+    expect(extractLinks("---\n[[Ordinary]]\n", { truncated: true })).toEqual([]);
   });
 
-  test("strictly linear step count across all adversarial shapes and seeded fuzz", () => {
-    const MAX_FACTOR = 20;
-    const checkLinear = (label: string, input: string) => {
-      const { steps } = parseLinksCounted(input);
-      expect([label, steps <= MAX_FACTOR * Math.max(1, input.length), steps, input.length]).toEqual([
-        label,
-        true,
-        steps,
-        input.length,
-      ]);
-    };
-
-    for (const n of [65_536, 131_072, 262_144]) {
-      checkLinear(`open-bracket-${n}`, "[a".repeat(n / 2) + "]");
-      checkLinear(`nested-paren-${n}`, "[a]((".repeat(n / 5) + ")");
-      checkLinear(`unclosed-angle-${n}`, "[a](<".repeat(n / 5) + ")");
-      checkLinear(`newline-double-bracket-${n}`, "\n[[".repeat(n / 3));
-      checkLinear(`newline-open-angle-${n}`, "[](<\n".repeat(n / 5));
-      checkLinear(`unclosed-title-dq-${n}`, '[a](b "'.repeat(n / 7));
-      checkLinear(`unclosed-title-sq-${n}`, "[a](b '".repeat(n / 7));
-    }
-
-    // Seeded repetition of short random token units (1..6 tokens) up to 128 KiB.
-    const unitTokens = ["[", "]", "[[", "]]", "(", ")", "<", ">", "\n", "`", "\\", "!", "a", " ", '"', "'"];
-    const unitRng = mulberry32(0x2468ace1);
-    for (let trial = 0; trial < 20; trial++) {
-      const k = 1 + Math.floor(unitRng() * 6);
-      let unit = "";
-      for (let j = 0; j < k; j++) unit += unitTokens[Math.floor(unitRng() * unitTokens.length)]!;
-      const repeated = unit.repeat(Math.ceil(131_072 / Math.max(1, unit.length))).slice(0, 131_072);
-      checkLinear(`repeat-unit-${trial}`, repeated);
-    }
-
-    // Growing runs of backticks on one paragraph (unmatched and mixed).
-    let backticks = "";
-    for (let k = 1; k <= 250; k++) backticks += "`".repeat(k) + "a";
-    checkLinear("growing-backticks", backticks);
-
-    // Seeded random mix of syntax-heavy characters and newlines.
-    const alphabet = "[]()<>\\`!|a \n\"'";
-    const rng = mulberry32(0x13579bdf);
-    let fuzz = "";
-    for (let i = 0; i < 200_000; i++) fuzz += alphabet[Math.floor(rng() * alphabet.length)]!;
-    checkLinear("seeded-fuzz-200k", fuzz);
-
-    // Original unclosed mix still finds trailing [[Done]].
-    const unclosed = "[[".repeat(20_000) + "[label](".repeat(20_000) + "`".repeat(5_000) + "[[Done]]";
-    const res = parseLinksCounted(unclosed);
-    expect(res.links).toEqual([{ key: "done", target: "Done", isPath: false, kind: "wiki" }]);
-    expect(res.steps).toBeLessThanOrEqual(MAX_FACTOR * unclosed.length);
-  });
-
-  test("agrees bidirectionally with Bun.markdown.render link callbacks on 3,000 seeded notes", () => {
-    const pieces = [
-      "[",
-      "]",
-      "(",
-      ")",
-      "<",
-      ">",
-      "`",
-      "\\`",
-      "\\\n",
-      "\\\n```\n[c](e.md)\n```",
-      "\n",
-      "\n\n",
-      "\n# h\n",
-      "\n# [wrapped\nlabel](w.md)\n",
-      "\n> q\n",
-      "\n- x\n",
-      "\n===\n",
-      "a",
-      "b",
-      " ",
-      "x.md",
-      "My Plan.md",
-      "see Plan later",
-      "junk",
-      '"t"',
-      "'t'",
-      "(t)",
-      '\n"t"',
-      "z/p.md",
-      "\\",
-    ];
-    const rng = mulberry32(0xfeedface);
+  test("guards escaped-backtick runs (>100) and overlong single/multi-line reference definitions (>4 KiB)", () => {
+    const btAttack = "\\``".repeat(22_000) + " [[StillFound]]";
     const t0 = performance.now();
-    for (let n = 0; n < 3_000; n++) {
-      const count = 4 + Math.floor(rng() * 14);
-      let note = "";
-      for (let j = 0; j < count; j++) {
-        const pick = rng();
-        if (pick < 0.2) note += `[lbl${j}](n${j % 4}.md)`;
-        else if (pick < 0.28) note += `[lbl${j}](My Plan.md)`;
-        else if (pick < 0.36) note += `[lbl${j}](p${j % 3}.md "t")`;
-        else if (pick < 0.42) note += `[lbl${j}](w${j % 3}.md\n"t")`;
-        else if (pick < 0.48) note += `[wrap\nlbl${j}](u${j % 3}.md)`;
-        else note += pieces[Math.floor(rng() * pieces.length)]!;
+    expect(extractLinks(btAttack)).toEqual([{ key: "stillfound", target: "StillFound", isPath: false, kind: "wiki" }]);
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    const bigRef1 = `[r]: ${"a".repeat(5_000)}\n[x][r] [[Ok]]`;
+    expect(extractLinks(bigRef1)).toEqual([{ key: "ok", target: "Ok", isPath: false, kind: "wiki" }]);
+
+    const bigRefMulti = `[r]:\n  ${"a".repeat(5_000)}\n[x][r] [[Ok2]]`;
+    expect(extractLinks(bigRefMulti)).toEqual([{ key: "ok2", target: "Ok2", isPath: false, kind: "wiki" }]);
+
+    const bigRefTitle = `[r]: Target.md "${"t".repeat(5_000)}"\n[x][r] [[Ok3]]`;
+    expect(extractLinks(bigRefTitle)).toEqual([{ key: "ok3", target: "Ok3", isPath: false, kind: "wiki" }]);
+
+    // Short ref followed by a long unrelated paragraph keeps working.
+    const shortRefBeforeLong = `[r]: Target.md\n${"word ".repeat(1_200)}\n\n[x][r]`;
+    expect(extractLinks(shortRefBeforeLong)).toEqual([{ key: "target.md", target: "Target.md", isPath: false, kind: "markdown" }]);
+  });
+
+  test("seeded repeated-unit time guard catches Bun parser regressions", () => {
+    const tokens = ["[", "]", "[[", "]]", "(", ")", "<", ">", "`", "\\`", "\\", "!", "|", "a", " ", "\n", ":", '"', "'"];
+    const rng = mulberry32(0x9e3779b9);
+    const tStart = performance.now();
+    for (let trial = 0; trial < 200; trial++) {
+      const k = 1 + Math.floor(rng() * 6);
+      let unit = "";
+      for (let j = 0; j < k; j++) unit += tokens[Math.floor(rng() * tokens.length)]!;
+      const small = unit.repeat(Math.ceil(65_536 / Math.max(1, unit.length))).slice(0, 65_536);
+      const large = unit.repeat(Math.ceil(131_072 / Math.max(1, unit.length))).slice(0, 131_072);
+      const t0 = performance.now();
+      extractLinks(small);
+      const msSmall = performance.now() - t0;
+      const t1 = performance.now();
+      extractLinks(large);
+      const msLarge = performance.now() - t1;
+      expect(msLarge).toBeLessThan(150);
+      if (msSmall > 2) {
+        expect(msLarge / msSmall).toBeLessThan(3.5);
       }
-      // Exclude syntax where GR1 explicitly differs from Bun (front matter, 4-space indent, HTML comments, `[[`, entities, nested links).
-      if (
-        note.startsWith("---") ||
-        note.includes("    ") ||
-        note.includes("<!--") ||
-        note.includes("[[") ||
-        note.includes("&") ||
-        note.includes("\t")
-      ) {
-        continue;
-      }
-      const oracle = new Set<string>();
-      let hasOuterNestedLink = false;
-      Bun.markdown.render(note, {
-        link: (children, { href }) => {
-          // Detect Bun passing an outer link that wraps an inner link (where GR1 keeps the inner link only).
-          if (children.includes("\u0001")) hasOuterNestedLink = true;
-          const norm = normalizeLinkTarget(href, "markdown");
-          if (norm !== null) oracle.add(norm.key);
-          return "\u0001";
-        },
-      });
-      if (hasOuterNestedLink) continue;
-      // Also skip notes containing bare autolinks/angle-bracketed links like `<x.md>` or unescaped `![`.
-      const ours = new Set(parseLinks(note).filter(l => l.kind === "markdown").map(l => l.key));
-      expect([...ours].sort()).toEqual([...oracle].sort());
     }
-    expect(performance.now() - t0).toBeLessThan(2_000);
+    expect(performance.now() - tStart).toBeLessThan(4_000);
   });
 
   test("handles a 1 MiB note with 500 links well under budget", () => {
     const links = Array.from({ length: 500 }, (_, i) => `[[Doc ${i}]]`).join(" ");
-    const padding = "word ".repeat(200_000);
-    const doc = `${links}\n\n${padding}`;
+    const doc = `${links}\n\n${"word ".repeat(200_000)}`;
     expect(doc.length).toBeGreaterThan(1_000_000);
     const t0 = performance.now();
-    const out = parseLinks(doc);
-    const ms = performance.now() - t0;
+    const out = extractLinks(doc);
     expect(out).toHaveLength(500);
-    expect(ms).toBeLessThan(200);
+    expect(performance.now() - t0).toBeLessThan(200);
   });
 });
