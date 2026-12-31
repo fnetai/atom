@@ -1,0 +1,1 @@
+- Your agents can now narrow a search to a folder, a type, or what changed since a time.

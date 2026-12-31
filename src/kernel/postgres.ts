@@ -56,6 +56,7 @@ import type {
   AgentTrailUsage,
   ExportMeta,
   ExportRow,
+  FindFilters,
   FindPlace,
   ImportOptions,
   Kernel,
@@ -77,6 +78,7 @@ import {
   NAME_TIERS,
   nearPiecesOf,
   nearWordIn,
+  parseStrictIsoTimestamp,
   recordSearchWork,
   ROOTS_MATCHES_MOST,
   searchBounds,
@@ -1866,8 +1868,9 @@ export class PostgresKernel implements Kernel {
     from?: Id,
     within: SearchIn = "all",
     place?: FindPlace,
+    filters?: FindFilters,
   ): Promise<Found> {
-    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place);
+    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place, filters);
   }
 
   async sweepPending(): Promise<string[]> {
@@ -2284,12 +2287,13 @@ export class PostgresKernel implements Kernel {
     from: Id | undefined,
     within: SearchIn,
     place: FindPlace | undefined,
+    filters: FindFilters | undefined,
   ): Promise<Found> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await this.#findAsPg(ctx.pg, ctx.writeState, user_id, permission, sought, limit, also, from, within, place);
+        return await this.#findAsPg(ctx.pg, ctx.writeState, user_id, permission, sought, limit, also, from, within, place, filters);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2297,7 +2301,7 @@ export class PostgresKernel implements Kernel {
     return await this.#runReading(async () => {
       const inner = this.#als.getStore()!;
       try {
-        return await this.#findAsPg(inner.pg, null, user_id, permission, sought, limit, also, from, within, place);
+        return await this.#findAsPg(inner.pg, null, user_id, permission, sought, limit, also, from, within, place, filters);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2642,8 +2646,8 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
+      findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -2706,8 +2710,8 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
+      findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -4719,6 +4723,7 @@ export class PostgresKernel implements Kernel {
     from?: Id,
     within: SearchIn = "all",
     place?: FindPlace,
+    filters?: FindFilters,
   ): Promise<Found> {
     const user = text(user_id, "user_id");
     if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
@@ -4732,10 +4737,40 @@ export class PostgresKernel implements Kernel {
     if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
     const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
     const own = from === undefined ? undefined : text(from, "from");
+    let filterType: string | undefined;
+    let filterUpdatedSince: string | undefined;
+    if (filters !== undefined) {
+      if (typeof filters !== "object" || filters === null) {
+        throw new AtomError("input.invalid", "filters: an object");
+      }
+      if (filters.type !== undefined) {
+        filterType = text(filters.type, "type");
+        if (/[\u0000-\u001f\u007f]/.test(filterType)) {
+          throw new AtomError("input.invalid", "type: no control characters");
+        }
+      }
+      if (filters.updatedSince !== undefined) {
+        if (typeof filters.updatedSince !== "string") {
+          throw new AtomError("input.invalid", "updated_since: an ISO-8601 timestamp");
+        }
+        const parsed = parseStrictIsoTimestamp(filters.updatedSince);
+        if (parsed === null) {
+          throw new AtomError("input.invalid", "updated_since: a valid ISO-8601 timestamp with timezone");
+        }
+        filterUpdatedSince = parsed;
+      }
+    }
     const ask = await this.#askerPg(pg, permission);
     const who = await this.#whoPg(pg);
     if (!who) return { atoms: [], more: false };
     if (!said.isWellFormed()) return { atoms: [], more: false };
+    if (filterType !== undefined && ID_NAMED_TYPES.has(filterType)) return { atoms: [], more: false };
+    const hasFilters = filterType !== undefined || filterUpdatedSince !== undefined;
+    const matchesFilters = (row: Place & { updated_at: string }): boolean =>
+      (filterType === undefined || row.type === filterType) &&
+      (filterUpdatedSince === undefined || row.updated_at >= filterUpdatedSince);
+    const filteredOutMost = searchBounds.filteredOutMost;
+    let filteredOut = 0;
 
     const listed = await this.#listedPg(pg, ws ?? undefined);
     const secretIds: Id[] = [];
@@ -5065,9 +5100,11 @@ export class PostgresKernel implements Kernel {
         placeOf: (item: T) => Place & { updated_at: string },
         onVisible: (item: T) => void,
       ): Promise<void> => {
-        for (let i = 0; i < items.length; i += VISIBLE_SLICE) {
-          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST) break;
-          const slice = items.slice(i, i + VISIBLE_SLICE);
+        let visSlice = VISIBLE_SLICE;
+        for (let i = 0; i < items.length; ) {
+          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+          const slice = items.slice(i, i + visSlice);
+          i += slice.length;
           const need: (Place & { updated_at: string })[] = [];
           for (const item of slice) {
             const p = placeOf(item);
@@ -5075,13 +5112,19 @@ export class PostgresKernel implements Kernel {
           }
           if (need.length > 0) await prepareVisible(need);
           for (const item of slice) {
-            if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST) break;
+            if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
             const p = placeOf(item);
             if (taken.has(p.id)) continue;
             taken.add(p.id);
             if (await visible(p)) onVisible(item);
           }
+          if (hasFilters && visSlice < 512) visSlice = Math.min(512, visSlice * 2);
         }
+      };
+
+      const pushIfMatch = (row: Place & { updated_at: string }, entry: Hit): void => {
+        if (matchesFilters(row)) found.push(entry);
+        else if (hasFilters) filteredOut++;
       };
 
       if (within !== "text") {
@@ -5099,12 +5142,12 @@ export class PostgresKernel implements Kernel {
           const bucket = buckets[tier];
           if (bucket.length === 0) continue;
           bucket.sort(compareNameTier);
-          await checkSorted(bucket, row => row, row => found.push({ place: row, found: "name", tier }));
-          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST) break;
+          await checkSorted(bucket, row => row, row => pushIfMatch(row, { place: row, found: "name", tier }));
+          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
         }
       }
 
-      if (within !== "names" && qWords.length > 0 && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST) {
+      if (within !== "names" && qWords.length > 0 && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
         const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
         if (textIds.length > 0) {
           const tsQuery = pgTsQueryOf(qWords);
@@ -5123,11 +5166,11 @@ export class PostgresKernel implements Kernel {
             if (row) these.push(row);
           }
           these.sort(compareTextTier);
-          await checkSorted(these, row => row, row => found.push({ place: row, found: "text", matched: [] }));
+          await checkSorted(these, row => row, row => pushIfMatch(row, { place: row, found: "text", matched: [] }));
         }
       }
 
-      if (nearEligible && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST) {
+      if (nearEligible && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
         const qNearChars = [...strippedQ];
         if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
           const these: (Place & { updated_at: string })[] = [];
@@ -5137,7 +5180,7 @@ export class PostgresKernel implements Kernel {
             these.push(row);
           }
           these.sort(compareNameTier);
-          await checkSorted(these, row => row, row => found.push({ place: row, found: "near" }));
+          await checkSorted(these, row => row, row => pushIfMatch(row, { place: row, found: "near" }));
         }
       }
 
@@ -5160,7 +5203,7 @@ export class PostgresKernel implements Kernel {
           });
         }
       }
-      return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST };
+      return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost };
     };
 
     // SR11, SR12, SR14, CL4: road is chosen by the size of the asker's places (excluding secret folders)
@@ -5349,13 +5392,16 @@ export class PostgresKernel implements Kernel {
       work -= tierLeft;
 
       // SR11, CL4: always execute page 1 so 0 vs 1 hidden match runs the same statements.
+      // With a filter, grow the visibility slice 64 -> 128 -> 256 -> 512 (never counting unreached rows).
+      let visSlice = VISIBLE_SLICE;
       do {
         const pageQ = pgSearchSql.tierPage(srcOf(), currentPlaceFilter(), Math.max(1, tierLeft), PAGE_OF);
         const rows = (await pg.unsafe(pageQ.sql, pageQ.params)) as PgMatchRow[];
         recordSearchWork(rows.length);
         if (rows.length === 0) break;
-        for (let i = 0; i < rows.length; i += VISIBLE_SLICE) {
-          const slice = rows.slice(i, i + VISIBLE_SLICE);
+        for (let i = 0; i < rows.length; ) {
+          const slice = rows.slice(i, i + visSlice);
+          i += slice.length;
           const need: (Place & { updated_at: string })[] = [];
           for (const raw of slice) {
             if (!taken.has(raw.id) && !ID_NAMED_TYPES.has(raw.type)) need.push(normalizePlaceWithAt(raw));
@@ -5366,6 +5412,7 @@ export class PostgresKernel implements Kernel {
             taken.add(raw.id);
             const row = normalizePlaceWithAt(raw);
             if (ID_NAMED_TYPES.has(row.type) || !(await take(row))) {
+              if (visibleStopped) return;
               if (hiddenAsked >= LIST_LOOK_AT_MOST) {
                 workCapHit = true;
                 return;
@@ -5377,6 +5424,7 @@ export class PostgresKernel implements Kernel {
               return;
             }
           }
+          if (hasFilters && visSlice < 512) visSlice = Math.min(512, visSlice * 2);
         }
         if (rows.length < PAGE_OF) break;
         const last = rows[rows.length - 1]!;
@@ -5388,6 +5436,15 @@ export class PostgresKernel implements Kernel {
     };
     const going = () => found.length <= most && !visibleStopped && !workCapHit;
     const FAR = "\u{10FFFF}";
+
+    const takeFiltered = async (row: Place & { updated_at: string }, these: (Place & { updated_at: string })[]): Promise<boolean> => {
+      if (!(await visible(row))) return false;
+      if (!matchesFilters(row)) {
+        if (hasFilters && ++filteredOut >= filteredOutMost) visibleStopped = true;
+        return false;
+      }
+      return these.push(row) > 0;
+    };
 
     // 1. SC9 + SR1 + SR3 + CL4: matches-leading name tiers with LATERAL atom_pkey lookup.
     if (within !== "text") {
@@ -5406,7 +5463,7 @@ export class PostgresKernel implements Kernel {
             curKey = last.ckey!;
             curId = last.cid!;
           },
-          async row => (await visible(row)) && these.push(row) > 0,
+          row => takeFiltered(row, these),
         );
         these.sort(compareNameTier);
         for (const row of these) found.push({ place: row, found: "name", tier: kind });
@@ -5424,7 +5481,7 @@ export class PostgresKernel implements Kernel {
           last => {
             afterId = last.cid!;
           },
-          async row => (await visible(row)) && these.push(row) > 0,
+          row => takeFiltered(row, these),
         );
         these.sort(compareNameTier);
         for (const row of these) found.push({ place: row, found: "name", tier: "holds" });
@@ -5441,7 +5498,7 @@ export class PostgresKernel implements Kernel {
         last => {
           beforeSeq = last.cseq!;
         },
-        async row => (await visible(row)) && these.push(row) > 0,
+        row => takeFiltered(row, these),
       );
       these.sort(compareTextTier);
       for (const row of these) found.push({ place: row, found: "text", matched: [] });
@@ -5458,9 +5515,8 @@ export class PostgresKernel implements Kernel {
           last => {
             afterId = last.cid!;
           },
-          async row => {
-            return nearWordIn(strip(row.name), qNearChars) && (await visible(row)) && these.push(row) > 0;
-          },
+          async row =>
+            nearWordIn(strip(row.name), qNearChars) && (await takeFiltered(row, these)),
         );
         if (visibleStopped || workCapHit) break;
       }

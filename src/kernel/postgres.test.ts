@@ -3084,4 +3084,159 @@ describe("search counts only asker's places (PostgreSQL)", () => {
       }
     });
   }, 120_000);
+
+  pgTest("SR15 strict filters (PostgreSQL): exact type, ID_NAMED_TYPES, ms boundary, invalid updatedSince, no limit crowding, and { under, places }", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { durability: "normal" });
+      try {
+        const seed = await readSnapshot(seedFile);
+        await loadSnapshot(asModel(k), seed);
+        const users = (await k.byUrn("users"))!.id;
+        const roles = (await k.byUrn("roles"))!.id;
+        const rbac = (await k.byUrn("rbac"))!.id;
+        const permGet = (await k.byUrn("permission/atom.get"))!.id;
+        const types = (await k.byUrn("types"))!.id;
+        const alice = (await k.create({ parent_id: users, doc: { name: "alice@sr15pg.test", type: "atom.user" } })).id;
+        const reader = (await k.create({ parent_id: roles, doc: { name: "sr15pg-reader", type: "atom.role" } })).id;
+        await k.create({ parent_id: reader, doc: { name: permGet, type: "atom.role.permission" } });
+        await k.create({ parent_id: types, doc: { name: "sr15pg.base", type: "atom.type" } });
+        await k.create({ parent_id: types, doc: { name: "sr15pg.sub", type: "atom.type", extends: "sr15pg.base" } });
+
+        const top = (await k.create({ parent_id: null, doc: { name: "SR15PgTop", type: "atom.folder" } })).id;
+        const sub = (await k.create({ parent_id: top, doc: { name: "SR15PgSub", type: "atom.folder" } })).id;
+        const list = (await k.create({ parent_id: rbac, doc: { name: top, type: "atom.rbac" } })).id;
+        await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: reader } });
+
+        const tBefore = "2026-06-01T12:00:00.499Z";
+        const tExact = "2026-06-01T12:00:00.500Z";
+        const tAfter = "2026-06-01T12:00:00.501Z";
+        const keepExact = (await k.create({ parent_id: sub, doc: { name: "sr15pgfilter z-exact", type: "sr15pg.base" } })).id;
+        const keepAfter = (await k.create({ parent_id: sub, doc: { name: "sr15pgfilter z-after", type: "sr15pg.base" } })).id;
+        const oldBase = (await k.create({ parent_id: sub, doc: { name: "sr15pgfilter old", type: "sr15pg.base" } })).id;
+        const subType = (await k.create({ parent_id: sub, doc: { name: "sr15pgfilter sub", type: "sr15pg.sub" } })).id;
+        const crowded: string[] = [];
+        await k.transaction(async tx => {
+          for (let i = 0; i < 8; i++) {
+            crowded.push((await tx.create({ parent_id: sub, doc: { name: `sr15pgfilter ${i}`, type: "atom" } })).id);
+          }
+        });
+
+        const raw = new SQL(parsePostgresUrl(url));
+        try {
+          await raw`UPDATE atom SET updated_at = ${tBefore} WHERE id = ${oldBase}`;
+          await raw`UPDATE atom SET updated_at = ${tExact} WHERE id = ${keepExact}`;
+          await raw`UPDATE atom SET updated_at = ${tAfter} WHERE id = ${keepAfter}`;
+          await raw`UPDATE atom SET updated_at = ${tAfter} WHERE id = ${subType}`;
+          for (const id of crowded) await raw`UPDATE atom SET updated_at = ${tAfter} WHERE id = ${id}`;
+        } finally {
+          await raw.close();
+        }
+
+        await expect(k.findAs(alice, "atom.get", "sr15pgfilter", 10, undefined, undefined, "all", undefined, { type: "" })).rejects.toThrow(/type/);
+        await expect(k.findAs(alice, "atom.get", "sr15pgfilter", 10, undefined, undefined, "all", undefined, { type: "bad\ntype" })).rejects.toThrow(/type/);
+        await expect(k.findAs(alice, "atom.get", "sr15pgfilter", 10, undefined, undefined, "all", undefined, { updatedSince: "2026-02-30T00:00:00Z" })).rejects.toThrow(/updated_since/);
+        expect(await k.findAs(alice, "atom.get", "sr15pgfilter", 10, undefined, undefined, "all", undefined, { type: "atom.rbac" })).toEqual({ atoms: [], more: false });
+        expect(await k.findAs(alice, "atom.get", "sr15pgfilter", 10, undefined, undefined, "all", { under: top, places: [top], exact: true }, { type: "sr15pg.base" })).toEqual({ atoms: [], more: false });
+
+        for (const [label, placesMost, place] of [
+          ["direct", 200, { under: top, places: [top] }],
+          ["fast-path-a", 1, { under: top }],
+        ] as const) {
+          const res = await withSearchBounds({ placesMost }, () =>
+            k.findAs(alice, "atom.get", "sr15pgfilter", 2, undefined, undefined, "all", place, {
+              type: "sr15pg.base",
+              updatedSince: tExact,
+            }),
+          );
+          expect(res.atoms.map(a => a.id).sort(), label).toEqual([keepExact, keepAfter].sort());
+          expect(res.more, label).toBe(false);
+        }
+        const afterOnly = await k.findAs(alice, "atom.get", "sr15pgfilter", 10, undefined, undefined, "all", { under: top }, {
+          type: "sr15pg.base",
+          updatedSince: tAfter,
+        });
+        expect(afterOnly.atoms.map(a => a.id)).toEqual([keepAfter]);
+
+        // Real index-road test (> 1,000 visible matching atoms so Fast Path A truncates and `tierPage` paginates past PAGE_OF).
+        await k.transaction(async tx => {
+          for (let i = 0; i < 1005; i++) {
+            await tx.create({ parent_id: sub, doc: { name: `sr15pgfilter ${String(i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+        const idxRes = await withSearchBounds({ placesMost: 0 }, () =>
+          k.findAs(alice, "atom.get", "sr15pgfilter", 2, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15pg.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(idxRes.atoms.map(a => a.id).sort()).toEqual([keepExact, keepAfter].sort());
+        expect(idxRes.more).toBe(false);
+
+        // SR12 Option A + adaptive slice border (64, 128, 256, 512): 2,005 closed atoms of type "atom"
+        // hit LIST_LOOK_AT_MOST exactly at the 2,000th closed row without counting prepared-but-unreached rows.
+        const closedHost = (await k.create({ parent_id: null, doc: { name: "SR15PgClosedHost", type: "atom.folder" } })).id;
+        const closedHostList = (await k.create({ parent_id: rbac, doc: { name: closedHost, type: "atom.rbac" } })).id;
+        await k.create({ parent_id: closedHostList, doc: { name: alice, type: "atom.rbac.user", role_id: reader } });
+        const midVis = await k.transaction(async tx => {
+          for (let i = 0; i < 1999; i++) {
+            const c = (await tx.create({ parent_id: closedHost, doc: { name: `sr15pgclosed ${String(i).padStart(4, "0")}`, type: "atom" } })).id;
+            await tx.create({ parent_id: rbac, doc: { name: c, type: "atom.rbac" } });
+          }
+          const vis = (await tx.create({ parent_id: closedHost, doc: { name: "sr15pgclosed 1998z", type: "sr15pg.base" } })).id;
+          for (let i = 1999; i < 2005; i++) {
+            const c = (await tx.create({ parent_id: closedHost, doc: { name: `sr15pgclosed ${String(i).padStart(4, "0")}`, type: "atom" } })).id;
+            await tx.create({ parent_id: rbac, doc: { name: c, type: "atom.rbac" } });
+          }
+          await tx.create({ parent_id: closedHost, doc: { name: "sr15pgclosed z-visible", type: "sr15pg.base" } });
+          return vis;
+        });
+        const optARes = await withSearchBounds({ placesMost: 0 }, () =>
+          k.findAs(alice, "atom.get", "sr15pgclosed", 10, undefined, undefined, "all", { under: closedHost, places: [closedHost] }, {
+            type: "sr15pg.base",
+          }),
+        );
+        expect(optARes.atoms.map(a => a.id)).toEqual([midVis]);
+        expect(optARes.more).toBe(true);
+
+        // SR11, SR15: `filteredOutMost` caps visible rows failing the filter on both direct and index roads:
+        // early match met before the bound is returned with `more: true`; cap above all failing rows returns all matches with `more: false`.
+        const keepEarly = (await k.create({ parent_id: sub, doc: { name: "sr15pgfilter", type: "sr15pg.base" } })).id;
+        // Failing rows matching "sr15pgfilter" under `top`: 1005 + 8 ("atom") + 1 ("sr15pg.sub") + 1 (oldBase) = 1015.
+        const foDirect = await withSearchBounds({ placesMost: 2000, filteredOutMost: 5 }, () =>
+          k.findAs(alice, "atom.get", "sr15pgfilter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15pg.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foDirect.more).toBe(true);
+        expect(foDirect.atoms.map(a => a.id)).toEqual([keepEarly]);
+        const foDirectAll = await withSearchBounds({ placesMost: 2000, filteredOutMost: 1016 }, () =>
+          k.findAs(alice, "atom.get", "sr15pgfilter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15pg.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foDirectAll.more).toBe(false);
+        expect(foDirectAll.atoms.map(a => a.id).sort()).toEqual([keepEarly, keepExact, keepAfter].sort());
+        const foIndex = await withSearchBounds({ placesMost: 0, filteredOutMost: 5 }, () =>
+          k.findAs(alice, "atom.get", "sr15pgfilter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15pg.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foIndex.more).toBe(true);
+        expect(foIndex.atoms.map(a => a.id)).toEqual([keepEarly]);
+        const foIndexAll = await withSearchBounds({ placesMost: 0, filteredOutMost: 1016 }, () =>
+          k.findAs(alice, "atom.get", "sr15pgfilter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15pg.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foIndexAll.more).toBe(false);
+        expect(foIndexAll.atoms.map(a => a.id).sort()).toEqual([keepEarly, keepExact, keepAfter].sort());
+      } finally {
+        await k.close();
+      }
+    });
+  }, 120_000);
 });
