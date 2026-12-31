@@ -531,14 +531,14 @@ const BASE_ENTRY: FolderEntry = {
   readAt: -1,
 };
 
-function emptyFailedEntry(status: number, message: string, retryable: boolean): FolderEntry {
-  return { ...BASE_ENTRY, failed: message, failedRetryable: retryable, failedStatus: status };
+function emptyFailedEntry(status: number, message: string, retryable: boolean, readAt = -1): FolderEntry {
+  return { ...BASE_ENTRY, failed: message, failedRetryable: retryable, failedStatus: status, readAt };
 }
 
-function failFolder(folderId: string, status: number, err: string): void {
+function failFolder(folderId: string, status: number, err: string, readAt: number): void {
   const retryable = isRetryableStatus(status);
   if (!retryable) listedOf.delete(folderId);
-  putFolderEntry(folderId, emptyFailedEntry(status, err, retryable));
+  putFolderEntry(folderId, emptyFailedEntry(status, err, retryable, readAt));
 }
 
 /**
@@ -592,9 +592,9 @@ export function ensureFolderLoaded(folderId: string, force = false, keepShown = 
       if (stepped === null) return;
       if (stepped.err !== null) {
         if (isRetryableStatus(stepped.status)) {
-          putFolderEntry(folderId, { ...baseEntry, loading: false, loadingSort: false, failed: stepped.err, failedRetryable: true, failedStatus: stepped.status });
+          putFolderEntry(folderId, { ...baseEntry, loading: false, loadingSort: false, failed: stepped.err, failedRetryable: true, failedStatus: stepped.status, readAt: startedAt });
         } else {
-          failFolder(folderId, stepped.status, stepped.err);
+          failFolder(folderId, stepped.status, stepped.err, startedAt);
         }
         return;
       }
@@ -620,7 +620,7 @@ export function ensureFolderLoaded(folderId: string, force = false, keepShown = 
 
     const stepped = await stepPages(folderId, null, myStoreGen, myGen, new Set());
     if (stepped === null) return;
-    if (stepped.pages === 0 && stepped.err !== null) return failFolder(folderId, stepped.status, stepped.err);
+    if (stepped.pages === 0 && stepped.err !== null) return failFolder(folderId, stepped.status, stepped.err, startedAt);
     commit({
       ...BASE_ENTRY,
       atoms: stepped.added,
@@ -687,6 +687,7 @@ export async function loadMoreFolder(folderId: string): Promise<void> {
   const cursor = cur.next;
   const myStoreGen = storeGen;
   const myGen = folderGen.get(folderId) ?? 0;
+  const startedAt = ++watchSeq;
 
   const wasRetry = cur.moreError !== null;
   const task = (async () => {
@@ -696,7 +697,7 @@ export async function loadMoreFolder(folderId: string): Promise<void> {
     if (stepped === null) return;
     const latest = folderMap.get(folderId);
     if (latest === undefined) return;
-    if (stepped.err !== null && !isRetryableStatus(stepped.status)) return failFolder(folderId, stepped.status, stepped.err);
+    if (stepped.err !== null && !isRetryableStatus(stepped.status)) return failFolder(folderId, stepped.status, stepped.err, startedAt);
     if (wasRetry && stepped.err !== null) announce("Still didn't load.");
     if (stepped.pages === 0 && stepped.err !== null) {
       putFolderEntry(folderId, { ...latest, loadingMore: false, moreError: stepped.err });
@@ -1624,7 +1625,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
           if (res.status === 403 || res.status === 404) {
             const latest = folderMap.get(folderId);
             if (latest !== undefined && latest.readAt > startedAt) return;
-            putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false));
+            putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false, startedAt));
           }
           return;
         }
@@ -1667,7 +1668,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
               if (res.status === 403 || res.status === 404) {
                 const latest = folderMap.get(folderId);
                 if (latest !== undefined && latest.readAt > startedAt) return;
-                putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false));
+                putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false, startedAt));
               }
               return;
             }
