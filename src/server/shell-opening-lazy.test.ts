@@ -27,6 +27,15 @@ interface SessionCred {
 
 type ProxyMode = "pass" | "hold" | "fail";
 
+interface ProxyLogEntry {
+  seq: number;
+  path: string;
+  mode: ProxyMode;
+  startMs: number;
+  endMs: number;
+  status: number;
+}
+
 interface OpeningProxy {
   port: number;
   origin: string;
@@ -37,7 +46,9 @@ interface OpeningProxy {
   servedCount(): number;
   failedCount(): number;
   openReqCount(): number;
+  logs(): ProxyLogEntry[];
   release(): void;
+  releaseAs(status: 200 | 500): void;
   stop(): void;
 }
 
@@ -76,11 +87,14 @@ function makeOpeningProxy(): OpeningProxy {
   let served = 0;
   let failed = 0;
   let openReqs = 0;
-  const waiters: Array<() => void> = [];
-  const release = () => {
+  let seq = 0;
+  let logEntries: ProxyLogEntry[] = [];
+  const waiters: Array<(status: 200 | 500) => void> = [];
+  const releaseAs = (status: 200 | 500) => {
     isHeld = false;
-    waiters.splice(0).forEach(go => go());
+    waiters.splice(0).forEach(go => go(status));
   };
+  const release = () => releaseAs(200);
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -98,18 +112,33 @@ function makeOpeningProxy(): OpeningProxy {
       const body = await res.text();
       const isOpeningFacade = body.includes("adopt-pane");
       if (isOpeningFacade) {
+        const entry: ProxyLogEntry = { seq: ++seq, path: u.pathname, mode, startMs: Date.now(), endMs: 0, status: 0 };
+        logEntries.push(entry);
         if (mode === "hold") {
           isHeld = true;
-          await new Promise<void>(resolve => waiters.push(resolve));
+          const status = await new Promise<200 | 500>(resolve => waiters.push(resolve));
+          entry.endMs = Date.now();
+          entry.status = status;
+          if (status === 500) {
+            failed++;
+            return new Response("chunk unavailable", {
+              status: 500,
+              headers: { "content-type": "text/plain", "cache-control": "no-store" },
+            });
+          }
           served++;
         } else if (mode === "fail") {
           failed++;
+          entry.endMs = Date.now();
+          entry.status = 500;
           return new Response("chunk unavailable", {
             status: 500,
             headers: { "content-type": "text/plain", "cache-control": "no-store" },
           });
         } else {
           served++;
+          entry.endMs = Date.now();
+          entry.status = res.status;
         }
       }
       const next = new Headers(res.headers);
@@ -134,17 +163,34 @@ function makeOpeningProxy(): OpeningProxy {
       served = 0;
       failed = 0;
       openReqs = 0;
+      seq = 0;
+      logEntries = [];
     },
     held: () => isHeld,
     servedCount: () => served,
     failedCount: () => failed,
     openReqCount: () => openReqs,
+    logs: () => [...logEntries],
     release,
+    releaseAs,
     stop: () => {
       release();
       server.stop(true);
     },
   };
+}
+
+async function expectFrameShown(p: Page, proxy: OpeningProxy, label: string): Promise<void> {
+  const ok = await p.until(`Boolean(document.querySelector('iframe.app-frame'))`);
+  if (ok) return;
+  const pane = await p.evaluate<string>(`JSON.stringify({
+    path: location.pathname,
+    hasIframe: Boolean(document.querySelector('iframe.app-frame')),
+    hasWaiting: Boolean(document.querySelector('.waiting')),
+    banner: document.querySelector('.banner')?.textContent?.trim() ?? null,
+    notice: document.querySelector('.shell-notice')?.textContent?.trim() ?? null,
+  })`);
+  throw new Error(`Timed out waiting for iframe.app-frame (${label}); pane=${pane}; proxy=${JSON.stringify(proxy.logs())}`);
 }
 
 async function waitForProxy(check: () => boolean, what: string, timeoutMs = 5_000): Promise<void> {
@@ -347,7 +393,7 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
       expect(
         await clickWhen(p, `[...document.querySelectorAll('.atoms-explorer .banner button')].find(b => b.textContent?.trim() === "Try again")`),
       ).toBe(true);
-      expect(await p.until(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
+      await expectFrameShown(p, proxy, "desktop Try again");
     });
   }, 60_000);
 
@@ -391,7 +437,30 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
       expect(
         await clickWhen(p, `[...document.querySelectorAll('.phone-read .banner button')].find(b => b.textContent?.trim() === "Try again")`),
       ).toBe(true);
-      expect(await p.until(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
+      await expectFrameShown(p, proxy, "phone Try again");
+    });
+  }, 60_000);
+
+  test("phone: file press joining a held prefetch that fails with 500 retries once and opens the file", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "list" } });
+    await withFreshPage({ width: 390, height: 844, mobile: true }, async p => {
+      proxy.setMode("hold");
+      await p.go(`${proxy.origin}/atoms/${adminDirId}`);
+      expect(await p.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "hello.txt")`)).toBe(true);
+      // Wait for the idle prefetch request itself to be held before pressing the file.
+      await waitForProxy(() => proxy.held(), "prefetch chunk held on phone");
+      expect(
+        await clickWhen(p, `[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.textContent?.includes("hello.txt"))`),
+      ).toBe(true);
+      expect(await p.until(`Boolean(document.querySelector('.phone-read .waiting'))`)).toBe(true);
+
+      // Flip proxy to pass without auto-releasing the held prefetch, then fail the held prefetch with 500.
+      const heldBefore = proxy.logs().filter(l => l.endMs === 0).length;
+      expect(heldBefore).toBeGreaterThanOrEqual(1);
+      // Set mode directly via pass + fail held waiters by calling releaseAs(500) before releasing waiters inside setMode.
+      proxy.releaseAs(500);
+      proxy.setMode("pass");
+      await expectFrameShown(p, proxy, "phone joined failing prefetch retry");
     });
   }, 60_000);
 

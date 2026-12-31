@@ -74,6 +74,7 @@ export interface OpeningPress {
 
 let loaded: OpeningBundle | null = null;
 let loadPromise: Promise<OpeningBundle> | null = null;
+let testLoaderOverride: (() => Promise<OpeningBundle>) | null = null;
 let registeredForBundle: OpeningBundle | null = null;
 let prefetchScheduled = false;
 let signOutGen = 0;
@@ -309,30 +310,29 @@ function driveColdLoad(press: OpeningPress): void {
 }
 
 function ensureOpeningPromise(
-  loader: () => Promise<OpeningBundle> = () =>
-    Promise.all([import("./opening"), import("./frame-host")]).then(([opening, frameHost]) => ({ opening, frameHost })),
-): Promise<OpeningBundle> {
-  if (loaded !== null) return Promise.resolve(loaded);
-  if (loadPromise === null) {
-    const created = loader().then(
-      bundle => {
-        if (loadPromise === created) {
-          loaded = bundle;
-          if (pendingStoreHooks !== null && registeredForBundle !== bundle) {
-            bundle.opening.registerOpeningStoreHooks(pendingStoreHooks);
-            registeredForBundle = bundle;
-          }
+  loader: () => Promise<OpeningBundle> = testLoaderOverride ??
+    (() => Promise.all([import("./opening"), import("./frame-host")]).then(([opening, frameHost]) => ({ opening, frameHost }))),
+): { promise: Promise<OpeningBundle>; joined: boolean } {
+  if (loaded !== null) return { promise: Promise.resolve(loaded), joined: false };
+  if (loadPromise !== null) return { promise: loadPromise, joined: true };
+  const created = loader().then(
+    bundle => {
+      if (loadPromise === created) {
+        loaded = bundle;
+        if (pendingStoreHooks !== null && registeredForBundle !== bundle) {
+          bundle.opening.registerOpeningStoreHooks(pendingStoreHooks);
+          registeredForBundle = bundle;
         }
-        return bundle;
-      },
-      err => {
-        if (loadPromise === created) loadPromise = null;
-        throw err;
-      },
-    );
-    loadPromise = created;
-  }
-  return loadPromise;
+      }
+      return bundle;
+    },
+    err => {
+      if (loadPromise === created) loadPromise = null;
+      throw err;
+    },
+  );
+  loadPromise = created;
+  return { promise: created, joined: false };
 }
 
 /** Loads `opening.ts` and `frame-host.ts`, classifying failures via SH22 and discarding late results after sign-out. */
@@ -351,24 +351,33 @@ export async function loadOpening(opts?: {
     return loaded;
   }
   const silent = opts?.silent === true;
-  try {
-    const bundle = await ensureOpeningPromise(opts?.loader);
-    if (!stillSame()) return { signedOut: true };
-    syncPendingInto(bundle, coldPane.kind !== "waiting");
-    return bundle;
-  } catch {
-    if (!stillSame()) return { signedOut: true };
-    if (silent) return { failed: { text: OPENING_FAILED_MESSAGE, retry: true } };
-    const kind = await (opts?.classify ?? classifyChunkFailure)();
-    if (!stillSame()) return { signedOut: true };
-    if (kind === "updated") {
-      updateReloadNeeded.value = true;
-      return { updated: true };
+  const runAttempt = async (allowRetry: boolean): Promise<OpeningLoadResult> => {
+    const { promise, joined } = ensureOpeningPromise(opts?.loader);
+    try {
+      const bundle = await promise;
+      if (!stillSame()) return { signedOut: true };
+      syncPendingInto(bundle, coldPane.kind !== "waiting");
+      return bundle;
+    } catch {
+      if (!stillSame()) return { signedOut: true };
+      // A non-silent press that joined an attempt started before it retries once on its own so a dying
+      // prefetch or earlier failure never swallows the user's press. No loop: only that attempt reports.
+      if (!silent && joined && allowRetry) {
+        return runAttempt(false);
+      }
+      if (silent) return { failed: { text: OPENING_FAILED_MESSAGE, retry: true } };
+      const kind = await (opts?.classify ?? classifyChunkFailure)();
+      if (!stillSame()) return { signedOut: true };
+      if (kind === "updated") {
+        updateReloadNeeded.value = true;
+        return { updated: true };
+      }
+      if (kind === "signed_out") return { signedOut: true };
+      if (kind === "offline") return { failed: { text: said("network.failed"), retry: true } };
+      return { failed: { text: OPENING_FAILED_MESSAGE, retry: true } };
     }
-    if (kind === "signed_out") return { signedOut: true };
-    if (kind === "offline") return { failed: { text: said("network.failed"), retry: true } };
-    return { failed: { text: OPENING_FAILED_MESSAGE, retry: true } };
-  }
+  };
+  return runAttempt(true);
 }
 
 /** Prefetches the opener/frame-host chunk when the browser is idle after Atoms draws so opening feels instant. */
@@ -419,19 +428,45 @@ export function setOpeningView(showingContent: boolean): void {
   }
 }
 
+function settleOtherColdEvents(atomId: string): void {
+  const kept: ColdOpeningEvent[] = [];
+  for (const ev of coldQueue) {
+    if (ev.atom.id === atomId) {
+      kept.push(ev);
+    } else if (ev.kind === "explicit") {
+      ev.resolve(null);
+    } else if (ev.kind === "open-in") {
+      ev.resolve({ kind: "replaced" });
+    }
+  }
+  coldQueue = kept;
+  if (coldQueue.length === 0) {
+    clearColdWaitTimer();
+    if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
+  }
+}
+
 export function chooseOpeningAtom(atomId: string | null): void {
   if (loaded !== null) {
-    if (coldQueue.length > 0 && (atomId === null || !hasColdFor(atomId))) cancelColdOpenings();
+    if (coldQueue.length > 0) {
+      if (atomId === null) cancelColdOpenings();
+      else settleOtherColdEvents(atomId);
+    }
     loaded.opening.chooseOpeningAtom(atomId);
     return;
   }
   pendingChosenId = atomId;
-  if (
-    atomId === null ||
-    (coldQueue.length > 0 && !hasColdFor(atomId)) ||
-    (coldPane.kind === "waiting" && coldPane.atomId !== atomId)
-  ) {
+  if (atomId === null) {
     cancelColdOpenings();
+    return;
+  }
+  if (coldQueue.length > 0) {
+    if (!hasColdFor(atomId)) cancelColdOpenings();
+    else settleOtherColdEvents(atomId);
+  }
+  if (coldPane.kind === "waiting" && coldPane.atomId !== atomId) {
+    clearColdWaitTimer();
+    setColdPane(IDLE_PANE);
   }
 }
 
@@ -481,6 +516,7 @@ export function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMod
     syncPendingInto(loaded, true);
     return loaded.opening.openIn(app, atom, consent, mode);
   }
+  if (me.value === null) return Promise.resolve({ kind: "replaced" });
   return new Promise<OpenInResult>(resolve => {
     const startLoad = coldQueue.length === 0;
     if (startLoad) openGen++;
@@ -557,6 +593,7 @@ export function requestExplicitOpening(
     syncPendingInto(loaded, true);
     return loaded.opening.requestExplicitOpening(atom, mode, explicitApp, consent, initialCaret);
   }
+  if (me.value === null) return Promise.resolve(null);
   return new Promise<string | null>(resolve => {
     const keepStanding = coldQueue.length > 0 && hasColdFor(atom.id);
     if (!keepStanding) {
@@ -608,12 +645,18 @@ onSignOutClean(() => {
   clearPendingState();
 });
 
+/** Overrides the default dynamic chunk loader in unit tests; cleared by `resetOpeningLoadForTest()`. */
+export function setOpeningLoaderForTest(loader: (() => Promise<OpeningBundle>) | null): void {
+  testLoaderOverride = loader;
+}
+
 /** Resets cached lazy opener loader state for deterministic unit tests. */
 export function resetOpeningLoadForTest(): void {
   signOutGen++;
   openGen++;
   loaded = null;
   loadPromise = null;
+  testLoaderOverride = null;
   registeredForBundle = null;
   prefetchScheduled = false;
   pendingStoreHooks = null;

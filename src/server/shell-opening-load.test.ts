@@ -72,6 +72,7 @@ interface OpeningLoadApi {
   requestExplicitOpening: (atom: { id: string; name: string; type: string }, mode: "read" | "edit") => Promise<string | null>;
   requestLiveReloadOpening: (app: unknown, atom: { id: string; name: string; type: string }, preserveOpenedAt: number, still: () => boolean) => Promise<boolean>;
   openIn: (app: unknown, atom: { id: string; name: string; type: string }, consent?: string, mode?: "read" | "edit") => Promise<unknown>;
+  setOpeningLoaderForTest: (loader: (() => Promise<Bundle>) | null) => void;
   resetOpeningLoadForTest: () => void;
 }
 
@@ -256,6 +257,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
 
     // Prime single-flight loader with a controlled rejecting gate (Bun's local `import()` skips fetch).
     const gate = deferred<Bundle>();
+    openingLoad.setOpeningLoaderForTest(() => Promise.reject(new TypeError("offline")));
     const silentLoad = openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
@@ -266,6 +268,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
       await new Promise(r => setTimeout(r, 30));
     } finally {
       globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
     }
 
     expect(stateMod.notice.value).toBeNull();
@@ -286,6 +289,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     const signOutPanes: PaneLike[] = [];
     openingLoad.registerOpeningStoreHooks({ onPane: p => signOutPanes.push(p) });
     const gate2 = deferred<Bundle>();
+    openingLoad.setOpeningLoaderForTest(() => Promise.reject(new TypeError("offline")));
     const silent2 = openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
     globalThis.fetch = (async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
     try {
@@ -295,6 +299,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
       await new Promise(r => setTimeout(r, 30));
     } finally {
       globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
     }
     expect(signOutPanes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
     announceMod.forgetShellNotices();
@@ -496,6 +501,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
 
     const gate = deferred<Bundle>();
+    openingLoad.setOpeningLoaderForTest(() => Promise.reject(new TypeError("offline")));
     const silentLoad = openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
     const origFetch = globalThis.fetch;
     let errText: string | null = null;
@@ -507,6 +513,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
       errText = await p;
     } finally {
       globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
     }
     expect(errText).toBe("Something didn’t load. Try again.");
     expect(panes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
@@ -688,6 +695,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     const panes2: PaneLike[] = [];
     openingLoad.registerOpeningStoreHooks({ onPane: p => panes2.push(p) });
     const gate2 = deferred<Bundle>();
+    openingLoad.setOpeningLoaderForTest(() => Promise.reject(new TypeError("offline")));
     const silent2 = openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
     openingLoad.setOpeningView(true);
     openingLoad.chooseOpeningAtom(atomA.id);
@@ -704,6 +712,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
       expect(await open2).toEqual({ kind: "failed", message: "Something didn’t load. Try again." });
     } finally {
       globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
     }
     expect(panes2.at(-1)).toEqual({ kind: "failed", atomId: atomA.id, message: "Something didn’t load. Try again." });
 
@@ -790,5 +799,89 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     } finally {
       Date.now = origNow;
     }
+  });
+
+  test("non-silent press joining a failing earlier attempt retries once on its own; silent callers never retry", async () => {
+    // 1. Prefetch fails after non-silent press joins -> press retries once and succeeds.
+    const g1 = deferred<Bundle>();
+    const { bundle: b1 } = makeFakeBundle();
+    let calls1 = 0;
+    const loader1 = () => {
+      calls1++;
+      return calls1 === 1 ? g1.promise : Promise.resolve(b1);
+    };
+    const prefetch1 = openingLoad.loadOpening({ silent: true, loader: loader1 });
+    const press1 = openingLoad.loadOpening({ loader: loader1, classify: async () => "failed" });
+    g1.reject(new TypeError("500"));
+    expect("failed" in (await prefetch1)).toBe(true);
+    expect("opening" in (await press1)).toBe(true);
+    expect(calls1).toBe(2);
+
+    // 2. If the press's own retry attempt also fails, it stops (no loop) and classifies failure.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const g2 = deferred<Bundle>();
+    let calls2 = 0;
+    const loader2 = () => {
+      calls2++;
+      return calls2 === 1 ? g2.promise : Promise.reject(new TypeError("still 500"));
+    };
+    const prefetch2 = openingLoad.loadOpening({ silent: true, loader: loader2 });
+    const press2 = openingLoad.loadOpening({ loader: loader2, classify: async () => "failed" });
+    g2.reject(new TypeError("500"));
+    await prefetch2;
+    const res2 = await press2;
+    expect("failed" in res2).toBe(true);
+    expect(calls2).toBe(2);
+
+    // 3. A second silent caller joining a failing attempt never retries.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const g3 = deferred<Bundle>();
+    let calls3 = 0;
+    const loader3 = () => {
+      calls3++;
+      return g3.promise;
+    };
+    const s1 = openingLoad.loadOpening({ silent: true, loader: loader3 });
+    const s2 = openingLoad.loadOpening({ silent: true, loader: loader3 });
+    g3.reject(new TypeError("500"));
+    expect("failed" in (await s1)).toBe(true);
+    expect("failed" in (await s2)).toBe(true);
+    expect(calls3).toBe(1);
+  });
+
+  test("SC3: a later choice drops queued cold events for other atoms so only the latest choice opens", async () => {
+    const a1 = { id: "atom-1", name: "One.txt", type: "atom.file.text" };
+    const a2 = { id: "atom-2", name: "Two.txt", type: "atom.file.text" };
+    const app1 = { id: "app-1", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+    const gate = deferred<Bundle>();
+    const events: string[] = [];
+    const { bundle } = makeFakeBundle();
+    bundle.opening.requestWalkOpening = a => events.push(`walk:${(a as { id: string }).id}`);
+    bundle.opening.openIn = async (_app, a) => {
+      events.push(`open-in:${(a as { id: string }).id}`);
+      return { kind: "opened", frame: "f-2" };
+    };
+    void openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(a1.id);
+    openingLoad.requestWalkOpening(a1, true);
+    const openA2 = openingLoad.openIn(app1, a2);
+    // Choosing a1 again drops the queued open-in for a2.
+    openingLoad.chooseOpeningAtom(a1.id);
+    openingLoad.requestWalkOpening(a1, true);
+    expect(await openA2).toEqual({ kind: "replaced" });
+    gate.resolve(bundle);
+    await new Promise(r => setTimeout(r, 15));
+    expect(events).toEqual(["walk:atom-1"]);
+  });
+
+  test("SC3: cold openIn and requestExplicitOpening return immediately when nobody is signed in", async () => {
+    const atomA = { id: "atom-anon", name: "Anon.txt", type: "atom.file.text" };
+    const app1 = { id: "app-1", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+    stateMod.me.value = null;
+    expect(await openingLoad.openIn(app1, atomA)).toEqual({ kind: "replaced" });
+    expect(await openingLoad.requestExplicitOpening(atomA, "edit")).toBeNull();
   });
 });
