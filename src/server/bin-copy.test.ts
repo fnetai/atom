@@ -877,9 +877,9 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     const copiedB = children.find(c => c.name === "InnerB")!;
     expect(copiedA.id).not.toBe(innerA.body.id);
     expect(copiedA.urn).toBeNull();
-    // Internal ref rewritten to copiedA.id; external ref preserved!
+    // Internal ref rewritten to copiedA.id; doc.links entries stay untouched (GR1 keeps target IDs out of doc).
     expect(copiedB.doc.target).toBe(copiedA.id);
-    expect((copiedB.doc.links as any[])[0].target_id).toBe(copiedA.id);
+    expect((copiedB.doc.links as any[])[0].target_id).toBe(innerA.body.id);
     expect((copiedB.doc.links as any[])[1].target_id).toBe(extAtom.body.id);
 
     // Search finds copied atoms immediately.
