@@ -1099,6 +1099,24 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       expect(shared.body.inside).toBe(1);
       // Part 1 consumed the 1-doc budget, so Part 2 keeps recency order [outNew, outOld].
       expect(shared.body.atoms.map((a: { id: Id }) => a.id)).toEqual([inHit, outNew, outOld]);
+
+      // SR17: English word-form match returns found: "text" with full real written words in heading_matched and matched; exact beats form.
+      const formMd = (await md(folder, "e2-form.md", "## Deployment Checklist\n\nWe deployed services cleanly.")).id;
+      created.unshift(formMd);
+      await Bun.sleep(2);
+      const exactMd = (await md(folder, "e2-exact.md", "Deploying checklist notes.")).id;
+      created.unshift(exactMd);
+
+      clockMs += 5000;
+      const rForm = await ask({ q: "deploying checklist", in: "text" }, as(alice));
+      expect(rForm.status).toBe(200);
+      expect(rForm.body.atoms.map((a: { id: Id }) => a.id)).toEqual([exactMd, formMd]);
+      const formHit = rForm.body.atoms[1]!;
+      expect(formHit.found).toBe("text");
+      expect(formHit.heading).toBe("Deployment Checklist");
+      expect(formHit.heading_matched.map(([s, e]: [number, number]) => formHit.heading.slice(s, e))).toEqual(["Deployment", "Checklist"]);
+      expect(formHit.passage).toBe("We deployed services cleanly.");
+      expect(formHit.matched.map(([s, e]: [number, number]) => formHit.passage.slice(s, e))).toEqual(["deployed"]);
     } finally {
       for (const id of created) {
         if (await kernel.get(id)) await kernel.remove(id);

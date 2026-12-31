@@ -3,6 +3,7 @@
 // UTF-16 match ranges.
 
 import type { Json, JsonObject, MatchRange } from "../../contract/model";
+import type { EnglishFormPlan, EnglishFormSlot } from "./english";
 import { mapRange, mapText, mergeRanges, strip, wordsOf } from "./fold";
 import type { TextBand } from "./search-rank";
 
@@ -482,27 +483,37 @@ function cutLeading(clean: string, offsets: readonly number[], maxCodePoints = P
   return `${clean.slice(0, offsets[end]!)}…`;
 }
 
-/** Matches a normalized token against query word `k` (last word >= 3 code points as prefix). */
-function wordMatchesQuery(word: string, qWords: readonly string[], k: number, lastIsPrefix: boolean): boolean {
+/** Matches a normalized token against query word `k` (uses `formPlan` slot when supplied, else exact / last-word prefix). */
+function wordMatchesQuery(
+  word: string,
+  qWords: readonly string[],
+  k: number,
+  lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
+): boolean {
+  if (formSlots) {
+    const slot = formSlots[k]!;
+    if (slot.formsSet !== null) return slot.formsSet.has(word) || (slot.isPrefix && word.startsWith(slot.exact));
+    return slot.isPrefix ? word.startsWith(slot.exact) : word === slot.exact;
+  }
   const target = qWords[k]!;
   return k === qWords.length - 1 && lastIsPrefix ? word.startsWith(target) : word === target;
 }
 
 /** Returns the starting index of the first consecutive phrase match of `qWords` in `words`, or `-1`. */
-function findPhraseStart(words: readonly string[], qWords: readonly string[], lastIsPrefix: boolean): number {
+function findPhraseStart(
+  words: readonly string[],
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
+): number {
   const qLen = qWords.length;
   if (qLen === 0 || words.length < qLen) return -1;
-  const first = qWords[0]!;
   const last = words.length - qLen;
   for (let i = 0; i <= last; i++) {
-    if (qLen === 1) {
-      if (lastIsPrefix ? words[i]!.startsWith(first) : words[i] === first) return i;
-      continue;
-    }
-    if (words[i] !== first) continue;
     let ok = true;
-    for (let k = 1; k < qLen; k++) {
-      if (!wordMatchesQuery(words[i + k]!, qWords, k, lastIsPrefix)) {
+    for (let k = 0; k < qLen; k++) {
+      if (!wordMatchesQuery(words[i + k]!, qWords, k, lastIsPrefix, formSlots)) {
         ok = false;
         break;
       }
@@ -517,6 +528,7 @@ function findAllWordsSpan(
   words: readonly string[],
   qWords: readonly string[],
   lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
 ): { firstStart: number; firstEnd: number; bestStart: number; bestEnd: number; bestLen: number } | null {
   const qLen = qWords.length;
   if (qLen === 0 || words.length === 0) return null;
@@ -531,7 +543,7 @@ function findAllWordsSpan(
     const w = words[i]!;
     let updated = false;
     for (let k = 0; k < qLen; k++) {
-      if (wordMatchesQuery(w, qWords, k, lastIsPrefix)) {
+      if (wordMatchesQuery(w, qWords, k, lastIsPrefix, formSlots)) {
         if (lastSeen[k] === -1) seenCount++;
         lastSeen[k] = i;
         updated = true;
@@ -558,7 +570,7 @@ function findAllWordsSpan(
 }
 
 /**
- * SR16: fast caller-safe local 5-band scorer (zero `mapText` allocations):
+ * SR16, SR17: fast caller-safe local 5-band scorer (zero `mapText` allocations):
  * - `0`: all query words as a consecutive phrase in one Markdown heading
  * - `1`: all query words in one Markdown heading
  * - `2`: all query words as a consecutive phrase in text
@@ -571,9 +583,11 @@ export function scoreTextDoc(
   paths: readonly SearchPath[],
   qWords: readonly string[],
   isMarkdown: boolean,
+  formPlan?: EnglishFormPlan | null,
 ): TextBand {
   if (qWords.length === 0) return 4;
   const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const formSlots = formPlan?.slots ?? null;
   const { raw, mdSlice, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
   if (raw.length === 0) return 5;
 
@@ -582,8 +596,8 @@ export function scoreTextDoc(
     let anyAllInHeading = false;
     for (const h of headings) {
       const hWords = IS_ASCII.test(h.text) ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(h.text));
-      if (findPhraseStart(hWords, qWords, lastIsPrefix) !== -1) return 0;
-      if (!anyAllInHeading && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix) !== null) {
+      if (findPhraseStart(hWords, qWords, lastIsPrefix, formSlots) !== -1) return 0;
+      if (!anyAllInHeading && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix, formSlots) !== null) {
         anyAllInHeading = true;
       }
     }
@@ -591,8 +605,8 @@ export function scoreTextDoc(
   }
 
   const bodyWords = IS_ASCII.test(raw) ? (raw.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(raw));
-  if (findPhraseStart(bodyWords, qWords, lastIsPrefix) !== -1) return 2;
-  const span = findAllWordsSpan(bodyWords, qWords, lastIsPrefix);
+  if (findPhraseStart(bodyWords, qWords, lastIsPrefix, formSlots) !== -1) return 2;
+  const span = findAllWordsSpan(bodyWords, qWords, lastIsPrefix, formSlots);
   if (span === null) return 5;
   return span.bestLen <= PROXIMITY_WINDOW_WORDS ? 3 : 4;
 }
@@ -661,10 +675,16 @@ function tokenizeClean(clean: string): { tokens: CleanToken[]; words: string[] }
 }
 
 /**
- * SR6, SR8, SR16: computes merged UTF-16 `[start, end)` matched ranges directly inside `text`
- * (using prefix matching only for the original last query word when >= 3 code points).
+ * SR6, SR8, SR16, SR17: computes merged UTF-16 `[start, end)` matched ranges directly inside `text`
+ * (using `formSlots` whole-word sets when present, else prefix matching only for the original last
+ * query word when >= 3 code points).
  */
-function matchRangesIn(text: string, qWords: readonly string[], lastIsPrefix: boolean): MatchRange[] {
+function matchRangesIn(
+  text: string,
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
+): MatchRange[] {
   if (text.length === 0 || qWords.length === 0) return [];
   const pMapped = mapText(text, true);
   const ranges: MatchRange[] = [];
@@ -673,6 +693,23 @@ function matchRangesIn(text: string, qWords: readonly string[], lastIsPrefix: bo
     const fStart = m.index!;
     let bestLen = 0;
     for (let k = 0; k < qWords.length; k++) {
+      if (formSlots) {
+        const slot = formSlots[k]!;
+        if (slot.formsSet !== null) {
+          if (slot.formsSet.has(word)) {
+            if (word.length > bestLen) bestLen = word.length;
+          } else if (slot.isPrefix && word.startsWith(slot.exact) && slot.exact.length > bestLen) {
+            bestLen = slot.exact.length;
+          }
+          continue;
+        }
+        if (slot.isPrefix && word.startsWith(slot.exact)) {
+          if (slot.exact.length > bestLen) bestLen = slot.exact.length;
+        } else if (!slot.isPrefix && word === slot.exact) {
+          if (word.length > bestLen) bestLen = word.length;
+        }
+        continue;
+      }
       const target = qWords[k]!;
       const isPrefix = k === qWords.length - 1 && lastIsPrefix;
       if (isPrefix && word.startsWith(target)) {
@@ -695,6 +732,7 @@ function findPhraseIndices(
   targetIndices: readonly number[],
   qWords: readonly string[],
   lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
 ): number {
   const tLen = targetIndices.length;
   if (tLen === 0 || words.length < tLen) return -1;
@@ -702,7 +740,7 @@ function findPhraseIndices(
   for (let i = 0; i <= last; i++) {
     let ok = true;
     for (let k = 0; k < tLen; k++) {
-      if (!wordMatchesQuery(words[i + k]!, qWords, targetIndices[k]!, lastIsPrefix)) {
+      if (!wordMatchesQuery(words[i + k]!, qWords, targetIndices[k]!, lastIsPrefix, formSlots)) {
         ok = false;
         break;
       }
@@ -718,6 +756,7 @@ function findAllIndicesSpan(
   targetIndices: readonly number[],
   qWords: readonly string[],
   lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
 ): { firstStart: number; firstEnd: number; bestStart: number; bestEnd: number; bestLen: number } | null {
   const tLen = targetIndices.length;
   if (tLen === 0 || words.length === 0) return null;
@@ -732,7 +771,7 @@ function findAllIndicesSpan(
     const w = words[i]!;
     let updated = false;
     for (let k = 0; k < tLen; k++) {
-      if (wordMatchesQuery(w, qWords, targetIndices[k]!, lastIsPrefix)) {
+      if (wordMatchesQuery(w, qWords, targetIndices[k]!, lastIsPrefix, formSlots)) {
         if (lastSeen[k] === -1) seenCount++;
         lastSeen[k] = i;
         updated = true;
@@ -764,11 +803,12 @@ function findFirstMatchingIndex(
   targetIndices: readonly number[],
   qWords: readonly string[],
   lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
 ): number {
   for (let i = 0; i < words.length; i++) {
     const w = words[i]!;
     for (let k = 0; k < targetIndices.length; k++) {
-      if (wordMatchesQuery(w, qWords, targetIndices[k]!, lastIsPrefix)) return i;
+      if (wordMatchesQuery(w, qWords, targetIndices[k]!, lastIsPrefix, formSlots)) return i;
     }
   }
   return -1;
@@ -850,6 +890,7 @@ function frameHeading(
   rawHeadingText: string,
   qWords: readonly string[],
   lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
 ): { heading: string; heading_matched: MatchRange[] } {
   const clean = rawHeadingText.replace(/[\r\n\t]+/g, " ").trim();
   const offsets = cpOffsetsOf(clean);
@@ -862,17 +903,17 @@ function frameHeading(
     const allIndices = qWords.map((_, k) => k);
     let hStart = -1;
     let hEnd = -1;
-    const phrase = findPhraseIndices(hWords, allIndices, qWords, lastIsPrefix);
+    const phrase = findPhraseIndices(hWords, allIndices, qWords, lastIsPrefix, formSlots);
     if (phrase !== -1) {
       hStart = phrase;
       hEnd = phrase + allIndices.length - 1;
     } else {
-      const allSpan = findAllIndicesSpan(hWords, allIndices, qWords, lastIsPrefix);
+      const allSpan = findAllIndicesSpan(hWords, allIndices, qWords, lastIsPrefix, formSlots);
       if (allSpan !== null) {
         hStart = allSpan.bestStart;
         hEnd = allSpan.bestEnd;
       } else {
-        const first = findFirstMatchingIndex(hWords, allIndices, qWords, lastIsPrefix);
+        const first = findFirstMatchingIndex(hWords, allIndices, qWords, lastIsPrefix, formSlots);
         if (first !== -1) {
           hStart = first;
           hEnd = first;
@@ -890,11 +931,16 @@ function frameHeading(
       heading = cutLeading(clean, offsets, HEADING_LIMIT);
     }
   }
-  return { heading, heading_matched: matchRangesIn(heading, qWords, lastIsPrefix) };
+  return { heading, heading_matched: matchRangesIn(heading, qWords, lastIsPrefix, formSlots) };
 }
 
 /** Returns original query indices NOT matched by `headingText` (preserving exact `lastIsPrefix`). */
-function unmatchedQueryIndices(headingText: string, qWords: readonly string[], lastIsPrefix: boolean): number[] {
+function unmatchedQueryIndices(
+  headingText: string,
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+  formSlots?: readonly EnglishFormSlot[] | null,
+): number[] {
   const hWords = IS_ASCII.test(headingText)
     ? (headingText.toLowerCase().match(ASCII_WORD_RE) ?? [])
     : wordsOf(strip(headingText));
@@ -902,7 +948,7 @@ function unmatchedQueryIndices(headingText: string, qWords: readonly string[], l
   for (let k = 0; k < qWords.length; k++) {
     let found = false;
     for (let i = 0; i < hWords.length; i++) {
-      if (wordMatchesQuery(hWords[i]!, qWords, k, lastIsPrefix)) {
+      if (wordMatchesQuery(hWords[i]!, qWords, k, lastIsPrefix, formSlots)) {
         found = true;
         break;
       }
@@ -913,29 +959,38 @@ function unmatchedQueryIndices(headingText: string, qWords: readonly string[], l
 }
 
 /**
- * SR8, SR16: builds a passage of at most 160 code points (`…` counted) from `doc`'s SR4 text
+ * SR8, SR16, SR17: builds a passage of at most 160 code points (`…` counted) from `doc`'s SR4 text
  * around the winning section or span (`SR16`), cut at words, with UTF-16 `matched` ranges in
  * the returned passage and optional `heading` + `heading_matched` (Markdown only, `heading`
- * capped at 160 code points, framed around late matches). When `heading` is returned, `passage`
- * starts strictly after that heading line (never repeating it), is `""` with `matched: []` when
- * the section has no text before the next heading, uses the section's first words when all query
- * words appear in the heading, and anchors on the remaining query words in the section body when
- * words span heading and body. When today's text no longer holds every word (stale, unswept atom),
- * returns its first 160 code points with `matched: []` and omits `heading` and `heading_matched`.
+ * capped at 160 code points, framed around late matches). Tries exact query words first; when
+ * `options.formPlan` is supplied and today's text does not hold every exact word, retries with
+ * English word forms (`SR17`) so `matched` and `heading_matched` highlight the real written words.
  */
 export function buildPassage(
   doc: JsonObject,
   paths: readonly SearchPath[],
   qWords: readonly string[],
-  options?: { isMarkdown?: boolean },
+  options?: { isMarkdown?: boolean; formPlan?: EnglishFormPlan | null },
 ): { passage: string; matched: MatchRange[]; heading?: string; heading_matched?: MatchRange[] } {
   const isMarkdown = options?.isMarkdown === true;
-  const { raw, mdSlice, mdStart, mdEnd, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
+  const extracted = extractTextWithMarkdown(doc, paths, isMarkdown);
+  const exact = buildPassageFrom(extracted, qWords, isMarkdown, null);
+  if (exact.matchedAll || !options?.formPlan) return exact.result;
+  return buildPassageFrom(extracted, qWords, isMarkdown, options.formPlan.slots).result;
+}
+
+function buildPassageFrom(
+  extracted: ReturnType<typeof extractTextWithMarkdown>,
+  qWords: readonly string[],
+  isMarkdown: boolean,
+  formSlots: readonly EnglishFormSlot[] | null,
+): { matchedAll: boolean; result: { passage: string; matched: MatchRange[]; heading?: string; heading_matched?: MatchRange[] } } {
+  const { raw, mdSlice, mdStart, mdEnd, mdTruncated } = extracted;
   // Collapse line breaks and tabs to single spaces so passages read cleanly without double spaces or MK13 newline glyphs.
   const clean = raw.replace(/[\r\n\t]+/g, " ");
   const offsets = cpOffsetsOf(clean);
   if (clean.length === 0 || qWords.length === 0) {
-    return { passage: cutLeading(clean, offsets), matched: [] };
+    return { matchedAll: true, result: { passage: cutLeading(clean, offsets), matched: [] } };
   }
 
   const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
@@ -950,27 +1005,30 @@ export function buildPassage(
       const hWords = IS_ASCII.test(h.text)
         ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? [])
         : wordsOf(strip(h.text));
-      if (findPhraseStart(hWords, qWords, lastIsPrefix) !== -1) {
+      if (findPhraseStart(hWords, qWords, lastIsPrefix, formSlots) !== -1) {
         anchorHeading = h;
         break;
       }
-      if (bestAllHeading === null && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix) !== null) {
+      if (bestAllHeading === null && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix, formSlots) !== null) {
         bestAllHeading = h;
       }
     }
     if (anchorHeading === null) anchorHeading = bestAllHeading;
     if (anchorHeading !== null) {
-      const { heading, heading_matched } = frameHeading(anchorHeading.text, qWords, lastIsPrefix);
+      const { heading, heading_matched } = frameHeading(anchorHeading.text, qWords, lastIsPrefix, formSlots);
       const bodyClean = mdSlice.slice(anchorHeading.lineEnd, anchorHeading.sectionEnd).replace(/[\r\n\t]+/g, " ").trim();
       if (bodyClean.length === 0) {
-        return { passage: "", matched: [], heading, heading_matched };
+        return { matchedAll: true, result: { passage: "", matched: [], heading, heading_matched } };
       }
       const passage = cutLeading(bodyClean, cpOffsetsOf(bodyClean), PASSAGE_LIMIT);
       return {
-        passage,
-        matched: matchRangesIn(passage, qWords, lastIsPrefix),
-        heading,
-        heading_matched,
+        matchedAll: true,
+        result: {
+          passage,
+          matched: matchRangesIn(passage, qWords, lastIsPrefix, formSlots),
+          heading,
+          heading_matched,
+        },
       };
     }
   }
@@ -979,15 +1037,15 @@ export function buildPassage(
   const { tokens, words } = tokenizeClean(clean);
   let winStart = -1;
   let winEnd = -1;
-  const phraseIdx = findPhraseStart(words, qWords, lastIsPrefix);
+  const phraseIdx = findPhraseStart(words, qWords, lastIsPrefix, formSlots);
   if (phraseIdx !== -1) {
     winStart = phraseIdx;
     winEnd = phraseIdx + qWords.length - 1;
   } else {
-    const span = findAllWordsSpan(words, qWords, lastIsPrefix);
+    const span = findAllWordsSpan(words, qWords, lastIsPrefix, formSlots);
     if (span === null) {
       // Stale atom (SR8): today's text no longer holds every word of q.
-      return { passage: cutLeading(clean, offsets), matched: [] };
+      return { matchedAll: false, result: { passage: cutLeading(clean, offsets), matched: [] } };
     }
     if (span.bestLen <= PROXIMITY_WINDOW_WORDS) {
       winStart = span.bestStart;
@@ -1019,10 +1077,10 @@ export function buildPassage(
   }
 
   if (enclosing !== null) {
-    const { heading, heading_matched } = frameHeading(enclosing.text, qWords, lastIsPrefix);
+    const { heading, heading_matched } = frameHeading(enclosing.text, qWords, lastIsPrefix, formSlots);
     const bodyClean = mdSlice.slice(enclosing.lineEnd, enclosing.sectionEnd).replace(/[\r\n\t]+/g, " ").trim();
     if (bodyClean.length === 0) {
-      return { passage: "", matched: [], heading, heading_matched };
+      return { matchedAll: true, result: { passage: "", matched: [], heading, heading_matched } };
     }
     const bodyOffsets = cpOffsetsOf(bodyClean);
     let passage: string;
@@ -1032,12 +1090,12 @@ export function buildPassage(
       const { tokens: bTokens, words: bWords } = tokenizeClean(bodyClean);
       let bStart = -1;
       let bEnd = -1;
-      const bodyPhrase = findPhraseIndices(bWords, allIndices, qWords, lastIsPrefix);
+      const bodyPhrase = findPhraseIndices(bWords, allIndices, qWords, lastIsPrefix, formSlots);
       if (bodyPhrase !== -1) {
         bStart = bodyPhrase;
         bEnd = bodyPhrase + allIndices.length - 1;
       } else {
-        const bodyAll = findAllIndicesSpan(bWords, allIndices, qWords, lastIsPrefix);
+        const bodyAll = findAllIndicesSpan(bWords, allIndices, qWords, lastIsPrefix, formSlots);
         if (bodyAll !== null) {
           if (bodyAll.bestLen <= PROXIMITY_WINDOW_WORDS) {
             bStart = bodyAll.bestStart;
@@ -1047,14 +1105,14 @@ export function buildPassage(
             bEnd = bodyAll.firstEnd;
           }
         } else {
-          const restIndices = unmatchedQueryIndices(enclosing.text, qWords, lastIsPrefix);
+          const restIndices = unmatchedQueryIndices(enclosing.text, qWords, lastIsPrefix, formSlots);
           const pickFrom = restIndices.length > 0 ? restIndices : allIndices;
-          const restPhrase = findPhraseIndices(bWords, pickFrom, qWords, lastIsPrefix);
+          const restPhrase = findPhraseIndices(bWords, pickFrom, qWords, lastIsPrefix, formSlots);
           if (restPhrase !== -1) {
             bStart = restPhrase;
             bEnd = restPhrase + pickFrom.length - 1;
           } else {
-            const restAll = findAllIndicesSpan(bWords, pickFrom, qWords, lastIsPrefix);
+            const restAll = findAllIndicesSpan(bWords, pickFrom, qWords, lastIsPrefix, formSlots);
             if (restAll !== null) {
               if (restAll.bestLen <= PROXIMITY_WINDOW_WORDS) {
                 bStart = restAll.bestStart;
@@ -1064,12 +1122,12 @@ export function buildPassage(
                 bEnd = restAll.firstEnd;
               }
             } else {
-              const firstRest = findFirstMatchingIndex(bWords, pickFrom, qWords, lastIsPrefix);
+              const firstRest = findFirstMatchingIndex(bWords, pickFrom, qWords, lastIsPrefix, formSlots);
               if (firstRest !== -1) {
                 bStart = firstRest;
                 bEnd = firstRest;
               } else {
-                const firstAny = findFirstMatchingIndex(bWords, allIndices, qWords, lastIsPrefix);
+                const firstAny = findFirstMatchingIndex(bWords, allIndices, qWords, lastIsPrefix, formSlots);
                 if (firstAny !== -1) {
                   bStart = firstAny;
                   bEnd = firstAny;
@@ -1092,10 +1150,13 @@ export function buildPassage(
       }
     }
     return {
-      passage,
-      matched: matchRangesIn(passage, qWords, lastIsPrefix),
-      heading,
-      heading_matched,
+      matchedAll: true,
+      result: {
+        passage,
+        matched: matchRangesIn(passage, qWords, lastIsPrefix, formSlots),
+        heading,
+        heading_matched,
+      },
     };
   }
 
@@ -1106,5 +1167,5 @@ export function buildPassage(
     cpIndexAt(offsets, tokens[winEnd]!.uEnd),
     PASSAGE_LIMIT,
   );
-  return { passage, matched: matchRangesIn(passage, qWords, lastIsPrefix) };
+  return { matchedAll: true, result: { passage, matched: matchRangesIn(passage, qWords, lastIsPrefix, formSlots) } };
 }

@@ -926,4 +926,97 @@ export function registerSearchPlacesTests(opts: {
       await close();
     }
   }, 60_000);
+
+  testFn(`${name}: SR17 (E2) English word forms rank after exact text, block noisy decoys, and keep non-English/code exact across both roads`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@e2p.test", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "TeamE2", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      const hidden = await kernel.create({ parent_id: team.id, doc: { name: "HidE2", type: "atom.folder" } });
+      await makeClosed(kernel, hidden);
+
+      const md = (nameStr: string, text: string, parent = team.id) =>
+        kernel.create({
+          parent_id: parent,
+          doc: {
+            name: nameStr,
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(text, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+            text,
+          },
+        });
+
+      // Exact hit older & body-only must beat newer heading form hit.
+      const pad = "filler ".repeat(15);
+      const formScattered = await md("e2-form-scat.md", `Deployed early. ${pad} service notes.`);
+      await Bun.sleep(2);
+      const formProx = await md("e2-form-prox.md", "Deployed the alpha service quickly.");
+      await Bun.sleep(2);
+      const formPhrase = await md("e2-form-phrase.md", "Automated deployment service active.");
+      await Bun.sleep(2);
+      const formHeading = await md("e2-form-head.md", "## Deployment Service\n\nOverview.");
+      await Bun.sleep(2);
+      const exactBody = await md("e2-exact.md", "Notes about deploying service safely.");
+      // Hidden form hit never leaks.
+      await md("e2-hidden.md", "## Deployment Service\n\nSecret.", hidden.id);
+      // Irregular verb "ran" never matches "running".
+      const ranDoc = await md("e2-ran.md", "The job ran yesterday.");
+      const runTrue = await md("e2-run-true.md", "Tips to run background jobs.");
+      // Noisy decoys: 60 newer "runtime runner runbook" docs must NOT match "running".
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 60; i++) {
+          const text = `runtime runner runbook decoy ${i}`;
+          await tx.create({
+            parent_id: team.id,
+            doc: {
+              name: `e2-decoy-${String(i).padStart(2, "0")}.md`,
+              type: "atom.file.markdown",
+              content_type: "text/markdown",
+              encoding: "utf-8",
+              size: Buffer.byteLength(text, "utf8"),
+              sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+              text,
+            },
+          });
+        }
+      });
+      // Non-English ASCII & code identifiers stay exact (query the longer/inflected form so SR7 last-word prefix cannot mask expansion).
+      const nonEn = await md("e2-nonen.md", "ogrenci sozlesme strasse securite");
+      const codeDoc = await md("e2-code.md", "Use mapTextRange and SEARCH_FOLD_VERSION");
+
+      const checkBoth = async (q: string, expectIds: string[], within: "all" | "names" | "text" = "text") => {
+        const direct = await kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within);
+        const index = await withSearchBounds({ placesMost: 0 }, () =>
+          kernel.findAs(alice.id, "atom.get", q, 20, undefined, undefined, within),
+        );
+        expect([q, "direct", direct.atoms.map(a => a.id)]).toEqual([q, "direct", expectIds]);
+        expect([q, "index", index.atoms.map(a => a.id)]).toEqual([q, "index", expectIds]);
+        for (const a of direct.atoms) expect(a.found).toBe("text");
+      };
+
+      // Exact beats heading form; inside forms tier: heading > phrase > proximity > scattered.
+      await checkBoth("deploying service", [exactBody.id, formHeading.id, formPhrase.id, formProx.id, formScattered.id]);
+      // Last-word prefix preserved alongside expanded English form.
+      await checkBoth("deploying serv", [exactBody.id, formHeading.id, formPhrase.id, formProx.id, formScattered.id]);
+      // Noisy "running": returns only true "run" hit, zero "runtime"/"runner"/"runbook" decoys and zero "ran".
+      await checkBoth("running", [runTrue.id]);
+      expect(ranDoc.id).not.toBe(runTrue.id);
+      // Non-English words (ASCII and accented) & code identifiers do not expand via SR17.
+      await checkBoth("ogrenciler", []);
+      await checkBoth("sozlesmeler", []);
+      await checkBoth("strassen", []);
+      await checkBoth("sécurités", []);
+      await checkBoth("mapTextRanges", []);
+      await checkBoth("SEARCH_FOLD_VERSIONS", []);
+      expect([nonEn.id, codeDoc.id].every(Boolean)).toBe(true);
+    } finally {
+      await close();
+    }
+  }, 60_000);
 }

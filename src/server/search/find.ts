@@ -5,6 +5,7 @@
 // which is told nothing above its place. Rate-limited per principal per Atom (SR11).
 
 import { AtomError, NAME_LIMIT, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
+import { englishFormQueryPlan, type EnglishFormPlan } from "../../kernel/english";
 import { strip, wordsOf } from "../../kernel/fold";
 import type { FindFilters, FindRankBudget, Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { parseStrictIsoTimestamp, searchBounds } from "../../kernel/search-rank";
@@ -172,6 +173,7 @@ async function seenOf(
   atoms: FoundAtom[],
   own: Id | undefined,
   qWords: readonly string[],
+  formPlan: EnglishFormPlan | null,
   placeIds?: ReadonlySet<Id> | null,
   exact = false,
 ): Promise<SearchSeen[]> {
@@ -212,6 +214,7 @@ async function seenOf(
     if (atom.found === "text") {
       const { passage, matched, heading, heading_matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords, {
         isMarkdown: atom.type === "atom.file.markdown",
+        formPlan,
       });
       out.push({
         id: atom.id,
@@ -293,6 +296,7 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
   // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
   const own = (await directoryOf(tx, asker.user))?.id;
   const qWords = wordsOf(strip(opts.q.trim()));
+  const formPlan = opts.in !== "names" && qWords.length > 0 ? englishFormQueryPlan(opts.q, qWords) : null;
   // SR11, SR16: one shared doc/byte ranking budget over the whole search (including both parts of `first_in`).
   const rankBudget: FindRankBudget = {
     docsLeft: searchBounds.rankDocsMost,
@@ -322,7 +326,7 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
     const place = scope !== undefined ? (base ? { ...scope, ...base } : scope) : base;
     return tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, place, filters);
   };
-  const seen = (atoms: FoundAtom[]) => seenOf(tx, atoms, own, qWords, placeIds, exact);
+  const seen = (atoms: FoundAtom[]) => seenOf(tx, atoms, own, qWords, formPlan, placeIds, exact);
 
   if (opts.under !== undefined) {
     const target = await validateFolderTarget(tx, asker, also, own, opts.under, placeIds, exact);

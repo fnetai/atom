@@ -60,6 +60,7 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { englishFormQueryPlan, ftsFormsQueryOf, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
@@ -3500,6 +3501,7 @@ export class SqliteKernel implements Kernel {
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
     const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
+    const formPlan = within !== "names" && qWords.length > 0 ? englishFormQueryPlan(said, qWords) : null;
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
@@ -3621,7 +3623,10 @@ export class SqliteKernel implements Kernel {
       }
       return cached;
     };
-    const rankTextRows = (rows: (Place & { updated_at: string })[]): (Place & { updated_at: string })[] => {
+    const rankTextRows = (
+      rows: (Place & { updated_at: string })[],
+      activeFormPlan?: EnglishFormPlan | null,
+    ): (Place & { updated_at: string })[] => {
       if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
       const candCount = Math.min(rows.length, rankBudget.docsLeft);
       const cand = rows.slice(0, candCount);
@@ -3647,7 +3652,7 @@ export class SqliteKernel implements Kernel {
         rankBudget.docsLeft -= 1;
         rankBudget.bytesLeft -= bytes;
         const parsed = JSON.parse(rawRow.doc) as JsonObject;
-        const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown");
+        const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown", activeFormPlan);
         scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
       }
       if (scored.length === 0) return rows;
@@ -3731,6 +3736,41 @@ export class SqliteKernel implements Kernel {
             const orderedText = found.length >= most ? textVisible : rankTextRows(textVisible);
             for (const row of orderedText) {
               found.push({ place: row, found: "text", matched: [] });
+            }
+            // SR17: English word-form matches strictly after exact text and before near typos.
+            if (formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+              const remRowNums = rowNums.filter(rn => !taken.has(rowToId.get(rn)!));
+              if (remRowNums.length > 0) {
+                const formRead = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
+                  $rows: JSON.stringify(remRowNums),
+                  $q: ftsFormsQueryOf(formPlan),
+                  $n: remRowNums.length,
+                });
+                const formHits: (Place & { updated_at: string })[] = [];
+                for (const { row: rowNum } of formRead) {
+                  const id = rowToId.get(rowNum);
+                  if (id === undefined || taken.has(id)) continue;
+                  const row = byId.get(id);
+                  if (row) formHits.push(row);
+                }
+                formHits.sort(compareTextTier);
+                const needForms = most + 1 - found.length;
+                const formCollectCap = found.length >= most ? needForms : Math.max(needForms, rankBudget.docsLeft);
+                const formVisible: (Place & { updated_at: string })[] = [];
+                for (const row of formHits) {
+                  taken.add(row.id);
+                  if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+                  if (await visible(row)) {
+                    if (matchesFilters(row)) formVisible.push(row);
+                    else if (hasFilters && ++filteredOut >= filteredOutMost) break;
+                  }
+                  if (formVisible.length >= formCollectCap) break;
+                }
+                const orderedForms = found.length >= most ? formVisible : rankTextRows(formVisible, formPlan);
+                for (const row of orderedForms) {
+                  found.push({ place: row, found: "text", matched: [] });
+                }
+              }
             }
           }
         }
@@ -3999,6 +4039,15 @@ export class SqliteKernel implements Kernel {
       these.sort(compareTextTier);
       const orderedText = found.length >= most ? these : rankTextRows(these);
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
+    }
+
+    // 2b. SR17 + SR3 + SR16: English word-form matches strictly after exact text and before near typos.
+    if (formPlan !== null && going()) {
+      const these: PlaceSeenRow[] = [];
+      await run(sqliteSearchSql.text(ftsFormsQueryOf(formPlan)), row => takeFiltered(row, these));
+      these.sort(compareTextTier);
+      const orderedForms = found.length >= most ? these : rankTextRows(these, formPlan);
+      for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
     }
 
     // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars, or 1 edited word in a 2..8 word query), after name and text.
