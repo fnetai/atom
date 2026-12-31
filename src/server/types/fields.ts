@@ -58,7 +58,7 @@ export async function checkFields(
   }
 }
 
-/** #297: rewrites string `ref: true` fields (and `doc.links[].target_id`) whose targets lie inside `idMap`. */
+/** #297: rewrites string `ref: true` fields whose targets lie inside `idMap` (`doc` stays free of link target IDs, `GR1`). */
 export function rewriteRefsInDoc(doc: JsonObject, rules: readonly PathRule[], idMap: ReadonlyMap<string, string>): JsonObject {
   let out: JsonObject = doc;
   const clonePath = (obj: JsonObject, parts: readonly string[], nextVal: string): JsonObject => {
@@ -79,21 +79,6 @@ export function rewriteRefsInDoc(doc: JsonObject, rules: readonly PathRule[], id
         out = clonePath(out, rule.parts, mapped);
       }
     }
-  }
-  // Also rewrite `doc.links[].target_id` if present (FL17 wiki-links).
-  if (Array.isArray(out.links)) {
-    let changed = false;
-    const nextLinks = out.links.map(entry => {
-      if (isObject(entry) && typeof entry.target_id === "string") {
-        const mapped = idMap.get(entry.target_id);
-        if (mapped !== undefined) {
-          changed = true;
-          return { ...entry, target_id: mapped };
-        }
-      }
-      return entry;
-    });
-    if (changed) out = { ...out, links: nextLinks };
   }
   return out;
 }
