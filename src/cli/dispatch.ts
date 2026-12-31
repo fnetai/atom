@@ -1449,8 +1449,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         return ok(ctx.writeStdout ? "" : captured.join(""));
       }
       if (json) return jsonOut(outcome);
+      const linkNote = outcome.links > 0 ? `, ${outcome.links} link${outcome.links === 1 ? "" : "s"}` : "";
       const archNote = outcome.archives > 0 ? ` and ${outcome.archives} archive${outcome.archives === 1 ? "" : "s"}` : "";
-      return ok(`Exported ${outcome.atoms} atom${outcome.atoms === 1 ? "" : "s"}${archNote} to ${outcome.out} (sha256: ${outcome.sha256}).\n`);
+      return ok(`Exported ${outcome.atoms} atom${outcome.atoms === 1 ? "" : "s"}${linkNote}${archNote} to ${outcome.out} (sha256: ${outcome.sha256}).\n`);
     }
 
     // `avioos import [--store <path> | --store-file <file> | --profile <name>] [--in <file>] [--archives <dir>] [--json]` — CL6, CL7 (ST8).
@@ -1474,8 +1475,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         stdinBytes: ctx.stdinBytes,
       });
       if (json) return jsonOut(outcome);
+      const linkNote = outcome.links > 0 ? `, ${outcome.links} link${outcome.links === 1 ? "" : "s"}` : "";
       const archNote = outcome.archives > 0 ? ` and ${outcome.archives} archive${outcome.archives === 1 ? "" : "s"}` : "";
-      return ok(`Imported ${outcome.atoms} atom${outcome.atoms === 1 ? "" : "s"}${archNote} into ${outcome.store}.\n`);
+      return ok(`Imported ${outcome.atoms} atom${outcome.atoms === 1 ? "" : "s"}${linkNote}${archNote} into ${outcome.store}.\n`);
     }
 
     // `avioos uninstall [--remove-data]` — DI1, DI13: remove services and program; `--remove-data` requires typed `remove`.

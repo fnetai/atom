@@ -212,14 +212,8 @@ export async function resolvePathLinks(
           const ext = isLast ? withMdExtension(folded) : null;
           const wasCut = isKeyTruncated(foldedRes.rawCountByNormKey, FOLDER_FOLDED_LIMIT, folded, ext);
           if (wasCut && scanOverflowed.has(a.cursor)) {
-            const md = isLast ? exactMdName(seg) : null;
-            const mdHit = md === null ? undefined : exactMap.get(`${a.cursor ?? ""}\0${md}`);
-            if (mdHit && visExact.has(mdHit.id)) {
-              a.cursor = mdHit.id;
-              finished.push(a);
-            } else {
-              pending.add(a.link.key);
-            }
+            // Without a complete scan of the folder, a folded match in the unscanned tail could outrank `.md`.
+            pending.add(a.link.key);
             continue;
           }
           const pkBase = `${a.cursor ?? ""}\0${folded}`;

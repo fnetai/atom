@@ -37,7 +37,24 @@ import {
   type SearchIn,
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
-import type { BinLinkRow, BulkEdgeOps, EdgeDiff, EdgeKind, EdgeRow, FolderScanResult, FoldedLookupResult, LinkCandidate, PendingLinkRow } from "./edges";
+import {
+  EDGE_CAP_PER_KIND,
+  extractLinkKeysFromDocJson,
+  isValidImportedLinkRow,
+  LINK_EXPORT_BATCH,
+  LINK_IMPORT_BATCH,
+  type BinLinkRow,
+  type BulkEdgeOps,
+  type EdgeDiff,
+  type EdgeKind,
+  type EdgeRow,
+  type ExportLinkRow,
+  type FolderScanResult,
+  type FoldedLookupResult,
+  type LinkCandidate,
+  type PendingLinkRow,
+} from "./edges";
+export type { ExportLinkRow };
 import {
   fold,
   normalizeNameSep,
@@ -182,6 +199,8 @@ export interface ImportOptions {
   seed_revision: number | null;
   unindexed: readonly string[];
   rows: Iterable<ExportRow> | AsyncIterable<ExportRow>;
+  /** Optional GR1 (ST8) `'link'` edge rows validated and loaded after all atoms inside the same transaction. */
+  links?: Iterable<ExportLinkRow> | AsyncIterable<ExportLinkRow>;
   /** Optional hook invoked inside the import transaction before search indexes are rebuilt (e.g. CL7 `registry.archive` rows). */
   onBeforeCommit?: (bulkInsert: (row: ExportRow) => void) => void | Promise<void>;
 }
@@ -542,8 +561,9 @@ export interface Kernel extends ReadTx, WriteTx {
   exportSnapshot(
     onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
     onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
+    onLink?: (row: ExportLinkRow, tx: ReadTx) => void | Promise<void>,
   ): Promise<void>;
-  importSnapshot(input: ImportOptions): Promise<{ atoms: number }>;
+  importSnapshot(input: ImportOptions): Promise<{ atoms: number; links: number }>;
   /** CL5: runs server startup steps under PostgreSQL's `UPGRADE_LOCK_KEY` (direct passthrough on SQLite). */
   withUpgradeLock<T>(work: () => Promise<T>, options?: { seconds?: number }): Promise<T>;
   /** CL14: fast read-only probe confirming the store answers with `format <= FORMAT`. */
@@ -782,6 +802,13 @@ export const STATEMENTS = {
   // CL6 (ST8): keyset-paginated export in strict parent-before-child UTF-8 path order, and empty-store checks.
   exportBatch:
     "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via from atom where path > ?1 order by path limit ?2",
+  // GR1 (ST8): keyset-paginated `'link'` edge export in PK order.
+  exportLinksBatch:
+    "select from_id, anchor_key, to_id from atom_edge where kind = 'link' and (from_id, kind, anchor_key, to_id) > (?1, 'link', ?2, ?3) order by from_id, kind, anchor_key, to_id limit ?4",
+  insertLinkEdgeIgnored:
+    "insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', ?2, ?3, 1) on conflict do nothing",
+  atomDocsByIds:
+    "select id, path, doc from atom where id in (select value from json_each(?1))",
   anyAtom: "select 1 as one from atom indexed by atom_ix_path where path > '' limit 1",
   anyChange: "select 1 as one from change where number > 0 limit 1",
 } as const;
@@ -875,6 +902,9 @@ export class SqliteKernel implements Kernel {
   readonly #opRelease: Statement<unknown, []>;
   readonly #opRollback: Statement<unknown, []>;
   readonly #exportBatch: Statement<Row, [string, number]>;
+  readonly #exportLinksBatch: Statement<{ from_id: string; anchor_key: string; to_id: string }, [string, string, string, number]>;
+  readonly #insertLinkEdgeIgnored: Statement<unknown, [string, string, string]>;
+  readonly #atomDocsByIds: Statement<{ id: string; path: string; doc: string }, [string]>;
   readonly #anyAtom: Statement<{ one: number }, []>;
   readonly #anyChange: Statement<{ one: number }, []>;
 
@@ -998,6 +1028,9 @@ export class SqliteKernel implements Kernel {
     this.#opRelease = db.prepare("RELEASE SAVEPOINT _op");
     this.#opRollback = db.prepare("ROLLBACK TO SAVEPOINT _op");
     this.#exportBatch = db.prepare(STATEMENTS.exportBatch);
+    this.#exportLinksBatch = db.prepare(STATEMENTS.exportLinksBatch);
+    this.#insertLinkEdgeIgnored = db.prepare(STATEMENTS.insertLinkEdgeIgnored);
+    this.#atomDocsByIds = db.prepare(STATEMENTS.atomDocsByIds);
     this.#anyAtom = db.prepare(STATEMENTS.anyAtom);
     this.#anyChange = db.prepare(STATEMENTS.anyChange);
 
@@ -1628,6 +1661,7 @@ export class SqliteKernel implements Kernel {
   async exportSnapshot(
     onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
     onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
+    onLink?: (row: ExportLinkRow, tx: ReadTx) => void | Promise<void>,
   ): Promise<void> {
     await this.reading(async tx => {
       let meta: ExportMeta;
@@ -1656,6 +1690,27 @@ export class SqliteKernel implements Kernel {
         }
         if (batch.length < PAGE_LIMIT) break;
       }
+      if (onLink) {
+        let afterFrom = "";
+        let afterKey = "";
+        let afterTo = "";
+        for (;;) {
+          let batch: { from_id: string; anchor_key: string; to_id: string }[];
+          try {
+            batch = this.#exportLinksBatch.all(afterFrom, afterKey, afterTo, LINK_EXPORT_BATCH);
+          } catch (error) {
+            throw nameOf(error);
+          }
+          if (batch.length === 0) break;
+          for (const row of batch) {
+            await onLink({ from: row.from_id, key: row.anchor_key, to: row.to_id }, tx);
+            afterFrom = row.from_id;
+            afterKey = row.anchor_key;
+            afterTo = row.to_id;
+          }
+          if (batch.length < LINK_EXPORT_BATCH) break;
+        }
+      }
     });
   }
 
@@ -1665,7 +1720,7 @@ export class SqliteKernel implements Kernel {
    * no `key_fingerprint`, recording `seed_revision` when non-null, setting `unindexed`, and
    * rebuilding all derived search indexes (`SC12`, `SR5`).
    */
-  async importSnapshot(input: ImportOptions): Promise<{ atoms: number }> {
+  async importSnapshot(input: ImportOptions): Promise<{ atoms: number; links: number }> {
     return await this.transaction(async () => {
       let empty: boolean;
       try {
@@ -1681,6 +1736,7 @@ export class SqliteKernel implements Kernel {
         throw new AtomError("store.failed", "target store is not empty");
       }
       let atoms = 0;
+      let links = 0;
       let insertActive = true;
       const bulkInsert = (row: ExportRow): void => {
         if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
@@ -1706,6 +1762,23 @@ export class SqliteKernel implements Kernel {
         for await (const row of input.rows) {
           bulkInsert(row);
         }
+        if (input.links) {
+          const unindexedFolderIds = new Set<Id>();
+          if (input.unindexed.length > 0) {
+            for (const p of this.#placesByUrnSync(input.unindexed).values()) unindexedFolderIds.add(p.id);
+          }
+          const seenKeysByFrom = new Map<Id, Set<string>>();
+          const linkBatch: ExportLinkRow[] = [];
+          for await (const link of input.links) {
+            linkBatch.push(link);
+            if (linkBatch.length >= LINK_IMPORT_BATCH) {
+              links += this.#applyImportedLinksSync(linkBatch.splice(0, linkBatch.length), seenKeysByFrom, unindexedFolderIds);
+            }
+          }
+          if (linkBatch.length > 0) {
+            links += this.#applyImportedLinksSync(linkBatch, seenKeysByFrom, unindexedFolderIds);
+          }
+        }
         if (input.onBeforeCommit) {
           await input.onBeforeCommit(bulkInsert);
         }
@@ -1717,7 +1790,7 @@ export class SqliteKernel implements Kernel {
         } catch (error) {
           throw nameOf(error);
         }
-        return { atoms };
+        return { atoms, links };
       } catch (error) {
         this.#unindexed = prevUnindexed;
         this.#listRead = prevListRead;
@@ -2968,10 +3041,68 @@ export class SqliteKernel implements Kernel {
       const dedup = `${parentKey}\0${p.name}`;
       if (seen.has(dedup)) continue;
       seen.add(dedup);
-      const row = this.#child.get(parentKey, p.name);
+      const row = this.#childPlace.get(parentKey, p.name);
       if (row) out.push(row);
     }
     return out;
+  }
+
+  /** GR1 (ST8): validates and inserts a batch of imported `'link'` rows (first valid row wins per `(from, key)`). */
+  #applyImportedLinksSync(
+    batch: readonly ExportLinkRow[],
+    seenKeysByFrom: Map<Id, Set<string>>,
+    unindexedFolderIds: ReadonlySet<Id>,
+  ): number {
+    const candidates: ExportLinkRow[] = [];
+    const fromIds = new Set<Id>();
+    for (const row of batch) {
+      if (
+        (typeof row.from === "string" && row.from.includes("\u0000")) ||
+        (typeof row.key === "string" && row.key.includes("\u0000")) ||
+        (typeof row.to === "string" && row.to.includes("\u0000"))
+      ) {
+        throw new AtomError("input.invalid", "link row contains NUL byte");
+      }
+      if (!isValidImportedLinkRow(row)) continue;
+      const seen = seenKeysByFrom.get(row.from);
+      if (seen !== undefined && (seen.has(row.key) || seen.size >= EDGE_CAP_PER_KIND)) continue;
+      candidates.push(row);
+      fromIds.add(row.from);
+    }
+    if (candidates.length === 0) return 0;
+
+    const isUnindexedPath = (p: string): boolean => {
+      if (unindexedFolderIds.size === 0) return false;
+      return p.split(SEPARATOR).some(seg => unindexedFolderIds.has(seg));
+    };
+
+    let inserted = 0;
+    const fromById = new Map<Id, { path: string; keys: Set<string> }>();
+    try {
+      const docRows = this.#atomDocsByIds.all(JSON.stringify([...fromIds]));
+      for (const r of docRows) {
+        if (isUnindexedPath(r.path)) continue;
+        fromById.set(r.id, { path: r.path, keys: extractLinkKeysFromDocJson(r.doc) });
+      }
+      for (const row of candidates) {
+        const fromInfo = fromById.get(row.from);
+        if (!fromInfo || !fromInfo.keys.has(row.key)) continue;
+        const toPlace = this.#place.get(row.to);
+        if (!toPlace || isUnindexedPath(toPlace.path)) continue;
+        let seen = seenKeysByFrom.get(row.from);
+        if (seen !== undefined && (seen.has(row.key) || seen.size >= EDGE_CAP_PER_KIND)) continue;
+        if (seen === undefined) {
+          seen = new Set<string>();
+          seenKeysByFrom.set(row.from, seen);
+        }
+        seen.add(row.key);
+        this.#insertLinkEdgeIgnored.run(row.from, row.key, row.to);
+        inserted++;
+      }
+      return inserted;
+    } catch (error) {
+      throw nameOf(error);
+    }
   }
 
   #unindexedIdsSync(): ReadonlySet<Id> {
