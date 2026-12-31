@@ -98,18 +98,8 @@ function hasEmptyPathStep(path: string): boolean {
  * decoded `/`, or control chars reject the whole link).
  */
 function decodeMarkdownDestination(raw: string): string | null {
-  if (raw.length === 0) return null;
+  if (raw.length === 0 || hasEmptyPathStep(raw)) return null;
   const parts = raw.split("/");
-  if (parts.length > 1) {
-    let allEmpty = true;
-    for (let i = 0; i < parts.length; i++) {
-      const seg = parts[i]!;
-      if (seg.length > 0) allEmpty = false;
-      else if (i >= 1) return null;
-    }
-    if (allEmpty) return null;
-  }
-
   const out: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     let seg = parts[i]!;
@@ -203,14 +193,101 @@ function stripFrontmatter(text: string, truncated: boolean): string {
   return truncated ? "" : text.slice(pos);
 }
 
+/** If `line` holds only spaces, tabs, and `>`, returns the count of `>`; otherwise `-1`. */
+function blankQuoteCount(line: string): number {
+  let quotes = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c === 62) quotes++;
+    else if (c !== 32 && c !== 9) return -1;
+  }
+  return quotes;
+}
+
+/** Skips leading spaces/tabs and any mix of blockquote (`>`) and list (`-`, `+`, `*`, `1.`, `1)`) markers. */
+function skipContainerMarkers(line: string): number {
+  let p = 0;
+  const len = line.length;
+  while (p < len) {
+    while (p < len && (line.charCodeAt(p) === 32 || line.charCodeAt(p) === 9)) p++;
+    if (p >= len) break;
+    const c = line.charCodeAt(p);
+    if (c === 62) {
+      p++;
+      if (p < len && (line.charCodeAt(p) === 32 || line.charCodeAt(p) === 9)) p++;
+      continue;
+    }
+    if ((c === 45 || c === 43 || c === 42) && p + 1 < len && (line.charCodeAt(p + 1) === 32 || line.charCodeAt(p + 1) === 9)) {
+      p += 2;
+      continue;
+    }
+    if (c >= 48 && c <= 57) {
+      let d = p;
+      while (d < len && d - p < 9 && line.charCodeAt(d) >= 48 && line.charCodeAt(d) <= 57) d++;
+      if (d > p && d + 1 < len && (line.charCodeAt(d) === 46 || line.charCodeAt(d) === 41) && (line.charCodeAt(d + 1) === 32 || line.charCodeAt(d + 1) === 9)) {
+        p = d + 2;
+        continue;
+      }
+    }
+    break;
+  }
+  return p;
+}
+
+/** Finds an unescaped `]:` at or after `from` inside `line`, or `-1`. */
+function findDefColon(line: string, from: number): number {
+  let p = from;
+  while (p < line.length) {
+    const idx = line.indexOf("]:", p);
+    if (idx < 0) return -1;
+    let bs = 0;
+    for (let k = idx - 1; k >= 0 && line.charCodeAt(k) === 92; k--) bs++;
+    if ((bs & 1) === 0) return idx;
+    p = idx + 1;
+  }
+  return -1;
+}
+
+/** Finds the first unescaped occurrence of `ch` at or after `from` in `line`, or `-1`. */
+function findUnescapedChar(line: string, ch: number, from: number): number {
+  for (let p = from; p < line.length; p++) {
+    const c = line.charCodeAt(p);
+    if (c === 92 && p + 1 < line.length) {
+      p++;
+      continue;
+    }
+    if (c === ch) return p;
+  }
+  return -1;
+}
+
 /**
- * Pre-parse guards keeping `Bun.markdown.html` linear and bounded:
+ * Normalizes line endings, collapses consecutive blank / quote-blank lines, and applies
+ * pre-parse guards keeping `Bun.markdown.html` linear and bounded:
+ *   (a) Convert `\r\n` and lone `\r` to `\n`.
+ *   (b) Drop a line holding only spaces, tabs, and `>` when the line before it is one too
+ *       with the same number of `>` (preserves every link).
  *   1. If more than `100` occurrences of `` \` `` appear, replace every `` \` `` with `"xx"`.
- *   2. Any reference link definition (`[label]: ...`) longer than `4 KiB` (including multi-line
- *      destination/title continuation lines) has `]:` replaced with `] ` so Bun treats it as text.
+ *   2. Any reference link definition (`[label]: ...`, including inside quotes/lists, wrapped
+ *      labels, and multi-line destinations/titles) longer than `4 KiB` has `]:` replaced with
+ *      `] ` so Bun treats it as ordinary text.
  */
 function guardMarkdownInput(text: string): string {
-  let out = text;
+  // (a) Normalize line endings before line-splitting and Bun parsing.
+  let out = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+
+  const lines = out.split("\n");
+  // (b) Drop consecutive blank / quote-blank lines with identical `>` count.
+  const kept: string[] = [];
+  let prevBlankQuotes = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const q = blankQuoteCount(line);
+    if (q >= 0 && q === prevBlankQuotes) continue;
+    prevBlankQuotes = q;
+    kept.push(line);
+  }
+  out = kept.length === lines.length ? out : kept.join("\n");
 
   // Guard 1: escaped backticks (Bun's only quadratic repeated-unit shape).
   if (out.includes("\\`")) {
@@ -226,42 +303,134 @@ function guardMarkdownInput(text: string): string {
     }
   }
 
-  // Guard 2: overlong reference link definitions (single-line or multi-line destination/title).
+  // Guard 2: overlong reference link definitions (after quote/list markers, wrapped label, multi-line title).
   if (out.includes("]:")) {
-    const lines = out.split("\n");
+    const defLines = out.split("\n");
     let changed = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      let lead = 0;
-      while (lead < line.length && lead < 4 && line.charCodeAt(lead) === 32) lead++;
-      if (lead >= 4 || line.charCodeAt(lead) !== 91) continue;
-      const closeColon = line.indexOf("]:", lead + 1);
-      if (closeColon < 0) continue;
+    for (let i = 0; i < defLines.length; i++) {
+      const startLine = defLines[i]!;
+      const startCol = skipContainerMarkers(startLine);
+      if (startCol >= startLine.length || startLine.charCodeAt(startCol) !== 91) continue;
 
-      let totalLen = line.length;
-      const afterColon = line.slice(closeColon + 2).trim();
-      let needDest = afterColon.length === 0;
-      for (let j = i + 1; j < lines.length && j <= i + 2; j++) {
-        const next = lines[j]!;
-        const trimmed = next.trim();
-        if (trimmed.length === 0) break;
-        const first = trimmed.charCodeAt(0);
-        // Only treat line as part of the definition when destination is missing or it opens a title.
-        if (needDest) {
-          totalLen += 1 + next.length;
-          needDest = false;
-        } else if (first === 34 || first === 39 || first === 40) {
-          totalLen += 1 + next.length;
-        } else {
+      // Scan label up to unescaped `]:` (allowing wrapped label across lines until a blank line).
+      // CommonMark forbids unescaped `[` inside a link label; stopping and advancing `i` keeps this O(N).
+      let closeLineIdx = -1;
+      let closeCol = -1;
+      let totalLen = 0;
+      let failedAt = i;
+      for (let j = i; j < defLines.length; j++) {
+        const l = defLines[j]!;
+        if (j > i && blankQuoteCount(l) >= 0) {
+          failedAt = j;
           break;
         }
+        const from = j === i ? startCol + 1 : skipContainerMarkers(l);
+        const found = findDefColon(l, from);
+        if (found >= 0) {
+          // Ensure no unescaped `[` or `]` sits before `found`.
+          const badOpen = findUnescapedChar(l, 91, from);
+          const badClose = findUnescapedChar(l, 93, from);
+          if ((badOpen >= 0 && badOpen < found) || (badClose >= 0 && badClose < found)) {
+            failedAt = j > i ? j - 1 : j;
+            break;
+          }
+          closeLineIdx = j;
+          closeCol = found;
+          totalLen += l.length;
+          break;
+        }
+        if (findUnescapedChar(l, 93, from) >= 0 || findUnescapedChar(l, 91, from) >= 0) {
+          failedAt = j > i ? j - 1 : j;
+          break;
+        }
+        totalLen += l.length + 1;
+        failedAt = j;
+        if (totalLen > REF_DEF_MAX_LEN) break;
       }
+      if (closeLineIdx < 0) {
+        i = failedAt;
+        continue;
+      }
+
+      // Measure destination and any opened multi-line title up to its closing delimiter or a blank line.
+      let after = defLines[closeLineIdx]!.slice(closeCol + 2).trimStart();
+      let needDest = after.length === 0;
+      let checkDestNow = !needDest;
+      let openTitleClose = 0;
+      let scanIdx = closeLineIdx;
+      const inspectRest = (s: string, parseDest: boolean): void => {
+        if (parseDest) {
+          const ts = s.trimStart();
+          if (ts.length === 0) return;
+          needDest = false;
+          // Skip destination token (angle or bare) to check if a title opens on the same line.
+          let p = 0;
+          if (ts.charCodeAt(0) === 60) {
+            const gt = findUnescapedChar(ts, 62, 1);
+            p = gt >= 0 ? gt + 1 : ts.length;
+          } else {
+            while (p < ts.length && ts.charCodeAt(p) > 32) p++;
+          }
+          s = ts.slice(p);
+        }
+        if (openTitleClose === 0) {
+          const ts = s.trimStart();
+          if (ts.length === 0) return;
+          const tc = ts.charCodeAt(0);
+          if (tc === 34) openTitleClose = 34;
+          else if (tc === 39) openTitleClose = 39;
+          else if (tc === 40) openTitleClose = 41;
+          else return;
+          const end = findUnescapedChar(ts, openTitleClose, 1);
+          if (end >= 0) openTitleClose = 0;
+        } else {
+          const end = findUnescapedChar(s, openTitleClose, 0);
+          if (end >= 0) openTitleClose = 0;
+        }
+      };
+
+      inspectRest(after, checkDestNow);
+      let checkedNextForTitle = false;
+      while (scanIdx + 1 < defLines.length) {
+        const nextLine = defLines[scanIdx + 1]!;
+        if (blankQuoteCount(nextLine) >= 0) break;
+        const inner = nextLine.slice(skipContainerMarkers(nextLine));
+        if (needDest) {
+          scanIdx++;
+          totalLen += 1 + nextLine.length;
+          inspectRest(inner, true);
+          continue;
+        }
+        if (openTitleClose !== 0) {
+          scanIdx++;
+          totalLen += 1 + nextLine.length;
+          inspectRest(inner, false);
+          if (openTitleClose === 0) break;
+          continue;
+        }
+        if (!checkedNextForTitle) {
+          checkedNextForTitle = true;
+          const ts = inner.trimStart();
+          const tc = ts.length > 0 ? ts.charCodeAt(0) : 0;
+          if (tc === 34 || tc === 39 || tc === 40) {
+            scanIdx++;
+            totalLen += 1 + nextLine.length;
+            inspectRest(ts, false);
+            if (openTitleClose === 0) break;
+            continue;
+          }
+        }
+        break;
+      }
+
       if (totalLen > REF_DEF_MAX_LEN) {
-        lines[i] = `${line.slice(0, closeColon)}] ${line.slice(closeColon + 2)}`;
+        const targetLine = defLines[closeLineIdx]!;
+        defLines[closeLineIdx] = `${targetLine.slice(0, closeCol)}] ${targetLine.slice(closeCol + 2)}`;
         changed = true;
       }
+      i = scanIdx;
     }
-    if (changed) out = lines.join("\n");
+    if (changed) out = defLines.join("\n");
   }
 
   return out;

@@ -285,13 +285,67 @@ describe("GR1–GR3: Bun.markdown.html link extractor", () => {
     // Short ref followed by a long unrelated paragraph keeps working.
     const shortRefBeforeLong = `[r]: Target.md\n${"word ".repeat(1_200)}\n\n[x][r]`;
     expect(extractLinks(shortRefBeforeLong)).toEqual([{ key: "target.md", target: "Target.md", isPath: false, kind: "markdown" }]);
+
+    // Overlong definitions inside quotes/lists, wrapped labels, and multi-line (>2 line) titles.
+    const bigQuoteRef = `> [r]: ${"a".repeat(5_000)}\n> [x][r] [[QOk]]`;
+    expect(extractLinks(bigQuoteRef)).toEqual([{ key: "qok", target: "QOk", isPath: false, kind: "wiki" }]);
+
+    const bigListRef = `- [r]: ${"a".repeat(5_000)}\n  [x][r] [[LOk]]`;
+    expect(extractLinks(bigListRef)).toEqual([{ key: "lok", target: "LOk", isPath: false, kind: "wiki" }]);
+
+    const bigNumRef = `1. [r]: ${"a".repeat(5_000)}\n   [x][r] [[NOk]]`;
+    expect(extractLinks(bigNumRef)).toEqual([{ key: "nok", target: "NOk", isPath: false, kind: "wiki" }]);
+
+    const bigWrappedLabel = `[part1\npart2]: ${"a".repeat(5_000)}\n[x][part1 part2] [[WOk]]`;
+    expect(extractLinks(bigWrappedLabel)).toEqual([{ key: "wok", target: "WOk", isPath: false, kind: "wiki" }]);
+
+    const bigMultiLineTitle = `[r]: Target.md\n"line1\nline2\n${"t".repeat(5_000)}"\n[x][r] [[TOk]]`;
+    expect(extractLinks(bigMultiLineTitle)).toEqual([{ key: "tok", target: "TOk", isPath: false, kind: "wiki" }]);
   });
 
-  test("seeded repeated-unit time guard catches Bun parser regressions", () => {
-    const tokens = ["[", "]", "[[", "]]", "(", ")", "<", ">", "`", "\\`", "\\", "!", "|", "a", " ", "\n", ":", '"', "'"];
+  test("collapses consecutive blank/quote-blank lines and normalizes \\r line ends without changing links", () => {
+    const deepShapes = [
+      ["1. ", "\n"],
+      ["1) ", "\n"],
+      ["- 1. ", "\n"],
+      ["> 1. ", ">\n"],
+      ["+ ", "\r"],
+    ];
+    for (const [a, b] of deepShapes) {
+      const s64 = a!.repeat(Math.floor(32_768 / a!.length)) + b!.repeat(Math.floor(32_768 / b!.length));
+      const s128 = a!.repeat(Math.floor(65_536 / a!.length)) + b!.repeat(Math.floor(65_536 / b!.length));
+      const t0 = performance.now();
+      extractLinks(s64);
+      const ms64 = performance.now() - t0;
+      const t1 = performance.now();
+      extractLinks(s128);
+      const ms128 = performance.now() - t1;
+      expect(ms128).toBeLessThan(150);
+      if (ms64 > 2) expect(ms128 / ms64).toBeLessThan(3.5);
+    }
+
+    // Bare \r line endings.
+    expect(extractLinks("First line\rSee [[Carriage]]\r[M](CR.md)\r")).toEqual([
+      { key: "carriage", target: "Carriage", isPath: false, kind: "wiki" },
+      { key: "cr.md", target: "CR.md", isPath: false, kind: "markdown" },
+    ]);
+
+    // Extra blank and quote-blank lines preserve exact link output.
+    const pairs: Array<[string, string]> = [
+      ["See [[A]]\n\n[B](B.md)\n", "See [[A]]\n\n\n\n\t \n[B](B.md)\n"],
+      ["> [[Q1]]\n>\n> [Q2](Q2.md)\n", "> [[Q1]]\n>\n> \n>\t\n> [Q2](Q2.md)\n"],
+      ["1. [[One]]\n\n2. [Two](Two.md)\n", "1. [[One]]\n\n\n\n2. [Two](Two.md)\n"],
+    ];
+    for (const [compact, padded] of pairs) {
+      expect(extractLinks(padded)).toEqual(extractLinks(compact));
+    }
+  });
+
+  test("seeded repeated-unit and two-half time guard catches Bun parser regressions", () => {
+    const tokens = ["[", "]", "[[", "]]", "(", ")", "<", ">", "`", "\\`", "\\", "!", "|", "a", " ", "\n", "\r", ">", "-", "1. ", ":", '"', "'"];
     const rng = mulberry32(0x9e3779b9);
     const tStart = performance.now();
-    for (let trial = 0; trial < 200; trial++) {
+    for (let trial = 0; trial < 120; trial++) {
       const k = 1 + Math.floor(rng() * 6);
       let unit = "";
       for (let j = 0; j < k; j++) unit += tokens[Math.floor(rng() * tokens.length)]!;
@@ -308,7 +362,24 @@ describe("GR1–GR3: Bun.markdown.html link extractor", () => {
         expect(msLarge / msSmall).toBeLessThan(3.5);
       }
     }
-    expect(performance.now() - tStart).toBeLessThan(4_000);
+    // Two-half shapes (A x n then B x n) catch quadratic block/blank interactions.
+    for (let trial = 0; trial < 80; trial++) {
+      const a = tokens[Math.floor(rng() * tokens.length)]! + tokens[Math.floor(rng() * tokens.length)]!;
+      const b = tokens[Math.floor(rng() * tokens.length)]! + tokens[Math.floor(rng() * tokens.length)]!;
+      const s64 = a.repeat(Math.ceil(32_768 / a.length)).slice(0, 32_768) + b.repeat(Math.ceil(32_768 / b.length)).slice(0, 32_768);
+      const s128 = a.repeat(Math.ceil(65_536 / a.length)).slice(0, 65_536) + b.repeat(Math.ceil(65_536 / b.length)).slice(0, 65_536);
+      const t0 = performance.now();
+      extractLinks(s64);
+      const ms64 = performance.now() - t0;
+      const t1 = performance.now();
+      extractLinks(s128);
+      const ms128 = performance.now() - t1;
+      expect(ms128).toBeLessThan(150);
+      if (ms64 > 2) {
+        expect(ms128 / ms64).toBeLessThan(3.5);
+      }
+    }
+    expect(performance.now() - tStart).toBeLessThan(5_000);
   });
 
   test("handles a 1 MiB note with 500 links well under budget", () => {

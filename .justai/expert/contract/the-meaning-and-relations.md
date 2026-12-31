@@ -179,8 +179,10 @@ table-escaped `\|`), and `![[Name]]`.
   `%3F` only inside a Markdown link. A malformed hex sequence (such as `%ZZ`) stays as written;
   undecodable UTF-8 bytes or a segment holding `/` or a control character after decoding drops the
   whole link. `.` and `..` alone are paths, not names.
-- **Safety bounds:** if a note holds more than 100 occurrences of `` \` ``, each pair is neutralized
-  before parsing; any reference link definition longer than 4 KiB is treated as ordinary text.
+- **Safety bounds:** consecutive blank or quote-blank lines with the same number of `>` are
+  collapsed before parsing (does not change which links are found). If a note holds more than 100
+  occurrences of `` \` ``, each pair is neutralized before parsing; any reference link definition
+  longer than 4 KiB is treated as ordinary text.
 
 ---
 
