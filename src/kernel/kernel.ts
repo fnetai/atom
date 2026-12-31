@@ -3523,7 +3523,7 @@ export class SqliteKernel implements Kernel {
     if (limit <= 0) return [];
     return this.#db
       .query<{ from_id: string; doc_bytes: number }, [string, string, number]>(
-        `select p.from_id, coalesce(length(a.doc), 0) as doc_bytes
+        `select p.from_id, coalesce(length(cast(a.doc as blob)), 0) as doc_bytes
          from atom_link_pending p indexed by atom_link_pending_ix_key
          left join atom a on a.id = p.from_id
          where p.key = ?1 and p.from_id > ?2

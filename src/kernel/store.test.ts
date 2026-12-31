@@ -381,7 +381,7 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.exportLinksBatch)).not.toContain("TEMP B-TREE");
     expect(plan(STATEMENTS.exportLinksBatch)).not.toMatch(/^SCAN/m);
     // GR2 (d3b): link_wake and atom_link_pending queries use indexes with zero full-table SCANs.
-    const pendingSql = `select p.from_id, coalesce(length(a.doc), 0) as doc_bytes from atom_link_pending p indexed by atom_link_pending_ix_key left join atom a on a.id = p.from_id where p.key = ?1 and p.from_id > ?2 order by p.from_id asc limit ?3`;
+    const pendingSql = `select p.from_id, coalesce(length(cast(a.doc as blob)), 0) as doc_bytes from atom_link_pending p indexed by atom_link_pending_ix_key left join atom a on a.id = p.from_id where p.key = ?1 and p.from_id > ?2 order by p.from_id asc limit ?3`;
     expect(plan(pendingSql)).toContain("atom_link_pending_ix_key");
     expect(plan(pendingSql)).toContain("sqlite_autoindex_atom_1");
     expect(plan(pendingSql)).not.toContain("SCAN");
