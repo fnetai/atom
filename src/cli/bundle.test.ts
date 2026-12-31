@@ -1097,7 +1097,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       expect(JSON.parse(run1.stdout.toString()).vector_scan).toBe("native");
 
       // 2. Hardened Runtime (allow-jit only) outer app with mismatched/ad-hoc dylib:
-      //    Library Validation refuses dlopen, and avioos falls back cleanly to TypeScript (zero crash).
+      //    Library Validation refuses dlopen where SIP is enabled; macOS VMs with SIP disabled do not enforce it.
       const entPath = join(repoRoot, "scripts/release/entitlements.plist");
       const signVecOther = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", "--identifier", "com.other.vec", vecDylib], { stdout: "pipe", stderr: "pipe" });
       expect(signVecOther.exitCode, signVecOther.stderr.toString()).toBe(0);
@@ -1120,7 +1120,32 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
         stderr: "pipe",
       });
       expect(run2.exitCode, run2.stderr.toString()).toBe(3);
-      expect(JSON.parse(run2.stdout.toString()).vector_scan).toBe("TypeScript");
+      const csr = Bun.spawnSync(["/usr/bin/csrutil", "status"], { stdout: "pipe", stderr: "pipe" });
+      const sipEnabled = csr.exitCode === 0 && /status:\s*enabled\b/i.test(csr.stdout.toString());
+      const run2Scan = JSON.parse(run2.stdout.toString()).vector_scan;
+      if (sipEnabled) {
+        expect(run2Scan).toBe("TypeScript");
+      } else {
+        expect(["TypeScript", "native"]).toContain(run2Scan);
+      }
+
+      // 3. Unloadable library (4 KiB of zeros) proves clean TypeScript fallback on every Mac regardless of SIP.
+      writeFileSync(vecDylib, Buffer.alloc(4096));
+      const smokeHome3 = join(work, "h3");
+      mkdirSync(smokeHome3, { recursive: true, mode: 0o700 });
+      const create3 = Bun.spawnSync([appExec, "profile", "create", "vecsmoke", "--json"], {
+        env: { ...process.env, HOME: smokeHome3 },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(create3.exitCode, create3.stderr.toString()).toBe(0);
+      const run3 = Bun.spawnSync([appExec, "--profile", "vecsmoke", "status", "--json"], {
+        env: { ...process.env, HOME: smokeHome3 },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run3.exitCode, run3.stderr.toString()).toBe(3);
+      expect(JSON.parse(run3.stdout.toString()).vector_scan).toBe("TypeScript");
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
