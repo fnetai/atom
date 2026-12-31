@@ -296,12 +296,13 @@ function pageOf(req: Request): PageRequest {
  * an atom, and what is in it, is the same.
  */
 export async function out(kernel: KernelReader) {
+  const byUrn = await kernel.placesByUrn([...SECRET_FOLDERS, "rbac"]);
   const folders: Id[] = [];
   for (const urn of SECRET_FOLDERS) {
-    const found = await kernel.placeByUrn(urn);
-    if (found !== null) folders.push(found.id);
+    const found = byUrn.get(urn);
+    if (found !== undefined) folders.push(found.id);
   }
-  const lists = (await kernel.placeByUrn("rbac"))?.id ?? null;
+  const lists = byUrn.get("rbac")?.id ?? null;
   type OutAtom = { id: Id; path: Id[]; type: string; name: string };
   const governedSecret = async (atom: OutAtom): Promise<boolean> => {
     // A grant list lies directly under `rbac`, and a grant in a list: the list is the next on the path.

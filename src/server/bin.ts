@@ -25,6 +25,7 @@ import { isActiveAdministrator } from "./activity/access";
 import { seenBy, type Seen } from "./agents/seen";
 import { askedBy, may, within, writingAs, type Asker } from "./asker";
 import { out, readable, type AskerOf } from "./atoms";
+import { bulkInsertsToAtoms, restoreBinLinks } from "./links/sync";
 import { ATOMS_URNS, changing, listOf, mayDo, type Guard } from "./changes";
 import { DIRECTORY, directoryOf } from "./directory";
 import type { Gateway } from "./gateway/written";
@@ -531,6 +532,8 @@ export async function undoBinEntry(
     grantLists.push({ atomId, grants: surviving });
   }
 
+  // GR1–GR2 (Format 18): read saved `bin_link` rows BEFORE `insertBulkSubtree` deletes them.
+  const savedLinks = await tx.binLinks(entry.id);
   await tx.insertBulkSubtree({
     atoms: bulkAtoms,
     grants: grantLists,
@@ -538,6 +541,7 @@ export async function undoBinEntry(
     by: askedBy(asker),
     deleteBinId: entry.id,
   });
+  await restoreBinLinks(tx, bulkInsertsToAtoms(bulkAtoms), savedLinks);
 
   const restored = (await tx.get(entry.rootId))!;
   // Never return full doc/config if the deleter lost read access to the restored root while it was in Bin.
@@ -782,6 +786,8 @@ export async function restoreBinEntry(
     });
   }
 
+  // GR1–GR2 (Format 18): read saved `bin_link` rows BEFORE `insertBulkSubtree` deletes them.
+  const savedLinks = await tx.binLinks(entry.id);
   await tx.insertBulkSubtree({
     atoms: bulkAtoms,
     grants: grantLists,
@@ -789,6 +795,7 @@ export async function restoreBinEntry(
     by: askedBy(asker),
     deleteBinId: entry.id,
   });
+  await restoreBinLinks(tx, bulkInsertsToAtoms(bulkAtoms), savedLinks);
 
   const restored = (await tx.get(entry.rootId))!;
   const canRead = (await readable(tx, asker, restored)) !== null;

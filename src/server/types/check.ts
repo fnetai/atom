@@ -33,6 +33,13 @@ async function pathsFor(chain: TypeDef[], type: string, config: JsonObject | nul
   return [...chain.flatMap(link => link.paths), ...(typeof own === "string" ? [] : own)];
 }
 
+/** GR1 (Format 18): returns the `ref: true` path rules declared for `(type, config)`. */
+export async function refPathsFor(kernel: KernelReader, type: string, config: JsonObject | null) {
+  const chain = await chainFor(kernel, type);
+  const rules = await pathsFor(chain, type, config);
+  return rules.filter(r => r.ref);
+}
+
 /** T8: an atom made: T1 and T3 to T7, and, when it is a type, T10. */
 export async function typesOnCreate(kernel: KernelReader, parent: Atom | null, doc: JsonObject, config: JsonObject | null): Promise<void> {
   await remembering(kernel, () => typesOnCreateAsked(kernel, parent, doc, config));

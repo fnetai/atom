@@ -3789,7 +3789,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const checkUp = new SQL(parsePostgresUrl(upUrl));
         try {
           const [fmt] = await checkUp<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
-          expect(fmt?.value).toBe("17");
+          expect(fmt?.value).toBe("18");
           const idxs = (
             await checkUp<{ indexname: string }[]>`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`
           ).map(r => r.indexname);
@@ -3868,13 +3868,17 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         await raw`INSERT INTO link_wake (key, atom_id, by, after_from_id) VALUES ('k2', ${note.id}, 'alice', '')`;
         await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${wakeTarget.id}, 'link', 'plan', ${note.id}, 1.0)`;
         await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'wake', ${wakeTarget.id}, 1.0)`;
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'ref', '', ${wakeTarget.id}, 1.0)`;
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'trigger', '', ${wakeTarget.id}, 1.0)`;
         await raw`INSERT INTO atom_link_pending (from_id, key) VALUES (${wakeTarget.id}, 'missing')`;
         await k.remove(wakeTarget.id, "alice");
         const [w1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM link_wake WHERE atom_id = ${wakeTarget.id}`;
         const [w2] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM link_wake WHERE atom_id = ${note.id}`;
         const [e1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM atom_edge WHERE from_id = ${wakeTarget.id} OR to_id = ${wakeTarget.id}`;
         const [p1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM atom_link_pending WHERE from_id = ${wakeTarget.id}`;
+        const demoted = [...(await raw<{ from_id: string; key: string }[]>`SELECT from_id, key FROM atom_link_pending WHERE from_id = ${note.id} ORDER BY key`)];
         expect([Number(w1!.n), Number(w2!.n), Number(e1!.n), Number(p1!.n)]).toEqual([0, 1, 0, 0]);
+        expect(demoted).toEqual([{ from_id: note.id, key: "wake" }]);
 
         const binNote = await k.create({ parent_id: folder.id, doc: { name: "Binned", type: "atom", text: "keep" } }, { agent: "agent-bin", for: "alice" });
         const binNote2 = await k.create({ parent_id: folder.id, doc: { name: "Binned2", type: "atom", text: "keep2" } }, "alice");

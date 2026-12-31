@@ -37,8 +37,10 @@ import {
   type SearchIn,
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
+import type { BinLinkRow, BulkEdgeOps, EdgeDiff, EdgeKind, EdgeRow, FolderScanResult, FoldedLookupResult, LinkCandidate, PendingLinkRow } from "./edges";
 import {
   fold,
+  normalizeNameSep,
   SORTING,
 } from "./fold";
 
@@ -418,6 +420,26 @@ export interface KernelReader {
   binGrants(binId: Id): Promise<BinGrantRow[]>;
   /** #297: bulk snapshot of grant lists and their user/group grants for `listedAtomIds` (ordered `atom_id asc`). */
   binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]>;
+  /** GR1–GR3 (Format 18): batch reads `atom_edge` rows whose `from_id` is in `fromIds`. */
+  edgesFrom(fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]>;
+  /** GR1–GR3 (Format 18): batch reads `atom_link_pending` rows whose `from_id` is in `fromIds`. */
+  pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]>;
+  /** GR1–GR2 (Format 18): returns `"from_id\0key"` strings for pairs that currently exist in `atom_link_pending`. */
+  pendingLinksExist(pairs: readonly { from_id: Id; key: string }[]): Promise<Set<string>>;
+  /** GR1–GR2 (Format 18): reads saved `bin_link` rows for `binId` (`to_id === ""` means waiting link). */
+  binLinks(binId: Id): Promise<BinLinkRow[]>;
+  /** Batch URN lookup returning found `Place` rows keyed by `urn` (one SQL statement). */
+  placesByUrn(urns: readonly string[]): Promise<Map<string, Place>>;
+  /** GR2 (Format 18): exact `(parent_id, name)` lookup hitting `atom_ix_sibling` directly (`null` = root). */
+  childrenByExactNames(pairs: readonly { parent_id: Id | null; name: string }[]): Promise<Place[]>;
+  /** GR2 (Format 18): IDs of all folders currently excluded from the name index (`SC12`). */
+  unindexedIds(): Promise<ReadonlySet<Id>>;
+  /** GR2 (Format 18): bounded folded-name lookup restricted to `parentIds` (`null` = root). Limits `name_key` rows per normalized key before parent filter. */
+  childrenByFoldedKeys(parentIds: readonly (Id | null)[], foldedKeys: readonly string[], perKeyLimit: number): Promise<FoldedLookupResult>;
+  /** GR2 (Format 18): bounded global folded-name lookup ordered deterministically (`q.ord ASC, id ASC`) with SQL `LIMIT totalLimit`. */
+  atomsByFoldedKeys(foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): Promise<FoldedLookupResult>;
+  /** GR2 (Format 18): reads children of `parentIds` through `atom_ix_sibling` (bounded per parent and total) for in-memory folding when a key hits its limit. */
+  childrenPlacesBounded(parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): Promise<FolderScanResult>;
   /** #297: whether any atom id stored in `binId` already exists in live `atom`. */
   binIdsTaken(binId: Id): Promise<boolean>;
   /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
@@ -468,6 +490,10 @@ export interface KernelWriter extends KernelReader {
   clearUserDraftsAndOpened(userId: Id): Promise<void>;
   /** #297: inserts a bulk subtree + optional grant lists, rebuilds search indexes, writes ONE `created` change (`atoms: n`), and optionally deletes `deleteBinId`. */
   insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom>;
+  /** GR1–GR2 (Format 18): applies a minimal diff for one atom; executes zero SQL statements when all arrays are empty. */
+  applyEdgeDiff(diff: EdgeDiff): Promise<void>;
+  /** GR1–GR2 (Format 18): applies batched bulk edge/pending mutations; executes zero SQL statements when all arrays are empty. */
+  applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
   tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
@@ -1348,6 +1374,54 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#binGrantSnapshotSync(listedAtomIds));
   }
 
+  edgesFrom(fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]> {
+    return this.#readOp(undefined, () => this.#edgesFromSync(fromIds, kind));
+  }
+
+  pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
+    return this.#readOp(undefined, () => this.#pendingLinksFromSync(fromIds));
+  }
+
+  pendingLinksExist(pairs: readonly { from_id: Id; key: string }[]): Promise<Set<string>> {
+    return this.#readOp(undefined, () => this.#pendingLinksExistSync(pairs));
+  }
+
+  binLinks(binId: Id): Promise<BinLinkRow[]> {
+    return this.#readOp(undefined, () => this.#binLinksSync(binId));
+  }
+
+  placesByUrn(urns: readonly string[]): Promise<Map<string, Place>> {
+    return this.#readOp(undefined, () => this.#placesByUrnSync(urns));
+  }
+
+  childrenByExactNames(pairs: readonly { parent_id: Id | null; name: string }[]): Promise<Place[]> {
+    return this.#readOp(undefined, () => this.#childrenByExactNamesSync(pairs));
+  }
+
+  unindexedIds(): Promise<ReadonlySet<Id>> {
+    return this.#readOp(undefined, () => this.#unindexedIdsSync());
+  }
+
+  childrenByFoldedKeys(parentIds: readonly (Id | null)[], foldedKeys: readonly string[], perKeyLimit: number): Promise<FoldedLookupResult> {
+    return this.#readOp(undefined, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit));
+  }
+
+  atomsByFoldedKeys(foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): Promise<FoldedLookupResult> {
+    return this.#readOp(undefined, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit));
+  }
+
+  childrenPlacesBounded(parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): Promise<FolderScanResult> {
+    return this.#readOp(undefined, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit));
+  }
+
+  applyEdgeDiff(diff: EdgeDiff): Promise<void> {
+    return this.#writeOp(undefined, () => this.#applyEdgeDiffSync(diff));
+  }
+
+  applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void> {
+    return this.#writeOp(undefined, () => this.#applyBulkEdgeOpsSync(ops));
+  }
+
   binIdsTaken(binId: Id): Promise<boolean> {
     return this.#readOp(undefined, () => this.#binIdsTakenSync(binId));
   }
@@ -1849,6 +1923,14 @@ export class SqliteKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
+      if (listedNow) {
+        // GR3, SC12: coming under a kept-out folder clears outgoing edges/pending/wake and demotes incoming `'link'` rows to pending.
+        const goneIds = this.#db
+          .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
+          .all(row.path, under, over)
+          .map(r => r.id);
+        this.#cleanGoingLinksSync(goneIds);
+      }
       this.#writeAtomRow(ws, { kind: "update", row: updated });
       for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
     } else {
@@ -1949,11 +2031,12 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = true;
     }
     this.#unindexBelow(ws, row.path, lower, upper);
-    // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for going atoms (permanent delete or move to Bin) in the same transaction.
-    const gone = `select id from atom where path = ?1 or (path >= ?2 and path < ?3)`;
-    this.#db.query(`delete from link_wake where atom_id in (${gone})`).run(row.path, lower, upper);
-    this.#db.query(`delete from atom_edge where from_id in (${gone}) or to_id in (${gone})`).run(row.path, lower, upper);
-    this.#db.query(`delete from atom_link_pending where from_id in (${gone})`).run(row.path, lower, upper);
+    // GR1–GR2 (Format 18): clean wake cursors, outgoing edges, pending rows, demote incoming `'link'` rows to pending, and remove remaining incoming edges in one tx.
+    const goneIds = this.#db
+      .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
+      .all(row.path, lower, upper)
+      .map(r => r.id);
+    this.#cleanGoingLinksSync(goneIds);
     this.#delete.run(row.path, lower, upper);
     // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
     this.#changed(ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
@@ -2759,9 +2842,333 @@ export class SqliteKernel implements Kernel {
       )
       .run(input.binId, row.path, lower, upper);
 
+    // GR1–GR2 (Format 18): snapshot outgoing & incoming `'link'` anchors AND waiting links (`to_id = ''`) BEFORE `#removeSync` deletes/demotes them.
+    const goneIds = this.#db
+      .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
+      .all(row.path, lower, upper)
+      .map(r => r.id);
+    if (goneIds.length > 0) {
+      const idsJson = JSON.stringify(goneIds);
+      this.#db
+        .query(
+          `insert or ignore into bin_link (bin_id, from_id, key, to_id)
+           select ?1, from_id, anchor_key, to_id from atom_edge
+           where kind = 'link' and from_id in (select value from json_each(?2))
+           union
+           select ?1, from_id, anchor_key, to_id from atom_edge
+           where kind = 'link' and to_id in (select value from json_each(?2))`,
+        )
+        .run(input.binId, idsJson);
+      this.#db
+        .query(
+          `insert or ignore into bin_link (bin_id, from_id, key, to_id)
+           select ?1, from_id, key, '' from atom_link_pending
+           where from_id in (select value from json_each(?2))`,
+        )
+        .run(input.binId, idsJson);
+    }
+
     // Keep drafts and opened rows while in Bin so Undo/Restore preserves them.
     const removed = this.#removeSync(ws, input.atomId, input.asked, true);
     return { removed, binId: input.binId };
+  }
+
+  // ---- GR1–GR3 (Format 18): edge, pending, bin_link, and set-based lookup helpers ----
+
+  #cleanGoingLinksSync(goneIds: readonly string[]): void {
+    if (goneIds.length === 0) return;
+    const idsJson = JSON.stringify(goneIds);
+    // Exact order (GR2): 1) wake cursors, 2) outgoing edges (all kinds, so internal links are not demoted),
+    // 3) outgoing pending, 4) demote remaining incoming `'link'` rows to pending, 5) delete remaining incoming edges.
+    this.#db.query(`delete from link_wake where atom_id in (select value from json_each(?1))`).run(idsJson);
+    this.#db.query(`delete from atom_edge where from_id in (select value from json_each(?1))`).run(idsJson);
+    this.#db.query(`delete from atom_link_pending where from_id in (select value from json_each(?1))`).run(idsJson);
+    this.#db
+      .query(
+        `insert into atom_link_pending (from_id, key)
+         select from_id, anchor_key from atom_edge
+         where to_id in (select value from json_each(?1)) and kind = 'link'
+         on conflict do nothing`,
+      )
+      .run(idsJson);
+    this.#db.query(`delete from atom_edge where to_id in (select value from json_each(?1))`).run(idsJson);
+  }
+
+  #edgesFromSync(fromIds: readonly Id[], kind?: EdgeKind): EdgeRow[] {
+    if (fromIds.length === 0) return [];
+    const idsJson = JSON.stringify(fromIds);
+    if (kind !== undefined) {
+      return this.#db
+        .query<EdgeRow, [string, string]>(
+          `select from_id, kind, anchor_key, to_id, weight from atom_edge
+           where from_id in (select value from json_each(?1)) and kind = ?2
+           order by from_id asc, anchor_key asc, to_id asc`,
+        )
+        .all(idsJson, kind);
+    }
+    return this.#db
+      .query<EdgeRow, [string]>(
+        `select from_id, kind, anchor_key, to_id, weight from atom_edge
+         where from_id in (select value from json_each(?1))
+         order by from_id asc, kind asc, anchor_key asc, to_id asc`,
+      )
+      .all(idsJson);
+  }
+
+  #pendingLinksFromSync(fromIds: readonly Id[]): PendingLinkRow[] {
+    if (fromIds.length === 0) return [];
+    return this.#db
+      .query<PendingLinkRow, [string]>(
+        `select from_id, key from atom_link_pending
+         where from_id in (select value from json_each(?1))
+         order by from_id asc, key asc`,
+      )
+      .all(JSON.stringify(fromIds));
+  }
+
+  #pendingLinksExistSync(pairs: readonly { from_id: Id; key: string }[]): Set<string> {
+    const out = new Set<string>();
+    if (pairs.length === 0) return out;
+    const stmt = this.#db.prepare<{ one: number }, [string, string]>(
+      `select 1 as one from atom_link_pending where from_id = ?1 and key = ?2`,
+    );
+    for (const p of pairs) {
+      if (stmt.get(p.from_id, p.key) !== null) out.add(`${p.from_id}\0${p.key}`);
+    }
+    return out;
+  }
+
+  #binLinksSync(binId: Id): BinLinkRow[] {
+    return this.#db
+      .query<BinLinkRow, [string]>(
+        `select bin_id, from_id, key, to_id from bin_link where bin_id = ?1 order by from_id asc, key asc, to_id asc`,
+      )
+      .all(text(binId, "bin_id"));
+  }
+
+  #placesByUrnSync(urns: readonly string[]): Map<string, Place> {
+    const out = new Map<string, Place>();
+    if (urns.length === 0) return out;
+    const unique = [...new Set(urns)];
+    const rows = this.#db
+      .query<Place & { urn: string }, [string]>(
+        `select id, parent_id, path, name, type, system, urn from atom where urn in (select value from json_each(?1))`,
+      )
+      .all(JSON.stringify(unique));
+    for (const r of rows) out.set(r.urn, { id: r.id, parent_id: r.parent_id, path: r.path, name: r.name, type: r.type, system: r.system });
+    return out;
+  }
+
+  #childrenByExactNamesSync(pairs: readonly { parent_id: Id | null; name: string }[]): Place[] {
+    if (pairs.length === 0) return [];
+    const seen = new Set<string>();
+    const out: Place[] = [];
+    for (const p of pairs) {
+      const parentKey = p.parent_id ?? ROOTS;
+      const dedup = `${parentKey}\0${p.name}`;
+      if (seen.has(dedup)) continue;
+      seen.add(dedup);
+      const row = this.#child.get(parentKey, p.name);
+      if (row) out.push(row);
+    }
+    return out;
+  }
+
+  #unindexedIdsSync(): ReadonlySet<Id> {
+    const out = new Set<Id>();
+    const listed = this.#listed();
+    if (listed.length === 0) return out;
+    for (const p of this.#placesByUrnSync(listed).values()) out.add(p.id);
+    return out;
+  }
+
+  #childrenByFoldedKeysSync(parentIds: readonly (Id | null)[], foldedKeys: readonly string[], perKeyLimit: number): FoldedLookupResult {
+    const rawCountByNormKey = new Map<string, number>();
+    if (parentIds.length === 0 || foldedKeys.length === 0 || perKeyLimit <= 0) return { rows: [], rawCountByNormKey, rawTotal: 0 };
+    const parentSet = new Set(parentIds.map(p => p ?? ROOTS));
+    const wanted = new Set(foldedKeys);
+    const stmt = this.#db.prepare<LinkCandidate, [string, number]>(
+      `select nk.key, a.id, a.parent_id, a.path, a.name, a.type, a.system
+       from name_key nk
+       join atom a on a.id = nk.id
+       where nk.word = 0 and nk.key = ?1
+       order by nk.id asc
+       limit ?2`,
+    );
+    const out: LinkCandidate[] = [];
+    const seenNorm = new Set<string>();
+    let rawTotal = 0;
+    for (const fk of foldedKeys) {
+      const normKey = normalizeNameSep(fk);
+      if (seenNorm.has(normKey)) continue;
+      seenNorm.add(normKey);
+      const rows = stmt.all(normKey, perKeyLimit);
+      rawCountByNormKey.set(normKey, rows.length);
+      rawTotal += rows.length;
+      for (const r of rows) {
+        if (!parentSet.has(r.parent_id ?? ROOTS)) continue;
+        const rf = fold(r.name);
+        if (wanted.has(rf)) out.push({ ...r, key: rf });
+      }
+    }
+    out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { rows: out, rawCountByNormKey, rawTotal };
+  }
+
+  #atomsByFoldedKeysSync(foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): FoldedLookupResult {
+    const rawCountByNormKey = new Map<string, number>();
+    if (foldedKeys.length === 0 || perKeyLimit <= 0 || totalLimit <= 0) return { rows: [], rawCountByNormKey, rawTotal: 0 };
+    const wanted = new Set(foldedKeys);
+    const stmt = this.#db.prepare<LinkCandidate, [string, number]>(
+      `select nk.key, a.id, a.parent_id, a.path, a.name, a.type, a.system
+       from name_key nk
+       join atom a on a.id = nk.id
+       where nk.word = 0 and nk.key = ?1
+       order by nk.id asc
+       limit ?2`,
+    );
+    const out: LinkCandidate[] = [];
+    const seenNorm = new Set<string>();
+    let rawTotal = 0;
+    for (const fk of foldedKeys) {
+      const normKey = normalizeNameSep(fk);
+      if (seenNorm.has(normKey)) continue;
+      seenNorm.add(normKey);
+      const left = totalLimit - rawTotal;
+      if (left <= 0) break;
+      const rows = stmt.all(normKey, Math.min(perKeyLimit, left));
+      rawCountByNormKey.set(normKey, rows.length);
+      rawTotal += rows.length;
+      for (const r of rows) {
+        const rf = fold(r.name);
+        if (wanted.has(rf)) out.push({ ...r, key: rf });
+      }
+    }
+    return { rows: out, rawCountByNormKey, rawTotal };
+  }
+
+  #childrenPlacesBoundedSync(parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): FolderScanResult {
+    const overflowedParents = new Set<Id | null>();
+    if (parentIds.length === 0 || perParentLimit <= 0 || totalLimit <= 0) {
+      return { rows: [], overflowedParents, hitTotalLimit: false };
+    }
+    const stmt = this.#db.prepare<Place, [string, number]>(
+      `select id, parent_id, path, name, type, system
+       from atom
+       where coalesce(parent_id, '') = ?1
+       order by name asc
+       limit ?2`,
+    );
+    const out: Place[] = [];
+    const seen = new Set<string>();
+    let hitTotalLimit = false;
+    for (let i = 0; i < parentIds.length; i++) {
+      const p = parentIds[i]!;
+      const parentKey = p ?? ROOTS;
+      if (seen.has(parentKey)) continue;
+      seen.add(parentKey);
+      const remaining = totalLimit - out.length;
+      if (remaining <= 0) {
+        hitTotalLimit = true;
+        for (let j = i; j < parentIds.length; j++) {
+          const rp = parentIds[j]!;
+          const rk = rp ?? ROOTS;
+          if (!seen.has(rk) || j === i) overflowedParents.add(rp);
+        }
+        break;
+      }
+      const ask = Math.min(perParentLimit, remaining) + 1;
+      const rows = stmt.all(parentKey, ask);
+      if (rows.length > perParentLimit) {
+        overflowedParents.add(p);
+        continue;
+      }
+      if (rows.length > remaining) {
+        hitTotalLimit = true;
+        for (let j = i; j < parentIds.length; j++) {
+          const rp = parentIds[j]!;
+          const rk = rp ?? ROOTS;
+          if (!seen.has(rk) || j === i) overflowedParents.add(rp);
+        }
+        break;
+      }
+      for (const r of rows) out.push(r);
+    }
+    return { rows: out, overflowedParents, hitTotalLimit };
+  }
+
+  #applyEdgeDiffSync(diff: EdgeDiff): void {
+    const delE = diff.deleteEdges;
+    const insE = diff.insertEdges;
+    const delP = diff.deletePending;
+    const insP = diff.insertPending;
+    if (
+      (delE === undefined || delE.length === 0) &&
+      (insE === undefined || insE.length === 0) &&
+      (delP === undefined || delP.length === 0) &&
+      (insP === undefined || insP.length === 0)
+    ) {
+      return;
+    }
+    if (delE && delE.length > 0) {
+      const stmt = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = ?2 and anchor_key = ?3 and to_id = ?4`);
+      for (const e of delE) stmt.run(diff.fromId, e.kind, e.anchor_key, e.to_id);
+    }
+    if (delP && delP.length > 0) {
+      const stmt = this.#db.prepare(`delete from atom_link_pending where from_id = ?1 and key = ?2`);
+      for (const k of delP) stmt.run(diff.fromId, k);
+    }
+    if (insE && insE.length > 0) {
+      const dropLink = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
+      const put = this.#db.prepare(
+        `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, ?2, ?3, ?4, ?5) on conflict do nothing`,
+      );
+      for (const e of insE) {
+        if (e.kind === "link") dropLink.run(diff.fromId, e.anchor_key);
+        put.run(diff.fromId, e.kind, e.anchor_key, e.to_id, e.weight ?? 1.0);
+      }
+    }
+    if (insP && insP.length > 0) {
+      const put = this.#db.prepare(`insert into atom_link_pending (from_id, key) values (?1, ?2) on conflict do nothing`);
+      for (const k of insP) put.run(diff.fromId, k);
+    }
+  }
+
+  #applyBulkEdgeOpsSync(ops: BulkEdgeOps): void {
+    const delE = ops.deleteEdges;
+    const insE = ops.insertEdges;
+    const delP = ops.deletePending;
+    const insP = ops.insertPending;
+    if (
+      (delE === undefined || delE.length === 0) &&
+      (insE === undefined || insE.length === 0) &&
+      (delP === undefined || delP.length === 0) &&
+      (insP === undefined || insP.length === 0)
+    ) {
+      return;
+    }
+    if (delE && delE.length > 0) {
+      const stmt = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = ?2 and anchor_key = ?3 and to_id = ?4`);
+      for (const e of delE) stmt.run(e.from_id, e.kind, e.anchor_key, e.to_id);
+    }
+    if (delP && delP.length > 0) {
+      const stmt = this.#db.prepare(`delete from atom_link_pending where from_id = ?1 and key = ?2`);
+      for (const p of delP) stmt.run(p.from_id, p.key);
+    }
+    if (insE && insE.length > 0) {
+      const dropLink = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
+      const put = this.#db.prepare(
+        `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, ?2, ?3, ?4, ?5) on conflict do nothing`,
+      );
+      for (const e of insE) {
+        if (e.kind === "link") dropLink.run(e.from_id, e.anchor_key);
+        put.run(e.from_id, e.kind, e.anchor_key, e.to_id, e.weight ?? 1.0);
+      }
+    }
+    if (insP && insP.length > 0) {
+      const put = this.#db.prepare(`insert into atom_link_pending (from_id, key) values (?1, ?2) on conflict do nothing`);
+      for (const p of insP) put.run(p.from_id, p.key);
+    }
   }
 
   #deleteBinEntrySync(binId: Id, ownerId: Id | null, nowMs: number): boolean {
@@ -4574,6 +4981,16 @@ export class SqliteKernel implements Kernel {
       binAtoms: binId => this.#readOp(ctx, () => this.#binAtomsSync(binId)),
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
+      edgesFrom: (fromIds, kind) => this.#readOp(ctx, () => this.#edgesFromSync(fromIds, kind)),
+      pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
+      pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
+      binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
+      placesByUrn: urns => this.#readOp(ctx, () => this.#placesByUrnSync(urns)),
+      childrenByExactNames: pairs => this.#readOp(ctx, () => this.#childrenByExactNamesSync(pairs)),
+      unindexedIds: () => this.#readOp(ctx, () => this.#unindexedIdsSync()),
+      childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit)),
+      atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit)),
+      childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
@@ -4638,6 +5055,16 @@ export class SqliteKernel implements Kernel {
       binAtoms: binId => this.#readOp(ctx, () => this.#binAtomsSync(binId)),
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
+      edgesFrom: (fromIds, kind) => this.#readOp(ctx, () => this.#edgesFromSync(fromIds, kind)),
+      pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
+      pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
+      binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
+      placesByUrn: urns => this.#readOp(ctx, () => this.#placesByUrnSync(urns)),
+      childrenByExactNames: pairs => this.#readOp(ctx, () => this.#childrenByExactNamesSync(pairs)),
+      unindexedIds: () => this.#readOp(ctx, () => this.#unindexedIdsSync()),
+      childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, () => this.#childrenByFoldedKeysSync(parentIds, foldedKeys, perKeyLimit)),
+      atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, () => this.#atomsByFoldedKeysSync(foldedKeys, perKeyLimit, totalLimit)),
+      childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, () => this.#childrenPlacesBoundedSync(parentIds, perParentLimit, totalLimit)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
@@ -4664,6 +5091,8 @@ export class SqliteKernel implements Kernel {
       transferBinToAdmin: removedUserId => this.#writeOp(ctx, () => this.#transferBinToAdminSync(removedUserId)),
       clearUserDraftsAndOpened: userId => this.#writeOp(ctx, () => this.#clearUserDraftsAndOpenedSync(userId)),
       insertBulkSubtree: input => this.#writeOp(ctx, ws => this.#insertBulkSubtreeSync(ws, input)),
+      applyEdgeDiff: diff => this.#writeOp(ctx, () => this.#applyEdgeDiffSync(diff)),
+      applyBulkEdgeOps: ops => this.#writeOp(ctx, () => this.#applyBulkEdgeOpsSync(ops)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };

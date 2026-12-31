@@ -356,6 +356,26 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.subtreeBelow)).not.toContain("TEMP B-TREE");
     expect(plan(STATEMENTS.subtreeNewestChange)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
     expect(plan(STATEMENTS.subtreeNewestChange)).not.toContain("TEMP B-TREE");
+    // GR1–GR3 (Format 18): edge, pending, wake, bin_link, name_key, placesByUrn, and childrenByExactNames use indexes with zero full-table SCANs.
+    for (const sql of [
+      `select from_id, kind, anchor_key, to_id, weight from atom_edge where from_id = ?1 and kind = ?2`,
+      `select from_id, anchor_key from atom_edge where to_id = ?1 and kind = 'link'`,
+      `select from_id, key from atom_link_pending where from_id = ?1`,
+      `delete from link_wake where atom_id = ?1`,
+      `select bin_id, from_id, key, to_id from bin_link where bin_id = ?1`,
+      `select nk.key, a.id from name_key nk join atom a on a.id = nk.id where nk.word = 0 and nk.key = ?1 order by nk.id asc limit ?2`,
+      `select id, parent_id, path, name, type, system, urn from atom where urn in (select value from json_each(?1))`,
+      `select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2`,
+      `select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 order by name asc limit ?2`,
+    ]) {
+      const steps = (db.query(`explain query plan ${sql}`).all() as { detail: string }[]).map(step => step.detail);
+      expect(steps.filter(s => s.startsWith("SCAN") && !s.includes("json_each"))).toEqual([]);
+    }
+    expect(plan(`select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 order by name asc limit ?2`)).toContain("atom_ix_sibling");
+    expect(plan(`select id, parent_id, path, name, type, system, urn from atom where urn in (select value from json_each(?1))`)).toContain("atom_ix_urn_one");
+    expect(plan(`select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2`)).toContain("atom_ix_sibling");
+    expect(plan(`select from_id, anchor_key from atom_edge where to_id = ?1 and kind = 'link'`)).toContain("atom_edge_ix_to");
+    expect(plan(`delete from link_wake where atom_id = ?1`)).toContain("link_wake_ix_atom");
     db.close(true);
   });
 
@@ -1800,6 +1820,7 @@ describe("kernel: store", () => {
       15: "971d224907c5f3a02c1efad6895f4476c601ef3b490c40c329ceba1f8dc00d74",
       16: "289a8021eab9de4ca661a89be9e7e6a6166c86601f9ba8aae359d5683b0bf3b1",
       17: "47de2dfa2a7628ee8373862c1950658bc277d819eae7aa8d767b63d245394bb1",
+      18: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -3484,7 +3505,7 @@ describe("kernel: store", () => {
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-16.sqlite", import.meta.url)), upFile);
     expect(formatOf(upFile)).toBe(16);
     const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
-    expect(upKernel.pragma("user_version")).toBe(17);
+    expect(upKernel.pragma("user_version")).toBe(18);
     const beforeUpRows = await upKernel.children(null, { limit: 50 });
     expect(beforeUpRows.atoms.length).toBeGreaterThan(0);
     for (const a of beforeUpRows.atoms) {
@@ -3590,13 +3611,15 @@ describe("kernel: store", () => {
         cdb.close(true);
       }
 
-      // 3. link_wake, atom_edge (from/to), and atom_link_pending removed on permanent delete in the same transaction.
+      // 3. Format 18 delete order: link_wake, outgoing edges, and pending rows removed; incoming `'link'` demoted to `atom_link_pending`; incoming `'ref'`/`'trigger'` deleted.
       const wakeTarget = await k.create({ parent_id: folder.id, doc: { name: "Wake", type: "atom", text: "hi" } }, "alice");
       const rw = new Database(file);
       rw.query("insert into link_wake (key, atom_id, by, after_from_id) values ('k1', ?1, 'alice', '')").run(wakeTarget.id);
       rw.query("insert into link_wake (key, atom_id, by, after_from_id) values ('k2', ?1, 'alice', '')").run(note.id);
       rw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'plan', ?2, 1.0)").run(wakeTarget.id, note.id);
       rw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'wake', ?2, 1.0)").run(note.id, wakeTarget.id);
+      rw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'ref', '', ?2, 1.0)").run(note.id, wakeTarget.id);
+      rw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'trigger', '', ?2, 1.0)").run(note.id, wakeTarget.id);
       rw.query("insert into atom_link_pending (from_id, key) values (?1, 'missing')").run(wakeTarget.id);
       rw.close(true);
       await k.remove(wakeTarget.id, "alice");
@@ -3606,6 +3629,7 @@ describe("kernel: store", () => {
         expect((checkWake.query("select count(*) as n from link_wake where atom_id = ?1").get(note.id) as { n: number }).n).toBe(1);
         expect((checkWake.query("select count(*) as n from atom_edge where from_id = ?1 or to_id = ?1").get(wakeTarget.id) as { n: number }).n).toBe(0);
         expect((checkWake.query("select count(*) as n from atom_link_pending where from_id = ?1").get(wakeTarget.id) as { n: number }).n).toBe(0);
+        expect(checkWake.query("select from_id, key from atom_link_pending where from_id = ?1").all(note.id)).toEqual([{ from_id: note.id, key: "wake" }]);
       } finally {
         checkWake.close(true);
       }
@@ -3726,5 +3750,18 @@ describe("kernel: store", () => {
     } finally {
       await k.close();
     }
+  });
+
+  test("GR1–GR3 Format 18 upgrade from format-17.sqlite and ST12 refusal for Format-17 Atom", async () => {
+    const upFile = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-17.sqlite", import.meta.url)), upFile);
+    expect(formatOf(upFile)).toBe(17);
+    const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upKernel.pragma("user_version")).toBe(18);
+    expect((await upKernel.children(null, { limit: 50 })).atoms.length).toBeGreaterThan(0);
+    await upKernel.close();
+
+    const f17Plan: Plan = { format: 17, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 17)) };
+    expect(() => openStore(upFile, { plan: f17Plan })).toThrow("store.too_new");
   });
 });
