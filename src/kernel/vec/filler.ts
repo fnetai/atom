@@ -1,28 +1,36 @@
 // SM6, SM7, SM8b, SM8c, SM9, SM10, SM12, DI14: background vector filler worker.
 //
 // - Event-driven via `kernel.onVecQueued()` (never fires while meaning is off; zero `onCommit`
-//   or `onTypeChange` listeners attached).
+//   or `onTypeChange` listeners attached). When `quietMs > 0`, saves only ensure a single timer at
+//   `now + quietMs` (keeping an earlier one) with zero `vecMeta`/`vecClaimQueue`/`vecNextWakeAt`
+//   queries per save.
 // - Zero polling timers when idle on SQLite (`DI14`). PostgreSQL keeps one slow look per ~60 s
 //   (with jitter) ONLY while a model is known to be set, to pick up dead-replica leases and notice
 //   `vec_gen`/off changes made by another replica.
-// - Checks `kernel.vecReadEligible()` right before extracting/sending any text (returns live `gen`
-//   and `enabled` in the same read so off on another replica halts sends immediately).
+// - Claims ONE note at a time and checks `kernel.vecReadEligible([atomId])` right before EACH
+//   embedder request (returns live `gen`, `enabled`, and eligibility in one read so deletes,
+//   kept-out moves, or off on another replica halt further sends immediately). Long multi-batch
+//   notes renew their claim lease mid-way via `vecFailQueue`; failed renewal means saved anew.
 // - Reuses existing same-`gen` vectors by `(kind, input_hash)` before calling the embedder, and
 //   keeps `chunk_no` stable as a name (not an order), assigning the lowest free integer to new
 //   passages so inserting a paragraph at the top embeds 1 passage and writes 1 row.
+// - Loads/syncs the RAM `VectorIndex` BEFORE probing (so questions answer even when the embedder
+//   is down) and syncs periodically during the fill so `ready` grows while `total` stays put.
 // - Bad notes vs embedder down: `PROBE_SENTENCE`-gated bisection; server/transport/5xx/timeout
-//   trips a global exponential backoff breaker with 0 text strikes; `dim`/`probe_vec` mismatch
-//   stops in `"model_changed"` (no backoff loop, no `gen` bump); refused passages take strikes
-//   (keyed by hash, zero raw text retained), and a note with all passages refused stays parked in
-//   `vec_queue` with `retry_at = now + 24 h` (reset automatically by the next save).
+//   trips a global exponential backoff breaker with 0 text strikes and triggers re-probe on
+//   recovery (also re-probing every ~1 h); `dim`/`probe_vec` mismatch stops in `"model_changed"`
+//   (no backoff loop, no `gen` bump); partial refusal caches valid vectors across retries so only
+//   refused passages retry; all-refused note clears its strikes and parks in `vec_queue`
+//   (`retry_at = now + 24 h`, retried cleanly after 24 h or reset on next save).
 // - Queue-filling backfill runs to completion first (`"preparing"` with no numbers while
 //   `fillAfter !== null`), then `status()` reports `total = max(ready, ready + pending)` + `parked`
-//   from `vecQueueCounts()` cached for `statsCacheMs` (default 5 s).
+//   from `vecQueueCounts()` cached for `statsCacheMs` (default 5 s). Once a generation's first
+//   fill finishes, `"on"` stays latched across single quiet saves.
 
 import type { Id } from "../../../contract/model";
 import type { Kernel } from "../kernel";
 import { cutPassages, PASSAGE_TEXT_BYTES_MAX, type PassageKind } from "../passages";
-import { cutUtf8, MARKDOWN_FILE_TYPE_URN, projectFieldsText } from "../text";
+import { cutUtf8, isMarkdownAtomType, projectFieldsText } from "../text";
 import {
   bytesToHex,
   VEC_BACKFILL_BATCH,
@@ -40,7 +48,7 @@ import {
 import { embedBatchBisected } from "./bisect";
 import { embedOnce, FILLER_TIMEOUT_MS, type EmbedderEndpoint, type EmbedderError } from "./embedder";
 import { EmbedQueueError, FairEmbedQueue } from "./embed-queue";
-import { applyModelPrefix, PROBE_SENTENCE, resolveModelSpec, type ResolvedModel } from "./models";
+import { PROBE_SENTENCE, resolveModelSpec, type ResolvedModel } from "./models";
 import { isProbeMatch, packQuantizedVec, PROBE_MIN_COSINE, quantizeInt8 } from "./quantize";
 import { VecSync, type VecSyncState } from "./sync";
 
@@ -90,14 +98,18 @@ export interface VecFillerOptions {
   readonly queue?: FairEmbedQueue;
   readonly quietMs?: number;
   readonly leaseMs?: number;
-  readonly claimBatchSize?: number;
   readonly embedBatchSize?: number;
   readonly embedTimeoutMs?: number;
   readonly backfillBatchSize?: number;
   readonly drainBatchSize?: number;
+  /** Optional fixed rest between notes (when omitted, rests proportionally to embed duration). */
   readonly noteRestMs?: number;
-  readonly noteRestBusyMs?: number;
+  readonly noteRestRatio?: number;
+  readonly noteRestBusyRatio?: number;
+  readonly maxNoteRestMs?: number;
   readonly backfillRestMs?: number;
+  /** Interval for syncing the RAM index during a fill so `ready` grows steadily (default `3_000 ms`). */
+  readonly syncDuringFillIntervalMs?: number;
   /** PostgreSQL-only slow look period in ms (default `60_000`; ignored on SQLite). */
   readonly pgSlowPollMs?: number;
   readonly pgSlowPollJitter?: number;
@@ -108,23 +120,28 @@ export interface VecFillerOptions {
   readonly refusalRetryMs?: number;
   readonly statsCacheMs?: number;
   readonly probeOnStart?: boolean;
+  /** Maximum age of a successful `probe_vec` check before re-probing (default `3_600_000 ms` = 1 h). */
+  readonly probeMaxAgeMs?: number;
   readonly now?: () => number;
   readonly random?: () => number;
   readonly onStatusChange?: (status: VecFillerStatus) => void;
 }
 
 const MAX_STRIKE_ENTRIES = 10_000;
-const DEFAULT_CLAIM_BATCH = 8;
+const MAX_RETRY_VEC_ENTRIES = 1_000;
 const DEFAULT_EMBED_BATCH = 16;
-const DEFAULT_NOTE_REST_MS = 50;
-const DEFAULT_NOTE_REST_BUSY_MS = 250;
+const DEFAULT_NOTE_REST_RATIO = 0.25;
+const DEFAULT_NOTE_REST_BUSY_RATIO = 0.5;
+const DEFAULT_MAX_NOTE_REST_MS = 2_000;
 const DEFAULT_BACKFILL_REST_MS = 20;
+const DEFAULT_SYNC_DURING_FILL_MS = 3_000;
 const DEFAULT_PG_SLOW_POLL_MS = 60_000;
 const DEFAULT_PG_SLOW_POLL_JITTER = 0.15;
 const DEFAULT_BASE_BACKOFF_MS = 2_000;
 const DEFAULT_MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_STRIKES = 3;
 const DEFAULT_STATS_CACHE_MS = 5_000;
+const DEFAULT_PROBE_MAX_AGE_MS = 60 * 60 * 1_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** Computes a deterministic 32-byte SHA-256 digest of UTF-8 text. */
@@ -169,7 +186,7 @@ function readFieldValue(doc: Record<string, unknown>, parts: readonly string[]):
 export function extractAtomChunks(atom: VecEligibleAtom, resolved: Pick<ResolvedModel, "docPrefix">): ChunkCandidate[] {
   const out: ChunkCandidate[] = [];
   const seenKeys = new Set<string>();
-  const isMarkdown = atom.urn === MARKDOWN_FILE_TYPE_URN;
+  const isMarkdown = isMarkdownAtomType(atom.type);
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
 
   for (const path of atom.paths) {
@@ -357,14 +374,15 @@ export class VecFiller {
   readonly queue: FairEmbedQueue;
   readonly quietMs: number;
   readonly leaseMs: number;
-  readonly claimBatchSize: number;
   readonly embedBatchSize: number;
   readonly embedTimeoutMs: number;
   readonly backfillBatchSize: number;
   readonly drainBatchSize: number;
-  readonly noteRestMs: number;
-  readonly noteRestBusyMs: number;
+  readonly noteRestRatio: number;
+  readonly noteRestBusyRatio: number;
+  readonly maxNoteRestMs: number;
   readonly backfillRestMs: number;
+  readonly syncDuringFillIntervalMs: number;
   readonly pgSlowPollMs: number;
   readonly pgSlowPollJitter: number;
   readonly baseBackoffMs: number;
@@ -374,7 +392,9 @@ export class VecFiller {
   readonly refusalRetryMs: number;
   readonly statsCacheMs: number;
   readonly probeOnStart: boolean;
+  readonly probeMaxAgeMs: number;
 
+  readonly #noteRestMsOverride: number | undefined;
   readonly #endpoint: () => EmbedderEndpoint | null;
   readonly #now: () => number;
   readonly #random: () => number;
@@ -392,8 +412,11 @@ export class VecFiller {
   #activeGen: number | null = null;
   #knownModelOn = false;
   #probeCheckedForGen: number | null = null;
+  #lastProbeAtMs: number | null = null;
   #drainedUpToGen = -1;
+  #firstFillDoneForGen = -1;
   #fillAfterActive = false;
+  #lastFillSyncAtMs = -Infinity;
 
   #state: VecFillerState = "off";
   #ramExceeded = false;
@@ -406,6 +429,8 @@ export class VecFiller {
 
   // Bounded strike map keyed by `${kind}:${inputHashHex}` — zero raw text retained.
   readonly #strikes = new Map<string, number>();
+  // Bounded cache of good vectors across refusal retries for one `(atomId, token)` — zero raw text retained.
+  readonly #retryVecs = new Map<string, VecRowInput>();
 
   #cachedCounts: VecQueueCounts = { pending: 0, parked: 0 };
   #cachedCountsAt = -Infinity;
@@ -418,14 +443,16 @@ export class VecFiller {
     this.queue = options.queue ?? new FairEmbedQueue({ now: options.now });
     this.quietMs = Math.max(0, Math.floor(options.quietMs ?? VEC_QUIET_MS));
     this.leaseMs = Math.max(1, Math.floor(options.leaseMs ?? VEC_CLAIM_LEASE_MS));
-    this.claimBatchSize = Math.max(1, options.claimBatchSize ?? DEFAULT_CLAIM_BATCH);
     this.embedBatchSize = Math.max(1, options.embedBatchSize ?? DEFAULT_EMBED_BATCH);
     this.embedTimeoutMs = Math.max(1, options.embedTimeoutMs ?? FILLER_TIMEOUT_MS);
     this.backfillBatchSize = Math.min(Math.max(1, options.backfillBatchSize ?? VEC_BACKFILL_BATCH), VEC_BACKFILL_BATCH);
     this.drainBatchSize = Math.min(Math.max(1, options.drainBatchSize ?? VEC_DRAIN_LIMIT), VEC_DRAIN_LIMIT);
-    this.noteRestMs = Math.max(0, options.noteRestMs ?? DEFAULT_NOTE_REST_MS);
-    this.noteRestBusyMs = Math.max(0, options.noteRestBusyMs ?? DEFAULT_NOTE_REST_BUSY_MS);
+    this.#noteRestMsOverride = options.noteRestMs === undefined ? undefined : Math.max(0, options.noteRestMs);
+    this.noteRestRatio = Math.max(0, options.noteRestRatio ?? DEFAULT_NOTE_REST_RATIO);
+    this.noteRestBusyRatio = Math.max(0, options.noteRestBusyRatio ?? DEFAULT_NOTE_REST_BUSY_RATIO);
+    this.maxNoteRestMs = Math.max(0, options.maxNoteRestMs ?? DEFAULT_MAX_NOTE_REST_MS);
     this.backfillRestMs = Math.max(0, options.backfillRestMs ?? DEFAULT_BACKFILL_REST_MS);
+    this.syncDuringFillIntervalMs = Math.max(0, options.syncDuringFillIntervalMs ?? DEFAULT_SYNC_DURING_FILL_MS);
     this.pgSlowPollMs = Math.max(0, options.pgSlowPollMs ?? DEFAULT_PG_SLOW_POLL_MS);
     this.pgSlowPollJitter = Math.max(0, Math.min(0.5, options.pgSlowPollJitter ?? DEFAULT_PG_SLOW_POLL_JITTER));
     this.baseBackoffMs = Math.max(1, options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS);
@@ -435,6 +462,7 @@ export class VecFiller {
     this.refusalRetryMs = Math.max(0, options.refusalRetryMs ?? this.baseBackoffMs);
     this.statsCacheMs = Math.max(0, options.statsCacheMs ?? DEFAULT_STATS_CACHE_MS);
     this.probeOnStart = options.probeOnStart ?? true;
+    this.probeMaxAgeMs = Math.max(1, options.probeMaxAgeMs ?? DEFAULT_PROBE_MAX_AGE_MS);
     this.#now = options.now ?? Date.now;
     this.#random = options.random ?? Math.random;
     this.#onStatusChange = options.onStatusChange;
@@ -456,11 +484,26 @@ export class VecFiller {
   start(): void {
     if (this.#closed || this.#running) return;
     this.#running = true;
-    this.#unsubQueued = this.kernel.onVecQueued(() => this.wake());
+    this.#unsubQueued = this.kernel.onVecQueued(() => this.#onQueued());
     this.wake();
   }
 
-  /** Coalesces bursts of commits into a single loop run (zero per-commit `vecNextWakeAt` queries). */
+  /**
+   * Handles post-commit `onVecQueued`: when `quietMs > 0`, ONLY ensures a single timer exists at
+   * `<= now + quietMs` (keeping an earlier timer) with zero store queries per save. When
+   * `quietMs === 0`, wakes immediately so zero-quiet callers/tests process due work right away.
+   */
+  #onQueued(): void {
+    if (this.#closed || !this.#running || this.#ramExceeded) return;
+    if (this.#modelChangedGen !== null && this.#modelChangedGen === this.#activeGen) return;
+    if (this.quietMs === 0) {
+      this.wake();
+      return;
+    }
+    this.#scheduleAt(this.#now() + this.quietMs);
+  }
+
+  /** Immediately runs (or re-runs) the worker loop (used on start, model change, and timer fire). */
   wake(): void {
     if (this.#closed || !this.#running || this.#ramExceeded) return;
     this.#clearTimer();
@@ -477,11 +520,13 @@ export class VecFiller {
   }
 
   /**
-   * Called after `vecSetModel(model)` (or external config change). Turning off aborts in-flight
-   * HTTP immediately, clears RAM, clears any timer, and drains old generations in bounded batches.
+   * Called after `vecSetModel(model)` (or external config change). Resets `#ramExceeded` so a
+   * smaller model can recover after `"oom"`. Turning off aborts in-flight HTTP immediately, clears
+   * RAM, clears any timer, and drains old generations in bounded batches.
    */
   notifyModelChanged(model: VecModelState | null): void {
     if (this.#closed) return;
+    this.#ramExceeded = false;
     this.#cachedCountsAt = -Infinity;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
@@ -489,7 +534,11 @@ export class VecFiller {
     this.#breakerUntilMs = 0;
     this.#modelChangedGen = null;
     this.#probeCheckedForGen = null;
+    this.#lastProbeAtMs = null;
+    this.#firstFillDoneForGen = -1;
+    this.#lastFillSyncAtMs = -Infinity;
     this.#strikes.clear();
+    this.#retryVecs.clear();
     if (model === null) {
       this.#knownModelOn = false;
       this.#fillAfterActive = false;
@@ -512,6 +561,7 @@ export class VecFiller {
     if (exceeded) {
       this.#clearTimer();
       this.#abortInFlight();
+      this.#retryVecs.clear();
       this.sync.markOom(this.#activeGen ?? 0);
       this.#setState("oom");
     } else if (this.#running && !this.#closed) {
@@ -538,6 +588,7 @@ export class VecFiller {
     }
     this.#clearTimer();
     this.#abortInFlight();
+    this.#retryVecs.clear();
     while (this.#loopPromise !== null) {
       await this.#loopPromise;
     }
@@ -548,11 +599,13 @@ export class VecFiller {
    * - While `fillAfter !== null`: `"preparing"` with `ready: null, total: null` (no estimates).
    * - Once `fillAfter === null`: reads `vecQueueCounts()` at most once per `statsCacheMs` (default 5 s)
    *   and returns `total = max(ready, ready + pending)` plus `parked`.
+   * - Once the generation's first fill finishes, `"on"` stays latched across single quiet saves.
    */
   async status(nowMs = this.#now()): Promise<VecFillerStatus> {
     const syncStatus = this.sync.status();
+    const gen = this.#activeGen ?? syncStatus.gen;
     const base = {
-      gen: this.#activeGen ?? syncStatus.gen,
+      gen,
       byteSize: syncStatus.byteSize,
       maxBytes: syncStatus.maxBytes,
       lastErrorKind: this.#lastErrorKind,
@@ -572,7 +625,8 @@ export class VecFiller {
     }
     const ready = syncStatus.internedAtoms;
     const total = Math.max(ready, ready + this.#cachedCounts.pending);
-    const derived: VecFillerState = this.#cachedCounts.pending > 0 ? "preparing" : "on";
+    const derived: VecFillerState =
+      this.#firstFillDoneForGen === gen ? "on" : this.#cachedCounts.pending > 0 ? "preparing" : "on";
     return { state: derived, ready, total, parked: this.#cachedCounts.parked, ...base };
   }
 
@@ -645,9 +699,27 @@ export class VecFiller {
     return next;
   }
 
+  #saveRetryVec(atomId: Id, token: string, inputKey: string, row: VecRowInput): void {
+    const key = `${atomId}:${token}:${inputKey}`;
+    if (!this.#retryVecs.has(key) && this.#retryVecs.size >= MAX_RETRY_VEC_ENTRIES) {
+      const oldest = this.#retryVecs.keys().next().value;
+      if (oldest !== undefined) this.#retryVecs.delete(oldest);
+    }
+    this.#retryVecs.set(key, row);
+  }
+
+  #clearRetryVecsFor(atomId: Id, token: string): void {
+    const prefix = `${atomId}:${token}:`;
+    for (const key of this.#retryVecs.keys()) {
+      if (key.startsWith(prefix)) this.#retryVecs.delete(key);
+    }
+  }
+
   #tripBreaker(err: EmbedderError, now: number): number {
     this.#lastErrorKind = err.kind;
     this.#lastErrorStatus = err.status ?? null;
+    // Always re-probe after an outage before embedding again (catches silently updated models).
+    this.#probeCheckedForGen = null;
     const exp = Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** Math.min(this.#breakerStreak, 6));
     this.#breakerStreak++;
     const waitMs = err.retryAfterMs !== undefined ? Math.max(exp, err.retryAfterMs) : exp;
@@ -664,8 +736,22 @@ export class VecFiller {
     this.#lastErrorKind = reason;
     this.#lastErrorStatus = null;
     this.#clearTimer();
+    this.#retryVecs.clear();
     this.sync.markModelChanged(gen);
     this.#setState("model_changed");
+  }
+
+  async #maybeSyncDuringFill(now: number, force = false): Promise<"ok" | "stop_oom" | "stop_model_changed" | "stop_off" | "unavailable"> {
+    if (!force && now - this.#lastFillSyncAtMs < this.syncDuringFillIntervalMs) return "ok";
+    const res = await this.sync.sync();
+    this.#lastFillSyncAtMs = this.#now();
+    if (res.ok) {
+      if (res.state === "off") return "stop_off";
+      return "ok";
+    }
+    if (res.state === "oom") return "stop_oom";
+    if (res.state === "model_changed") return "stop_model_changed";
+    return "unavailable";
   }
 
   async #runLoop(): Promise<void> {
@@ -693,6 +779,7 @@ export class VecFiller {
       this.#fillAfterActive = false;
       this.#activeGen = meta.gen;
       this.#clearTimer();
+      this.#retryVecs.clear();
       this.sync.clear();
       if (meta.gen > 0 && this.#drainedUpToGen < meta.gen) {
         const drain = await this.kernel.vecDrainOldGen(meta.gen, this.drainBatchSize);
@@ -714,8 +801,12 @@ export class VecFiller {
     if (this.#activeGen !== meta.gen) {
       this.#activeGen = meta.gen;
       this.#probeCheckedForGen = null;
+      this.#lastProbeAtMs = null;
+      this.#firstFillDoneForGen = -1;
+      this.#lastFillSyncAtMs = -Infinity;
       this.#breakerStreak = 0;
       this.#breakerUntilMs = 0;
+      this.#retryVecs.clear();
       if (this.#modelChangedGen !== null && this.#modelChangedGen !== meta.gen) {
         this.#modelChangedGen = null;
       }
@@ -725,6 +816,34 @@ export class VecFiller {
       this.#clearTimer();
       this.#setState("model_changed");
       return "stop";
+    }
+
+    // Load / sync RAM index BEFORE probing so questions answer even if the embedder is down.
+    if (this.sync.index === null || this.sync.index.gen !== meta.gen || this.sync.index.dim !== meta.model.dim) {
+      const preSync = await this.#maybeSyncDuringFill(this.#now(), true);
+      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      if (preSync === "stop_off") {
+        this.#knownModelOn = false;
+        this.#fillAfterActive = false;
+        this.#clearTimer();
+        this.#setState("off");
+        return "stop";
+      }
+      if (preSync === "stop_oom") {
+        this.#ramExceeded = true;
+        this.#clearTimer();
+        this.#setState("oom");
+        return "stop";
+      }
+      if (preSync === "stop_model_changed") {
+        this.#enterModelChanged(meta.gen, "probe_mismatch");
+        return "stop";
+      }
+      if (preSync === "unavailable") {
+        this.#setState("unavailable");
+        this.#scheduleNextIdle(this.#now(), meta.gen, this.sync.retryAtMs);
+        return "stop";
+      }
     }
 
     const now = this.#now();
@@ -741,8 +860,9 @@ export class VecFiller {
       return "stop";
     }
 
-    // Optional startup/new-gen probe_vec cosine drift check (unreachable never bumps gen).
-    if (this.probeOnStart && this.#probeCheckedForGen !== meta.gen) {
+    // Probe at start, after outage breaker reset, and when older than `probeMaxAgeMs` (~1 h).
+    const probeStale = this.#lastProbeAtMs === null || this.#now() - this.#lastProbeAtMs >= this.probeMaxAgeMs;
+    if (this.probeOnStart && (this.#probeCheckedForGen !== meta.gen || probeStale)) {
       const probe = await checkProbeVec(baseEndpoint, meta.model, {
         timeoutMs: this.embedTimeoutMs,
         signal,
@@ -758,6 +878,7 @@ export class VecFiller {
         return "stop";
       }
       this.#probeCheckedForGen = meta.gen;
+      this.#lastProbeAtMs = this.#now();
     }
 
     // Drain any old-generation rows (bounded <= 2,000 rows/tx).
@@ -776,7 +897,7 @@ export class VecFiller {
     // Fresh saves still embed ahead of older backfilled notes via `updated_at DESC, atom_id ASC`.
     if (meta.fillAfter !== null) {
       this.#fillAfterActive = true;
-      this.#setState("preparing");
+      if (this.#firstFillDoneForGen !== meta.gen) this.#setState("preparing");
       const bf = await this.kernel.vecAdvanceBackfill(this.backfillBatchSize);
       if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
       this.#fillAfterActive = !bf.done;
@@ -789,31 +910,19 @@ export class VecFiller {
       this.#fillAfterActive = false;
     }
 
-    // Priority 2: fresh saves and due retries from `vec_queue`.
+    // Priority 2: claim ONE note at a time so deletes / kept-out moves / off on another replica
+    // never leave additional claimed notes headed to the embedder.
     const claimed = await this.kernel.vecClaimQueue({
       nowMs: this.#now(),
       quietMs: this.quietMs,
       leaseMs: this.leaseMs,
-      limit: this.claimBatchSize,
+      limit: 1,
     });
     if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
 
     if (claimed.length > 0) {
-      this.#setState("preparing");
-      // Authoritative eligibility + live `gen`/`enabled` check in ONE read before any text leaves the kernel.
-      const eligible = await this.kernel.vecReadEligible(claimed.map(c => c.atomId));
-      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
-      if (!eligible.enabled) {
-        this.#knownModelOn = false;
-        this.#fillAfterActive = false;
-        this.sync.clear();
-        this.#clearTimer();
-        this.#setState("off");
-        return "stop";
-      }
-      if (eligible.gen !== meta.gen) {
-        return "continue";
-      }
+      const item = claimed[0]!;
+      if (this.#firstFillDoneForGen !== meta.gen) this.#setState("preparing");
 
       const resolved = resolveModelSpec(meta.model.model_id);
       const endpoint: EmbedderEndpoint = {
@@ -823,94 +932,106 @@ export class VecFiller {
       };
       const expectedBytes = meta.model.dim + 4;
 
-      const eligibleIds = [...eligible.atoms.keys()];
-      const existingByAtom =
-        eligibleIds.length > 0 ? await this.kernel.vecReadAtomRows(eligibleIds, meta.gen) : new Map<Id, VecRowRecord[]>();
-      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      const embedStart = this.#now();
+      const outcome = await this.#processAtom(
+        item.atomId,
+        item.token,
+        item.retryAt,
+        meta.gen,
+        expectedBytes,
+        resolved,
+        endpoint,
+        signal,
+      );
+      const embedElapsed = Math.max(0, this.#now() - embedStart);
 
-      for (let i = 0; i < claimed.length; i++) {
-        if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
-        const item = claimed[i]!;
-        const atom = eligible.atoms.get(item.atomId);
-
-        if (atom === undefined) {
-          // Kept-out / deleted / non-searchable: clean stale vectors + queue entry without touching the embedder.
-          await this.kernel.vecWriteAtom({ atomId: item.atomId, gen: meta.gen, token: item.token, rows: [] });
-          continue;
-        }
-
-        const outcome = await this.#processAtom(
-          item.atomId,
-          item.token,
-          atom,
-          existingByAtom.get(item.atomId) ?? [],
-          meta.gen,
-          expectedBytes,
-          resolved,
-          endpoint,
-          signal,
-        );
-
-        if (outcome === "stop_off") {
-          this.#knownModelOn = false;
-          this.#fillAfterActive = false;
-          this.sync.clear();
-          this.#clearTimer();
-          this.#setState("off");
-          return "stop";
-        }
-        if (outcome === "stop_gen") {
-          return "continue";
-        }
-        if (outcome === "stop_model_changed") {
-          this.#enterModelChanged(meta.gen, "dim_mismatch");
-          return "stop";
-        }
-        if (outcome === "breaker") {
-          const retryAt = this.#breakerUntilMs;
-          // Release remaining claimed items back to the queue with zero strikes.
-          for (let j = i + 1; j < claimed.length; j++) {
-            const rest = claimed[j]!;
-            await this.kernel.vecFailQueue(rest.atomId, rest.token, retryAt);
-          }
-          this.#scheduleNextIdle(this.#now(), meta.gen, retryAt);
-          return "stop";
-        }
-        if (outcome === "aborted") {
-          return "stop";
-        }
-
-        // Rest between notes so interactive traffic on the same machine stays responsive.
-        const restMs = this.queue.waitingCount > 0 ? this.noteRestBusyMs : this.noteRestMs;
-        if (restMs > 0) {
-          const ok = await sleepAbortable(restMs, signal);
-          if (!ok) return "stop";
-        }
-      }
-
-      // Immediately check for more due queue work.
-      return "continue";
-    }
-
-    // Queue has no due work and backfill is finished: keep RAM index caught up (bounded retries).
-    const syncRes = await this.sync.sync();
-    if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
-    if (!syncRes.ok) {
-      if (syncRes.state === "model_changed") {
-        this.#enterModelChanged(meta.gen, "probe_mismatch");
+      if (outcome === "stop_off") {
+        this.#knownModelOn = false;
+        this.#fillAfterActive = false;
+        this.#clearTimer();
+        this.#retryVecs.clear();
+        this.sync.clear();
+        this.#setState("off");
         return "stop";
       }
-      if (syncRes.state === "oom") {
+      if (outcome === "stop_gen") {
+        return "continue";
+      }
+      if (outcome === "stop_model_changed") {
+        this.#enterModelChanged(meta.gen, "dim_mismatch");
+        return "stop";
+      }
+      if (outcome === "breaker") {
+        this.#scheduleNextIdle(this.#now(), meta.gen, this.#breakerUntilMs);
+        return "stop";
+      }
+      if (outcome === "aborted") {
+        return "stop";
+      }
+
+      // Periodically sync the RAM index during fill so `ready` grows steadily and search works live.
+      const midSync = await this.#maybeSyncDuringFill(this.#now(), false);
+      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      if (midSync === "stop_oom") {
         this.#ramExceeded = true;
         this.#clearTimer();
         this.#setState("oom");
         return "stop";
       }
-      if (syncRes.state === "unavailable") {
-        this.#setState("unavailable");
-        this.#scheduleNextIdle(this.#now(), meta.gen, syncRes.retryAtMs);
+      if (midSync === "stop_model_changed") {
+        this.#enterModelChanged(meta.gen, "probe_mismatch");
         return "stop";
       }
+      if (midSync === "stop_off") {
+        this.#knownModelOn = false;
+        this.#fillAfterActive = false;
+        this.#clearTimer();
+        this.sync.clear();
+        this.#setState("off");
+        return "stop";
+      }
+
+      // Proportional rest between notes (say 25 % of embed time, 50 % when interactive waiting).
+      const restMs =
+        this.#noteRestMsOverride !== undefined
+          ? this.#noteRestMsOverride
+          : Math.min(
+              this.maxNoteRestMs,
+              Math.round(embedElapsed * (this.queue.waitingCount > 0 ? this.noteRestBusyRatio : this.noteRestRatio)),
+            );
+      if (restMs > 0) {
+        const ok = await sleepAbortable(restMs, signal);
+        if (!ok) return "stop";
+      }
+
+      return "continue";
+    }
+
+    // Queue has no due work and backfill is finished: final RAM index sync.
+    const finalSync = await this.#maybeSyncDuringFill(this.#now(), true);
+    if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+    if (finalSync === "stop_model_changed") {
+      this.#enterModelChanged(meta.gen, "probe_mismatch");
+      return "stop";
+    }
+    if (finalSync === "stop_oom") {
+      this.#ramExceeded = true;
+      this.#clearTimer();
+      this.#setState("oom");
+      return "stop";
+    }
+    if (finalSync === "stop_off") {
+      this.#knownModelOn = false;
+      this.#fillAfterActive = false;
+      this.#clearTimer();
+      this.sync.clear();
+      this.#setState("off");
+      return "stop";
+    }
+    if (finalSync === "unavailable") {
+      this.#setState("unavailable");
+      this.#scheduleNextIdle(this.#now(), meta.gen, this.sync.retryAtMs);
+      return "stop";
     }
 
     const afterNow = this.#now();
@@ -918,8 +1039,12 @@ export class VecFiller {
     if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
 
     if (nextWake === null) {
+      this.#firstFillDoneForGen = meta.gen;
       this.#lastErrorKind = null;
       this.#lastErrorStatus = null;
+      this.#setState("on");
+    } else if (this.#firstFillDoneForGen === meta.gen) {
+      // Keep "on" latched across single quiet saves once this generation's first fill finished.
       this.#setState("on");
     } else {
       this.#setState("preparing");
@@ -947,24 +1072,81 @@ export class VecFiller {
   async #processAtom(
     atomId: Id,
     token: string,
-    atom: VecEligibleAtom,
-    existingRows: readonly VecRowRecord[],
+    initialRetryAt: number,
     gen: number,
     expectedBytes: number,
     resolved: ResolvedModel,
     endpoint: EmbedderEndpoint,
     signal: AbortSignal,
   ): Promise<"ok" | "stop_off" | "stop_gen" | "stop_model_changed" | "breaker" | "aborted"> {
+    // Authoritative eligibility + live `gen`/`enabled` check BEFORE extracting or sending any text.
+    const initialCheck = await this.kernel.vecReadEligible([atomId]);
+    if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+    if (!initialCheck.enabled) return "stop_off";
+    if (initialCheck.gen !== gen) return "stop_gen";
+    const atom = initialCheck.atoms.get(atomId);
+    if (atom === undefined) {
+      this.#clearRetryVecsFor(atomId, token);
+      await this.kernel.vecWriteAtom({ atomId, gen, token, rows: [] });
+      return "ok";
+    }
+
+    const existingByAtom = await this.kernel.vecReadAtomRows([atomId], gen);
+    if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
     const candidates = extractAtomChunks(atom, resolved);
-    const { reused, missing } = assignChunkNosAndReuse(candidates, existingRows, gen, expectedBytes);
+    const { reused, missing } = assignChunkNosAndReuse(candidates, existingByAtom.get(atomId) ?? [], gen, expectedBytes);
 
     const readyRows: VecRowInput[] = reused.slice();
-    let hasUnquarantinedRefusal = false;
+    const toEmbed: (ChunkCandidate & { readonly chunkNo: number })[] = [];
+    for (const m of missing) {
+      const cached = this.#retryVecs.get(`${atomId}:${token}:${m.inputKey}`);
+      if (cached !== undefined && cached.vec.byteLength === expectedBytes) {
+        readyRows.push({
+          ...cached,
+          chunkNo: m.chunkNo,
+          startU16: m.startU16,
+          endU16: m.endU16,
+          headingU16: m.headingU16,
+        });
+        continue;
+      }
+      if ((this.#strikes.get(m.inputKey) ?? 0) < this.maxStrikes) {
+        toEmbed.push(m);
+      }
+    }
 
-    const toEmbed = missing.filter(m => (this.#strikes.get(m.inputKey) ?? 0) < this.maxStrikes);
+    let hasUnquarantinedRefusal = false;
+    let claimRetryAt = initialRetryAt;
 
     for (let offset = 0; offset < toEmbed.length; offset += this.embedBatchSize) {
       if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+
+      // Re-check live gen + eligibility right before EVERY batch of a long note so deletes,
+      // kept-out moves, or switch-off on another replica stop further sends immediately.
+      if (offset > 0) {
+        const check = await this.kernel.vecReadEligible([atomId]);
+        if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+        if (!check.enabled) return "stop_off";
+        if (check.gen !== gen) return "stop_gen";
+        if (!check.atoms.has(atomId)) {
+          this.#clearRetryVecsFor(atomId, token);
+          await this.kernel.vecWriteAtom({ atomId, gen, token, rows: [] });
+          return "ok";
+        }
+        // Renew the lease mid-way on a long note; failed renewal means it was saved anew: skip.
+        const now = this.#now();
+        if (now >= claimRetryAt - Math.floor(this.leaseMs / 2)) {
+          const nextRetryAt = now + this.leaseMs;
+          const renewed = await this.kernel.vecFailQueue(atomId, token, nextRetryAt);
+          if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+          if (!renewed) {
+            this.#clearRetryVecsFor(atomId, token);
+            return "ok";
+          }
+          claimRetryAt = nextRetryAt;
+        }
+      }
+
       const batch = toEmbed.slice(offset, offset + this.embedBatchSize);
       const texts = batch.map(b => b.embeddedInput);
 
@@ -1009,7 +1191,7 @@ export class VecFiller {
         const vec = batchRes.vectors[i];
         if (vec === null || vec === undefined) continue;
         const packed = packQuantizedVec(quantizeInt8(vec));
-        readyRows.push({
+        const row: VecRowInput = {
           chunkNo: item.chunkNo,
           kind: item.kind,
           pathKey: item.pathKey,
@@ -1019,7 +1201,10 @@ export class VecFiller {
           vec: packed,
           contentHash: item.contentHash,
           inputHash: item.inputHash,
-        });
+        };
+        readyRows.push(row);
+        // Cache good vectors across partial-refusal retries so only refused passages are re-sent.
+        this.#saveRetryVec(atomId, token, item.inputKey, row);
       }
 
       if (batchRes.serverFault !== null) {
@@ -1030,15 +1215,17 @@ export class VecFiller {
       }
     }
 
-    // If any refused passage still has strikes left, keep the row in `vec_queue` to retry it.
+    // If any refused passage still has strikes left, keep the row in `vec_queue` to retry only it.
     if (hasUnquarantinedRefusal) {
       await this.kernel.vecFailQueue(atomId, token, this.#now() + this.refusalRetryMs);
       return "ok";
     }
 
-    // All passages refused/quarantined (nothing valid to write): park in `vec_queue` for 24 h.
-    // A new save resets `attempts = 0, retry_at = 0` automatically.
+    // All passages refused/quarantined (nothing valid to write): clear strikes so the note gets a
+    // fresh try after 24 h (or on the next save), and park it in `vec_queue`.
     if (candidates.length > 0 && readyRows.length === 0) {
+      for (const c of candidates) this.#strikes.delete(c.inputKey);
+      this.#clearRetryVecsFor(atomId, token);
       await this.kernel.vecFailQueue(atomId, token, this.#now() + this.parkMs);
       return "ok";
     }
@@ -1055,6 +1242,7 @@ export class VecFiller {
       token,
       rows: readyRows,
     });
+    this.#clearRetryVecsFor(atomId, token);
     if (!written.ok) {
       if (written.reason === "off") return "stop_off";
       if (written.reason === "gen_mismatch") return "stop_gen";

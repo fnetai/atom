@@ -825,4 +825,467 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect((await kernel.vecReadAtomRows([n1.id], gen)).size).toBe(0);
     expect((await kernel.vecReadAtomRows([n2.id], gen)).size).toBe(0);
   });
+
+  test("real atom.file.markdown strips frontmatter, extracts queries: and headings without fake urn", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    // Register the built-in markdown file TYPE atom (real markdown notes themselves have urn: null).
+    const types = (await kernel.byUrn("types"))!;
+    await kernel.create({
+      parent_id: types.id,
+      urn: "type/atom.file.markdown",
+      doc: {
+        name: "atom.file.markdown",
+        type: "atom.type",
+        paths: [{ name: "text", type: "string", search: true }],
+      },
+    });
+
+    const { gen } = await kernel.vecSetModel(makeModel());
+    const mdText = [
+      "---",
+      "owner: ada",
+      "queries:",
+      '  - "how to restore backups?"',
+      "---",
+      "",
+      "# Restore Guide",
+      "",
+      "Keep weekly encrypted snapshots offline and verify them monthly.",
+    ].join("\n");
+    const md = await kernel.create({
+      parent_id: null,
+      doc: { name: "restore.md", type: "atom.file.markdown", text: mdText },
+    });
+    backdateQueue(md.id, Date.now() - 10_000);
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    const rows = (await kernel.vecReadAtomRows([md.id], gen)).get(md.id) ?? [];
+    expect(rows.some(r => r.kind === "question")).toBe(true);
+    expect(rows.some(r => r.kind === "passage")).toBe(true);
+    const sentTexts = server.calls.flat();
+    expect(sentTexts.some(t => t.includes("owner: ada"))).toBe(false);
+    expect(sentTexts.some(t => t.includes("how to restore backups?"))).toBe(true);
+    expect(sentTexts.some(t => t.includes("Restore Guide"))).toBe(true);
+  });
+
+  test("RAM index loads before probe when embedder is down and syncs during fill", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    await kernel.vecSetModel(makeModel());
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const n = await createNote(kernel, `fill-${i}`, `Fill progress body number ${i}.`);
+      backdateQueue(n.id, Date.now() - 10_000);
+      ids.push(n.id);
+    }
+
+    const snapshots: { state: string | undefined; ready: number | null; total: number | null }[] = [];
+    let fillerRef: VecFiller | null = null;
+    server.onRequest = async inputs => {
+      if (inputs.some(t => t.includes("Fill progress body")) && fillerRef !== null) {
+        const s = await fillerRef.status();
+        snapshots.push({ state: fillerRef.sync.index?.state, ready: s.ready, total: s.total });
+      }
+      return null;
+    };
+
+    const filler1 = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      statsCacheMs: 0,
+      probeOnStart: false,
+      syncDuringFillIntervalMs: 0,
+    });
+    fillerRef = filler1;
+    cleanups.push(() => filler1.close());
+    filler1.start();
+    await filler1.idle();
+
+    // At least one snapshot taken mid-fill must already show ready > 0 and index state "ready".
+    expect(snapshots.some(s => s.state === "ready" && (s.ready ?? 0) > 0)).toBe(true);
+    await filler1.close();
+
+    // Now simulate restart while embedder is DOWN: index must still load BEFORE probe fails!
+    server.onRequest = null;
+    server.mode = "down_503";
+    const filler2 = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: true,
+    });
+    cleanups.push(() => filler2.close());
+    filler2.start();
+    await filler2.idle();
+
+    expect(filler2.state).toBe("unavailable");
+    expect(filler2.sync.index?.state).toBe("ready");
+    expect(filler2.sync.index?.stats().internedAtoms).toBe(6);
+  });
+
+  test("removes during open request stop sending remaining notes and remaining batches; failed renewal skips", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    await kernel.vecSetModel(makeModel());
+    const notes: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const n = await createNote(kernel, `gone-${i}`, `Will be deleted ${i}.`);
+      backdateQueue(n.id, Date.now() - 10_000);
+      notes.push(n.id);
+    }
+
+    const entered = makeDeferred();
+    const release = makeDeferred();
+    let intercepted = false;
+    server.onRequest = async inputs => {
+      if (!intercepted && inputs.some(t => t.includes("Will be deleted"))) {
+        intercepted = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return null;
+    };
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      embedBatchSize: 1,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+
+    await entered.promise;
+    for (const id of notes) await kernel.remove(id);
+    release.resolve();
+    await filler.idle();
+
+    expect(server.calls.length).toBe(1);
+
+    // Long 2-batch note removed while batch 1 is open: batch 2 must never leave!
+    server.calls.length = 0;
+    const p1 = `First big batch text. ${"Alpha words repeated carefully. ".repeat(35)}`;
+    const p2 = `Second big batch text. ${"Beta words repeated carefully. ".repeat(35)}`;
+    const longNote = await createNote(kernel, "long-delete", `${p1}\n\n${p2}`);
+    backdateQueue(longNote.id, Date.now() - 10_000);
+
+    const enteredLong = makeDeferred();
+    const releaseLong = makeDeferred();
+    let interceptedLong = false;
+    server.onRequest = async inputs => {
+      if (!interceptedLong && inputs.some(t => t.includes("First big batch"))) {
+        interceptedLong = true;
+        enteredLong.resolve();
+        await releaseLong.promise;
+      }
+      return null;
+    };
+
+    filler.wake();
+    await enteredLong.promise;
+    await kernel.remove(longNote.id);
+    releaseLong.resolve();
+    await filler.idle();
+
+    expect(server.calls.length).toBe(1);
+    await filler.close();
+
+    // Long 2-batch note whose claim lease renewal returns false mid-way: batch 2 must not be sent.
+    server.calls.length = 0;
+    const { rawDb } = makeBackdatedDb(file);
+    const renewNote = await createNote(kernel, "long-renew", `${p1}\n\n${p2}`);
+    let nowMs = Date.now();
+    backdateQueue(renewNote.id, nowMs - 10_000);
+    const renewFiller = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      leaseMs: 1_000,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      embedBatchSize: 1,
+      probeOnStart: false,
+      now: () => nowMs,
+    });
+    cleanups.push(() => renewFiller.close());
+    const origFail = kernel.vecFailQueue.bind(kernel);
+    let renewAttempted = false;
+    (kernel as unknown as { vecFailQueue: typeof origFail }).vecFailQueue = async () => {
+      renewAttempted = true;
+      // Simulate the note having been replaced/removed while batch 1 was running.
+      rawDb.query(`delete from vec_queue where atom_id = ?1`).run(renewNote.id);
+      return false;
+    };
+    server.onRequest = async inputs => {
+      if (inputs.some(t => t.includes("First big batch"))) {
+        nowMs += 600; // past leaseMs / 2 so batch 2 triggers renewal
+      }
+      return null;
+    };
+    try {
+      renewFiller.start();
+      await renewFiller.idle();
+      expect(renewAttempted).toBe(true);
+      expect(server.calls.length).toBe(1);
+    } finally {
+      (kernel as unknown as { vecFailQueue: typeof origFail }).vecFailQueue = origFail;
+    }
+  });
+
+  test("20 non-due saves run zero vecMeta, vecClaimQueue, or vecNextWakeAt queries", async () => {
+    const { kernel, server } = await setupStore();
+
+    await kernel.vecSetModel(makeModel());
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 5_000,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    let metaCalls = 0;
+    let claimCalls = 0;
+    let nextWakeCalls = 0;
+    const origMeta = kernel.vecMeta.bind(kernel);
+    const origClaim = kernel.vecClaimQueue.bind(kernel);
+    const origNextWake = kernel.vecNextWakeAt.bind(kernel);
+    (kernel as unknown as { vecMeta: typeof origMeta }).vecMeta = async () => {
+      metaCalls++;
+      return origMeta();
+    };
+    (kernel as unknown as { vecClaimQueue: typeof origClaim }).vecClaimQueue = async opts => {
+      claimCalls++;
+      return origClaim(opts);
+    };
+    (kernel as unknown as { vecNextWakeAt: typeof origNextWake }).vecNextWakeAt = async (...args) => {
+      nextWakeCalls++;
+      return origNextWake(...args);
+    };
+
+    try {
+      for (let i = 0; i < 20; i++) {
+        await createNote(kernel, `quiet-${i}`, `Quiet note ${i}.`);
+      }
+      await filler.idle();
+      expect(metaCalls).toBe(0);
+      expect(claimCalls).toBe(0);
+      expect(nextWakeCalls).toBe(0);
+      expect(filler.hasTimer).toBe(true);
+    } finally {
+      (kernel as unknown as { vecMeta: typeof origMeta }).vecMeta = origMeta;
+      (kernel as unknown as { vecClaimQueue: typeof origClaim }).vecClaimQueue = origClaim;
+      (kernel as unknown as { vecNextWakeAt: typeof origNextWake }).vecNextWakeAt = origNextWake;
+    }
+  });
+
+  test("parked note clears its strikes and embeds after 24 h when embedder accepts it", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue, getQueueRow } = makeBackdatedDb(file);
+
+    const { gen } = await kernel.vecSetModel(makeModel());
+    const bad = await createNote(kernel, "park-retry", "POISON recovered text");
+    let nowMs = Date.now();
+    backdateQueue(bad.id, nowMs - 10_000);
+
+    server.mode = "refuse_match";
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      refusalRetryMs: 100,
+      maxStrikes: 3,
+      probeOnStart: false,
+      now: () => nowMs,
+    });
+    cleanups.push(() => filler.close());
+
+    for (let i = 0; i < 3; i++) {
+      filler.start();
+      await filler.idle();
+      nowMs += 200;
+      filler.wake();
+    }
+    await filler.idle();
+    expect((await kernel.vecQueueCounts(nowMs)).parked).toBe(1);
+
+    // 25 h later the embedder accepts the text -> note must embed cleanly!
+    server.mode = "ok";
+    server.calls.length = 0;
+    nowMs += VEC_PARK_MS + 60 * 60 * 1_000;
+    filler.wake();
+    await filler.idle();
+
+    expect(server.calls.length).toBeGreaterThanOrEqual(1);
+    expect((await kernel.vecReadAtomRows([bad.id], gen)).get(bad.id)?.length).toBe(1);
+    expect(getQueueRow(bad.id)).toBeNull();
+  });
+
+  test("notifyModelChanged resets ramExceeded so a smaller model runs", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    const { gen } = await kernel.vecSetModel(makeModel());
+    const n = await createNote(kernel, "after-oom", "Embed me after switching model.");
+    backdateQueue(n.id, Date.now() - 10_000);
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    filler.setMemoryExceeded(true);
+    expect(filler.state).toBe("oom");
+
+    filler.notifyModelChanged(makeModel());
+    await filler.idle();
+    expect(filler.state).toBe("on");
+    expect((await kernel.vecReadAtomRows([n.id], gen)).get(n.id)?.length).toBe(1);
+  });
+
+  test("re-probes after outage breaker and after probeMaxAgeMs", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    let nowMs = Date.now();
+    await kernel.vecSetModel(makeModel());
+    const n1 = await createNote(kernel, "probe-1", "First note before outage.");
+    backdateQueue(n1.id, nowMs - 10_000);
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 5_000,
+      probeOnStart: true,
+      now: () => nowMs,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+    const countProbes = () => server.calls.filter(b => b.includes(PROBE_SENTENCE)).length;
+    expect(countProbes()).toBe(1);
+
+    // Outage opens breaker -> recovery must re-probe!
+    server.mode = "down_503";
+    const n2 = await createNote(kernel, "probe-2", "Second note during outage.");
+    backdateQueue(n2.id, nowMs - 10_000);
+    filler.wake();
+    await filler.idle();
+    expect(filler.state).toBe("unavailable");
+
+    server.mode = "ok";
+    nowMs += 10_000;
+    const probesBeforeRecovery = countProbes();
+    filler.wake();
+    await filler.idle();
+    expect(countProbes()).toBeGreaterThan(probesBeforeRecovery);
+
+    // After 1 h elapsed -> next note must re-probe!
+    nowMs += 60 * 60 * 1_000 + 1_000;
+    const n3 = await createNote(kernel, "probe-3", "Third note after an hour.");
+    backdateQueue(n3.id, nowMs - 10_000);
+    const probesBeforeHour = countProbes();
+    filler.wake();
+    await filler.idle();
+    expect(countProbes()).toBeGreaterThan(probesBeforeHour);
+  });
+
+  test("partial refusal keeps good vectors without re-embedding; state latches on after first fill", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    const { gen } = await kernel.vecSetModel(makeModel());
+    const longGood = "Healthy passage body text with plenty of words to remain a distinct chunk. ".repeat(15);
+    const longBad = `POISON bad chunk text. ${"Bad words repeated carefully. ".repeat(18)}`;
+    const mixed = await createNote(kernel, "mixed-cache", `${longGood}\n\n${longBad}`);
+    let nowMs = Date.now();
+    backdateQueue(mixed.id, nowMs - 10_000);
+
+    server.mode = "refuse_match";
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      refusalRetryMs: 100,
+      maxStrikes: 3,
+      probeOnStart: false,
+      now: () => nowMs,
+    });
+    cleanups.push(() => filler.close());
+
+    for (let i = 0; i < 3; i++) {
+      filler.start();
+      await filler.idle();
+      nowMs += 200;
+      filler.wake();
+    }
+    await filler.idle();
+
+    const rows = (await kernel.vecReadAtomRows([mixed.id], gen)).get(mixed.id) ?? [];
+    expect(rows.length).toBe(1);
+    // Good chunk was embedded ONLY ONCE (single-item bisection calls are NOT counted as multi-item retries of good chunk):
+    const goodOnlyCalls = server.calls.filter(b => b.length === 1 && b[0]!.includes("Healthy passage") && !b[0]!.includes("POISON"));
+    expect(goodOnlyCalls.length).toBe(1);
+
+    // 8b: latch "on" after first fill completes -> a single quiet save does NOT flip status back to "preparing".
+    server.mode = "ok";
+    const fillerLatch = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 5_000,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+      now: () => nowMs,
+    });
+    cleanups.push(() => fillerLatch.close());
+    fillerLatch.start();
+    await fillerLatch.idle();
+    expect(fillerLatch.state).toBe("on");
+
+    await createNote(kernel, "single-save", "Just one tiny edit.");
+    await fillerLatch.idle();
+    expect(fillerLatch.state).toBe("on");
+    expect((await fillerLatch.status(nowMs)).state).toBe("on");
+  });
 });
