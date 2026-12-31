@@ -6,7 +6,7 @@ import { buildCorpus, ORACLE_HIDDEN_ATOMS, SIGN_IN_CANARY } from "./corpus";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
 import { runEval } from "./run";
-import { PRIMARY_SLICES } from "./types";
+import { HOLDOUT_SLICES, PRIMARY_SLICES } from "./types";
 
 const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
 
@@ -44,7 +44,7 @@ describe("find-eval dataset invariants (#235)", () => {
     for (const q of EVAL_QUERIES) {
       expect(queryIds.has(q.id)).toBe(false);
       queryIds.add(q.id);
-      expect(PRIMARY_SLICES.includes(q.slice)).toBe(q.blocking);
+      expect(PRIMARY_SLICES.includes(q.slice) || HOLDOUT_SLICES.includes(q.slice)).toBe(q.blocking);
       const targets = Object.keys(q.relevance);
       expect(targets.length).toBeGreaterThan(0);
       for (const target of targets) {
@@ -68,6 +68,8 @@ describe("find-eval dataset invariants (#235)", () => {
     expect(ranking.length).toBe(24);
     expect(rankingDev.length).toBe(16);
     expect(rankingHoldout.length).toBe(8);
+    expect(EVAL_QUERIES.filter(q => q.slice === "typo_holdout").length).toBe(8);
+    expect(EVAL_QUERIES.filter(q => q.slice === "stemming_holdout").length).toBe(8);
   });
 });
 
@@ -117,6 +119,8 @@ describe("find-eval runner (#235)", () => {
     expect(report.privacy.checks.find(c => c.name === "ranking_hidden_invariance")?.ok).toBe(true);
     expect(report.rankingDev.queries).toBe(16);
     expect(report.rankingHoldout.queries).toBe(8);
+    expect(report.typoHoldout.queries).toBe(8);
+    expect(report.stemmingHoldout.queries).toBe(8);
 
     const overall = report.english.overall;
     expect(overall.queries).toBeGreaterThanOrEqual(100);

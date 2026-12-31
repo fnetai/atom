@@ -14,6 +14,8 @@ export type EvalSlice =
   | "graph"
   | "files"
   | "ranking"
+  | "typo_holdout"
+  | "stemming_holdout"
   | "multilingual";
 
 /** Blocking English-first slices evaluated by every Find PR. */
@@ -30,6 +32,9 @@ export const PRIMARY_SLICES: readonly EvalSlice[] = [
   "files",
   "ranking",
 ];
+
+/** Frozen holdout slices reported separately without altering `overall_english` baseline sums. */
+export const HOLDOUT_SLICES: readonly EvalSlice[] = ["typo_holdout", "stemming_holdout"];
 
 /** Non-blocking regression slice ("do not make existing behavior worse"). */
 export const NON_BLOCKING_SLICES: readonly EvalSlice[] = ["multilingual"];
@@ -190,6 +195,8 @@ export interface EvalReport {
   /** SR16: frozen `ranking` slice split into 2/3 dev and 1/3 holdout reported separately. */
   rankingDev: SliceMetrics;
   rankingHoldout: SliceMetrics;
+  typoHoldout: SliceMetrics;
+  stemmingHoldout: SliceMetrics;
   multilingual: SliceMetrics;
   privacy: PrivacyGateReport;
   scale: ScaleMetrics | null;

@@ -1186,6 +1186,8 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         firstIn,
         rankingDev: agg.rankingDev,
         rankingHoldout: agg.rankingHoldout,
+        typoHoldout: agg.typoHoldout,
+        stemmingHoldout: agg.stemmingHoldout,
         multilingual: agg.multilingual,
         privacy,
         scale: scaleMetrics,
@@ -1218,6 +1220,8 @@ function printSummary(report: EvalReport): void {
   console.log("-".repeat(108));
   console.log(`${fmtRow(report.rankingDev)}  (SR16 dev 2/3)`);
   console.log(`${fmtRow(report.rankingHoldout)}  (SR16 holdout 1/3)`);
+  console.log(`${fmtRow(report.typoHoldout)}  (E1 frozen holdout)`);
+  console.log(`${fmtRow(report.stemmingHoldout)}  (E2 frozen holdout)`);
   console.log(`${fmtRow(report.firstIn)}  (SR13 two-part)`);
   console.log(`${fmtRow(report.multilingual)}  (non-blocking)`);
   console.log("");
@@ -1285,6 +1289,8 @@ if (import.meta.main) {
         firstIn: report.firstIn,
         rankingDev: report.rankingDev,
         rankingHoldout: report.rankingHoldout,
+        typoHoldout: report.typoHoldout,
+        stemmingHoldout: report.stemmingHoldout,
         multilingual: report.multilingual,
         privacy: report.privacy,
         scale: report.scale,
