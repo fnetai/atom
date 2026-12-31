@@ -18,7 +18,7 @@ export const LINK_KEY_MAX_BYTES = 255;
 const DEST_RAW_MAX = 4096;
 
 /** Pre-`fold` UTF-16 length guard so quadratic Unicode NFC cannot run on adversarial combining-mark runs. */
-const TARGET_PREFOLD_MAX = 1024;
+const TARGET_PREFOLD_MAX = 512;
 
 export type ParsedLinkKind = "wiki" | "markdown";
 
@@ -359,8 +359,8 @@ function isBlockStart(text: string, lineStart: number, backtickCache: MonotonicC
     }
     return false;
   }
-  // Thematic break (`---`, `***`, `___` with optional spaces/tabs).
-  if (c === 45 || c === 42 || c === 95) {
+  // Thematic break (`---`, `***`, `___`) or setext heading underline (`===`, `---`) with optional spaces/tabs.
+  if (c === 45 || c === 42 || c === 95 || c === 61) {
     let q = p;
     let count = 0;
     while (q < len) {
@@ -374,7 +374,7 @@ function isBlockStart(text: string, lineStart: number, backtickCache: MonotonicC
       }
       q++;
     }
-    if (count >= 3) return true;
+    if (count >= 3 || (c === 61 && count >= 1)) return true;
   }
   // Unordered list item (`-`, `+`, `*` followed by space/tab).
   if ((c === 45 || c === 43 || c === 42) && p + 1 < len) {
@@ -440,9 +440,35 @@ interface BacktickIndex {
   paraEnd: number;
 }
 
+/** Checks whether the line starting at `lineStart` is an ATX heading (1..6 `#` followed by space/tab/EOL). */
+function isAtxHeadingStart(text: string, pos: number, steps: StepCounter): boolean {
+  const len = text.length;
+  if (pos >= len || text.charCodeAt(pos) !== 35) return false;
+  let n = 0;
+  while (pos + n < len && text.charCodeAt(pos + n) === 35 && n <= 6) {
+    n++;
+    steps.count++;
+  }
+  if (n > 6) return false;
+  const next = pos + n < len ? text.charCodeAt(pos + n) : 10;
+  return next === 32 || next === 9 || next === 10 || next === 13;
+}
+
 /** Finds the end offset of the current CommonMark paragraph (stops at a blank line or interrupting block). */
 function findParagraphEnd(text: string, start: number, backtickCache: MonotonicCache, steps: StepCounter): number {
   let pos = start;
+  const nl0 = countedIndexOf(text, "\n", pos, steps);
+  if (nl0 >= 0) {
+    // An ATX heading ends at its own line end so code spans inside it cannot cross onto the next line.
+    let h = pos;
+    let sp = 0;
+    while (h < text.length && text.charCodeAt(h) === 32 && sp < 3) {
+      h++;
+      sp++;
+      steps.count++;
+    }
+    if (isAtxHeadingStart(text, h, steps)) return nl0;
+  }
   while (pos < text.length) {
     steps.count++;
     const nl = countedIndexOf(text, "\n", pos, steps);
@@ -694,6 +720,7 @@ export function parseLinksCounted(
 
   let i = skipFrontmatter(text, truncated, steps);
   let lineStart = true;
+  let inHeadingLine = false;
   let paraIdx: BacktickIndex = { byLen: new Map(), cursor: new Map(), paraEnd: -1 };
   let cachedParaEnd = -1;
   const line: LineParenTable = { lineStart: i, lineEnd: -1, matches: new Map(), built: false };
@@ -781,26 +808,32 @@ export function parseLinksCounted(
             paraIdx = { byLen: new Map(), cursor: new Map(), paraEnd: -1 };
             bracketStack.length = 0;
             lineStart = true;
+            inHeadingLine = false;
             continue;
           }
         }
       }
+      inHeadingLine = isAtxHeadingStart(text, lead, steps);
       lineStart = false;
     }
 
     const c = text.charCodeAt(i);
     if (c === 10) {
       lineStart = true;
-      // Clear bracket stack on blank lines or interrupting blocks so hard-wrapped labels `[a\nb](c.md)` stay linked.
-      if (isBlockStart(text, i + 1, caches.backtick, steps)) {
+      // Clear bracket stack when a heading line ends, or when the next line is blank or starts a block.
+      if (inHeadingLine || isBlockStart(text, i + 1, caches.backtick, steps)) {
         bracketStack.length = 0;
       }
+      inHeadingLine = false;
       i++;
       continue;
     }
     if (c === 92 && i + 1 < text.length) {
-      i += 2;
-      continue;
+      const nc = text.charCodeAt(i + 1);
+      if (nc !== 10 && nc !== 13) {
+        i += 2;
+        continue;
+      }
     }
     if (c === 96) {
       let ticks = 0;

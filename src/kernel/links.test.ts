@@ -228,6 +228,9 @@ describe("GR1–GR3: pure link parser", () => {
       "fence",
       "```",
       "[[AfterFence]]",
+      "a \\\n```\n[c](e.md)\n```",
+      "# [wrapped\nlabel](w.md)",
+      "a\n===\n[afterSetext](s.md)",
     ].join("\n");
     expect(parseLinks(md)).toEqual([
       { key: "plan.md", target: "Plan.md", isPath: false, kind: "markdown" },
@@ -236,6 +239,7 @@ describe("GR1–GR3: pure link parser", () => {
       { key: "afterquote", target: "AfterQuote", isPath: false, kind: "wiki" },
       { key: "afterlist", target: "AfterList", isPath: false, kind: "wiki" },
       { key: "afterfence", target: "AfterFence", isPath: false, kind: "wiki" },
+      { key: "s.md", target: "s.md", isPath: false, kind: "markdown" },
     ]);
   });
 
@@ -376,11 +380,15 @@ describe("GR1–GR3: pure link parser", () => {
       ">",
       "`",
       "\\`",
+      "\\\n",
+      "\\\n```\n[c](e.md)\n```",
       "\n",
       "\n\n",
       "\n# h\n",
+      "\n# [wrapped\nlabel](w.md)\n",
       "\n> q\n",
       "\n- x\n",
+      "\n===\n",
       "a",
       "b",
       " ",
