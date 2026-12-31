@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { again } from "../address";
 import {
   TOO_MANY_SORT_SENTENCE,
+  contentState,
   draftIds,
   ensureFolderLoaded,
   enterFolder,
@@ -331,6 +332,8 @@ export function AtomsExplorer() {
   // Ensure content pane loads the chosen atom when entering Explorer or switching back to it.
   useEffect(() => {
     if (displayAtom !== null) {
+      const cur = contentState.peek();
+      if (cur.kind === "failed" && cur.atom.id === displayAtom.id) return;
       scheduleExplorerContent(displayAtom, false);
     }
   }, [displayAtom?.id]);

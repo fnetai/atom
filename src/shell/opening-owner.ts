@@ -409,6 +409,9 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
     active !== null &&
     active.atomId !== event.atomId &&
     (event.atomId !== null || active.embedded || previousChosen === active.atomId);
+  if (state.pane.kind === "failed" && state.pane.atomId !== event.atomId) {
+    setPane(ctx, IDLE_PANE);
+  }
   if (shouldCancel) {
     state.seq++;
     clearCurrent(ctx);

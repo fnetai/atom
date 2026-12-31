@@ -1,0 +1,1 @@
+- A press to open a file that joins a lazy load already under way shows waiting and tries once more if that load fails, while sign-out and update prompts keep their own answers.
