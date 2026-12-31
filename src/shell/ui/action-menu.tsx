@@ -3,7 +3,6 @@
 
 import { Fragment, type ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { adoptReturnedFocusOrigin } from "../late-focus";
 import { Chevron } from "./components";
 import { CheckIcon } from "./row";
 import { CloseIcon } from "./icons";
@@ -204,7 +203,6 @@ function DesktopActionMenu({
           // Already closed or unsupported in test DOM stub.
         }
       }
-      adoptReturnedFocusOrigin(layer);
     };
   }, []);
 
@@ -433,10 +431,6 @@ function PhoneActionMenu({
   useLayoutEffect(() => {
     const dlg = dialogRef.current;
     if (dlg !== null && !dlg.open) dlg.showModal();
-    return () => {
-      if (dlg !== null && dlg.open) dlg.close();
-      adoptReturnedFocusOrigin(dlg);
-    };
   }, []);
 
   useLayoutEffect(() => {

@@ -47,24 +47,3 @@ export function canApplyLateFocus(opts: LateFocusOptions = {}): boolean {
   if (opts.allowed?.(active)) return true;
   return opts.fromStart !== false && lateFocusOrigin.current !== null && active === lateFocusOrigin.current;
 }
-
-/**
- * Records that an overlay surface (ActionMenu popover/dialog, Sheet, or ⌘K) returned focus to
- * `returned` as it closed. If a route step started while focus was inside `surface` (so
- * `lateFocusOrigin.current` points inside `surface`), adopting `returned` as
- * `lateFocusOrigin.current` lets `canApplyLateFocus` treat that automatic return as the step's
- * origin rather than a deliberate move by the person. A detached surface still contains its nodes,
- * while an unrelated disconnected origin from before the overlay opened must not adopt focus.
- */
-export function adoptReturnedFocusOrigin(
-  surface: Element | null,
-  returned: Element | null = typeof document !== "undefined" ? document.activeElement : null,
-): void {
-  const origin = lateFocusOrigin.current;
-  if (origin === null) return;
-  if (returned === null || returned === document.body || returned === document.documentElement) return;
-  if (origin === returned) return;
-  if (surface !== null && surface.contains(origin)) {
-    lateFocusOrigin.current = returned;
-  }
-}

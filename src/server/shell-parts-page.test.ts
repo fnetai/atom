@@ -861,7 +861,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
       await p.send("Emulation.setEmulatedMedia", { features: [] });
     }, 60_000);
 
-    test("UX4: Banner icon centers on single-line text and stays beside line one when narrow", async () => {
+    test("UX7: Banner icon centers on single-line text, stays beside line one when narrow, and wraps actions underneath", async () => {
       const p = finePage!;
       await p.evaluate(`location.hash = "#banner/info-action"`);
       await resize(p, { width: 1280, height: 800, mobile: false }, "document.querySelector('.banner .icon') !== null");
@@ -898,12 +898,14 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await p.until(`document.querySelector(".banner .icon") !== null && document.querySelector(".banner-text")?.textContent?.includes("Could not save")`), "banner/failure loaded").toBe(true);
       await nextFrames(p, 2);
 
-      const narrow = await p.evaluate<{ iconCenter: number; firstLineCenter: number; iconRight: number; firstLineLeft: number; iconTop: number; firstLineBottom: number; lines: number } | null>(`(() => {
+      const narrow = await p.evaluate<{ iconCenter: number; firstLineCenter: number; iconRight: number; firstLineLeft: number; iconTop: number; firstLineBottom: number; lines: number; leadBottom: number; actionsTop: number } | null>(`(() => {
         const banner = document.querySelector(".banner");
         const parent = banner?.parentElement;
         const icon = banner?.querySelector(".icon");
         const text = banner?.querySelector(".banner-text");
-        if (!banner || !parent || !icon || !text) return null;
+        const lead = banner?.querySelector(".banner-lead");
+        const actions = banner?.querySelector(".banner-actions");
+        if (!banner || !parent || !icon || !text || !lead || !actions) return null;
         const prev = parent.getAttribute("style");
         parent.style.width = "190px";
         try {
@@ -921,6 +923,8 @@ describe("UI parts gallery (try/parts.ts)", () => {
             iconTop: ir.top,
             firstLineBottom: first.bottom,
             lines: rects.length,
+            leadBottom: lead.getBoundingClientRect().bottom,
+            actionsTop: actions.getBoundingClientRect().top,
           };
         } finally {
           if (prev === null) parent.removeAttribute("style");
@@ -931,6 +935,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(narrow!.lines, `narrow banner wraps (${narrow!.lines} lines)`).toBeGreaterThanOrEqual(2);
       expect(narrow!.iconRight, "narrow banner icon stays left of first line").toBeLessThanOrEqual(narrow!.firstLineLeft + 1);
       expect(narrow!.iconTop, "narrow banner icon overlaps first line vertically").toBeLessThan(narrow!.firstLineBottom);
+      expect(narrow!.actionsTop, `narrow banner actions (${narrow!.actionsTop}) wrap underneath lead (${narrow!.leadBottom})`).toBeGreaterThanOrEqual(narrow!.leadBottom - 0.5);
       expect(
         Math.abs(narrow!.iconCenter - narrow!.firstLineCenter),
         `narrow banner icon/line-1 center diff (${narrow!.iconCenter} vs ${narrow!.firstLineCenter})`,

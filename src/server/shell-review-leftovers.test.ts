@@ -1,9 +1,4 @@
-// Tests for four shell review fixes:
-// 1. View switcher focus is kept when switching with keyboard or focusing the switcher while a folder loads;
-//    mouse view switch still moves focus to the chosen row.
-// 2. Retrying a failed New note / edit opening keeps mode: "edit" across repeated failures.
-// 3. Banner keeps its icon beside text inside `.banner-lead` in narrow columns (no lone icon line).
-// 4. A non-retryable refusal (403) on Load more is announced politely once (no failure Banner).
+// UX4, UX5, UX7: focus on the view switch, Try again, banners, a refused Load more.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
@@ -178,6 +173,7 @@ if (chrome !== null) {
     let proxy: LeftoverProxy;
     let cookie = "";
     let guard = "";
+    let userId = "";
     let dirId = "";
     let manyFolderId = "";
     let findFolderId = "";
@@ -233,6 +229,7 @@ if (chrome !== null) {
         body: JSON.stringify({ code: atom.gate.setup!.code, name: "admin@atom.test", password: PASS }),
       });
       const setupData = (await setupRes.json()) as { user: { id: string } };
+      userId = setupData.user.id;
       const sess = await atom.kernel.transaction(tx => makeSession(tx, setupData.user.id, "password"));
       cookie = `${atom.gate.cookie}=${sess.token}`;
       guard = guardOf(atom.gate.key, digestOf(sess.token));
@@ -262,7 +259,7 @@ if (chrome !== null) {
       await atom?.stop();
     });
 
-    test("view switcher keeps focus when focused while loading or switched by keyboard, while mouse switch focuses row", async () => {
+    test("UX4: view switcher keeps focus when focused while loading or switched by keyboard, while mouse switch focuses row", async () => {
       const p = await openChrome(chrome);
       try {
         await p.go(proxy.origin);
@@ -282,27 +279,27 @@ if (chrome !== null) {
           label: "View switcher kept focus after folder loaded",
         });
 
-        // 2. Keyboard switch (Enter on switcher button) while folder load is held keeps focus after load finishes.
+        // 2. Keyboard switch (Enter with text on Tiles from List) while folder load is held keeps focus after load finishes.
         proxy.setHoldChildren(true);
         await p.go(`${proxy.origin}/atoms`);
-        expect(await p.until(`Boolean(document.querySelector('.segmented-btn[data-view="list"]'))`)).toBe(true);
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="list"].active') !== null && Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`)).toBe(true);
         await waitFor(() => proxy.childrenHeld() >= 1, "folder children held for keyboard switch");
-        await p.evaluate(`document.querySelector('.segmented-btn[data-view="list"]').focus()`);
-        await p.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        await p.evaluate(`document.querySelector('.segmented-btn[data-view="tiles"]').focus()`);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
         await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-        expect(await p.until(`document.querySelector('.segmented-btn[data-view="list"].active') !== null`)).toBe(true);
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
         proxy.releaseChildren();
-        expect(await p.until(`[...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+        expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
         await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="list"]')`, {
-          label: "Keyboard switch kept focus on List button after folder loaded",
+        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="tiles"]')`, {
+          label: "Keyboard switch kept focus on Tiles button after folder loaded",
         });
 
-        // 3. Mouse switch to Tiles still focuses a row in Tiles.
-        await pressMouse(p, `document.querySelector('.segmented-btn[data-view="tiles"]')`);
-        expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
-        await expectFocus(p, `Boolean(document.activeElement?.closest('[role="option"], [role="listbox"]'))`, {
-          label: "Mouse switch moved focus into Tiles",
+        // 3. Mouse switch to List still focuses a row in List.
+        await pressMouse(p, `document.querySelector('.segmented-btn[data-view="list"]')`);
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="list"].active') !== null`)).toBe(true);
+        await expectFocus(p, `Boolean(document.activeElement?.closest('[role="row"], [role="grid"]'))`, {
+          label: "Mouse switch moved focus into List",
         });
         await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
       } finally {
@@ -310,7 +307,7 @@ if (chrome !== null) {
       }
     }, 60_000);
 
-    test("Try again after a failed New note keeps mode: edit across three attempts", async () => {
+    test("UX5: Try again after a failed New note keeps mode: edit across three attempts", async () => {
       const p = await openChrome(chrome);
       try {
         await p.go(proxy.origin);
@@ -342,7 +339,7 @@ if (chrome !== null) {
       }
     }, 60_000);
 
-    test("Load more 403 refusal is announced politely once without a failure Banner", async () => {
+    test("UX5: Load more 403 refusal is announced politely once without a failure Banner", async () => {
       const p = await openChrome(chrome);
       try {
         await p.go(proxy.origin);
@@ -367,13 +364,16 @@ if (chrome !== null) {
         expect(await p.until(`document.body.textContent?.includes("You may not do that here") === true`)).toBe(true);
         expect(await p.evaluate<boolean>(`document.querySelector(".main .banner.failure") === null`)).toBe(true);
         await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-        const after = await p.evaluate<{ matches: number; onBody: boolean }>(`(() => {
+        const after = await p.evaluate<{ matches: number; onListOrTitle: boolean }>(`(() => {
           window.__saidObs?.disconnect();
           const matches = (window.__saidList ?? []).filter(t => t.includes("You may not do that here")).length;
-          return { matches, onBody: document.activeElement === document.body || document.activeElement === document.documentElement };
+          return {
+            matches,
+            onListOrTitle: document.activeElement?.matches('.main [role="grid"], .main [role="listbox"], .main [role="tree"], h1, .top-bar-title') === true,
+          };
         })()`);
         expect(after.matches).toBe(1);
-        expect(after.onBody).toBe(false);
+        expect(after.onListOrTitle).toBe(true);
       } finally {
         await p.close();
       }
@@ -475,51 +475,36 @@ if (chrome !== null) {
         await p.close();
       }
     }, 60_000);
-    test("UX4: adoptReturnedFocusOrigin ignores a disconnected origin outside the closing surface", () => {
-      const code = `
-        import { installShellGlobals } from "./src/server/testing/shell-globals";
-        import { adoptReturnedFocusOrigin, canApplyLateFocus } from "./src/shell/late-focus";
-        import { lateFocusOrigin } from "./src/shell/state";
-        const body = { tagName: "BODY" };
-        const docEl = { tagName: "HTML" };
-        class FakeEl {
-          tagName = "BUTTON";
-          isContentEditable = false;
-          constructor(isConnected, children = []) {
-            this.isConnected = isConnected;
-            this.children = children;
-          }
-          contains(x) {
-            return this === x || this.children.includes(x);
-          }
-        }
-        const oldRow = new FakeEl(false);
-        const switcher = new FakeEl(true);
-        const menuItem = new FakeEl(false);
-        const menu = new FakeEl(false, [menuItem]);
-        const prevHtml = globalThis.HTMLElement;
-        const restore = installShellGlobals({
-          document: { body, documentElement: docEl, activeElement: switcher, querySelector: () => null },
-        });
-        globalThis.HTMLElement = FakeEl;
-        try {
-          lateFocusOrigin.current = oldRow;
-          adoptReturnedFocusOrigin(menu, switcher);
-          if (lateFocusOrigin.current !== oldRow) throw new Error("adopted disconnected origin outside surface");
-          if (canApplyLateFocus() !== false) throw new Error("canApplyLateFocus returned true for outside origin");
+    test("UX4: leaving Focus from the menu with its parent folder held lets the chosen row take focus", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
 
-          lateFocusOrigin.current = menuItem;
-          adoptReturnedFocusOrigin(menu, switcher);
-          if (lateFocusOrigin.current !== switcher) throw new Error("did not adopt origin inside detached surface");
-          if (canApplyLateFocus() !== true) throw new Error("canApplyLateFocus returned false after adopting surface origin");
-        } finally {
-          if (prevHtml === undefined) delete globalThis.HTMLElement;
-          else globalThis.HTMLElement = prevHtml;
-          restore();
-        }
-      `;
-      const res = Bun.spawnSync(["bun", "-e", code], { cwd: process.cwd(), stdout: "pipe", stderr: "pipe" });
-      expect(res.exitCode, new TextDecoder().decode(res.stderr)).toBe(0);
-    });
+        await p.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(manyFolderId)}, ${JSON.stringify(userId)}]))`);
+        await p.go(`${proxy.origin}/atoms/${manyFolderId}`);
+        expect(await p.until(`document.querySelector(".focus-desk.focus-on") !== null && document.querySelector('.segmented-btn[data-view="tiles"]') !== null && document.querySelector(".focus-title-btn") !== null`)).toBe(true);
+        // Focus the Tiles view switch so Popover API remembers it as previouslyFocusedElement.
+        await p.evaluate(`document.querySelector('.segmented-btn[data-view="tiles"]').focus()`);
+        expect(await clickWhen(p, `document.querySelector(".focus-title-btn")`)).toBe(true);
+        expect(await p.until(`[...document.querySelectorAll('.atom-menu [role="menuitem"]')].some(e => e.textContent?.trim() === "Show in My Atoms")`)).toBe(true);
+
+        proxy.setHoldChildren(true);
+        expect(await clickWhen(p, `[...document.querySelectorAll('.atom-menu [role="menuitem"]')].find(e => e.textContent?.trim() === "Show in My Atoms")`)).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "parent folder children held after Show in My Atoms");
+        expect(await p.until(`document.querySelector(".side-bar") !== null && document.querySelector(".atom-menu") === null`)).toBe(true);
+
+        proxy.releaseChildren();
+        expect(await p.until(`document.querySelector('[data-list-id="${manyFolderId}"]') !== null`)).toBe(true);
+        await expectFocus(p, `document.activeElement?.matches('[data-list-id="${manyFolderId}"]') === true`, {
+          label: "ManyItems row focused after Show in My Atoms menu closed with held folder",
+        });
+      } finally {
+        await p.evaluate(`sessionStorage.removeItem("atom.focus")`).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
   });
 }

@@ -2,7 +2,6 @@
 
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { adoptReturnedFocusOrigin } from "../late-focus";
 import { focusViewTitle } from "../live";
 import { sheetOpener } from "../state";
 import { Button } from "./components";
@@ -37,10 +36,7 @@ export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: strin
       const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(saved.rowId)}"]`);
       if (row !== null && row.isConnected && row.closest("[inert]") === null) {
         row.focus();
-        if (document.activeElement === row) {
-          adoptReturnedFocusOrigin(dialog, row);
-          return;
-        }
+        if (document.activeElement === row) return;
       }
     }
     // What closed the sheet may give the focus to a control of its own (Rename, the made folder): the
@@ -54,21 +50,14 @@ export function restoreSheetOpener(saved: { el: HTMLElement | null; rowId: strin
         if (document.querySelector("dialog[open]") !== null) return;
         if (el.isConnected && el.closest("[inert]") === null) {
           el.focus();
-          if (document.activeElement === el) {
-            adoptReturnedFocusOrigin(dialog, el);
-            return;
-          }
+          if (document.activeElement === el) return;
         }
         fallback();
       });
       return true;
     }
     el.focus();
-    if (document.activeElement === el) {
-      adoptReturnedFocusOrigin(dialog, el);
-      return true;
-    }
-    return false;
+    return document.activeElement === el;
   };
   if (focusTarget(saved.el)) return;
   fallback();
@@ -184,7 +173,6 @@ export function Sheet({
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
       if (shown.open) shown.close();
-      adoptReturnedFocusOrigin(shown);
       restoreSheetOpener(saved, shown);
     };
   }, []);
