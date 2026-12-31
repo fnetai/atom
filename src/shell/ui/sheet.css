@@ -101,6 +101,9 @@
 .sheet-line.failure {
   color: var(--danger);
 }
+.sheet-line-held {
+  visibility: hidden;
+}
 .sheet-words {
   margin: 0;
 }

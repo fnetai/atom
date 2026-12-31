@@ -122,8 +122,10 @@ export function Sheet({
   note?: ComponentChildren;
 }) {
   const danger = primary?.danger === true;
+  const hasPrimary = primary !== undefined;
   const dialog = useRef<HTMLDialogElement>(null);
   const wasDanger = useRef(danger);
+  const wasPrimary = useRef(hasPrimary);
   const unmounting = useRef(false);
   const locked = primary?.busy === true && primary?.closable !== true;
   const busyRef = useRef(locked);
@@ -175,12 +177,23 @@ export function Sheet({
     };
   }, []);
   useLayoutEffect(() => {
-    const prev = wasDanger.current;
+    const prevDanger = wasDanger.current;
+    const prevPrimary = wasPrimary.current;
     wasDanger.current = danger;
-    if (!prev && danger && dialog.current !== null) {
-      focusCancelOrSafe(dialog.current);
+    wasPrimary.current = hasPrimary;
+    const shown = dialog.current;
+    if (shown === null) return;
+    if (!prevDanger && danger) {
+      focusCancelOrSafe(shown);
+      return;
     }
-  }, [danger]);
+    if (prevPrimary && !hasPrimary) {
+      const active = document.activeElement;
+      if (active === null || active === document.body || active === document.documentElement || !shown.contains(active)) {
+        focusCancelOrSafe(shown);
+      }
+    }
+  }, [danger, hasPrimary]);
   const act = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();

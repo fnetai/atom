@@ -45,19 +45,19 @@ export function Field({
           {hint}
         </span>
       ) : null}
-      {error ? (
-        <span key="err" class="field-error" id={`${own}-error`} role="status" aria-live="polite">
-          <AlertIcon small />
-          <span>{error}</span>
-        </span>
-      ) : reserveError ? (
-        <span key="hold" class="field-error" aria-hidden="true" style={{ visibility: "hidden" }}>
-          <AlertIcon small />
-          <span>{reserveError}</span>
-        </span>
-      ) : (
-        <span class="field-error" id={`${own}-error`} role="status" aria-live="polite" />
-      )}
+      <span class="field-error" id={`${own}-error`} role="status" aria-live="polite">
+        {error ? (
+          <>
+            <AlertIcon small />
+            <span>{error}</span>
+          </>
+        ) : reserveError ? (
+          <span class="field-error-held" aria-hidden="true">
+            <AlertIcon small />
+            <span>{reserveError}</span>
+          </span>
+        ) : null}
+      </span>
     </div>
   );
 }

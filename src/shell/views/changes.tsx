@@ -6,13 +6,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { addressOf, go, syncDocumentTitle } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { api } from "../api";
-import { announce, asShown, captureActionPress, focusRow, listedOf, loadChangingActions, movedBanner, sheetOpen, tell, useHeld, type ActionPress, type Failure } from "../changing";
+import { announce, asShown, captureActionPress, focusRow, listedOf, loadChangingActions, movedBanner, sheetOpen, tell, useHeld, type Failure } from "../changing";
 import { nameWrong, newFolderName, trimmed } from "../changing-names";
 import { levels, mineOnly } from "../first-level";
 import { isFolder, readable } from "../kinds";
 import { nameOf } from "../names";
 import { scrolled } from "../panes";
-import { RETRY_FAIL_MIN_MS, failNotBefore, nowMs } from "../retry-wait";
 import { way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Waiting } from "../ui/components";
 import { FolderIcon } from "../ui/folder-icon";
@@ -20,91 +19,12 @@ import { Row } from "../ui/row";
 import { Field } from "../ui/field";
 import { Sheet } from "../ui/sheet";
 import { useFolderPages } from "./move-folders";
+import { SheetFailure, useSheetRetry } from "./sheet-retry";
 
 /** MK4: what is wrong with a name said under its field, which keeps the focus. */
 function keepField(say: (text: string) => void, text: string): void {
   say(text);
   setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.focus());
-}
-
-/** Shared retry-wait lifecycle for sheets: holds repeated failures to 400 ms while keeping Escape/Cancel live (UX5, MK11). */
-function useSheetRetry(onClose: () => void) {
-  const [busy, setBusy] = useState(false);
-  const [holding, setHolding] = useState(false);
-  const [heldText, setHeldText] = useState<string | null>(null);
-  const [retryLabel, setRetryLabel] = useState(false);
-  const [failSeq, setFailSeq] = useState(0);
-  const mountedRef = useRef(true);
-  const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      abortRef.current?.abort();
-    };
-  }, []);
-
-  const close = () => {
-    abortRef.current?.abort();
-    onClose();
-  };
-
-  const stop = () => {
-    if (!mountedRef.current) return;
-    setHolding(false);
-    setBusy(false);
-    setHeldText(null);
-  };
-
-  const reset = () => {
-    abortRef.current?.abort();
-    setHolding(false);
-    setBusy(false);
-    setHeldText(null);
-    setRetryLabel(false);
-  };
-
-  const clearError = () => {
-    setHeldText(null);
-    setRetryLabel(false);
-  };
-
-  const begin = (isRetry: boolean, prevText?: string | null) => {
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-    const press = captureActionPress();
-    if (isRetry) setHeldText(prevText ?? null);
-    setBusy(true);
-    setHolding(false);
-    return { ac, startedAt: nowMs(), press };
-  };
-
-  const gone = (ac: AbortController, press: ActionPress): boolean => !mountedRef.current || !press.still() || ac.signal.aborted;
-
-  const fail = async (isRetry: boolean, startedAt: number, ac: AbortController, press: ActionPress, failed: Failure): Promise<boolean> => {
-    if (isRetry && !failed.gone) {
-      setHolding(true);
-      const show = await failNotBefore(startedAt, RETRY_FAIL_MIN_MS, ac.signal);
-      if (!show || gone(ac, press)) return false;
-    }
-    setHolding(false);
-    setBusy(false);
-    setHeldText(null);
-    setRetryLabel(failed.retry === true);
-    setFailSeq(n => n + 1);
-    return true;
-  };
-
-  const done = () => {
-    setHolding(false);
-    setBusy(false);
-    setHeldText(null);
-    setRetryLabel(false);
-  };
-
-  return { busy, holding, heldText, retryLabel, failSeq, close, stop, reset, clearError, begin, gone, fail, done };
 }
 
 /** The atoms below a folder, as the first page answers them; null while asked. */
@@ -150,25 +70,25 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
       return keepField(setWrong, problem);
     }
     const isRetry = r.retryLabel || wrong !== undefined;
-    const { ac, startedAt, press } = r.begin(isRetry, wrong ?? null);
+    const run = r.begin(isRetry, wrong ?? null);
     if (isRetry) setWrong(undefined);
-    const loaded = await loadChangingActions({ press });
-    if ("updated" in loaded || "signedOut" in loaded || r.gone(ac, press)) {
-      r.stop();
+    const loaded = await loadChangingActions({ press: run.press });
+    if ("updated" in loaded || "signedOut" in loaded || run.gone()) {
+      run.stop();
       if ("updated" in loaded || "signedOut" in loaded) r.close();
       return;
     }
     if ("failed" in loaded) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, loaded.failed))) return;
+      if (!(await run.fail(loaded.failed))) return;
       return keepField(setWrong, loaded.failed.text);
     }
     const made = await loaded.makeFolder(folder, name!);
-    if (r.gone(ac, press)) return r.stop();
+    if (run.gone()) return run.stop();
     if ("failed" in made) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, made.failed))) return;
+      if (!(await run.fail(made.failed))) return;
       return keepField(setWrong, made.failed.text);
     }
-    r.done();
+    run.done();
     tell({ kind: "made", atom: made.atom, parent: folder.id });
     announce(`“${asShown(nameOf(made.atom))}” was created.`);
     r.close();
@@ -203,31 +123,31 @@ export function RenameSheet({ atom, path, onClose, afterRename }: { atom: AtomSe
       return keepField(setWrong, problem);
     }
     const isRetry = failure !== null || wrong !== undefined;
-    const { ac, startedAt, press } = r.begin(isRetry, wrong ?? null);
+    const run = r.begin(isRetry, wrong ?? null);
     if (isRetry) {
       setWrong(undefined);
       setFailure(null);
     }
-    const loaded = await loadChangingActions({ press });
-    if ("updated" in loaded || "signedOut" in loaded || r.gone(ac, press)) {
-      r.stop();
+    const loaded = await loadChangingActions({ press: run.press });
+    if ("updated" in loaded || "signedOut" in loaded || run.gone()) {
+      run.stop();
       if ("updated" in loaded || "signedOut" in loaded) r.close();
       return;
     }
     if ("failed" in loaded) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, loaded.failed))) return;
+      if (!(await run.fail(loaded.failed))) return;
       setFailure(loaded.failed);
       return keepField(setWrong, loaded.failed.text);
     }
-    const renamed = await loaded.rename(base, shown, name, press);
-    if (r.gone(ac, press)) return r.stop();
+    const renamed = await loaded.rename(base, shown, name, run.press);
+    if (run.gone()) return run.stop();
     if ("failed" in renamed) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, renamed.failed))) return;
+      if (!(await run.fail(renamed.failed))) return;
       if ("atom" in renamed) setBase(renamed.atom);
       setFailure(renamed.failed);
       return keepField(setWrong, renamed.failed.text);
     }
-    r.done();
+    run.done();
     setFailure(null);
     tell({ kind: "renamed", atom: renamed.atom });
     way.value = way.value.map(each => (each.id === renamed.atom.id ? renamed.atom : each));
@@ -262,6 +182,7 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   const [failure, setFailure] = useState<Failure | null>(null);
   const r = useSheetRetry(onClose);
   const goToTrail = (next: AtomSeen[]) => {
+    if (r.busy && !r.holding) return;
     r.reset();
     setFailure(null);
     setTrail(next);
@@ -277,25 +198,25 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   const moveHere = async () => {
     if (at === null || r.busy) return;
     const isRetry = failure !== null;
-    const { ac, startedAt, press } = r.begin(isRetry, failure?.text ?? null);
+    const run = r.begin(isRetry, failure?.text ?? null);
     if (isRetry) setFailure(null);
-    const loaded = await loadChangingActions({ press });
-    if ("updated" in loaded || "signedOut" in loaded || r.gone(ac, press)) {
-      r.stop();
+    const loaded = await loadChangingActions({ press: run.press });
+    if ("updated" in loaded || "signedOut" in loaded || run.gone()) {
+      run.stop();
       if ("updated" in loaded || "signedOut" in loaded) r.close();
       return;
     }
     if ("failed" in loaded) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, loaded.failed))) return;
+      if (!(await run.fail(loaded.failed))) return;
       return setFailure(loaded.failed);
     }
-    const moved = await loaded.moveInto(atom, at, press);
-    if (r.gone(ac, press)) return r.stop();
+    const moved = await loaded.moveInto(atom, at, run.press);
+    if (run.gone()) return run.stop();
     if ("failed" in moved) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, moved.failed))) return;
+      if (!(await run.fail(moved.failed))) return;
       return setFailure(moved.failed);
     }
-    r.done();
+    run.done();
     tell({ kind: "moved", atom: moved.atom, from: parent?.id ?? "", to: at.id });
     r.close();
     // The list it was moved from, without it, and a Banner that says where it went, with the way to it.
@@ -329,15 +250,7 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
       }
       note={
         <>
-          {failure !== null ? (
-            <p key={`err-${r.failSeq}`} class="sheet-line failure" role="alert">
-              {failure.text}
-            </p>
-          ) : r.heldText !== null ? (
-            <p key={`hold-${r.failSeq}`} class="sheet-line" aria-hidden="true" style={{ visibility: "hidden" }}>
-              {r.heldText}
-            </p>
-          ) : null}
+          <SheetFailure text={failure?.text ?? null} heldText={r.heldText} seq={r.failSeq} />
           {at !== null && failure === null && r.heldText === null ? (
             why === null ? (
               <p class="sheet-line">{`Who can see it may change to who can see “${asShown(nameOf(at))}”, unless it is shared on its own.`}</p>
@@ -420,25 +333,25 @@ export function DeleteSheet({
   const del = async () => {
     if (r.busy) return;
     const isRetry = failure !== null;
-    const { ac, startedAt, press } = r.begin(isRetry, failure?.text ?? null);
+    const run = r.begin(isRetry, failure?.text ?? null);
     if (isRetry) setFailure(null);
-    const loaded = await loadChangingActions({ press });
-    if ("updated" in loaded || "signedOut" in loaded || r.gone(ac, press)) {
-      r.stop();
+    const loaded = await loadChangingActions({ press: run.press });
+    if ("updated" in loaded || "signedOut" in loaded || run.gone()) {
+      run.stop();
       if ("updated" in loaded || "signedOut" in loaded) r.close();
       return;
     }
     if ("failed" in loaded) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, loaded.failed))) return;
+      if (!(await run.fail(loaded.failed))) return;
       return setFailure(loaded.failed);
     }
     const done = await loaded.remove(atom);
-    if (r.gone(ac, press)) return r.stop();
+    if (run.gone()) return run.stop();
     if ("failed" in done) {
-      if (!(await r.fail(isRetry, startedAt, ac, press, done.failed))) return;
+      if (!(await run.fail(done.failed))) return;
       return setFailure(done.failed);
     }
-    r.done();
+    run.done();
     const parent = path.at(-2) ?? null;
     const siblings = (parent === null ? [] : (listedOf.get(parent.id) ?? beside?.atoms ?? [])).map(each => each.id);
     const at = siblings.indexOf(atom.id);
@@ -479,15 +392,7 @@ export function DeleteSheet({
           <p class="sheet-words">{words}</p>
         </>
       )}
-      {failure !== null ? (
-        <p key={`err-${r.failSeq}`} class="sheet-line failure" role="alert">
-          {failure.text}
-        </p>
-      ) : r.heldText !== null ? (
-        <p key={`hold-${r.failSeq}`} class="sheet-line" aria-hidden="true" style={{ visibility: "hidden" }}>
-          {r.heldText}
-        </p>
-      ) : null}
+      <SheetFailure text={failure?.text ?? null} heldText={r.heldText} seq={r.failSeq} />
     </Sheet>
   );
 }

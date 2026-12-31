@@ -1066,12 +1066,13 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
 });
 
 describe("retry-wait helper and retryable 5xx failures (UX5, MK10)", () => {
-  test("failureOf marks 5xx and session.ended as retryable", () => {
+  test("failureOf marks status 0 and 5xx as retryable only", () => {
+    expect(changingActions.failureOf("delete", { ok: false, status: 0, data: null }, "Notes").retry).toBe(true);
     expect(changingActions.failureOf("delete", { ok: false, status: 500, data: null }, "Notes").retry).toBe(true);
     expect(changingActions.failureOf("rename", { ok: false, status: 503, data: null }, "Notes").retry).toBe(true);
     expect(
       changingActions.failureOf("move", { ok: false, status: 401, data: { error: "session.ended" } as unknown as null }, "Notes").retry,
-    ).toBe(true);
+    ).toBeUndefined();
     expect(
       changingActions.failureOf("rename", { ok: false, status: 409, data: { error: "atom.name_taken" } as unknown as null }, "Notes").retry,
     ).toBeUndefined();

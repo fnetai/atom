@@ -8,10 +8,9 @@ import { nameOrUntitled } from "../../shared/shown";
 import { go, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
-import { focusRow } from "../changing";
+import { focusRow, type Failure } from "../changing";
 import { iconKindOf } from "../kinds";
 import { nameOf } from "../names";
-import { RETRY_FAIL_MIN_MS, failNotBefore, nowMs } from "../retry-wait";
 import { me, openFind, type AtomSeen } from "../state";
 import { ActionMenu, MoreButton } from "../ui/action-menu";
 import { Banner, Button, Pane, Section, TopBar, Waiting } from "../ui/components";
@@ -22,6 +21,14 @@ import { atomsWide, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { said } from "../words";
+import { SheetFailure, useSheetRetry } from "./sheet-retry";
+
+/** Shared retry/final classification for Bin confirmation sheets (MK10, UX5). */
+function binFailureOf(status: number, error?: string): Failure {
+  if (status === 403) return { text: said(error), final: true };
+  if (status === 0 || status >= 500) return { text: said(error), retry: true };
+  return { text: said(error) };
+}
 
 interface BinEntrySeen {
   id: string;
@@ -143,7 +150,6 @@ export function AtomsBin() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      confirmAbortRef.current?.abort();
     };
   }, []);
   const [banner, setBanner] = useState<{ tone: "info" | "failure"; text: string; showAtomId?: string } | null>(null);
@@ -153,34 +159,20 @@ export function AtomsBin() {
     | { kind: "delete"; scope: BinScope; entry: BinEntrySeen }
     | { kind: "empty"; scope: BinScope };
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
-  const [confirmBusy, setConfirmBusy] = useState(false);
-  const [confirmHolding, setConfirmHolding] = useState(false);
-  const [confirmError, setConfirmError] = useState<string | null>(null);
-  const [confirmHoldingError, setConfirmHoldingError] = useState<string | null>(null);
-  const [confirmHadError, setConfirmHadError] = useState(false);
-  const [confirmFailSeq, setConfirmFailSeq] = useState(0);
-  const confirmAbortRef = useRef<AbortController | null>(null);
-  const confirmGenRef = useRef(0);
-
-  const resetConfirmState = () => {
-    confirmAbortRef.current?.abort();
-    confirmAbortRef.current = null;
-    confirmGenRef.current++;
-    setConfirmBusy(false);
-    setConfirmHolding(false);
-    setConfirmError(null);
-    setConfirmHoldingError(null);
-    setConfirmHadError(false);
-  };
+  const [confirmFailure, setConfirmFailure] = useState<Failure | null>(null);
+  const confirmRetry = useSheetRetry(() => {
+    setConfirmFailure(null);
+    setConfirm(null);
+  });
 
   const openConfirm = (next: ConfirmState) => {
-    resetConfirmState();
+    confirmRetry.reset();
+    setConfirmFailure(null);
     setConfirm(next);
   };
 
   const closeConfirm = () => {
-    resetConfirmState();
-    setConfirm(null);
+    confirmRetry.close();
   };
 
   const closeRowMenu = (restoreFocus: boolean, reason?: "anchor-gone") => {
@@ -211,7 +203,7 @@ export function AtomsBin() {
     });
   };
 
-  const loadSection = async (scope: BinScope, fromRetry = false) => {
+  const loadSection = async (scope: BinScope, fromRetry = false, quiet = false) => {
     const who = me.value?.id ?? null;
     const endpoint = scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     const set = scope === "me" ? setMine : setShared;
@@ -219,8 +211,8 @@ export function AtomsBin() {
       retryFocusScopeRef.current = scope;
       document.querySelector<HTMLElement>(`[data-bin-section="${scope}"]`)?.focus({ preventScroll: true });
     }
-    set(s => ({ ...s, loading: true, failed: null }));
-    const res = await api<BinListResponse>(endpoint, scope === "admin" ? { passive: true } : {});
+    if (!quiet) set(s => ({ ...s, loading: true, failed: null }));
+    const res = await api<BinListResponse>(endpoint, scope === "admin" || quiet ? { passive: true } : {});
     if (!same(who)) return;
     if (scope === "admin" && (res.status === 401 || res.status === 403 || res.status === 404 || (!res.ok && me.value?.admin === false))) {
       set({ loading: false, loadingMore: false, entries: [], next: null, failed: null, allowed: false });
@@ -351,26 +343,12 @@ export function AtomsBin() {
   };
 
   const confirmDelete = async () => {
-    if (confirm === null || confirmBusy) return;
+    if (confirm === null || confirmRetry.busy) return;
     const target = confirm;
-    const who = me.value?.id ?? null;
-    if (who === null) return;
-    const isRetry = confirmError !== null;
-    const prevError = confirmError;
-    const startedAt = nowMs();
-    confirmAbortRef.current?.abort();
-    const ac = new AbortController();
-    confirmAbortRef.current = ac;
-    const gen = ++confirmGenRef.current;
-    const stillOpen = () => same(who) && confirmGenRef.current === gen && !ac.signal.aborted;
-
-    setConfirmBusy(true);
-    setConfirmHolding(false);
+    const isRetry = confirmFailure !== null;
+    const run = confirmRetry.begin(isRetry, confirmFailure?.text ?? null);
     setBanner(null);
-    if (isRetry) {
-      setConfirmHoldingError(prevError);
-      setConfirmError(null);
-    }
+    if (isRetry) setConfirmFailure(null);
 
     if (target.kind === "delete") {
       const endpoint =
@@ -378,33 +356,25 @@ export function AtomsBin() {
           ? `/api/v1/me/bin/${encodeURIComponent(target.entry.id)}`
           : `/api/v1/bin/${encodeURIComponent(target.entry.id)}`;
       const res = await api<{ deleted?: string; error?: string }>(endpoint, { method: "DELETE" });
-      if (!stillOpen()) return;
+      if (run.gone()) return run.stop();
       if (res.status === 404) {
-        closeConfirm();
+        confirmRetry.close();
         const set = target.scope === "me" ? setMine : setShared;
         set(s => ({ ...s, entries: s.entries.filter(e => e.id !== target.entry.id) }));
         const msg = `“${asShown(nameOrUntitled(target.entry.name))}” is no longer in the Bin.`;
         setBanner({ tone: "info", text: msg });
         announce(msg);
-        void loadSection(target.scope);
+        void loadSection(target.scope, false, true);
         return;
       }
       if (!res.ok) {
-        const errText = said(res.data?.error);
-        if (isRetry) {
-          setConfirmHolding(true);
-          const show = await failNotBefore(startedAt, RETRY_FAIL_MIN_MS, ac.signal);
-          if (!show || !stillOpen()) return;
-        }
-        setConfirmHolding(false);
-        setConfirmBusy(false);
-        setConfirmHoldingError(null);
-        setConfirmHadError(true);
-        setConfirmFailSeq(n => n + 1);
-        setConfirmError(errText);
+        const failed = binFailureOf(res.status, res.data?.error);
+        if (!(await run.fail(failed))) return;
+        setConfirmFailure(failed);
         return;
       }
-      closeConfirm();
+      run.done();
+      confirmRetry.close();
       const set = target.scope === "me" ? setMine : setShared;
       set(s => ({ ...s, entries: s.entries.filter(e => e.id !== target.entry.id) }));
       const msg = `Deleted “${asShown(nameOrUntitled(target.entry.name))}” for good.`;
@@ -415,28 +385,16 @@ export function AtomsBin() {
 
     const endpoint = target.scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
     const res = await api<{ deleted_entries?: number; error?: string }>(endpoint, { method: "DELETE" });
-    if (!stillOpen()) return;
+    if (run.gone()) return run.stop();
     if (!res.ok) {
-      if (res.status === 404) {
-        closeConfirm();
-        void loadSection(target.scope);
-        return;
-      }
-      const errText = said(res.data?.error);
-      if (isRetry) {
-        setConfirmHolding(true);
-        const show = await failNotBefore(startedAt, RETRY_FAIL_MIN_MS, ac.signal);
-        if (!show || !stillOpen()) return;
-      }
-      setConfirmHolding(false);
-      setConfirmBusy(false);
-      setConfirmHoldingError(null);
-      setConfirmHadError(true);
-      setConfirmFailSeq(n => n + 1);
-      setConfirmError(errText);
+      const failed = binFailureOf(res.status, res.data?.error);
+      void loadSection(target.scope, false, true);
+      if (!(await run.fail(failed))) return;
+      setConfirmFailure(failed);
       return;
     }
-    closeConfirm();
+    run.done();
+    confirmRetry.close();
     const set = target.scope === "me" ? setMine : setShared;
     set(s => ({ ...s, entries: [], next: null }));
     const msg = target.scope === "me" ? "Your Bin is now empty." : "Shared Bin is now empty.";
@@ -651,30 +609,28 @@ export function AtomsBin() {
                 ? "Empty your Bin?"
                 : "Empty shared Bin?"
           }
-          cancel="Cancel"
-          primary={{
-            label: confirmHadError ? "Try again" : confirm.kind === "delete" ? "Delete for good" : "Empty Bin",
-            danger: true,
-            busy: confirmBusy,
-            closable: confirmHolding,
-            onClick: () => void confirmDelete(),
-          }}
+          cancel={confirmFailure?.final ? "OK" : "Cancel"}
+          primary={
+            confirmFailure?.final
+              ? undefined
+              : {
+                  label: confirmRetry.retryLabel ? "Try again" : confirm.kind === "delete" ? "Delete for good" : "Empty Bin",
+                  danger: true,
+                  busy: confirmRetry.busy,
+                  closable: confirmRetry.holding,
+                  onClick: () => void confirmDelete(),
+                }
+          }
           onClose={closeConfirm}
         >
-          <p class="sheet-words">
-            {confirm.kind === "delete"
-              ? "This cannot be undone."
-              : "Everything in this Bin will be deleted for good. This cannot be undone."}
-          </p>
-          {confirmError !== null ? (
-            <p key={`err-${confirmFailSeq}`} class="sheet-line failure" role="alert">
-              {confirmError}
+          {confirmFailure?.final ? null : (
+            <p class="sheet-words">
+              {confirm.kind === "delete"
+                ? "This cannot be undone."
+                : "Everything in this Bin will be deleted for good. This cannot be undone."}
             </p>
-          ) : confirmHoldingError !== null ? (
-            <p key={`hold-${confirmFailSeq}`} class="sheet-line" aria-hidden="true" style={{ visibility: "hidden" }}>
-              {confirmHoldingError}
-            </p>
-          ) : null}
+          )}
+          <SheetFailure text={confirmFailure?.text ?? null} heldText={confirmRetry.heldText} seq={confirmRetry.failSeq} />
         </Sheet>
       ) : null}
     </>

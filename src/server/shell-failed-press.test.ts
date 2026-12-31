@@ -14,14 +14,14 @@ import type { Log } from "./serve";
 import { digestOf, guardOf } from "./secrets";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const log: Log = { info: () => {}, error: () => {} };
 const PASS = "pass-failed-press-test-2026-long";
 const PICS_DIR = process.env.FAILED_PRESS_PICS_DIR;
 
-type DeleteMode = "pass" | "500" | "404";
+type DeleteMode = "pass" | "500" | "404" | "403";
 
 interface FailedPressProxy {
   origin: string;
@@ -29,6 +29,12 @@ interface FailedPressProxy {
   setBinDeleteOne: (mode: DeleteMode) => void;
   setBinEmpty: (mode: DeleteMode) => void;
   setAtomDelete: (mode: DeleteMode) => void;
+  setAtomRename: (mode: DeleteMode) => void;
+  setHoldMove: (on: boolean) => void;
+  releaseMove: () => void;
+  moveCount: () => number;
+  resetMoveCount: () => void;
+  moveHeld: () => number;
   setForceNoBin: (on: boolean) => void;
   stop: () => void;
 }
@@ -37,6 +43,10 @@ function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
   let binDeleteOne: DeleteMode = "pass";
   let binEmpty: DeleteMode = "pass";
   let atomDelete: DeleteMode = "pass";
+  let atomRename: DeleteMode = "pass";
+  let holdMove = false;
+  let moves = 0;
+  const moveWaiters: Array<() => void> = [];
   let forceNoBin = false;
   const wsRelays = new WeakMap<object, { upstream: WebSocket; queue: Array<string | Uint8Array> }>();
 
@@ -57,12 +67,25 @@ function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
         return new Response("Upgrade failed", { status: 400 });
       }
 
+      if (req.method === "PATCH" && url.pathname.startsWith("/api/v1/atoms/")) {
+        if (atomRename === "500") return Response.json({ error: "server.failed" }, { status: 500 });
+      }
+
+      if (req.method === "POST" && /^\/api\/v1\/atoms\/[^/]+\/move$/.test(url.pathname)) {
+        moves++;
+        if (holdMove) {
+          await new Promise<void>(resolve => moveWaiters.push(resolve));
+        }
+      }
+
       if (req.method === "DELETE") {
         if (url.pathname === "/api/v1/me/bin") {
           if (binEmpty === "500") return Response.json({ error: "server.failed" }, { status: 500 });
+          if (binEmpty === "403") return Response.json({ error: "permission.denied" }, { status: 403 });
           if (binEmpty === "404") return Response.json({ error: "atom.not_found" }, { status: 404 });
         } else if (url.pathname.startsWith("/api/v1/me/bin/")) {
           if (binDeleteOne === "500") return Response.json({ error: "server.failed" }, { status: 500 });
+          if (binDeleteOne === "403") return Response.json({ error: "permission.denied" }, { status: 403 });
           if (binDeleteOne === "404") return Response.json({ error: "atom.not_found" }, { status: 404 });
         } else if (url.pathname.startsWith("/api/v1/atoms/")) {
           if (forceNoBin && url.searchParams.get("bin") === "required") {
@@ -70,6 +93,7 @@ function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
           }
           if (url.searchParams.get("bin") !== "required") {
             if (atomDelete === "500") return Response.json({ error: "server.failed" }, { status: 500 });
+            if (atomDelete === "403") return Response.json({ error: "permission.denied" }, { status: 403 });
             if (atomDelete === "404") return Response.json({ error: "atom.not_found" }, { status: 404 });
           }
         }
@@ -133,8 +157,23 @@ function makeFailedPressProxy(targetPort: () => number): FailedPressProxy {
     setBinDeleteOne: m => (binDeleteOne = m),
     setBinEmpty: m => (binEmpty = m),
     setAtomDelete: m => (atomDelete = m),
+    setAtomRename: m => (atomRename = m),
+    setHoldMove: on => {
+      holdMove = on;
+      if (!on) for (const fn of moveWaiters.splice(0)) fn();
+    },
+    releaseMove: () => {
+      holdMove = false;
+      for (const fn of moveWaiters.splice(0)) fn();
+    },
+    moveCount: () => moves,
+    resetMoveCount: () => (moves = 0),
+    moveHeld: () => moveWaiters.length,
     setForceNoBin: on => (forceNoBin = on),
-    stop: () => server.stop(true),
+    stop: () => {
+      for (const fn of moveWaiters.splice(0)) fn();
+      server.stop(true);
+    },
   };
 }
 
@@ -253,6 +292,9 @@ if (chrome !== null) {
       proxy.setBinDeleteOne("pass");
       proxy.setBinEmpty("pass");
       proxy.setAtomDelete("pass");
+      proxy.setAtomRename("pass");
+      proxy.setHoldMove(false);
+      proxy.resetMoveCount();
       proxy.setForceNoBin(false);
     });
 
@@ -345,6 +387,26 @@ if (chrome !== null) {
         expect(await p.until(`!document.querySelector("dialog[open]")`)).toBe(true);
         expect(Date.now() - tSuccess).toBeLessThan(350);
         expect(await p.until(`![...document.querySelectorAll(".atoms-bin-row")].some(r => r.textContent?.includes("PhoneBin.txt"))`)).toBe(true);
+
+        // 403 on Bin Delete for good is final: primary disappears, cancel says OK, and focus moves to OK.
+        await makeBinnedFile("PhoneForbidden.txt");
+        await p.go(`${proxy.origin}/atoms/bin`);
+        expect(await p.until(`[...document.querySelectorAll(".atoms-bin-row")].some(r => r.textContent?.includes("PhoneForbidden.txt"))`)).toBe(true);
+        await openBinDeleteSheet(p, "PhoneForbidden.txt");
+        proxy.setBinDeleteOne("403");
+        await p.evaluate(`document.querySelector("dialog[open] .button.danger").click()`);
+        expect(await p.until(`Boolean(document.querySelector('dialog[open] .sheet-line.failure[role="alert"]'))`)).toBe(true);
+        await nextFrames(p, 2);
+        const finalInfo = await p.evaluate<{ hasDanger: boolean; cancelText: string }>(`(() => ({
+          hasDanger: Boolean(document.querySelector("dialog[open] .button.danger")),
+          cancelText: document.querySelector("dialog[open] .sheet-cancel")?.textContent?.trim() ?? "",
+        }))()`);
+        expect(finalInfo.hasDanger).toBe(false);
+        expect(finalInfo.cancelText).toBe("OK");
+        await expectFocus(p, `document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`, {
+          label: "OK button focused after Bin 403 final error",
+        });
+        await savePic(p, "bin-390-403-ok");
       } finally {
         await p.close();
       }
@@ -378,6 +440,7 @@ if (chrome !== null) {
         expect(await p.until(`Boolean(document.querySelector("dialog[open] .button.danger .spinner"))`)).toBe(true);
         expect(await p.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`)).toBe(height1);
         await savePic(p, "bin-1280-waiting-again");
+        await savePic(p, "bin-1280-waiting-light");
 
         expect(await p.until(`Boolean(document.querySelector('dialog[open] .sheet-line.failure[role="alert"]'))`)).toBe(true);
         expect(Date.now() - tRetry).toBeGreaterThanOrEqual(380);
@@ -388,6 +451,15 @@ if (chrome !== null) {
         expect(deskSecond.isNewNode).toBe(true);
         expect(deskSecond.height).toBe(height1);
         await savePic(p, "bin-1280-failed-again");
+
+        // Capture red button waiting in dark mode (1280x800).
+        await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+        await p.evaluate(`document.querySelector("dialog[open] .button.danger").click()`);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .button.danger .spinner"))`)).toBe(true);
+        await nextFrames(p, 2);
+        await savePic(p, "bin-1280-waiting-dark");
+        await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+        expect(await p.until(`Boolean(document.querySelector('dialog[open] .sheet-line.failure[role="alert"]'))`)).toBe(true);
 
         // Real 404 on retry (item removed from Bin elsewhere) closes calmly (no "Try again"), announces info, and refreshes list.
         const goneRes = await apiReq("DELETE", `/api/v1/me/bin/${deskA}`);
@@ -486,6 +558,108 @@ if (chrome !== null) {
         expect(await p.until(`!document.querySelector("dialog[open]")`)).toBe(true);
         expect(Date.now() - tSuccess).toBeLessThan(350);
         expect(await p.until(`![...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("DeleteMe.txt"))`)).toBe(true);
+      } finally {
+        await p.close();
+      }
+    }, 60_000);
+
+    test("desktop (1280x800): RenameSheet keeps permanent field live region and steady height on 500x2", async () => {
+      const created = await apiReq("POST", "/api/v1/atoms", {
+        parent_id: dirId,
+        doc: { name: "RenameMe.txt", type: "atom.file.text", text: "hi" },
+      });
+      expect(created.status).toBe(201);
+      const p = await openChrome(chrome);
+      try {
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await p.go(`${proxy.origin}/atoms`);
+        expect(await p.until(`[...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("RenameMe.txt"))`)).toBe(true);
+
+        expect(await clickWhen(p, `[...document.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes("RenameMe.txt"))`)).toBe(true);
+        await p.evaluate(`(() => {
+          const row = [...document.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes("RenameMe.txt"));
+          row.querySelector('button[aria-haspopup="menu"]').click();
+        })()`);
+        expect(await clickWhen(p, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.includes("Rename"))`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] input"))`)).toBe(true);
+        await p.evaluate(`(() => {
+          const el = document.querySelector("dialog[open] input");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "Renamed.txt");
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          window.__liveFieldErr = document.querySelector("dialog[open] .field-error");
+        })()`);
+
+        proxy.setAtomRename("500");
+        await p.evaluate(`document.querySelector("dialog[open] .button.primary").click()`);
+        expect(await p.until(`document.querySelector("dialog[open] .field-error")?.textContent?.trim().length > 0`)).toBe(true);
+        await nextFrames(p, 2);
+        const h1 = await p.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);
+        expect(await p.evaluate<string>(`document.querySelector("dialog[open] .button.primary").textContent.trim()`)).toBe("Try again");
+        expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] .field-error") === window.__liveFieldErr`)).toBe(true);
+
+        const tRetry = Date.now();
+        await p.evaluate(`document.querySelector("dialog[open] .button.primary").click()`);
+        expect(await p.until(`document.querySelector("dialog[open] .field-error-held") !== null`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .button.primary .spinner"))`)).toBe(true);
+        expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] .field-error") === window.__liveFieldErr`)).toBe(true);
+        expect(await p.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`)).toBe(h1);
+
+        expect(await p.until(`document.querySelector("dialog[open] .field-error-held") === null && document.querySelector("dialog[open] .field-error")?.textContent?.trim().length > 0`)).toBe(true);
+        expect(Date.now() - tRetry).toBeGreaterThanOrEqual(380);
+        expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] .field-error") === window.__liveFieldErr`)).toBe(true);
+        expect(await p.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`)).toBe(h1);
+      } finally {
+        await p.close();
+      }
+    }, 60_000);
+
+    test("desktop (1280x800): MoveSheet keeps in-flight move alive when tapping a folder row (one request, Banner shown)", async () => {
+      const destA = await apiReq("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "MoveDestA", type: "atom.folder" } });
+      expect(destA.status).toBe(201);
+      const destB = await apiReq("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "MoveDestB", type: "atom.folder" } });
+      expect(destB.status).toBe(201);
+      const mover = await apiReq("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "MoveItem.txt", type: "atom.file.text", text: "move" } });
+      expect(mover.status).toBe(201);
+      const p = await openChrome(chrome);
+      try {
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await p.go(`${proxy.origin}/atoms`);
+        expect(await p.until(`[...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("MoveItem.txt"))`)).toBe(true);
+
+        expect(await clickWhen(p, `[...document.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes("MoveItem.txt"))`)).toBe(true);
+        await p.evaluate(`(() => {
+          const row = [...document.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes("MoveItem.txt"));
+          row.querySelector('button[aria-haspopup="menu"]').click();
+        })()`);
+        expect(await clickWhen(p, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.includes("Move to"))`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet"))`)).toBe(true);
+
+        // Open MoveDestA and wait until atom.create resolves so Move here is enabled.
+        expect(await clickWhen(p, `[...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent?.includes("MoveDestA"))`)).toBe(true);
+        expect(await p.until(`document.querySelector("dialog[open] .move-heading")?.textContent?.includes("MoveDestA") === true`)).toBe(true);
+        expect(await p.until(`document.querySelector("dialog[open] .button.primary")?.disabled === false`)).toBe(true);
+
+        // Start a slow move and try navigating up while in flight.
+        proxy.setHoldMove(true);
+        proxy.resetMoveCount();
+        await p.evaluate(`document.querySelector("dialog[open] .button.primary").click()`);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .button.primary .spinner"))`)).toBe(true);
+        expect(proxy.moveHeld()).toBe(1);
+
+        // Tap Back to parent folder while in flight: must NOT abort the move.
+        await p.evaluate(`document.querySelector("dialog[open] .move-up")?.click()`);
+        await nextFrames(p, 2);
+        expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] .move-heading")?.textContent?.includes("MoveDestA") === true`)).toBe(true);
+
+        // Release the move -> sheet closes, Banner shown, exactly one request sent.
+        proxy.releaseMove();
+        expect(await p.until(`!document.querySelector("dialog[open]")`)).toBe(true);
+        expect(await p.until(`document.querySelector(".moved-banner")?.textContent?.includes("Moved to") === true`)).toBe(true);
+        expect(proxy.moveCount()).toBe(1);
       } finally {
         await p.close();
       }
