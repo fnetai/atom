@@ -1140,4 +1140,206 @@ describe("SR14 multi-place findAs (SQLite)", () => {
       await k.close();
     }
   });
+
+  test("SR15 strict filters: parseStrictIsoTimestamp, exact type, ID_NAMED_TYPES, ms boundary, no limit crowding, real index road, and LIST_LOOK_AT_MOST Option A", async () => {
+    const { parseStrictIsoTimestamp } = await import("./search-rank");
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56Z")).toBe("2026-03-01T12:34:56.000Z");
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56.1Z")).toBe("2026-03-01T12:34:56.100Z");
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56.12Z")).toBe("2026-03-01T12:34:56.120Z");
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56.123Z")).toBe("2026-03-01T12:34:56.123Z");
+    expect(parseStrictIsoTimestamp("2026-03-01T14:34:56.123+02:00")).toBe("2026-03-01T12:34:56.123Z");
+    expect(parseStrictIsoTimestamp("2024-02-29T23:59:59Z")).toBe("2024-02-29T23:59:59.000Z");
+    expect(parseStrictIsoTimestamp("0000-01-01T00:00:00Z")).toBe("0000-01-01T00:00:00.000Z");
+    expect(parseStrictIsoTimestamp("9999-12-31T23:59:59.999Z")).toBe("9999-12-31T23:59:59.999Z");
+    expect(parseStrictIsoTimestamp("2026-02-29T00:00:00Z")).toBeNull();
+    expect(parseStrictIsoTimestamp("2026-02-30T00:00:00Z")).toBeNull();
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56.1234Z")).toBeNull();
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56+24:00")).toBeNull();
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56+00:60")).toBeNull();
+    expect(parseStrictIsoTimestamp("2026-03-01T12:34:56")).toBeNull();
+    expect(parseStrictIsoTimestamp("0000-01-01T00:00:00+01:00")).toBeNull();
+    expect(parseStrictIsoTimestamp("9999-12-31T23:59:59-01:00")).toBeNull();
+    expect(parseStrictIsoTimestamp("0050-06-15T12:00:00Z")).toBe("0050-06-15T12:00:00.000Z");
+
+    const file = join(folder, "sr15-filters.sqlite");
+    const k = await Kernel.open(file, { durability: "normal" });
+    try {
+      const seed = await readSnapshot(join(import.meta.dir, "../../seed/system.yaml"));
+      await loadSnapshot(asModel(k), seed);
+      const users = (await k.byUrn("users"))!.id;
+      const roles = (await k.byUrn("roles"))!.id;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const permGet = (await k.byUrn("permission/atom.get"))!.id;
+      const types = (await k.byUrn("types"))!.id;
+      const alice = (await k.create({ parent_id: users, doc: { name: "alice@sr15.test", type: "atom.user" } })).id;
+      const reader = (await k.create({ parent_id: roles, doc: { name: "sr15-reader", type: "atom.role" } })).id;
+      await k.create({ parent_id: reader, doc: { name: permGet, type: "atom.role.permission" } });
+      await k.create({ parent_id: types, doc: { name: "sr15.base", type: "atom.type" } });
+      await k.create({ parent_id: types, doc: { name: "sr15.sub", type: "atom.type", extends: "sr15.base" } });
+
+      const top = (await k.create({ parent_id: null, doc: { name: "SR15Top", type: "atom.folder" } })).id;
+      const sub = (await k.create({ parent_id: top, doc: { name: "SR15Sub", type: "atom.folder" } })).id;
+      const list = (await k.create({ parent_id: rbac, doc: { name: top, type: "atom.rbac" } })).id;
+      await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: reader } });
+
+      const tBefore = "2026-06-01T12:00:00.499Z";
+      const tExact = "2026-06-01T12:00:00.500Z";
+      const tAfter = "2026-06-01T12:00:00.501Z";
+      await k.create({
+        parent_id: types,
+        doc: { name: "sr15.doc", type: "atom.type", paths: [{ name: "body", type: "string", optional: true, search: true }] },
+      });
+      const keepExact = (await k.create({ parent_id: sub, doc: { name: "sr15filter z-exact", type: "sr15.base" } })).id;
+      const keepAfter = (await k.create({ parent_id: sub, doc: { name: "sr15filter z-after", type: "sr15.base" } })).id;
+      const oldBase = (await k.create({ parent_id: sub, doc: { name: "sr15filter old", type: "sr15.base" } })).id;
+      const subType = (await k.create({ parent_id: sub, doc: { name: "sr15filter sub", type: "sr15.sub" } })).id;
+      const textHit = (await k.create({ parent_id: sub, doc: { name: "prose note", type: "sr15.doc", body: "sr15textneedle" } })).id;
+      const textWrongType = (await k.create({ parent_id: sub, doc: { name: "sr15textneedle name", type: "atom" } })).id;
+      const crowded: string[] = [];
+      await k.transaction(async tx => {
+        for (let i = 0; i < 8; i++) {
+          crowded.push((await tx.create({ parent_id: sub, doc: { name: `sr15filter ${i}`, type: "atom" } })).id);
+        }
+      });
+      await k.close();
+
+      // Stamp exact millisecond `updated_at` values directly for boundary testing.
+      const db = new Database(file);
+      try {
+        db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tBefore, oldBase]);
+        db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tExact, keepExact]);
+        db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tAfter, keepAfter]);
+        db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tAfter, subType]);
+        db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tAfter, textHit]);
+        db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tAfter, textWrongType]);
+        for (const id of crowded) db.run("UPDATE atom SET updated_at = ? WHERE id = ?", [tAfter, id]);
+      } finally {
+        db.close();
+      }
+
+      const k2 = await Kernel.open(file, { durability: "normal" });
+      try {
+        // Invalid filter inputs rejected cleanly.
+        await expect(k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", undefined, { type: "" })).rejects.toThrow(/type/);
+        await expect(k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", undefined, { type: "bad\ntype" })).rejects.toThrow(/type/);
+        await expect(k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", undefined, { updatedSince: "2026-02-30T00:00:00Z" })).rejects.toThrow(/updated_since/);
+
+        // ID-named built-in type returns empty (same as unknown type).
+        expect(await k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", undefined, { type: "atom.rbac" })).toEqual({ atoms: [], more: false });
+        expect(await k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", undefined, { type: "no.such.type" })).toEqual({ atoms: [], more: false });
+
+        // `exact: true` place-scoped `under` on own readable place returns empty.
+        expect(await k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", { under: top, places: [top], exact: true }, { type: "sr15.base" })).toEqual({ atoms: [], more: false });
+
+        // Exact type (no subtypes), exact millisecond boundary, and no limit crowding on direct + Fast Path A roads.
+        for (const [label, placesMost, place] of [
+          ["direct", 200, { under: top, places: [top] }],
+          ["fast-path-a", 1, { under: top }],
+        ] as const) {
+          const res = await withSearchBounds({ placesMost }, () =>
+            k2.findAs(alice, "atom.get", "sr15filter", 2, undefined, undefined, "all", place, {
+              type: "sr15.base",
+              updatedSince: tExact,
+            }),
+          );
+          expect(res.atoms.map(a => a.id).sort(), label).toEqual([keepExact, keepAfter].sort());
+          expect(res.more, label).toBe(false);
+        }
+
+        // Strict `tAfter` excludes `keepExact` by 1 ms.
+        const afterOnly = await k2.findAs(alice, "atom.get", "sr15filter", 10, undefined, undefined, "all", { under: top }, {
+          type: "sr15.base",
+          updatedSince: tAfter,
+        });
+        expect(afterOnly.atoms.map(a => a.id)).toEqual([keepAfter]);
+
+        // Text and near tiers respect `type` and `updatedSince`.
+        const textRes = await k2.findAs(alice, "atom.get", "sr15textneedle", 10, undefined, undefined, "text", { under: top }, {
+          type: "sr15.doc",
+          updatedSince: tExact,
+        });
+        expect(textRes.atoms.map(a => a.id)).toEqual([textHit]);
+        const nearRes = await k2.findAs(alice, "atom.get", "sr15fliter", 10, undefined, undefined, "names", { under: top }, {
+          type: "sr15.base",
+          updatedSince: tExact,
+        });
+        expect(nearRes.atoms.map(a => a.id).sort()).toEqual([keepExact, keepAfter].sort());
+
+        // Real index-road test (> 1,000 visible matching atoms so Fast Path A truncates and `tierPage` paginates past PAGE_OF).
+        await k2.transaction(async tx => {
+          for (let i = 0; i < 1005; i++) {
+            await tx.create({ parent_id: sub, doc: { name: `sr15filter ${String(i).padStart(4, "0")}`, type: "atom" } });
+          }
+        });
+        const idxRes = await withSearchBounds({ placesMost: 0 }, () =>
+          k2.findAs(alice, "atom.get", "sr15filter", 2, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(idxRes.atoms.map(a => a.id).sort()).toEqual([keepExact, keepAfter].sort());
+        expect(idxRes.more).toBe(false);
+
+        // SR12 Option A: on the index road, 2,005 closed atoms of type "atom" hit LIST_LOOK_AT_MOST BEFORE filtering by "sr15.base".
+        const closedHost = (await k2.create({ parent_id: null, doc: { name: "SR15ClosedHost", type: "atom.folder" } })).id;
+        const closedHostList = (await k2.create({ parent_id: rbac, doc: { name: closedHost, type: "atom.rbac" } })).id;
+        await k2.create({ parent_id: closedHostList, doc: { name: alice, type: "atom.rbac.user", role_id: reader } });
+        await k2.transaction(async tx => {
+          for (let i = 0; i < 2005; i++) {
+            const c = (await tx.create({ parent_id: closedHost, doc: { name: `sr15closed ${String(i).padStart(4, "0")}`, type: "atom" } })).id;
+            await tx.create({ parent_id: rbac, doc: { name: c, type: "atom.rbac" } });
+          }
+          await tx.create({ parent_id: closedHost, doc: { name: "sr15closed z-visible", type: "sr15.base" } });
+        });
+        const optARes = await withSearchBounds({ placesMost: 0 }, () =>
+          k2.findAs(alice, "atom.get", "sr15closed", 10, undefined, undefined, "all", { under: closedHost, places: [closedHost] }, {
+            type: "sr15.base",
+          }),
+        );
+        expect(optARes.atoms).toEqual([]);
+        expect(optARes.more).toBe(true);
+
+        // SR11, SR15: `filteredOutMost` caps visible rows failing the filter on both direct and index roads:
+        // early match met before the bound is returned with `more: true`; cap above all failing rows returns all matches with `more: false`.
+        const keepEarly = (await k2.create({ parent_id: sub, doc: { name: "sr15filter", type: "sr15.base" } })).id;
+        // Failing rows matching "sr15filter" under `top`: 1005 + 8 ("atom") + 1 ("sr15.sub") + 1 (oldBase) = 1015.
+        const foDirect = await withSearchBounds({ placesMost: 2000, filteredOutMost: 5 }, () =>
+          k2.findAs(alice, "atom.get", "sr15filter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foDirect.more).toBe(true);
+        expect(foDirect.atoms.map(a => a.id)).toEqual([keepEarly]);
+        const foDirectAll = await withSearchBounds({ placesMost: 2000, filteredOutMost: 1016 }, () =>
+          k2.findAs(alice, "atom.get", "sr15filter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foDirectAll.more).toBe(false);
+        expect(foDirectAll.atoms.map(a => a.id).sort()).toEqual([keepEarly, keepExact, keepAfter].sort());
+        const foIndex = await withSearchBounds({ placesMost: 0, filteredOutMost: 5 }, () =>
+          k2.findAs(alice, "atom.get", "sr15filter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foIndex.more).toBe(true);
+        expect(foIndex.atoms.map(a => a.id)).toEqual([keepEarly]);
+        const foIndexAll = await withSearchBounds({ placesMost: 0, filteredOutMost: 1016 }, () =>
+          k2.findAs(alice, "atom.get", "sr15filter", 5, undefined, undefined, "all", { under: top, places: [top] }, {
+            type: "sr15.base",
+            updatedSince: tExact,
+          }),
+        );
+        expect(foIndexAll.more).toBe(false);
+        expect(foIndexAll.atoms.map(a => a.id).sort()).toEqual([keepEarly, keepExact, keepAfter].sort());
+      } finally {
+        await k2.close();
+      }
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
 });

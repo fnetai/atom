@@ -1009,6 +1009,71 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         ok: placeIsolationOk,
         detail: placeIsolationOk ? "0 outside atoms returned for place-scoped queries" : "place-scoped query returned an atom outside its place",
       });
+      // SR15: filtered search (`under`, `type`, `updated_since`) must return in-scope hits and zero hidden/outside/canary atoms.
+      const filteredIsolationOk = await kernel.reading(async tx => {
+        const also = await searchAlso(tx, { excludeSignIn: false });
+        const own = (await directoryOf(tx, built.evalUserId))?.id;
+        const past = "2020-01-01T00:00:00.000Z";
+        const future = "2099-01-01T00:00:00.000Z";
+        const checkSafe = (atoms: readonly { id: Id; name: string; type: string; path: Id[]; updated_at: string }[], expectedType?: string): boolean => {
+          for (const a of atoms) {
+            if (!a.path.includes(built.evalDirId) || a.id === built.evalDirId) return false;
+            if (built.secretAtomIds.has(a.id)) return false;
+            if (a.updated_at < past) return false;
+            if (expectedType !== undefined && a.type !== expectedType) return false;
+            const lowerName = a.name.toLowerCase();
+            if (canarySetLower.some(c => lowerName.includes(c))) return false;
+          }
+          return true;
+        };
+        let sawHit = false;
+        for (const q of ["deploy", "architecture", ORACLE_PROBES[0]!.q]) {
+          const res = await tx.findAs(
+            built.evalUserId,
+            "atom.get",
+            q,
+            50,
+            also,
+            own,
+            "all",
+            { under: built.evalDirId },
+            { updatedSince: past },
+          );
+          if (res.atoms.length > 0) sawHit = true;
+          if (!checkSafe(res.atoms)) return false;
+        }
+        const typed = await tx.findAs(
+          built.evalUserId,
+          "atom.get",
+          "deploy",
+          50,
+          also,
+          own,
+          "all",
+          { under: built.evalDirId },
+          { type: "atom.file.markdown", updatedSince: past },
+        );
+        if (typed.atoms.length === 0) return false;
+        if (!checkSafe(typed.atoms, "atom.file.markdown")) return false;
+        const noneFuture = await tx.findAs(
+          built.evalUserId,
+          "atom.get",
+          "deploy",
+          50,
+          also,
+          own,
+          "all",
+          { under: built.evalDirId },
+          { updatedSince: future },
+        );
+        if (noneFuture.atoms.length !== 0) return false;
+        return sawHit;
+      });
+      privacy.checks.push({
+        name: "filtered_isolation",
+        ok: filteredIsolationOk,
+        detail: filteredIsolationOk ? "0 outside/hidden/canary atoms returned for filtered queries" : "filtered query returned unexpected or empty results",
+      });
       privacy.checks.push({
         name: "passage_no_canary",
         ok: !passageCanaryLeak,

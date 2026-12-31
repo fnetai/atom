@@ -16,6 +16,7 @@ import {
 } from "../../../contract/model";
 import type { BinLimits } from "../../kernel/format14";
 import type { AgentTrailLimits, Kernel, KernelReader } from "../../kernel/kernel";
+import { parseStrictIsoTimestamp } from "../../kernel/search-rank";
 import { AppRefusal } from "../apps/refusal";
 import { may, within, writingAs, type Asker, type Scope } from "../asker";
 import { out, readable } from "../atoms";
@@ -123,7 +124,10 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
         q: { type: "string", description: "Search query text." },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "Maximum number of matches (1 to 50, default 20)." },
         in: { type: "string", enum: ["names", "text", "all"], description: "Where to search: names, text, or all (default all)." },
-        first_in: { type: "string", minLength: 1, maxLength: 255, description: "Optional readable folder Atom ID whose matches are listed first." },
+        first_in: { type: "string", minLength: 1, maxLength: 255, description: "List matches inside this folder first, then matches elsewhere; cannot be combined with under." },
+        under: { type: "string", minLength: 1, maxLength: 255, description: "Search only inside this folder's descendants; cannot be combined with first_in." },
+        type: { type: "string", minLength: 1, maxLength: NAME_LIMIT, description: "Exact atom type to match (one type string, no subtypes)." },
+        updated_since: { type: "string", description: "Inclusive ISO-8601 UTC or offset timestamp lower bound on updated_at." },
       },
       required: ["q"],
       additionalProperties: false,
@@ -676,7 +680,7 @@ export async function callTool(
 
   try {
     if (name === "atom_search") {
-      assertOnlyKeys(args, ["q", "limit", "in", "first_in"]);
+      assertOnlyKeys(args, ["q", "limit", "in", "first_in", "under", "type", "updated_since"]);
       if (typeof args.q !== "string") {
         throw new JsonRpcError(-32602, "q must be a string");
       }
@@ -689,9 +693,38 @@ export async function callTool(
       if (args.first_in !== undefined && (!validAtomId(args.first_in) || /[\u0000-\u001f\u007f]/.test(args.first_in))) {
         throw new JsonRpcError(-32602, "first_in must be a non-empty valid atom ID");
       }
+      if (args.under !== undefined && (!validAtomId(args.under) || /[\u0000-\u001f\u007f]/.test(args.under))) {
+        throw new JsonRpcError(-32602, "under must be a non-empty valid atom ID");
+      }
+      if (args.first_in !== undefined && args.under !== undefined) {
+        throw new JsonRpcError(-32602, "under cannot be combined with first_in");
+      }
+      if (
+        args.type !== undefined &&
+        (typeof args.type !== "string" ||
+          args.type.length === 0 ||
+          !args.type.isWellFormed() ||
+          Buffer.byteLength(args.type, "utf8") > NAME_LIMIT ||
+          /[\u0000-\u001f\u007f]/.test(args.type))
+      ) {
+        throw new JsonRpcError(-32602, `type must be a non-empty valid string up to ${NAME_LIMIT} UTF-8 bytes`);
+      }
+      let updatedSince: string | undefined;
+      if (args.updated_since !== undefined) {
+        if (typeof args.updated_since !== "string") {
+          throw new JsonRpcError(-32602, "updated_since must be a valid ISO-8601 timestamp with timezone");
+        }
+        const parsed = parseStrictIsoTimestamp(args.updated_since);
+        if (parsed === null) {
+          throw new JsonRpcError(-32602, "updated_since must be a valid ISO-8601 timestamp with timezone");
+        }
+        updatedSince = parsed;
+      }
       const withinMode = (args.in as SearchIn | undefined) ?? "all";
       const limit = args.limit as number | undefined;
       const firstIn = args.first_in as Id | undefined;
+      const under = args.under as Id | undefined;
+      const filterType = args.type as string | undefined;
 
       // SC8, SR14, A33, MC5: search works for unbound and place-scoped tokens/agents naming `atom.get` (never app frame tokens, SH10/SH18).
       if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
@@ -709,6 +742,9 @@ export async function callTool(
             limit,
             in: withinMode,
             first_in: firstIn,
+            under,
+            type: filterType,
+            updated_since: updatedSince,
             // SC10, SR12, W14, MC8: unconditional `settings/sign-in` ban for all `/mcp` callers.
             excludeSignIn: true,
           }),

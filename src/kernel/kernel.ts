@@ -117,11 +117,13 @@ import {
   compareNameHits,
   compareTextHits,
   drawSearchBudget,
+  FILTERED_OUT_MOST,
   MATCHES_MOST,
   matchInName,
   matchNearInName,
   NAME_TIERS,
   nearWordIn,
+  parseStrictIsoTimestamp,
   PLACES_MOST,
   recordSearchWork,
   ROOTS_MATCHES_MOST,
@@ -129,7 +131,7 @@ import {
   subtractPathSpans,
   type NameTier,
 } from "./search-rank";
-export { MATCHES_MOST, matchInName, matchNearInName, PLACES_MOST, ROOTS_MATCHES_MOST };
+export { FILTERED_OUT_MOST, MATCHES_MOST, matchInName, matchNearInName, PLACES_MOST, ROOTS_MATCHES_MOST };
 import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
 import {
   extractText,
@@ -333,6 +335,12 @@ export type FindPlace =
   | { readonly outside: Id; readonly places?: readonly Id[]; readonly exact?: boolean }
   | { readonly places: readonly Id[]; readonly exact?: boolean };
 
+/** SR15: internal strict filters for `findAs` (never on `Model.findAs`). */
+export interface FindFilters {
+  readonly type?: string;
+  readonly updatedSince?: string;
+}
+
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 export interface KernelReader {
   get(id: Id): Promise<Atom | null>;
@@ -375,6 +383,7 @@ export interface KernelReader {
     from?: Id,
     within?: SearchIn,
     place?: FindPlace,
+    filters?: FindFilters,
   ): Promise<Found>;
   place(id: Id): Promise<Place | null>;
   /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
@@ -1707,8 +1716,9 @@ export class SqliteKernel implements Kernel {
     from?: Id,
     within: SearchIn = "all",
     place?: FindPlace,
+    filters?: FindFilters,
   ): Promise<Found> {
-    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place);
+    return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place, filters);
   }
 
   /**
@@ -3275,6 +3285,7 @@ export class SqliteKernel implements Kernel {
     from?: Id,
     within: SearchIn = "all",
     place?: FindPlace,
+    filters?: FindFilters,
   ): Promise<Found> {
     const user = text(user_id, "user_id");
     if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
@@ -3290,11 +3301,35 @@ export class SqliteKernel implements Kernel {
     if (qWords.length > SEARCH_WORDS_MAX) throw new AtomError("input.invalid", `text: at most ${SEARCH_WORDS_MAX} words`);
     const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
     const own = from === undefined ? undefined : text(from, "from");
+    let filterType: string | undefined;
+    let filterUpdatedSince: string | undefined;
+    if (filters !== undefined) {
+      if (typeof filters !== "object" || filters === null) {
+        throw new AtomError("input.invalid", "filters: an object");
+      }
+      if (filters.type !== undefined) {
+        filterType = text(filters.type, "type");
+        if (/[\u0000-\u001f\u007f]/.test(filterType)) {
+          throw new AtomError("input.invalid", "type: no control characters");
+        }
+      }
+      if (filters.updatedSince !== undefined) {
+        if (typeof filters.updatedSince !== "string") {
+          throw new AtomError("input.invalid", "updated_since: an ISO-8601 timestamp");
+        }
+        const parsed = parseStrictIsoTimestamp(filters.updatedSince);
+        if (parsed === null) {
+          throw new AtomError("input.invalid", "updated_since: a valid ISO-8601 timestamp with timezone");
+        }
+        filterUpdatedSince = parsed;
+      }
+    }
     const ask = this.#asker(permission);
     const who = this.#who();
     if (!who) return { atoms: [], more: false };
     // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
     if (!said.isWellFormed()) return { atoms: [], more: false };
+    if (filterType !== undefined && ID_NAMED_TYPES.has(filterType)) return { atoms: [], more: false };
 
     // Collect secret folders and their path spans before resolving caller places so excluded
     // folders are dropped from counts, reads, and caller-supplied places alike.
@@ -3547,6 +3582,13 @@ export class SqliteKernel implements Kernel {
       };
     };
 
+    const hasFilters = filterType !== undefined || filterUpdatedSince !== undefined;
+    const matchesFilters = (row: PlaceSeenRow): boolean =>
+      (filterType === undefined || row.type === filterType) &&
+      (filterUpdatedSince === undefined || row.updated_at >= filterUpdatedSince);
+    const filteredOutMost = searchBounds.filteredOutMost;
+    let filteredOut = 0;
+
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
       const byId = new Map<Id, Place & { updated_at: string }>();
       for (const row of candidates) byId.set(row.id, row);
@@ -3568,18 +3610,22 @@ export class SqliteKernel implements Kernel {
           bucket.sort(compareNameTier);
           for (const row of bucket) {
             if (taken.has(row.id)) continue;
-            if (hiddenAsked >= LIST_LOOK_AT_MOST) break;
+            if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
             taken.add(row.id);
             if (await visible(row)) {
-              found.push({ place: row, found: "name", tier });
-              if (found.length > most) break;
+              if (matchesFilters(row)) {
+                found.push({ place: row, found: "name", tier });
+                if (found.length > most) break;
+              } else if (hasFilters && ++filteredOut >= filteredOutMost) {
+                break;
+              }
             }
           }
-          if (found.length > most) break;
+          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
         }
       }
 
-      if (within !== "names" && qWords.length > 0 && found.length <= most) {
+      if (within !== "names" && qWords.length > 0 && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
         const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
         if (textIds.length > 0) {
           // SR13: always read the asker's text rows first before matching words in FTS5.
@@ -3606,29 +3652,35 @@ export class SqliteKernel implements Kernel {
             these.sort(compareTextTier);
             for (const row of these) {
               taken.add(row.id);
-              if (hiddenAsked >= LIST_LOOK_AT_MOST) break;
-              if (await visible(row)) found.push({ place: row, found: "text", matched: [] });
+              if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+              if (await visible(row)) {
+                if (matchesFilters(row)) found.push({ place: row, found: "text", matched: [] });
+                else if (hasFilters && ++filteredOut >= filteredOutMost) break;
+              }
               if (found.length > most) break;
             }
           }
         }
       }
 
-      if (nearEligible && found.length <= most) {
+      if (nearEligible && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
         const qNearChars = [...strippedQ];
         if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
           const these: (Place & { updated_at: string })[] = [];
           for (const row of candidates) {
             if (taken.has(row.id)) continue;
-            if (hiddenAsked >= LIST_LOOK_AT_MOST) break;
+            if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
             if (!nearWordIn(strip(row.name), qNearChars)) continue;
             taken.add(row.id);
             these.push(row);
           }
           these.sort(compareNameTier);
           for (const place of these) {
-            if (hiddenAsked >= LIST_LOOK_AT_MOST) break;
-            if (await visible(place)) found.push({ place, found: "near" });
+            if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+            if (await visible(place)) {
+              if (matchesFilters(place)) found.push({ place, found: "near" });
+              else if (hasFilters && ++filteredOut >= filteredOutMost) break;
+            }
             if (found.length > most) break;
           }
         }
@@ -3645,7 +3697,7 @@ export class SqliteKernel implements Kernel {
               ? matchNearInName(hit.place.name, qNearChars)
               : (hit.matched ?? []),
       }));
-      return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST };
+      return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost };
     };
 
     // SR11, SR12, SR14: road is chosen by the size of the asker's places (excluding secret folders) and
@@ -3692,6 +3744,8 @@ export class SqliteKernel implements Kernel {
       : prepare<CountRow>(sqliteSearchSql.countPlaces()).getCount({ $spans: at.$spans!, $n: placesCap + 1 });
     if (!everywhere && size === 0) return { atoms: [], more: false };
 
+    // SR12, SR15: `type` and `updated_since` run after `visible()` on every road so closed atoms
+    // count toward `LIST_LOOK_AT_MOST` before filtering and filters leak no hidden metadata.
     if (!everywhere && size <= placesCap) {
       const all = prepare<PlaceSeenRow>(sqliteSearchSql.scanPlaces()).all({
         $spans: at.$spans!,
@@ -3816,6 +3870,7 @@ export class SqliteKernel implements Kernel {
           if (taken.has(row.id)) continue;
           taken.add(row.id);
           if (ID_NAMED_TYPES.has(row.type) || !(await take(row))) {
+            if (visibleStopped) return;
             if (hiddenAsked >= LIST_LOOK_AT_MOST) {
               workCapHit = true;
               return;
@@ -3834,9 +3889,17 @@ export class SqliteKernel implements Kernel {
       if (cut !== null) workCapHit = true;
     };
 
+    const takeFiltered = async (row: PlaceSeenRow, these: PlaceSeenRow[]): Promise<boolean> => {
+      if (!(await visible(row))) return false;
+      if (!matchesFilters(row)) {
+        if (hasFilters && ++filteredOut >= filteredOutMost) visibleStopped = true;
+        return false;
+      }
+      return these.push(row) > 0;
+    };
     const runNameTier = async (kind: NameTier, src: SqliteSearchSource): Promise<void> => {
       const these: PlaceSeenRow[] = [];
-      await run(src, async row => (await visible(row)) && these.push(row) > 0);
+      await run(src, row => takeFiltered(row, these));
       these.sort(compareNameTier);
       for (const row of these) found.push({ place: row, found: "name", tier: kind });
     };
@@ -3856,10 +3919,7 @@ export class SqliteKernel implements Kernel {
     // 2. SR7 + SR3: text word index (unless `in === "names"`), newest written first.
     if (within !== "names" && qWords.length > 0 && going()) {
       const these: PlaceSeenRow[] = [];
-      await run(
-        sqliteSearchSql.text(ftsQueryOfWords(qWords)),
-        async row => (await visible(row)) && these.push(row) > 0,
-      );
+      await run(sqliteSearchSql.text(ftsQueryOfWords(qWords)), row => takeFiltered(row, these));
       these.sort(compareTextTier);
       for (const row of these) found.push({ place: row, found: "text", matched: [] });
     }
@@ -3870,11 +3930,8 @@ export class SqliteKernel implements Kernel {
       if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
         const these: PlaceSeenRow[] = [];
         for (const delKey of delKeysOfWord(strippedQ)) {
-          await run(
-            sqliteSearchSql.near(delKey),
-            async row => {
-              return nearWordIn(strip(row.name), qNearChars) && (await visible(row)) && these.push(row) > 0;
-            },
+          await run(sqliteSearchSql.near(delKey), async row =>
+            nearWordIn(strip(row.name), qNearChars) && (await takeFiltered(row, these)),
           );
           if (visibleStopped || workCapHit) break;
         }
@@ -4988,12 +5045,13 @@ export class SqliteKernel implements Kernel {
     from: Id | undefined,
     within: SearchIn,
     place: FindPlace | undefined,
+    filters: FindFilters | undefined,
   ): Promise<Found> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await this.#findAsInner(ctx.writeState, user_id, permission, sought, limit, also, from, within, place);
+        return await this.#findAsInner(ctx.writeState, user_id, permission, sought, limit, also, from, within, place, filters);
       } catch (error) {
         throw nameOf(error);
       }
@@ -5001,7 +5059,7 @@ export class SqliteKernel implements Kernel {
     return await this.#runReading(
       async () => {
         try {
-          return await this.#findAsInner(null, user_id, permission, sought, limit, also, from, within, place);
+          return await this.#findAsInner(null, user_id, permission, sought, limit, also, from, within, place, filters);
         } catch (error) {
           throw nameOf(error);
         }
@@ -5296,8 +5354,8 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
+      findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
@@ -5360,8 +5418,8 @@ export class SqliteKernel implements Kernel {
         this.#readOp(ctx, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
-      findAs: (user_id, permission, sought, limit, also, from, within, place) =>
-        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place),
+      findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
+        this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),

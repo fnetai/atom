@@ -27,16 +27,20 @@ export const NAME_TIERS: readonly NameTier[] = ["equal", "begins", "word", "hold
 export const PLACES_MOST = 20_000;
 export const ROOTS_MATCHES_MOST = 10_000;
 export const MATCHES_MOST = 50_000;
+/** SR11, SR15: maximum visible rows failing `type`/`updated_since` before stopping with `more: true`. */
+export const FILTERED_OUT_MOST = 5_000;
 
 /** Live search bounds (tests override temporarily via `withSearchBounds`; `null` draws the limit per user, `in` and words, SR11). */
 export const searchBounds: {
   placesMost: number;
   matchesMost: number | null;
   rootsMatchesMost: number | null;
+  filteredOutMost: number;
 } = {
   placesMost: PLACES_MOST,
   matchesMost: null,
   rootsMatchesMost: null,
+  filteredOutMost: FILTERED_OUT_MOST,
 };
 
 const SEARCH_BUDGET_KEY = crypto.getRandomValues(new Uint8Array(32));
@@ -292,4 +296,53 @@ export function compareTextHits(a: RankablePlace, b: RankablePlace, own: string 
     (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );
+}
+
+const STRICT_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * SR15: strictly parses an ISO-8601 timestamp with `Z` or `±HH:MM` offset and 0–3 fractional digits,
+ * rejecting impossible calendar dates (e.g. `2026-02-30`), out-of-range offsets, and UTC years
+ * outside `0000`..`9999`. Returns canonical UTC `YYYY-MM-DDTHH:mm:ss.sssZ`, or `null` when invalid.
+ */
+export function parseStrictIsoTimestamp(raw: string): string | null {
+  const m = STRICT_ISO_RE.exec(raw);
+  if (m === null) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const frac = m[7] === undefined ? 0 : Number(m[7].padEnd(3, "0"));
+
+  const d = new Date(0);
+  // Use setUTCFullYear to avoid JS Date's +1900 mapping for years 0..99.
+  d.setUTCFullYear(year, month - 1, day);
+  d.setUTCHours(hour, minute, second, frac);
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== month - 1 ||
+    d.getUTCDate() !== day ||
+    d.getUTCHours() !== hour ||
+    d.getUTCMinutes() !== minute ||
+    d.getUTCSeconds() !== second ||
+    d.getUTCMilliseconds() !== frac
+  ) {
+    return null;
+  }
+
+  let offsetMs = 0;
+  if (m[8] !== "Z") {
+    const offH = Number(m[10]);
+    const offM = Number(m[11]);
+    if (offH > 23 || offM > 59) return null;
+    const sign = m[9] === "+" ? 1 : -1;
+    offsetMs = sign * (offH * 60 + offM) * 60_000;
+  }
+  const utcMs = d.getTime() - offsetMs;
+  const out = new Date(utcMs);
+  const outYear = out.getUTCFullYear();
+  if (!Number.isFinite(utcMs) || outYear < 0 || outYear > 9999) return null;
+  return out.toISOString();
 }

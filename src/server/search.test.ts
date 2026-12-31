@@ -924,4 +924,83 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
       await srv.stop();
     }
   });
+
+  test("SR15 strict filters: under, mutual exclusion with first_in, non-oracle 404, type parity, strict updated_since, and first_in combo", async () => {
+    const rbacId = (await kernel.byUrn("rbac"))!.id;
+    const rolesId = (await kernel.byUrn("roles"))!.id;
+    const permGetId = (await kernel.byUrn("permission/atom.get"))!.id;
+    const typesId = (await kernel.byUrn("types"))!.id;
+    const role = await kernel.create({ parent_id: rolesId, doc: { name: "sr15-http-reader", type: "atom.role" } });
+    await kernel.create({ parent_id: role.id, doc: { name: permGetId, type: "atom.role.permission" } });
+    await kernel.create({ parent_id: typesId, doc: { name: "sr15.note", type: "atom.type" } });
+    await kernel.create({ parent_id: typesId, doc: { name: "sr15.subnote", type: "atom.type", extends: "sr15.note" } });
+    await kernel.create({ parent_id: typesId, doc: { name: "sr15.hiddenonly", type: "atom.type" } });
+
+    const rootA = (await kernel.create({ parent_id: work, doc: { name: "SR15NeedleFolder", type: "atom.folder" } })).id;
+    const insideNote = (await kernel.create({ parent_id: rootA, doc: { name: "SR15Needle InsideNote", type: "sr15.note" } })).id;
+    const insideSub = (await kernel.create({ parent_id: rootA, doc: { name: "SR15Needle InsideSub", type: "sr15.subnote" } })).id;
+    const outsideNote = (await kernel.create({ parent_id: work, doc: { name: "SR15Needle OutsideNote", type: "sr15.note" } })).id;
+    const hiddenFolder = (await kernel.create({ parent_id: null, doc: { name: "SR15Hidden", type: "atom.folder" } })).id;
+    const hiddenList = (await kernel.create({ parent_id: rbacId, doc: { name: hiddenFolder, type: "atom.rbac" } })).id;
+    const hiddenNote = (await kernel.create({ parent_id: hiddenFolder, doc: { name: "SR15Needle Hidden", type: "sr15.hiddenonly" } })).id;
+    try {
+      clockMs += 5000;
+      const nineWords = "one two three four five six seven eight nine";
+      // `under` + `first_in` refused with 400.
+      expect((await ask({ q: "SR15Needle", under: rootA, first_in: rootA }, as(alice))).status).toBe(400);
+      // Malformed `under`, `type`, `updated_since` refused with 400.
+      expect((await ask({ q: "SR15Needle", under: "" }, as(alice))).status).toBe(400);
+      expect((await ask({ q: "SR15Needle", type: "" }, as(alice))).status).toBe(400);
+      expect((await ask({ q: "SR15Needle", type: "bad\u0007type" }, as(alice))).status).toBe(400);
+      expect((await ask({ q: "SR15Needle", type: "x".repeat(256) }, as(alice))).status).toBe(400);
+      expect((await ask({ q: "SR15Needle", updated_since: "2026-02-30T00:00:00Z" }, as(alice))).status).toBe(400);
+      expect((await ask({ q: "SR15Needle", updated_since: "2026-03-01T00:00:00" }, as(alice))).status).toBe(400);
+
+      // Non-oracle 404 before word-count check for missing, unreadable, and outside-place `under`.
+      expect((await ask({ q: nineWords, under: "nonexistent-sr15" }, as(alice))).status).toBe(404);
+      expect((await ask({ q: nineWords, under: hiddenFolder }, as(alice))).status).toBe(404);
+      expect((await ask({ q: nineWords, under: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [rootA] } })).status).toBe(404);
+
+      // `under` searches strictly below target (excludes target itself) and returns { atoms, more } without inside/inside_more.
+      const underRes = await ask({ q: "SR15Needle", under: rootA }, as(alice));
+      expect(underRes.status).toBe(200);
+      expect("inside" in underRes.body).toBe(false);
+      expect("inside_more" in underRes.body).toBe(false);
+      expect(underRes.body.atoms.map((a: { id: Id }) => a.id).sort()).toEqual([insideNote, insideSub].sort());
+
+      // `exact: true` self `under` returns empty.
+      const exactSelf = await ask({ q: "SR15Needle", under: rootA }, { as: alice, token: { permissions: ["atom.get"], atoms: [rootA], exact: true } });
+      expect([exactSelf.status, exactSelf.body]).toEqual([200, { atoms: [], more: false }]);
+
+      // Exact type (no subtypes), unknown type, truly hidden type, and `atom.rbac` return empty parity.
+      const typed = await ask({ q: "SR15Needle", under: rootA, type: "sr15.note" }, as(alice));
+      expect(typed.status).toBe(200);
+      expect(typed.body.atoms.map((a: { id: Id }) => a.id)).toEqual([insideNote]);
+      for (const emptyType of ["no.such.type", "atom.rbac", "sr15.hiddenonly"]) {
+        const res = await ask({ q: "SR15Needle", type: emptyType }, as(alice));
+        expect([res.status, res.body]).toEqual([200, { atoms: [], more: false }]);
+      }
+
+      // Tight timezone-offset millisecond boundary using `insideNote`'s actual `updated_at`.
+      clockMs += 5000;
+      const insideMs = Date.parse((await kernel.get(insideNote))!.updated_at);
+      const exactOffset = new Date(insideMs + 7_200_000).toISOString().replace("Z", "+02:00");
+      const plus1Offset = new Date(insideMs + 1 + 7_200_000).toISOString().replace("Z", "+02:00");
+      const atExact = await ask({ q: "SR15Needle", under: rootA, type: "sr15.note", updated_since: exactOffset }, as(alice));
+      expect(atExact.body.atoms.map((a: { id: Id }) => a.id)).toEqual([insideNote]);
+      const atPlus1 = await ask({ q: "SR15Needle", under: rootA, type: "sr15.note", updated_since: plus1Offset }, as(alice));
+      expect(atPlus1.body).toEqual({ atoms: [], more: false });
+
+      // `first_in` + `type` + `updated_since` applies to both parts.
+      const combo = await ask({ q: "SR15Needle", first_in: rootA, type: "sr15.note", updated_since: exactOffset }, as(alice));
+      expect(combo.status).toBe(200);
+      expect(combo.body.inside).toBe(1);
+      expect(combo.body.atoms.map((a: { id: Id }) => a.id)).toEqual([insideNote, outsideNote]);
+      expect(combo.body.atoms.map((a: { id: Id }) => a.id)).not.toContain(hiddenNote);
+    } finally {
+      for (const id of [hiddenNote, hiddenList, hiddenFolder, insideNote, insideSub, outsideNote, rootA, role.id]) {
+        if (await kernel.get(id)) await kernel.remove(id);
+      }
+    }
+  });
 });

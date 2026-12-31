@@ -1,12 +1,13 @@
-// SC8 to SC11, SR1 to SR8, SR11 to SR14 (the-shell-screens.md, the-search.md):
-// `POST /api/v1/search` with `{ q, limit?, in?, first_in? }` finds atoms by name, text, or both, best first,
+// SC8 to SC11, SR1 to SR8, SR11 to SR15 (the-shell-screens.md, the-search.md):
+// `POST /api/v1/search` with `{ q, limit?, in?, first_in?, under?, type?, updated_since? }` finds atoms by name, text, or both, best first,
 // among what the one who asks may see as Files shows it. A session with its guard, or a personal token or
 // agent key naming `atom.get` (unbound or place-scoped); never the guest, never an app frame token (SH18),
 // which is told nothing above its place. Rate-limited per principal per Atom (SR11).
 
-import { AtomError, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
+import { AtomError, NAME_LIMIT, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
-import type { Kernel, KernelReader } from "../../kernel/kernel";
+import type { FindFilters, Kernel, KernelReader, Place } from "../../kernel/kernel";
+import { parseStrictIsoTimestamp } from "../../kernel/search-rank";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import type { AgentReads } from "../agents/reads";
 import type { Asker } from "../asker";
@@ -83,23 +84,68 @@ export class SearchRate {
   }
 }
 
-/** SC8, SR6, SR13: the body, `{ q, limit?, in?, first_in? }`; anything else is `input.invalid`. */
-function saidBy(body: JsonObject): { q: string; limit: number | undefined; in: SearchIn; first_in: Id | undefined } {
+/** SC8, SR6, SR13, SR15: the body, `{ q, limit?, in?, first_in?, under?, type?, updated_since? }`; anything else is `input.invalid`. */
+function saidBy(body: JsonObject): {
+  q: string;
+  limit: number | undefined;
+  in: SearchIn;
+  first_in: Id | undefined;
+  under: Id | undefined;
+  type: string | undefined;
+  updated_since: string | undefined;
+} {
   const keys = Object.keys(body);
+  const validFolderId = (v: unknown): boolean =>
+    typeof v === "string" && v.length > 0 && !/[\u0000-\u001f\u007f]/.test(v);
+  const validType = (v: unknown): boolean =>
+    typeof v === "string" &&
+    v.length > 0 &&
+    v.isWellFormed() &&
+    Buffer.byteLength(v, "utf8") <= NAME_LIMIT &&
+    !/[\u0000-\u001f\u007f]/.test(v);
+  let normalizedSince: string | undefined;
+  if (body.updated_since !== undefined) {
+    if (typeof body.updated_since !== "string") {
+      throw new AtomError("input.invalid", "updated_since: a valid ISO-8601 timestamp with timezone");
+    }
+    const parsed = parseStrictIsoTimestamp(body.updated_since);
+    if (parsed === null) {
+      throw new AtomError("input.invalid", "updated_since: a valid ISO-8601 timestamp with timezone");
+    }
+    normalizedSince = parsed;
+  }
   if (
-    !keys.every(key => key === "q" || key === "limit" || key === "in" || key === "first_in") ||
+    !keys.every(
+      key =>
+        key === "q" ||
+        key === "limit" ||
+        key === "in" ||
+        key === "first_in" ||
+        key === "under" ||
+        key === "type" ||
+        key === "updated_since",
+    ) ||
     typeof body.q !== "string" ||
     (body.limit !== undefined && typeof body.limit !== "number") ||
     (body.in !== undefined && body.in !== "names" && body.in !== "text" && body.in !== "all") ||
-    (body.first_in !== undefined && (typeof body.first_in !== "string" || body.first_in.length === 0 || /[\u0000-\u001f\u007f]/.test(body.first_in)))
+    (body.first_in !== undefined && !validFolderId(body.first_in)) ||
+    (body.under !== undefined && !validFolderId(body.under)) ||
+    (body.first_in !== undefined && body.under !== undefined) ||
+    (body.type !== undefined && !validType(body.type))
   ) {
-    throw new AtomError("input.invalid", "{ q, limit?, in?, first_in? }: the text looked for, how many at most, where to look, and an optional folder to show first");
+    throw new AtomError(
+      "input.invalid",
+      "{ q, limit?, in?, first_in?, under?, type?, updated_since? }: invalid search parameters (under cannot be combined with first_in)",
+    );
   }
   return {
     q: body.q,
     limit: body.limit as number | undefined,
     in: (body.in as SearchIn | undefined) ?? "all",
     first_in: body.first_in as Id | undefined,
+    under: body.under as Id | undefined,
+    type: body.type as string | undefined,
+    updated_since: normalizedSince,
   };
 }
 
@@ -176,11 +222,56 @@ export interface RunSearchOptions {
   limit?: number;
   in: SearchIn;
   first_in?: Id;
+  under?: Id;
+  type?: string;
+  updated_since?: string;
   excludeSignIn: boolean;
 }
 
-/** SC8, SC10, SR6, SR8, SR12 to SR14, W14, A33, AG2, AG3, MC8: shared search execution for HTTP and MCP. */
+/** SR13, SR14, SR15, W3, W14: validates `first_in` or `under` before any index or word-count work. */
+async function validateFolderTarget(
+  tx: KernelReader,
+  asker: Asker,
+  also: (place: Place) => boolean | Promise<boolean>,
+  own: Id | undefined,
+  folderId: Id,
+  placeIds?: ReadonlySet<Id>,
+  exact = false,
+): Promise<Place> {
+  const notFound = async (): Promise<never> => {
+    const sys = await tx.placeByUrn("system");
+    if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
+    throw new AtomError("atom.not_found");
+  };
+  const target = await tx.place(folderId);
+  if (target === null) return await notFound();
+  const ids = target.path.split("/");
+  let start: number;
+  if (placeIds !== undefined) {
+    start = ids.findIndex(id => placeIds.has(id));
+    if (start === -1 || (exact && target.id !== ids[start])) {
+      return await notFound();
+    }
+  } else {
+    start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+  }
+  if (!(await tx.can(asker.user, "atom.get", target.id)) || !(await also(target))) {
+    throw new AtomError("atom.not_found");
+  }
+  for (const id of ids.slice(start, -1)) {
+    const at = await tx.place(id);
+    if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
+      throw new AtomError("atom.not_found");
+    }
+  }
+  return target;
+}
+
+/** SC8, SC10, SR6, SR8, SR12 to SR15, W14, A33, AG2, AG3, MC8: shared search execution for HTTP and MCP. */
 export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchOptions): Promise<SearchOutcome> {
+  if (opts.first_in !== undefined && opts.under !== undefined) {
+    throw new AtomError("input.invalid", "under cannot be combined with first_in");
+  }
   // SC10, SR12, W14: nothing at or below a secret folder (nor a grant list governing one under `rbac`),
   // whatever the index holds; A33: of a token, what it may get, on the atom and every atom on its way.
   // AG3, MC8: `settings/sign-in` is not there to an agent (or any `/mcp` caller).
@@ -188,7 +279,17 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
   // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
   const own = (await directoryOf(tx, asker.user))?.id;
   const qWords = wordsOf(strip(opts.q.trim()));
+  const filters: FindFilters | undefined =
+    opts.type !== undefined || opts.updated_since !== undefined
+      ? {
+          ...(opts.type !== undefined ? { type: opts.type } : {}),
+          ...(opts.updated_since !== undefined ? { updatedSince: opts.updated_since } : {}),
+        }
+      : undefined;
 
+  let placeIds: ReadonlySet<Id> | undefined;
+  let base: { places: readonly Id[]; exact: boolean } | undefined;
+  let exact = false;
   if (isPlaceScoped(asker)) {
     const signInId = opts.excludeSignIn ? ((await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null) : null;
     const places = await placesOf(
@@ -196,86 +297,30 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
       asker,
       signInId === null ? undefined : p => p.id === signInId || p.path.includes(signInId),
     );
-    const placeIds = new Set(places.map(p => p.id));
-    const placeIdList = places.map(p => p.id);
-    const exact = asker.scope?.exact === true;
-
-    if (opts.first_in === undefined) {
-      const { atoms, more } = await tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, {
-        places: placeIdList,
-        exact,
-      });
-      return { atoms: await seenOf(tx, atoms, own, qWords, placeIds, exact), more };
-    }
-
-    // SR13, SR14, W3, W14: verify `first_in` lies at or below a live place (and equals one for `exact: true`),
-    // and check `first_in` and ancestors back to that place before any search index is read.
-    const notFound = async (): Promise<never> => {
-      const sys = await tx.placeByUrn("system");
-      if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
-      throw new AtomError("atom.not_found");
-    };
-    const target = await tx.place(opts.first_in);
-    if (target === null) await notFound();
-    const ids = target!.path.split("/");
-    const start = ids.findIndex(id => placeIds.has(id));
-    if (start === -1 || (exact && target!.id !== ids[start])) {
-      await notFound();
-    }
-    if (!(await tx.can(asker.user, "atom.get", target!.id)) || !(await also(target!))) {
-      throw new AtomError("atom.not_found");
-    }
-    for (const id of ids.slice(start, -1)) {
-      const at = await tx.place(id);
-      if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
-        throw new AtomError("atom.not_found");
-      }
-    }
-    const insideRes = await tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, {
-      under: target!.id,
-      places: placeIdList,
-      exact,
-    });
-    const outsideRes = await tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, {
-      outside: target!.id,
-      places: placeIdList,
-      exact,
-    });
-    return {
-      atoms: await seenOf(tx, [...insideRes.atoms, ...outsideRes.atoms], own, qWords, placeIds, exact),
-      inside: insideRes.atoms.length,
-      inside_more: insideRes.more,
-      more: outsideRes.more,
-    };
+    placeIds = new Set(places.map(p => p.id));
+    exact = asker.scope?.exact === true;
+    base = { places: places.map(p => p.id), exact };
   }
+  const ask = (scope?: { under: Id } | { outside: Id }) => {
+    const place = scope !== undefined ? (base ? { ...scope, ...base } : scope) : base;
+    return tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, place, filters);
+  };
+  const seen = (atoms: FoundAtom[]) => seenOf(tx, atoms, own, qWords, placeIds, exact);
 
+  if (opts.under !== undefined) {
+    const target = await validateFolderTarget(tx, asker, also, own, opts.under, placeIds, exact);
+    const { atoms, more } = await ask({ under: target.id });
+    return { atoms: await seen(atoms), more };
+  }
   if (opts.first_in === undefined) {
-    const { atoms, more } = await tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in);
-    return { atoms: await seenOf(tx, atoms, own, qWords), more };
+    const { atoms, more } = await ask();
+    return { atoms: await seen(atoms), more };
   }
-  // SR13, W3, W14: check `first_in` and every atom above it before any search index is read.
-  // Missing, unreadable, secret, governed-secret, and agent `settings/sign-in` share one 404.
-  const target = await tx.place(opts.first_in);
-  if (target === null) {
-    const sys = await tx.placeByUrn("system");
-    if (sys !== null) await tx.can(asker.user, "atom.get", sys.id);
-    throw new AtomError("atom.not_found");
-  }
-  if (!(await tx.can(asker.user, "atom.get", target.id)) || !(await also(target))) {
-    throw new AtomError("atom.not_found");
-  }
-  const ids = target.path.split("/");
-  const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
-  for (const id of ids.slice(start, -1)) {
-    const at = await tx.place(id);
-    if (at === null || !(await tx.can(asker.user, "atom.get", at.id)) || !(await also(at))) {
-      throw new AtomError("atom.not_found");
-    }
-  }
-  const insideRes = await tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, { under: target.id });
-  const outsideRes = await tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, { outside: target.id });
+  const target = await validateFolderTarget(tx, asker, also, own, opts.first_in, placeIds, exact);
+  const insideRes = await ask({ under: target.id });
+  const outsideRes = await ask({ outside: target.id });
   return {
-    atoms: await seenOf(tx, [...insideRes.atoms, ...outsideRes.atoms], own, qWords),
+    atoms: await seen([...insideRes.atoms, ...outsideRes.atoms]),
     inside: insideRes.atoms.length,
     inside_more: insideRes.more,
     more: outsideRes.more,
@@ -309,6 +354,9 @@ export function search(
           limit: said.limit,
           in: said.in,
           first_in: said.first_in,
+          under: said.under,
+          type: said.type,
+          updated_since: said.updated_since,
           excludeSignIn: asker.agent !== undefined,
         }),
       );

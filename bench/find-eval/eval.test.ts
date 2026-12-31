@@ -106,6 +106,7 @@ describe("find-eval runner (#235)", () => {
     expect(report.privacy.checks.find(c => c.name === "drafts_excluded")?.ok).toBe(true);
     expect(report.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
     expect(report.privacy.checks.find(c => c.name === "place_scoped_isolation")?.ok).toBe(true);
+    expect(report.privacy.checks.find(c => c.name === "filtered_isolation")?.ok).toBe(true);
 
     const overall = report.english.overall;
     expect(overall.queries).toBeGreaterThanOrEqual(100);
@@ -136,6 +137,8 @@ describe("find-eval runner (#235)", () => {
     expect(pg.privacy.checks.length).toBeGreaterThanOrEqual(8);
     expect(pg.privacy.checks.find(c => c.name === "drafts_excluded")?.ok).toBe(true);
     expect(pg.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
+    expect(pg.privacy.checks.find(c => c.name === "place_scoped_isolation")?.ok).toBe(true);
+    expect(pg.privacy.checks.find(c => c.name === "filtered_isolation")?.ok).toBe(true);
     expect(Math.abs(pg.english.overall.mrr10 - sqlite.english.overall.mrr10)).toBeLessThan(0.05);
     expect(Math.abs(pg.firstIn.mrr10 - sqlite.firstIn.mrr10)).toBeLessThan(0.05);
   }, 60_000);

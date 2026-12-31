@@ -2532,4 +2532,157 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
       await srv.stop();
     }
   });
+
+  test("SR15 strict filters on MCP atom_search: descriptions, validation, under, type, updated_since, and first_in combo", async () => {
+    const { log } = makeLog();
+    const srv = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+    try {
+      const k = srv.kernel;
+      const adminId = (await k.byUrn("user/root"))!.id;
+      const made = await k.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!.id;
+        const users = (await tx.byUrn("users"))!.id;
+        const roles = (await tx.byUrn("roles"))!.id;
+        const types = (await tx.byUrn("types"))!.id;
+        const permGet = (await tx.byUrn("permission/atom.get"))!.id;
+        const ownerRole = (await tx.byUrn("role/owner"))!.id;
+        const signInId = (await tx.byUrn("settings/sign-in"))!.id;
+        const readerRole = await tx.create({ parent_id: roles, doc: { name: "sr15-mcp-reader", type: "atom.role" } }, adminId);
+        await tx.create({ parent_id: readerRole.id, doc: { name: permGet, type: "atom.role.permission" } }, adminId);
+        await tx.create({ parent_id: types, doc: { name: "sr15mcp.hiddenonly", type: "atom.type" } }, adminId);
+        const alice = await tx.create({ parent_id: users, doc: { name: "alice@sr15mcp.test", type: "atom.user" } }, adminId);
+        const folder = await tx.create({ parent_id: null, doc: { name: "SR15McpFolder", type: "atom.folder" } }, adminId);
+        const sub = await tx.create({ parent_id: folder.id, doc: { name: "SR15McpNeedle In", type: "atom" } }, adminId);
+        const subFolder = await tx.create({ parent_id: folder.id, doc: { name: "SR15McpNeedle SubFolder", type: "atom.folder" } }, adminId);
+        const out = await tx.create({ parent_id: null, doc: { name: "SR15McpNeedle Out", type: "atom" } }, adminId);
+        const hidden = await tx.create({ parent_id: null, doc: { name: "SR15McpHidden", type: "atom.folder" } }, adminId);
+        await tx.create({ parent_id: hidden.id, doc: { name: "SR15McpNeedle Secret", type: "sr15mcp.hiddenonly" } }, adminId);
+        await tx.create({ parent_id: rbac, doc: { name: hidden.id, type: "atom.rbac" } }, adminId);
+        for (const target of [folder.id, out.id]) {
+          const list = await tx.create({ parent_id: rbac, doc: { name: target, type: "atom.rbac" } }, adminId);
+          await tx.create({ parent_id: list.id, doc: { name: adminId, type: "atom.rbac.user", role_id: ownerRole } }, adminId);
+          await tx.create({ parent_id: list.id, doc: { name: alice.id, type: "atom.rbac.user", role_id: readerRole.id } }, adminId);
+        }
+        const tok = await makeToken(tx, adminId, { label: "sr15-mcp", permissions: ["atom.get", "system.get"], atoms: null, days: 30 });
+        const aliceTok = await makeToken(tx, alice.id, { label: "sr15-mcp-alice", permissions: ["atom.get"], atoms: null, days: 30 });
+        const exactTok = await makeToken(tx, alice.id, { label: "sr15-mcp-exact", permissions: ["atom.get"], atoms: [folder.id], days: 30 });
+        await tx.update(exactTok.atom.id, { doc: { ...exactTok.atom.doc, exact: true } }, adminId);
+        return {
+          folderId: folder.id,
+          subId: sub.id,
+          subAt: sub.updated_at,
+          subFolderId: subFolder.id,
+          outId: out.id,
+          hiddenId: hidden.id,
+          signInId,
+          token: tok.token,
+          aliceToken: aliceTok.token,
+          exactToken: exactTok.token,
+        };
+      });
+      const sess = await initSession(srv, made.token);
+      const aliceSess = await initSession(srv, made.aliceToken);
+      const exactSess = await initSession(srv, made.exactToken);
+      // Tool schema descriptions clearly distinguish `under` from `first_in`.
+      const listRes = await rpcPost(srv, made.token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": sess.sessionId });
+      const tools = ((await listRes.json()) as { result: { tools: { name: string; inputSchema: { properties: Record<string, { description: string }> } }[] } }).result.tools;
+      const searchTool = tools.find(t => t.name === "atom_search")!;
+      expect(searchTool.inputSchema.properties.under!.description).toContain("only inside");
+      expect(searchTool.inputSchema.properties.first_in!.description).toContain("first");
+
+      // Invalid combinations / values -> JSON-RPC -32602.
+      for (const badArgs of [
+        { q: "SR15McpNeedle", under: made.folderId, first_in: made.folderId },
+        { q: "SR15McpNeedle", updated_since: "2026-02-30T00:00:00Z" },
+        { q: "SR15McpNeedle", type: "" },
+        { q: "SR15McpNeedle", type: "bad\ntype" },
+        { q: "SR15McpNeedle", type: "x".repeat(256) },
+      ]) {
+        const res = await rpcPost(
+          srv,
+          made.token,
+          { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atom_search", arguments: badArgs } },
+          { "mcp-session-id": sess.sessionId },
+        );
+        expect(((await res.json()) as { error: { code: number } }).error.code).toBe(-32602);
+      }
+
+      // Non-oracle `atom.not_found` before word-limit check for missing, unreadable, and `settings/sign-in`.
+      const nineWords = "one two three four five six seven eight nine";
+      for (const [tok, sid, badUnder] of [
+        [made.aliceToken, aliceSess.sessionId, "nonexistent-sr15"],
+        [made.aliceToken, aliceSess.sessionId, made.hiddenId],
+        [made.token, sess.sessionId, made.signInId],
+      ] as const) {
+        const nfRes = await rpcPost(
+          srv,
+          tok,
+          { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "atom_search", arguments: { q: nineWords, under: badUnder } } },
+          { "mcp-session-id": sid },
+        );
+        const nfBody = (await nfRes.json()) as { result: { isError: boolean; structuredContent: { error: string } } };
+        expect(nfBody.result.isError).toBe(true);
+        expect(nfBody.result.structuredContent.error).toBe("atom.not_found");
+      }
+
+      // `exact: true` self `under` returns empty.
+      const exactSelfRes = await rpcPost(
+        srv,
+        made.exactToken,
+        { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "atom_search", arguments: { q: "SR15McpNeedle", under: made.folderId } } },
+        { "mcp-session-id": exactSess.sessionId },
+      );
+      const exactSelfBody = (await exactSelfRes.json()) as { result: { isError: boolean; structuredContent: { untrusted_data: { atoms: unknown[]; more: boolean } } } };
+      expect(exactSelfBody.result.isError).toBe(false);
+      expect(exactSelfBody.result.structuredContent.untrusted_data).toEqual({ atoms: [], more: false });
+
+      // `under` + `type` excludes `subFolder` and `out`, and omits `inside`/`inside_more`.
+      const underRes = await rpcPost(
+        srv,
+        made.token,
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_search", arguments: { q: "SR15McpNeedle", under: made.folderId, type: "atom" } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const underBody = (await underRes.json()) as { result: { isError: boolean; structuredContent: { trusted: Record<string, unknown>; untrusted_data: { atoms: { id: Id }[]; more: boolean } } } };
+      expect(underBody.result.isError).toBe(false);
+      expect("inside" in underBody.result.structuredContent.trusted).toBe(false);
+      expect(underBody.result.structuredContent.untrusted_data.atoms.map(a => a.id)).toEqual([made.subId]);
+
+      // Unknown type, truly hidden type, and `atom.rbac` return empty parity.
+      for (const emptyType of ["no.such.type", "sr15mcp.hiddenonly", "atom.rbac"]) {
+        const emptyRes = await rpcPost(
+          srv,
+          made.aliceToken,
+          { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "atom_search", arguments: { q: "SR15McpNeedle", type: emptyType } } },
+          { "mcp-session-id": aliceSess.sessionId },
+        );
+        const emptyBody = (await emptyRes.json()) as { result: { structuredContent: { untrusted_data: { atoms: unknown[]; more: boolean } } } };
+        expect(emptyBody.result.structuredContent.untrusted_data).toEqual({ atoms: [], more: false });
+      }
+
+      // Tight timezone-offset millisecond boundary using `subAt` at `+01:00`.
+      const subMs = Date.parse(made.subAt);
+      const exactOffset = new Date(subMs + 3_600_000).toISOString().replace("Z", "+01:00");
+      const plus1Offset = new Date(subMs + 1 + 3_600_000).toISOString().replace("Z", "+01:00");
+      const comboRes = await rpcPost(
+        srv,
+        made.token,
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "atom_search", arguments: { q: "SR15McpNeedle", first_in: made.folderId, type: "atom", updated_since: exactOffset } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const comboBody = (await comboRes.json()) as { result: { structuredContent: { trusted: { inside: number }; untrusted_data: { atoms: { id: Id }[] } } } };
+      expect(comboBody.result.structuredContent.trusted.inside).toBe(1);
+      expect(comboBody.result.structuredContent.untrusted_data.atoms.map(a => a.id)).toEqual([made.subId, made.outId]);
+      const excludedRes = await rpcPost(
+        srv,
+        made.token,
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "atom_search", arguments: { q: "SR15McpNeedle", under: made.folderId, type: "atom", updated_since: plus1Offset } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const excludedBody = (await excludedRes.json()) as { result: { structuredContent: { untrusted_data: { atoms: unknown[]; more: boolean } } } };
+      expect(excludedBody.result.structuredContent.untrusted_data).toEqual({ atoms: [], more: false });
+    } finally {
+      await srv.stop();
+    }
+  });
 });
