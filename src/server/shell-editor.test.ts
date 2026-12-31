@@ -64,6 +64,47 @@ async function waitUntil(fn: () => Promise<boolean> | boolean, timeoutMs = 8000)
   return false;
 }
 
+type ButtonVisualState = "rest" | "hover" | "active";
+
+async function waitForButtonState(
+  evalIn: <T>(expr: string) => Promise<T>,
+  sel: string,
+  state: ButtonVisualState,
+  context: string,
+  timeoutMs = 5_000,
+): Promise<{ x: number; y: number; bg: string }> {
+  type Sample = { exists: boolean; hover: boolean; active: boolean; running: number; bg: string; x: number; y: number };
+  let last: Sample | null = null;
+  const settled = await waitUntil(async () => {
+    const s = await evalIn<Sample>(`(() => {
+      const b = document.querySelector(${JSON.stringify(sel)});
+      if (!b) return { exists: false, hover: false, active: false, running: 0, bg: "", x: 0, y: 0 };
+      const bg = getComputedStyle(b).backgroundColor;
+      const running = b.getAnimations().filter(a => a.playState === "running" || a.pending).length;
+      const r = b.getBoundingClientRect();
+      return {
+        exists: true,
+        hover: b.matches(":hover"),
+        active: b.matches(":active"),
+        running,
+        bg,
+        x: r.left + r.width / 2,
+        y: r.top + r.height / 2,
+      };
+    })()`);
+    last = s;
+    if (!s.exists || s.running > 0) return false;
+    if (state === "rest") return !s.hover && !s.active;
+    if (state === "hover") return s.hover && !s.active;
+    return s.active;
+  }, timeoutMs);
+  if (!settled || !last) {
+    throw new Error(`${context} ${sel} never settled into ${state} state within ${timeoutMs} ms (last=${JSON.stringify(last)})`);
+  }
+  const done: Sample = last;
+  return { x: done.x, y: done.y, bg: done.bg };
+}
+
 const chrome = chromeOf();
 requireChromeInCi(chrome, "FL15/FL16 (#297 Part 4): CI has no Chrome to test @avioos/editor and drafts");
 
@@ -1773,29 +1814,19 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           try {
             for (const sel of [".btn-primary", '[data-hover-probe="plain"]', '[data-hover-probe="danger"]']) {
               await sendIn("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
-              // timer-wait: past the 160 ms guard confirm rest colour settles before reading
-              await Bun.sleep(220);
-              const inner = await evalIn<{ x: number; y: number; bg: string }>(`(() => {
-                const b = document.querySelector(${JSON.stringify(sel)});
-                const r = b.getBoundingClientRect();
-                return { x: r.left + r.width / 2, y: r.top + r.height / 2, bg: getComputedStyle(b).backgroundColor };
-              })()`);
+              const inner = await waitForButtonState(evalIn, sel, "rest", c.label);
               const mx = sid ? inner.x : pt!.x + inner.x;
               const my = sid ? inner.y : pt!.y + inner.y;
               await sendIn("Input.dispatchMouseEvent", { type: "mouseMoved", x: mx, y: my });
-              // timer-wait: past the 160 ms guard confirm hover colour settles before reading
-              await Bun.sleep(220);
-              const hoverBg = await evalIn<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+              const hover = await waitForButtonState(evalIn, sel, "hover", c.label);
               await sendIn("Input.dispatchMouseEvent", { type: "mousePressed", x: mx, y: my, button: "left", clickCount: 1 });
-              // timer-wait: past the 160 ms guard confirm press colour settles before reading
-              await Bun.sleep(220);
-              const activeBg = await evalIn<string>(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+              const active = await waitForButtonState(evalIn, sel, "active", c.label);
               // Move off before releasing so clicking Save does not save and disable the button.
               await sendIn("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
               await sendIn("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
-              expect(hoverBg, `${c.label} ${sel} hover != rest`).not.toBe(inner.bg);
-              expect(activeBg, `${c.label} ${sel} active != hover`).not.toBe(hoverBg);
-              expect(activeBg, `${c.label} ${sel} active != rest`).not.toBe(inner.bg);
+              expect(hover.bg, `${c.label} ${sel} hover != rest`).not.toBe(inner.bg);
+              expect(active.bg, `${c.label} ${sel} active != hover`).not.toBe(hover.bg);
+              expect(active.bg, `${c.label} ${sel} active != rest`).not.toBe(inner.bg);
             }
           } finally {
             await evalIn(`document.getElementById("hover-probes")?.remove()`).catch(() => {});
