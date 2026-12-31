@@ -1,8 +1,10 @@
 // GR1, GR2, GR3: Markdown wiki-link and path-link extractor built on `Bun.markdown.html`
-// (`wikiLinks`, `noHtmlBlocks`, `noHtmlSpans`) with small pre-parse guards for Bun's known
-// slow shapes (`\` before backticks and overlong reference definitions). Zero store or I/O deps.
+// (`wikiLinks`, `noHtmlBlocks`, `noHtmlSpans`) with pre-parse guards in `./links-guard`.
+// Note: Bun documents `Bun.markdown` as unstable (bun.com/docs/runtime/markdown); whoever bumps
+// `.bun-version` must re-read that page — the pinned sample hash in `links.test.ts` flags drift.
 
 import { FOLDING, fold } from "./fold";
+import { guardMarkdownInput } from "./links-guard";
 
 /** GR1: maximum unique link anchors kept per note; link 501 and beyond stay plain text. */
 export const LINK_MAX_PER_NOTE = 500;
@@ -15,12 +17,6 @@ const DEST_RAW_MAX = 4096;
 
 /** Pre-`fold` UTF-16 length guard so quadratic Unicode NFC cannot run on huge combining-mark runs. */
 const TARGET_PREFOLD_MAX = 512;
-
-/** Pre-parse guard: above this count of `` \` `` pairs, replace each pair so Bun stays linear. */
-const ESCAPED_BACKTICK_GUARD_MAX = 100;
-
-/** Pre-parse guard: reference-definition lines exceeding this length are neutralized before parsing. */
-const REF_DEF_MAX_LEN = 4096;
 
 export type ParsedLinkKind = "wiki" | "markdown";
 
@@ -42,7 +38,6 @@ export interface ExtractLinksOptions {
   truncated?: boolean;
 }
 
-const MD_OPTIONS = { wikiLinks: true, noHtmlBlocks: true, noHtmlSpans: true } as const;
 const MD_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const WIKI_SCHEME_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|mailto:)/i;
 const PCT_RUN_RE = /(?:%[0-9A-Fa-f]{2})+/g;
@@ -92,10 +87,10 @@ function hasEmptyPathStep(path: string): boolean {
 }
 
 /**
- * GR1, GR2: decodes a Markdown destination (after Bun has already undone backslash escapes and
- * HTML character references): cut at first `#`/`?` (by caller), split on `/`, reject empty path
- * steps, then percent-decode valid hex runs per segment (`%ZZ` stays literal; invalid UTF-8,
- * decoded `/`, or control chars reject the whole link).
+ * GR1, GR2: decodes a Markdown destination (Bun has already undone backslash escapes and HTML
+ * character references): cut at first `#`/`?` (by caller), split on `/`, reject empty path steps,
+ * then percent-decode valid hex runs per segment (`%ZZ` stays literal; invalid UTF-8, decoded `/`,
+ * or control chars reject the whole link).
  */
 function decodeMarkdownDestination(raw: string): string | null {
   if (raw.length === 0 || hasEmptyPathStep(raw)) return null;
@@ -122,8 +117,10 @@ function decodeMarkdownDestination(raw: string): string | null {
 }
 
 /**
- * GR1, GR2: normalizes a raw written link target into `{ key, target, isPath }`, or returns `null`
- * for empty, external, fragment-only, empty-step, lone-surrogate, control-containing, or overlong targets.
+ * GR1, GR2: normalizes a link target into `{ key, target, isPath }`, or returns `null` for empty,
+ * external, fragment-only, empty-step, lone-surrogate, control-containing, or overlong targets.
+ * For `"markdown"`, expects Bun's already-decoded `href` (backslash escapes and HTML entities
+ * already undone).
  */
 export function normalizeLinkTarget(rawTarget: string, kind: ParsedLinkKind): Omit<ParsedLink, "kind"> | null {
   if (rawTarget.length > DEST_RAW_MAX) return null;
@@ -148,6 +145,8 @@ export function normalizeLinkTarget(rawTarget: string, kind: ParsedLinkKind): Om
     target = decoded;
   } else {
     target = splitWikiAlias(target).trim();
+    // Outside GFM tables, Bun leaves the backslash from `[[Plan\|the plan]]` at the end of `data-target`.
+    if (target.endsWith("\\")) target = target.slice(0, -1).trim();
     if (target.length === 0 || target.startsWith("#") || target.startsWith("//")) return null;
     if (WIKI_SCHEME_RE.test(target)) return null;
     const hash = target.indexOf("#");
@@ -193,255 +192,12 @@ function stripFrontmatter(text: string, truncated: boolean): string {
   return truncated ? "" : text.slice(pos);
 }
 
-/** If `line` holds only spaces, tabs, and `>`, returns the count of `>`; otherwise `-1`. */
-function blankQuoteCount(line: string): number {
-  let quotes = 0;
-  for (let i = 0; i < line.length; i++) {
-    const c = line.charCodeAt(i);
-    if (c === 62) quotes++;
-    else if (c !== 32 && c !== 9) return -1;
-  }
-  return quotes;
-}
-
-/** Skips leading spaces/tabs and any mix of blockquote (`>`) and list (`-`, `+`, `*`, `1.`, `1)`) markers. */
-function skipContainerMarkers(line: string): number {
-  let p = 0;
-  const len = line.length;
-  while (p < len) {
-    while (p < len && (line.charCodeAt(p) === 32 || line.charCodeAt(p) === 9)) p++;
-    if (p >= len) break;
-    const c = line.charCodeAt(p);
-    if (c === 62) {
-      p++;
-      if (p < len && (line.charCodeAt(p) === 32 || line.charCodeAt(p) === 9)) p++;
-      continue;
-    }
-    if ((c === 45 || c === 43 || c === 42) && p + 1 < len && (line.charCodeAt(p + 1) === 32 || line.charCodeAt(p + 1) === 9)) {
-      p += 2;
-      continue;
-    }
-    if (c >= 48 && c <= 57) {
-      let d = p;
-      while (d < len && d - p < 9 && line.charCodeAt(d) >= 48 && line.charCodeAt(d) <= 57) d++;
-      if (d > p && d + 1 < len && (line.charCodeAt(d) === 46 || line.charCodeAt(d) === 41) && (line.charCodeAt(d + 1) === 32 || line.charCodeAt(d + 1) === 9)) {
-        p = d + 2;
-        continue;
-      }
-    }
-    break;
-  }
-  return p;
-}
-
-/** Finds an unescaped `]:` at or after `from` inside `line`, or `-1`. */
-function findDefColon(line: string, from: number): number {
-  let p = from;
-  while (p < line.length) {
-    const idx = line.indexOf("]:", p);
-    if (idx < 0) return -1;
-    let bs = 0;
-    for (let k = idx - 1; k >= 0 && line.charCodeAt(k) === 92; k--) bs++;
-    if ((bs & 1) === 0) return idx;
-    p = idx + 1;
-  }
-  return -1;
-}
-
-/** Finds the first unescaped occurrence of `ch` at or after `from` in `line`, or `-1`. */
-function findUnescapedChar(line: string, ch: number, from: number): number {
-  for (let p = from; p < line.length; p++) {
-    const c = line.charCodeAt(p);
-    if (c === 92 && p + 1 < line.length) {
-      p++;
-      continue;
-    }
-    if (c === ch) return p;
-  }
-  return -1;
-}
-
-/**
- * Normalizes line endings, collapses consecutive blank / quote-blank lines, and applies
- * pre-parse guards keeping `Bun.markdown.html` linear and bounded:
- *   (a) Convert `\r\n` and lone `\r` to `\n`.
- *   (b) Drop a line holding only spaces, tabs, and `>` when the line before it is one too
- *       with the same number of `>` (preserves every link).
- *   1. If more than `100` occurrences of `` \` `` appear, replace every `` \` `` with `"xx"`.
- *   2. Any reference link definition (`[label]: ...`, including inside quotes/lists, wrapped
- *      labels, and multi-line destinations/titles) longer than `4 KiB` has `]:` replaced with
- *      `] ` so Bun treats it as ordinary text.
- */
-function guardMarkdownInput(text: string): string {
-  // (a) Normalize line endings before line-splitting and Bun parsing.
-  let out = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
-
-  const lines = out.split("\n");
-  // (b) Drop consecutive blank / quote-blank lines with identical `>` count.
-  const kept: string[] = [];
-  let prevBlankQuotes = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const q = blankQuoteCount(line);
-    if (q >= 0 && q === prevBlankQuotes) continue;
-    prevBlankQuotes = q;
-    kept.push(line);
-  }
-  out = kept.length === lines.length ? out : kept.join("\n");
-
-  // Guard 1: escaped backticks (Bun's only quadratic repeated-unit shape).
-  if (out.includes("\\`")) {
-    let count = 0;
-    let idx = out.indexOf("\\`");
-    while (idx >= 0) {
-      count++;
-      if (count > ESCAPED_BACKTICK_GUARD_MAX) {
-        out = out.replaceAll("\\`", "xx");
-        break;
-      }
-      idx = out.indexOf("\\`", idx + 2);
-    }
-  }
-
-  // Guard 2: overlong reference link definitions (after quote/list markers, wrapped label, multi-line title).
-  if (out.includes("]:")) {
-    const defLines = out.split("\n");
-    let changed = false;
-    for (let i = 0; i < defLines.length; i++) {
-      const startLine = defLines[i]!;
-      const startCol = skipContainerMarkers(startLine);
-      if (startCol >= startLine.length || startLine.charCodeAt(startCol) !== 91) continue;
-
-      // Scan label up to unescaped `]:` (allowing wrapped label across lines until a blank line).
-      // CommonMark forbids unescaped `[` inside a link label; stopping and advancing `i` keeps this O(N).
-      let closeLineIdx = -1;
-      let closeCol = -1;
-      let totalLen = 0;
-      let failedAt = i;
-      for (let j = i; j < defLines.length; j++) {
-        const l = defLines[j]!;
-        if (j > i && blankQuoteCount(l) >= 0) {
-          failedAt = j;
-          break;
-        }
-        const from = j === i ? startCol + 1 : skipContainerMarkers(l);
-        const found = findDefColon(l, from);
-        if (found >= 0) {
-          // Ensure no unescaped `[` or `]` sits before `found`.
-          const badOpen = findUnescapedChar(l, 91, from);
-          const badClose = findUnescapedChar(l, 93, from);
-          if ((badOpen >= 0 && badOpen < found) || (badClose >= 0 && badClose < found)) {
-            failedAt = j > i ? j - 1 : j;
-            break;
-          }
-          closeLineIdx = j;
-          closeCol = found;
-          totalLen += l.length;
-          break;
-        }
-        if (findUnescapedChar(l, 93, from) >= 0 || findUnescapedChar(l, 91, from) >= 0) {
-          failedAt = j > i ? j - 1 : j;
-          break;
-        }
-        totalLen += l.length + 1;
-        failedAt = j;
-        if (totalLen > REF_DEF_MAX_LEN) break;
-      }
-      if (closeLineIdx < 0) {
-        i = failedAt;
-        continue;
-      }
-
-      // Measure destination and any opened multi-line title up to its closing delimiter or a blank line.
-      let after = defLines[closeLineIdx]!.slice(closeCol + 2).trimStart();
-      let needDest = after.length === 0;
-      let checkDestNow = !needDest;
-      let openTitleClose = 0;
-      let scanIdx = closeLineIdx;
-      const inspectRest = (s: string, parseDest: boolean): void => {
-        if (parseDest) {
-          const ts = s.trimStart();
-          if (ts.length === 0) return;
-          needDest = false;
-          // Skip destination token (angle or bare) to check if a title opens on the same line.
-          let p = 0;
-          if (ts.charCodeAt(0) === 60) {
-            const gt = findUnescapedChar(ts, 62, 1);
-            p = gt >= 0 ? gt + 1 : ts.length;
-          } else {
-            while (p < ts.length && ts.charCodeAt(p) > 32) p++;
-          }
-          s = ts.slice(p);
-        }
-        if (openTitleClose === 0) {
-          const ts = s.trimStart();
-          if (ts.length === 0) return;
-          const tc = ts.charCodeAt(0);
-          if (tc === 34) openTitleClose = 34;
-          else if (tc === 39) openTitleClose = 39;
-          else if (tc === 40) openTitleClose = 41;
-          else return;
-          const end = findUnescapedChar(ts, openTitleClose, 1);
-          if (end >= 0) openTitleClose = 0;
-        } else {
-          const end = findUnescapedChar(s, openTitleClose, 0);
-          if (end >= 0) openTitleClose = 0;
-        }
-      };
-
-      inspectRest(after, checkDestNow);
-      let checkedNextForTitle = false;
-      while (scanIdx + 1 < defLines.length) {
-        const nextLine = defLines[scanIdx + 1]!;
-        if (blankQuoteCount(nextLine) >= 0) break;
-        const inner = nextLine.slice(skipContainerMarkers(nextLine));
-        if (needDest) {
-          scanIdx++;
-          totalLen += 1 + nextLine.length;
-          inspectRest(inner, true);
-          continue;
-        }
-        if (openTitleClose !== 0) {
-          scanIdx++;
-          totalLen += 1 + nextLine.length;
-          inspectRest(inner, false);
-          if (openTitleClose === 0) break;
-          continue;
-        }
-        if (!checkedNextForTitle) {
-          checkedNextForTitle = true;
-          const ts = inner.trimStart();
-          const tc = ts.length > 0 ? ts.charCodeAt(0) : 0;
-          if (tc === 34 || tc === 39 || tc === 40) {
-            scanIdx++;
-            totalLen += 1 + nextLine.length;
-            inspectRest(ts, false);
-            if (openTitleClose === 0) break;
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (totalLen > REF_DEF_MAX_LEN) {
-        const targetLine = defLines[closeLineIdx]!;
-        defLines[closeLineIdx] = `${targetLine.slice(0, closeCol)}] ${targetLine.slice(closeCol + 2)}`;
-        changed = true;
-      }
-      i = scanIdx;
-    }
-    if (changed) out = defLines.join("\n");
-  }
-
-  return out;
-}
-
 const A_HREF_PREFIX = 'a href="';
 const WIKI_PREFIX = 'x-wikilink data-target="';
 
 /**
- * GR1, GR2: extracts up to `LINK_MAX_PER_NOTE` (`500`) unique links from Markdown text using
- * `Bun.markdown.html` (`wikiLinks`, `noHtmlBlocks`, `noHtmlSpans`) with pre-parse guards.
+ * GR1, GR2: extracts up to `LINK_MAX_PER_NOTE` (`500`) unique links from Markdown text:
+ * strip front matter -> guard -> parse with `Bun.markdown.html` -> read tags -> normalize.
  * Deduplicated by folded `anchor_key` in first-occurrence order.
  */
 export function extractLinks(text: string, options?: ExtractLinksOptions): ParsedLink[] {
@@ -455,15 +211,25 @@ export function extractLinks(text: string, options?: ExtractLinksOptions): Parse
   // Replace lone UTF-16 surrogates with SOH so Bun does not turn them into U+FFFD before validation.
   if (!body.isWellFormed()) body = body.replace(LONE_SURROGATE_RE, "\u0001");
 
-  const safe = guardMarkdownInput(body);
-  const html = Bun.markdown.html(safe, MD_OPTIONS);
+  const guarded = guardMarkdownInput(body);
+  const html = Bun.markdown.html(guarded.text, {
+    wikiLinks: true,
+    noHtmlBlocks: true,
+    noHtmlSpans: true,
+    tables: guarded.tables,
+  });
 
   const out: ParsedLink[] = [];
   const seen = new Set<string>();
   const add = (rawAttr: string, kind: ParsedLinkKind): void => {
     if (out.length >= limit) return;
-    const unescaped = unescapeHtmlAttr(rawAttr);
-    const norm = normalizeLinkTarget(unescaped, kind);
+    let value = unescapeHtmlAttr(rawAttr);
+    if (kind === "wiki" && guarded.wikiTokenPrefix !== null && value.startsWith(guarded.wikiTokenPrefix)) {
+      const restored = guarded.wikiTargets?.get(value);
+      if (restored === undefined) return;
+      value = restored;
+    }
+    const norm = normalizeLinkTarget(value, kind);
     if (norm === null || seen.has(norm.key)) return;
     seen.add(norm.key);
     out.push({ ...norm, kind });
@@ -501,6 +267,7 @@ export function extractLinks(text: string, options?: ExtractLinksOptions): Parse
 export const LINK_FINGERPRINT_SAMPLES: readonly string[] = [
   "[[Plan]]",
   "[[Roadmap|Q2 Plan]]",
+  "[[Plan\\|the plan]]",
   "[[Notes#Summary]]",
   "![[Diagram]]",
   "[[[Nested]]]",
@@ -510,6 +277,7 @@ export const LINK_FINGERPRINT_SAMPLES: readonly string[] = [
   "[[  ]]",
   `[[a${"b".repeat(99)}]]`,
   `[[a${"b".repeat(100)}]]`,
+  `[[${"Ş".repeat(57)}]]`,
   "[Doc](Plan.md)",
   "[Rel](../plans/My%20Plan.md)",
   "[Angle](<../folder/A B.md>)",
@@ -533,6 +301,12 @@ export const LINK_FINGERPRINT_SAMPLES: readonly string[] = [
   "[Here](.)",
   "[Up](..)",
   "[Ref][r]\n\n[r]: Target.md",
+  "[r]\n\n[r]: Short.md",
+  "[X][R]\n\n[r]: Case.md",
+  "![Alt [Inner](in.md)](pic.png)",
+  "# Heading [[InHeading]]",
+  "~~~\n[[InTilde]] [No](no.md)\n~~~",
+  "Double ``[[InDouble]]`` and `[[InSingle]]`.",
   "[see [[Plan]] here](x.md)",
   "![Alt](diagram.png)",
   "| Col |\n| --- |\n| [[Plan\\|the plan]] |",
@@ -545,6 +319,12 @@ export const LINK_FINGERPRINT_SAMPLES: readonly string[] = [
   "---\nqueries:\n  - \"[[InsideFm]]\"\n---\n\n[[Body]]",
   "---\n[[Unclosed]]",
   "[[ISTANBUL]] [[İstanbul]] [[istanbul]] [[ıstanbul]]",
+  // One sample per guard: table overflow, long wiki name, escaped backticks, long ref def, footnote.
+  `${"|a".repeat(128)}\n${"|:-:".repeat(128)}\n${"a\n".repeat(1_600)}[After](Table.md)`,
+  `[[${"ğ".repeat(55)}|Long]]`,
+  `${"\\``".repeat(1_050)} [[AfterBt]]`,
+  `[big]: ${"a".repeat(4_200)}\n[r]: Kept.md\n[x][r]`,
+  "[^1]: [[Plan]]",
 ];
 
 /** GR3: behavioral parser fingerprint for the sweep to store (`store['link_parser']`). */

@@ -167,11 +167,12 @@ table-escaped `\|`), and `![[Name]]`.
 - **Ours on top of Markdown:** YAML front matter is skipped (an unclosed `---` on the first line is
   ordinary text unless the text was cut at `TEXT_LIMIT`, as for headings). Text inside HTML comments
   and raw tags counts as ordinary text, so links written inside them count while raw `<a href=...>`
-  tags do not. `[see [[Plan]] here](x.md)` keeps both links. Wiki targets longer than 100
-  characters, empty `[[ ]]`, Markdown images (`![alt](target)`), fenced or indented code, inline
-  code spans, addresses with a scheme or starting `//` (in `[[ ]]`, only `scheme://` and `mailto:`
-  are external), empty path steps (`a//b`, `plans/`, `/`), and targets that are not well-formed
-  UTF-16 or exceed 255 UTF-8 bytes after folding do not count.
+  tags do not. A Markdown link inside another's label counts alone, as Markdown says; `[see [[Plan]]
+  here](x.md)` keeps both. `[[[Plan]]]` names `[Plan]`. Empty `[[ ]]`, Markdown images
+  (`![alt](target)`), fenced or indented code, inline code spans, addresses with a scheme or
+  starting `//` (in `[[ ]]`, only `scheme://` and `mailto:` are external), empty path steps
+  (`a//b`, `plans/`, `/`), and targets that are not well-formed UTF-16 or exceed 255 UTF-8 bytes
+  after folding do not count.
 - **Markdown destination decoding:** cut at the first `#` or `?` (after Markdown has undone
   backslash escapes and HTML entities), split at `/`, then percent-decode valid hex runs per segment.
   Percent-decoding applies to Markdown links (with or without `/`); wiki-links are taken as
@@ -180,9 +181,13 @@ table-escaped `\|`), and `![[Name]]`.
   undecodable UTF-8 bytes or a segment holding `/` or a control character after decoding drops the
   whole link. `.` and `..` alone are paths, not names.
 - **Safety bounds:** consecutive blank or quote-blank lines with the same number of `>` are
-  collapsed before parsing (does not change which links are found). If a note holds more than 100
-  occurrences of `` \` ``, each pair is neutralized before parsing; any reference link definition
-  longer than 4 KiB is treated as ordinary text.
+  collapsed before parsing (does not change which links are found). Wiki targets longer than 100
+  UTF-8 bytes (up to 1,024 characters) are swapped for short tokens before parsing so names up to
+  the 255-byte key limit work. If a note holds more than 1,000 occurrences of `` \` `` directly
+  followed by another backtick, each pair is replaced by two control bytes so any touched target is
+  refused. Reference definitions longer than 4 KiB, footnotes (`[^...]`), and `[`-prefixed
+  destinations are treated as ordinary text followed by a blank line. Tables whose estimated cell
+  count passes 200,000 are parsed with table formatting off so links inside cells are still found.
 
 ---
 
