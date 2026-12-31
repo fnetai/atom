@@ -1574,9 +1574,9 @@ describe("SR2 (E1): multi-word 1-edit name typos on existing name_del", () => {
       const formDoc = (await md("e2-form.md", "## Deployments\n\nRollout notes.")).id;
       const mixedDoc = (await md("e2-mixed.md", "Automated deployment with mapTextRange helper.")).id;
 
-      // Exact beats form even when form is newer and in heading.
+      // SR6, SR16, SR17: heading form (band 0) beats body exact (band 2); same-band exact beats form.
       const res = await k.findAs(alice, "atom.get", "deploying", 10, undefined, undefined, "text");
-      expect(res.atoms.map(a => a.id)).toEqual([exactDoc, formDoc, mixedDoc]);
+      expect(res.atoms.map(a => a.id)).toEqual([formDoc, exactDoc, mixedDoc]);
       expect(res.atoms.every(a => a.found === "text")).toBe(true);
 
       // Mixed query (English word + camelCase identifier) matches derived English form and exact identifier.

@@ -1,0 +1,1 @@
+- Document search orders exact matches and common English word forms together by local match band (exact before a word form in the same band) when the typed words match visible text, and breaks ties inside a band by query words in the atom's own name and length-normalised term frequency from that atom's own text before recency.

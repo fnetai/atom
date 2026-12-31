@@ -22,9 +22,14 @@ import {
   PASSAGE_LIMIT,
   projectFieldsText,
   scoreTextDoc,
+  scoreTextMatch,
   TEXT_LIMIT,
+  TF_AVG_WORDS,
+  TF_B,
+  TF_K1,
   type SearchPath,
 } from "./text";
+import { compareRankedTextHits, mergeRankedTextBatches } from "./search-rank";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-text-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -904,5 +909,66 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
     });
     expect(staleRes.heading).toBeUndefined();
     expect(staleRes.matched).toEqual([]);
+  });
+
+  test("F2: scoreTextMatch computes nameHits and BM25 length-normalised TF, and mergeRankedTextBatches orders ties cleanly", () => {
+    const mdPaths: SearchPath[] = [{ name: "text", parts: ["text"], kind: "string" }];
+    const md = (text: string): JsonObject => ({ name: "doc.md", type: "atom.file.markdown", text });
+    const q = "deploying pipeline";
+    const w = wordsOf(strip(q));
+    const plan = englishFormQueryPlan(q, w)!;
+
+    expect(TF_K1).toBe(1.2);
+    expect(TF_B).toBe(0.75);
+    expect(TF_AVG_WORDS).toBe(500);
+
+    // Distinct nameHits across form slots; repeated query words are deduplicated.
+    expect(scoreTextMatch(md("body"), "deployment-pipeline.md", mdPaths, w, true, plan).nameHits).toBe(2);
+    expect(scoreTextMatch(md("body"), "deployment-notes.md", mdPaths, w, true, plan).nameHits).toBe(1);
+    expect(scoreTextMatch(md("body"), "notes.md", mdPaths, w, true, null).nameHits).toBe(0);
+    expect(scoreTextMatch(md("deploy deploy"), "deploy-guide.md", mdPaths, ["deploy", "deploy"], true, null).nameHits).toBe(1);
+
+    // Higher TF beats lower TF at equal length; shorter doc beats longer doc at equal raw count.
+    const tfLow = scoreTextMatch(md("alpha beta " + "filler ".repeat(20)), "n.md", mdPaths, ["alpha", "beta"], true).tfScore;
+    const tfHigh = scoreTextMatch(md("alpha beta alpha alpha beta " + "filler ".repeat(17)), "n.md", mdPaths, ["alpha", "beta"], true).tfScore;
+    expect(tfHigh).toBeGreaterThan(tfLow);
+
+    const tfShort = scoreTextMatch(md("alpha beta " + "pad ".repeat(10)), "n.md", mdPaths, ["alpha", "beta"], true).tfScore;
+    const tfLong = scoreTextMatch(md("alpha beta " + "pad ".repeat(200)), "n.md", mdPaths, ["alpha", "beta"], true).tfScore;
+    expect(tfShort).toBeGreaterThan(tfLong);
+
+    // Exact BM25 TF formula spot-check for 1 word occurring 2 times in a 500-word doc (denomBase = TF_K1).
+    const doc500 = md("alpha alpha " + "pad ".repeat(498));
+    const expectedTf = (2 * (1.2 + 1)) / (2 + 1.2);
+    expect(scoreTextMatch(doc500, "x.md", mdPaths, ["alpha"], true).tfScore).toBeCloseTo(expectedTf, 10);
+
+    // Heading match still computes tfScore instead of returning early.
+    const headingScore = scoreTextMatch(md("# Alpha\n\nalpha alpha"), "x.md", mdPaths, ["alpha"], true);
+    expect(headingScore.band).toBe(0);
+    expect(headingScore.tfScore).toBeGreaterThan(0);
+
+    // Empty / stale doc returns tfScore 0 (while keeping nameHits).
+    const emptyScore = scoreTextMatch(md(""), "alpha.md", mdPaths, ["alpha"], true);
+    expect(emptyScore).toEqual({ band: 5, nameHits: 1, tfScore: 0 });
+
+    // compareRankedTextHits + mergeRankedTextBatches order: own > band > exact-before-form > nameHits > tfScore > updated_at DESC > id ASC.
+    const mk = (id: string, path: string, updated_at: string) => ({ id, path, name: id, updated_at });
+    const ownHit = { row: mk("own", "u/own", "2020-01-01T00:00:00.000Z"), ...mk("own", "u/own", "2020-01-01T00:00:00.000Z"), band: 4 as const, isForm: true, nameHits: 0, tfScore: 0 };
+    const formB2 = { row: mk("f2", "s/f2", "2020-01-01T00:00:00.000Z"), ...mk("f2", "s/f2", "2020-01-01T00:00:00.000Z"), band: 2 as const, isForm: true, nameHits: 0, tfScore: 2 };
+    const exactB3 = { row: mk("e3", "s/e3", "2025-01-01T00:00:00.000Z"), ...mk("e3", "s/e3", "2025-01-01T00:00:00.000Z"), band: 3 as const, isForm: false, nameHits: 2, tfScore: 3 };
+    const exactB2 = { row: mk("e2", "s/e2", "2020-01-01T00:00:00.000Z"), ...mk("e2", "s/e2", "2020-01-01T00:00:00.000Z"), band: 2 as const, isForm: false, nameHits: 0, tfScore: 0 };
+    const formB3Name = { row: mk("f3n", "s/f3n", "2020-01-01T00:00:00.000Z"), ...mk("f3n", "s/f3n", "2020-01-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 2, tfScore: 1 };
+    const formB3Tf = { row: mk("f3t", "s/f3t", "2020-01-01T00:00:00.000Z"), ...mk("f3t", "s/f3t", "2020-01-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 2 };
+    const formB3Low = { row: mk("f3l", "s/f3l", "2025-01-01T00:00:00.000Z"), ...mk("f3l", "s/f3l", "2025-01-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 1 };
+    const ovExactOld = mk("oe", "s/oe", "2020-01-01T00:00:00.000Z");
+    const ovFormNew = mk("of", "s/of", "2026-01-01T00:00:00.000Z");
+
+    const merged = mergeRankedTextBatches(
+      { scored: [exactB3, exactB2], unscored: [ovExactOld] },
+      { scored: [ownHit, formB2, formB3Low, formB3Tf, formB3Name], unscored: [ovFormNew] },
+      "u",
+    );
+    expect(merged.map(r => r.id)).toEqual(["own", "e2", "f2", "e3", "f3n", "f3t", "f3l", "oe", "of"]);
+    expect(compareRankedTextHits(exactB2, formB2, "u")).toBeLessThan(0);
   });
 });

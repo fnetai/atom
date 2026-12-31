@@ -75,7 +75,6 @@ import type {
 import {
   classifyNameKey,
   compareNameHits,
-  compareRankedTextHits,
   compareTextHits,
   drawSearchBudget,
   MATCHES_MOST,
@@ -83,6 +82,7 @@ import {
   matchNameWordsInName,
   matchNearInName,
   matchNearMultiWordInName,
+  mergeRankedTextBatches,
   multiWordNearPlan,
   NAME_TIERS,
   nameWordsMatch,
@@ -97,7 +97,8 @@ import {
   searchBounds,
   subtractPathSpans,
   type NameTier,
-  type TextBand,
+  type RankedTextBatch,
+  type RankedTextPlace,
 } from "./search-rank";
 import {
   AGENT_TRAIL_MAX_BYTES,
@@ -171,7 +172,7 @@ import {
   isNonSearchableBuiltinTypeUrn,
   pgTokensOf,
   pgTsQueryOf,
-  scoreTextDoc,
+  scoreTextMatch,
   searchPathsOfTypeAtom,
   SEARCH_WORDS_MAX,
   SWEEP_ATOMS_LIMIT,
@@ -5124,8 +5125,10 @@ export class PostgresKernel implements Kernel {
       rows: (Place & { updated_at: string })[],
       activeFormPlan?: EnglishFormPlan | null,
       activeBudget: FindRankBudget = rankBudget,
-    ): Promise<(Place & { updated_at: string })[]> => {
-      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) return rows;
+    ): Promise<RankedTextBatch<Place & { updated_at: string }>> => {
+      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) {
+        return { scored: [], unscored: rows };
+      }
       const candCount = Math.min(rows.length, activeBudget.docsLeft);
       const cand = rows.slice(0, candCount);
       const byteRows = await pg<{ id: Id; bytes: number }[]>`
@@ -5149,7 +5152,7 @@ export class PostgresKernel implements Kernel {
         activeBudget.docsLeft -= 1;
         activeBudget.bytesLeft -= bytes;
       }
-      if (toScore.length === 0) return rows;
+      if (toScore.length === 0) return { scored: [], unscored: rows };
 
       const wholeRows = await pg<Row[]>`
         SELECT * FROM atom WHERE id = ANY(${pg.array(toScore.map(r => r.id), "TEXT")})
@@ -5157,28 +5160,46 @@ export class PostgresKernel implements Kernel {
       recordSearchWork(wholeRows.length);
       for (const wr of wholeRows) loadedRows.set(wr.id, normalizeRow(wr));
 
-      const scored: Array<{ row: Place & { updated_at: string }; band: TextBand; id: string; path: string; name: string; updated_at: string }> = [];
+      const isForm = Boolean(activeFormPlan);
+      const scored: Array<{ row: Place & { updated_at: string } } & RankedTextPlace> = [];
       for (const row of toScore) {
         const norm = loadedRows.get(row.id);
         if (!norm) continue;
         const parsed = JSON.parse(norm.doc) as JsonObject;
         const paths = await searchPathsCached(row.type);
-        const band = scoreTextDoc(parsed, paths, qWords, row.type === "atom.file.markdown", activeFormPlan, scoreRawQWords);
-        scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
+        const { band, nameHits, tfScore } = scoreTextMatch(
+          parsed,
+          row.name,
+          paths,
+          qWords,
+          row.type === "atom.file.markdown",
+          activeFormPlan,
+          scoreRawQWords,
+        );
+        scored.push({
+          row,
+          band,
+          isForm,
+          nameHits,
+          tfScore,
+          id: row.id,
+          path: row.path,
+          name: row.name,
+          updated_at: row.updated_at,
+        });
       }
-      if (scored.length === 0) return rows;
-      scored.sort((a, b) => compareRankedTextHits(a, b, own));
-      return [...scored.map(s => s.row), ...rows.slice(consumed)];
+      if (scored.length === 0) return { scored: [], unscored: rows };
+      return { scored, unscored: rows.slice(consumed) };
     };
     // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
-    const rankFormRows = async (rows: (Place & { updated_at: string })[]): Promise<(Place & { updated_at: string })[]> => {
+    const rankFormRows = async (rows: (Place & { updated_at: string })[]): Promise<RankedTextBatch<Place & { updated_at: string }>> => {
       const startDocs = Math.floor(rankBudget.docsLeft / 2);
       const startBytes = Math.floor(rankBudget.bytesLeft / 2);
       const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
-      const ordered = await rankTextRows(rows, formPlan, formBudget);
+      const batch = await rankTextRows(rows, formPlan, formBudget);
       rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
       rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
-      return ordered;
+      return batch;
     };
 
     const VISIBLE_SLICE = 64;
@@ -5289,6 +5310,7 @@ export class PostgresKernel implements Kernel {
             const row = byId.get(id);
             if (row) these.push(row);
           }
+          const exactIds = new Set(these.map(r => r.id));
           these.sort(compareTextTier);
           const needText = most + 1 - found.length;
           const textCollectCap = found.length >= most ? needText : Math.max(needText, rankBudget.docsLeft);
@@ -5302,10 +5324,6 @@ export class PostgresKernel implements Kernel {
             },
             () => textVisible.length >= textCollectCap,
           );
-          const orderedText = found.length >= most ? textVisible : await rankTextRows(textVisible);
-          for (const row of orderedText) {
-            found.push({ place: row, found: "text", matched: [] });
-          }
           const runNearPlaces = async (): Promise<void> => {
             if (!((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
             const qNearChars = nearEligible ? [...strippedQ] : [];
@@ -5322,10 +5340,12 @@ export class PostgresKernel implements Kernel {
             nearList.sort(compareNameTier);
             await checkSorted(nearList, row => row, row => pushIfMatch(row, { place: row, found: "near" }));
           };
-          const runFormsPlaces = async (): Promise<void> => {
-            if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
-            const remTextIds = textIds.filter(id => !taken.has(id));
-            if (remTextIds.length === 0) return;
+          const collectFormsPlaces = async (): Promise<(Place & { updated_at: string })[]> => {
+            if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) {
+              return [];
+            }
+            const remTextIds = textIds.filter(id => !taken.has(id) && !exactIds.has(id));
+            if (remTextIds.length === 0) return [];
             const tsFormsQuery = pgTsFormsQueryOf(formPlan);
             const formRead = await pg<{ id: string }[]>`
               SELECT id FROM atom_text
@@ -5337,7 +5357,7 @@ export class PostgresKernel implements Kernel {
             recordSearchWork(formRead.length);
             const formHits: (Place & { updated_at: string })[] = [];
             for (const { id } of formRead) {
-              if (taken.has(id)) continue;
+              if (taken.has(id) || exactIds.has(id)) continue;
               const row = byId.get(id);
               if (row) formHits.push(row);
             }
@@ -5354,17 +5374,34 @@ export class PostgresKernel implements Kernel {
               },
               () => formVisible.length >= formCollectCap,
             );
-            const orderedForms = found.length >= most ? formVisible : await rankFormRows(formVisible);
-            for (const row of orderedForms) {
-              found.push({ place: row, found: "text", matched: [] });
-            }
+            return formVisible;
           };
-          // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
+          // SR6 (SR2, SR16, SR17): when a further visible exact text matched, order exact and word-form
+          // hits together by band (exact before form in the same band), then near names; otherwise near names before word forms.
           if (textVisible.length === 0) {
             await runNearPlaces();
-            await runFormsPlaces();
+            const formVisible = await collectFormsPlaces();
+            if (formVisible.length > 0) {
+              const orderedForms =
+                found.length >= most
+                  ? formVisible
+                  : mergeRankedTextBatches({ scored: [], unscored: [] }, await rankFormRows(formVisible), own);
+              for (const row of orderedForms) {
+                found.push({ place: row, found: "text", matched: [] });
+              }
+            }
+          } else if (found.length >= most) {
+            for (const row of textVisible) {
+              found.push({ place: row, found: "text", matched: [] });
+            }
           } else {
-            await runFormsPlaces();
+            const exactBatch = await rankTextRows(textVisible);
+            const formVisible = await collectFormsPlaces();
+            const formsBatch: RankedTextBatch<Place & { updated_at: string }> =
+              formVisible.length > 0 ? await rankFormRows(formVisible) : { scored: [], unscored: [] };
+            for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
+              found.push({ place: row, found: "text", matched: [] });
+            }
             await runNearPlaces();
           }
         }
@@ -5762,27 +5799,23 @@ export class PostgresKernel implements Kernel {
     }
 
     // 2. SR7 + SR3 + SR16 + CL4: matches-leading text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC`).
-    let exactTextCount = 0;
+    const exactThese: (Place & { updated_at: string })[] = [];
     if (within !== "names" && qWords.length > 0 && going()) {
       const tsQuery = pgTsQueryOf(qWords);
-      const these: (Place & { updated_at: string })[] = [];
       let beforeSeq: string | null = null;
       await runPgTier(
         () => pgSearchSql.text(tsQuery, beforeSeq),
         last => {
           beforeSeq = last.cseq!;
         },
-        row => takeFiltered(row, these),
+        row => takeFiltered(row, exactThese),
       );
-      these.sort(compareTextTier);
-      exactTextCount = these.length;
-      const orderedText = found.length >= most ? these : await rankTextRows(these);
-      for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
+      exactThese.sort(compareTextTier);
     }
 
-    const runFormsIndex = async (): Promise<void> => {
+    const collectFormsIndex = async (): Promise<(Place & { updated_at: string })[]> => {
       // 2b. SR17 + SR3 + SR16 + CL4: English word-form matches (excludes exact hits via `& !(exact)`).
-      if (formPlan === null || !going()) return;
+      if (formPlan === null || !going()) return [];
       const tsFormsQuery = pgTsFormsOnlyQueryOf(formPlan, pgTsQueryOf(qWords));
       const these: (Place & { updated_at: string })[] = [];
       let beforeSeq: string | null = null;
@@ -5805,8 +5838,7 @@ export class PostgresKernel implements Kernel {
         await pg`SELECT set_config('enable_seqscan', ${prevSeqScan}, true)`;
       }
       these.sort(compareTextTier);
-      const orderedForms = found.length >= most ? these : await rankFormRows(these);
-      for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
+      return these;
     };
 
     const runNearIndex = async (beforeForms: boolean): Promise<void> => {
@@ -5838,12 +5870,28 @@ export class PostgresKernel implements Kernel {
       for (const place of these) found.push({ place, found: "near" });
     };
 
-    // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
-    if (exactTextCount === 0) {
+    // SR6 (SR2, SR16, SR17): when a further visible exact text matched, order exact and word-form
+    // hits together by band (exact before form in the same band), then near names; otherwise near names before word forms.
+    if (exactThese.length === 0) {
       await runNearIndex(within !== "names" && formPlan !== null);
-      await runFormsIndex();
+      const formThese = await collectFormsIndex();
+      if (formThese.length > 0) {
+        const orderedForms =
+          found.length >= most
+            ? formThese
+            : mergeRankedTextBatches({ scored: [], unscored: [] }, await rankFormRows(formThese), own);
+        for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
+      }
+    } else if (found.length >= most) {
+      for (const row of exactThese) found.push({ place: row, found: "text", matched: [] });
     } else {
-      await runFormsIndex();
+      const exactBatch = await rankTextRows(exactThese);
+      const formThese = await collectFormsIndex();
+      const formsBatch: RankedTextBatch<Place & { updated_at: string }> =
+        formThese.length > 0 ? await rankFormRows(formThese) : { scored: [], unscored: [] };
+      for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
+        found.push({ place: row, found: "text", matched: [] });
+      }
       await runNearIndex(false);
     }
 

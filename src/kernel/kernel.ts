@@ -119,7 +119,6 @@ import {
 import {
   classifyNameKey,
   compareNameHits,
-  compareRankedTextHits,
   compareTextHits,
   drawSearchBudget,
   FILTERED_OUT_MOST,
@@ -128,6 +127,7 @@ import {
   matchNameWordsInName,
   matchNearInName,
   matchNearMultiWordInName,
+  mergeRankedTextBatches,
   multiWordNearPlan,
   NAME_TIERS,
   nameWordsMatch,
@@ -144,7 +144,8 @@ import {
   searchBounds,
   subtractPathSpans,
   type NameTier,
-  type TextBand,
+  type RankedTextBatch,
+  type RankedTextPlace,
 } from "./search-rank";
 export { FILTERED_OUT_MOST, MATCHES_MOST, matchInName, matchNearInName, PLACES_MOST, RANK_BYTES_MOST, RANK_DOCS_MOST, ROOTS_MATCHES_MOST };
 import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
@@ -153,7 +154,7 @@ import {
   fingerprintOfPaths,
   ftsQueryOfWords,
   isNonSearchableBuiltinTypeUrn,
-  scoreTextDoc,
+  scoreTextMatch,
   SEARCH_WORDS_MAX,
   searchPathsOfTypeAtom,
   SWEEP_ATOMS_LIMIT,
@@ -3638,8 +3639,10 @@ export class SqliteKernel implements Kernel {
       rows: (Place & { updated_at: string })[],
       activeFormPlan?: EnglishFormPlan | null,
       activeBudget: FindRankBudget = rankBudget,
-    ): (Place & { updated_at: string })[] => {
-      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) return rows;
+    ): RankedTextBatch<Place & { updated_at: string }> => {
+      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) {
+        return { scored: [], unscored: rows };
+      }
       const candCount = Math.min(rows.length, activeBudget.docsLeft);
       const cand = rows.slice(0, candCount);
       const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
@@ -3648,7 +3651,8 @@ export class SqliteKernel implements Kernel {
       const bytesById = new Map<Id, number>();
       for (const br of byteRows) bytesById.set(br.id, br.bytes);
 
-      const scored: Array<{ row: Place & { updated_at: string }; band: TextBand; id: string; path: string; name: string; updated_at: string }> = [];
+      const isForm = Boolean(activeFormPlan);
+      const scored: Array<{ row: Place & { updated_at: string } } & RankedTextPlace> = [];
       let consumed = 0;
       for (const row of cand) {
         const bytes = bytesById.get(row.id);
@@ -3664,29 +3668,39 @@ export class SqliteKernel implements Kernel {
         activeBudget.docsLeft -= 1;
         activeBudget.bytesLeft -= bytes;
         const parsed = JSON.parse(rawRow.doc) as JsonObject;
-        const band = scoreTextDoc(
+        const { band, nameHits, tfScore } = scoreTextMatch(
           parsed,
+          row.name,
           searchPathsCached(row.type),
           qWords,
           row.type === "atom.file.markdown",
           activeFormPlan,
           scoreRawQWords,
         );
-        scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
+        scored.push({
+          row,
+          band,
+          isForm,
+          nameHits,
+          tfScore,
+          id: row.id,
+          path: row.path,
+          name: row.name,
+          updated_at: row.updated_at,
+        });
       }
-      if (scored.length === 0) return rows;
-      scored.sort((a, b) => compareRankedTextHits(a, b, own));
-      return [...scored.map(s => s.row), ...rows.slice(consumed)];
+      if (scored.length === 0) return { scored: [], unscored: rows };
+      return { scored, unscored: rows.slice(consumed) };
     };
     // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
-    const rankFormRows = (rows: (Place & { updated_at: string })[]): (Place & { updated_at: string })[] => {
+    const rankFormRows = (rows: (Place & { updated_at: string })[]): RankedTextBatch<Place & { updated_at: string }> => {
       const startDocs = Math.floor(rankBudget.docsLeft / 2);
       const startBytes = Math.floor(rankBudget.bytesLeft / 2);
       const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
-      const ordered = rankTextRows(rows, formPlan, formBudget);
+      const batch = rankTextRows(rows, formPlan, formBudget);
       rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
       rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
-      return ordered;
+      return batch;
     };
 
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
@@ -3764,6 +3778,7 @@ export class SqliteKernel implements Kernel {
               const row = byId.get(id);
               if (row) these.push(row);
             }
+            const exactIds = new Set(these.map(r => r.id));
             these.sort(compareTextTier);
             const needText = most + 1 - found.length;
             const textCollectCap = found.length >= most ? needText : Math.max(needText, rankBudget.docsLeft);
@@ -3776,10 +3791,6 @@ export class SqliteKernel implements Kernel {
                 else if (hasFilters && ++filteredOut >= filteredOutMost) break;
               }
               if (textVisible.length >= textCollectCap) break;
-            }
-            const orderedText = found.length >= most ? textVisible : rankTextRows(textVisible);
-            for (const row of orderedText) {
-              found.push({ place: row, found: "text", matched: [] });
             }
             const runNearPlaces = async (): Promise<void> => {
               if (!((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
@@ -3806,10 +3817,15 @@ export class SqliteKernel implements Kernel {
                 if (found.length > most) break;
               }
             };
-            const runFormsPlaces = async (): Promise<void> => {
-              if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
-              const remRowNums = rowNums.filter(rn => !taken.has(rowToId.get(rn)!));
-              if (remRowNums.length === 0) return;
+            const collectFormsPlaces = async (): Promise<(Place & { updated_at: string })[]> => {
+              if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) {
+                return [];
+              }
+              const remRowNums = rowNums.filter(rn => {
+                const id = rowToId.get(rn)!;
+                return !taken.has(id) && !exactIds.has(id);
+              });
+              if (remRowNums.length === 0) return [];
               const formRead = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
                 $rows: JSON.stringify(remRowNums),
                 $q: ftsFormsQueryOf(formPlan),
@@ -3818,7 +3834,7 @@ export class SqliteKernel implements Kernel {
               const formHits: (Place & { updated_at: string })[] = [];
               for (const { row: rowNum } of formRead) {
                 const id = rowToId.get(rowNum);
-                if (id === undefined || taken.has(id)) continue;
+                if (id === undefined || taken.has(id) || exactIds.has(id)) continue;
                 const row = byId.get(id);
                 if (row) formHits.push(row);
               }
@@ -3835,17 +3851,34 @@ export class SqliteKernel implements Kernel {
                 }
                 if (formVisible.length >= formCollectCap) break;
               }
-              const orderedForms = found.length >= most ? formVisible : rankFormRows(formVisible);
-              for (const row of orderedForms) {
-                found.push({ place: row, found: "text", matched: [] });
-              }
+              return formVisible;
             };
-            // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
+            // SR6 (SR2, SR16, SR17): when a further visible exact text matched, order exact and word-form
+            // hits together by band (exact before form in the same band), then near names; otherwise near names before word forms.
             if (textVisible.length === 0) {
               await runNearPlaces();
-              await runFormsPlaces();
+              const formVisible = await collectFormsPlaces();
+              if (formVisible.length > 0) {
+                const orderedForms =
+                  found.length >= most
+                    ? formVisible
+                    : mergeRankedTextBatches({ scored: [], unscored: [] }, rankFormRows(formVisible), own);
+                for (const row of orderedForms) {
+                  found.push({ place: row, found: "text", matched: [] });
+                }
+              }
+            } else if (found.length >= most) {
+              for (const row of textVisible) {
+                found.push({ place: row, found: "text", matched: [] });
+              }
             } else {
-              await runFormsPlaces();
+              const exactBatch = rankTextRows(textVisible);
+              const formVisible = await collectFormsPlaces();
+              const formsBatch: RankedTextBatch<Place & { updated_at: string }> =
+                formVisible.length > 0 ? rankFormRows(formVisible) : { scored: [], unscored: [] };
+              for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
+                found.push({ place: row, found: "text", matched: [] });
+              }
               await runNearPlaces();
             }
           }
@@ -4160,24 +4193,19 @@ export class SqliteKernel implements Kernel {
     }
 
     // 2. SR7 + SR3 + SR16: text word index (unless `in === "names"`), ranked by local bands within SR16 budget.
-    let exactTextCount = 0;
+    const exactThese: PlaceSeenRow[] = [];
     if (within !== "names" && qWords.length > 0 && going()) {
-      const these: PlaceSeenRow[] = [];
-      await run(sqliteSearchSql.text(ftsQueryOfWords(qWords)), row => takeFiltered(row, these));
-      these.sort(compareTextTier);
-      exactTextCount = these.length;
-      const orderedText = found.length >= most ? these : rankTextRows(these);
-      for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
+      await run(sqliteSearchSql.text(ftsQueryOfWords(qWords)), row => takeFiltered(row, exactThese));
+      exactThese.sort(compareTextTier);
     }
 
-    const runFormsIndex = async (): Promise<void> => {
+    const collectFormsIndex = async (): Promise<PlaceSeenRow[]> => {
       // 2b. SR17 + SR3 + SR16: English word-form matches (excludes exact hits via FTS5 `NOT`).
-      if (formPlan === null || !going()) return;
+      if (formPlan === null || !going()) return [];
       const these: PlaceSeenRow[] = [];
       await run(sqliteSearchSql.text(ftsFormsOnlyQueryOf(formPlan, ftsQueryOfWords(qWords))), row => takeFiltered(row, these));
       these.sort(compareTextTier);
-      const orderedForms = found.length >= most ? these : rankFormRows(these);
-      for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
+      return these;
     };
 
     const runNearIndex = async (beforeForms: boolean): Promise<void> => {
@@ -4207,12 +4235,28 @@ export class SqliteKernel implements Kernel {
       for (const place of these) found.push({ place, found: "near" });
     };
 
-    // SR6 (SR2, SR17): when no further visible exact text matched, near names precede word forms; otherwise word forms precede near names.
-    if (exactTextCount === 0) {
+    // SR6 (SR2, SR16, SR17): when a further visible exact text matched, order exact and word-form
+    // hits together by band (exact before form in the same band), then near names; otherwise near names before word forms.
+    if (exactThese.length === 0) {
       await runNearIndex(within !== "names" && formPlan !== null);
-      await runFormsIndex();
+      const formThese = await collectFormsIndex();
+      if (formThese.length > 0) {
+        const orderedForms =
+          found.length >= most
+            ? formThese
+            : mergeRankedTextBatches({ scored: [], unscored: [] }, rankFormRows(formThese), own);
+        for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
+      }
+    } else if (found.length >= most) {
+      for (const row of exactThese) found.push({ place: row, found: "text", matched: [] });
     } else {
-      await runFormsIndex();
+      const exactBatch = rankTextRows(exactThese);
+      const formThese = await collectFormsIndex();
+      const formsBatch: RankedTextBatch<PlaceSeenRow> =
+        formThese.length > 0 ? rankFormRows(formThese) : { scored: [], unscored: [] };
+      for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
+        found.push({ place: row, found: "text", matched: [] });
+      }
       await runNearIndex(false);
     }
 
