@@ -1,5 +1,6 @@
-// SC8 to SC11 (the-shell-screens.md): `POST /api/v1/search`, a person's search by name, over
-// what they may see as Files shows it; refused to the guest and to a token that names atoms.
+// SC8 to SC11, SR14 (the-shell-screens.md, the-search.md): `POST /api/v1/search`, search by name and
+// text over what the caller may see; refused to the guest and to an app frame token (SH10, SH18);
+// place-scoped personal tokens and agents search within their live places (SR14).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -34,7 +35,17 @@ const tested = (req: Request): Asker => {
   const session = req.headers.get("x-test-session");
   if (session !== null) return { user: as, how: "session", session };
   const said = JSON.parse(req.headers.get("x-test-token") ?? "{}") as Partial<Scope>;
-  return { user: as, how: "token", scope: { token: "a-token", permissions: said.permissions ?? [], atoms: said.atoms ?? null } };
+  return {
+    user: as,
+    how: "token",
+    scope: {
+      token: "a-token",
+      permissions: said.permissions ?? [],
+      atoms: said.atoms ?? null,
+      ...(said.exact !== undefined ? { exact: said.exact } : {}),
+      ...(said.app !== undefined ? { app: said.app } : {}),
+    },
+  };
 };
 
 async function ask(body: unknown, more: { as?: Id; token?: Partial<Scope>; session?: string; guard?: boolean; method?: string; raw?: string } = {}): Promise<Answer> {
@@ -170,9 +181,16 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     for (const q of ["ışık", "IŞIK", "işık", "ölçüm"]) expect([q, await names(q)]).toEqual([q, ["Işık Ölçümleri"]]);
   });
 
-  test("SC8 the guest and a token that names atoms are refused; a token without atom.get too; one of the user's own answers as the user, with less", async () => {
+  test("SC8, SR14 the guest and an app frame token are refused; a token without atom.get too; place-scoped tokens and unbound tokens answer within scope", async () => {
     expect((await ask({ q: "quart" })).body).toEqual({ error: "permission.denied", permission: "atom.get" });
-    expect((await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.get"], atoms: [work] } })).body).toEqual({ error: "permission.denied", permission: "atom.get" });
+    // SH10, SH18: app frame token stays refused even when naming atom.get.
+    expect((await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.get"], atoms: [work], app: { id: "app-1", place: work, mode: "read" } } })).body).toEqual({ error: "permission.denied", permission: "atom.get" });
+    // SR14: personal token bound to `work` succeeds and clips path/names to `work`.
+    const boundRes = await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.get"], atoms: [work] } });
+    expect(boundRes.status).toBe(200);
+    expect(boundRes.body.atoms).toHaveLength(1);
+    expect(boundRes.body.atoms[0].path[0]).toBe(work);
+    expect(boundRes.body.atoms[0].names).toEqual(["work", "2026", "Quarterly Report"]);
     expect((await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.list"] } })).status).toBe(403);
     const byToken = await ask({ q: "quart" }, { as: alice, token: { permissions: ["atom.get"] } });
     expect([byToken.status, byToken.body.atoms.map((found: { name: string }) => found.name)]).toEqual([200, ["Quarterly Report"]]);
@@ -485,9 +503,15 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
       expect([label, res.status, res.body]).toEqual([label, 404, { error: "atom.not_found" }]);
     }
 
-    // Atom-bound token (including place-bound agent) -> 403 permission.denied.
-    const bound = await ask({ q: "quart", first_in: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [work] } });
-    expect([bound.status, bound.body]).toEqual([403, { error: "permission.denied", permission: "atom.get" }]);
+    // SR14: place-scoped personal token succeeds; app frame token stays refused 403.
+    const boundOk = await ask({ q: "quart", first_in: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [work] } });
+    expect(boundOk.status).toBe(200);
+    expect(boundOk.body.inside).toBe(1);
+    const appRefused = await ask(
+      { q: "quart", first_in: work },
+      { as: alice, token: { permissions: ["atom.get"], atoms: [work], app: { id: "app-1", place: work, mode: "read" } } },
+    );
+    expect([appRefused.status, appRefused.body]).toEqual([403, { error: "permission.denied", permission: "atom.get" }]);
 
     // Unbound token without `system.get` -> 404 on `system`; with `system.get` -> 200.
     const noSys = await ask({ q: "nested", first_in: sysFolder }, { as: root, token: { permissions: ["atom.get"] } });
@@ -758,6 +782,146 @@ describe("POST /api/v1/search with first_in (SR13, SR11, SR12, W3, W14)", () => 
       if (await kernel.get(priv.id)) await kernel.remove(priv.id);
       if (await kernel.get(privList.id)) await kernel.remove(privList.id);
       if (await kernel.get(noteType.id)) await kernel.remove(noteType.id);
+    }
+  });
+});
+
+describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, AG2, AG17)", () => {
+  test("SR14: clipping, overlap dedup, empty places, live AG2 revocation, first_in ancestor 404 / self allowed, exact mode, outside invariance", async () => {
+    clockMs += 5000;
+    const rbacId = (await kernel.byUrn("rbac"))!.id;
+    const role = (await kernel.child((await kernel.byUrn("roles"))!.id, "finder"))!.id;
+    const hiddenParent = (await kernel.create({ parent_id: null, doc: { name: "HiddenAncSR14", type: "atom.folder" } })).id;
+    await kernel.create({ parent_id: rbacId, doc: { name: hiddenParent, type: "atom.rbac" } });
+    const placeA = (await kernel.create({ parent_id: hiddenParent, doc: { name: "PlaceASR14", type: "atom.folder" } })).id;
+    const placeASub = (await kernel.create({ parent_id: placeA, doc: { name: "SubASR14", type: "atom.folder" } })).id;
+    const hitA = (await kernel.create({ parent_id: placeASub, doc: { name: "PlaceNeedleSR14 Alpha", type: "atom" } })).id;
+    const placeB = (await kernel.create({ parent_id: null, doc: { name: "PlaceNeedleSR14 Beta", type: "atom.folder" } })).id;
+    const hitB = (await kernel.create({ parent_id: placeB, doc: { name: "PlaceNeedleSR14 BetaChild", type: "atom" } })).id;
+    const listA = (await kernel.create({ parent_id: rbacId, doc: { name: placeA, type: "atom.rbac" } })).id;
+    const grantA = (await kernel.create({ parent_id: listA, doc: { name: alice, type: "atom.rbac.user", role_id: role } })).id;
+    const listB = (await kernel.create({ parent_id: rbacId, doc: { name: placeB, type: "atom.rbac" } })).id;
+    const grantB = (await kernel.create({ parent_id: listB, doc: { name: alice, type: "atom.rbac.user", role_id: role } })).id;
+    const outsideDir = (await kernel.create({ parent_id: work, doc: { name: "OutsideSR14", type: "atom.folder" } })).id;
+
+    try {
+      // Overlapping places dedup; path/names clipped at placeA (never revealing hiddenParent!).
+      const res = await ask({ q: "PlaceNeedleSR14" }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeASub, placeB] } });
+      expect(res.status).toBe(200);
+      expect(res.body.atoms.map((a: { id: Id }) => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+      const itemA = res.body.atoms.find((a: { id: Id }) => a.id === hitA);
+      expect(itemA.path).toEqual([placeA, placeASub, hitA]);
+      expect(itemA.names).toEqual(["PlaceASR14", "SubASR14", "PlaceNeedleSR14 Alpha"]);
+      expect(itemA.path).not.toContain(hiddenParent);
+
+      // Empty `scope.atoms: []`: 200 empty, 400 on malformed q, 404 with first_in.
+      const emptyRes = await ask({ q: "PlaceNeedleSR14" }, { as: alice, token: { permissions: ["atom.get"], atoms: [] } });
+      expect([emptyRes.status, emptyRes.body]).toEqual([200, { atoms: [], more: false }]);
+      expect((await ask({ q: "" }, { as: alice, token: { permissions: ["atom.get"], atoms: [] } })).status).toBe(400);
+      expect((await ask({ q: "PlaceNeedleSR14", first_in: placeA }, { as: alice, token: { permissions: ["atom.get"], atoms: [] } })).status).toBe(404);
+
+      // `first_in` ancestor of allowed place -> 404 BEFORE index/word-count check (proven via 9 words).
+      const nineWords = "one two three four five six seven eight nine";
+      expect((await ask({ q: nineWords, first_in: hiddenParent }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA] } })).status).toBe(404);
+      // `first_in` outside allowed places -> 404 BEFORE word-count check.
+      expect((await ask({ q: nineWords, first_in: work }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA] } })).status).toBe(404);
+
+      // `first_in` on allowed place itself -> 200, descendants in part 1, place itself in part 2.
+      const selfRes = await ask({ q: "PlaceNeedleSR14", first_in: placeB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } });
+      expect(selfRes.status).toBe(200);
+      expect(selfRes.body.inside).toBe(1);
+      expect(selfRes.body.atoms[0].id).toBe(hitB);
+      expect(selfRes.body.atoms.slice(1).map((a: { id: Id }) => a.id)).toContain(placeB);
+
+      // `exact: true` non-app token: exact atoms only, path [id], names [name], first_in on exact -> inside: 0, child -> 404.
+      const exactRes = await ask({ q: "PlaceNeedleSR14" }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB], exact: true } });
+      expect(exactRes.status).toBe(200);
+      expect(exactRes.body.atoms.map((a: { id: Id }) => a.id)).toEqual([placeB]);
+      expect(exactRes.body.atoms[0].path).toEqual([placeB]);
+      expect(exactRes.body.atoms[0].names).toEqual(["PlaceNeedleSR14 Beta"]);
+      const exactFirstIn = await ask({ q: "PlaceNeedleSR14", first_in: placeB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeB], exact: true } });
+      expect(exactFirstIn.status).toBe(200);
+      expect(exactFirstIn.body.inside).toBe(0);
+      expect(exactFirstIn.body.inside_more).toBe(false);
+      expect(exactFirstIn.body.atoms.map((a: { id: Id }) => a.id)).toEqual([placeB]);
+      expect((await ask({ q: nineWords, first_in: hitB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeB], exact: true } })).status).toBe(404);
+
+      // Outside matches (50 matching atoms) change neither results, order, more, nor inside_more.
+      clockMs += 5000;
+      const base = await ask({ q: "PlaceNeedleSR14", first_in: placeA }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } });
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 50; i++) {
+          await tx.create({ parent_id: outsideDir, doc: { name: `PlaceNeedleSR14 Out-${i}`, type: "atom" } });
+        }
+      });
+      const afterOut = await ask({ q: "PlaceNeedleSR14", first_in: placeA }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } });
+      expect(afterOut.body).toEqual(base.body);
+
+      // Live AG2 revocation: removing alice's grant on placeB drops placeB immediately and makes first_in on it 404.
+      await kernel.remove(grantB);
+      const afterRevoke = await ask({ q: "PlaceNeedleSR14" }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } });
+      expect(afterRevoke.status).toBe(200);
+      expect(afterRevoke.body.atoms.map((a: { id: Id }) => a.id)).toEqual([hitA]);
+      expect((await ask({ q: nineWords, first_in: placeB }, { as: alice, token: { permissions: ["atom.get"], atoms: [placeA, placeB] } })).status).toBe(404);
+    } finally {
+      for (const id of [grantA, grantB, listA, listB, hiddenParent, placeB, outsideDir]) {
+        if (await kernel.get(id)) await kernel.remove(id);
+      }
+    }
+  });
+
+  test("SR11, AG17: per-principal search rate limit counts each agent apart from its owner; settings/sign-in excluded for agent place", async () => {
+    let tNow = 1_700_000_500_000;
+    let ownerId: Id = "";
+    let mode: "owner" | "agent1" | "agent2" = "owner";
+    let signInId: Id = "";
+    const srv = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+      flows: { now: () => tNow },
+      askedBy: () =>
+        mode === "owner"
+          ? { user: ownerId, how: "session", session: "s-owner" }
+          : {
+              user: ownerId,
+              how: "token",
+              scope: {
+                token: `tok-${mode}`,
+                permissions: ["atom.get", "system.get"],
+                atoms: signInId ? [signInId] : null,
+              },
+              agent: { id: mode, owner: ownerId },
+            },
+    });
+    try {
+      const k2 = srv.kernel;
+      ownerId = (await k2.byUrn("user/root"))!.id;
+      signInId = (await k2.byUrn("settings/sign-in"))!.id;
+      const post = async (who: typeof mode, body: unknown) => {
+        mode = who;
+        const headers: Record<string, string> = { host: `localhost:${srv.port}`, "content-type": "application/json" };
+        if (who === "owner") headers["x-atom-guard"] = guardOf(srv.gate.key, "s-owner");
+        const r = await fetch(`http://127.0.0.1:${srv.port}${S}`, { method: "POST", headers, body: JSON.stringify(body) });
+        return { status: r.status, body: await r.json() as any };
+      };
+
+      // Even with settings/sign-in in agent1's scope.atoms, agent1 finds nothing and gets 404 on first_in.
+      const signInEmpty = await post("agent1", { q: "sign-in" });
+      expect([signInEmpty.status, signInEmpty.body]).toEqual([200, { atoms: [], more: false }]);
+      const signInFirstIn = await post("agent1", { q: "sign-in", first_in: signInId });
+      expect([signInFirstIn.status, signInFirstIn.body]).toEqual([404, { error: "atom.not_found" }]);
+
+      // agent1 hits 10/s -> 429 search.too_many, while owner AND agent2 still succeed in the exact same instant!
+      tNow += 5000;
+      for (let i = 0; i < 10; i++) {
+        expect((await post("agent1", { q: "sign-in" })).status).toBe(200);
+      }
+      const eleventh = await post("agent1", { q: "sign-in" });
+      expect(eleventh.status).toBe(429);
+      expect(eleventh.body.error).toBe("search.too_many");
+
+      expect((await post("owner", { q: "types" })).status).toBe(200);
+      expect((await post("agent2", { q: "sign-in" })).status).toBe(200);
+    } finally {
+      await srv.stop();
     }
   });
 });

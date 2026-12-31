@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { MCP_REQUESTS_PER_MINUTE } from "./mcp/rate";
+import { frameListPayload } from "./mcp/frame";
 import { escapeWireJson } from "../shared/shown";
 import { SAID } from "../shared/words";
 import { archive } from "./registry/files/testing";
@@ -551,22 +552,28 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     const listTools = ((await listToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
     expect(listTools.map(t => t.name)).toEqual(["atom_list_roots"]);
 
-    // Bound token sees atom_get, atom_list_roots, atom_list_children, file_read, tree, grep (NOT atom_search).
+    // Bound token sees atom_search (SR14), atom_get, atom_list_roots, atom_list_children, file_read, tree, grep.
     const boundSess = await initSession(atom, aliceBoundToken);
     const boundToolsRes = await rpcPost(atom, aliceBoundToken, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": boundSess.sessionId });
     const boundTools = ((await boundToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(boundTools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots", "file_read", "grep", "tree"]);
+    expect(boundTools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots", "atom_search", "file_read", "grep", "tree"]);
 
-    // Calling atom_search with bound token returns isError: true permission.denied.
+    // Calling atom_search with bound token succeeds and returns only matches inside scope.atoms (clipped).
     const boundSearchRes = await rpcPost(
       atom,
       aliceBoundToken,
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly" } } },
       { "mcp-session-id": boundSess.sessionId },
     );
-    const boundSearch = (await boundSearchRes.json()) as { result: { isError: boolean; structuredContent: { error: string; permission: string } } };
-    expect(boundSearch.result.isError).toBe(true);
-    expect(boundSearch.result.structuredContent).toEqual({ error: "permission.denied", permission: "atom.get" });
+    const boundSearch = (await boundSearchRes.json()) as {
+      result: { isError: boolean; structuredContent: { untrusted_data: { atoms: Array<{ id: string; path: string[] }> } } };
+    };
+    expect(boundSearch.result.isError).toBe(false);
+    expect(boundSearch.result.structuredContent.untrusted_data.atoms.some(a => a.id === aliceNoteId)).toBe(true);
+    expect(boundSearch.result.structuredContent.untrusted_data.atoms.some(a => a.id === bobSecretNoteId)).toBe(false);
+    for (const a of boundSearch.result.structuredContent.untrusted_data.atoms) {
+      expect(a.path[0]).toBe(aliceDirId);
+    }
 
     // Unbound Alice token sees all read tools (including FL12 file_read, tree, grep), searches her note, gets her note, lists children.
     const aliceSess = await initSession(atom, aliceToken);
@@ -581,13 +588,52 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly" } } },
       { "mcp-session-id": aliceSess.sessionId },
     );
-    const badSearchRes = await rpcPost(
+    const firstInSearchRes = await rpcPost(
       atom,
       aliceToken,
-      { jsonrpc: "2.0", id: 301, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly", first_in: aliceNoteId } } },
+      { jsonrpc: "2.0", id: 301, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly", first_in: aliceDirId } } },
       { "mcp-session-id": aliceSess.sessionId },
     );
-    expect(((await badSearchRes.json()) as { error?: { code: number } }).error?.code).toBe(-32602);
+    const firstInBody = (await firstInSearchRes.json()) as {
+      result: {
+        isError: boolean;
+        structuredContent: {
+          trusted: { count: number; inside: number; inside_more: boolean; more: boolean };
+          untrusted_data: { atoms: Array<{ id: string }>; inside: number; inside_more: boolean; more: boolean };
+        };
+      };
+    };
+    expect(firstInBody.result.isError).toBe(false);
+    expect(firstInBody.result.structuredContent.trusted.inside).toBeGreaterThanOrEqual(1);
+    expect(firstInBody.result.structuredContent.untrusted_data.inside).toBe(firstInBody.result.structuredContent.trusted.inside);
+    expect(firstInBody.result.structuredContent.untrusted_data.atoms[0]!.id).toBe(aliceNoteId);
+
+    // Invalid/unreadable/secret/settings/sign-in first_in -> isError atom.not_found; malformed first_in -> -32602.
+    const badFirstInRes = await rpcPost(
+      atom,
+      aliceToken,
+      { jsonrpc: "2.0", id: 302, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly", first_in: "" } } },
+      { "mcp-session-id": aliceSess.sessionId },
+    );
+    expect(((await badFirstInRes.json()) as { error?: { code: number } }).error?.code).toBe(-32602);
+    const hiddenFirstInRes = await rpcPost(
+      atom,
+      aliceToken,
+      { jsonrpc: "2.0", id: 303, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly", first_in: bobSecretNoteId } } },
+      { "mcp-session-id": aliceSess.sessionId },
+    );
+    const hiddenFirstInBody = (await hiddenFirstInRes.json()) as { result: { isError: boolean; structuredContent: { error: string } } };
+    expect(hiddenFirstInBody.result.isError).toBe(true);
+    expect(hiddenFirstInBody.result.structuredContent).toEqual({ error: "atom.not_found" });
+    const boundOutsideFirstIn = await rpcPost(
+      atom,
+      aliceBoundToken,
+      { jsonrpc: "2.0", id: 304, method: "tools/call", params: { name: "atom_search", arguments: { q: "Quarterly", first_in: bobSecretNoteId } } },
+      { "mcp-session-id": boundSess.sessionId },
+    );
+    const boundOutsideBody = (await boundOutsideFirstIn.json()) as { result: { isError: boolean; structuredContent: { error: string } } };
+    expect(boundOutsideBody.result.isError).toBe(true);
+    expect(boundOutsideBody.result.structuredContent).toEqual({ error: "atom.not_found" });
     const searchBody = (await searchRes.json()) as {
       result: {
         isError: boolean;
@@ -666,6 +712,15 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     );
     const asBody = (await adminSearch.json()) as { result: { structuredContent: { untrusted_data: { atoms: Array<{ id: string }> } } } };
     expect(asBody.result.structuredContent.untrusted_data.atoms.some(a => a.id === signInSettingsId)).toBe(false);
+    const signInFirstInRes = await rpcPost(
+      atom,
+      adminToken,
+      { jsonrpc: "2.0", id: 305, method: "tools/call", params: { name: "atom_search", arguments: { q: "sign-in", first_in: signInSettingsId } } },
+      { "mcp-session-id": adminSess.sessionId },
+    );
+    const signInFirstInBody = (await signInFirstInRes.json()) as { result: { isError: boolean; structuredContent: { error: string } } };
+    expect(signInFirstInBody.result.isError).toBe(true);
+    expect(signInFirstInBody.result.structuredContent).toEqual({ error: "atom.not_found" });
 
     // W7: list-only token on roots returns `{ id, name, type }` without full doc!
     const rootListRes = await rpcPost(
@@ -2328,6 +2383,153 @@ export default class Engine {
       expect(JSON.parse(busyFiles.body.result.content[0].text)).toMatchObject({ error: "files.busy", wait: 12 });
     } finally {
       atom.flows.run = origRun;
+    }
+  });
+});
+
+describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-principal search rate", () => {
+  test("MC9: frameListPayload keeps inside <= atoms.length and sets inside_more/more on truncation", () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      id: `item-${i}`,
+      name: `Item ${i}`,
+      type: "atom",
+      found: "text",
+      matched: [],
+      passage: "x".repeat(300),
+    }));
+    const full = frameListPayload(items, { inside: 4, inside_more: false, more: false }, 100_000);
+    expect(full.truncated).toBeUndefined();
+    expect(full.inside).toBe(4);
+    expect(full.inside_more).toBe(false);
+    expect(full.more).toBe(false);
+
+    // Truncate inside the `inside` prefix (only ~2 items fit).
+    const cutInside = frameListPayload(items, { inside: 4, inside_more: false, more: false }, 950);
+    expect(cutInside.truncated).toBe(true);
+    expect(cutInside.atoms.length).toBeGreaterThan(0);
+    expect(cutInside.atoms.length).toBeLessThan(4);
+    expect(cutInside.inside).toBe(cutInside.atoms.length);
+    expect(cutInside.inside_more).toBe(true);
+    expect(cutInside.more).toBe(true);
+
+    // Truncate in the outside tail (all 4 `inside` items fit, only 5 total fit).
+    const cutOutside = frameListPayload(items, { inside: 4, inside_more: false, more: false }, 2200);
+    expect(cutOutside.truncated).toBe(true);
+    expect(cutOutside.atoms.length).toBeGreaterThanOrEqual(4);
+    expect(cutOutside.atoms.length).toBeLessThan(6);
+    expect(cutOutside.inside).toBe(4);
+    expect(cutOutside.inside_more).toBe(false);
+    expect(cutOutside.more).toBe(true);
+
+    // Truncate when all items are `inside` (zero outside items): `inside_more: true`, `more: false`.
+    const insideOnly = frameListPayload(items, { inside: 6, inside_more: false, more: false }, 950);
+    expect(insideOnly.truncated).toBe(true);
+    expect(insideOnly.atoms.length).toBeLessThan(6);
+    expect(insideOnly.inside).toBe(insideOnly.atoms.length);
+    expect(insideOnly.inside_more).toBe(true);
+    expect(insideOnly.more).toBe(false);
+  });
+
+  test("SR11, AG17: agent hitting 10/s across MCP atom_search and grep does not block its owner's HTTP or MCP search", async () => {
+    const tNow = Date.now();
+    const { log } = makeLog();
+    const srv = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { flows: { now: () => tNow } });
+    try {
+      const k = srv.kernel;
+      const adminId = (await k.byUrn("user/root"))!.id;
+      const { token: ownerTok, agentKey, workId } = await k.transaction(async tx => {
+        const users = (await tx.byUrn("users"))!.id;
+        const userdirs = (await tx.byUrn("userdirs"))!.id;
+        const roles = (await tx.byUrn("roles"))!.id;
+        const rbac = (await tx.byUrn("rbac"))!.id;
+        const owner = await tx.create({ parent_id: users, doc: { name: "owner-rate@example.test", type: "atom.user" } }, adminId);
+        const ownerDir = await tx.create({ parent_id: userdirs, doc: { name: owner.id, type: "atom.user.directory" } }, adminId);
+        const role = await tx.create({ parent_id: roles, doc: { name: "rate-finder", type: "atom.role" } }, adminId);
+        for (const perm of ["atom.get", "atom.list"]) {
+          await tx.create({ parent_id: role.id, doc: { name: (await tx.byUrn(`permission/${perm}`))!.id, type: "atom.role.permission" } }, adminId);
+        }
+        const list = await tx.create({ parent_id: rbac, doc: { name: ownerDir.id, type: "atom.rbac" } }, adminId);
+        await tx.create({ parent_id: list.id, doc: { name: owner.id, type: "atom.rbac.user", role_id: role.id } }, adminId);
+        const work = await tx.create({ parent_id: ownerDir.id, doc: { name: "RateWork", type: "atom.folder" } }, adminId);
+        await tx.create({ parent_id: work.id, doc: { name: "rate-note.txt", type: "atom.file.text", text: "rateneedle", content_type: "text/plain", encoding: "utf-8", size: 10, sha256: "0".repeat(64) } }, adminId);
+
+        const ownerAgents = await ownerFolderOf(tx, owner.id, true);
+        const agent = await tx.create(
+          {
+            parent_id: ownerAgents.id,
+            doc: {
+              name: "temp-rate-agent",
+              label: "RateAgent",
+              description: "",
+              type: "atom.agent",
+              permissions: ["atom.get", "atom.list"],
+              atoms: [work.id],
+              holds: [...NEW_HOLDS],
+              until: new Date(tNow + 86_400_000).toISOString(),
+              made: new Date(tNow).toISOString(),
+              widened: new Date(tNow).toISOString(),
+            },
+          },
+          owner.id,
+        );
+        await tx.update(agent.id, { doc: { ...(agent.doc as Record<string, unknown>), name: agent.id } }, owner.id);
+        const madeOwnerTok = await makeToken(tx, owner.id, { label: "owner-tok", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 });
+        const madeAgentKey = await makeAgentKey(tx, owner.id, agent, { label: "agent-key", permissions: ["atom.get", "atom.list"], atoms: [work.id], days: 1 });
+        return { token: madeOwnerTok.token, agentKey: madeAgentKey.token, workId: work.id };
+      });
+
+      const ownerSess = await initSession(srv, ownerTok);
+      const agentSess = await initSession(srv, agentKey);
+
+      // Spend agent's 10/s budget: 5 atom_search + 5 grep.
+      for (let i = 0; i < 5; i++) {
+        const sr = await rpcPost(
+          srv,
+          agentKey,
+          { jsonrpc: "2.0", id: 10 + i, method: "tools/call", params: { name: "atom_search", arguments: { q: "rate" } } },
+          { "mcp-session-id": agentSess.sessionId },
+        );
+        expect(((await sr.json()) as { result: { isError: boolean } }).result.isError).toBe(false);
+        const gr = await rpcPost(
+          srv,
+          agentKey,
+          { jsonrpc: "2.0", id: 20 + i, method: "tools/call", params: { name: "grep", arguments: { pattern: "rateneedle", id: workId } } },
+          { "mcp-session-id": agentSess.sessionId },
+        );
+        expect(((await gr.json()) as { result: { isError: boolean } }).result.isError).toBe(false);
+      }
+      // 11th call by agent -> search.too_many!
+      const limited = await rpcPost(
+        srv,
+        agentKey,
+        { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "atom_search", arguments: { q: "rate" } } },
+        { "mcp-session-id": agentSess.sessionId },
+      );
+      const limitedBody = (await limited.json()) as { result: { isError: boolean; structuredContent: { error: string } } };
+      expect(limitedBody.result.isError).toBe(true);
+      expect(limitedBody.result.structuredContent.error).toBe("search.too_many");
+
+      // Owner's own MCP atom_search AND HTTP POST /api/v1/search STILL succeed in the same instant!
+      const ownerMcp = await rpcPost(
+        srv,
+        ownerTok,
+        { jsonrpc: "2.0", id: 40, method: "tools/call", params: { name: "atom_search", arguments: { q: "rate" } } },
+        { "mcp-session-id": ownerSess.sessionId },
+      );
+      expect(((await ownerMcp.json()) as { result: { isError: boolean } }).result.isError).toBe(false);
+
+      const ownerHttp = await fetch(`http://127.0.0.1:${srv.port}/api/v1/search`, {
+        method: "POST",
+        headers: {
+          host: `localhost:${srv.port}`,
+          authorization: `Bearer ${ownerTok}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ q: "rate" }),
+      });
+      expect(ownerHttp.status).toBe(200);
+    } finally {
+      await srv.stop();
     }
   });
 });

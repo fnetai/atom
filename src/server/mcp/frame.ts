@@ -196,6 +196,8 @@ export function frameAtomPayload(atom: Atom | Seen, limitBytes = READ_LIMIT_BYTE
 export interface TruncatedListPayload {
   atoms: Record<string, unknown>[];
   next?: string | null;
+  inside?: number;
+  inside_more?: boolean;
   more?: boolean;
   truncated?: true;
   total_bytes?: number;
@@ -207,7 +209,7 @@ export interface TruncatedListPayload {
  */
 export function frameListPayload(
   items: readonly unknown[],
-  extra: { next?: string | null; more?: boolean },
+  extra: { next?: string | null; inside?: number; inside_more?: boolean; more?: boolean },
   limitBytes = LIST_LIMIT_BYTES,
 ): TruncatedListPayload {
   const sanitized = items.map(item => sanitizeStructured(item) as Record<string, unknown>);
@@ -215,8 +217,17 @@ export function frameListPayload(
   const totalBytes = Buffer.byteLength(mcpJsonStringify(full), "utf8");
   if (totalBytes <= limitBytes) return full;
 
-  const extraTruncated: { next?: string | null; more?: boolean } =
-    extra.more !== undefined ? { ...extra, more: true } : { ...extra };
+  const extraFor = (keptCount: number): { next?: string | null; inside?: number; inside_more?: boolean; more?: boolean } => {
+    if (extra.inside !== undefined) {
+      return {
+        ...extra,
+        inside: Math.min(extra.inside, keptCount),
+        inside_more: extra.inside_more === true || keptCount < extra.inside,
+        more: extra.more === true || Math.max(keptCount, extra.inside) < sanitized.length,
+      };
+    }
+    return extra.more !== undefined ? { ...extra, more: true } : { ...extra };
+  };
 
   // Binary-search the longest prefix of `sanitized` items fitting <= limitBytes (`O(log N)` serializations).
   let lo = 0;
@@ -227,7 +238,7 @@ export function frameListPayload(
       truncated: true,
       total_bytes: totalBytes,
       atoms: sanitized.slice(0, mid),
-      ...extraTruncated,
+      ...extraFor(mid),
     };
     if (Buffer.byteLength(mcpJsonStringify(candidate), "utf8") <= limitBytes) {
       lo = mid;
@@ -254,7 +265,7 @@ export function frameListPayload(
       truncated: true,
       total_bytes: totalBytes,
       atoms: [compact],
-      ...extraTruncated,
+      ...extraFor(1),
     };
     if (Buffer.byteLength(mcpJsonStringify(fallback), "utf8") <= limitBytes) {
       kept.push(compact);
@@ -265,7 +276,7 @@ export function frameListPayload(
     truncated: true,
     total_bytes: totalBytes,
     atoms: kept,
-    ...extraTruncated,
+    ...extraFor(kept.length),
   };
 }
 

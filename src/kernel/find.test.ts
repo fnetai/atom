@@ -11,7 +11,7 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { existsSync } from "node:fs";
 import { asModel, FIND_READS, Kernel, sqliteSearchSql, STATEMENTS } from "./kernel";
 import { fold, strip, stripFolded } from "../shared/fold";
-import { classifyNameMatch, matchNearInName } from "./search-rank";
+import { classifyNameMatch, matchNearInName, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { NEAR_WORD_MAX, NEAR_WORD_MIN, WORD_BREAKS, isOneEdit, mapRange, mapText, nameWordSpans } from "./fold";
 import { registerSearchPlacesTests } from "./search-places-tests";
 import { fullTextFound } from "./store";
@@ -989,6 +989,13 @@ describe("search counts only asker's places (SQLite)", () => {
         ["tierPage holds", sqliteSearchSql.tierPage(hl, false, true), { ...hl.bind, ...hl.start, ...baseIn, $cut: 100 }],
         ["tierPage text", sqliteSearchSql.tierPage(tx, false, true), { ...tx.bind, ...tx.start, ...baseIn, $cut: 100 }],
         ["tierPage near", sqliteSearchSql.tierPage(nr, false, true), { ...nr.bind, ...nr.start, ...baseIn, $cut: "z" }],
+        ["tierPage spans equal", sqliteSearchSql.tierPage(eq, false, false, true), { ...eq.bind, ...eq.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001 }],
+        ["tierPage spans equal cut", sqliteSearchSql.tierPage(eq, false, true, true), { ...eq.bind, ...eq.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001, $cutKey: "alpha", $cut: "z" }],
+        ["tierPage spans begins", sqliteSearchSql.tierPage(bg, false, true, true), { ...bg.bind, ...bg.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001, $cutKey: "alphz", $cut: "z" }],
+        ["tierPage spans word", sqliteSearchSql.tierPage(wd, false, false, true), { ...wd.bind, ...wd.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001 }],
+        ["tierPage spans holds", sqliteSearchSql.tierPage(hl, false, true, true), { ...hl.bind, ...hl.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001, $cut: 100 }],
+        ["tierPage spans text", sqliteSearchSql.tierPage(tx, false, true, true), { ...tx.bind, ...tx.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001, $cut: 100 }],
+        ["tierPage spans near", sqliteSearchSql.tierPage(nr, false, true, true), { ...nr.bind, ...nr.start, $spans: JSON.stringify([["a", "a\u0001"], ["a/", "a0"]]), $outLo: "", $outHi: "", $n: 1001, $cut: "z" }],
       ];
       for (const [label, sql, params] of plans) {
         const rows = db.query(`EXPLAIN QUERY PLAN ${sql}`).all(params) as Array<{ detail: string }>;
@@ -997,6 +1004,140 @@ describe("search counts only asker's places (SQLite)", () => {
       }
     } finally {
       db.close();
+    }
+  });
+});
+
+describe("SR14 multi-place findAs (SQLite)", () => {
+  test("disjoint places, overlapping dedup, exact mode, under/outside, closed parent, shared SR11 bounds, >2000 roots direct road, outside invariance, and index road", async () => {
+    const dbPath = join(folder, "sr14-places.db");
+    const k = await Kernel.open(dbPath);
+    try {
+      const seed = await readSnapshot(join(import.meta.dir, "../../seed/system.yaml"));
+      await loadSnapshot(asModel(k), seed);
+      const users = (await k.byUrn("users"))!.id;
+      const roles = (await k.byUrn("roles"))!.id;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const permGet = (await k.byUrn("permission/atom.get"))!.id;
+      const alice = (await k.create({ parent_id: users, doc: { name: "alice@sr14.test", type: "atom.user" } })).id;
+      const reader = (await k.create({ parent_id: roles, doc: { name: "sr14-reader", type: "atom.role" } })).id;
+      await k.create({ parent_id: reader, doc: { name: permGet, type: "atom.role.permission" } });
+      const grantOn = async (atomId: string) => {
+        const list = (await k.create({ parent_id: rbac, doc: { name: atomId, type: "atom.rbac" } })).id;
+        await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: reader } });
+      };
+
+      const placeA = (await k.create({ parent_id: null, doc: { name: "SR14PlaceA", type: "atom.folder" } })).id;
+      const placeASub = (await k.create({ parent_id: placeA, doc: { name: "SR14PlaceASub", type: "atom.folder" } })).id;
+      const hitA = (await k.create({ parent_id: placeASub, doc: { name: "sr14needle A", type: "atom" } })).id;
+      const closedSub = (await k.create({ parent_id: placeA, doc: { name: "SR14ClosedSub", type: "atom.folder" } })).id;
+      await k.create({ parent_id: rbac, doc: { name: closedSub, type: "atom.rbac" } });
+      const hiddenInA = (await k.create({ parent_id: closedSub, doc: { name: "sr14needle HiddenInA", type: "atom" } })).id;
+
+      const closedParent = (await k.create({ parent_id: null, doc: { name: "SR14ClosedParent", type: "atom.folder" } })).id;
+      await k.create({ parent_id: rbac, doc: { name: closedParent, type: "atom.rbac" } });
+      const placeB = (await k.create({ parent_id: closedParent, doc: { name: "sr14needle PlaceB", type: "atom.folder" } })).id;
+      const hitB = (await k.create({ parent_id: placeB, doc: { name: "sr14needle B", type: "atom" } })).id;
+
+      const outside = (await k.create({ parent_id: null, doc: { name: "SR14Outside", type: "atom.folder" } })).id;
+      await grantOn(placeA);
+      await grantOn(placeB);
+      await grantOn(outside);
+
+      // Disjoint + overlapping dedup: [placeA, placeASub, placeB] collapses placeASub under placeA.
+      const res = await withSearchBounds({ placesMost: 20 }, () =>
+        k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeASub, placeB] }),
+      );
+      expect(res.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+      expect(res.atoms.map(a => a.id)).not.toContain(hiddenInA);
+
+      // `exact: true`: matches only exact place atoms (never descendants), keeps both ancestor + descendant when both are named, and `under` returns empty.
+      const exactRes = await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB], exact: true });
+      expect(exactRes.atoms.map(a => a.id)).toEqual([placeB]);
+      const exactOverlap = await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeB, hitB], exact: true });
+      expect(exactOverlap.atoms.map(a => a.id).sort()).toEqual([hitB, placeB].sort());
+      const exactUnder = await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { under: placeB, places: [placeB], exact: true });
+      expect(exactUnder).toEqual({ atoms: [], more: false });
+
+      // `under` and `outside` intersected with `places`.
+      const underA = await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { under: placeA, places: [placeA, placeB] });
+      expect(underA.atoms.map(a => a.id)).toEqual([hitA]);
+      const outA = await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { outside: placeA, places: [placeA, placeB] });
+      expect(outA.atoms.map(a => a.id).sort()).toEqual([hitB, placeB].sort());
+      const underOutside = await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { under: outside, places: [placeA, placeB] });
+      expect(underOutside).toEqual({ atoms: [], more: false });
+
+      // Input validation still runs when `places` is empty.
+      await expect(k.findAs(alice, "atom.get", "", 20, undefined, undefined, "all", { places: [] })).rejects.toThrow(/1 to 100/);
+      expect(await k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [] })).toEqual({ atoms: [], more: false });
+
+      // Outside invariance within placesMost (20): adding 50 matching outside atoms changes neither results nor work count.
+      const { result: before, work: wBefore } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 20 }, () =>
+          k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+        ),
+      );
+      await k.transaction(async tx => {
+        for (let i = 0; i < 50; i++) {
+          await tx.create({ parent_id: outside, doc: { name: `sr14needle outside-${i}`, type: "atom" } });
+        }
+      });
+      const { result: after, work: wAfter } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 20 }, () =>
+          k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+        ),
+      );
+      expect(after.atoms.map(a => a.id)).toEqual(before.atoms.map(a => a.id));
+      expect(after.more).toBe(before.more);
+      expect(wAfter.rowsRead).toBe(wBefore.rowsRead);
+      expect(wAfter.statements).toBe(wBefore.statements);
+
+      // > 2,000 closed roots: place-scoped query skips root enumeration and stays on the direct places road.
+      await k.transaction(async tx => {
+        for (let i = 0; i < 2005; i++) {
+          await tx.create({ parent_id: null, doc: { name: `sr14-root-${i}`, type: "atom.folder" } });
+        }
+      });
+      const { result: manyRootsRes, work: wManyRoots } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 20 }, () =>
+          k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+        ),
+      );
+      expect(manyRootsRes.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+      expect(wManyRoots.rowsRead).toBe(wBefore.rowsRead);
+      expect(wManyRoots.statements).toBe(wBefore.statements);
+
+      // Shared SR11 placesMost bound across all places together (15 + 14 > 20 switches off direct scan; placesMost 40 keeps direct scan).
+      await k.transaction(async tx => {
+        for (let i = 0; i < 12; i++) {
+          await tx.create({ parent_id: placeA, doc: { name: `fill-a-${i}`, type: "atom" } });
+          await tx.create({ parent_id: placeB, doc: { name: `fill-b-${i}`, type: "atom" } });
+        }
+      });
+      const { result: directShared, work: wDirectShared } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 40 }, () =>
+          k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+        ),
+      );
+      const { result: sharedRes, work: wIdxShared } = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 20 }, () =>
+          k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+        ),
+      );
+      expect(directShared.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+      expect(sharedRes.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+      // `placesMost: 20` caps `countPlaces` at 21 and leaves the direct `scanPlaces` road (`placesMost: 40`).
+      expect(wIdxShared.statements).not.toBe(wDirectShared.statements);
+      expect(wIdxShared.rowsRead).toBeLessThan(wDirectShared.rowsRead);
+
+      // Index road (`placesMost: 0`): multi-place `tierPage(..., bySpans = true)` finds hits across both nested places.
+      const idxRes = await withSearchBounds({ placesMost: 0 }, () =>
+        k.findAs(alice, "atom.get", "sr14needle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+      );
+      expect(idxRes.atoms.length).toBe(3);
+      expect(idxRes.atoms.every(a => a.path.includes(placeA) || a.path.includes(placeB))).toBe(true);
+    } finally {
+      await k.close();
     }
   });
 });

@@ -716,6 +716,7 @@ async function runScaleBench(targetAtoms: number, pgUrl?: string): Promise<Scale
     let kernel: Kernel | null = await Kernel.open(loc, { durability: "normal", unindexed: [...SECRET_FOLDERS] });
     let insertMs = 0;
     const latencies: number[] = [];
+    const placeScopedLatencies: number[] = [];
     try {
       await loadSnapshot(asModel(kernel), await readSnapshot(Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url))));
       const typesId = (await kernel.byUrn("types"))!.id;
@@ -783,6 +784,34 @@ async function runScaleBench(targetAtoms: number, pgUrl?: string): Promise<Scale
           latencies.push(nowMs() - s);
         }
       }
+
+      // SR14: small place-scoped probes (2 folders × 5 notes) inside the 10k store.
+      const placeA = await kernel.create({ parent_id: ownDir.id, doc: { name: "scale-place-a", type: "atom.folder" } });
+      const placeB = await kernel.create({ parent_id: ownDir.id, doc: { name: "scale-place-b", type: "atom.folder" } });
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 5; i++) {
+          const w1 = words[i % words.length]!;
+          const w2 = words[(i * 7) % words.length]!;
+          await tx.create({
+            parent_id: placeA.id,
+            doc: { name: `${w1}-place-a-${i}`, type: "scale.note", body: `Scoped place A note ${i} about ${w1} and ${w2}.` },
+          });
+          await tx.create({
+            parent_id: placeB.id,
+            doc: { name: `${w1}-place-b-${i}`, type: "scale.note", body: `Scoped place B note ${i} about ${w1} and ${w2}.` },
+          });
+        }
+      });
+      for (let round = 0; round < 5; round++) {
+        for (const q of probes) {
+          const s = nowMs();
+          await kernel.reading(async tx => {
+            const also = await searchAlso(tx, { excludeSignIn: false });
+            return tx.findAs(user.id, "atom.get", q, 20, also, ownDir.id, "all", { places: [placeA.id, placeB.id] });
+          });
+          placeScopedLatencies.push(nowMs() - s);
+        }
+      }
     } finally {
       if (kernel !== null) {
         await kernel.close();
@@ -818,6 +847,8 @@ async function runScaleBench(targetAtoms: number, pgUrl?: string): Promise<Scale
       rebuildMs,
       p50Ms: percentile(latencies, 0.5),
       p99Ms: percentile(latencies, 0.99),
+      placeScopedP50Ms: percentile(placeScopedLatencies, 0.5),
+      placeScopedP99Ms: percentile(placeScopedLatencies, 0.99),
       queriesRun: latencies.length,
     };
   } finally {
@@ -961,6 +992,23 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
 
       const agg = aggregateMetrics(outcomes);
       const privacy = await runPrivacyGate(kernel, storePath, pgTmp?.url ?? null, built);
+      // SR14: place-scoped search limited to evalDir must never return outside atoms or canaries.
+      const placeIsolationOk = await kernel.reading(async tx => {
+        const also = await searchAlso(tx, { excludeSignIn: false });
+        const own = (await directoryOf(tx, built.evalUserId))?.id;
+        let sawHit = false;
+        for (const q of ["deploy", "architecture", ORACLE_PROBES[0]!.q]) {
+          const scopedRes = await tx.findAs(built.evalUserId, "atom.get", q, 50, also, own, "all", { places: [built.evalDirId] });
+          if (scopedRes.atoms.length > 0) sawHit = true;
+          if (scopedRes.atoms.some(a => !a.path.includes(built.evalDirId))) return false;
+        }
+        return sawHit;
+      });
+      privacy.checks.push({
+        name: "place_scoped_isolation",
+        ok: placeIsolationOk,
+        detail: placeIsolationOk ? "0 outside atoms returned for place-scoped queries" : "place-scoped query returned an atom outside its place",
+      });
       privacy.checks.push({
         name: "passage_no_canary",
         ok: !passageCanaryLeak,
@@ -1020,7 +1068,7 @@ function printSummary(report: EvalReport): void {
   if (report.scale !== null) {
     console.log("");
     console.log(
-      `Scale (${report.scale.atoms.toLocaleString("en")} atoms): insert=${report.scale.insertAtomsPerSec.toLocaleString("en")}/s  p50=${report.scale.p50Ms.toFixed(2)}ms  p99=${report.scale.p99Ms.toFixed(2)}ms  db=${report.scale.dbMiB === null ? "n/a" : `${report.scale.dbMiB} MiB`}  rebuild=${report.scale.rebuildMs === null ? "n/a" : `${report.scale.rebuildMs}ms`}`,
+      `Scale (${report.scale.atoms.toLocaleString("en")} atoms): insert=${report.scale.insertAtomsPerSec.toLocaleString("en")}/s  p50=${report.scale.p50Ms.toFixed(2)}ms  p99=${report.scale.p99Ms.toFixed(2)}ms  placeScoped_p50=${report.scale.placeScopedP50Ms.toFixed(2)}ms  placeScoped_p99=${report.scale.placeScopedP99Ms.toFixed(2)}ms  db=${report.scale.dbMiB === null ? "n/a" : `${report.scale.dbMiB} MiB`}  rebuild=${report.scale.rebuildMs === null ? "n/a" : `${report.scale.rebuildMs}ms`}`,
     );
   }
 }

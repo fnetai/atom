@@ -105,6 +105,7 @@ describe("find-eval runner (#235)", () => {
     }
     expect(report.privacy.checks.find(c => c.name === "drafts_excluded")?.ok).toBe(true);
     expect(report.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
+    expect(report.privacy.checks.find(c => c.name === "place_scoped_isolation")?.ok).toBe(true);
 
     const overall = report.english.overall;
     expect(overall.queries).toBeGreaterThanOrEqual(100);

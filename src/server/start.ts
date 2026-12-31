@@ -491,7 +491,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
-    // SR11: shared per-user search rate limiter across `/api/v1/search` and MCP `atom_search`.
+    // SR11: shared per-principal search rate limiter across `/api/v1/search`, MCP `atom_search`, and MCP `grep`.
     const searchRate = new SearchRate(options.flows?.now);
     // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
     const copyGuard = openCopyGuard();

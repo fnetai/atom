@@ -8,25 +8,20 @@ import {
   NAME_LIMIT,
   PAGE_LIMIT,
   type Atom,
-  type FoundAtom,
   type Id,
   type JsonObject,
-  type MatchRange,
   type PageAs,
   type PageRequest,
   type SearchIn,
 } from "../../../contract/model";
-import { strip, wordsOf } from "../../kernel/fold";
 import type { BinLimits } from "../../kernel/format14";
 import type { AgentTrailLimits, Kernel, KernelReader } from "../../kernel/kernel";
-import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
 import { may, within, writingAs, type Asker, type Scope } from "../asker";
 import { out, readable } from "../atoms";
 import { createAtom, mayDo, moveAtom, removeAtom, updateAtom, type HoldContext } from "../changes";
 import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "../copy";
 import { ListAborted, ListingGate, listingGateParams } from "../list-gate";
-import { directoryOf } from "../directory";
 import type { Flows } from "../flows/pool";
 import { BODY_BYTES, NAME_BYTES, NAMES_AT_MOST, PARTS_AT_MOST, VALUE_BYTES } from "../flows/request";
 import { resolveGatewayFlow, runGatewayFlow } from "../gateway/answers";
@@ -38,8 +33,7 @@ import { METHODS, servesOf, type Method } from "../gateway/serves";
 import { hostNamed, PARTS_DEEP, partsOf } from "../gateway/walk";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
-import type { SearchRate } from "../search/find";
-import { searchAlso } from "../search/predicate";
+import { runSearch, searchPrincipalOf, type SearchRate } from "../search/find";
 import { STATUS, waitSeconds } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
@@ -122,13 +116,14 @@ const FLOW_RUN_OUTPUT_SCHEMA: Record<string, unknown> = {
 export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   {
     name: "atom_search",
-    description: "Search readable Atom records by name, text, or both. Requires an unbound token with atom.get.",
+    description: "Search readable Atom records by name, text, or both. Supports unbound and place-scoped tokens/agents naming atom.get.",
     inputSchema: {
       type: "object",
       properties: {
         q: { type: "string", description: "Search query text." },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "Maximum number of matches (1 to 50, default 20)." },
         in: { type: "string", enum: ["names", "text", "all"], description: "Where to search: names, text, or all (default all)." },
+        first_in: { type: "string", minLength: 1, maxLength: 255, description: "Optional readable folder Atom ID whose matches are listed first." },
       },
       required: ["q"],
       additionalProperties: false,
@@ -334,7 +329,7 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
   return ALL_TOOLS.filter(tool => {
     switch (tool.name) {
       case "atom_search":
-        return scope.atoms === null && scope.permissions.includes("atom.get");
+        return scope.app === undefined && scope.permissions.includes("atom.get");
       case "atom_get":
         return hasGet;
       case "atom_list_roots":
@@ -496,52 +491,6 @@ export async function shapeListedPage(
     }
   }
   return { atoms, next: page.next };
-}
-
-interface SearchSeen {
-  id: Id;
-  name: string;
-  type: string;
-  path: Id[];
-  names: string[];
-  found: string;
-  matched: MatchRange[];
-  passage?: string;
-}
-
-async function searchSeenOf(kernel: KernelReader, atoms: FoundAtom[], own: Id | undefined, qWords: readonly string[]): Promise<SearchSeen[]> {
-  const known = new Map<Id, string>(atoms.map(atom => [atom.id, atom.name]));
-  const pathsByType = new Map<string, SearchPath[]>();
-  const pathsFor = async (type: string): Promise<SearchPath[]> => {
-    let cached = pathsByType.get(type);
-    if (cached === undefined) {
-      cached = await kernel.searchPathsOf(type);
-      pathsByType.set(type, cached);
-    }
-    return cached;
-  };
-
-  const results: SearchSeen[] = [];
-  for (const atom of atoms) {
-    const at = own === undefined ? -1 : atom.path.indexOf(own);
-    const path = at === -1 ? atom.path : atom.path.slice(at);
-    const names: string[] = [];
-    for (const id of path) {
-      let name = known.get(id);
-      if (name === undefined) {
-        name = (await kernel.place(id))?.name ?? "";
-        known.set(id, name);
-      }
-      names.push(name);
-    }
-    if (atom.found === "text") {
-      const { passage, matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords);
-      results.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage });
-    } else {
-      results.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched });
-    }
-  }
-  return results;
 }
 
 function mapDomainError(error: unknown): McpToolResult {
@@ -727,7 +676,7 @@ export async function callTool(
 
   try {
     if (name === "atom_search") {
-      assertOnlyKeys(args, ["q", "limit", "in"]);
+      assertOnlyKeys(args, ["q", "limit", "in", "first_in"]);
       if (typeof args.q !== "string") {
         throw new JsonRpcError(-32602, "q must be a string");
       }
@@ -737,31 +686,54 @@ export async function callTool(
       if (args.in !== undefined && args.in !== "names" && args.in !== "text" && args.in !== "all") {
         throw new JsonRpcError(-32602, "in must be names, text, or all");
       }
+      if (args.first_in !== undefined && (!validAtomId(args.first_in) || /[\u0000-\u001f\u007f]/.test(args.first_in))) {
+        throw new JsonRpcError(-32602, "first_in must be a non-empty valid atom ID");
+      }
       const withinMode = (args.in as SearchIn | undefined) ?? "all";
       const limit = args.limit as number | undefined;
+      const firstIn = args.first_in as Id | undefined;
 
-      // SC8, A33, MC5: search requires an unbound token naming `atom.get`.
-      if (asker.scope.atoms !== null || !asker.scope.permissions.includes("atom.get")) {
+      // SC8, SR14, A33, MC5: search works for unbound and place-scoped tokens/agents naming `atom.get` (never app frame tokens, SH10/SH18).
+      if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
         return toolDomainError("permission.denied", { permission: "atom.get" });
       }
-      // SR11: shared 10/s per-user search limit across REST and MCP.
-      searchRate.take(asker.user);
+      // SR11: shared 10/s per-principal search limit across REST and MCP (each agent counted apart from its owner).
+      searchRate.take(searchPrincipalOf(asker));
       const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
       const gateTarget = listingGateParams(asker);
 
       const found = await listGate.run(gateTarget.key, signal, () =>
-        kernel.reading(async tx => {
-          // SC10, SR12, W14, MC8: unconditional `settings/sign-in` ban for all `/mcp` callers.
-          const also = await searchAlso(tx, { scope: asker.scope, excludeSignIn: true });
-          const own = (await directoryOf(tx, asker.user))?.id;
-          const { atoms, more } = await tx.findAs(asker.user, "atom.get", args.q as string, limit, also, own, withinMode);
-          const qWords = wordsOf(strip((args.q as string).trim()));
-          return { atoms: await searchSeenOf(tx, atoms, own, qWords), more };
-        }),
+        kernel.reading(tx =>
+          runSearch(tx, asker, {
+            q: args.q as string,
+            limit,
+            in: withinMode,
+            first_in: firstIn,
+            // SC10, SR12, W14, MC8: unconditional `settings/sign-in` ban for all `/mcp` callers.
+            excludeSignIn: true,
+          }),
+        ),
         { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
       );
 
       ctx.agentReads?.record(asker);
+      if ("inside" in found) {
+        const untrusted = frameListPayload(
+          found.atoms,
+          { inside: found.inside, inside_more: found.inside_more, more: found.more },
+          LIST_LIMIT_BYTES,
+        );
+        return untrustedToolResult(
+          {
+            tool: "atom_search",
+            count: untrusted.atoms.length,
+            inside: untrusted.inside ?? 0,
+            inside_more: untrusted.inside_more ?? false,
+            more: untrusted.more ?? false,
+          },
+          untrusted,
+        );
+      }
       const untrusted = frameListPayload(found.atoms, { more: found.more }, LIST_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "atom_search", count: untrusted.atoms.length, more: untrusted.more ?? false },
