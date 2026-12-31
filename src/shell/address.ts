@@ -12,7 +12,7 @@ import { focusedAtomOn, focusHead, focusInside, focusLoading, focusOn, readStore
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, commandSheet, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, commandSheet, currentVisit, embeddedExplorerActive, finding, findViewTitle, hasPendingEditFocus, inspecting, lateFocusOrigin, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingFocusViewBtn, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -414,6 +414,7 @@ async function runShow(
   if (view?.place !== "atoms" || view.bin === true) setFocus(nextFocus);
   const first = now === 1 || !focus;
   lateFocusOrigin.current = typeof document !== "undefined" ? document.activeElement : null;
+  pendingFocusViewBtn.value = null;
   pendingFocus = false;
   seeking.value = false;
   if (asking.value !== null) {

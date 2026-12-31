@@ -11,7 +11,7 @@ import type { Log } from "./serve";
 import { digestOf, guardOf } from "./secrets";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, expectFocus, openChrome, pressMouse, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, openChrome, pressFindKey, pressMouse, requireChromeInCi, resize, showPasswordSignIn, typeInPage, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -180,6 +180,7 @@ if (chrome !== null) {
     let guard = "";
     let dirId = "";
     let manyFolderId = "";
+    let findFolderId = "";
 
     const apiReq = async (method: string, path: string, body?: unknown) => {
       const headers: Record<string, string> = {
@@ -243,6 +244,9 @@ if (chrome !== null) {
       for (let i = 1; i <= 120; i++) {
         await atom.kernel.create({ parent_id: manyFolderId, doc: { name: `Item ${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "x" } });
       }
+      const findFolder = await apiReq("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "FindTargetFolder", type: "atom.folder" } });
+      findFolderId = (findFolder.data as { id: Id }).id;
+      await atom.kernel.create({ parent_id: findFolderId, doc: { name: "FindTargetChild.md", type: "atom.file.markdown", text: "# Hi\n" } });
       await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
     }, 60_000);
 
@@ -370,6 +374,56 @@ if (chrome !== null) {
         })()`);
         expect(after.matches).toBe(1);
         expect(after.onBody).toBe(false);
+      } finally {
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: keyboard view switch followed by ⌘K to a folder moves focus to its title in every view", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+
+        for (const view of ["columns", "list", "tiles", "explorer"] as const) {
+          const startView = view === "explorer" ? "list" : "explorer";
+          await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: startView });
+          await p.go(`${proxy.origin}/atoms`);
+          expect(await p.until(`document.querySelector('.segmented-btn[data-view="${view}"]') !== null && document.querySelector('.segmented-btn[data-view="${startView}"].active') !== null`)).toBe(true);
+          await p.evaluate(`document.querySelector('.segmented-btn[data-view="${view}"]').focus()`);
+          await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+          await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          expect(await p.until(`document.querySelector('.segmented-btn[data-view="${view}"].active') !== null`)).toBe(true);
+          await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="${view}"]')`, {
+            label: `Keyboard switch kept focus on ${view} before ⌘K`,
+          });
+
+          await pressFindKey(p);
+          expect(await p.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+          await typeInPage(p, "FindTargetFolder");
+          expect(
+            await p.until(`(() => {
+              const input = document.querySelector(".find-input");
+              const id = input?.getAttribute("aria-activedescendant");
+              const opt = id ? document.getElementById(id) : null;
+              return Boolean(opt?.textContent?.includes("FindTargetFolder"));
+            })()`),
+          ).toBe(true);
+          await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+          await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          expect(await p.until(`location.pathname === ${JSON.stringify(`/atoms/${findFolderId}`)} && document.querySelector(".find-box") === null`)).toBe(true);
+
+          const focusSel = `h1.top-bar-title`;
+          await expectFocus(
+            p,
+            `document.activeElement?.matches(${JSON.stringify(focusSel)}) === true && document.activeElement?.textContent?.includes("FindTargetFolder") === true`,
+            {
+              label: `⌘K after keyboard switch to ${view} moved focus to FindTargetFolder title`,
+            },
+          );
+        }
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
       } finally {
         await p.close();
       }

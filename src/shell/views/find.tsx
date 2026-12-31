@@ -20,6 +20,7 @@ import { selectionTargets, type AtomActionTarget } from "../changing";
 import { levels } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
 import { DIRECTORY, iconKindOf, kindLabelOf } from "../kinds";
+import { adoptReturnedFocusOrigin } from "../late-focus";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { atomsView, showSystemAtoms } from "../prefs";
@@ -256,12 +257,16 @@ export function Find() {
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
+      const box = boxRef.current;
+      adoptReturnedFocusOrigin(box);
       const before = beforeRef.current;
       if (!navigatedRef.current) {
         setTimeout(() => {
           if (navigatedRef.current) return;
-          if (before !== null && before.isConnected) before.focus();
-          else focusViewTitle();
+          if (before !== null && before.isConnected) {
+            before.focus();
+            adoptReturnedFocusOrigin(box, before);
+          } else focusViewTitle();
         });
       }
     };
