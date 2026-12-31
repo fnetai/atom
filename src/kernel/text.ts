@@ -4,7 +4,7 @@
 
 import type { Json, JsonObject, MatchRange } from "../../contract/model";
 import type { EnglishFormPlan, EnglishFormSlot } from "./english";
-import { mapRange, mapText, mergeRanges, strip, wordsOf } from "./fold";
+import { mapRange, mapText, mergeRanges, nameWordSpans, strip, wordsOf } from "./fold";
 import type { TextBand } from "./search-rank";
 
 /** SR4: maximum bytes of UTF-8 indexed as an atom's text. */
@@ -29,6 +29,14 @@ export interface TextMatchScore {
   readonly band: TextBand;
   readonly nameHits: number;
   readonly tfScore: number;
+}
+
+/** SR6, SR16: partial fallback score combining distinct matched words across name and text. */
+export interface PartialMatchScore extends TextMatchScore {
+  readonly matchedWords: number;
+  readonly bodyMatchedWords: number;
+  readonly nameMatchedWords: number;
+  readonly isForm: boolean;
 }
 
 /** SR7, SR11: maximum words accepted in a search query. */
@@ -683,6 +691,289 @@ export function scoreTextMatch(
 }
 
 /**
+ * SR6, SR16, SR17: scores one visible atom for the zero-hit partial fallback, unioning distinct
+ * matched query words across the atom's own `name` (unless `in === "text"`) and body text (unless
+ * `in === "names"`). Uses `formPlan` slots when supplied (`in !== "names"`) and keeps `SR7`'s
+ * last-word prefix semantics for words of 3+ code points.
+ */
+export function scorePartialMatch(
+  doc: JsonObject | null,
+  name: string,
+  paths: readonly SearchPath[],
+  qWords: readonly string[],
+  isMarkdown: boolean,
+  options: { includeName: boolean; includeText: boolean; formPlan?: EnglishFormPlan | null },
+): PartialMatchScore {
+  if (qWords.length === 0) {
+    return { band: 5, nameHits: 0, tfScore: 0, matchedWords: 0, bodyMatchedWords: 0, nameMatchedWords: 0, isForm: false };
+  }
+  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const formSlots = options.includeText ? (options.formPlan?.slots ?? null) : null;
+
+  // Deduplicate query words from the end so the last word's prefix/form slot wins if repeated.
+  const seenWords = new Set<string>();
+  const uniqueSlots: number[] = [];
+  for (let k = qWords.length - 1; k >= 0; k--) {
+    const w = qWords[k]!;
+    if (seenWords.has(w)) continue;
+    seenWords.add(w);
+    uniqueSlots.push(k);
+  }
+  uniqueSlots.reverse();
+
+  const nameMatched = new Uint8Array(uniqueSlots.length);
+  const bodyMatched = new Uint8Array(uniqueSlots.length);
+  const bodyExactMatched = new Uint8Array(uniqueSlots.length);
+  let nameMatchedWords = 0;
+  let bodyMatchedWords = 0;
+
+  if (options.includeName && name.length > 0) {
+    const nameWords = nameWordsOf(name);
+    for (let s = 0; s < uniqueSlots.length; s++) {
+      const k = uniqueSlots[s]!;
+      // Exact query words (with SR7 last-word prefix) for name matching.
+      if (nameWords.some(nw => wordMatchesQuery(nw, qWords, k, lastIsPrefix, null))) {
+        nameMatched[s] = 1;
+        nameMatchedWords++;
+      }
+    }
+  }
+
+  let band: TextBand = 5;
+  let tfScore = 0;
+  let usedFormOnly = false;
+
+  if (options.includeText && doc !== null) {
+    const { raw, mdSlice, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
+    if (raw.length > 0) {
+      const bodyWords = IS_ASCII.test(raw) ? (raw.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(raw));
+      if (bodyWords.length > 0) {
+        const counts = new Float64Array(uniqueSlots.length);
+        for (let i = 0; i < bodyWords.length; i++) {
+          const w = bodyWords[i]!;
+          for (let s = 0; s < uniqueSlots.length; s++) {
+            const k = uniqueSlots[s]!;
+            if (wordMatchesQuery(w, qWords, k, lastIsPrefix, formSlots)) {
+              counts[s]! += 1;
+              if (bodyMatched[s] === 0) {
+                bodyMatched[s] = 1;
+                bodyMatchedWords++;
+              }
+              if (bodyExactMatched[s] === 0 && wordMatchesQuery(w, qWords, k, lastIsPrefix, null)) {
+                bodyExactMatched[s] = 1;
+              }
+            }
+          }
+        }
+        const denomBase = TF_K1 * (1 - TF_B + TF_B * (bodyWords.length / TF_AVG_WORDS));
+        const numMult = TF_K1 + 1;
+        for (let s = 0; s < uniqueSlots.length; s++) {
+          const tf = counts[s]!;
+          if (tf > 0) {
+            tfScore += (tf * numMult) / (tf + denomBase);
+            if (bodyExactMatched[s] === 0) usedFormOnly = true;
+          }
+        }
+
+        if (bodyMatchedWords > 0) {
+          const matchedIndices: number[] = [];
+          for (let s = 0; s < uniqueSlots.length; s++) {
+            if (bodyMatched[s] === 1) matchedIndices.push(uniqueSlots[s]!);
+          }
+          let headingBand: 0 | 1 | null = null;
+          if (isMarkdown && mdSlice.length > 0) {
+            const headings = parseMarkdownHeadings(mdSlice, { truncated: mdTruncated });
+            let anyAllInHeading = false;
+            for (const h of headings) {
+              const hWords = IS_ASCII.test(h.text) ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? []) : wordsOf(strip(h.text));
+              if (matchedIndices.length >= 2 && findPhraseIndices(hWords, matchedIndices, qWords, lastIsPrefix, formSlots) !== -1) {
+                headingBand = 0;
+                break;
+              }
+              if (matchedIndices.length === 1 && findFirstMatchingIndex(hWords, matchedIndices, qWords, lastIsPrefix, formSlots) !== -1) {
+                headingBand = 0;
+                break;
+              }
+              if (!anyAllInHeading && matchedIndices.length >= 2 && findAllIndicesSpan(hWords, matchedIndices, qWords, lastIsPrefix, formSlots) !== null) {
+                anyAllInHeading = true;
+              }
+            }
+            if (headingBand === null && anyAllInHeading) headingBand = 1;
+          }
+          if (headingBand !== null) {
+            band = headingBand;
+          } else if (
+            matchedIndices.length >= 2
+              ? findPhraseIndices(bodyWords, matchedIndices, qWords, lastIsPrefix, formSlots) !== -1
+              : findFirstMatchingIndex(bodyWords, matchedIndices, qWords, lastIsPrefix, formSlots) !== -1
+          ) {
+            band = 2;
+          } else {
+            const span = findAllIndicesSpan(bodyWords, matchedIndices, qWords, lastIsPrefix, formSlots);
+            band = span === null ? 5 : span.bestLen <= PROXIMITY_WINDOW_WORDS ? 3 : 4;
+          }
+        }
+      }
+    }
+  }
+
+  let matchedWords = 0;
+  for (let s = 0; s < uniqueSlots.length; s++) {
+    if (nameMatched[s] === 1 || bodyMatched[s] === 1) matchedWords++;
+  }
+
+  return {
+    band,
+    nameHits: nameMatchedWords,
+    tfScore,
+    matchedWords,
+    bodyMatchedWords,
+    nameMatchedWords,
+    isForm: usedFormOnly,
+  };
+}
+
+/** SR6, SR7: splits a stripped atom name at `WORD_BREAKS` to match `name_key` tokenization exactly. */
+function nameWordsOf(name: string): string[] {
+  return nameWordSpans(strip(name)).map(s => s.word);
+}
+
+/** SR6: number of set bits in an 8-bit query-word match mask (`SEARCH_WORDS_MAX = 8`). */
+export function popcount8(mask: number): number {
+  let m = mask & 0xff;
+  let c = 0;
+  while (m !== 0) {
+    m &= m - 1;
+    c++;
+  }
+  return c;
+}
+
+export interface PartialNameMatcher {
+  readonly uniqueSlots: readonly number[];
+  readonly uniqueWords: readonly string[];
+  readonly nameMaskOf: (name: string) => number;
+}
+
+/**
+ * SR6, SR7: compiles a single-pass name-word matcher for up to 8 deduplicated query words
+ * (deduplicated from the end so the last word's prefix rule wins). ASCII names are scanned
+ * directly without regex or array allocations; non-ASCII names use `nameWordSpans(strip(name))`.
+ */
+export function compilePartialNameMatcher(qWords: readonly string[]): PartialNameMatcher {
+  const lastIsPrefix = qWords.length > 0 && [...qWords[qWords.length - 1]!].length >= 3;
+  const seen = new Set<string>();
+  const uniqueSlots: number[] = [];
+  for (let k = qWords.length - 1; k >= 0; k--) {
+    const w = qWords[k]!;
+    if (seen.has(w)) continue;
+    seen.add(w);
+    uniqueSlots.push(k);
+  }
+  uniqueSlots.reverse();
+
+  const uniqueWords = uniqueSlots.map(k => qWords[k]!);
+  const exactMaskByWord = new Map<string, number>();
+  let prefixWord: string | null = null;
+  let prefixBit = 0;
+  let allMask = 0;
+  for (let s = 0; s < uniqueSlots.length; s++) {
+    const k = uniqueSlots[s]!;
+    const w = qWords[k]!;
+    const bit = 1 << s;
+    allMask |= bit;
+    if (k === qWords.length - 1 && lastIsPrefix) {
+      prefixWord = w;
+      prefixBit = bit;
+    } else {
+      exactMaskByWord.set(w, (exactMaskByWord.get(w) ?? 0) | bit);
+    }
+  }
+
+  const nameMaskOf = (name: string): number => {
+    const len = name.length;
+    if (len === 0 || allMask === 0) return 0;
+    let isAscii = true;
+    for (let i = 0; i < len; i++) {
+      if (name.charCodeAt(i) > 0x7f) {
+        isAscii = false;
+        break;
+      }
+    }
+    let mask = 0;
+    if (!isAscii) {
+      for (const span of nameWordSpans(strip(name))) {
+        const hit = exactMaskByWord.get(span.word);
+        if (hit !== undefined) mask |= hit;
+        if (prefixWord !== null && (mask & prefixBit) === 0 && span.word.startsWith(prefixWord)) {
+          mask |= prefixBit;
+        }
+        if (mask === allMask) break;
+      }
+      return mask;
+    }
+    let start = -1;
+    let hasUpper = false;
+    for (let i = 0; i <= len; i++) {
+      const c = i < len ? name.charCodeAt(i) : 32;
+      if (c === 32 || c === 46 || c === 95 || c === 45) {
+        if (start !== -1) {
+          const raw = name.slice(start, i);
+          const word = hasUpper ? raw.toLowerCase() : raw;
+          const hit = exactMaskByWord.get(word);
+          if (hit !== undefined) mask |= hit;
+          if (prefixWord !== null && (mask & prefixBit) === 0 && word.startsWith(prefixWord)) {
+            mask |= prefixBit;
+          }
+          if (mask === allMask) return mask;
+          start = -1;
+          hasUpper = false;
+        }
+      } else {
+        if (start === -1) start = i;
+        if (c >= 65 && c <= 90) hasUpper = true;
+      }
+    }
+    return mask;
+  };
+
+  return { uniqueSlots, uniqueWords, nameMaskOf };
+}
+
+/** SR6, SR7: maps every matched query word against `nameWordSpans` of `name` to merged UTF-16 ranges. */
+export function matchPartialNameIn(name: string, qWords: readonly string[]): MatchRange[] {
+  if (name.length === 0 || qWords.length === 0) return [];
+  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const seen = new Set<string>();
+  const uniqueSlots: number[] = [];
+  for (let k = qWords.length - 1; k >= 0; k--) {
+    const w = qWords[k]!;
+    if (seen.has(w)) continue;
+    seen.add(w);
+    uniqueSlots.push(k);
+  }
+  const mapped = mapText(name, true);
+  const ranges: MatchRange[] = [];
+  for (const span of nameWordSpans(mapped.text)) {
+    let bestLen = 0;
+    for (const k of uniqueSlots) {
+      const target = qWords[k]!;
+      const isPrefix = k === qWords.length - 1 && lastIsPrefix;
+      if (isPrefix && span.word.startsWith(target)) {
+        if (target.length > bestLen) bestLen = target.length;
+      } else if (!isPrefix && span.word === target) {
+        if (span.word.length > bestLen) bestLen = span.word.length;
+      }
+    }
+    if (bestLen > 0) {
+      const r = mapRange(mapped, span.start, span.start + bestLen);
+      if (r !== null) ranges.push(r);
+    }
+  }
+  return mergeRanges(ranges);
+}
+
+/**
  * SR16, SR17: fast caller-safe local 5-band scorer (zero `mapText` allocations):
  * - `0`: all query words as a consecutive phrase in one Markdown heading
  * - `1`: all query words in one Markdown heading
@@ -1061,10 +1352,43 @@ export function buildPassage(
   doc: JsonObject,
   paths: readonly SearchPath[],
   qWords: readonly string[],
-  options?: { isMarkdown?: boolean; formPlan?: EnglishFormPlan | null },
+  options?: { isMarkdown?: boolean; formPlan?: EnglishFormPlan | null; partial?: boolean },
 ): { passage: string; matched: MatchRange[]; heading?: string; heading_matched?: MatchRange[] } {
   const isMarkdown = options?.isMarkdown === true;
   const extracted = extractTextWithMarkdown(doc, paths, isMarkdown);
+  if (options?.partial === true && qWords.length > 0) {
+    const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+    const baseSlots = options?.formPlan?.slots ?? null;
+    const bodyWords = IS_ASCII.test(extracted.raw)
+      ? (extracted.raw.toLowerCase().match(ASCII_WORD_RE) ?? [])
+      : wordsOf(strip(extracted.raw));
+    const subWords: string[] = [];
+    const subSlots: EnglishFormSlot[] = [];
+    const seen = new Set<string>();
+    for (let k = qWords.length - 1; k >= 0; k--) {
+      const w = qWords[k]!;
+      if (seen.has(w)) continue;
+      seen.add(w);
+      if (bodyWords.some(bw => wordMatchesQuery(bw, qWords, k, lastIsPrefix, baseSlots))) {
+        subWords.unshift(w);
+        const origSlot = baseSlots?.[k];
+        subSlots.unshift(
+          origSlot ?? {
+            exact: w,
+            stem: null,
+            isPrefix: k === qWords.length - 1 && lastIsPrefix,
+            forms: [w],
+            formsSet: null,
+          },
+        );
+      }
+    }
+    if (subWords.length > 0) {
+      return buildPassageFrom(extracted, subWords, isMarkdown, subSlots).result;
+    }
+    const clean = extracted.raw.replace(/[\r\n\t]+/g, " ");
+    return { passage: cutLeading(clean, cpOffsetsOf(clean)), matched: [] };
+  }
   const exact = buildPassageFrom(extracted, qWords, isMarkdown, null);
   if (exact.matchedAll || !options?.formPlan) return exact.result;
   return buildPassageFrom(extracted, qWords, isMarkdown, options.formPlan.slots).result;

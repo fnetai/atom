@@ -1,0 +1,2 @@
+- When you type three or more words and no atom holds them all, search shows atoms that hold at least half of them, and says so. Small words such as `how` or `the` do not count.
+- Your agents get these too, marked as partial.

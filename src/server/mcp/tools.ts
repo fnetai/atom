@@ -117,7 +117,7 @@ const FLOW_RUN_OUTPUT_SCHEMA: Record<string, unknown> = {
 export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   {
     name: "atom_search",
-    description: "Search readable Atom records by name, text, or both. Supports unbound and place-scoped tokens/agents naming atom.get.",
+    description: "Search readable Atom records by name, text, or both. Supports unbound and place-scoped tokens/agents naming atom.get. When no atom holds every word of a query of three or more words (within directly read places), answers atoms that hold at least half of them, with partial: true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -756,7 +756,12 @@ export async function callTool(
       if ("inside" in found) {
         const untrusted = frameListPayload(
           found.atoms,
-          { inside: found.inside, inside_more: found.inside_more, more: found.more },
+          {
+            inside: found.inside,
+            inside_more: found.inside_more,
+            more: found.more,
+            ...(found.partial ? { partial: true as const } : {}),
+          },
           LIST_LIMIT_BYTES,
         );
         return untrustedToolResult(
@@ -766,13 +771,23 @@ export async function callTool(
             inside: untrusted.inside ?? 0,
             inside_more: untrusted.inside_more ?? false,
             more: untrusted.more ?? false,
+            ...(found.partial ? { partial: true as const } : {}),
           },
           untrusted,
         );
       }
-      const untrusted = frameListPayload(found.atoms, { more: found.more }, LIST_LIMIT_BYTES);
+      const untrusted = frameListPayload(
+        found.atoms,
+        { more: found.more, ...(found.partial ? { partial: true as const } : {}) },
+        LIST_LIMIT_BYTES,
+      );
       return untrustedToolResult(
-        { tool: "atom_search", count: untrusted.atoms.length, more: untrusted.more ?? false },
+        {
+          tool: "atom_search",
+          count: untrusted.atoms.length,
+          more: untrusted.more ?? false,
+          ...(found.partial ? { partial: true as const } : {}),
+        },
         untrusted,
       );
     }

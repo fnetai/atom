@@ -18,9 +18,13 @@ import {
   cutUtf8,
   extractText,
   HEADING_LIMIT,
+  compilePartialNameMatcher,
+  matchPartialNameIn,
   parseMarkdownHeadings,
   PASSAGE_LIMIT,
+  popcount8,
   projectFieldsText,
+  scorePartialMatch,
   scoreTextDoc,
   scoreTextMatch,
   TEXT_LIMIT,
@@ -29,7 +33,7 @@ import {
   TF_K1,
   type SearchPath,
 } from "./text";
-import { compareRankedTextHits, mergeRankedTextBatches } from "./search-rank";
+import { comparePartialTextHits, compareRankedTextHits, mergeRankedTextBatches, partialNeedOf } from "./search-rank";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-text-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -989,5 +993,76 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
       "u",
     );
     expect(mergedExactCap.map(r => r.id)).toEqual(["e3", "oe", "f2", "of"]);
+  });
+
+  test("SR6, SR16, SC7: partialNeedOf, compilePartialNameMatcher, popcount8, scorePartialMatch, comparePartialTextHits, and buildPassage partial", () => {
+    expect(partialNeedOf(0)).toBeNull();
+    expect(partialNeedOf(1)).toBeNull();
+    expect(partialNeedOf(2)).toBeNull();
+    expect(partialNeedOf(3)).toBe(2);
+    expect(partialNeedOf(4)).toBe(2);
+    expect(partialNeedOf(5)).toBe(3);
+    expect(partialNeedOf(6)).toBe(3);
+    expect(partialNeedOf(7)).toBe(4);
+    expect(partialNeedOf(8)).toBe(4);
+
+    // Deduplication keeps each word's last occurrence so last-word prefix applies cleanly.
+    const dupMatcher = compilePartialNameMatcher(["alpha", "beta", "gamma", "alpha"],);
+    expect(dupMatcher.uniqueSlots).toEqual([1, 2, 3]);
+    expect(dupMatcher.uniqueWords).toEqual(["beta", "gamma", "alpha"]);
+    expect(popcount8(dupMatcher.nameMaskOf("alphabet-beta.md"))).toBe(2);
+    const trMatcher = compilePartialNameMatcher(["ogrenci", "isik", "yedek"]);
+    expect(popcount8(trMatcher.nameMaskOf("Öğrenci Işık.md"))).toBe(2);
+
+    const mdPaths: SearchPath[] = [{ name: "text", parts: ["text"], kind: "string" }];
+    const md = (text: string): JsonObject => ({ name: "doc.md", type: "atom.file.markdown", text });
+    const q = "offline backup schedule restore playbook";
+    const w = wordsOf(strip(q));
+    const plan = englishFormQueryPlan(q, w);
+
+    // Name + text union counts distinct words once (backup in name AND text counts once).
+    const sAll = scorePartialMatch(md("## Offline backup\n\nTest restore weekly."), "backup-runbook.md", mdPaths, w, true, {
+      includeName: true,
+      includeText: true,
+      formPlan: plan,
+    });
+    expect(sAll.matchedWords).toBe(3);
+    expect(sAll.nameMatchedWords).toBe(1);
+    expect(sAll.bodyMatchedWords).toBe(3);
+
+    // Name-only vs text-only scoping.
+    const sTextOnly = scorePartialMatch(md("Offline restore only."), "backup-schedule.md", mdPaths, w, true, {
+      includeName: false,
+      includeText: true,
+      formPlan: plan,
+    });
+    expect(sTextOnly.matchedWords).toBe(2);
+    expect(sTextOnly.nameMatchedWords).toBe(0);
+
+    const sNameOnly = scorePartialMatch(md("Offline restore schedule."), "backup-schedule.md", mdPaths, w, true, {
+      includeName: true,
+      includeText: false,
+      formPlan: plan,
+    });
+    expect(sNameOnly.matchedWords).toBe(2);
+    expect(sNameOnly.bodyMatchedWords).toBe(0);
+
+    // More matched words wins over better band.
+    const mk = (id: string, updated_at: string) => ({ id, path: `s/${id}`, name: id, updated_at });
+    const moreWords = { ...mk("mw", "2020-01-01T00:00:00.000Z"), matchedWords: 4, band: 4 as const, isForm: true, nameHits: 0, tfScore: 0 };
+    const fewerHeading = { ...mk("fh", "2025-01-01T00:00:00.000Z"), matchedWords: 3, band: 0 as const, isForm: false, nameHits: 2, tfScore: 5 };
+    expect(comparePartialTextHits(moreWords, fewerHeading, "u")).toBeLessThan(0);
+
+    // buildPassage partial highlights matched subset and ignores missing word.
+    const pRes = buildPassage(md("## Offline backup\n\nVerify restore drills weekly."), mdPaths, w, {
+      isMarkdown: true,
+      formPlan: plan,
+      partial: true,
+    });
+    expect(pRes.heading).toBe("Offline backup");
+    expect(pRes.heading_matched?.map(([s, e]) => pRes.heading!.slice(s, e))).toEqual(["Offline", "backup"]);
+    expect(pRes.matched.map(([s, e]) => pRes.passage.slice(s, e))).toEqual(["restore"]);
+    expect(matchPartialNameIn("backup-runbook.md", w).map(([s, e]) => "backup-runbook.md".slice(s, e))).toEqual(["backup"]);
+    expect(matchPartialNameIn("café_backup.md", ["cafe", "backup"]).map(([s, e]) => "café_backup.md".slice(s, e))).toEqual(["café", "backup"]);
   });
 });

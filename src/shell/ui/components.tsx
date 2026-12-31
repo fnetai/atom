@@ -524,13 +524,14 @@ export function Waiting({ label = "Loading", immediate = false }: { label?: stri
  * UX16: a group of rows under a heading, one style for all. Inside a listbox (⌘K, SC6) it is a
  * group of options labelled by its heading, never a second list.
  */
-export function Section({ id, title, options, action, children }: { id: string; title: ComponentChildren; options?: boolean; action?: { label: string; onClick: () => void; danger?: boolean }; children: ComponentChildren }) {
+export function Section({ id, title, note, options, action, children }: { id: string; title: ComponentChildren; note?: ComponentChildren; options?: boolean; action?: { label: string; onClick: () => void; danger?: boolean }; children: ComponentChildren }) {
   if (options)
     return (
       <div class="section" role="group" aria-labelledby={id}>
         <p id={id} class="section-heading" role="presentation">
           {title}
         </p>
+        {note ? <p class="section-note" aria-hidden="true">{note}</p> : null}
         {children}
       </div>
     );
@@ -546,6 +547,7 @@ export function Section({ id, title, options, action, children }: { id: string; 
           </button>
         ) : null}
       </div>
+      {note ? <p class="section-note">{note}</p> : null}
       {children}
     </section>
   );

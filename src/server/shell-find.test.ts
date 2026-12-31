@@ -1131,4 +1131,156 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       }
     }
   }, 60_000);
+
+  test("SC7, SR6, SR9: partial fallback shows Section note under In Atoms, marks name_matched, hides row counts, delays status, tests Focus, foot hint, and keeps 2-word empty", async () => {
+    const rootId = (await atom!.kernel.byUrn("user/root"))!.id;
+    const mkMd = (parent_id: Id | undefined, name: string, text: string) =>
+      ask("POST", "/api/v1/atoms", {
+        parent_id,
+        doc: {
+          name,
+          type: "atom.file.markdown",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: Buffer.byteLength(text, "utf8"),
+          sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+          text,
+        },
+      });
+    const created: Id[] = [];
+    try {
+      const subRes = await ask("POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "PartFocusSub", type: "atom.folder" } });
+      expect(subRes.status).toBe(201);
+      const subId = subRes.body.id as Id;
+      created.push(subId);
+
+      const hit = await mkMd(subId, "fpartbackup-runbook.md", "## Fpartoffline fpartschedule\n\nTest fpartrestore drills weekly.");
+      expect(hit.status).toBe(201);
+      created.push(hit.body.id);
+
+      const nameOnly = await mkMd(ids.work, "fpartnamea-fpartnameb-fpartnamec.md", "Unrelated body text.");
+      expect(nameOnly.status).toBe(201);
+      created.push(nameOnly.body.id);
+
+      const focusOutPart = await mkMd(ids.work, "fpartboth-out.md", "fpartbothalpha fpartbothbeta fpartbothgamma");
+      expect(focusOutPart.status).toBe(201);
+      created.push(focusOutPart.body.id);
+      const focusInPart = await mkMd(subId, "fpartboth-in.md", "fpartbothalpha fpartbothbeta fpartbothgamma");
+      expect(focusInPart.status).toBe(201);
+      created.push(focusInPart.body.id);
+      const focusFullOut = await mkMd(ids.work, "fpartfull-out.md", "fpartoffline fpartschedule fpartfullonly");
+      expect(focusFullOut.status).toBe(201);
+      created.push(focusFullOut.body.id);
+
+      await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
+      await as("root");
+      await page!.go(origin);
+      expect(await clickWhen(page!, `document.querySelector(".side-search")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".find-input")`)).toBe(true);
+
+      // 2-word query with no full match stays on "Nothing matches".
+      await typeInFind("fpartoffline fpartmissing");
+      expect(await page!.until(`document.querySelector(".empty")?.textContent?.includes("Nothing matches")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!!document.querySelector(".section-note")`)).toBe(false);
+
+      // 5-word query triggers partial fallback (3+ words matched).
+      await typeInFind("fpartoffline fpartbackup fpartschedule fpartrestore fpartplaybook");
+      expect(await page!.until(`document.querySelector("#find-group-atoms")?.parentElement?.querySelector(".section-note") != null`)).toBe(true);
+
+      const state = await page!.evaluate<{
+        noteText: string;
+        noteAriaHidden: string | null;
+        noteBorder: string;
+        statusImmediate: string;
+        titleMarks: string[];
+        detailText: string;
+        rowReason: string;
+        firstFocused: boolean;
+      }>(`(() => {
+        const group = document.querySelector("#find-group-atoms").parentElement;
+        const note = group.querySelector(".section-note");
+        const status = document.querySelector(".find-box > p.visually-hidden[role='status']");
+        const row = group.querySelector(".row.option");
+        return {
+          noteText: note.textContent ?? "",
+          noteAriaHidden: note.getAttribute("aria-hidden"),
+          noteBorder: getComputedStyle(note).borderBottomWidth,
+          statusImmediate: status?.textContent ?? "",
+          titleMarks: [...row.querySelectorAll(".row-title mark.mark")].map(m => m.textContent ?? ""),
+          detailText: row.querySelector(".row-detail")?.textContent ?? "",
+          rowReason: row.querySelector(".row-text > .visually-hidden")?.textContent ?? "",
+          firstFocused: row.classList.contains("focus"),
+        };
+      })()`);
+
+      expect(state.noteText).toBe("No atom found with all your words. These have some of them.");
+      expect(state.noteAriaHidden).toBe("true");
+      expect(state.noteBorder).toBe("0px");
+      // Screen-reader status is delayed ~1 s after typing settles (empty immediately when partial paints).
+      expect(state.statusImmediate).toBe("");
+      expect(state.titleMarks).toEqual(["fpartbackup"]);
+      expect(state.detailText).not.toMatch(/\d+ of \d+/);
+      expect(state.rowReason).toContain("some words in the text");
+      expect(state.firstFocused).toBe(true);
+
+      await Bun.sleep(1150);
+      expect(
+        await page!.evaluate<string>(`document.querySelector(".find-box > p.visually-hidden[role='status']")?.textContent ?? ""`),
+      ).toBe("No atom found with all your words. These have some of them.");
+
+      // Name-only partial hit announces "some words in the name".
+      await typeInFind("fpartnamea fpartnameb fpartnamec fpartnamemiss");
+      expect(await page!.until(`document.querySelector("#find-group-atoms")?.parentElement?.querySelector(".row-text > .visually-hidden")?.textContent?.includes("some words in the name")`)).toBe(true);
+      await key("Escape");
+
+      // Foot hint says "There may be more. Try other words." when partial answer has more: true (and when empty with more: true).
+      const manyPart: Id[] = [];
+      for (let i = 0; i < 22; i++) {
+        const m = await mkMd(ids.work, `fpartmore-${i}.md`, "fpartmorea fpartmoreb fpartmorec");
+        expect(m.status).toBe(201);
+        manyPart.push(m.body.id);
+        created.push(m.body.id);
+      }
+      expect(await clickWhen(page!, `document.querySelector(".side-search")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".find-input")`)).toBe(true);
+      await typeInFind("fpartmorea fpartmoreb fpartmorec fpartmoremiss");
+      expect(
+        await page!.until(`document.querySelector(".find-hint[role='status']")?.textContent?.includes("There may be more. Try other words.")`),
+      ).toBe(true);
+      await key("Escape");
+
+      // Focus (first_in): note shown ONCE under the first atom group when both parts are partial; NO note when either part finds a full match.
+      await page!.evaluate(`sessionStorage.setItem("atom.focus", JSON.stringify([${JSON.stringify(subId)}, ${JSON.stringify(rootId)}]))`);
+      await page!.go(`${origin}/atoms/${subId}`);
+      expect(await page!.until(`document.querySelector(".shell.wide") != null`)).toBe(true);
+      await pressFindKey(page!);
+      expect(await page!.until(`document.querySelector(".find-input")`)).toBe(true);
+
+      await typeInFind("fpartbothalpha fpartbothbeta fpartbothgamma fpartbothmiss");
+      expect(await page!.until(`document.querySelectorAll(".section-note").length === 1`)).toBe(true);
+      const focusPartGroups = await page!.evaluate<{ noteCount: number; insideHasNote: boolean; outsideHasNote: boolean }>(`(() => {
+        const notes = document.querySelectorAll(".section-note");
+        const inSec = document.querySelector("#find-group-inside")?.parentElement;
+        const outSec = document.querySelector("#find-group-outside")?.parentElement;
+        return {
+          noteCount: notes.length,
+          insideHasNote: !!inSec?.querySelector(".section-note"),
+          outsideHasNote: !!outSec?.querySelector(".section-note"),
+        };
+      })()`);
+      expect(focusPartGroups).toEqual({ noteCount: 1, insideHasNote: true, outsideHasNote: false });
+
+      // Full match outside suppresses partial inside and shows zero section notes.
+      await typeInFind("fpartoffline fpartschedule fpartfullonly");
+      expect(await page!.until(`document.querySelectorAll(".row.option").length === 1 && document.querySelector(".row.option")?.textContent?.includes("fpartfull-out.md")`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll(".section-note").length`)).toBe(0);
+
+      await key("Escape");
+      await page!.evaluate(`sessionStorage.removeItem("atom.focus")`);
+    } finally {
+      for (const id of created) {
+        await atom!.kernel.remove(id, rootId).catch(() => {});
+      }
+    }
+  }, 60_000);
 });
