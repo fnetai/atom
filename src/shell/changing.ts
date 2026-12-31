@@ -203,22 +203,23 @@ export function changingSignOutGen(): number {
   return signOutGen;
 }
 
-function ensureActionsPromise(loader: () => Promise<ChangingActionsModule> = () => import("./changing-actions")): Promise<ChangingActionsModule> {
-  if (actionsLoaded !== null) return Promise.resolve(actionsLoaded);
-  if (actionsPromise === null) {
-    const created = loader().then(
-      mod => {
-        actionsLoaded = mod;
-        return mod;
-      },
-      err => {
-        if (actionsPromise === created) actionsPromise = null;
-        throw err;
-      },
-    );
-    actionsPromise = created;
-  }
-  return actionsPromise;
+function ensureActionsPromise(
+  loader: () => Promise<ChangingActionsModule> = () => import("./changing-actions"),
+): { promise: Promise<ChangingActionsModule>; joined: boolean } {
+  if (actionsLoaded !== null) return { promise: Promise.resolve(actionsLoaded), joined: false };
+  if (actionsPromise !== null) return { promise: actionsPromise, joined: true };
+  const created = loader().then(
+    mod => {
+      actionsLoaded = mod;
+      return mod;
+    },
+    err => {
+      if (actionsPromise === created) actionsPromise = null;
+      throw err;
+    },
+  );
+  actionsPromise = created;
+  return { promise: created, joined: false };
 }
 
 /** Loads `changing-actions.ts`, showing the waiting sign after 100 ms for user actions and classifying failures via SH22. */
@@ -248,21 +249,32 @@ export async function loadChangingActions(opts?: {
       if (activeWaiters > 0 && pressGen === signOutGen) changingActionsWaiting.value = true;
     }, 100);
   }
-  try {
-    const mod = await ensureActionsPromise(opts?.loader);
-    return stillSame() ? mod : { signedOut: true };
-  } catch {
-    if (!stillSame()) return { signedOut: true };
-    if (silent) return { failed: { text: ACTIONS_FAILED_MESSAGE, retry: true } };
-    const kind = await (opts?.classify ?? classifyChunkFailure)();
-    if (!stillSame()) return { signedOut: true };
-    if (kind === "updated") {
-      updateReloadNeeded.value = true;
-      return { updated: true };
+  const runAttempt = async (allowRetry: boolean): Promise<ChangingActionsLoadResult> => {
+    const { promise, joined } = ensureActionsPromise(opts?.loader);
+    try {
+      const mod = await promise;
+      return stillSame() ? mod : { signedOut: true };
+    } catch {
+      if (!stillSame()) return { signedOut: true };
+      // A non-silent press that joined an attempt started before it retries once on its own so a dying
+      // prefetch or earlier failure never swallows the user's press. No loop: only that attempt reports.
+      if (!silent && joined && allowRetry) {
+        return runAttempt(false);
+      }
+      if (silent) return { failed: { text: ACTIONS_FAILED_MESSAGE, retry: true } };
+      const kind = await (opts?.classify ?? classifyChunkFailure)();
+      if (!stillSame()) return { signedOut: true };
+      if (kind === "updated") {
+        updateReloadNeeded.value = true;
+        return { updated: true };
+      }
+      if (kind === "signed_out") return { signedOut: true };
+      if (kind === "offline") return { failed: { text: said("network.failed"), retry: true } };
+      return { failed: { text: ACTIONS_FAILED_MESSAGE, retry: true } };
     }
-    if (kind === "signed_out") return { signedOut: true };
-    if (kind === "offline") return { failed: { text: said("network.failed"), retry: true } };
-    return { failed: { text: ACTIONS_FAILED_MESSAGE, retry: true } };
+  };
+  try {
+    return await runAttempt(true);
   } finally {
     if (timer !== null) clearTimeout(timer);
     if (counted && pressGen === signOutGen) {
