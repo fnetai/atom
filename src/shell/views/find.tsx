@@ -807,14 +807,9 @@ export function Find() {
         <p class="visually-hidden" role="status">{announcedPartial}</p>
         <div class="find-body">
           <div id={LISTBOX_ID} role="listbox" aria-label="Search results" class="find-results">
-            {groups.map(group => (
-              <Section
-                key={group.id}
-                id={`find-group-${group.id}`}
-                title={group.label}
-                note={foundPartial && group.id === firstAtomGroupId ? PARTIAL_NOTE : undefined}
-                options
-              >
+            {groups.map(group => {
+              const id = `find-group-${group.id}`;
+              const list = (
                 <ul class="list" role="presentation">
                   {group.entries.map(({ item, index }) => (
                     <Row
@@ -831,8 +826,24 @@ export function Find() {
                     />
                   ))}
                 </ul>
-              </Section>
-            ))}
+              );
+              if (foundPartial && group.id === firstAtomGroupId) {
+                return (
+                  <div key={group.id} class="section" role="group" aria-labelledby={id}>
+                    <p id={id} class="section-heading" role="presentation">
+                      {group.label}
+                    </p>
+                    <p class="section-note" aria-hidden="true">{PARTIAL_NOTE}</p>
+                    {list}
+                  </div>
+                );
+              }
+              return (
+                <Section key={group.id} id={id} title={group.label} options>
+                  {list}
+                </Section>
+              );
+            })}
           </div>
           {busy || (trimmed !== "" && !commandsLoaded) ? (
             <Waiting label={commandOnly ? "Loading" : "Searching"} />

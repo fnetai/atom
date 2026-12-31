@@ -838,11 +838,3 @@
   letter-spacing: normal;
   text-transform: none;
 }
-/* SC7, UX16: quiet optional note directly under a section heading (no hairlines, no icon). */
-.section-note {
-  margin: 0;
-  padding: 0 var(--space-4) var(--space-2);
-  font-size: var(--text-small);
-  font-weight: 400;
-  color: var(--soft);
-}

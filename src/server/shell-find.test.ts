@@ -1223,10 +1223,11 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       expect(state.rowReason).toContain("some words in the text");
       expect(state.firstFocused).toBe(true);
 
-      await Bun.sleep(1150);
       expect(
-        await page!.evaluate<string>(`document.querySelector(".find-box > p.visually-hidden[role='status']")?.textContent ?? ""`),
-      ).toBe("No atom found with all your words. These have some of them.");
+        await page!.until(
+          `document.querySelector(".find-box > p.visually-hidden[role='status']")?.textContent === "No atom found with all your words. These have some of them."`,
+        ),
+      ).toBe(true);
 
       // Name-only partial hit announces "some words in the name".
       await typeInFind("fpartnamea fpartnameb fpartnamec fpartnamemiss");
