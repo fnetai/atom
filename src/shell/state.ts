@@ -247,10 +247,13 @@ export interface FrameLifecycleHooks {
   closeShownImmediate?: (keepRetiringEdit?: boolean) => void;
   syncSpare?: (listed: readonly App[]) => void;
   cancelOpenings?: () => void;
+  cancelColdOpenings?: () => void;
   notifyDrawnClosed?: () => void;
   refuseOpening?: () => void;
   hasPendingEditFocus?: () => boolean;
+  hasColdPendingEditFocus?: () => boolean;
   adoptPendingEditOrigin?: (el: Element) => void;
+  adoptColdPendingEditOrigin?: (el: Element) => void;
 }
 const frameHooks: FrameLifecycleHooks = {};
 
@@ -271,6 +274,7 @@ export function syncSpareWithAppsIfLoaded(listed: readonly App[]): void {
 }
 
 export function cancelOpeningsIfLoaded(): void {
+  frameHooks.cancelColdOpenings?.();
   frameHooks.cancelOpenings?.();
 }
 
@@ -283,11 +287,12 @@ export function refuseOpeningIfLoaded(): void {
 }
 
 export function hasPendingEditFocus(): boolean {
-  return frameHooks.hasPendingEditFocus?.() === true;
+  return frameHooks.hasPendingEditFocus?.() === true || frameHooks.hasColdPendingEditFocus?.() === true;
 }
 
 export function adoptPendingEditOrigin(el: Element): void {
   frameHooks.adoptPendingEditOrigin?.(el);
+  frameHooks.adoptColdPendingEditOrigin?.(el);
 }
 
 /** Lazy hooks registered by `atoms-store.ts` so Home and `live-sync-apps.ts` never eagerly pull Atoms store code (SH4). */
@@ -353,6 +358,7 @@ export const lateFocusOrigin: { current: Element | null } = { current: null };
 export function forget(): void {
   lateFocusOrigin.current = null;
   sheetOpener.current = null;
+  frameHooks.cancelColdOpenings?.();
   frameHooks.cancelOpenings?.();
   frameHooks.teardown?.();
   nameHooks.forget?.();

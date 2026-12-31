@@ -20,19 +20,13 @@
 // `seq` only ever increases, including across cancel, refuse, close, and sign-out, so a late
 // answer from an earlier request can never match a later one.
 
+import { shouldHideDrawnFrame, type OpeningPaneState } from "./opening-pane";
+export { shouldHideDrawnFrame, type OpeningPaneState };
+
 export type OwnerOpenMode = "read" | "edit";
 export type OpeningKind = "walk" | "explicit-mode" | "open-in" | "live-reload" | "reopen";
 export type OpeningPhase = "rest" | "apps" | "open";
 export type SettleOutcome = "opened" | "asked" | "failed" | "no-app" | "replaced";
-
-export type OpeningPaneState =
-  | { kind: "idle" }
-  | { kind: "waiting"; atomId: string }
-  | { kind: "app"; atomId: string; appId: string }
-  | { kind: "folder"; atomId: string }
-  | { kind: "no-app"; atomId: string }
-  | { kind: "unconsented"; atomId: string; appId: string }
-  | { kind: "failed"; atomId: string; message: string };
 
 export interface ActiveOpening {
   seq: number;
@@ -43,6 +37,7 @@ export interface ActiveOpening {
   mode: OwnerOpenMode;
   embedded: boolean;
   afterLoading?: boolean;
+  waitedMs?: number;
 }
 
 export interface DrawnFrame {
@@ -84,9 +79,10 @@ export type OpeningEvent =
   | { type: "sign-out" }
   | { type: "set-view"; showingContent: boolean }
   | { type: "choose-atom"; atomId: string | null }
+  | { type: "adopt-pane"; pane: OpeningPaneState }
   | { type: "show-non-file"; atomId: string; paneKind: "folder" | "no-app" }
-  | { type: "request-walk"; atomId: string; immediate: boolean }
-  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode }
+  | { type: "request-walk"; atomId: string; immediate: boolean; waitedMs?: number }
+  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode; waitedMs?: number }
   | { type: "request-open-in"; atomId: string; appId: string; mode: OwnerOpenMode }
   | { type: "request-reopen"; atomId: string; appId: string; afterLoading?: boolean }
   | { type: "request-live-reload"; atomId: string; appId: string }
@@ -113,11 +109,6 @@ export const OPENING_REST_MS = 60;
 export const OPENING_WAIT_MS = 100;
 /** Delay before hiding another file's drawn frame and showing the waiting sign (UX11). */
 export const OPENING_SWAP_WAIT_MS = 250;
-
-/** UX11: true when a drawn frame must be hidden (navigation seeking or waiting on a slow open). */
-export function shouldHideDrawnFrame(pane: { readonly kind: OpeningPaneState["kind"] }, seeking: boolean): boolean {
-  return seeking || pane.kind === "waiting";
-}
 
 const IDLE_PANE: OpeningPaneState = { kind: "idle" };
 
@@ -265,8 +256,15 @@ function needsWaitTimer(state: OpeningState, active: ActiveOpening): boolean {
 
 function waitDelayFor(state: OpeningState, active: ActiveOpening): number {
   if (active.kind === "reopen" && active.afterLoading === true) return 0;
-  if (active.kind === "reopen") return state.drawn !== null ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
-  return state.drawn !== null && state.drawn.atomId !== active.atomId ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
+  const base =
+    active.kind === "reopen"
+      ? state.drawn !== null
+        ? OPENING_SWAP_WAIT_MS
+        : OPENING_WAIT_MS
+      : state.drawn !== null && state.drawn.atomId !== active.atomId
+        ? OPENING_SWAP_WAIT_MS
+        : OPENING_WAIT_MS;
+  return active.waitedMs !== undefined ? Math.max(0, base - active.waitedMs) : base;
 }
 
 function ensureWaitTimer(ctx: Context, active: ActiveOpening): void {
@@ -303,9 +301,20 @@ function startOpening(
   embedded: boolean,
   phase: OpeningPhase = appId !== null ? "open" : "apps",
   afterLoading?: boolean,
+  waitedMs?: number,
 ): void {
   const seq = ++ctx.state.seq;
-  const active: ActiveOpening = { seq, kind, phase, atomId, appId, mode, embedded, ...(afterLoading ? { afterLoading: true } : {}) };
+  const active: ActiveOpening = {
+    seq,
+    kind,
+    phase,
+    atomId,
+    appId,
+    mode,
+    embedded,
+    ...(afterLoading ? { afterLoading: true } : {}),
+    ...(waitedMs !== undefined && waitedMs > 0 ? { waitedMs } : {}),
+  };
   ctx.state.current = active;
   if (phase === "rest") {
     setTimer(ctx, "rest", seq, OPENING_REST_MS);
@@ -457,7 +466,7 @@ function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "reque
     return;
   }
   clearCurrent(ctx);
-  startOpening(ctx, "walk", event.atomId, null, "read", true, event.immediate ? "apps" : "rest");
+  startOpening(ctx, "walk", event.atomId, null, "read", true, event.immediate ? "apps" : "rest", undefined, event.waitedMs);
 }
 
 function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type: "request-explicit-mode" }>): void {
@@ -467,7 +476,7 @@ function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type
     ctx.state.heldWalk = null;
   }
   clearCurrent(ctx);
-  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true);
+  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true, undefined, undefined, event.waitedMs);
 }
 
 function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "request-open-in" }>): void {
@@ -874,6 +883,13 @@ function onDrawnClosed(ctx: Context): void {
   }
 }
 
+function onAdoptPane(ctx: Context, event: Extract<OpeningEvent, { type: "adopt-pane" }>): void {
+  // Adopts a pane already drawn while the opener chunk was cold, without emitting a duplicate pane-changed.
+  if (ctx.state.current !== null || ctx.state.drawn !== null || ctx.state.standingAskAtomId !== null) return;
+  if (event.pane.kind === "app" || event.pane.kind === "unconsented") return;
+  ctx.state.pane = event.pane;
+}
+
 /** Pure transition function for all opening state. */
 export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state: OpeningState; effects: OpeningEffect[] } {
   const ctx: Context = {
@@ -898,6 +914,9 @@ export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state:
       break;
     case "choose-atom":
       onChooseAtom(ctx, event);
+      break;
+    case "adopt-pane":
+      onAdoptPane(ctx, event);
       break;
     case "show-non-file":
       onShowNonFile(ctx, event);

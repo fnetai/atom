@@ -25,7 +25,7 @@ import {
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { VIEW_GONE } from "../common-words";
-import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
+import { clearAppsTypeCache, detachBox, mountOpened, openIn, requestFocusEditFrame } from "../opening-load";
 import { levels, mineOnly } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
 import { runFocusAction } from "../focus-load";
@@ -33,7 +33,6 @@ import { canFocusFolder, iconKindOf, isFolder, isProtectedFolder, protectedAppOf
 import { focusViewTitle } from "../live";
 import { changedByOf } from "../changed-by";
 import { MY_ATOMS, nameOf } from "../names";
-import { clearAppsTypeCache, openIn } from "../opening";
 import { putBackPane } from "../panes-back";
 import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";

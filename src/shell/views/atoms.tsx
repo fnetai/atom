@@ -20,12 +20,10 @@ import {
   selectAtom,
   syncChosenFromCache,
 } from "../atoms-store";
-import { setShownHidden } from "../frame-host";
-import { shouldHideDrawnFrame } from "../opening-owner";
 import { FOCUS_KEY, focusHead, focusOn, focusShown } from "../focus";
 import { ensureFocusReady, runFocusAction } from "../focus-load";
 import { isFolder, resolveShortcutFocusTarget } from "../kinds";
-import { closeOpened, noteSeekingLoading } from "../opening";
+import { closeOpened, noteSeekingLoading, prefetchOpening, setShownHidden, shouldHideDrawnFrame } from "../opening-load";
 import { atomsView } from "../prefs";
 import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, finding, inspecting, openFind, opened, pendingFocusViewBtn, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
@@ -245,6 +243,7 @@ export function Atoms() {
   useEffect(() => {
     void ensureDraftMarks();
     prefetchChangingActions();
+    prefetchOpening();
     if (cachedBarMod === null && atomsWide.value) {
       void import("./atoms-chrome").then(m => {
         cachedBarMod = { AtomsBar: m.AtomsBar, activeFolderPath: m.activeFolderPath, useNewFolder: m.useNewFolder };

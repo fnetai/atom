@@ -22,13 +22,12 @@ import {
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { VIEW_GONE } from "../common-words";
-import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
+import { clearAppsTypeCache, detachBox, mountOpened, openIn, requestFocusEditFrame } from "../opening-load";
 import { isFolder } from "../kinds";
 import { canApplyLateFocus } from "../late-focus";
 import { focusViewTitle } from "../live";
 import { changedByOf } from "../changed-by";
 import { nameOf } from "../names";
-import { clearAppsTypeCache, openIn } from "../opening";
 import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Pane, Waiting } from "../ui/components";
 import { ChevronDownIcon, ChevronUpIcon } from "../ui/icons";

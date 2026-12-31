@@ -106,7 +106,7 @@ export function HomeSheets({
         title="New note"
         onClose={onClose}
         onCreated={made => {
-          pendingOpenMode.value = { id: made.id, mode: "edit" };
+          pendingOpenMode.value = { id: made.id, mode: "edit", origin: document.activeElement };
           go({ place: "atoms", id: made.id });
         }}
       />

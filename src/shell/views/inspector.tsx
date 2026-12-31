@@ -17,7 +17,7 @@ import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { changedByOf, personLabelOf } from "../changed-by";
 import { nameOf } from "../names";
-import { openIn, resolveAppsForAtom } from "../opening";
+import { openIn, resolveAppsForAtom } from "../opening-load";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
 import { MoreButton } from "../ui/action-menu";

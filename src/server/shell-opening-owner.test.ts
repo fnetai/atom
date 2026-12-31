@@ -1579,4 +1579,91 @@ describe("opening-owner exhaustive order check", () => {
       ).toBe(true);
     }
   });
+
+  test("adopt-pane adopts cold panes without duplicate pane-changed and clears them on set-view(false) / close-opened", () => {
+    // Adopts folder, no-app, failed, and waiting without emitting pane-changed.
+    for (const pane of [
+      { kind: "folder", atomId: A },
+      { kind: "no-app", atomId: A },
+      { kind: "failed", atomId: A, message: "Offline." },
+      { kind: "waiting", atomId: A },
+    ] as const) {
+      const base = reduceOpening(
+        reduceOpening(initialOpeningState(), { type: "sign-in" }).state,
+        { type: "set-view", showingContent: true },
+      ).state;
+      const adopted = reduceOpening(base, { type: "adopt-pane", pane });
+      expect(adopted.state.pane).toEqual(pane);
+      expect(adopted.effects).toEqual([]);
+
+      // Switching back to List (`set-view(false)`) transitions adopted cold pane back to idle.
+      const toList = reduceOpening(adopted.state, { type: "set-view", showingContent: false });
+      expect(toList.state.pane).toEqual({ kind: "idle" });
+      expect(toList.effects).toContainEqual({ type: "pane-changed", pane: { kind: "idle" } });
+
+      // Closing opened transitions adopted cold pane back to idle.
+      const closed = reduceOpening(adopted.state, { type: "close-opened" });
+      expect(closed.state.pane).toEqual({ kind: "idle" });
+      expect(closed.effects).toContainEqual({ type: "pane-changed", pane: { kind: "idle" } });
+    }
+
+    // Never adopts `app` or `unconsented`.
+    const clean = reduceOpening(initialOpeningState(), { type: "sign-in" }).state;
+    expect(reduceOpening(clean, { type: "adopt-pane", pane: { kind: "app", atomId: A, appId: APP1 } }).state.pane).toEqual({ kind: "idle" });
+    expect(reduceOpening(clean, { type: "adopt-pane", pane: { kind: "unconsented", atomId: A, appId: APP1 } }).state.pane).toEqual({ kind: "idle" });
+
+    // Ignores adopt-pane when current, drawn, or standingAskAtomId is non-null.
+    const sim = makeSim([
+      { type: "sign-in" },
+      { type: "set-view", showingContent: true },
+      { type: "choose-atom", atomId: A },
+    ]);
+    step(sim, { type: "request-walk", atomId: A, immediate: true });
+    const withCurrent = reduceOpening(sim.state, { type: "adopt-pane", pane: { kind: "folder", atomId: B } });
+    expect(withCurrent.state.pane).toEqual(sim.state.pane);
+    expect(withCurrent.effects).toEqual([]);
+
+    const seq = sim.state.current!.seq;
+    step(sim, { type: "apps-answered", seq, appId: APP1 });
+    step(sim, { type: "open-answered", seq, outcome: { kind: "opened", frame: "/f/a", appId: APP1 } });
+    const withDrawn = reduceOpening(sim.state, { type: "adopt-pane", pane: { kind: "folder", atomId: B } });
+    expect(withDrawn.state.pane).toEqual(sim.state.pane);
+    expect(withDrawn.effects).toEqual([]);
+
+    const askState: OpeningState = { ...clean, standingAskAtomId: A };
+    const withAsk = reduceOpening(askState, { type: "adopt-pane", pane: { kind: "folder", atomId: B } });
+    expect(withAsk.state.pane).toEqual({ kind: "idle" });
+    expect(withAsk.effects).toEqual([]);
+  });
+
+  test("waitedMs carries over cold wait time to walk, explicit-mode, and swap timers (UX5)", () => {
+    const base = reduceOpening(
+      reduceOpening(initialOpeningState(), { type: "sign-in" }).state,
+      { type: "set-view", showingContent: true },
+    ).state;
+    const chosen = reduceOpening(base, { type: "choose-atom", atomId: A }).state;
+
+    // 1. waitedMs: 70 -> wait timer is 30 ms (100 - 70).
+    const r70 = reduceOpening(chosen, { type: "request-walk", atomId: A, immediate: true, waitedMs: 70 });
+    expect(r70.effects).toContainEqual({ type: "timer", which: "wait", seq: r70.state.current!.seq, ms: 30 });
+
+    // 2. waitedMs: 120 -> immediate waiting pane with no wait timer.
+    const r120 = reduceOpening(chosen, { type: "request-explicit-mode", atomId: A, appId: APP1, mode: "edit", waitedMs: 120 });
+    expect(r120.state.pane).toEqual({ kind: "waiting", atomId: A });
+    expect(r120.effects.some(e => e.type === "timer" && e.which === "wait")).toBe(false);
+
+    // 3. waitedMs: 70 with a different drawn atom (swap = 250 ms) -> wait timer is 180 ms.
+    const sim = makeSim([
+      { type: "sign-in" },
+      { type: "set-view", showingContent: true },
+      { type: "choose-atom", atomId: A },
+    ]);
+    step(sim, { type: "request-walk", atomId: A, immediate: true });
+    const seq = sim.state.current!.seq;
+    step(sim, { type: "apps-answered", seq, appId: APP1 });
+    step(sim, { type: "open-answered", seq, outcome: { kind: "opened", frame: "/f/a", appId: APP1 } });
+    const chosenB = reduceOpening(sim.state, { type: "choose-atom", atomId: B }).state;
+    const rSwap = reduceOpening(chosenB, { type: "request-walk", atomId: B, immediate: true, waitedMs: 70 });
+    expect(rSwap.effects).toContainEqual({ type: "timer", which: "wait", seq: rSwap.state.current!.seq, ms: 180 });
+  });
 });

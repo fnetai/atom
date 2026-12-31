@@ -6,6 +6,7 @@
 // created while `document.hidden` is true).
 
 import { api, currentGuard } from "./api";
+import { RETIRE_MS } from "./opening-load";
 import { onPanesChanged } from "./panes";
 import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
@@ -13,7 +14,7 @@ import { asking, editFrameActive, frameLeft, hasSpare, me, opened, registerFrame
 import { asWords } from "./wording";
 
 /** Hidden retiring grace window for editing frames so a last blur draft can flush. */
-export const RETIRE_MS = 1_000;
+export { RETIRE_MS };
 /** Maximum `show-properties` messages accepted from a single opening (FL19). */
 export const SHOW_PROPERTIES_CAP = 20;
 
