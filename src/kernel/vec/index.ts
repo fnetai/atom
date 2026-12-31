@@ -76,7 +76,7 @@ export interface VectorIndexOptions {
   readonly initialState?: VectorIndexState;
   /** Scan implementation (`scanner.scan` from `vec-scan.ts` or `vecScanTs`). */
   readonly scan?: VecScanFn;
-  /** Number of segments scanned per tick before cooperatively yielding in `searchAsync` (default `4`). */
+  /** Number of segments scanned per tick before cooperatively yielding in `searchAsync` (default `1` to keep stalls under ~10 ms). */
   readonly yieldEverySegments?: number;
   /** Custom yield hook for testing deterministic interleaving with pending mutations. */
   readonly yieldFn?: () => Promise<void>;
@@ -226,7 +226,7 @@ export class VectorIndex {
     if (!Number.isInteger(segmentRows) || segmentRows < 1) {
       throw new Error("VectorIndex segmentRows must be a positive integer");
     }
-    const yieldEverySegments = options.yieldEverySegments ?? 4;
+    const yieldEverySegments = options.yieldEverySegments ?? 1;
     if (!Number.isInteger(yieldEverySegments) || yieldEverySegments < 1) {
       throw new Error("VectorIndex yieldEverySegments must be a positive integer");
     }
