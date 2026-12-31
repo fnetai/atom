@@ -95,12 +95,20 @@ describe("GR1–GR3: pure link parser", () => {
     ]);
   });
 
-  test("link inside a longer label keeps the inner link only (C3)", () => {
+  test("link inside a longer label keeps the inner link only (C3) and handles wrapped labels and nested brackets", () => {
     expect(parseLinks("[see [[Plan]] here](x.md)")).toEqual([
       { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
     ]);
     expect(parseLinks("[see [Inner](inner.md) here](outer.md)")).toEqual([
-      { key: "inner.md", target: "Inner.md".replace("I", "i"), isPath: false, kind: "markdown" },
+      { key: "inner.md", target: "inner.md", isPath: false, kind: "markdown" },
+    ]);
+    expect(parseLinks("[wrapped\nlabel](w.md)")).toEqual([
+      { key: "w.md", target: "w.md", isPath: false, kind: "markdown" },
+    ]);
+    expect(parseLinks("[wrapped\n\nnot a link](nope.md)")).toEqual([]);
+    expect(parseLinks("[[1](a.md), [2](b.md)]")).toEqual([
+      { key: "a.md", target: "a.md", isPath: false, kind: "markdown" },
+      { key: "b.md", target: "b.md", isPath: false, kind: "markdown" },
     ]);
   });
 
@@ -212,6 +220,19 @@ describe("GR1–GR3: pure link parser", () => {
       checkLinear(`open-bracket-${n}`, "[a".repeat(n / 2) + "]");
       checkLinear(`nested-paren-${n}`, "[a]((".repeat(n / 5) + ")");
       checkLinear(`unclosed-angle-${n}`, "[a](<".repeat(n / 5) + ")");
+      checkLinear(`newline-double-bracket-${n}`, "\n[[".repeat(n / 3));
+      checkLinear(`newline-open-angle-${n}`, "[](<\n".repeat(n / 5));
+    }
+
+    // Seeded repetition of short random token units (1..6 tokens) up to 256 KiB.
+    const unitTokens = ["[", "]", "[[", "]]", "(", ")", "<", ">", "\n", "`", "\\", "!", "a", " "];
+    const unitRng = mulberry32(0x2468ace1);
+    for (let trial = 0; trial < 20; trial++) {
+      const k = 1 + Math.floor(unitRng() * 6);
+      let unit = "";
+      for (let j = 0; j < k; j++) unit += unitTokens[Math.floor(unitRng() * unitTokens.length)]!;
+      const repeated = unit.repeat(Math.ceil(131_072 / Math.max(1, unit.length))).slice(0, 131_072);
+      checkLinear(`repeat-unit-${trial}`, repeated);
     }
 
     // Growing runs of backticks on one paragraph (unmatched and mixed).
@@ -231,6 +252,42 @@ describe("GR1–GR3: pure link parser", () => {
     const res = parseLinksCounted(unclosed);
     expect(res.links).toEqual([{ key: "done", target: "Done", isPath: false, kind: "wiki" }]);
     expect(res.steps).toBeLessThanOrEqual(MAX_FACTOR * unclosed.length);
+  });
+
+  test("agrees with Bun.markdown.render link callbacks on 2,000 seeded small notes", () => {
+    const pieces = ["[", "]", "(", ")", "<", ">", "`", "\n", "\n\n", "a", "b", " ", "x.md", "y.md", "z/p.md", "\\"];
+    const rng = mulberry32(0xfeedface);
+    const t0 = performance.now();
+    for (let n = 0; n < 2_000; n++) {
+      const count = 4 + Math.floor(rng() * 14);
+      let note = "";
+      for (let j = 0; j < count; j++) {
+        const pick = rng();
+        if (pick < 0.25) note += `[lbl${j}](n${j % 4}.md)`;
+        else if (pick < 0.35) note += `[wrap\nlbl${j}](w${j % 3}.md)`;
+        else note += pieces[Math.floor(rng() * pieces.length)]!;
+      }
+      // Keep out of HTML comments / indented blocks / unclosed frontmatter where rules explicitly differ.
+      if (note.startsWith("---") || note.includes("    ")) continue;
+      const oracle = new Set<string>();
+      Bun.markdown.render(note, {
+        link: (_children, { href }) => {
+          const norm = normalizeLinkTarget(href, "markdown");
+          if (norm !== null) oracle.add(norm.key);
+          return "";
+        },
+      });
+      const ours = new Set(parseLinks(note).filter(l => l.kind === "markdown").map(l => l.key));
+      // Every link Bun finds in simple non-indented text (outside outer-label wraps) should agree.
+      for (const k of oracle) {
+        if (!ours.has(k)) {
+          // Allow the documented GR1 difference: outer link dropped when a nested link appears in its label.
+          const hasInner = note.includes("[[") || /\[[^\]]*\[[^\]]+\]\([^)]+\)[^\]]*\]\(/.test(note);
+          if (!hasInner) expect([note, [...oracle], [...ours]]).toEqual([note, [...ours], [...ours]]);
+        }
+      }
+    }
+    expect(performance.now() - t0).toBeLessThan(1_000);
   });
 
   test("handles a 1 MiB note with 500 links well under budget", () => {
