@@ -955,6 +955,25 @@ describe("Focus Atoms integration", () => {
         failed: null,
         status: 0,
       });
+
+      // 4. Older quiet 200 held -> newer load gets 403 -> older 200 lands -> failure stays (rows are not put back).
+      await seed("LV7Fol000004", null);
+      const old4 = deferred<Response>();
+      const new4 = deferred<Response>();
+      let calls4 = 0;
+      globalThis.fetch = (async () => (++calls4 === 1 ? old4.promise : new4.promise)) as unknown as typeof fetch;
+      liveMod.emitLiveNotice({ kind: "changed", atoms: ["LV7Fol000004"] });
+      await flush();
+      const pNew4 = storeMod.ensureFolderLoaded("LV7Fol000004", true);
+      new4.resolve(resOf([], null, 403));
+      await pNew4;
+      old4.resolve(resOf([{ id: "old4", name: "old.md", type: "atom.file.markdown" }]));
+      await flush();
+      const e4 = storeMod.getFolderEntry("LV7Fol000004");
+      expect({ ids: e4?.atoms.map(a => a.id), status: e4?.failedStatus }).toEqual({
+        ids: [],
+        status: 403,
+      });
     } finally {
       Date.now = prevNow;
       prefsMod.atomsOrder.value = prevOrder;
