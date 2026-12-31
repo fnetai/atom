@@ -18,6 +18,7 @@ import {
   listedOf,
   loadChangingActions,
   selectionTargets,
+  takeFocusWish,
   tell,
   type ActionDialogState,
   type ActionPress,
@@ -620,9 +621,10 @@ export async function executeBatchMove(
  * - Succeeded items emit `tell({ kind: "deleted" })` and display the Undo toast.
  */
 function focusFolderPaneTarget(targetId: string | null): void {
+  const still = takeFocusWish();
   let tries = 0;
   const look = () => {
-    if (targetId !== null && undoFocusWish !== null) return;
+    if (!still()) return;
     const pane = document.querySelector<HTMLElement>(".explorer-folder-pane");
     if (pane === null) return;
     if (targetId !== null) {
@@ -730,7 +732,9 @@ export async function executeMoveToBin(
           document.querySelector(".main .top-bar-title") !== null ? ".main .top-bar-title" : "[data-main]";
         if (!atomsWide.value && survivingId !== null) {
           const targetId = survivingId;
+          const still = takeFocusWish();
           setTimeout(() => {
+            if (!still()) return;
             const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
             const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
             if (dots) dots.focus({ preventScroll: false });
@@ -769,32 +773,29 @@ export async function executeMoveToBin(
   );
 }
 
-let undoFocusWish: object | null = null;
 let undoFocusCleanup: (() => void) | null = null;
 onSignOutClean(() => {
-  undoFocusWish = null;
   undoFocusCleanup?.();
   undoFocusCleanup = null;
 });
 
 /**
  * MK7, MK9: arms an Undo focus wish at the moment Undo is pressed (before the server answers).
- * Each press owns its own wish object. A pointer press, a non-modifier key press (bare modifier
- * keys are ignored for VoiceOver), moving focus away from the toast/start element, a newer Undo
- * press, leaving the visit, or signing out cancels the wish. Once the refreshed folder arrives,
- * the restored row is looked up once: if found and the wish still holds, focus moves to it;
- * otherwise focus is left alone unless it was already lost to the page or the vanished toast,
- * in which case focus falls back to the pane or view title.
+ * Each press takes the single deferred focus wish, superseding any earlier pending Move-to-Bin
+ * focus timer (`focusRow`, folder-pane focus, or phone timer). A pointer press, a non-modifier
+ * key press (bare modifier keys are ignored for VoiceOver), moving focus away from the
+ * toast/start element, a newer focus wish, leaving the visit, or signing out cancels it.
+ * Once the refreshed folder arrives, the restored row is looked up once: if found and the wish
+ * still holds, focus moves to it; otherwise focus is left alone unless it was already lost to
+ * the page or the vanished toast, in which case focus falls back to the pane or view title.
  */
 function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
   undoFocusCleanup?.();
-  const wish = {};
-  undoFocusWish = wish;
+  const stillWish = takeFocusWish();
   let cancelled = false;
   let applied = false;
   const cancel = () => {
     cancelled = true;
-    if (undoFocusWish === wish) undoFocusWish = null;
     cleanup();
   };
   const onKeyDown = (ev: KeyboardEvent) => {
@@ -829,10 +830,9 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
           requestAnimationFrame(() => {
             const valid =
               !cancelled &&
-              undoFocusWish === wish &&
+              stillWish() &&
               currentVisit() === startVisit &&
               me.value !== null;
-            if (undoFocusWish === wish) undoFocusWish = null;
             cleanup();
             if (currentVisit() !== startVisit || me.value === null) return;
             const cur = document.activeElement;
@@ -859,7 +859,7 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
                 return;
               }
             }
-            if (focusLost) {
+            if (focusLost && stillWish()) {
               if (wasFolderPane) focusFolderPaneTarget(null);
               else focusRow(null, ".explorer-tree-pane, [data-main], .main .top-bar-title");
             }

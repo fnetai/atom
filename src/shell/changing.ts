@@ -236,9 +236,7 @@ export async function loadChangingActions(opts?: {
   const stillSame = (): boolean =>
     press !== undefined ? press.still() : pressGen === signOutGen && (me.value?.id ?? null) === pressWho;
   if (!stillSame()) return { signedOut: true };
-  if (actionsLoaded !== null) {
-    return stillSame() ? actionsLoaded : { signedOut: true };
-  }
+  if (actionsLoaded !== null) return actionsLoaded;
   const silent = opts?.silent === true;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let counted = false;
@@ -337,18 +335,26 @@ function inOrder(atoms: AtomSeen[]): AtomSeen[] {
 }
 
 // MK9: what is said to a reader of the screen, and where the focus goes.
+// One deferred focus wish holds at a time; starting a newer wish supersedes any older one.
+let focusWishGen = 0;
+
+/** Starts a new deferred focus wish (superseding any earlier pending focus timer) and returns whether it is still the newest. */
+export function takeFocusWish(): () => boolean {
+  const mine = ++focusWishGen;
+  return () => focusWishGen === mine;
+}
 
 /** Puts the focus on a row by its atom's id, once it is drawn; else on what `fallback` names. */
 export function focusRow(id: string | null, fallback = ".main .top-bar-title, .main .home-title"): void {
+  const still = takeFocusWish();
   let tries = 0;
   const look = () => {
-    if (id === null) {
-      document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true });
-      return;
+    if (!still()) return;
+    if (id !== null) {
+      const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
+      if (row !== null) return row.focus({ preventScroll: false });
+      if (++tries < 20) return void setTimeout(look, 25);
     }
-    const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
-    if (row !== null) return row.focus({ preventScroll: false });
-    if (++tries < 20) return void setTimeout(look, 25);
     document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true });
   };
   setTimeout(look);
@@ -366,6 +372,7 @@ export const marked = signal<string | null>(null);
 /** Forgets all of the changes asked and made for who was signed in: nothing of one user is drawn for the next (SC3). */
 export function forgetChanges(): void {
   signOutGen++;
+  focusWishGen++;
   if (actionsLoaded === null) actionsPromise = null;
   askAgain();
   listedOf.clear();
@@ -383,6 +390,7 @@ export function forgetChanges(): void {
 /** Resets cached lazy mutation module state for deterministic unit tests. */
 export function resetChangingActionsForTest(): void {
   signOutGen++;
+  focusWishGen++;
   actionsLoaded = null;
   actionsPromise = null;
   prefetchScheduled = false;

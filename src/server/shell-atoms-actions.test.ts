@@ -939,6 +939,87 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 60_000);
 
+  test("MK7, MK9 (#362): Undo cancels a pending Move-to-Bin focus timer on desktop and phone", async () => {
+    await withWorkFolder({}, async w => {
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      const runForcedOrder = async (mode: "desktop" | "phone") => {
+        if (mode === "desktop") await setEnv(1280, 800, false);
+        else await setEnv(390, 844, true);
+
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row, .phone-atom-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const origFetch = window.fetch.bind(window);
+          const origTimeout = window.setTimeout;
+          window.__origUndoRaceFetch = origFetch;
+          window.__origUndoRaceTimeout = origTimeout;
+          window.__undoRaceHeldChildren = [];
+          window.__undoRaceHeldTimers = [];
+          window.__undoRaceHoldTimers = false;
+          window.__undoRaceHoldChildren = false;
+          window.setTimeout = (fn, delay, ...rest) => {
+            const src = String(fn);
+            if (window.__undoRaceHoldTimers && (delay === undefined || delay === 0) && (src.includes("data-live-id") || src.includes("phone-row-dots"))) {
+              window.__undoRaceHeldTimers.push(() => fn(...rest));
+              return -window.__undoRaceHeldTimers.length;
+            }
+            return origTimeout.call(window, fn, delay, ...rest);
+          };
+          window.fetch = (input, init) => {
+            const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const m = (init?.method ?? "GET").toUpperCase();
+            if (window.__undoRaceHoldChildren && m === "GET" && u.includes(${JSON.stringify(`/api/v1/atoms/${w.work}/children`)})) {
+              return new Promise(resolve => { window.__undoRaceHeldChildren.push(() => resolve(origFetch(input, init))); });
+            }
+            return origFetch(input, init);
+          };
+        })()`);
+        try {
+          if (mode === "desktop") {
+            await page!.evaluate(`(() => {
+              const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+              const rc = row.getBoundingClientRect();
+              row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+            })()`);
+          } else {
+            expect(
+              await clickWhen(
+                page!,
+                `[...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Shopping.txt"))?.querySelector('.phone-row-dots')`,
+              ),
+            ).toBe(true);
+          }
+          expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"], [data-action="bin"]') !== null`)).toBe(true);
+          await page!.evaluate(`window.__undoRaceHoldTimers = true;`);
+          expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"], [data-action="bin"]')`)).toBe(true);
+          expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null && window.__undoRaceHeldTimers.length > 0`)).toBe(true);
+          // Hold folder refreshes started by Undo, stop capturing unrelated timers, then click Undo before the Move-to-Bin focus timer fires.
+          await page!.evaluate(`window.__undoRaceHoldTimers = false; window.__undoRaceHoldChildren = true;`);
+          expect(await clickWhen(page!, `document.querySelector('.bin-toast .bin-toast-undo')`, { focus: true })).toBe(true);
+          expect(await page!.until(`window.__undoRaceHeldChildren.length > 0 && document.querySelector('.bin-toast') === null`)).toBe(true);
+          // Force the delayed Move-to-Bin focus timer to fire AFTER Undo has armed its wish.
+          await page!.evaluate(`const queued = window.__undoRaceHeldTimers.splice(0); for (const run of queued) run();`);
+          await page!.evaluate(`window.__undoRaceHoldChildren = false; for (const answer of window.__undoRaceHeldChildren.splice(0)) answer();`);
+          const recovered = await page!.until(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.shopping)}`);
+          if (!recovered) {
+            const dbg = await page!.evaluate(`({ mode: ${JSON.stringify(mode)}, tag: document.activeElement?.tagName, cls: document.activeElement?.className, id: document.activeElement?.getAttribute("data-live-id") })`);
+            throw new Error(`${mode}: focus after Undo did not land on Shopping.txt (${w.shopping}): ${JSON.stringify(dbg)}`);
+          }
+        } finally {
+          await page!.evaluate(`(() => {
+            if (window.__origUndoRaceTimeout) { window.setTimeout = window.__origUndoRaceTimeout; delete window.__origUndoRaceTimeout; }
+            if (window.__origUndoRaceFetch) { window.fetch = window.__origUndoRaceFetch; delete window.__origUndoRaceFetch; }
+          })()`);
+        }
+      };
+
+      await runForcedOrder("desktop");
+      await runForcedOrder("phone");
+    });
+  }, 45_000);
+
   test("MK11: F2 opens Rename; plain Backspace is a no-op; platform Move-to-Bin shortcut (⌘⌫ on Mac / Delete elsewhere) obeys 500 ms guard & ignores key repeat", async () => {
     await withWorkFolder({}, async w => {
       await setEnv(1280, 800, false);
