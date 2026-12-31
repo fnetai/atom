@@ -82,7 +82,7 @@ Every sheet shows its title; it may be hidden only where the sheet draws its own
 | Try again, on a failed folder in Explorer’s tree | That folder’s row |
 | Entering or leaving Focus | The chosen row where a list shows one, else the title, also with a file open (`pendingFocusChosen`) |
 | Try again, in the Focus neighbour menu | `Try again` if it fails again, else the ticked folder (never `body`) |
-| Atoms view finishes loading while focus is in the waiting bar | The matching control in the loaded view's bar (by view, breadcrumb id, label, or button text), else the title, handed over in the same commit (never `body` or a row) |
+| Atoms view finishes loading while focus is in the waiting bar | The same control in the loaded view's bar; `…` where a step has folded into it; else the title (never `body` or a row) |
 
 Deferred row focus after shell actions shares one rule in `takeFocusWish` (`src/shell/changing.ts`), verified by `src/server/shell-late-focus.test.ts`. It waits only for the dialog open when the wish began, and stops when an overlay (`overlayOverPage`), an editable field, a different `IFRAME`, or another control reached after pointer or non-modifier key input holds focus.
 

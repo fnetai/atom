@@ -526,15 +526,14 @@ export function AtomsBar({
       if (folder !== undefined) actionDialog.value = { kind: "new-file", folder, parentPath: folderSet };
     });
 
-  // Keep keyboard focus on the activated view button when the newly mounted view's AtomsBar renders (radio-group feel).
+  // Keep keyboard focus on the activated view button across the waiting bar and the newly mounted view's bar (radio-group feel).
   useLayoutEffect(() => {
-    if (fallback) return;
     const targetView = pendingFocusViewBtn.value;
     if (targetView === null || targetView !== atomsView.value) return;
-    pendingFocusViewBtn.value = null;
+    if (!fallback) pendingFocusViewBtn.value = null;
     const btn = document.querySelector<HTMLElement>(`.segmented-btn[data-view="${CSS.escape(targetView)}"]`);
     btn?.focus({ preventScroll: true });
-  }, [fallback]);
+  }, [fallback, currentView]);
 
   const showWhenRaw = Boolean(fullLabels && meta?.when);
   const showByRaw = Boolean(meta?.by);

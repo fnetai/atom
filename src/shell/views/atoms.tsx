@@ -26,7 +26,7 @@ import { ensureFocusReady, runFocusAction } from "../focus-load";
 import { isFolder, resolveShortcutFocusTarget } from "../kinds";
 import { closeOpened, noteSeekingLoading, prefetchOpening, setShownHidden, shouldHideDrawnFrame } from "../opening-load";
 import { atomsView } from "../prefs";
-import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, currentVisit, findViewTitle, finding, inspecting, openFind, opened, pendingFocusChosen, pendingFocusViewBtn, seeking, way } from "../state";
+import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, currentVisit, findViewTitle, finding, inspecting, lateFocusOrigin, me, openFind, opened, pendingFocusChosen, pendingFocusViewBtn, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
@@ -114,10 +114,13 @@ function AtomsViewWaitingBar({ mod }: { mod: AtomsBarMod }) {
 
 /**
  * UX4, UX5, PA7: a view that has come brings its own bar in place of the waiting view's.
- * Capture any open menu or focused control before the waiting bar unmounts so focus (or the open
- * menu) hands over in the same commit, never dropping to `body` or letting late row focus steal it.
+ * Capture any open menu (by `aria-label`) or focused control (matched by `data-view`,
+ * `data-crumb-id`, `aria-label`, or button text, else title) before the waiting bar unmounts so
+ * focus (or the open menu) hands over in the same commit, never dropping to `body` or letting
+ * late row focus steal it.
  */
 function captureWaitingBarHandoff(): void {
+  if (me.value === null) return;
   const bar = document.querySelector(".main:has(.atoms-view-waiting) .top-bar");
   if (bar === null) return;
   const visit = currentVisit();
@@ -128,14 +131,26 @@ function captureWaitingBarHandoff(): void {
     waitingBarHandoff = { kind: "open-menu", label: openLabel, visit };
     return;
   }
-  if (pendingFocusViewBtn.value !== null) return;
   const active = document.activeElement;
+  const pendingView = pendingFocusViewBtn.value;
+  if (pendingView !== null) {
+    if (
+      !(active instanceof HTMLElement) ||
+      active === document.body ||
+      active === document.documentElement ||
+      (bar.contains(active) && active.getAttribute("data-view") === pendingView)
+    ) {
+      return;
+    }
+    pendingFocusViewBtn.value = null;
+  }
   if (!(active instanceof HTMLElement) || active === document.body || active === document.documentElement) return;
   if (active === findViewTitle()) {
     waitingBarHandoff = { kind: "title", visit };
     passTitleFocusOn();
     return;
   }
+  if (active === lateFocusOrigin.current) return;
   if (!bar.contains(active)) return;
   const view = active.getAttribute("data-view");
   if (view) {
@@ -168,7 +183,10 @@ function findBarMatch(handoff: Exclude<WaitingBarHandoff, { kind: "open-menu" }>
     return bar.querySelector<HTMLElement>(`.segmented-btn[data-view="${CSS.escape(handoff.view)}"]`);
   }
   if (handoff.kind === "crumb") {
-    return bar.querySelector<HTMLElement>(`button.crumb[data-crumb-id="${CSS.escape(handoff.id)}"]`);
+    return (
+      bar.querySelector<HTMLElement>(`button.crumb[data-crumb-id="${CSS.escape(handoff.id)}"]`) ??
+      bar.querySelector<HTMLElement>("button.crumb-more")
+    );
   }
   if (handoff.kind === "label") {
     return bar.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(handoff.label)}"]`);
@@ -212,6 +230,7 @@ function applyWaitingBarHandoff(): void {
     }
     return;
   }
+  if (pendingFocusViewBtn.value !== null) return;
   const active = document.activeElement;
   if (active !== null && active !== document.body && active !== document.documentElement && active.isConnected) return;
   const matched = findBarMatch(handoff);
@@ -221,17 +240,17 @@ function applyWaitingBarHandoff(): void {
     matched.focus({ preventScroll: true });
     return;
   }
-  const title = findViewTitle();
-  title?.focus({ preventScroll: true });
   if (handoff.kind === "label" && handoff.label === "Earlier steps") {
     const visit = handoff.visit;
     setTimeout(() => {
       if (currentVisit() !== visit) return;
       const cur = document.activeElement;
-      if (cur !== title && cur !== document.body && cur !== document.documentElement) return;
-      findBarMatch(handoff)?.focus({ preventScroll: true });
+      if (cur !== null && cur !== document.body && cur !== document.documentElement) return;
+      (findBarMatch(handoff) ?? findViewTitle())?.focus({ preventScroll: true });
     });
+    return;
   }
+  findViewTitle()?.focus({ preventScroll: true });
 }
 
 function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => ComponentChildren): ComponentType & { prepare: () => Promise<ComponentType> } {
@@ -278,6 +297,11 @@ function lazyPart(load: () => Promise<ComponentType>, renderWaiting?: () => Comp
     useLayoutEffect(() => {
       if (Comp !== null) applyWaitingBarHandoff();
     }, [Comp]);
+    useLayoutEffect(() => {
+      if (failKind !== null && waitingBarHandoff?.kind === "open-menu") {
+        waitingBarHandoff = { kind: "label", label: waitingBarHandoff.label, visit: waitingBarHandoff.visit };
+      }
+    }, [failKind]);
     useEffect(() => {
       if (Comp !== null) refocusPending();
     }, [Comp]);
