@@ -3304,7 +3304,15 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // (f) Hide tab during 4429 cooldown and return -> re-arms disconnectedAt & banner timer on return.
       // Reconnect opens a held stub socket (never firing another 4429), so only visibilitychange can arm it.
       await p.evaluate(`window.__holdWS = false; window.__speed = 1; document.querySelector('.banner.info button')?.click();`);
-      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS recovered via Try again");
+      await waitFor(
+        () =>
+          p.evaluate<boolean>(
+            `window.__lastWS?.readyState === 1 && (document.querySelector('.banner.info .banner-text')?.textContent ?? "") !== ${JSON.stringify(LIVE_PAUSED)}`,
+          ),
+        Boolean,
+        5000,
+        "WS recovered and paused banner cleared via Try again",
+      );
       const d2Start = await p.evaluate<number>(`window.__origPerfNow()`);
       await p.evaluate(`window.__speed = 40; window.__holdWS = true; window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" })); window.__setVis("hidden"); window.__setVis("visible");`);
       await waitFor(

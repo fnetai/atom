@@ -22,7 +22,7 @@ type PaneLike =
   | { kind: "waiting"; atomId: string }
   | { kind: "folder"; atomId: string }
   | { kind: "no-app"; atomId: string }
-  | { kind: "failed"; atomId: string; message: string };
+  | { kind: "failed"; atomId: string; message: string; mode?: "read" | "edit"; caret?: "end"; appId?: string };
 
 type Bundle = {
   opening: {
@@ -516,7 +516,7 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
       openingLoad.setOpeningLoaderForTest(null);
     }
     expect(errText).toBe("Something didn’t load. Try again.");
-    expect(panes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
+    expect(panes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again.", mode: "edit" }]);
   });
 
   test("SC3: cold folder pane + direct openIn + prefetch adopt refusal + sign-out still resets contentState to idle", async () => {

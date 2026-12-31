@@ -860,5 +860,86 @@ describe("UI parts gallery (try/parts.ts)", () => {
       await p.send("Emulation.setEmulatedMedia", { features: [] });
       await p.send("Emulation.setEmulatedMedia", { features: [] });
     }, 60_000);
+
+    test("UX7: Banner icon centers on single-line text, stays beside line one when narrow, and wraps actions underneath", async () => {
+      const p = finePage!;
+      await p.evaluate(`location.hash = "#banner/info-action"`);
+      await resize(p, { width: 1280, height: 800, mobile: false }, "document.querySelector('.banner .icon') !== null");
+      await nextFrames(p, 2);
+
+      const wide = await p.evaluate<{ iconCenter: number; textCenter: number; iconTop: number; textTop: number; lines: number; iconRight: number; textLeft: number } | null>(`(() => {
+        const icon = document.querySelector(".banner .icon");
+        const text = document.querySelector(".banner-text");
+        if (!icon || !text) return null;
+        const ir = icon.getBoundingClientRect();
+        const tr = text.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+        return {
+          iconCenter: ir.top + ir.height / 2,
+          textCenter: tr.top + tr.height / 2,
+          iconTop: ir.top,
+          textTop: tr.top,
+          lines: rects.length,
+          iconRight: ir.right,
+          textLeft: tr.left,
+        };
+      })()`);
+      expect(wide, "wide #banner/info-action present").not.toBeNull();
+      expect(wide!.lines, "wide banner stays single line").toBe(1);
+      expect(wide!.iconRight, "icon sits left of text").toBeLessThanOrEqual(wide!.textLeft + 1);
+      expect(
+        Math.abs(wide!.iconCenter - wide!.textCenter),
+        `wide banner icon/text vertical center diff (${wide!.iconCenter} vs ${wide!.textCenter})`,
+      ).toBeLessThanOrEqual(0.5);
+
+      await p.evaluate(`location.hash = "#banner/failure"`);
+      expect(await p.until(`document.querySelector(".banner .icon") !== null && document.querySelector(".banner-text")?.textContent?.includes("Could not save")`), "banner/failure loaded").toBe(true);
+      await nextFrames(p, 2);
+
+      const narrow = await p.evaluate<{ iconCenter: number; firstLineCenter: number; iconRight: number; firstLineLeft: number; iconTop: number; firstLineBottom: number; lines: number; leadBottom: number; actionsTop: number } | null>(`(() => {
+        const banner = document.querySelector(".banner");
+        const parent = banner?.parentElement;
+        const icon = banner?.querySelector(".icon");
+        const text = banner?.querySelector(".banner-text");
+        const lead = banner?.querySelector(".banner-lead");
+        const actions = banner?.querySelector(".banner-actions");
+        if (!banner || !parent || !icon || !text || !lead || !actions) return null;
+        const prev = parent.getAttribute("style");
+        parent.style.width = "190px";
+        try {
+          const ir = icon.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+          const first = rects[0];
+          if (!first) return null;
+          return {
+            iconCenter: ir.top + ir.height / 2,
+            firstLineCenter: first.top + first.height / 2,
+            iconRight: ir.right,
+            firstLineLeft: first.left,
+            iconTop: ir.top,
+            firstLineBottom: first.bottom,
+            lines: rects.length,
+            leadBottom: lead.getBoundingClientRect().bottom,
+            actionsTop: actions.getBoundingClientRect().top,
+          };
+        } finally {
+          if (prev === null) parent.removeAttribute("style");
+          else parent.setAttribute("style", prev);
+        }
+      })()`);
+      expect(narrow, "narrow #banner/failure measured").not.toBeNull();
+      expect(narrow!.lines, `narrow banner wraps (${narrow!.lines} lines)`).toBeGreaterThanOrEqual(2);
+      expect(narrow!.iconRight, "narrow banner icon stays left of first line").toBeLessThanOrEqual(narrow!.firstLineLeft + 1);
+      expect(narrow!.iconTop, "narrow banner icon overlaps first line vertically").toBeLessThan(narrow!.firstLineBottom);
+      expect(narrow!.actionsTop, `narrow banner actions (${narrow!.actionsTop}) wrap underneath lead (${narrow!.leadBottom})`).toBeGreaterThanOrEqual(narrow!.leadBottom - 0.5);
+      expect(
+        Math.abs(narrow!.iconCenter - narrow!.firstLineCenter),
+        `narrow banner icon/line-1 center diff (${narrow!.iconCenter} vs ${narrow!.firstLineCenter})`,
+      ).toBeLessThanOrEqual(0.5);
+    }, 60_000);
   }
 });

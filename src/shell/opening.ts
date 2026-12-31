@@ -621,7 +621,7 @@ export function requestExplicitOpening(
   if (!who) return Promise.resolve(null);
   remember(atom, explicitApp);
   return startAsync(
-    { type: "request-explicit-mode", atomId: atom.id, appId: explicitApp?.id ?? null, mode, ...(waitedMs !== undefined ? { waitedMs } : {}) },
+    { type: "request-explicit-mode", atomId: atom.id, appId: explicitApp?.id ?? null, mode, ...(initialCaret !== undefined ? { caret: initialCaret } : {}), ...(waitedMs !== undefined ? { waitedMs } : {}) },
     "explicit-mode",
     { who, atom, app: explicitApp, back: explicitApp ? backLabelFor(atom, explicitApp, false) : undefined, consent, mode, embedded: true, initialCaret },
     "resolveExplicit",

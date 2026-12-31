@@ -611,8 +611,10 @@ export function Banner({
   };
   return (
     <div class={`banner ${tone}${oneLine ? " one-line" : ""}`} role={tone === "failure" ? "alert" : "status"}>
-      {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
-      <span class="banner-text">{children}</span>
+      <span class="banner-lead">
+        {tone === "failure" ? <AlertIcon /> : <InfoIcon />}
+        <span class="banner-text">{children}</span>
+      </span>
       {(action || secondAction) && (
         <span class="banner-actions">
           {action ? (
