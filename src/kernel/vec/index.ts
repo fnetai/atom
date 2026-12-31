@@ -95,7 +95,12 @@ export interface VecCatchUpSource {
 
 export type CatchUpResult =
   | { readonly ok: true; readonly applied: number; readonly lastSeq: number; readonly hasMore: boolean }
-  | { readonly ok: false; readonly reason: "reload_required" | "oom" | "off"; readonly lastSeq: number; readonly floor: number };
+  | {
+      readonly ok: false;
+      readonly reason: "reload_required" | "oom" | "off" | "dim_mismatch" | "invalid_entry" | "missing_rows";
+      readonly lastSeq: number;
+      readonly floor: number;
+    };
 
 interface SlotRef {
   segIdx: number;
@@ -185,9 +190,16 @@ export class VectorIndex {
   // Per-atom last seen seq (retained after removal until pruned past `floor` so overlapping catch-ups never resurrect deleted rows).
   #atomSeq = new Map<string, number>();
 
-  // Cooperative scan mutation gate: mutations wait while an async scan is yielded between segments.
+  // Monotonic lifecycle epoch bumped on `clear()` and `setState()` so yielded scans never return stale hits.
+  #epoch = 0;
+
+  // Writer-preferring cooperative scan mutation gate: overlapping scans cannot starve writers,
+  // and queued writers run exclusively with zero wakeup race.
   #activeAsyncScans = 0;
-  #mutationWaiters: (() => void)[] = [];
+  #writerActive = false;
+  #pendingWriters = 0;
+  #readerQueue: (() => void)[] = [];
+  #writerQueue: (() => void)[] = [];
 
   constructor(options: VectorIndexOptions) {
     if (!Number.isInteger(options.gen) || options.gen < 0) {
@@ -196,13 +208,21 @@ export class VectorIndex {
     if (!Number.isInteger(options.dim) || options.dim < 1 || options.dim > 4_096) {
       throw new Error("VectorIndex dim must be between 1 and 4096");
     }
+    const segmentRows = options.segmentRows ?? DEFAULT_SEGMENT_ROWS;
+    if (!Number.isInteger(segmentRows) || segmentRows < 1) {
+      throw new Error("VectorIndex segmentRows must be a positive integer");
+    }
+    const yieldEverySegments = options.yieldEverySegments ?? 4;
+    if (!Number.isInteger(yieldEverySegments) || yieldEverySegments < 1) {
+      throw new Error("VectorIndex yieldEverySegments must be a positive integer");
+    }
     this.gen = options.gen;
     this.dim = options.dim;
-    this.segmentRows = Math.max(1, options.segmentRows ?? DEFAULT_SEGMENT_ROWS);
+    this.segmentRows = segmentRows;
     this.maxBytes = options.maxBytes ?? null;
     this.#state = options.initialState ?? "ready";
     this.#scan = options.scan ?? vecScanTs;
-    this.yieldEverySegments = Math.max(1, options.yieldEverySegments ?? 4);
+    this.yieldEverySegments = yieldEverySegments;
     this.#yieldFn = options.yieldFn ?? defaultYield;
   }
 
@@ -215,6 +235,7 @@ export class VectorIndex {
   }
 
   setState(next: VectorIndexState): void {
+    this.#epoch++;
     this.#state = next;
   }
 
@@ -238,22 +259,73 @@ export class VectorIndex {
   }
 
   /**
-   * Acquires the mutation gate so writes wait cleanly while an async scan is yielded between
-   * segments. Returns immediately when no async scan is active.
+   * Acquires the writer-preferring mutation gate exclusively for `fn`, guaranteeing zero
+   * starvation from overlapping `searchAsync` calls and zero wakeup race against new scans.
+   */
+  async runMutation<T>(fn: () => T | Promise<T>): Promise<T> {
+    this.#pendingWriters++;
+    if (this.#activeAsyncScans === 0 && !this.#writerActive) {
+      this.#writerActive = true;
+    } else {
+      await new Promise<void>(resolve => {
+        this.#writerQueue.push(resolve);
+      });
+    }
+    try {
+      return await fn();
+    } finally {
+      this.#pendingWriters--;
+      this.#writerActive = false;
+      this.#drainGate();
+    }
+  }
+
+  /**
+   * Waits until no async scan or exclusive mutation is active. Prefers `runMutation()` for
+   * race-free exclusive writes because another caller may enter before a microtask resumes.
    */
   async waitForMutationGate(): Promise<void> {
-    if (this.#activeAsyncScans === 0) return;
+    if (this.#activeAsyncScans === 0 && !this.#writerActive) return;
+    this.#pendingWriters++;
+    try {
+      await new Promise<void>(resolve => {
+        this.#writerQueue.push(resolve);
+      });
+      this.#writerActive = false;
+    } finally {
+      this.#pendingWriters--;
+      this.#drainGate();
+    }
+  }
+
+  async #acquireReader(): Promise<void> {
+    if (!this.#writerActive && this.#pendingWriters === 0) {
+      this.#activeAsyncScans++;
+      return;
+    }
     await new Promise<void>(resolve => {
-      this.#mutationWaiters.push(resolve);
+      this.#readerQueue.push(resolve);
     });
   }
 
   #releaseScanGate(): void {
     this.#activeAsyncScans--;
-    if (this.#activeAsyncScans === 0 && this.#mutationWaiters.length > 0) {
-      const waiters = this.#mutationWaiters;
-      this.#mutationWaiters = [];
-      for (const resolve of waiters) resolve();
+    this.#drainGate();
+  }
+
+  #drainGate(): void {
+    if (this.#writerActive || this.#activeAsyncScans > 0) return;
+    const nextWriter = this.#writerQueue.shift();
+    if (nextWriter !== undefined) {
+      this.#writerActive = true;
+      nextWriter();
+      return;
+    }
+    if (this.#readerQueue.length > 0) {
+      const readers = this.#readerQueue;
+      this.#readerQueue = [];
+      this.#activeAsyncScans += readers.length;
+      for (const resolve of readers) resolve();
     }
   }
 
@@ -307,23 +379,6 @@ export class VectorIndex {
     return this.#segmentBytes + this.#metaBytes + extraBytes <= this.maxBytes;
   }
 
-  #allocateSegment(): Segment | null {
-    const need = segmentByteSize(this.segmentRows, this.dim);
-    if (!this.#canAllocate(need)) {
-      this.#state = "oom";
-      return null;
-    }
-    try {
-      const seg = makeSegment(this.segmentRows, this.dim);
-      this.#segments.push(seg);
-      this.#segmentBytes += seg.byteSize;
-      return seg;
-    } catch {
-      this.#state = "oom";
-      return null;
-    }
-  }
-
   #tombstoneAtomSlots(atomId: string): void {
     const num = this.#atomToNum.get(atomId);
     if (num === undefined) return;
@@ -348,20 +403,23 @@ export class VectorIndex {
   }
 
   /**
-   * Upserts all chunks of one atom synchronously (call `waitForMutationGate()` first when sharing
-   * with `searchAsync`). Refuses foreign `gen`, wrong `dim`, non-monotonic `seq`, or OOM.
+   * Upserts all chunks of one atom synchronously (call inside `runMutation()` when sharing with
+   * `searchAsync`). Refuses foreign `gen`, wrong `dim`, invalid `chunkIdx`, non-monotonic `seq`,
+   * or OOM without leaving partial state.
    */
   upsertAtom(
     atomId: string,
     gen: number,
     seq: number,
     entries: readonly VectorEntryInput[],
-  ): { ok: true; applied: boolean } | { ok: false; reason: "gen_mismatch" | "dim_mismatch" | "oom" | "off" } {
+  ):
+    | { ok: true; applied: boolean }
+    | { ok: false; reason: "gen_mismatch" | "dim_mismatch" | "invalid_entry" | "oom" | "off" } {
     if (this.#state === "off") return { ok: false, reason: "off" };
     if (this.#state === "oom") return { ok: false, reason: "oom" };
     if (gen !== this.gen) return { ok: false, reason: "gen_mismatch" };
     if (this.#activeAsyncScans > 0) {
-      throw new Error("Cannot mutate VectorIndex while an async scan is active; await waitForMutationGate() first");
+      throw new Error("Cannot mutate VectorIndex while an async scan is active; use runMutation() first");
     }
 
     const prevSeq = this.#atomSeq.get(atomId);
@@ -373,43 +431,62 @@ export class VectorIndex {
       if (e.values.length !== this.dim || !Number.isFinite(e.scale) || e.scale <= 0) {
         return { ok: false, reason: "dim_mismatch" };
       }
+      if (!Number.isInteger(e.chunkIdx) || e.chunkIdx < 0 || e.chunkIdx > 0xffff) {
+        return { ok: false, reason: "invalid_entry" };
+      }
     }
 
-    // Ensure enough segment space exists BEFORE tombstoning old rows on potential OOM.
+    // Account for both new segment bytes and new intern/seq/slot-ref metadata before mutating.
     const needed = entries.length;
-    if (needed > 0) {
-      let freeInTail = 0;
-      if (this.#segments.length > 0) {
-        freeInTail = this.segmentRows - this.#segments[this.#segments.length - 1]!.used;
-      }
-      const extraRows = Math.max(0, needed - freeInTail);
-      const extraSegs = Math.ceil(extraRows / this.segmentRows);
-      const extraBytes = extraSegs * segmentByteSize(this.segmentRows, this.dim) + needed * SLOT_REF_BYTES;
-      if (!this.#canAllocate(extraBytes)) {
+    const oldLen = this.#segments.length;
+    const freeInTail = oldLen > 0 ? this.segmentRows - this.#segments[oldLen - 1]!.used : 0;
+    const extraRows = Math.max(0, needed - freeInTail);
+    const extraSegs = needed > 0 ? Math.ceil(extraRows / this.segmentRows) : 0;
+    const atomEntryBytes = STRING_BASE_BYTES + atomId.length * 2 + MAP_ENTRY_BYTES;
+    const needSeqMeta = !this.#atomSeq.has(atomId);
+    const needInternMeta = needed > 0 && !this.#atomToNum.has(atomId);
+    const extraMetaBytes =
+      (needSeqMeta ? atomEntryBytes : 0) +
+      (needInternMeta ? atomEntryBytes + (this.#freeAtomNums.length === 0 ? 8 : 0) : 0) +
+      needed * SLOT_REF_BYTES;
+    const extraBytes = extraSegs * segmentByteSize(this.segmentRows, this.dim) + extraMetaBytes;
+    if (!this.#canAllocate(extraBytes)) {
+      this.#state = "oom";
+      return { ok: false, reason: "oom" };
+    }
+
+    // Pre-allocate all needed segments BEFORE tombstoning old rows so allocation throws roll back cleanly.
+    const newSegments: Segment[] = [];
+    if (extraSegs > 0) {
+      try {
+        for (let i = 0; i < extraSegs; i++) {
+          newSegments.push(makeSegment(this.segmentRows, this.dim));
+        }
+      } catch {
         this.#state = "oom";
         return { ok: false, reason: "oom" };
       }
+    }
+    for (const seg of newSegments) {
+      this.#segments.push(seg);
+      this.#segmentBytes += seg.byteSize;
     }
 
     this.#tombstoneAtomSlots(atomId);
     this.#setAtomSeq(atomId, seq);
 
-    if (entries.length === 0) {
+    if (needed === 0) {
       return { ok: true, applied: true };
     }
 
     const atomNum = this.#internAtom(atomId);
     const refs: SlotRef[] = [];
+    let writeSegIdx = oldLen === 0 ? 0 : freeInTail > 0 ? oldLen - 1 : oldLen;
     for (const entry of entries) {
-      let segIdx = this.#segments.length - 1;
-      let seg = segIdx >= 0 ? this.#segments[segIdx]! : null;
-      if (seg === null || seg.used >= this.segmentRows) {
-        seg = this.#allocateSegment();
-        if (seg === null) {
-          return { ok: false, reason: "oom" };
-        }
-        segIdx = this.#segments.length - 1;
+      while (this.#segments[writeSegIdx]!.used >= this.segmentRows) {
+        writeSegIdx++;
       }
+      const seg = this.#segments[writeSegIdx]!;
       const slot = seg.used++;
       seg.rows.set(entry.values, slot * this.dim);
       seg.scales[slot] = entry.scale;
@@ -419,7 +496,7 @@ export class VectorIndex {
       seg.kind[slot] = entry.kind === "question" ? 1 : 0;
       seg.live++;
       this.#liveSlots++;
-      refs.push({ segIdx, slot });
+      refs.push({ segIdx: writeSegIdx, slot });
     }
     this.#numSlots.set(atomNum, refs);
     this.#metaBytes += refs.length * SLOT_REF_BYTES;
@@ -431,9 +508,9 @@ export class VectorIndex {
    * Retains `atomSeq` until pruned past `floor` so overlapping catch-ups never resurrect it.
    */
   removeAtom(atomId: string, seq: number): boolean {
-    if (this.#state === "off") return false;
+    if (this.#state === "off" || this.#state === "oom") return false;
     if (this.#activeAsyncScans > 0) {
-      throw new Error("Cannot mutate VectorIndex while an async scan is active; await waitForMutationGate() first");
+      throw new Error("Cannot mutate VectorIndex while an async scan is active; use runMutation() first");
     }
     const prevSeq = this.#atomSeq.get(atomId);
     if (prevSeq !== undefined && seq <= prevSeq) {
@@ -474,8 +551,8 @@ export class VectorIndex {
         return true;
       }
 
+      // Optional compaction skips cleanly without latching `"oom"` when temporary headroom is tight.
       if (!this.#canAllocate(seg.byteSize)) {
-        this.#state = "oom";
         return false;
       }
 
@@ -483,7 +560,6 @@ export class VectorIndex {
       try {
         fresh = makeSegment(this.segmentRows, this.dim);
       } catch {
-        this.#state = "oom";
         return false;
       }
 
@@ -521,6 +597,7 @@ export class VectorIndex {
 
   /** SM12: immediately clears all segments, interned IDs, and state (zero retained memory). */
   clear(): void {
+    this.#epoch++;
     this.#segments = [];
     this.#idTable = [];
     this.#freeAtomNums = [];
@@ -571,6 +648,22 @@ export class VectorIndex {
     return anyAllowed ? masks : null;
   }
 
+  #pushHit(out: VectorHit[], segIdx: number, seg: Segment, slot: number, rawScore: number, queryScale: number): void {
+    const num = seg.atomNum[slot]!;
+    const atomId = this.#idTable[num];
+    if (atomId === null || atomId === undefined) return;
+    out.push({
+      atomId,
+      chunkIdx: seg.chunkIdx[slot]!,
+      kind: seg.kind[slot] === 1 ? "question" : "passage",
+      gen: this.gen,
+      seq: seg.seq[slot]!,
+      score: Math.fround(rawScore * queryScale),
+      segmentIndex: segIdx,
+      slotIndex: slot,
+    });
+  }
+
   #scanOneSegment(
     segIdx: number,
     seg: Segment,
@@ -582,28 +675,41 @@ export class VectorIndex {
     idxBuf: Uint32Array,
   ): VectorHit[] {
     if (seg.used === 0 || seg.live === 0) return [];
+    const probeK = Math.min(seg.live, k + 1);
+    const probeScore = probeK === scoreBuf.length ? scoreBuf : scoreBuf.subarray(0, probeK);
+    const probeIdx = probeK === idxBuf.length ? idxBuf : idxBuf.subarray(0, probeK);
     const rowsView = seg.used === this.segmentRows ? seg.rows : seg.rows.subarray(0, seg.used * this.dim);
     const scalesView = seg.used === this.segmentRows ? seg.scales : seg.scales.subarray(0, seg.used);
     const allowArg = allow === null ? new Uint8Array(0) : allow;
-    const found = this.#scan(rowsView, queryValues, scalesView, allowArg, scoreBuf, idxBuf);
+    const found = this.#scan(rowsView, queryValues, scalesView, allowArg, probeScore, probeIdx);
     if (found <= 0) return [];
 
+    const hasBoundaryTie = found === k + 1 && probeScore[k]! === probeScore[k - 1]!;
+    const emitCount = hasBoundaryTie ? found : Math.min(found, k);
     const out: VectorHit[] = [];
-    for (let i = 0; i < found; i++) {
-      const slot = idxBuf[i]!;
-      const num = seg.atomNum[slot]!;
-      const atomId = this.#idTable[num];
-      if (atomId === null || atomId === undefined) continue;
-      out.push({
-        atomId,
-        chunkIdx: seg.chunkIdx[slot]!,
-        kind: seg.kind[slot] === 1 ? "question" : "passage",
-        gen: this.gen,
-        seq: seg.seq[slot]!,
-        score: Math.fround(scoreBuf[i]! * queryScale),
-        segmentIndex: segIdx,
-        slotIndex: slot,
-      });
+    for (let i = 0; i < emitCount; i++) {
+      this.#pushHit(out, segIdx, seg, probeIdx[i]!, probeScore[i]!, queryScale);
+    }
+
+    // Cross-replica determinism: scanner breaks exact ties by lowest slot index, so when > k
+    // allowed slots share `score[k - 1]`, sweep slots strictly after `probeIdx[k]` so
+    // `compareHits` (`score DESC, atomId ASC, chunkIdx ASC`) never depends on insertion order.
+    if (hasBoundaryTie) {
+      const tieScore = probeScore[k - 1]!;
+      const allowLen = allowArg.length;
+      const dim = this.dim;
+      for (let slot = probeIdx[k]! + 1; slot < seg.used; slot++) {
+        if (allowLen !== 0 && (allowArg[slot >>> 3]! & (1 << (slot & 7))) === 0) continue;
+        let dot = 0;
+        const base = slot * dim;
+        for (let j = 0; j < dim; j++) {
+          dot = (dot + seg.rows[base + j]! * queryValues[j]!) | 0;
+        }
+        const rawScore = Math.fround(dot * seg.scales[slot]!);
+        if (rawScore === tieScore) {
+          this.#pushHit(out, segIdx, seg, slot, rawScore, queryScale);
+        }
+      }
     }
     return out;
   }
@@ -620,7 +726,7 @@ export class VectorIndex {
     allowedAtomIds?: ReadonlySet<string>,
   ): VectorSearchResult {
     if (this.#state !== "ready") return { ok: false, state: this.#state };
-    if (k <= 0 || queryValues.length !== this.dim || !Number.isFinite(queryScale) || queryScale <= 0) {
+    if (k <= 0 || !Number.isInteger(k) || queryValues.length !== this.dim || !Number.isFinite(queryScale) || queryScale <= 0) {
       return { ok: true, hits: [], yieldedCount: 0 };
     }
     if (this.#liveSlots === 0) return { ok: true, hits: [], yieldedCount: 0 };
@@ -628,8 +734,8 @@ export class VectorIndex {
     const masks = this.#buildAllowBitsets(allowedAtomIds);
     if (masks === null) return { ok: true, hits: [], yieldedCount: 0 };
 
-    const scoreBuf = new Float32Array(k);
-    const idxBuf = new Uint32Array(k);
+    const scoreBuf = new Float32Array(k + 1);
+    const idxBuf = new Uint32Array(k + 1);
     const merged: VectorHit[] = [];
 
     for (let segIdx = 0; segIdx < this.#segments.length; segIdx++) {
@@ -642,7 +748,8 @@ export class VectorIndex {
 
   /**
    * Cooperative async top-`k` search that yields between segment batches (`yieldEverySegments`)
-   * while holding the mutation gate so concurrent mutations wait until the whole scan finishes.
+   * while holding the writer-preferring mutation gate. Aborts cleanly if `clear()` or `setState()`
+   * runs while yielded so stale/partial hits are never returned.
    */
   async searchAsync(
     queryValues: Int8Array,
@@ -651,18 +758,22 @@ export class VectorIndex {
     allowedAtomIds?: ReadonlySet<string>,
   ): Promise<VectorSearchResult> {
     if (this.#state !== "ready") return { ok: false, state: this.#state };
-    if (k <= 0 || queryValues.length !== this.dim || !Number.isFinite(queryScale) || queryScale <= 0) {
+    if (k <= 0 || !Number.isInteger(k) || queryValues.length !== this.dim || !Number.isFinite(queryScale) || queryScale <= 0) {
       return { ok: true, hits: [], yieldedCount: 0 };
     }
     if (this.#liveSlots === 0) return { ok: true, hits: [], yieldedCount: 0 };
 
-    this.#activeAsyncScans++;
+    await this.#acquireReader();
     try {
+      if (this.#state !== "ready") return { ok: false, state: this.#state };
+      if (this.#liveSlots === 0) return { ok: true, hits: [], yieldedCount: 0 };
+      const startEpoch = this.#epoch;
+
       const masks = this.#buildAllowBitsets(allowedAtomIds);
       if (masks === null) return { ok: true, hits: [], yieldedCount: 0 };
 
-      const scoreBuf = new Float32Array(k);
-      const idxBuf = new Uint32Array(k);
+      const scoreBuf = new Float32Array(k + 1);
+      const idxBuf = new Uint32Array(k + 1);
       const merged: VectorHit[] = [];
       let yieldedCount = 0;
 
@@ -672,8 +783,12 @@ export class VectorIndex {
         if ((segIdx + 1) % this.yieldEverySegments === 0 && segIdx + 1 < this.#segments.length) {
           yieldedCount++;
           await this.#yieldFn();
+          if (this.#state !== "ready") return { ok: false, state: this.#state };
+          if (this.#epoch !== startEpoch) return { ok: false, state: "loading" };
         }
       }
+      if (this.#state !== "ready") return { ok: false, state: this.#state };
+      if (this.#epoch !== startEpoch) return { ok: false, state: "loading" };
       merged.sort(compareHits);
       return { ok: true, hits: merged.slice(0, k), yieldedCount };
     } finally {
@@ -681,35 +796,59 @@ export class VectorIndex {
     }
   }
 
+  #checkCatchUpState(startEpoch: number, floor: number): Extract<CatchUpResult, { ok: false }> | null {
+    const state = this.#state;
+    if (state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor };
+    if (state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor };
+    if (this.#epoch !== startEpoch) return { ok: false, reason: "reload_required", lastSeq: this.#lastSeq, floor };
+    return null;
+  }
+
   /**
    * SM10: bounded replica catch-up against `vec_state` (no timers, `DI14`).
    * - If `lastSeq < floor`, flips state to `"behind"` and returns `reload_required`.
-   * - Otherwise reads up to `limit` ascending `vec_state` changes (`seq > lastSeq`) and applies
-   *   `removeAtom` (`rows === 0`) or `upsertAtom` (`rows > 0`).
+   * - Otherwise reads up to `limit` ascending `vec_state` changes (`seq > lastSeq`), sorts
+   *   deduplicated atoms by ascending `seq`, and applies under `runMutation()` without ever
+   *   advancing `#lastSeq` past a failed or missing row.
    */
   async catchUp(source: VecCatchUpSource, limit: number = DEFAULT_CATCHUP_LIMIT): Promise<CatchUpResult> {
     if (this.#state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor: 0 };
     if (this.#state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor: 0 };
+    const startEpoch = this.#epoch;
 
-    await this.waitForMutationGate();
     const floor = await source.floor();
+    const afterFloor = this.#checkCatchUpState(startEpoch, floor);
+    if (afterFloor !== null) return afterFloor;
     if (this.#lastSeq < floor) {
+      this.#epoch++;
       this.#state = "behind";
       return { ok: false, reason: "reload_required", lastSeq: this.#lastSeq, floor };
     }
 
     const currentSeq = await source.currentSeq();
+    const afterCur = this.#checkCatchUpState(startEpoch, floor);
+    if (afterCur !== null) return afterCur;
     if (this.#lastSeq >= currentSeq) {
-      this.#pruneRemovedSeqs(floor);
-      return { ok: true, applied: 0, lastSeq: this.#lastSeq, hasMore: false };
+      return this.runMutation(() => {
+        const inside = this.#checkCatchUpState(startEpoch, floor);
+        if (inside !== null) return inside;
+        this.#pruneRemovedSeqs(floor);
+        if (this.#state === "behind") {
+          this.#epoch++;
+          this.#state = "ready";
+        }
+        return { ok: true, applied: 0, lastSeq: this.#lastSeq, hasMore: false };
+      });
     }
 
     const changes = await source.readStateSince(this.#lastSeq, Math.max(1, limit));
+    const afterChanges = this.#checkCatchUpState(startEpoch, floor);
+    if (afterChanges !== null) return afterChanges;
     if (changes.length === 0) {
       return { ok: true, applied: 0, lastSeq: this.#lastSeq, hasMore: false };
     }
 
-    // Keep only the highest seq per atomId in this batch.
+    // Keep only the highest seq per atomId in this batch, then apply strictly in ascending seq order.
     const latest = new Map<string, VecStateChange>();
     let maxSeqInBatch = this.#lastSeq;
     for (const c of changes) {
@@ -717,9 +856,10 @@ export class VectorIndex {
       const prev = latest.get(c.atomId);
       if (prev === undefined || c.seq > prev.seq) latest.set(c.atomId, c);
     }
+    const ordered = [...latest.values()].sort((a, b) => a.seq - b.seq);
 
     const toFetch: string[] = [];
-    for (const c of latest.values()) {
+    for (const c of ordered) {
       if (c.rows > 0 && c.gen === this.gen) {
         const prevSeq = this.#atomSeq.get(c.atomId);
         if (prevSeq === undefined || c.seq > prevSeq) toFetch.push(c.atomId);
@@ -727,28 +867,40 @@ export class VectorIndex {
     }
     const fetched = toFetch.length > 0 ? await source.readAtomRows(toFetch, this.gen) : new Map<string, readonly VectorEntryInput[]>();
 
-    await this.waitForMutationGate();
-    let applied = 0;
-    for (const c of latest.values()) {
-      if (c.rows === 0 || c.gen !== this.gen) {
-        if (this.removeAtom(c.atomId, c.seq)) applied++;
-        continue;
-      }
-      const rows = fetched.get(c.atomId) ?? [];
-      const res = this.upsertAtom(c.atomId, c.gen, c.seq, rows);
-      if (!res.ok) {
-        if (res.reason === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor };
-        continue;
-      }
-      if (res.applied) applied++;
-    }
-    if (maxSeqInBatch > this.#lastSeq) this.#lastSeq = maxSeqInBatch;
-    this.#pruneRemovedSeqs(floor);
+    return this.runMutation(() => {
+      const inside = this.#checkCatchUpState(startEpoch, floor);
+      if (inside !== null) return inside;
 
-    const hasMore = this.#lastSeq < currentSeq;
-    if (!hasMore && this.#state === "behind") {
-      this.#state = "ready";
-    }
-    return { ok: true, applied, lastSeq: this.#lastSeq, hasMore };
+      let applied = 0;
+      for (const c of ordered) {
+        if (c.rows === 0 || c.gen !== this.gen) {
+          if (this.removeAtom(c.atomId, c.seq)) applied++;
+          continue;
+        }
+        const prevSeq = this.#atomSeq.get(c.atomId);
+        if (prevSeq !== undefined && c.seq <= prevSeq) {
+          continue;
+        }
+        // Never treat a missing entry from a partial `readAtomRows` response as a deletion.
+        if (!fetched.has(c.atomId)) {
+          return { ok: false, reason: "missing_rows", lastSeq: this.#lastSeq, floor };
+        }
+        const res = this.upsertAtom(c.atomId, c.gen, c.seq, fetched.get(c.atomId)!);
+        if (!res.ok) {
+          const reason = res.reason === "gen_mismatch" ? "dim_mismatch" : res.reason;
+          return { ok: false, reason, lastSeq: this.#lastSeq, floor };
+        }
+        if (res.applied) applied++;
+      }
+      if (maxSeqInBatch > this.#lastSeq) this.#lastSeq = maxSeqInBatch;
+      this.#pruneRemovedSeqs(floor);
+
+      const hasMore = this.#lastSeq < currentSeq;
+      if (!hasMore && this.#state === "behind") {
+        this.#epoch++;
+        this.#state = "ready";
+      }
+      return { ok: true, applied, lastSeq: this.#lastSeq, hasMore };
+    });
   }
 }
