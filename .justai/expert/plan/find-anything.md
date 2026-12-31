@@ -223,18 +223,19 @@ bit mask, and matched TypeScript results and scores identically across all 12 ca
   sparse PPR `8.61 ms` (`27,538` visited). Step **d** ships bounded BFS first; PageRank stays in
   reserve until it shows a measured gain.
 
-### 3.4 Disk and RAM budget (estimated, `Int8`, avg ~2.5 rows/atom)
+### 3.4 Disk and RAM budget (SQLite `dbstat` measured, `Int8`, avg ~2.5 rows/atom)
 
-| Atoms | Off (`DI14`) | On @ `768-d Int8` (`772 B/vec`) | On @ `1024-d Int8` (`1,028 B/vec`) |
+| Atoms | Off (`DI14`) | On @ `768-d Int8` (`1,114 B/row` DB) | On @ `1024-d Int8` (`1,460 B/row` DB) |
 | --- | --- | --- | --- |
 | **0** | `0` disk / `0` RAM / `0` timers | `0` | `0` |
-| **1,000** (~2,500 rows) | `0` | ~`2.0 MiB` DB / ~`1.9 MiB` RAM | ~`3.3 MiB` DB / ~`2.5 MiB` RAM |
-| **100,000** (~250,000 rows) | `0` | ~`210 MiB` DB / ~`185 MiB` RAM | ~`327 MiB` DB / ~`250 MiB` RAM |
+| **1,000** (~2,500 rows) | `0` | ~`2.66 MiB` DB / ~`1.9 MiB` RAM | ~`3.48 MiB` DB / ~`2.5 MiB` RAM |
+| **100,000** (~250,000 rows) | `0` | ~`266 MiB` DB / ~`185 MiB` RAM | ~`348 MiB` DB / ~`250 MiB` RAM |
 
-*(Estimated from measured `1.31 MiB` per 1,000 `1024-d Int8` rows on a normal `ROWID` table, before
-`input_hash`, `content_hash`, and index overhead; RAM holds dense matrices with `deleted` bitset.
-Cold load of 250k × 768-d rows is ~200–300 ms from SQLite on M4 Max — loaded asynchronously in
-slices of `<= 5,000` rows.)*
+*(DB figures come from SQLite `dbstat` measurements on 4 KiB pages incl. all indexes, `vec_state`,
+and `vec_queue`; raw vector payloads alone are ~`2.0`/`3.3 MiB` per 1,000 atoms and
+`210`/`327 MiB` per 100,000. RAM holds dense matrices with `deleted` bitset. Cold load of 250k ×
+768-d rows is ~200–300 ms from SQLite on M4 Max — loaded asynchronously in keyset slices of
+`<= 2,000` rows on SQLite and `<= 5,000` rows on PostgreSQL.)*
 
 ---
 
@@ -276,22 +277,23 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
     500-link save. Pending rows wake only when who last wrote the note's text may `atom.get` the
     new atom AND (`newAtom` shares the note's parent OR maker may update the note).
 
-### 4.2 Format 19 (step e — vectors and queue)
+### 4.2 Format 19 (step e — vectors and queue; Format 18 is reserved for `d3a` link writes)
 
 - **`atom_vec` (SQLite normal `ROWID`, `STRICT`; PG plain table, `COLLATE "C"`, `bytea`):**
-  `(atom_id, chunk_no)` PK, `gen`, `kind` (`'passage' | 'question'`), `path_key`, `start_u16`,
+  `(atom_id, chunk_no)` PK, `gen`, `kind` (`'passage' | 'question'`), `path_key` (`SR4` field path
+  key, not folder path), `start_u16`,
   `end_u16`, `heading_u16` (UTF-16 offset **hints** only — never rewritten when earlier passages
   shift; fallback cuts live text once — measured **`71.4 ms`** worst-case for 100 × 64 KiB notes),
   `vec` (`blob` / `bytea`, `dim + 4` B), **`content_hash`** (passage body text only),
   **`input_hash`** (exact embedded input incl. title/heading; moving a note leaves it unchanged,
-  renaming changes it and re-embeds all passages — 90 passages ≈ `1.1 s`).
+  renaming changes it and re-embeds all passages — 90 passages ≈ `1.4 s` on `nomic-embed-text` / `4.7 s` on `qwen3-embedding:0.6b` per §3.1).
   Indexes: **`atom_vec_ix_gen (gen, atom_id, chunk_no)`** for bounded old-gen drains and keyset
   first-load slices, and unique **`atom_vec_ix_input (atom_id, kind, input_hash)`** across all rows
   for the atom (no `gen` column; lets duplicate passages share one row and keeps a 1-line edit to
-  **1 row**). When `gen` advances or a changed cutter shifts `chunk_no` for the same input, the
-  writer **deletes the atom's old-gen rows (and any stale row whose `chunk_no` or `input_hash`
-  changed) and inserts the new set in the same transaction** (one atom at a time), leaving zero
-  doubled rows and avoiding both PK and `input_hash` collisions.
+  **1 row**). When `gen` advances, a note shrinks, or a changed cutter shifts `chunk_no`/`kind` for
+  the same input, the writer **deletes any stale row not matching the new set (old `gen`, removed,
+  or changed `chunk_no`/`kind`/`input_hash`) and inserts the new set in the same transaction** (one
+  atom at a time), leaving zero doubled rows and avoiding both PK and `input_hash` collisions.
   Measured SQLite `dbstat` (4 KiB pages, incl. all indexes + `vec_state` + `vec_queue`):
   **`1,114 B/row`** (`768-d`) and **`1,460 B/row`** (`1024-d`, 3 rows/page, zero overflow).
   **Aligns to `SR4`/`FL9`'s `64 KiB` per-atom text ceiling** and indexes only atoms with text
@@ -302,7 +304,7 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   (replicas behind `vec_floor` reload). Subtree deletes bump `vec_seq` in **one statement**
   (`row_number()`). Replicas catch up bounded before each scan (no timer); RAM slots carry `seq`,
   dropping hits whose stored `seq` differs. First load uses keyset slices over `atom_vec_ix_gen`
-  (**`<= 2,000` rows on SQLite** — measured `0.77 ms` on M4 Max — and **`5,000` rows on PG**
+  (**`<= 2,000` rows on SQLite** — measured `0.77 ms` on M4 Max — and **`<= 5,000` rows on PG**
   outside `STORE_WRITE_LOCK`).
 - **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite; PG plain table):**
   `(atom_id PK, updated_at, token, attempts, retry_at)`, index **`(updated_at desc, atom_id)`**.
@@ -319,8 +321,8 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   sure_mid, calibrated }`. Compare `probe_vec` by **cosine similarity** (`< 0.99` triggers rebuild,
   tolerating 1-bit GPU/Ollama rounding differences). Keys live in **Vault** or origin-bound `CL16`
   `*_FILE` start settings. *(Settings note: with Ollama, cloud-tagged models are forwarded by the
-  local server to an outside service; Settings must query `/api/show` and check `remote_host` before
-  claiming a model stays in this avioos.)*
+  local server to an outside service; Settings must query `/api/show` and check `remote_host` /
+  `remote_model` before claiming a model stays in this avioos.)*
 - **No lock across model calls:** embed first, then open one `kernel.reading` snapshot for words,
   catch-up, scan, live `content_hash`, permissions, and `related`.
 - **Two-road filter:** narrow road whenever caller's places hold `<= 20,000` atoms (counted as
@@ -362,7 +364,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d4** | `SR5`-style sweep | |
 | **d5** | `backlinks` & `related` HTTP + MCP | |
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **d7** (clickable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is tracked below |
-| **e** | Pluggable embedder config (local/Unix/private-HTTP `A47`/remote HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, single-filler `vec_queue` + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`, format 19), two-road scan + live `content_hash` + `input_hash` | Off by default (`DI14`); bounded batch drain; dedicated `CL` lease rule |
+| **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash` | Off by default (`DI14`); bounded batch drain; no extra `CL` lease lock |
 | **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model; future door open for agents/flows to propose `queries:` |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |
 
