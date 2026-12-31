@@ -234,24 +234,28 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
 
 ### 4.1 Format 17 (step d — links and relations)
 
-- **`atom_edge` (`STRICT, WITHOUT ROWID` on SQLite):**
-  `from_id`, `kind` (`'link' | 'ref' | 'trigger'`), `anchor_key` (folded name `<= 255` bytes;
-  empty for `'ref'`/`'trigger'`), `to_id`, `weight > 0`.
-  - PK: **`(from_id, kind, anchor_key, to_id)`** (allows one note holding both `[[Plan]]` and
-    `[[Roadmap]]` pointing at one renamed target!).
-  - Index: **`atom_edge_ix_to (to_id, kind, from_id, anchor_key)`**.
-  - `check (from_id != to_id)`; for `'link'`, one `to_id` per `(from_id, anchor_key)`.
-  - `parent` is read straight from `atom.parent_id`.
-- **`atom_link_pending` (`STRICT, WITHOUT ROWID` on SQLite):**
-  `(from_id, key)` PK, index **`atom_link_pending_ix_key (key, from_id)`**.
-- **Existing notes:** Format 17 creates empty tables; a resumable `SR5`-style sweep (`1,000`
-  atoms/tx, parser fingerprint in `store`, using each note's `updated_by`) fills them, and also runs
-  after snapshot imports (`links` loaded before parsing).
-- **Waking & deletion:** deleting a target demotes incoming `'link'` rows back to
-  `atom_link_pending(from_id, anchor_key)` in-tx so Bin restore or recreating the name wakes them.
-  Pending rows wake only when `updated_by` may `atom.get` the new atom AND (`newAtom` lies in the
-  note's folder OR its maker may update the note), capped at `200` per write (rest in background
-  batches) and `64` candidates per name (more is ambiguous).
+- **`atom_edge`:** PK **`(from_id, kind, anchor_key, to_id)`**, index
+    **`atom_edge_ix_to (to_id, kind, from_id, anchor_key)`** (`link` = `[[Name]]`,
+    `[[Name|Display]]`, Markdown links; `ref` = `ref: true` paths; `trigger` = trigger target/type;
+    `parent` read straight from `atom.parent_id`).
+- **`atom_link_pending`:** `(from_id, key)` PK, index `(key, from_id)`.
+- **`link_wake`:** `(key, atom_id, by, after_from_id)` durable cursor for pending link wakes
+    beyond the 200 examined per write.
+- **Bin incoming anchors:** `(bin_id, from_id, key, to_id)` so restoring a renamed target
+    restores links whose pending row still waits (`GR2`).
+- **Snapshot export/import (`ST8`):** atoms first, then `links` (only when both ends are in the
+    stream, hash-covered; import validates and never fails on a bad link; sweep keeps them).
+- **Existing notes:** Format 17 creates empty tables; resumable `SR5`-style sweep (`1,000`
+    atoms/tx, bounded by link count too, parser fingerprint in `store`, using who last wrote the
+    note's text) fills them.
+- **Delete / kept-out:** outgoing edges deleted first, then incoming `'link'` rows demoted to
+    `atom_link_pending` in-tx (measured on SQLite: `141 ms` for 100k incoming, `602 ms` for a 100k
+    subtree).
+- **Waking & ambiguity:** look up note's parent and writer's dir directly first; only writer-
+    visible atoms count toward `64` candidates (after `<= 2,000` closed answers). Examine at most
+    `200` waiting rows per write (`link_wake` cursor for the rest); at most `2,000` candidates per
+    500-link save. Pending rows wake only when who last wrote the note's text may `atom.get` the
+    new atom AND (`newAtom` shares the note's parent OR maker may update the note).
 
 ### 4.2 Later format (step e — vectors and queue)
 
@@ -263,13 +267,15 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   **Aligns to `SR4`/`FL9`'s `64 KiB` per-atom text ceiling** so words and meaning index one
   consistent set (raising asynchronously past `64 KiB` is a separate future change once measured).
 - **`vec_state` (`STRICT, WITHOUT ROWID` on SQLite):**
-  `(atom_id PK, seq, gen, rows)` with **`store['vec_seq']`** incremented under `STORE_WRITE_LOCK`.
-  Replicas catch up bounded before each scan (no timer); RAM slots carry `seq`, dropping hits whose
-  stored `seq` differs (catching moved `chunk_idx`).
+  `(atom_id PK, seq, gen, rows)` with **`store['vec_seq']`** incremented under `STORE_WRITE_LOCK`,
+  a **unique index on `seq`**, and pruning up to **`store['vec_floor']`** (replicas behind
+  `vec_floor` reload). Replicas catch up bounded before each scan (no timer); RAM slots carry `seq`,
+  dropping hits whose stored `seq` differs (catching moved `chunk_idx`).
 - **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite):**
-  `(atom_id PK, updated_at, token)`, index **`(updated_at desc, atom_id)`**. Write deletes by
-  `(atom_id, token)` so concurrent fillers are harmless; single active filler uses a dedicated `CL`
-  lease rule (database clock, one expiry timer only when non-empty).
+  `(atom_id PK, updated_at, token)`, index **`(updated_at desc, atom_id)`**. Quiet time **`5 s`**
+  (tunable in step `e`); filler batch deadline. Write deletes by `(atom_id, token)` so concurrent
+  fillers are harmless; single active filler uses a dedicated `CL` lease rule (database clock, one
+  expiry timer only when non-empty).
 - **Model state:** `store['vec_gen']` lives on its own (monotonically increasing, never cleared).
   `store['vec_model']` holds `{ model_id, dim, quant, prefix_id, digest, probe_vec, sure_high,
   sure_mid, calibrated }`. Compare `probe_vec` by **cosine similarity** (`< 0.99` triggers rebuild,
@@ -277,11 +283,13 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   `*_FILE` start settings.
 - **No lock across model calls:** embed first, then open one `kernel.reading` snapshot for words,
   catch-up, scan, live `content_hash`, permissions, and `related`.
-- **Two-road filter:** narrow road whenever caller's places hold `<= 20,000` atoms (closed folder
-  counts once); wide road checks up to `1,000` candidates and `SR16`'s `100` docs / `2 MiB` (plus
-  `LIST_LOOK_AT_MOST = 2,000` closed answers), then `more: true`.
+- **Two-road filter:** narrow road whenever caller's places hold `<= 20,000` atoms (counted as
+  `SR11` does, including closed folders via cheap range count; passes those places' slots and
+  checks rights on hits only within `2,000`); wide road checks up to `1,000` candidates and
+  `SR16`'s `100` docs / `2 MiB` (plus `LIST_LOOK_AT_MOST = 2,000` closed answers), then `more: true`.
 - **Fair turns:** alternate across people, person's question before their agents', `4` in flight,
-  waiting inside `5 s`, per-person wait cap, filler gets a batch at least every few seconds.
+  waiting inside `5 s`, at most **`8` waiting per person** (tunable in step `e`), filler gets a
+  batch at least every few seconds.
 
 ---
 
