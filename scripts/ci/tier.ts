@@ -220,7 +220,7 @@ export function changedFilesInMergeGroup(cwd: string = DEFAULT_ROOT): string[] |
   return files.length > 0 ? files : null;
 }
 
-/** RT6: changed and untracked paths on a local developer branch relative to its base (`origin/main` or `main`). */
+/** RT6: changed and untracked paths on a local developer branch relative to its base (`origin/main` or `main`). Throws if git fails so callers fail closed. */
 export function changedFilesLocally(cwd: string = DEFAULT_ROOT, baseRef?: string): string[] {
   if (baseRef !== undefined && (baseRef.trim() === "" || baseRef.startsWith("-"))) {
     throw new Error(`Invalid base ref: ${baseRef}`);
@@ -234,21 +234,26 @@ export function changedFilesLocally(cwd: string = DEFAULT_ROOT, baseRef?: string
       break;
     }
   }
+  if (mergeBase === null && baseRef !== undefined) {
+    throw new Error(`git merge-base HEAD ${baseRef} failed`);
+  }
   const files = new Set<string>();
   if (mergeBase !== null) {
     const diff = runGit(["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", mergeBase, "--"], cwd);
-    if (diff.exitCode === 0) {
-      for (const line of diff.stdout.split("\0")) {
-        if (line !== "") files.add(line);
-      }
+    if (diff.exitCode !== 0) {
+      throw new Error(`git diff --no-renames --name-only ${mergeBase} failed (exit ${diff.exitCode}): ${diff.stderr.trim()}`);
+    }
+    for (const line of diff.stdout.split("\0")) {
+      if (line !== "") files.add(line);
     }
   }
   const untracked = runGit(["-c", "core.quotePath=false", "ls-files", "-z", "--others", "--exclude-standard"], cwd);
-  if (untracked.exitCode === 0) {
-    for (const line of untracked.stdout.split("\0")) {
-      const trimmed = line.trim();
-      if (trimmed !== "") files.add(trimmed);
-    }
+  if (untracked.exitCode !== 0) {
+    throw new Error(`git ls-files --others failed (exit ${untracked.exitCode}): ${untracked.stderr.trim()}`);
+  }
+  for (const line of untracked.stdout.split("\0")) {
+    const trimmed = line.trim();
+    if (trimmed !== "") files.add(trimmed);
   }
   return [...files].sort();
 }

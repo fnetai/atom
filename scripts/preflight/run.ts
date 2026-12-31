@@ -509,7 +509,12 @@ async function main(): Promise<void> {
   let shortFiles: string[] | undefined;
   const hasTestOs = opts.oses.some(os => os !== "windows");
   if (!opts.full && !opts.pg && !opts.cluster && hasTestOs && pinBaseRef !== null) {
-    const changed = changedFilesLocally(REPO_ROOT, pinBaseRef);
+    let changed: string[] | null = null;
+    try {
+      changed = changedFilesLocally(REPO_ROOT, pinBaseRef);
+    } catch (err) {
+      process.stderr.write(`[preflight] could not list changed files (${err instanceof Error ? err.message : String(err)}); running full suite\n`);
+    }
     const realRoot = realpathSync(REPO_ROOT);
     const isSafeExistingTest = (f: string): boolean => {
       if (!isTestOnlyPath(f) || f.includes(",")) return false;
@@ -523,7 +528,7 @@ async function main(): Promise<void> {
         return false;
       }
     };
-    if (changed.length > 0 && changed.every(isSafeExistingTest)) {
+    if (changed !== null && changed.length > 0 && changed.every(isSafeExistingTest)) {
       shortFiles = [...new Set(changed)].sort();
       process.stderr.write(`[preflight] short form (test-only): ${shortFiles.join(", ")} (+ scripts/ci/hygiene.test.ts, typecheck; pass --full for full suite)\n`);
     }

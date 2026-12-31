@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
   changedFilesInMergeGroup,
+  changedFilesLocally,
   discoverFormats,
   DOC_TEST_FILES,
   formatGithubOutputs,
@@ -258,6 +259,28 @@ describe("RT2, RT12: scripts/ci/tier.ts", () => {
       "package.json",
     ]) {
       expect(isTestOnlyPath(bad), bad).toBe(false);
+    }
+  });
+
+  test("changedFilesLocally fails closed when explicit base ref cannot be resolved instead of returning only untracked files", () => {
+    const repo = mkdtempSync(join(tmpdir(), "atom-local-diff-"));
+    const git = (args: string[]) => {
+      const res = Bun.spawnSync(["git", ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+      if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString()}`);
+      return res.stdout.toString().trim();
+    };
+    try {
+      git(["init", "-b", "main"]);
+      git(["config", "user.email", "test@example.com"]);
+      git(["config", "user.name", "Test"]);
+      writeFileSync(join(repo, "app.ts"), "export const a = 1;\n");
+      git(["add", "app.ts"]);
+      git(["commit", "-m", "init"]);
+      writeFileSync(join(repo, "new.test.ts"), "export {};\n");
+      expect(() => changedFilesLocally(repo, "nonexistent-ref")).toThrow(/merge-base/);
+      expect(changedFilesLocally(repo, "main")).toEqual(["new.test.ts"]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 

@@ -52,7 +52,7 @@ jobs:
         if: steps.due.outputs.due == 'true'
         run: |
           set -euo pipefail
-          BASE="$(node -p "require('./package.json').version || '0.1.0'" 2>/dev/null || echo '0.1.0')"
+          BASE="$(jq -r '.version // "0.1.0"' package.json 2>/dev/null || echo '0.1.0')"
           BASE="${BASE%%-*}"
           if ! [[ "${BASE}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid base version in package.json: ${BASE}" >&2

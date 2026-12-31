@@ -884,9 +884,9 @@ export function tryReadJunitFailedTests(
   }
 }
 
-/** Detects Bun's top-level/unhandled error summary line (e.g. `1 error`), which is not a normal failed test. */
+/** Detects Bun's top-level/unhandled error summary line (e.g. `1 error`, `2 errors`), which is not a normal failed test. */
 export function hasUnhandledErrorSummary(combinedOutput: string): boolean {
-  return /^\s*[1-9]\d*\s+error\s*$/m.test(Bun.stripANSI(combinedOutput));
+  return /^\s*[1-9]\d*\s+errors?\s*$/m.test(Bun.stripANSI(combinedOutput));
 }
 
 /**

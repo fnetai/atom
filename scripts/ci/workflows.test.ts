@@ -256,7 +256,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(hasRepoContext).toBe(true);
   });
 
-  test("RT3, RT12: unsteady-test job checks out nothing, runs only on merge_group, has minimal permissions, and avoids shell interpolation", () => {
+  test("RT3, RT12: unsteady-test job checks out nothing, runs only on merge_group, uses jq (no node), and safely sanitizes hostile reports", () => {
     const { parsed } = readWorkflow("test.yml");
     const unsteady = parsed.jobs?.["unsteady-test"];
     expect(unsteady).toBeDefined();
@@ -265,15 +265,85 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       "always() && !cancelled() && github.event_name == 'merge_group' && needs.full.result != 'skipped'",
     );
     expect((unsteady?.steps ?? []).some(s => s.uses?.startsWith("actions/checkout@"))).toBe(false);
-    expect(allStepRuns(unsteady)).not.toContain("${{");
-    expect(allStepRuns(unsteady)).toContain("--body-file");
-    expect(allStepRuns(unsteady)).toContain("unsteady-test");
-    expect(allStepRuns(unsteady)).toContain("ALLOWED_OS");
-    expect(allStepRuns(unsteady)).toContain("MAX_BODY");
-    expect(allStepRuns(unsteady)).toContain("runUrl");
-    expect(allStepRuns(unsteady)).toContain("```text");
+    const runs = allStepRuns(unsteady);
+    expect(runs).not.toContain("${{");
+    expect(runs).not.toContain("node -e");
+    expect(runs).not.toContain("node -p");
+    expect(runs).toContain("jq -r");
+    expect(runs).toContain("--body-file");
+    expect(runs).toContain("unsteady-test");
+    expect(runs).toContain("RUN_URL");
+    expect(runs).toContain("```text");
     const dlStep = (unsteady?.steps ?? []).find(s => s.uses?.startsWith("actions/download-artifact@"));
     expect(dlStep?.["continue-on-error"]).toBeUndefined();
+    expect(allStepRuns(readWorkflow("dev-release.yml").parsed.jobs?.build)).not.toContain("node -p");
+
+    // Extract the exact JQ_FILTER from test.yml and exercise it against valid + hostile JSON.
+    const filterMatch = /JQ_FILTER='([\s\S]*?)'/.exec(runs);
+    expect(filterMatch).not.toBeNull();
+    const jqFilter = filterMatch![1]!;
+
+    const jqBin = Bun.which("jq");
+    if (jqBin === null) {
+      console.log("SKIP: jq not installed; skipping unsteady-test JQ_FILTER runtime test");
+      return;
+    }
+
+    const runJq = (payload: unknown): string => {
+      const res = Bun.spawnSync([jqBin, "-r", jqFilter], {
+        stdin: new TextEncoder().encode(JSON.stringify(payload)),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(res.exitCode).toBe(0);
+      return new TextDecoder().decode(res.stdout).trim();
+    };
+
+    // Valid report with format number.
+    const good = runJq({
+      os: "macos-26",
+      entries: [{ file: "src/kernel/kernel.test.ts", format: 12, tests: ["handles upgrade"] }],
+    });
+    expect(good).toBe("- macos-26 — src/kernel/kernel.test.ts (format 12): handles upgrade");
+
+    // Wrong os -> rejected completely.
+    expect(runJq({ os: "evil-os", entries: [{ file: "src/a.test.ts", tests: ["t"] }] })).toBe("");
+    expect(runJq({ os: ["linux"], entries: [{ file: "src/a.test.ts", tests: ["t"] }] })).toBe("");
+
+    // Hostile entries: backticks, @mentions, newlines, control chars, HTML, bad paths, non-string file/tests, bad format, >3 entries.
+    const hostile = runJq({
+      os: "linux",
+      entries: [
+        { file: 123, tests: ["nope"] },
+        { file: "../escape.test.ts", tests: ["nope"] },
+        { file: "src/a.test.ts", format: -1, tests: ["bad`tick\n@org/team <script>\x07ok", 42, null] },
+        { file: "src/b.test.ts", tests: ["dropped-4th-entry"] },
+      ],
+    });
+    expect(hostile).toBe("- linux — src/a.test.ts: bad tick org/team script ok");
+    expect(hostile).not.toContain("`");
+    expect(hostile).not.toContain("@");
+    expect(hostile).not.toContain("<");
+    expect(hostile).not.toContain(">");
+    expect(hostile).not.toContain("dropped-4th-entry");
+    expect(hostile.split("\n")).toHaveLength(1);
+
+    // Absolute, Windows-drive, and dash-prefixed paths are rejected without crashing jq.
+    expect(
+      runJq({
+        os: "macos",
+        entries: [
+          { file: "/etc/passwd", tests: ["nope"] },
+          { file: "C:\\win\\a.test.ts", tests: ["nope"] },
+          { file: "-dash.test.ts", tests: ["nope"] },
+        ],
+      }),
+    ).toBe("");
+
+    // Empty/non-string tests list -> safe placeholder.
+    expect(runJq({ os: "linux", entries: [{ file: "src/c.test.ts", format: 1.5, tests: [123] }] })).toBe(
+      "- linux — src/c.test.ts: (unknown test)",
+    );
   });
 
   test("RT7: test.yml dev-release caller job and dev-release.yml reusable workflow boundaries", () => {

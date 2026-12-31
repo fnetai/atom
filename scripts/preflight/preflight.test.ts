@@ -825,11 +825,13 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(canRetryFailedUnit(1, { ok: true, total: 1, failed: [] }, "", 0, root).ok).toBe(false);
     expect(() => parseJunitFailedTests("<testsuite>")).toThrow();
 
-    // Top-level/unhandled errors (even with ANSI escapes) are refused; unrelated log text is ignored.
+    // Top-level/unhandled errors (singular & plural, even with ANSI escapes) are refused; unrelated log text is ignored.
     expect(hasUnhandledErrorSummary("0 pass\n1 fail\n1 error\n")).toBe(true);
-    expect(hasUnhandledErrorSummary("0 pass\n1 fail\n\x1b[31m1 error\x1b[0m\n")).toBe(true);
+    expect(hasUnhandledErrorSummary("0 pass\n3 fail\n2 errors\n")).toBe(true);
+    expect(hasUnhandledErrorSummary("0 pass\n1 fail\n\x1b[31m2 errors\x1b[0m\n")).toBe(true);
     expect(hasUnhandledErrorSummary("1 error logged during test\n1 pass\n1 fail\n")).toBe(false);
     expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "0 pass\n1 fail\n1 error\n", 1, root).ok).toBe(false);
+    expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "0 pass\n3 fail\n2 errors\n", 1, root).ok).toBe(false);
     const unhandledXml = okXml.replace('name="flakes"', 'name="(unhandled exception)"');
     expect(canRetryFailedUnit(1, { ok: true, ...parseJunitFailedTests(unhandledXml) }, "1 fail", 1, root).ok).toBe(false);
 
