@@ -1949,7 +1949,7 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = true;
     }
     this.#unindexBelow(ws, row.path, lower, upper);
-    // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for permanently deleted atoms in the same transaction.
+    // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for going atoms (permanent delete or move to Bin) in the same transaction.
     const gone = `select id from atom where path = ?1 or (path >= ?2 and path < ?3)`;
     this.#db.query(`delete from link_wake where atom_id in (${gone})`).run(row.path, lower, upper);
     this.#db.query(`delete from atom_edge where from_id in (${gone}) or to_id in (${gone})`).run(row.path, lower, upper);

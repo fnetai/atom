@@ -2988,7 +2988,7 @@ export class PostgresKernel implements Kernel {
       DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}) RETURNING id
     `;
     if (removedRows.length > 0) {
-      // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for permanently deleted atoms in the same transaction.
+      // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for going atoms (permanent delete or move to Bin) in the same transaction.
       for (let i = 0; i < removedRows.length; i += 1000) {
         const ids = removedRows.slice(i, i + 1000).map(r => r.id);
         const arr = pg.array(ids, "TEXT");

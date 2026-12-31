@@ -415,7 +415,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
@@ -1541,7 +1541,7 @@ try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
@@ -1799,8 +1799,8 @@ try {
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
         await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
-        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by`;
-        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by`;
+        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
+        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`ALTER TABLE draft DROP COLUMN base`;
         await raw`UPDATE store SET value = '14' WHERE name = 'format'`;
@@ -1841,8 +1841,8 @@ try {
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
         await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
-        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by`;
-        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by`;
+        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
+        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`UPDATE store SET value = '15' WHERE name = 'format'`;
       } finally {
@@ -3761,6 +3761,30 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const freshCols = await readSchema(freshUrl);
         const upCols = await readSchema(upUrl);
         expect(upCols).toEqual(freshCols);
+
+        const readIndexesAndChecks = async (dbUrl: string) => {
+          const s = new SQL(parsePostgresUrl(dbUrl));
+          try {
+            const indexes = await s<{ tablename: string; indexname: string; indexdef: string }[]>`
+              SELECT tablename, indexname, indexdef
+              FROM pg_indexes
+              WHERE schemaname = 'public'
+              ORDER BY tablename, indexname
+            `;
+            const checks = await s<{ table_name: string; conname: string; def: string }[]>`
+              SELECT c.relname AS table_name, con.conname, pg_get_constraintdef(con.oid) AS def
+              FROM pg_constraint con
+              JOIN pg_class c ON c.oid = con.conrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND con.contype = 'c'
+              ORDER BY c.relname, con.conname
+            `;
+            return { indexes: [...indexes], checks: [...checks] };
+          } finally {
+            await s.close();
+          }
+        };
+        expect(await readIndexesAndChecks(upUrl)).toEqual(await readIndexesAndChecks(freshUrl));
 
         const checkUp = new SQL(parsePostgresUrl(upUrl));
         try {
