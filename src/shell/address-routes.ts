@@ -501,6 +501,7 @@ export function stepUpFromGone(
   if (delta > 0) {
     _nav.setPendingLiveNotice(message);
     _nav.setSuppressNextMove(true);
+    _nav.setStepPopPending(true);
     history.go(-delta);
     return;
   }
@@ -509,6 +510,7 @@ export function stepUpFromGone(
     // so neither the gone atom/ancestor nor any overlay over it remains one step behind in Back history.
     _nav.setPendingReplace({ target, message, nextWay, ...(clearFocus ? { focus: null } : {}) });
     _nav.setSuppressNextMove(true);
+    _nav.setStepPopPending(true);
     history.go(-goneSteps);
     return;
   }
@@ -516,7 +518,9 @@ export function stepUpFromGone(
     way.value = target.id === null && mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
   }
   writeStep("replace", targetAddress, { pos: nowPos, ...(clearFocus ? { focus: null } : {}) });
-  notice.value = { text: message, tone: "info" };
+  if (notice.value?.text !== message || notice.value.tone !== "info" || notice.value.action !== undefined) {
+    notice.value = { text: message, tone: "info" };
+  }
   syncDocumentTitle();
   focusViewTitle();
 }

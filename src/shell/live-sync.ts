@@ -3,7 +3,7 @@
 // quietly in place (or stepping up calmly when what is viewed disappears or loses access).
 
 import { effect, signal, untracked } from "@preact/signals";
-import { addressOf, replacePath, syncDocumentTitle } from "./address";
+import { addressOf, replacePath, stepPopPending, syncDocumentTitle } from "./address";
 import { reconcileFocusForWay, stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
 import { asksList } from "./asks";
@@ -17,6 +17,7 @@ import { FOCUS_GONE } from "./words";
 let unsubscribe: (() => void) | null = null;
 let unsubReconnect: (() => void) | null = null;
 let disposeEditEffect: (() => void) | null = null;
+let unsubOnline: (() => void) | null = null;
 const pendingWayAfterEdit = signal<string | null>(null);
 const pendingWayWhileSeeking = signal(false);
 let wayRunning = false;
@@ -40,8 +41,10 @@ export function mergeWay(prev: readonly AtomSeen[], next: AtomSeen[]): AtomSeen[
 }
 
 /** Schedules a passive way re-check once avioos is reachable again (for example after an unreachable ancestor lookup). */
-export function rememberPendingWayRetry(targetId: string): void {
+export function rememberPendingWayRetry(targetId: string, triggerNow = false): void {
+  const same = pendingWayAfterEdit.value === targetId;
   pendingWayAfterEdit.value = targetId;
+  if (same && triggerNow) retryPendingWay(me.value?.id, true);
 }
 
 /** Ends Focus with `FOCUS_GONE` when the surviving way drops the focused folder, else steps up with `VIEW_GONE` (LV7). */
@@ -77,47 +80,6 @@ export async function nearestSurviving(
     deadIds.push(candidate.id);
   }
   return { found: null, deadIds };
-}
-
-/**
- * LV7: resolves the nearest surviving readable ancestor from `ancestors` and steps up cleanly,
- * recording skipped dead ancestors in `gone` and honoring Focus and `"unreachable"` fallback.
- */
-export async function stepUpToNearestSurviving(
-  ancestors: readonly AtomSeen[],
-  who: string,
-  visit: number,
-  initialGone: readonly string[],
-  expectedTailId?: string | null,
-): Promise<void> {
-  const stale = () =>
-    me.value?.id !== who ||
-    currentVisit() !== visit ||
-    (expectedTailId !== undefined && (way.value.at(-1)?.id ?? null) !== expectedTailId);
-  if (stale()) return;
-  const res = await nearestSurviving(ancestors, who);
-  if (stale()) return;
-  if (res === "unreachable") {
-    const activeFocus = focusOn.value;
-    const focusIdx = activeFocus !== null ? ancestors.findIndex(a => a.id === activeFocus.id) : -1;
-    if (focusIdx >= 0 && activeFocus !== null) {
-      stepUpFromGone({ place: "atoms", id: activeFocus.id }, initialGone, VIEW_GONE, ancestors.slice(0, focusIdx + 1));
-      rememberPendingWayRetry(activeFocus.id);
-    } else {
-      const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-      stepUpFromGone({ place: "atoms", id: null }, initialGone, VIEW_GONE, fallbackWay);
-    }
-    return;
-  }
-  const gonePaths = [...initialGone, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
-  if (res.found !== null) {
-    stepUpFromGoneWithFocus({ place: "atoms", id: res.found.at(-1)!.id }, gonePaths, res.found);
-  } else {
-    await firstLevel(true);
-    if (stale()) return;
-    const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
-    stepUpFromGoneWithFocus({ place: "atoms", id: null }, gonePaths, fallbackWay);
-  }
 }
 
 /** Handles global `apps` refresh (Home & shared cache for next ⌘K open; open ⌘K freezes its own snapshot, LV6). */
@@ -175,7 +137,7 @@ async function runWayRefresh(who: string): Promise<void> {
 async function runWayRefreshOnce(who: string): Promise<void> {
   const off = () => me.value?.id !== who || place.value !== "atoms" || (opened.value !== null && !opened.value.embedded);
   if (off()) return;
-  if (seeking.value) {
+  if (seeking.value || stepPopPending.value) {
     pendingWayWhileSeeking.value = true;
     return;
   }
@@ -243,7 +205,7 @@ function retryPendingWay(who: string | undefined, immediate = false): void {
   const afterEdit = pendingWayAfterEdit.value;
   const afterSeek = pendingWayWhileSeeking.value;
   if (afterEdit === null && !afterSeek) return;
-  if (seeking.value) return;
+  if (seeking.value || stepPopPending.value) return;
   if (place.value !== "atoms" || (opened.value !== null && !opened.value.embedded)) {
     pendingWayWhileSeeking.value = false;
     return;
@@ -341,12 +303,18 @@ export function startLiveSync(): void {
   if (unsubscribe !== null) return;
   unsubscribe = onLiveNotice(handleNotice);
   unsubReconnect = onLiveReconnect(handleReconnect);
+  const onOnline = () => retryPendingWay(me.value?.id);
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onOnline);
+    unsubOnline = () => window.removeEventListener("online", onOnline);
+  }
   disposeEditEffect = effect(() => {
     void pendingWayAfterEdit.value;
     void pendingWayWhileSeeking.value;
     void opened.value;
     void editFrameActive.value;
     void seeking.value;
+    void stepPopPending.value;
     void place.value;
     void way.value;
     retryPendingWay(untracked(() => me.value?.id), true);
@@ -360,6 +328,10 @@ export function stopLiveSync(): void {
   wayRunGen++;
   wayRunning = false;
   wayQueuedWho = null;
+  if (unsubOnline !== null) {
+    unsubOnline();
+    unsubOnline = null;
+  }
   if (disposeEditEffect !== null) {
     disposeEditEffect();
     disposeEditEffect = null;

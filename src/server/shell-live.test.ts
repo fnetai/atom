@@ -2076,7 +2076,34 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites, .sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting StandBox");
       expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
-      await p5.evaluate(`window.__holdStand = true; window.__heldStandCount = 0; window.__openFile404Count = 0; window.__standWaiters = [];`);
+      await p5.evaluate(`(() => {
+        window.__holdStand = true;
+        window.__heldStandCount = 0;
+        window.__openFile404Count = 0;
+        window.__standWaiters = [];
+        window.__bannerEl = null;
+        window.__bannerRemovals = 0;
+        window.__bannerTextChanges = 0;
+        window.__bannerObserver?.disconnect();
+        const obs = new MutationObserver(() => {
+          const cur = document.querySelector(".banner.info");
+          if (window.__bannerEl && !window.__bannerEl.isConnected) {
+            window.__bannerRemovals++;
+            window.__bannerEl = cur;
+          } else if (cur && !window.__bannerEl) {
+            window.__bannerEl = cur;
+            window.__bannerText = cur.querySelector(".banner-text")?.textContent ?? "";
+          } else if (cur && cur === window.__bannerEl) {
+            const t = cur.querySelector(".banner-text")?.textContent ?? "";
+            if (t !== window.__bannerText) {
+              window.__bannerTextChanges++;
+              window.__bannerText = t;
+            }
+          }
+        });
+        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+        window.__bannerObserver = obs;
+      })()`);
       await p5.evaluate(`history.back();`);
       await waitFor(
         () => p5.evaluate<boolean>(`window.__openFile404Count >= 1 && window.__heldStandCount >= 1`),
@@ -2085,19 +2112,26 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         `openFile 404 completed while standFolder held (topId=${topId}, standFolder=${standFolder}, openFile=${openFile})`,
       );
       await p5.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
-      const midGoneFolder = await p5.evaluate<{ path: string; banner: string }>(`({
-        path: location.pathname,
+      const midGoneFolder = await p5.evaluate<{ banner: string; activeTag: string; hasRetry: boolean; bannerCount: number }>(`({
         banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+        activeTag: document.activeElement?.tagName ?? "",
+        hasRetry: [...document.querySelectorAll(".explorer-tree button, .explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+        bannerCount: document.querySelectorAll(".banner.info").length,
       })`);
-      expect(midGoneFolder.path === `/atoms/${standFolder}` && midGoneFolder.banner === VIEW_GONE).toBe(false);
+      expect(midGoneFolder.banner).toBe(VIEW_GONE);
+      expect(midGoneFolder.bannerCount).toBe(1);
+      expect(midGoneFolder.activeTag).not.toBe("BODY");
+      expect(midGoneFolder.hasRetry).toBe(false);
       await p5.evaluate(`window.__releaseStand();`);
       const afterGoneFolder = await waitFor(
         () =>
-          p5.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean }>(`({
+          p5.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean; removals: number; textChanges: number }>(`({
             path: location.pathname,
             banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
             activeTag: document.activeElement?.tagName ?? "",
-            hasRetry: [...document.querySelectorAll(".explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+            hasRetry: [...document.querySelectorAll(".explorer-tree button, .explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+            removals: window.__bannerRemovals,
+            textChanges: window.__bannerTextChanges,
           })`),
         s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
         5000,
@@ -2105,6 +2139,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       );
       expect(afterGoneFolder.activeTag).not.toBe("BODY");
       expect(afterGoneFolder.hasRetry).toBe(false);
+      expect(afterGoneFolder.removals).toBe(0);
+      expect(afterGoneFolder.textChanges).toBe(0);
+      await p5.evaluate(`window.__bannerObserver?.disconnect();`);
 
       // 4. Returning from Sites while the chosen file was deleted: shows VIEW_GONE notice and moves choice to ChoiceB.md.
       await goLive(p5, `${origin}/atoms/${choiceFolder}`);
@@ -2127,14 +2164,69 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     }
   }, 90_000);
 
-  test("LV7: onReopenFailed with VIEW_GONE steps up to nearest surviving ancestor when standing folder is also gone", async () => {
+  test("LV7: onReopenFailed with VIEW_GONE shows notice at once, re-checks folder across history.go, keeps another file open, and retries when reachable", async () => {
     const user = await makeTestUser("lv7-reopen-gone");
     const p = await openChrome(chrome!);
     const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "reopen-top", type: "atom.folder" } })).body.id as Id;
     const standFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "StandGone", type: "atom.folder" } })).body.id as Id;
     const openFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: standFolder, doc: { name: "OpenDoc.md", type: "atom.file.markdown", text: "open\n" } })).body.id as Id;
+    const livingFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "LivingBox", type: "atom.folder" } })).body.id as Id;
+    const goneFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: livingFolder, doc: { name: "GoneDoc.md", type: "atom.file.markdown", text: "gone\n" } })).body.id as Id;
+    const aliveFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: livingFolder, doc: { name: "AliveDoc.md", type: "atom.file.markdown", text: "alive\n" } })).body.id as Id;
+    const offlineFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "OfflineBox", type: "atom.folder" } })).body.id as Id;
+    const offlineFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: offlineFolder, doc: { name: "OffDoc.md", type: "atom.file.markdown", text: "off\n" } })).body.id as Id;
     try {
       await withoutLiveNews(p);
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const orig = window.fetch.bind(window);
+          window.__holdId = null;
+          window.__failId = null;
+          window.__heldCount = 0;
+          window.__failCount = 0;
+          window.__waiters = [];
+          window.__release = () => {
+            window.__holdId = null;
+            for (const fn of window.__waiters.splice(0)) fn();
+          };
+          window.__watchBanner = () => {
+            window.__bannerEl = null;
+            window.__bannerRemovals = 0;
+            window.__bannerTextChanges = 0;
+            window.__bannerObs?.disconnect();
+            const obs = new MutationObserver(() => {
+              const cur = document.querySelector(".banner.info");
+              if (window.__bannerEl && !window.__bannerEl.isConnected) {
+                window.__bannerRemovals++;
+                window.__bannerEl = cur;
+              } else if (cur && !window.__bannerEl) {
+                window.__bannerEl = cur;
+                window.__bannerText = cur.querySelector(".banner-text")?.textContent ?? "";
+              } else if (cur && cur === window.__bannerEl) {
+                const t = cur.querySelector(".banner-text")?.textContent ?? "";
+                if (t !== window.__bannerText) {
+                  window.__bannerTextChanges++;
+                  window.__bannerText = t;
+                }
+              }
+            });
+            obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+            window.__bannerObs = obs;
+          };
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (window.__failId && url.endsWith("/api/v1/atoms/" + window.__failId)) {
+              window.__failCount++;
+              return new Response(JSON.stringify({ error: "store.busy" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            if (window.__holdId && url.endsWith("/api/v1/atoms/" + window.__holdId)) {
+              window.__heldCount++;
+              await new Promise(resolve => window.__waiters.push(resolve));
+            }
+            return orig(input, init);
+          };
+        })()`,
+      });
       await resize(p, 1280, 800, false);
       await p.go(`${origin}/`);
       await showPasswordSignIn(p);
@@ -2146,6 +2238,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         document.querySelector('form').requestSubmit();
       })()`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.shell'))`), Boolean, 5000, "signed-in shell");
+
+      // 1. Deleted standing folder with no live updates: immediate notice + focus not on BODY + no Try again,
+      //    and after releasing the held folder check it steps up cleanly to topId with zero banner blink.
       await p.go(`${origin}/atoms/${standFolder}`);
       expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(
@@ -2154,25 +2249,91 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "OpenDoc visible",
       );
-
-      // Delete the standing folder with no live WebSocket updates so only onReopenFailed(VIEW_GONE) runs when opening OpenDoc.md.
       expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
+      await p.evaluate(`window.__holdId = ${JSON.stringify(standFolder)}; window.__heldCount = 0; window.__waiters = []; window.__watchBanner();`);
       expect(await clickWhen(p, `document.querySelector('[data-tree-id="${openFile}"]')`)).toBe(true);
-
-      const after = await waitFor(
+      await waitFor(() => p.evaluate<number>(`window.__heldCount`), n => n >= 1, 5000, `standing folder check held (standFolder=${standFolder})`);
+      const mid1 = await p.evaluate<{ banner: string; activeTag: string; hasRetry: boolean }>(`({
+        banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+        activeTag: document.activeElement?.tagName ?? "",
+        hasRetry: [...document.querySelectorAll(".explorer-tree button, .explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+      })`);
+      expect(mid1.banner).toBe(VIEW_GONE);
+      expect(mid1.activeTag).not.toBe("BODY");
+      expect(mid1.hasRetry).toBe(false);
+      await p.evaluate(`window.__release();`);
+      const after1 = await waitFor(
         () =>
-          p.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean }>(`({
+          p.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean; removals: number; textChanges: number }>(`({
             path: location.pathname,
             banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
             activeTag: document.activeElement?.tagName ?? "",
-            hasRetry: [...document.querySelectorAll(".explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+            hasRetry: [...document.querySelectorAll(".explorer-tree button, .explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+            removals: window.__bannerRemovals,
+            textChanges: window.__bannerTextChanges,
           })`),
         s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
         5000,
         `onReopenFailed stepped up to surviving ancestor (topId=${topId}, standFolder=${standFolder}, openFile=${openFile})`,
       );
-      expect(after.activeTag).not.toBe("BODY");
-      expect(after.hasRetry).toBe(false);
+      expect(after1.hasRetry).toBe(false);
+      expect(after1.removals).toBe(0);
+      expect(after1.textChanges).toBe(0);
+      await p.evaluate(`window.__bannerObs?.disconnect();`);
+
+      // 2. Living folder: pressing AliveDoc.md while GoneDoc.md's folder re-check is held keeps AliveDoc.md open.
+      await p.go(`${origin}/atoms/${livingFolder}`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("AliveDoc.md") === true`),
+        Boolean,
+        5000,
+        "LivingBox files visible",
+      );
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${goneFile}`)).status).toBe(200);
+      await p.evaluate(`window.__holdId = ${JSON.stringify(livingFolder)}; window.__heldCount = 0; window.__waiters = [];`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${goneFile}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<number>(`window.__heldCount`), n => n >= 1, 5000, `living folder check held (livingFolder=${livingFolder})`);
+      expect(await p.evaluate<string>(`document.querySelector(".banner.info .banner-text")?.textContent ?? ""`)).toBe(VIEW_GONE);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${aliveFile}"]')`)).toBe(true);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector("iframe.app-frame")) && location.pathname === "/atoms/${livingFolder}"`),
+        Boolean,
+        5000,
+        "AliveDoc opened while livingFolder check held",
+      );
+      await p.evaluate(`window.__release();`);
+      await nextFrames(p, 4);
+      // timer-wait: confirm AliveDoc frame does not close after living folder check resolves
+      await Bun.sleep(150);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector("iframe.app-frame")) && document.querySelector('[data-tree-id="${aliveFile}"]')?.classList.contains("selected") === true`)).toBe(true);
+
+      // 3. Unreachable folder check (500): stays in the folder with VIEW_GONE, then steps up when online again.
+      await p.go(`${origin}/atoms/${offlineFolder}`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("OffDoc.md") === true`),
+        Boolean,
+        5000,
+        "OfflineBox file visible",
+      );
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${offlineFolder}`)).status).toBe(200);
+      await p.evaluate(`window.__failId = ${JSON.stringify(offlineFolder)}; window.__failCount = 0;`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${offlineFile}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<number>(`window.__failCount`), n => n >= 1, 5000, `offline folder check hit 500 (offlineFolder=${offlineFolder})`);
+      await nextFrames(p, 4);
+      expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${offlineFolder}`);
+      expect(await p.evaluate<string>(`document.querySelector(".banner.info .banner-text")?.textContent ?? ""`)).toBe(VIEW_GONE);
+      await p.evaluate(`window.__failId = null; window.dispatchEvent(new Event("online"));`);
+      await waitFor(
+        () =>
+          p.evaluate<{ path: string; banner: string; activeTag: string }>(`({
+            path: location.pathname,
+            banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+            activeTag: document.activeElement?.tagName ?? "",
+          })`),
+        s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
+        5000,
+        `offline folder stepped up once online (topId=${topId}, offlineFolder=${offlineFolder}, offlineFile=${offlineFile})`,
+      );
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
       await p.close();
