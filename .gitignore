@@ -13,3 +13,5 @@ node_modules
 /atom
 /avioos
 /shell-pictures
+# Native Rust build output (prebuilt binaries are not committed)
+native/vec/dist/
