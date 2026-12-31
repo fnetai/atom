@@ -263,7 +263,7 @@ if (chrome !== null) {
     const openBinDeleteSheet = async (p: Page, name: string) => {
       expect(await clickWhen(p, `[...document.querySelectorAll(".atoms-bin-row")].find(r => r.textContent?.includes(${JSON.stringify(name)}))?.querySelector(".atoms-bin-dots")`)).toBe(true);
       expect(await clickWhen(p, `[...document.querySelectorAll('[role="menuitem"], dialog[open] button')].find(b => b.textContent?.trim() === "Delete for good")`)).toBe(true);
-      expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger"))`)).toBe(true);
+      expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger:not([disabled])"))`)).toBe(true);
       await nextFrames(p, 2);
     };
 
@@ -482,7 +482,7 @@ if (chrome !== null) {
         proxy.setBinEmpty("500");
         proxy.setBinList("500");
         await p.evaluate(`[...document.querySelectorAll(".atoms-bin-pane button")].find(b => b.textContent?.trim() === "Empty Bin").click()`);
-        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger"))`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger:not([disabled])"))`)).toBe(true);
         await p.evaluate(`document.querySelector("dialog[open] .button.danger").click()`);
         expect(await p.until(`Boolean(document.querySelector('dialog[open] .sheet-line.failure[role="alert"]'))`)).toBe(true);
         expect(await p.evaluate<string>(`document.querySelector("dialog[open] .button.danger").textContent.trim()`)).toBe("Try again");
@@ -496,7 +496,7 @@ if (chrome !== null) {
         proxy.setBinList("pass");
         proxy.setBinEmpty("500");
         await p.evaluate(`[...document.querySelectorAll(".atoms-bin-pane button")].find(b => b.textContent?.trim() === "Empty Bin").click()`);
-        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger"))`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger:not([disabled])"))`)).toBe(true);
         await p.evaluate(`document.querySelector("dialog[open] .button.danger").click()`);
         expect(await p.until(`Boolean(document.querySelector('dialog[open] .sheet-line.failure[role="alert"]'))`)).toBe(true);
         expect(await p.evaluate<string>(`document.querySelector("dialog[open] .button.danger").textContent.trim()`)).toBe("Try again");
@@ -534,7 +534,7 @@ if (chrome !== null) {
             btn.click();
           })()`);
           expect(await clickWhen(p, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.includes("Move to Bin"))`)).toBe(true);
-          expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger"))`)).toBe(true);
+          expect(await p.until(`Boolean(document.querySelector("dialog[open] .sheet .button.danger:not([disabled])"))`)).toBe(true);
           await nextFrames(p, 2);
         };
 
