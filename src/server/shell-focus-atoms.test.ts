@@ -828,4 +828,140 @@ describe("Focus Atoms integration", () => {
       restoreCss();
     }
   });
+
+  test("LV7: an older live refresh never overwrites rows, sort state, or clears access of a newer folder read", async () => {
+    const LIVE_MOD = "../shell/live";
+    const LAYOUT_MOD = "../shell/ui/layout";
+    const liveMod = (await import(LIVE_MOD)) as {
+      emitLiveNotice: (ev: { kind: "changed" | "reset"; atoms?: string[] }) => void;
+    };
+    const layoutMod = (await import(LAYOUT_MOD)) as { atomsWide: { value: boolean } };
+    const prefsMod = (await import(PREFS_MOD)) as {
+      atomsView: { value: string };
+      atomsOrder: { value: { by: string; dir: string } };
+    };
+    const storeMod = (await import(STORE_MOD)) as {
+      resetAtomsStore: () => void;
+      expandedIds: { value: Set<string> };
+      ensureFolderLoaded: (id: string, force?: boolean) => Promise<void>;
+      changeOrder: (by: "name" | "changed" | "kind") => void;
+      getFolderEntry: (id: string) => {
+        atoms: Array<{ id: string }>;
+        next: string | null;
+        sortLoaded: boolean;
+        failed: string | null;
+        failedStatus: number;
+      } | undefined;
+    };
+
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      const promise = new Promise<T>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const resOf = (atoms: unknown[], next: string | null = null, status = 200) =>
+      new Response(JSON.stringify(status === 200 ? { atoms, next } : { error: "forbidden" }), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+
+    const prevFetch = globalThis.fetch;
+    const prevNow = Date.now;
+    const prevOrder = prefsMod.atomsOrder.value;
+    const prevView = prefsMod.atomsView.value;
+    const prevWide = layoutMod.atomsWide.value;
+    let fakeNow = prevNow() + 10_000;
+    Date.now = () => fakeNow;
+
+    const seed = async (id: string, nextCursor: string | null) => {
+      fakeNow += 1_000;
+      storeMod.resetAtomsStore();
+      state.me.value = { id: "u1", name: "Ada", directory: null };
+      state.place.value = "atoms";
+      state.atomsBin.value = false;
+      state.atomsOpen.value = false;
+      layoutMod.atomsWide.value = true;
+      prefsMod.atomsView.value = "explorer";
+      prefsMod.atomsOrder.value = { by: "name", dir: "asc" };
+      state.way.value = [{ id, name: "Folder", type: "atom.folder" }];
+      storeMod.expandedIds.value = new Set([id]);
+      globalThis.fetch = (async () =>
+        resOf([{ id: "seed", name: "seed.md", type: "atom.file.markdown" }], nextCursor)) as unknown as typeof fetch;
+      await storeMod.ensureFolderLoaded(id);
+    };
+
+    try {
+      // 1. Live refresh held -> collapse + reset evicts folder -> newer load commits -> older refresh resolves -> newer rows kept.
+      await seed("LV7Fol000001", null);
+      const old1 = deferred<Response>();
+      const new1 = deferred<Response>();
+      let calls1 = 0;
+      globalThis.fetch = (async () => (++calls1 === 1 ? old1.promise : new1.promise)) as unknown as typeof fetch;
+      liveMod.emitLiveNotice({ kind: "changed", atoms: ["LV7Fol000001"] });
+      await flush();
+      state.way.value = [{ id: "Other000001", name: "Other", type: "atom.folder" }];
+      storeMod.expandedIds.value = new Set(["Other000001"]);
+      liveMod.emitLiveNotice({ kind: "reset" });
+      await flush();
+      const pNew1 = storeMod.ensureFolderLoaded("LV7Fol000001");
+      new1.resolve(resOf([{ id: "new1", name: "new.md", type: "atom.file.markdown" }]));
+      await pNew1;
+      old1.resolve(resOf([{ id: "old1", name: "old.md", type: "atom.file.markdown" }]));
+      await flush();
+      expect(storeMod.getFolderEntry("LV7Fol000001")?.atoms.map(a => a.id)).toEqual(["new1"]);
+
+      // 2. Older 1-page name refresh held -> changeOrder("changed") loads whole folder -> older resolves -> sortLoaded/next/rows kept.
+      await seed("LV7Fol000002", "cursor-1");
+      const old2 = deferred<Response>();
+      let calls2 = 0;
+      globalThis.fetch = (async (input: unknown) => {
+        calls2++;
+        if (calls2 === 1) return old2.promise;
+        if (String(input).includes("after=cursor-1")) {
+          return resOf([{ id: "p2", name: "b.md", type: "atom.file.markdown" }], null);
+        }
+        return resOf([{ id: "p1", name: "a.md", type: "atom.file.markdown" }], "cursor-1");
+      }) as unknown as typeof fetch;
+      liveMod.emitLiveNotice({ kind: "changed", atoms: ["LV7Fol000002"] });
+      await flush();
+      storeMod.changeOrder("changed");
+      await flush();
+      await flush();
+      old2.resolve(resOf([{ id: "old2", name: "old.md", type: "atom.file.markdown" }], "cursor-old"));
+      await flush();
+      const e2 = storeMod.getFolderEntry("LV7Fol000002");
+      expect({ ids: e2?.atoms.map(a => a.id), sortLoaded: e2?.sortLoaded, next: e2?.next }).toEqual({
+        ids: ["p1", "p2"],
+        sortLoaded: true,
+        next: null,
+      });
+
+      // 3. Older live refresh answers 403 after a newer load succeeded -> rows and failed=null are kept.
+      await seed("LV7Fol000003", null);
+      const old3 = deferred<Response>();
+      const new3 = deferred<Response>();
+      let calls3 = 0;
+      globalThis.fetch = (async () => (++calls3 === 1 ? old3.promise : new3.promise)) as unknown as typeof fetch;
+      liveMod.emitLiveNotice({ kind: "changed", atoms: ["LV7Fol000003"] });
+      await flush();
+      const pNew3 = storeMod.ensureFolderLoaded("LV7Fol000003", true);
+      new3.resolve(resOf([{ id: "ok1", name: "ok.md", type: "atom.file.markdown" }]));
+      await pNew3;
+      old3.resolve(resOf([], null, 403));
+      await flush();
+      const e3 = storeMod.getFolderEntry("LV7Fol000003");
+      expect({ ids: e3?.atoms.map(a => a.id), failed: e3?.failed, status: e3?.failedStatus }).toEqual({
+        ids: ["ok1"],
+        failed: null,
+        status: 0,
+      });
+    } finally {
+      Date.now = prevNow;
+      prefsMod.atomsOrder.value = prevOrder;
+      prefsMod.atomsView.value = prevView;
+      layoutMod.atomsWide.value = prevWide;
+      globalThis.fetch = prevFetch;
+      storeMod.resetAtomsStore();
+    }
+  });
 });

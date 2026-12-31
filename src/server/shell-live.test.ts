@@ -1326,8 +1326,10 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         window.__midHold = false;
         window.__midTarget = null;
         window.__midRelease = null;
-        window.__midInFlight = 0;
-        window.__midMaxConcurrent = 0;
+        window.__midSeq = 0;
+        window.__midInFlightById = {};
+        window.__midMaxById = {};
+        window.__midLogById = {};
         window.__midStripName = null;
         const obs = new MutationObserver(() => {
           const text = document.querySelector(".explorer-tree")?.textContent ?? "";
@@ -1343,10 +1345,15 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           if (m) {
             const id = decodeURIComponent(m[1]);
             window.__childrenHits[id] = (window.__childrenHits[id] || 0) + 1;
-            if (id === window.__midTarget) {
-              window.__midInFlight++;
-              if (window.__midInFlight > window.__midMaxConcurrent) window.__midMaxConcurrent = window.__midInFlight;
-              try {
+            const passive = init && init.headers ? new Headers(init.headers).get("x-atom-passive") === "1" : false;
+            const rec = { seq: ++window.__midSeq, id, passive, state: "open" };
+            (window.__midLogById[id] || (window.__midLogById[id] = [])).push(rec);
+            window.__midInFlightById[id] = (window.__midInFlightById[id] || 0) + 1;
+            if (window.__midInFlightById[id] > (window.__midMaxById[id] || 0)) {
+              window.__midMaxById[id] = window.__midInFlightById[id];
+            }
+            try {
+              if (id === window.__midTarget) {
                 if (window.__midHold) {
                   await new Promise(resolve => { window.__midRelease = resolve; });
                 }
@@ -1359,9 +1366,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
                   return new Response(JSON.stringify(data), { status: res.status, headers: { "content-type": "application/json" } });
                 }
                 return res;
-              } finally {
-                window.__midInFlight--;
               }
+              return await window.__origFetch(input, init);
+            } finally {
+              rec.state = "done";
+              window.__midInFlightById[id]--;
             }
           }
           return window.__origFetch(input, init);
@@ -1461,9 +1470,14 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
+      const midMaxDiag = async (id: string) =>
+        p3.evaluate<string>(
+          `JSON.stringify({ id: ${JSON.stringify(id)}, inFlight: window.__midInFlightById[${JSON.stringify(id)}] || 0, max: window.__midMaxById[${JSON.stringify(id)}] || 0, reads: window.__midLogById[${JSON.stringify(id)}] || [], allInFlight: window.__midInFlightById })`,
+        );
+
       // 4a. Mid-load collapse -> release while collapsed (1 read) -> reopen (2 reads).
       const watchBeforeMid = atom!.watch.watchCount;
-      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midFolder)}; window.__midHold = true; window.__midStripName = "MidNew.md"; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxConcurrent = 0; window.__changedCount[${JSON.stringify(midFolder)}] = 0;`);
+      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midFolder)}; window.__midHold = true; window.__midStripName = "MidNew.md"; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxById[${JSON.stringify(midFolder)}] = 0; window.__midLogById[${JSON.stringify(midFolder)}] = []; window.__changedCount[${JSON.stringify(midFolder)}] = 0;`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidSkip initial fetch held");
       await waitFor(
@@ -1478,7 +1492,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
       await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
-      await waitFor(() => p3.evaluate<number>(`window.__midInFlight`), n => n === 0, 5000, "MidSkip initial fetch settled");
+      await waitFor(() => p3.evaluate<number>(`window.__midInFlightById[${JSON.stringify(midFolder)}] || 0`), n => n === 0, 5000, "MidSkip initial fetch settled");
       await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(1);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
@@ -1489,17 +1503,19 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "MidNew.md appears after mid-load skip reopen",
       );
       await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
-      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      const midMax4a = await p3.evaluate<number>(`window.__midMaxById[${JSON.stringify(midFolder)}] || 0`);
+      if (midMax4a !== 1) throw new Error(`MidSkip concurrent reads expected 1, got ${midMax4a}; diag=${await midMaxDiag(midFolder)}`);
+      expect(midMax4a).toBe(1);
       const midHits = await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`);
       if (midHits !== 2) {
-        const diag = await p3.evaluate<string>(`JSON.stringify({ changed: window.__changedCount[${JSON.stringify(midFolder)}] || 0, resets: window.__resets, closes: window.__wsCloses })`);
+        const diag = await p3.evaluate<string>(`JSON.stringify({ changed: window.__changedCount[${JSON.stringify(midFolder)}] || 0, resets: window.__resets, closes: window.__wsCloses, reads: window.__midLogById[${JSON.stringify(midFolder)}] || [] })`);
         throw new Error(`MidSkip expected 2 reads, got ${midHits}; diag=${diag}`);
       }
       expect(midHits).toBe(2);
 
       // 4b. Reopen DURING a held load, leave it open, then release -> queued follow-up brings ReNew.md, 2 reads total.
       const watchBeforeReopen = atom!.watch.watchCount;
-      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midReopen)}; window.__midHold = true; window.__midStripName = "ReNew.md"; window.__childrenHits[${JSON.stringify(midReopen)}] = 0; window.__midMaxConcurrent = 0; window.__changedCount[${JSON.stringify(midReopen)}] = 0;`);
+      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midReopen)}; window.__midHold = true; window.__midStripName = "ReNew.md"; window.__childrenHits[${JSON.stringify(midReopen)}] = 0; window.__midMaxById[${JSON.stringify(midReopen)}] = 0; window.__midLogById[${JSON.stringify(midReopen)}] = []; window.__changedCount[${JSON.stringify(midReopen)}] = 0;`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
       await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidReopen initial fetch held");
       await waitFor(
@@ -1520,7 +1536,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "MidReopen dropped while held",
       );
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
-      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      const midMax4bBefore = await p3.evaluate<number>(`window.__midMaxById[${JSON.stringify(midReopen)}] || 0`);
+      if (midMax4bBefore !== 1) throw new Error(`MidReopen concurrent reads (held) expected 1, got ${midMax4bBefore}; diag=${await midMaxDiag(midReopen)}`);
+      expect(midMax4bBefore).toBe(1);
       await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
       await waitFor(
         () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ReNew.md") === true`),
@@ -1529,10 +1547,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "ReNew.md appears via queued follow-up after held load released",
       );
       await Bun.sleep(450); // timer-wait: confirm coalesced refresh does not send extra request past 250 ms
-      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      const midMax4bAfter = await p3.evaluate<number>(`window.__midMaxById[${JSON.stringify(midReopen)}] || 0`);
+      if (midMax4bAfter !== 1) throw new Error(`MidReopen concurrent reads (after) expected 1, got ${midMax4bAfter}; diag=${await midMaxDiag(midReopen)}`);
+      expect(midMax4bAfter).toBe(1);
       const reopenHits = await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midReopen)}]`);
       if (reopenHits !== 2) {
-        const diag = await p3.evaluate<string>(`JSON.stringify({ changed: window.__changedCount[${JSON.stringify(midReopen)}] || 0, resets: window.__resets, closes: window.__wsCloses })`);
+        const diag = await p3.evaluate<string>(`JSON.stringify({ changed: window.__changedCount[${JSON.stringify(midReopen)}] || 0, resets: window.__resets, closes: window.__wsCloses, reads: window.__midLogById[${JSON.stringify(midReopen)}] || [] })`);
         throw new Error(`MidReopen expected 2 reads, got ${reopenHits}; diag=${diag}`);
       }
       expect(reopenHits).toBe(2);
