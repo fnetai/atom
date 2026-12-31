@@ -7621,32 +7621,177 @@ export class PostgresKernel implements Kernel {
       }
     }
 
-    // Stream atoms in oldest-first order so `atom_text.seq` matches SR5/SR7 last-written order.
-    let lastAt = "";
-    let lastId = "";
-    for (;;) {
-      const batch = await pg<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null; updated_at: string }[]>`
-        SELECT id, path, name, type, doc, urn, updated_at
-        FROM atom
-        WHERE updated_at > ${lastAt} OR (updated_at = ${lastAt} AND id > ${lastId})
-        ORDER BY updated_at ASC, id ASC
-        LIMIT ${PAGE_LIMIT}
+    // Resolve unindexed folder paths ONCE before scanning (zero per-row RTTs inside STORE_WRITE_LOCK).
+    const unindexedUrns = next.folders;
+    const unindexedUrnSet = new Set(unindexedUrns);
+    const unindexedPaths: string[] = [];
+    if (unindexedUrns.length > 0) {
+      const foundUnindexed = await pg<{ path: string }[]>`
+        SELECT path FROM atom WHERE urn = ANY(${pg.array(unindexedUrns, "TEXT")})
       `;
-      if (batch.length === 0) break;
-      for (const row of batch) {
-        lastAt = row.updated_at;
-        lastId = row.id;
-        if (!(await this.#indexedPg(pg, row.path, row.urn))) continue;
-        await this.#indexNamePg(pg, ws, row.id, row.name);
-        const paths = pathsByType.get(row.type);
-        if (paths && paths.length > 0) {
-          const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
-          if (body.length > 0) await this.#putAtomTextPg(pg, ws, row.id, body);
-        }
-      }
-      if (batch.length < PAGE_LIMIT) break;
+      for (const f of foundUnindexed) unindexedPaths.push(f.path);
     }
-    await this.#writeTextsPg(pg, ws, true);
+    const isIndexedBulk = (path: string, urn: string | null): boolean => {
+      if (urn !== null && unindexedUrnSet.has(urn)) return false;
+      for (const p of unindexedPaths) {
+        if (isAtOrUnder(path, p)) return false;
+      }
+      return true;
+    };
+
+    // Bounded batch buffers matching `importRows` (never pushing to `ws.textOps` / `ws.bodyOps`).
+    const BATCH_TUPLES = 10_000;
+    const BATCH_TEXT_ROWS = 1_500;
+    const BATCH_NAME_BYTES = 4 * 1024 * 1024;
+    const BATCH_BODY_BYTES = 8 * 1024 * 1024;
+    const CURSOR_FETCH = 200;
+
+    let kWords: number[] = [];
+    let kKeys: string[] = [];
+    let kIds: string[] = [];
+    let dDels: string[] = [];
+    let dIds: string[] = [];
+    let nameTextBatch: Array<{ id: string; name: string; plain: string; name_trgm: string[]; plain_trgm: string[] }> = [];
+    let nameTextBytes = 0;
+    let bodyTextBatch: Array<{ id: string; seq: number; tokens: string[] }> = [];
+    let bodyTextBytes = 0;
+    let textSeq = 0;
+
+    const flushKeys = async (): Promise<void> => {
+      if (kIds.length === 0) return;
+      await pg`
+        INSERT INTO name_key (word, key, id)
+        SELECT w, k, i
+        FROM UNNEST(${pg.array(kWords, "INT2")}::smallint[], ${pg.array(kKeys, "TEXT")}::text[], ${pg.array(kIds, "TEXT")}::text[]) AS t(w, k, i)
+        ON CONFLICT DO NOTHING
+      `;
+      kWords = [];
+      kKeys = [];
+      kIds = [];
+    };
+    const flushDels = async (): Promise<void> => {
+      if (dIds.length === 0) return;
+      await pg`
+        INSERT INTO name_del (del, id)
+        SELECT d, i
+        FROM UNNEST(${pg.array(dDels, "TEXT")}::text[], ${pg.array(dIds, "TEXT")}::text[]) AS t(d, i)
+        ON CONFLICT DO NOTHING
+      `;
+      dDels = [];
+      dIds = [];
+    };
+    const flushNameTexts = async (): Promise<void> => {
+      if (nameTextBatch.length === 0) return;
+      await pg`
+        INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+        SELECT x.id, x.name, x.plain, x.name_trgm, x.plain_trgm
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(nameTextBatch)} AS text)::jsonb)
+          AS x(id text, name text, plain text, name_trgm text[], plain_trgm text[])
+      `;
+      nameTextBatch = [];
+      nameTextBytes = 0;
+    };
+    const flushBodyTexts = async (): Promise<void> => {
+      if (bodyTextBatch.length === 0) return;
+      await pg`
+        INSERT INTO atom_text (id, seq, tsv)
+        SELECT x.id, x.seq, array_to_tsvector(x.tokens)
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(bodyTextBatch)} AS text)::jsonb)
+          AS x(id text, seq bigint, tokens text[])
+      `;
+      bodyTextBatch = [];
+      bodyTextBytes = 0;
+    };
+
+    // Single-pass oldest-first cursor so `atom_text.seq` matches SR5/SR7 last-written order without O(N^2) keyset rescans.
+    // `LEFT JOIN type_search` omits `a.doc` for non-searchable types.
+    await pg.unsafe(`
+      DECLARE _rb_atoms NO SCROLL CURSOR FOR
+      SELECT a.id, a.path, a.name, a.type,
+             CASE WHEN ts.type IS NOT NULL THEN a.doc ELSE NULL END AS doc,
+             a.urn
+      FROM atom a
+      LEFT JOIN type_search ts ON ts.type = a.type
+      ORDER BY a.updated_at ASC, a.id ASC
+    `);
+    try {
+      for (;;) {
+        const batch = (await pg.unsafe(`FETCH ${CURSOR_FETCH} FROM _rb_atoms`)) as Array<{
+          id: string;
+          path: string;
+          name: string;
+          type: string;
+          doc: string | null;
+          urn: string | null;
+        }>;
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (!isIndexedBulk(row.path, row.urn)) continue;
+          for (const [w, k] of this.#keysOf(row.name)) {
+            kWords.push(w);
+            kKeys.push(k);
+            kIds.push(row.id);
+            if (kIds.length >= BATCH_TUPLES) await flushKeys();
+          }
+          for (const d of delKeysOfName(row.name)) {
+            dDels.push(d);
+            dIds.push(row.id);
+            if (dIds.length >= BATCH_TUPLES) await flushDels();
+          }
+          const folded = nameIndexText(fold(row.name));
+          const plain = nameIndexText(strip(row.name));
+          const nameTrgm = trigramsOf(folded);
+          const plainTrgm = trigramsOf(plain);
+          nameTextBatch.push({
+            id: row.id,
+            name: folded,
+            plain,
+            name_trgm: nameTrgm,
+            plain_trgm: plainTrgm,
+          });
+          nameTextBytes += row.id.length + folded.length + plain.length + nameTrgm.length * 4 + plainTrgm.length * 4 + 32;
+          if (nameTextBatch.length >= BATCH_TEXT_ROWS || nameTextBytes >= BATCH_NAME_BYTES) {
+            await flushNameTexts();
+          }
+          if (row.doc !== null) {
+            const paths = pathsByType.get(row.type);
+            if (paths && paths.length > 0) {
+              const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
+              if (body.length > 0) {
+                const tokens = pgTokensOf(body);
+                if (tokens.length > 0) {
+                  textSeq++;
+                  bodyTextBatch.push({ id: row.id, seq: textSeq, tokens });
+                  for (const tok of tokens) bodyTextBytes += tok.length + 3;
+                  if (bodyTextBatch.length >= BATCH_TEXT_ROWS || bodyTextBytes >= BATCH_BODY_BYTES) {
+                    await flushBodyTexts();
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (batch.length < CURSOR_FETCH) break;
+      }
+    } finally {
+      try {
+        await pg.unsafe(`CLOSE _rb_atoms`);
+      } catch {
+        // Ignore close error if the transaction aborted so the original error is never masked.
+      }
+    }
+
+    await flushKeys();
+    await flushDels();
+    await flushNameTexts();
+    await flushBodyTexts();
+    await pg`
+      INSERT INTO store (name, value) VALUES ('text_seq', ${String(textSeq)})
+      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+    `;
+    ws.textSeq = textSeq;
+    ws.textSeqDirty = false;
+    ws.textOps.length = 0;
     ws.bodyOps.length = 0;
   }
 
