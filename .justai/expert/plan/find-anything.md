@@ -13,27 +13,26 @@ summary: |
   Revised architecture and staged PR plan for Epic #233 ("Find anything — tree, words, meaning,
   and relations"), updated for the single-store design: no external Qdrant process and no separate
   graph database. Semantic vectors (`atom_vec`), the newest-first embedding queue (`vec_queue`),
-  and relations (`atom_edge`, consolidated with `FL17` links) live directly in Atom's own store
-  (SQLite normal `ROWID` table and stock PostgreSQL 16+ `bytea`, zero required extensions), off by
-  default with zero idle cost (`DI14`). A tiny zero-crate Rust library loaded via `bun:ffi`
-  accelerates exact `Int8` vector scans (0.70 ms at 50k × 1024-d, 7.3 ms at 500k × 1024-d on M4
-  Max) with TypeScript as fallback and parity oracle. Embedding is always optional; every door —
-  including the planned `ask` tool returning grounded passages with `sure` levels and up to 3
-  caller-visible `related` atoms — answers without a model using words, forms, and partial word
-  matching. English first; `qwen3-embedding:0.6b` is the reference model, not a fixed rule.
-  Documents the Flownet native-library question at the top, Qdrant source findings pinned to commit
-  `59dc45d1027ff33546093a6448b28a53d719544b`, measured model/speed/memory tables with honest
-  limits, the two-road filter, live `content_hash` verification, and the small-PR sequence (a–g).
+  and relations (`atom_edge`, `atom_link_pending`, keeping `doc` free of `target_id`) live directly
+  in Atom's own store (SQLite normal `ROWID` table and stock PostgreSQL 16+ `bytea`, zero required
+  extensions), off by default with zero idle cost (`DI14`). A tiny `#![no_std]` zero-dependency Rust
+  library (~33 KB macOS arm64, ~8.7 KB Linux x64) loaded via `bun:ffi` accelerates exact `Int8`
+  vector scans with TypeScript as fallback and parity oracle. Embedding is always optional; every
+  door — including `ask` returning grounded passages with `sure` levels, deterministic word rescue,
+  and up to 3 caller-visible `related` atoms — answers without a model. Documents the Flownet
+  native-library question at the top, Qdrant source findings pinned to `59dc45d1027ff33546093a6448b28a53d719544b`,
+  measured model/speed/memory tables with honest limits, the two-road filter, passage-only
+  `content_hash` verification, `gen`/`probe_hash` rebuild detection, and the small-PR sequence (a–g).
 
 queries:
   - "How will avioos find anything by tree, words, meaning, and relations?"
   - "Why does Atom keep vectors and graph edges in one store without Qdrant?"
-  - "How fast is exact Int8 scan with a zero-crate Rust bun:ffi library?"
+  - "How fast is exact Int8 scan with a zero-dependency Rust bun:ffi library?"
   - "How does the planned ask tool work with and without an embedding model?"
   - "What did we take from Qdrant's source code?"
-  - "How do atom_vec, vec_queue, and atom_edge work on SQLite and PostgreSQL?"
+  - "How do atom_vec, vec_queue, atom_edge, and atom_link_pending work on SQLite and PostgreSQL?"
   - "Why must atom_vec use a normal ROWID table in SQLite?"
-  - "How does live content_hash checking avoid silent passages on small edits?"
+  - "How does live content_hash checking avoid silent passages on small edits and renames?"
   - "Why does rank fusion hurt pure meaning queries?"
   - "When would Atom revisit an external vector index such as Qdrant?"
   - "How much disk and memory do 0, 1,000, and 100,000 atoms pay?"
@@ -44,6 +43,7 @@ queries:
   - "atom_vec"
   - "vec_queue"
   - "atom_edge"
+  - "atom_link_pending"
   - "ask tool"
   - "bun:ffi"
   - "Int8 scalar quantization"
@@ -57,8 +57,8 @@ queries:
 > **Status:** Lexical search evaluation (`bench/find-eval/`, `#235`) and lexical improvements
 > (`#236`: word forms, local band ordering, and partial word matching) are built or in review.
 > Meaning (`#238`), relations (`#237`), the native scan library, and `ask` are **approved for
-> design and rules first** (see `../contract/the-meaning-and-relations.md`, rules `SM*` and `GR*`
-> marked designed, not built).
+> design and rules first** (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM10`
+> and `GR1`–`GR7` marked designed, not built).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -76,23 +76,26 @@ library and its cross-target build/signing are proven.
 ## 1. Decisions fixed for this design
 
 - **One store.** No Qdrant child process, no embedded graph database. Vectors (`atom_vec`), the
-  embedding queue (`vec_queue`), and relations (`atom_edge`, consolidated with `FL17` links) live
-  in Atom's own SQLite or stock PostgreSQL 16+ database (zero required extensions).
+  embedding queue (`vec_queue`), and relations (`atom_edge`, `atom_link_pending`) live in Atom's
+  own SQLite or stock PostgreSQL 16+ database (zero required extensions).
 - **Embedding is always optional.** Core lexical search, relations/backlinks, and `ask` all answer
   without a model. Turning a model on enriches the same door and answer shape.
 - **Core, off by default.** No package store is required. Unconfigured instances spend zero vector
-  bytes, zero queue timers, zero model RAM, and zero idle CPU (`DI14`).
+  bytes, zero queue timers, zero model RAM, and zero idle CPU (`DI14`). When enabled and
+  `vec_queue` is empty, the fill worker stops completely with zero polling timers (`DI14`).
 - **Exchangeable model.** `qwen3-embedding:0.6b` (`1024-d`, Apache-2.0) via local Ollama is the
-  reference model for measurements, not a hard-coded requirement. Any loopback/Unix-socket (or
-  explicitly opted-in HTTPS) OpenAI-compatible or Ollama endpoint works behind `model_fp`.
-- **Native code for hot loops.** Exact `Int8` vector scanning uses a tiny zero-crate Rust library
-  loaded via `bun:ffi` (equal speed to Node-API with far less upkeep; TypeScript stays as fallback
-  and parity oracle in tests).
+  reference model for measurements, not a hard-coded requirement. Any loopback/Unix-socket endpoint,
+  private-network plain HTTP from start settings (`A47`), or explicitly opted-in remote HTTPS
+  endpoint works behind `model_fp` + server digest + `probe_hash`.
+- **Native code for hot loops.** Exact `Int8` vector scanning uses a tiny `#![no_std]`
+  zero-dependency Rust library loaded via `bun:ffi` (equal speed to Node-API with far less upkeep;
+  TypeScript stays as fallback and parity oracle in tests).
 - **No HNSW and no 1-bit quantization on day one.** Exact `Int8` scan via `bun:ffi` takes `7.3 ms`
   at 500k × 1024-d on M4 Max with zero recall loss; RAM, not CPU time, is the real limit.
 - **No blind rank fusion by default.** In our trial, fusing meaning and word ranks hurt pure
-  meaning queries sharply (rank 1 dropped from `6/12` to `1–2/12`). Meaning decides when a model is
-  on, exact name hits go first, and words answer alone when the model is off.
+  meaning queries sharply (rank 1 dropped from `6/12` to `1–2/12`). `ask` still always runs words
+  alongside meaning using a deterministic rescue join (`SM5`) so unembedded atoms and exact strings
+  are never hidden.
 
 ---
 
@@ -102,10 +105,12 @@ library and its cross-target build/signing are proven.
 
 1. **Questions at the head of each document** (`queries:` in Markdown frontmatter) mattered more
    than the choice of embedding model. Each question is stored as its own `kind = 'question'`
-   vector row that matches queries and points to the atom, and is never returned as a passage.
+   vector row that matches queries and points to the atom's best live passage, and is never
+   returned as a passage. *(Door left open: later an agent or flow can propose `queries:` lines
+   automatically when saving or updating notes so people need not write them by hand.)*
 2. **Scores must reach the caller**, or nearest neighbours look like confident answers. We map
    calibrated per-model scores to three `sure` steps (`high`, `middling`, `low`) and lead with a
-   plain warning when the best hit is `low`.
+   plain warning when the best hit is `low`. Uncalibrated models cap at `middling` (`SM3`).
 3. **At most two passages per document**, prefixed with the atom title and heading when embedded.
    Bullet lists of links make poor passages and are skipped during chunking; relations surface
    those links under `related` instead.
@@ -121,7 +126,7 @@ Base URL: `https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a5
 | Scalar `u8` / `Int8` quantization | `lib/quantization/src/encoded_vectors_u8.rs#L109-L117`, `#L215-L245`, `#L953-L959` | **Take:** aligned vector dimension padding + unsigned `[0, 127]` or signed `[-127, 127]` compact byte layout. **Adapt:** Qdrant uses a global `(alpha, offset)` per segment; Atom uses a **per-vector `float32` scale** (`dim + 4` bytes) so incremental writes need zero global calibration rebuilds when outliers arrive. |
 | ARM NEON `u8` dot product | `lib/quantization/cpp/neon.c#L11-L29` (Rust: `lib/segment/src/spaces/metric_uint/neon/dot.rs`) | **Reference:** 18 lines (`vld1q_u8`, `vmull_u8`, `vpadalq_u16`, `vaddvq_u32`). On arm64 Rust auto-vectorizes this loop cleanly. |
 | x86_64 AVX2 `u8` dot product | `lib/quantization/cpp/avx2.c#L25-L63` (Rust: `lib/segment/src/spaces/metric_uint/avx2/dot.rs#L9-L65`) | **Take pattern:** `_mm256_maddubs_epi16` (unsigned × signed avoids sign overflow when values sit in `[0, 127]`), widened to `i32`, 16-byte tail. |
-| Runtime CPU dispatch | `lib/quantization/src/encoded_vectors_u8.rs#L917-L951` | **Take:** dispatch `avx2` on x86_64, `neon` on arm64, scalar fallback elsewhere. Skip AVX-512 VNNI until needed. |
+| Runtime CPU dispatch | `lib/quantization/src/encoded_vectors_u8.rs#L917-L951` | **Take:** dispatch `avx2` on x86_64 (via `core::arch` `__cpuid` + `xgetbv` in `#![no_std]`), `neon` on arm64, scalar fallback elsewhere. Skip AVX-512 VNNI until needed. |
 | Binary quantization (1-bit) | `lib/quantization/src/encoded_vectors_binary.rs#L36-L68`, `#L102-L115`; `lib/quantization/cpp/neon.c#L31-L52` | **Skip for now:** branchless bit packing and `veorq_u8`+`vcntq_u8` are clean, and kept in reserve, but exact `Int8` via `bun:ffi` is already fast enough at 500k+ rows. |
 | Plain-scan bypass | `lib/segment/src/index/hnsw_index/hnsw/read_view/dispatch.rs#L48-L85`; `lib/segment/src/index/hnsw_index/hnsw.rs#L193-L217` | **Take:** dense `u32` internal slot IDs and direct filtered plain scan. Skip HNSW entirely. |
 | Payload filtering | `lib/segment/src/index/struct_payload_index/read_view/filtering.rs#L46-L75` | **Take:** compact bitset / sorted `u32` slot list handed into the scan loop before dot products. |
@@ -151,6 +156,7 @@ Key findings:
 - **Score spread (calibration):** right-answer-first scores spanned `0.36–0.80` (median `0.57`);
   15 out-of-corpus questions spanned `0.23–0.53` (median `0.34`). The ranges overlap, so `sure`
   uses three calibrated steps per `model_fp` (`high`, `middling`, `low`) rather than one cutoff.
+  Uncalibrated endpoints never emit `high` (`SM3`).
 - **Indexing throughput (batches of 64, single run):** `qwen3-embedding:0.6b` embedded ~**19
   passages/s**; `nomic-embed-text` ~**66 passages/s**. At 250,000 passages, `qwen` needs hours:
   the initial fill MUST run newest-first, be stoppable/resumable across restarts, and keep word
@@ -165,26 +171,33 @@ Earlier smoke benchmark (`Int8` symmetric per-vector quantization vs `Float32`, 
 `0.000` MRR/nDCG loss on `nomic-embed-text-v1.5`, `nomic-embed-text-v2-moe`, and
 `qwen3-embedding:0.6b` across both English and small EN+TR checks.
 
-### 3.2 Native scan benchmark (zero-crate Rust library, 398 KB, top-20, M4 Max, Bun 1.5.0)
+### 3.2 Native scan library (`#![no_std]` Rust, `bun:ffi`, M4 Max, Bun 1.5.0)
 
-One safe function validating slice lengths at entry, taking an allowed-row bit mask, matching
-TypeScript results and scores identically across all 12 cases (medians):
+Initial prototype (standard library, 398 KB) validated slice lengths at entry, took an allowed-row
+bit mask, and matched TypeScript results and scores identically across all 12 cases (medians):
 
-| Case (`1024-d Int8`) | TypeScript | `bun:ffi` | Node-API |
+| Case (`1024-d Int8`) | TypeScript | `bun:ffi` (std, 398 KB) | Node-API |
 | --- | ---: | ---: | ---: |
 | `50,000` rows | `34.0 ms` | **`0.70 ms`** | `0.71 ms` |
 | `500,000` rows | `350 ms` (1 run) | **`7.3 ms`** | `7.4 ms` |
 | `500,000` rows (`1/20` allowed) | `19.3 ms` | **`1.4 ms`** | `1.6 ms` |
 
-- **Binding choice:** `bun:ffi` and Node-API tie on speed. `bun:ffi` avoids a hand-written Node-API
-  binding layer and Windows import-library plumbing. (We evaluate Bun's `"experimental"` label on
-  measured behaviour and upkeep, not the label alone.)
-- **Single-binary signing note (measured on macOS arm64, Bun 1.5.0):** a `.dylib` imported with
-  `{ type: "file" }` and loaded via `dlopen` works inside `bun build --compile` even after the
-  source file is removed. Under hardened runtime with `allow-jit` only, macOS rejects ad-hoc
-  signed libraries (*"mapping process and mapped file have different Team IDs"*): the library must
-  be signed with our Team ID before embedding. Linux `noexec` temp directories remain an open
-  packaging check (fallback to TypeScript if loading fails).
+- **No-`std` follow-up (trialled on macOS arm64 & cross-linked Linux x64):** removing `std` drops
+  the library to **`~33 KB`** on macOS arm64 (no undefined symbols; `1.00 ms` at `50k × 1024`,
+  same 20 rows — loop widening/unroll still to tune back toward `0.70 ms`) and **`~8.7 KB`** on
+  Linux x64 (cross-linked with `rust-lld`, zero `libc.so.6`, zero `memcpy`, enabling one Linux
+  binary per processor for both glibc and musl if load tests pass on glibc CI and Alpine).
+- **Binding & safety choice:** `bun:ffi` ties Node-API on speed with no hand-written binding layer
+  or Windows import-library plumbing. Bad input returns `-1` (per-call fallback to TypeScript,
+  logged once); load failure latches TypeScript fallback for the process. All roads share the same
+  tie-break order (lower row index first). Cloning/building/testing without Rust still works via
+  TypeScript fallback.
+- **Distribution & signing:** on macOS, the library ships as a **signed sibling inside the app
+  bundle** (never extracted to `/tmp`; hardened runtime with `allow-jit` rejects ad-hoc libraries).
+  In the bare Linux single-file program, it is embedded and unpacked once into Atom's own `0700`
+  data directory keyed by its `sha256` (verified before each load, old copies pruned at start —
+  never `/tmp`). Released programs load only from beside/inside the program (never `cwd`, `PATH`,
+  or env vars).
 
 ### 3.3 SQLite schema cliff & graph benchmark (M4 Max, Bun 1.5.0, SQLite 3.54.0)
 
@@ -216,69 +229,77 @@ asynchronously so startup and word search are never blocked.)*
 
 ### 4.1 Store tables (next free format after Format 16)
 
-Both tables are derived from `atom`, excluded from `ST8` exports/imports, and mirrored identically
-on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `bytea` for `vec`, `double precision` for
-`weight`).
+All three tables are derived from `atom`, excluded from `ST8` exports/imports, and mirrored
+identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `bytea` for `vec`,
+`double precision` for `weight`).
 
 - **`atom_vec` (SQLite normal `ROWID` table, PG plain table):**
-  `(atom_id, chunk_idx)` PK, `kind` (`'passage' | 'question'`), `path_key` (which `search: true`
-  path the offsets count in), `start_u16`, `end_u16`, `heading_u16` (UTF-16 code units matching
-  `SR8`/`SR9`), `vec` (`blob` / `bytea`), `content_hash` (`sha256` of embedded text).
-  **No plaintext copy of passages or headings is stored.** Dense RAM `slot: 0..N-1` is assigned in
-  memory (never tied to SQLite `rowid`, which shifts on `VACUUM` and does not exist on PG). Max
-  **`128` rows per atom** (covering ~113 KB Markdown files at ~90 chunks plus up to `24`
-  `kind = 'question'` frontmatter rows kept separate so questions never evict body passages).
+  `(atom_id, chunk_idx)` PK, `gen` (integer model generation), `kind` (`'passage' | 'question'`),
+  `path_key` (which `search: true` path offsets count in), `start_u16`, `end_u16`, `heading_u16`
+  (UTF-16 code units matching `SR8`/`SR9`), `vec` (`blob` / `bytea`), `content_hash` (`sha256` of
+  **passage body text only**, excluding the atom title). **No plaintext copy of passages or
+  headings is stored.** Dense RAM `slot: 0..N-1` is assigned in memory. Max **`128` rows per
+  atom** (covering ~113 KB Markdown files at ~90 chunks plus up to `24` `kind = 'question'` rows
+  kept separate so questions never evict body passages).
 - **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite):** `(atom_id PK, updated_at)`. Model state
-  lives in `store['vec_model']` (`{ model_id, dim, quant, prefix_id, sure_high, sure_mid, version }`).
-- **`atom_edge` (`STRICT, WITHOUT ROWID` on SQLite, consolidated with `FL17`):**
-  `(from_id, to_id, kind)` PK with `check (from_id != to_id)` and `weight > 0`, plus index
-  `atom_edge_ix_to (to_id, kind, from_id)`. Kinds: `'link'`, `'ref'`, `'trigger'` (`parent` is
-  read directly from `atom.parent_id` without duplication). Hard exclusions enforced in-tx:
-  `share` (`atom.rbac*`), `runs`, `firings`, all `SECRET_FOLDERS`, `governedSecret` grant lists.
-  Capped at `<= 500` edges per atom per kind.
+  lives in `store['vec_model']` (`{ gen, model_id, dim, quant, prefix_id, digest, probe_hash,
+  sure_high, sure_mid, calibrated }`). Any API key lives in **Vault** or a `CL16` `*_FILE` start
+  setting — never in `store['vec_model']` or logs.
+- **`atom_edge` & `atom_link_pending` (`STRICT, WITHOUT ROWID` on SQLite, consolidating `FL17`):**
+  `doc` stays pure Markdown text (**no `target_id` in `doc.links`**). `atom_edge(from_id, to_id,
+  kind, weight, anchor_key)` PK `(from_id, to_id, kind)` with `check (from_id != to_id)`,
+  `weight > 0`, and index `atom_edge_ix_to (to_id, kind, from_id)`. `atom_link_pending(from_id,
+  key)` PK `(from_id, key)` holds unresolved folded `[[Name]]` targets so newly created atoms wake
+  pending links when the actor holds `atom.get` on `from_id`. Kinds: `'link'`, `'ref'`, `'trigger'`
+  (`parent` comes straight from `atom.parent_id`). Hard exclusions enforced in-tx: `share`
+  (`atom.rbac*`), `runs`, `firings`, all `SECRET_FOLDERS`, `governedSecret`. Cap: `<= 500`/atom/kind.
 
-### 4.2 Lifecycle and live `content_hash` verification
+### 4.2 Lifecycle, live `content_hash`, and multi-replica filling
 
-- **Write (create/update):** keep existing `atom_vec` rows so a small edit never silences 89
-  unchanged passages; enqueue `atom_id` in `vec_queue`. Words (`atom_text`) and `atom_edge`
-  (`link` resolved **only against atoms the writer can `atom.get`**, preventing secret-name
-  existence oracles) update in the same transaction.
+- **Write (create/update):** keep existing `atom_vec` rows so a small edit or rename never
+  silences untouched passages; enqueue `atom_id` in `vec_queue`. Words (`atom_text`), `atom_edge`,
+  and `atom_link_pending` update in the same transaction (`[[Text]]` preserves an existing
+  `anchor_key -> to_id` if the writer can `atom.get(to_id)`, else resolves among writer-visible
+  atoms or stores a pending row).
 - **Read-time freshness:** cut the live doc's chunks using the same O(n) chunker. Check
-  `content_hash` at stored `(start_u16, end_u16)` first (fast path); if text shifted above it,
-  match `content_hash` against the live doc's hashed chunks. Match → true live passage; miss →
-  drop row. Zero stale text can ever be returned.
-- **Move / Delete / Bin / Draft:** ordinary move touches neither `atom_vec` nor `atom_edge`.
-  Move into `SECRET_FOLDERS`/`governedSecret`, delete, or `moveToBin` removes all `atom_vec`,
-  `vec_queue`, and incoming/outgoing `atom_edge` rows in the same transaction. Move out of a
-  secret folder or Bin restore enqueues into `vec_queue` and re-extracts outgoing edges. Drafts
-  are never indexed.
-- **Model change (`model_fp` mismatch):** clear `atom_vec`, update `store['vec_model']`, enqueue
-  searchable non-secret atoms newest-first in bounded batches.
-- **Multi-process RAM matrix sync:** each replica tails `change.number > lastSeq` (`C1`–`C9`) to
-  flip `deleted` bits, load updated vectors, or reset on `vec_model` change. Live `content_hash`
-  + `SC10` prevents wrong or hidden passages during brief lag.
+  `content_hash` (passage body only) at stored `(start_u16, end_u16)` first; if text shifted above
+  it, match against the live doc's hashed chunks. Match → true live passage; miss → drop row.
+  When a `kind = 'question'` row matches atom `A`, return `A`'s best live passage and score `sure`
+  with `max(question_score, best_passage_score)` (`SM4`).
+- **Move / Delete / Bin / Draft:** ordinary move touches neither `atom_vec` nor `atom_edge`
+  (rename/move out of secret also wakes matching `atom_link_pending` rows the actor can read).
+  Move into `SECRET_FOLDERS`/`governedSecret`, delete, or `moveToBin` deletes all `atom_vec`,
+  `vec_queue`, `atom_edge`, and `atom_link_pending` rows in-tx. Drafts are never indexed.
+- **Off / model / weight change (`probe_hash` + `digest`):** a change in `(model_id, dim, quant,
+  prefix_id)`, server digest, or the fixed ASCII probe sentence's `Int8` vector hash (`probe_hash`)
+  increments `gen` immediately so readers stop seeing prior-`gen` rows at once, drops RAM, refills
+  `vec_queue` newest-first, and deletes prior-`gen` rows in bounded background batches (`<= 2,000`
+  rows/tx). On SQLite, freed pages are reused internally; file size shrinks only on manual `VACUUM`.
+- **Single filler & query priority:** in a multi-replica cluster, at most one replica fills
+  `vec_queue` at a time via a `CL9`/`CL10` lease with TTL + heartbeat. Live `ask`/`⌘K` calls pause
+  filling and enforce a concurrency/wait cap (`<= 4` in flight, `<= 16` waiting). Replicas tail
+  `change.number > lastSeq` (`C1`–`C9`) to keep their RAM matrices synced.
 
-### 4.3 Two-road filtering (filter cost matters more than scan cost)
+### 4.3 Two-road filtering, deterministic word rescue, and `⌘K`
 
-Because the native exact scan takes only `0.7–7.3 ms`, pre-resolving permissions across 20k–100k
-atoms would dominate latency. Search therefore takes two roads:
-- **Narrow road** (`under`, narrow `scope.atoms`, or place count below threshold): resolve
-  allowed atoms first and hand a sorted `Uint32Array` of slots (or compact bitset) to the scan.
-- **Wide road** (whole store or large place): scan **all** living slots, pull top candidates in
-  chunks, and check `SC10`/`W3`/`W14`/`MC8` + live `content_hash` in score order until `limit`
-  visible passages are collected or `LIST_LOOK_AT_MOST` (`2,000`) closed answers are spent.
-  Discloses only what `SR12` already admits (bounded latency and `more: true` if cut short);
-  never emits hidden counts or pre-filter ranks.
-
-### 4.4 `catching_up` and embedder timeouts
-
-- Never expose global `EXISTS (SELECT 1 FROM vec_queue)`. Report `meaning: "catching_up"` only
-  when a global `vec_model` rebuild is running OR a bounded check (`<= 64` rows) finds a dirty
-  atom the caller can `atom.get` inside their scope.
-- Status enum: `"on" | "off" | "catching_up" | "unavailable"`.
-- Query embedding timeout: **`300 ms`** in the `⌘K` box (returns words immediately); **`5 s`** in
-  `ask` (tolerating cold local Ollama model load). On timeout/error, answer with words and
-  `meaning: "unavailable"`.
+- **Narrow road** (`under`, narrow `scope.atoms`, or place count below threshold): pass sorted
+  `Uint32Array` slots (or compact bitset) into the scan.
+- **Wide road** (whole store or large place): scan all living slots, pull top candidates in
+  chunks, and check `SC10`/`W3`/`W14`/`MC8` + live `content_hash` until `limit` hits are collected
+  or `LIST_LOOK_AT_MOST` (`2,000`) closed answers are spent. Discloses only what `SR12` admits.
+- **Word rescue in `ask` (`SM5`):** `ask` always runs words alongside meaning so unembedded atoms
+  are never hidden: exact name hits first, all-words-in-one-passage ahead of `middling`/`low`
+  meaning when no `high` meaning hit exists, meaning hits by score, then remaining unembedded
+  word-matched atoms. Measured on the 50-question set before shipping.
+- **Two-request `⌘K`:** words answer immediately; meaning is a separate second request sent after
+  a `~500 ms` typing pause (aborting stale requests so keystrokes never leave on remote endpoints)
+  with a `5 s` timeout, rendering below word hits under `"By meaning"`.
+- **Endpoints & disclosure:** loopback/Unix HTTP (nothing leaves), private-network plain HTTP via
+  `A47` start settings only (leaves machine), or remote HTTPS opt-in via `A47` or admin `A27`
+  proof (leaves machine). Every signed-in person sees one status line in Settings saying whether
+  meaning is on and whether text stays on this machine or leaves it. Question text is never logged.
+- **`catching_up` privacy:** true only during a global rebuild or when a bounded check (`<= 64`
+  rows) finds an unembedded atom the caller can `atom.get` inside their scope.
 
 ---
 
@@ -299,19 +320,19 @@ then, keeping a thin `VectorIndex` seam (`upsert`, `remove`, `search` returning 
 
 Small PRs, rules first, each reviewed and preflighted before merge:
 
-| Step | Scope | Owner / Note |
+| Step | Scope | Note |
 | --- | --- | --- |
-| **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Starts right after partial word fallback lands on `main`, so `atom_vec` and `atom_edge` land in small focused modules |
+| **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Starts right after partial word fallback lands on `main` |
 | **b** | Design & rules: this updated `plan/find-anything.md` and new `contract/the-meaning-and-relations.md` (designed, not built) | Docs only; reviewed by roles before code |
-| **c** | Zero-crate Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), CI builds, macOS signing, TS parity tests | Release workflow and cross-target packaging |
-| **d** | Text link parsing (`[[names]]` + Markdown links, `FL17` consolidated) and `atom_edge`, backlinks, `related` (works without a model) | First graph PR; writer-visible resolution |
-| **e** | Pluggable HTTP/Unix embedder config, newest-first resumable `vec_queue`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan with live `content_hash` | Off by default (`DI14`), remote HTTPS explicit opt-in with `A27` proof |
-| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure`, `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model |
-| **g** | `⌘K` shell box integration (pictures approved by owner before code) | Meaning hits below word hits under their own heading, never above an exact name |
+| **c** | `#![no_std]` zero-dependency Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), Linux/musl proof, CI builds, macOS signed sibling, TS parity tests | Packaging & signing in a follow-up PR |
+| **d** | Text link parsing (`[[Name]]` + Markdown links), `atom_edge` (`anchor_key`) + `atom_link_pending`, backlinks, `related` (works without a model) | First graph PR; writer-visible resolution |
+| **e** | Pluggable HTTP/Unix/private-HTTP/HTTPS embedder config, Vault/`CL16` keys, `probe_hash` + `gen`, single-replica newest-first `vec_queue`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` | Off by default (`DI14`); bounded batch delete |
+| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue, `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model; future door open for agents/flows to propose `queries:` |
+| **g** | `⌘K` shell box integration (two-request flow with typing pause; pictures approved by owner before code) | Meaning hits below word hits under `"By meaning"`, never above an exact name |
 
 ## Open questions for the owner
 
 None blocking steps **a**–**f**. Two checks remain before fixing defaults:
 1. Run a **fresh blind question set over documents other than our own** to confirm `sure`
    thresholds and the default recommended model.
-2. Approve pictures for step **g** (`⌘K` box layout with meaning hits) before shell code starts.
+2. Approve pictures for step **g** (`⌘K` box layout with `"By meaning"`) before shell code starts.
