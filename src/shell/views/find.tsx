@@ -214,8 +214,26 @@ export function Find() {
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
   // SC7, LV6: freeze the apps list and command context when ⌘K opens so live updates never shift targets under the cursor.
+  // If Search opens on Atoms while the folder is still loading (`seeking` or both `way` and `targets` empty), follow the folder until
+  // it finishes loading / holds something and freeze permanently once populated.
   const [frozenApps, setFrozenApps] = useState<App[] | null>(() => apps.value);
-  const [snapshot] = useState<CommandSnapshot>(() => captureSnapshot());
+  const [openedBy] = useState<string | null>(() => me.value?.id ?? null);
+  const [snapshot, setSnapshot] = useState<CommandSnapshot>(() => captureSnapshot());
+  const waitingForFolder =
+    snapshot.place === "atoms" && !snapshot.bin && (snapshot.seeking || (snapshot.way.length === 0 && snapshot.targets.length === 0));
+  const liveSeeking = waitingForFolder ? seeking.value : snapshot.seeking;
+  const liveWay = waitingForFolder ? way.value : snapshot.way;
+  const liveChosen = waitingForFolder ? chosenAtom.value : snapshot.chosenAtom;
+  const liveSelection = waitingForFolder ? selectionTargets.value : null;
+  useEffect(() => {
+    if (!waitingForFolder) return;
+    if (me.value?.id !== openedBy) return;
+    if (place.value !== "atoms" || atomsBin.value || liveSeeking) return;
+    const next = captureSnapshot();
+    if (next.seeking) return;
+    if (!snapshot.seeking && next.way.length === 0 && next.targets.length === 0) return;
+    setSnapshot(next);
+  }, [waitingForFolder, liveSeeking, liveWay, liveChosen, liveSelection, openedBy, snapshot.seeking]);
   const [infoOpenNow, setInfoOpenNow] = useState(false);
   const [atomCmds, setAtomCmds] = useState<Command[]>([]);
   const [createCmds, setCreateCmds] = useState<Command[]>([]);
@@ -273,6 +291,7 @@ export function Find() {
   }, []);
 
   // Load atom/create commands and current Info panel state from the frozen snapshot (zero static atoms-store import).
+  // Keep `commandsLoaded` true after the initial load so a late-arriving folder snapshot never wipes visible results or selection.
   useEffect(() => {
     const who = me.value?.id ?? null;
     let gone = false;
