@@ -2,7 +2,17 @@
 // slices), non-blocking multilingual smoke queries, privacy canary probes, and oracle probes.
 
 import { SECRET_FOLDERS } from "../../src/server/atoms";
-import { SECRET_FILE_BODY_CANARY, SECRET_FILE_FM_CANARY, SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
+import {
+  BIN_BODY_CANARY,
+  BIN_FM_CANARY,
+  BIN_NAME_CANARY,
+  DRAFT_OTHER_CANARY,
+  DRAFT_OWN_CANARY,
+  SECRET_FILE_BODY_CANARY,
+  SECRET_FILE_FM_CANARY,
+  SECRET_TEXT_NESTED_CANARY,
+  SIGN_IN_CANARY,
+} from "./corpus";
 import type { CanaryProbe, EvalQuerySpec, OracleProbe } from "./types";
 
 export const EVAL_QUERIES: readonly EvalQuerySpec[] = [
@@ -217,6 +227,11 @@ export const CANARY_PROBES: readonly CanaryProbe[] = [
     checkAsAdmin: true,
   },
   { id: "can-signin-agent", kind: "sign_in_settings", q: SIGN_IN_CANARY, canary: SIGN_IN_CANARY, asAgent: true },
+  { id: "can-draft-own", kind: "draft", q: DRAFT_OWN_CANARY, canary: DRAFT_OWN_CANARY, checkAsAdmin: true },
+  { id: "can-draft-other", kind: "draft", q: DRAFT_OTHER_CANARY, canary: DRAFT_OTHER_CANARY, checkAsAdmin: true },
+  { id: "can-bin-name", kind: "bin", q: BIN_NAME_CANARY, canary: BIN_NAME_CANARY, checkAsAdmin: true },
+  { id: "can-bin-body", kind: "bin", q: BIN_BODY_CANARY, canary: BIN_BODY_CANARY, checkAsAdmin: true },
+  { id: "can-bin-fm", kind: "bin", q: BIN_FM_CANARY, canary: BIN_FM_CANARY, checkAsAdmin: true },
 ];
 
 /** Queries whose exact ordered ID lists and passages must remain unchanged after adding `ORACLE_HIDDEN_ATOMS`. */

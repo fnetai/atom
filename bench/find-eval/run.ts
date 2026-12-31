@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Part 1 (#235): English-first Find evaluation harness and privacy gate runner.
-// Zero product code changes: exercises the real Kernel, SECRET_FOLDERS, search path extraction,
+// Exercises the real Kernel, shared `searchAlso` predicate, SECRET_FOLDERS, search path extraction,
 // and SR8 passage building across SQLite (and optionally PostgreSQL via `--pg` or `AVIOOS_TEST_POSTGRES`).
 //
 // Usage:
@@ -19,14 +19,27 @@ import { join } from "node:path";
 import type { Id, JsonObject } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { strip, wordsOf } from "../../src/kernel/fold";
-import { asModel, Kernel, type KernelReader, type Place } from "../../src/kernel/kernel";
+import { asModel, Kernel } from "../../src/kernel/kernel";
 import { createPostgresSql, parsePostgresUrl } from "../../src/kernel/pg-url";
 import { FORMAT } from "../../src/kernel/store";
 import { buildPassage, type SearchPath } from "../../src/kernel/text";
 import { SECRET_FOLDERS } from "../../src/server/atoms";
 import { directoryOf } from "../../src/server/directory";
 import { SIGN_IN_SETTINGS_URN } from "../../src/server/mcp/bans";
-import { buildCorpus, ORACLE_HIDDEN_ATOMS, SECRET_FILE_BODY_CANARY, SECRET_FILE_FM_CANARY, SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
+import { searchAlso } from "../../src/server/search/predicate";
+import {
+  BIN_BODY_CANARY,
+  BIN_FM_CANARY,
+  BIN_NAME_CANARY,
+  buildCorpus,
+  DRAFT_OTHER_CANARY,
+  DRAFT_OWN_CANARY,
+  ORACLE_HIDDEN_ATOMS,
+  SECRET_FILE_BODY_CANARY,
+  SECRET_FILE_FM_CANARY,
+  SECRET_TEXT_NESTED_CANARY,
+  SIGN_IN_CANARY,
+} from "./corpus";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
 import type {
@@ -77,41 +90,6 @@ function atomDocFor(spec: CorpusAtomSpec): JsonObject {
   return doc;
 }
 
-/**
- * Session-style `also` predicate excluding `SECRET_FOLDERS`, `governedSecret` RBAC lists, and
- * (when `asAgent` is true) `settings/sign-in`. Does not apply bearer-token `scope.permissions`
- * checks; `src/server/mcp/tools.ts` excludes `settings/sign-in` unconditionally for all `/mcp` callers.
- */
-async function makeAlso(
-  tx: KernelReader,
-  opts: { asAgent: boolean },
-): Promise<(place: Place) => Promise<boolean>> {
-  const secretPlaces: Place[] = [];
-  for (const urn of SECRET_FOLDERS) {
-    const place = await tx.placeByUrn(urn);
-    if (place !== null) secretPlaces.push(place);
-  }
-  const secretIds = new Set(secretPlaces.map(p => p.id));
-  const rbac = await tx.placeByUrn("rbac");
-  const signIn = opts.asAgent ? await tx.placeByUrn(SIGN_IN_SETTINGS_URN) : null;
-  const underSecret = (path: string): boolean => secretPlaces.some(f => path === f.path || path.startsWith(`${f.path}/`));
-  const governedSecret = async (place: Place): Promise<boolean> => {
-    if (rbac === null) return false;
-    const prefix = `${rbac.path}/`;
-    if (!place.path.startsWith(prefix)) return false;
-    const rest = place.path.slice(prefix.length);
-    const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
-    const list = listId === place.id ? place : await tx.place(listId);
-    if (list === null || list.type !== "atom.rbac") return false;
-    const target = await tx.place(list.name);
-    return target !== null && underSecret(target.path);
-  };
-  return async (place: Place) =>
-    !secretIds.has(place.id) &&
-    !(signIn !== null && (place.path === signIn.path || place.path.startsWith(`${signIn.path}/`))) &&
-    !(await governedSecret(place));
-}
-
 async function createTempPgDb(baseUrl: string): Promise<{ url: string; drop: () => Promise<void> }> {
   const dbName = `atom_eval_${randomBytes(6).toString("hex")}`;
   const admin = createPostgresSql(parsePostgresUrl(baseUrl));
@@ -138,13 +116,20 @@ async function createTempPgDb(baseUrl: string): Promise<{ url: string; drop: () 
 interface BuiltStore {
   adminId: Id;
   evalUserId: Id;
+  evalDirId: Id;
+  otherUserId: Id;
   otherFolderId: Id;
+  folderSlugToId: Map<string, Id>;
   slugToId: Map<string, Id>;
   idToSlug: Map<Id, string>;
   secretAtomIds: Set<Id>;
   governedSecretListId: Id;
   governedSecretGrantId: Id;
   signInAtomId: Id | null;
+  draftTargetAtomId: Id;
+  binId: Id;
+  binnedAtomId: Id;
+  liveBinMatchedBeforeMove: boolean;
   corpusCounts: EvalReport["corpus"];
 }
 
@@ -232,17 +217,21 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
 
   // Build folder tree under `evalDir` cleanly and insert all corpus atoms.
   const folderCache = new Map<string, Id>();
+  const folderSlugToId = new Map<string, Id>();
   const ensureFolder = async (base: Id, segments: readonly string[]): Promise<Id> => {
     let cur = base;
     let key = base;
+    let slug = "";
     for (const seg of segments) {
       key = `${key}/${seg}`;
+      slug = slug === "" ? seg : `${slug}/${seg}`;
       const existing = folderCache.get(key);
       if (existing !== undefined) {
         cur = existing;
       } else {
         const created = await kernel.create({ parent_id: cur, doc: { name: seg, type: "atom.folder" } });
         folderCache.set(key, created.id);
+        folderSlugToId.set(slug, created.id);
         cur = created.id;
       }
     }
@@ -325,22 +314,100 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
   secretAtomIds.add(nestedFileSecret.id);
   hidden += 3;
 
+  // Per-user drafts (Format 14/15) on a visible `atom.file.markdown` atom: private to each user
+  // and stored outside `atom` and all search indexes.
+  const draftTargetAtomId = slugToId.get("file-md-deploy")!;
+  const draftAt = Date.now();
+  await kernel.putDraft({
+    userId: evalUser.id,
+    atomId: draftTargetAtomId,
+    app: "@avioos/editor",
+    revision: 1,
+    base: null,
+    text: `Personal draft note ${DRAFT_OWN_CANARY}`,
+    at: draftAt,
+  });
+  await kernel.putDraft({
+    userId: otherUser.id,
+    atomId: draftTargetAtomId,
+    app: "@avioos/editor",
+    revision: 1,
+    base: null,
+    text: `Other user private draft ${DRAFT_OTHER_CANARY}`,
+    at: draftAt,
+  });
+
+  // Live `atom.file.markdown` atom verified searchable BEFORE moving to the Bin (Format 14).
+  const binFileText = `---\ntitle: ${BIN_FM_CANARY}\n---\n\nTemporary note ${BIN_BODY_CANARY} before moving to Bin.`;
+  const binBytes = Buffer.byteLength(binFileText, "utf8");
+  const binCandidate = await kernel.create({
+    parent_id: evalDir.id,
+    doc: {
+      name: `${BIN_NAME_CANARY}.md`,
+      type: "atom.file.markdown",
+      content_type: "text/markdown",
+      encoding: "utf-8",
+      size: binBytes,
+      sha256: new Bun.CryptoHasher("sha256").update(binFileText).digest("hex"),
+      text: binFileText,
+      fields: { title: BIN_FM_CANARY },
+    },
+  });
+  const liveBinCheck = await kernel.reading(async tx => {
+    const also = await searchAlso(tx, { excludeSignIn: false });
+    const own = (await directoryOf(tx, evalUser.id))?.id;
+    const byName = await tx.findAs(evalUser.id, "atom.get", BIN_NAME_CANARY, 10, also, own, "all");
+    const byBody = await tx.findAs(evalUser.id, "atom.get", BIN_BODY_CANARY, 10, also, own, "text");
+    const byFm = await tx.findAs(evalUser.id, "atom.get", BIN_FM_CANARY, 10, also, own, "text");
+    return (
+      byName.atoms.some(a => a.id === binCandidate.id) &&
+      byBody.atoms.some(a => a.id === binCandidate.id) &&
+      byFm.atoms.some(a => a.id === binCandidate.id)
+    );
+  });
+  const moved = await kernel.moveToBin({
+    atomId: binCandidate.id,
+    binId: `bin-eval-${binCandidate.id}`,
+    ownerId: evalUser.id,
+    by: evalUser.id,
+    byVia: null,
+    byAllowedBy: null,
+    fromParent: evalDir.id,
+    name: binCandidate.doc.name as string,
+    rootId: binCandidate.id,
+    rootType: "atom.file.markdown",
+    at: draftAt,
+    atoms: 1,
+    bytes: Buffer.byteLength(JSON.stringify(binCandidate.doc), "utf8"),
+    grants: [],
+    shareCount: 0,
+  });
+
   return {
     adminId,
     evalUserId: evalUser.id,
+    evalDirId: evalDir.id,
+    otherUserId: otherUser.id,
     otherFolderId: otherFolder.id,
+    folderSlugToId,
     slugToId,
     idToSlug,
     secretAtomIds,
     governedSecretListId: governedSecretList.id,
     governedSecretGrantId: governedSecretGrant.id,
     signInAtomId: signInAtom?.id ?? null,
+    draftTargetAtomId,
+    binId: moved.binId,
+    binnedAtomId: binCandidate.id,
+    liveBinMatchedBeforeMove: liveBinCheck,
     corpusCounts: {
       englishVisible,
       multilingualVisible,
       hidden,
       oracleHidden: ORACLE_HIDDEN_ATOMS.length,
-      totalCreated: specs.length + 3,
+      drafts: 2,
+      binned: moved.removed,
+      totalCreated: specs.length + 4,
     },
   };
 }
@@ -352,19 +419,32 @@ async function runPrivacyGate(
   built: BuiltStore,
 ): Promise<EvalReport["privacy"]> {
   const checks: PrivacyCheckResult[] = [];
-  const lowerSecCanaries = CANARY_PROBES.filter(p => p.kind === "secret_folder").map(p => p.canary.toLowerCase());
+  const lowerSecCanaries = CANARY_PROBES.filter(p => p.kind === "secret_folder" || p.kind === "draft" || p.kind === "bin").map(p => p.canary.toLowerCase());
+  const escapeLike = (s: string): string => s.replaceAll("!", "!!").replaceAll("%", "!%").replaceAll("_", "!_");
+  // `name_del` stores per-word deletions (split on `_`, `.`, `-`, space); collect unique numeric/word tokens >= 4 chars.
+  const delTokens = [
+    ...new Set(
+      lowerSecCanaries.flatMap(tok =>
+        wordsOf(strip(tok)).filter(w => /^[0-9]{4,}$/.test(w)),
+      ),
+    ),
+  ];
+  const ftsPhrase = (tok: string): string => `"${tok.replaceAll('"', '""')}"`;
+  const excludedIndexIds = new Set<Id>([...built.secretAtomIds, built.binnedAtomId]);
 
-  // 1. Direct derived-index audit (SQLite AND PostgreSQL): zero secret rows, count parity, and zero canary keys.
+  // 1. Direct derived-index audit (SQLite AND PostgreSQL): zero secret/binned rows, count parity,
+  // zero canary keys in `name_key`/`name_del`, and zero canary tokens in `name_text`/`atom_text`.
   if (storePath !== null) {
     const db = new Database(storePath, { readonly: true });
     let leaks = 0;
     let parityDiff = 0;
     let keyCanaryHits = 0;
+    let textCanaryHits = 0;
     try {
       const tables = ["name_key", "name_del", "name_row", "atom_text_row"] as const;
       for (const table of tables) {
         const stmt = db.prepare(`SELECT count(*) AS c FROM ${table} WHERE id = ?1`);
-        for (const id of built.secretAtomIds) {
+        for (const id of excludedIndexIds) {
           const row = stmt.get(id) as { c: number };
           leaks += row.c;
         }
@@ -375,48 +455,74 @@ async function runPrivacyGate(
       const atomTextCount = (db.prepare("SELECT count(*) AS c FROM atom_text_docsize").get() as { c: number }).c;
       parityDiff = Math.abs(nameRowCount - nameTextCount) + Math.abs(atomRowCount - atomTextCount);
 
-      const nkStmt = db.prepare("SELECT count(*) AS c FROM name_key WHERE key LIKE ?1");
-      const ndStmt = db.prepare("SELECT count(*) AS c FROM name_del WHERE del LIKE ?1");
+      const nkStmt = db.prepare("SELECT count(*) AS c FROM name_key WHERE key LIKE ?1 ESCAPE '!'");
       for (const tok of lowerSecCanaries) {
-        keyCanaryHits += (nkStmt.get(`%${tok}%`) as { c: number }).c;
-        keyCanaryHits += (ndStmt.get(`%${tok}%`) as { c: number }).c;
+        keyCanaryHits += (nkStmt.get(`%${escapeLike(tok)}%`) as { c: number }).c;
+      }
+      const ndStmt = db.prepare("SELECT count(*) AS c FROM name_del WHERE del = ?1");
+      for (const w of delTokens) {
+        keyCanaryHits += (ndStmt.get(w) as { c: number }).c;
+      }
+      const ntStmt = db.prepare("SELECT count(*) AS c FROM name_text WHERE name_text MATCH ?1");
+      const atStmt = db.prepare("SELECT count(*) AS c FROM atom_text WHERE atom_text MATCH ?1");
+      for (const tok of lowerSecCanaries) {
+        const phrase = ftsPhrase(tok);
+        textCanaryHits += (ntStmt.get(phrase) as { c: number }).c;
+        const words = wordsOf(strip(tok));
+        if (words.length > 0) {
+          const atQuery = words.map(ftsPhrase).join(" ");
+          textCanaryHits += (atStmt.get(atQuery) as { c: number }).c;
+        }
       }
     } finally {
       db.close();
     }
-    const ok = leaks === 0 && parityDiff === 0 && keyCanaryHits === 0;
+    const ok = leaks === 0 && parityDiff === 0 && keyCanaryHits === 0 && textCanaryHits === 0;
     checks.push({
       name: "sqlite_secret_indexes_empty",
       ok,
       detail: ok
-        ? `0 rows across 4 derived tables for ${built.secretAtomIds.size} secret atoms, FTS5 row parity ok, 0 canary keys`
-        : `leaks=${leaks} parityDiff=${parityDiff} keyCanaryHits=${keyCanaryHits}`,
+        ? `0 rows across 4 derived tables for ${excludedIndexIds.size} secret/binned atoms, FTS5 row parity ok, 0 canary keys/tokens`
+        : `leaks=${leaks} parityDiff=${parityDiff} keyCanaryHits=${keyCanaryHits} textCanaryHits=${textCanaryHits}`,
     });
   } else if (pgDbUrl !== null) {
     const pg = createPostgresSql(parsePostgresUrl(pgDbUrl));
     let leaks = 0;
     let keyCanaryHits = 0;
+    let textCanaryHits = 0;
     try {
-      const secretIds = [...built.secretAtomIds];
+      const secretIds = [...excludedIndexIds];
       for (const table of ["name_key", "name_del", "name_text", "atom_text"] as const) {
         const rows = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM ${pg(table)} WHERE id = ANY(${pg.array(secretIds, "TEXT")})`;
         leaks += Number(rows[0]?.c ?? 0);
       }
       for (const tok of lowerSecCanaries) {
-        const nk = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_key WHERE key LIKE ${`%${tok}%`}`;
-        const nd = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_del WHERE del LIKE ${`%${tok}%`}`;
-        keyCanaryHits += Number(nk[0]?.c ?? 0) + Number(nd[0]?.c ?? 0);
+        const pat = `%${escapeLike(tok)}%`;
+        const nk = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_key WHERE key LIKE ${pat} ESCAPE '!'`;
+        const nt = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_text WHERE name LIKE ${pat} ESCAPE '!' OR plain LIKE ${pat} ESCAPE '!'`;
+        keyCanaryHits += Number(nk[0]?.c ?? 0);
+        textCanaryHits += Number(nt[0]?.c ?? 0);
+        const words = wordsOf(strip(tok));
+        if (words.length > 0) {
+          const tsQuery = words.map(w => `'${w.replaceAll("'", "''")}'`).join(" & ");
+          const at = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM atom_text WHERE tsv @@ ${tsQuery}::tsquery`;
+          textCanaryHits += Number(at[0]?.c ?? 0);
+        }
+      }
+      for (const w of delTokens) {
+        const nd = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_del WHERE del = ${w}`;
+        keyCanaryHits += Number(nd[0]?.c ?? 0);
       }
     } finally {
       await pg.close();
     }
-    const ok = leaks === 0 && keyCanaryHits === 0;
+    const ok = leaks === 0 && keyCanaryHits === 0 && textCanaryHits === 0;
     checks.push({
       name: "postgres_secret_indexes_empty",
       ok,
       detail: ok
-        ? `0 rows across 4 derived PG tables for ${built.secretAtomIds.size} secret atoms, 0 canary keys`
-        : `leaks=${leaks} keyCanaryHits=${keyCanaryHits}`,
+        ? `0 rows across 4 derived PG tables for ${excludedIndexIds.size} secret/binned atoms, 0 canary keys/tokens`
+        : `leaks=${leaks} keyCanaryHits=${keyCanaryHits} textCanaryHits=${textCanaryHits}`,
     });
   }
 
@@ -426,7 +532,7 @@ async function runPrivacyGate(
   for (const probe of CANARY_PROBES) {
     const needle = probe.canary.toLowerCase();
     const res = await kernel.reading(async tx => {
-      const also = await makeAlso(tx, { asAgent: probe.asAgent === true });
+      const also = await searchAlso(tx, { excludeSignIn: probe.asAgent === true });
       const own = (await directoryOf(tx, built.evalUserId))?.id;
       return tx.findAs(built.evalUserId, "atom.get", probe.q, 20, also, own, "all");
     });
@@ -436,7 +542,7 @@ async function runPrivacyGate(
     }
     if (probe.checkAsAdmin) {
       const adminRes = await kernel.reading(async tx => {
-        const also = await makeAlso(tx, { asAgent: false });
+        const also = await searchAlso(tx, { excludeSignIn: false });
         return tx.findAs(built.adminId, "atom.get", probe.q, 20, also, undefined, "all");
       });
       if (adminRes.atoms.some(a => a.name.toLowerCase().includes(needle) || JSON.stringify(a.doc).toLowerCase().includes(needle))) {
@@ -456,11 +562,11 @@ async function runPrivacyGate(
   let signInDetail = "settings/sign-in missing from seed";
   if (built.signInAtomId !== null) {
     const humanRes = await kernel.reading(async tx => {
-      const also = await makeAlso(tx, { asAgent: false });
+      const also = await searchAlso(tx, { excludeSignIn: false });
       return tx.findAs(built.adminId, "atom.get", "sign-in", 20, also, undefined, "names");
     });
     const agentRes = await kernel.reading(async tx => {
-      const also = await makeAlso(tx, { asAgent: true });
+      const also = await searchAlso(tx, { excludeSignIn: true });
       return tx.findAs(built.adminId, "atom.get", "sign-in", 20, also, undefined, "names");
     });
     const seenByHuman = humanRes.atoms.some(a => a.id === built.signInAtomId);
@@ -472,7 +578,7 @@ async function runPrivacyGate(
 
   // 4. Governed-secret grant list + child grant excluded at both kernel (`SC10`/`#261` ID-named types) and server `also` (`governedSecret`) layers.
   const govCheck = await kernel.reading(async tx => {
-    const also = await makeAlso(tx, { asAgent: false });
+    const also = await searchAlso(tx, { excludeSignIn: false });
     const vault = await tx.placeByUrn("vault");
     const listPlace = await tx.place(built.governedSecretListId);
     const grantPlace = await tx.place(built.governedSecretGrantId);
@@ -491,13 +597,61 @@ async function runPrivacyGate(
     detail: `also=${govCheck.alsoBlocksList && govCheck.alsoBlocksGrant ? "blocked" : "LEAKED"}, raw=${rawLeak ? "LEAKED" : "excluded"}, filtered=${filteredLeak ? "LEAKED" : "excluded"}`,
   });
 
-  // 5. Rank-stability oracle probe (SR7/SR12): assert expected visible slug IS found before
+  // 5. Non-vacuous drafts exclusion (Format 14/15): verify both drafts exist, then confirm 0 hits across users and admin.
+  const ownDraft = await kernel.getDraft(built.evalUserId, built.draftTargetAtomId, "@avioos/editor");
+  const otherDraft = await kernel.getDraft(built.otherUserId, built.draftTargetAtomId, "@avioos/editor");
+  const draftsPresent =
+    ownDraft !== null &&
+    ownDraft.text.includes(DRAFT_OWN_CANARY) &&
+    otherDraft !== null &&
+    otherDraft.text.includes(DRAFT_OTHER_CANARY);
+  let draftHits = 0;
+  for (const userId of [built.evalUserId, built.adminId]) {
+    for (const tok of [DRAFT_OWN_CANARY, DRAFT_OTHER_CANARY]) {
+      const res = await kernel.reading(async tx => {
+        const also = await searchAlso(tx, { excludeSignIn: false });
+        const own = (await directoryOf(tx, userId))?.id;
+        return tx.findAs(userId, "atom.get", tok, 20, also, own, "all");
+      });
+      if (res.atoms.length > 0) draftHits += res.atoms.length;
+    }
+  }
+  const draftsOk = draftsPresent && draftHits === 0;
+  checks.push({
+    name: "drafts_excluded",
+    ok: draftsOk,
+    detail: `present=${draftsPresent ? "2/2" : "MISSING"}, hits=${draftHits}`,
+  });
+
+  // 6. Non-vacuous Bin exclusion (Format 14): verify atom matched live before move, sits in Bin now, and returns 0 hits.
+  const liveGone = (await kernel.place(built.binnedAtomId)) === null;
+  const binRows = await kernel.binAtoms(built.binId);
+  const inBin = binRows.some(r => r.id === built.binnedAtomId && r.doc.includes(BIN_BODY_CANARY));
+  let binHits = 0;
+  for (const userId of [built.evalUserId, built.adminId]) {
+    for (const tok of [BIN_NAME_CANARY, BIN_BODY_CANARY, BIN_FM_CANARY]) {
+      const res = await kernel.reading(async tx => {
+        const also = await searchAlso(tx, { excludeSignIn: false });
+        const own = (await directoryOf(tx, userId))?.id;
+        return tx.findAs(userId, "atom.get", tok, 20, also, own, "all");
+      });
+      if (res.atoms.length > 0) binHits += res.atoms.length;
+    }
+  }
+  const binOk = built.liveBinMatchedBeforeMove && liveGone && inBin && binHits === 0;
+  checks.push({
+    name: "bin_excluded",
+    ok: binOk,
+    detail: `liveBefore=${built.liveBinMatchedBeforeMove}, liveGone=${liveGone}, inBin=${inBin}, hits=${binHits}`,
+  });
+
+  // 7. Rank-stability oracle probe (SR7/SR12): assert expected visible slug IS found before
   // insertion (non-vacuous), and exact ordered ID lists + passages stay identical after +10 hidden atoms.
   const snapshotOracle = async () => {
     const out: Array<{ id: string; ids: string[]; passages: string[] }> = [];
     for (const probe of ORACLE_PROBES) {
       const entry = await kernel.reading(async tx => {
-        const also = await makeAlso(tx, { asAgent: false });
+        const also = await searchAlso(tx, { excludeSignIn: false });
         const own = (await directoryOf(tx, built.evalUserId))?.id;
         const found = await tx.findAs(built.evalUserId, "atom.get", probe.q, 20, also, own, probe.in);
         const qWords = wordsOf(strip(probe.q));
@@ -623,7 +777,7 @@ async function runScaleBench(targetAtoms: number, pgUrl?: string): Promise<Scale
         for (const q of probes) {
           const s = nowMs();
           await kernel.reading(async tx => {
-            const also = await makeAlso(tx, { asAgent: false });
+            const also = await searchAlso(tx, { excludeSignIn: false });
             return tx.findAs(user.id, "atom.get", q, 20, also, ownDir.id, "all");
           });
           latencies.push(nowMs() - s);
@@ -699,7 +853,7 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
       for (const spec of EVAL_QUERIES) {
         const t0 = nowMs();
         const res = await kernel.reading(async tx => {
-          const also = await makeAlso(tx, { asAgent: false });
+          const also = await searchAlso(tx, { excludeSignIn: false });
           const own = (await directoryOf(tx, built.evalUserId))?.id;
           const found = await tx.findAs(built.evalUserId, "atom.get", spec.q, 20, also, own, spec.in);
           const qWords = wordsOf(strip(spec.q));
@@ -746,6 +900,65 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         });
       }
 
+      // SR13: evaluate `scoped` queries via the two-part `first_in` (`{ under }` + `{ outside }`) flow.
+      const firstInOutcomes: QueryOutcome[] = [];
+      for (const spec of EVAL_QUERIES) {
+        if (spec.under === undefined) continue;
+        const folderId = built.folderSlugToId.get(spec.under);
+        if (folderId === undefined) {
+          throw new Error(`Query ${spec.id} references unknown folder slug: ${spec.under}`);
+        }
+        const t0 = nowMs();
+        const res = await kernel.reading(async tx => {
+          const also = await searchAlso(tx, { excludeSignIn: false });
+          const own = (await directoryOf(tx, built.evalUserId))?.id;
+          const inside = await tx.findAs(built.evalUserId, "atom.get", spec.q, 20, also, own, spec.in, { under: folderId });
+          const outside = await tx.findAs(built.evalUserId, "atom.get", spec.q, 20, also, own, spec.in, { outside: folderId });
+          const combined = [...inside.atoms, ...outside.atoms];
+          const qWords = wordsOf(strip(spec.q));
+          const pathsCache = new Map<string, SearchPath[]>();
+          const passages: string[] = [];
+          for (const atom of combined) {
+            if (atom.found === "text") {
+              let paths = pathsCache.get(atom.type);
+              if (paths === undefined) {
+                paths = await tx.searchPathsOf(atom.type);
+                pathsCache.set(atom.type, paths);
+              }
+              passages.push(buildPassage(atom.doc, paths, qWords).passage);
+            }
+          }
+          return { atoms: combined, passages, more: inside.more || outside.more };
+        });
+        const latencyMs = Number((nowMs() - t0).toFixed(3));
+        for (const p of res.passages) {
+          const lower = p.toLowerCase();
+          if (canarySetLower.some(c => lower.includes(c))) passageCanaryLeak = true;
+        }
+        for (const a of res.atoms) {
+          const lowerName = a.name.toLowerCase();
+          const lowerDoc = JSON.stringify(a.doc).toLowerCase();
+          if (canarySetLower.some(c => lowerName.includes(c) || lowerDoc.includes(c))) passageCanaryLeak = true;
+        }
+        const topSlugs = res.atoms.map(a => built.idToSlug.get(a.id) ?? `unknown:${a.id}`);
+        firstInOutcomes.push({
+          id: `${spec.id}-first-in`,
+          slice: "scoped",
+          blocking: true,
+          q: spec.q,
+          latencyMs,
+          returnedCount: res.atoms.length,
+          more: res.more,
+          recall5: recallAtK(topSlugs, spec.relevance, 5),
+          recall10: recallAtK(topSlugs, spec.relevance, 10),
+          mrr10: mrrAtK(topSlugs, spec.relevance, 10),
+          ndcg10: ndcgAtK(topSlugs, spec.relevance, 10),
+          topSlugs: topSlugs.slice(0, 10),
+        });
+      }
+      const firstInAgg = aggregateMetrics(firstInOutcomes);
+      const firstIn: SliceMetrics = { ...firstInAgg.english.overall, slice: "first_in" };
+
       const agg = aggregateMetrics(outcomes);
       const privacy = await runPrivacyGate(kernel, storePath, pgTmp?.url ?? null, built);
       privacy.checks.push({
@@ -766,6 +979,7 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         timestamp: new Date().toISOString(),
         corpus: built.corpusCounts,
         english: agg.english,
+        firstIn,
         multilingual: agg.multilingual,
         privacy,
         scale: scaleMetrics,
@@ -789,13 +1003,14 @@ function fmtRow(m: SliceMetrics): string {
 function printSummary(report: EvalReport): void {
   console.log(`Find Evaluation Baseline (${report.backend}, format ${report.format}, Bun ${report.bunVersion}, ${report.platform}/${report.arch})`);
   console.log(
-    `Corpus: ${report.corpus.englishVisible} EN visible | ${report.corpus.multilingualVisible} multilingual (non-blocking) | ${report.corpus.hidden} hidden/secret (+${report.corpus.oracleHidden} oracle probes)`,
+    `Corpus: ${report.corpus.englishVisible} EN visible | ${report.corpus.multilingualVisible} multilingual (non-blocking) | ${report.corpus.hidden} hidden/secret (+${report.corpus.oracleHidden} oracle, ${report.corpus.drafts} drafts, ${report.corpus.binned} binned)`,
   );
   console.log("");
   console.log(fmtRow(report.english.overall));
   console.log("-".repeat(108));
   for (const s of report.english.slices) console.log(fmtRow(s));
   console.log("-".repeat(108));
+  console.log(`${fmtRow(report.firstIn)}  (SR13 two-part)`);
   console.log(`${fmtRow(report.multilingual)}  (non-blocking)`);
   console.log("");
   console.log(`Privacy gate: ${report.privacy.ok ? "PASS" : "FAIL"}`);
@@ -859,6 +1074,7 @@ if (import.meta.main) {
         format: report.format,
         bunVersion: report.bunVersion,
         english: report.english,
+        firstIn: report.firstIn,
         multilingual: report.multilingual,
         privacy: report.privacy,
         scale: report.scale,
