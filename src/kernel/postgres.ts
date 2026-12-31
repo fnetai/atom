@@ -2636,9 +2636,22 @@ export class PostgresKernel implements Kernel {
               `;
               await pgTx`SELECT pg_advisory_xact_lock(${STORE_WRITE_LOCK})`;
             }
-            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq, vec_model.dim, vec_gen under STORE_WRITE_LOCK.
+            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq, validated vec_model.dim, vec_gen under STORE_WRITE_LOCK.
             const metaRows = await pgTx<{ name: string; value: string | null }[]>`
-              SELECT name, CASE WHEN name = 'vec_model' THEN (value::jsonb->>'dim') ELSE value END AS value
+              SELECT name,
+                CASE
+                  WHEN name = 'vec_model' THEN
+                    CASE
+                      WHEN pg_input_is_valid(value, 'jsonb')
+                        AND jsonb_typeof(value::jsonb) = 'object'
+                        AND (value::jsonb->>'quant') = 'int8'
+                        AND (value::jsonb->>'dim') ~ '^[0-9]+$'
+                        AND (value::jsonb->>'dim')::int BETWEEN 1 AND 4096
+                      THEN (value::jsonb->>'dim')
+                      ELSE NULL
+                    END
+                  ELSE value
+                END AS value
               FROM store
               WHERE name IN ('format', 'name_index', 'change_last', 'text_seq', 'vec_model', 'vec_gen')
               UNION ALL
@@ -2700,7 +2713,7 @@ export class PostgresKernel implements Kernel {
             await this.#writeTextsPg(pgTx, ws, true);
             await this.#writeBodyTextsPg(pgTx, ws, true);
             if (ws.vecOps.length > 0 && ws.vecDim !== null) {
-              await vecEnqueueManyPg(pgTx, ws.vecOps, newId);
+              await vecEnqueueManyPg(this.#vecHost(), pgTx, ws.vecOps);
               ws.vecOps.length = 0;
             }
             await this.#flushCountersPg(pgTx, ws);
@@ -3247,12 +3260,13 @@ export class PostgresKernel implements Kernel {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
       if (listedNow) {
-        // SM7 (Format 19): drop queued/stored vectors for the kept-out subtree.
-        if (ws.vecGen !== null) await vecDropSubtreeByPathPg(pg, row.path, under, over, ws.vecGen);
         const goneRows = await pg<{ id: string }[]>`
           SELECT id FROM atom WHERE path = ${row.path} OR (path >= ${under} AND path < ${over})
         `;
-        await this.#cleanGoingLinksPg(pg, goneRows.map(r => r.id));
+        const goneIds = goneRows.map(r => r.id);
+        // SM7 (Format 19): drop queued/stored vectors for the kept-out subtree.
+        if (ws.vecGen !== null && goneIds.length > 0) await vecDropSubtreeByIdsPg(pg, goneIds, ws.vecGen);
+        await this.#cleanGoingLinksPg(pg, goneIds);
       }
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; type: string; urn: string | null }[]>`

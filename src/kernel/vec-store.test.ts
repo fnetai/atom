@@ -17,6 +17,7 @@ import { packQuantizedVec, unpackQuantizedVec } from "./vec/quantize";
 import { VectorIndex } from "./vec/index";
 import {
   computeRamCapBytes,
+  parseVecModelState,
   VEC_RAM_CAP_MAX_BYTES,
   VEC_RAM_CAP_MIN_BYTES,
   VEC_SQLITE_SLICE_LIMIT,
@@ -532,6 +533,63 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       ro.close(true);
       expect(rowAfter?.token).not.toBe("old-tok");
       expect(rowAfter?.updated_at).toBe(futureMs);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  test("same-tx create+remove or kept-out never leaks into vec_queue; parseVecModelState enforces strict bounds", async () => {
+    const t = await openTempSqlite();
+    try {
+      await registerNoteType(t.kernel);
+      await t.kernel.vecSetModel(makeModel());
+      await t.kernel.vecAdvanceBackfill(500);
+
+      // Same-tx create + remove must leave zero vec_queue rows.
+      let goneId = "";
+      await t.kernel.transaction(async tx => {
+        const created = await tx.create({ parent_id: null, doc: { name: "Ephemeral", type: "note", text: "bye" } });
+        goneId = created.id;
+        await tx.remove(created.id);
+      });
+      const ro = new Database(t.file, { readonly: true });
+      try {
+        expect(ro.query<{ n: number }, [string]>(`select count(*) as n from vec_queue where atom_id = ?`).get(goneId)?.n).toBe(0);
+      } finally {
+        ro.close(true);
+      }
+
+      // Same-tx create under folder + flip folder to kept-out must leave zero vec_queue rows.
+      let keptOutNoteId = "";
+      const rw = new Database(t.file);
+      try {
+        rw.query(`insert or replace into store (name, value) values ('name_index', '["secret-box"]')`).run();
+      } finally {
+        rw.close(true);
+      }
+      await t.kernel.transaction(async tx => {
+        const folder = await tx.create({ parent_id: null, doc: { name: "Box", type: "atom.folder" } });
+        const n = await tx.create({ parent_id: folder.id, doc: { name: "Inside", type: "note", text: "secret" } });
+        keptOutNoteId = n.id;
+        await tx.update(folder.id, { urn: "secret-box" });
+      });
+      const ro2 = new Database(t.file, { readonly: true });
+      try {
+        expect(ro2.query<{ n: number }, [string]>(`select count(*) as n from vec_queue where atom_id = ?`).get(keptOutNoteId)?.n).toBe(0);
+      } finally {
+        ro2.close(true);
+      }
+
+      // Strict bounds in parseVecModelState.
+      const base = makeModel();
+      expect(parseVecModelState(JSON.stringify({ ...base, model_id: "x".repeat(257) }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, prefix_id: "x".repeat(257) }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, digest: "x".repeat(257) }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_high: 0.4, sure_mid: 0.6 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_high: 1.5 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_mid: -1.5 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, probe_vec: [1e39, 0, 0, 0, 0, 0, 0, 0] }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify(base))).not.toBeNull();
     } finally {
       await t.cleanup();
     }

@@ -584,14 +584,38 @@ export async function vecAdvanceBackfillPg(
   return { enqueued, scanned: rows.length, done: false, cursor: nextCursor };
 }
 
-/** Batched single-statement enqueue (caller only invokes when `ws.vecDim !== null`). */
-export async function vecEnqueueManyPg(pg: TransactionSQL, atomIds: readonly Id[], newId: () => Id): Promise<void> {
+/**
+ * Batched single-statement enqueue (caller only invokes when `ws.vecDim !== null`).
+ * Re-checks live existence, `indexed(path, urn)`, and searchable paths at commit so a same-tx
+ * create/update followed by delete/kept-out move (or non-searchable custom type create) never
+ * leaks an atom ID into `vec_queue`.
+ */
+export async function vecEnqueueManyPg(host: PgVecHost, pg: TransactionSQL, atomIds: readonly Id[]): Promise<void> {
   if (atomIds.length === 0) return;
   const unique = [...new Set(atomIds)];
+  const [unindexed, rows] = await Promise.all([
+    host.loadUnindexedPaths(pg),
+    pg<{ id: string; path: string; type: string; urn: string | null }[]>`
+      SELECT id, path, type, urn FROM atom WHERE id = ANY(${pg.array(unique, "TEXT")})
+    `,
+  ]);
+  const searchableByType = new Map<string, boolean>();
+  const eligible: Id[] = [];
+  for (const r of rows) {
+    if (!isIndexedFromPaths(unindexed, r.path, r.urn)) continue;
+    let searchable = searchableByType.get(r.type);
+    if (searchable === undefined) {
+      searchable = (await host.searchPathsOf(pg, r.type)).length > 0;
+      searchableByType.set(r.type, searchable);
+    }
+    if (!searchable) continue;
+    eligible.push(r.id);
+  }
+  if (eligible.length === 0) return;
   const nowMs = Date.now();
-  for (let i = 0; i < unique.length; i += 2_000) {
-    const slice = unique.slice(i, i + 2_000);
-    const tokens = slice.map(() => newId());
+  for (let i = 0; i < eligible.length; i += 2_000) {
+    const slice = eligible.slice(i, i + 2_000);
+    const tokens = slice.map(() => host.newId());
     await pg`
       INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
       SELECT u.id, ${nowMs}, u.tok, 0, 0

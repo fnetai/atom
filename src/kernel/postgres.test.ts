@@ -4309,6 +4309,32 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const { gen: gOff } = await k.vecSetModel(null);
         expect(gOff).toBeGreaterThan(g1);
         expect(await k.vecDrainOldGen(gOff, 100)).toEqual({ deleted: 1, more: false });
+
+        // Same-tx create + remove, non-searchable custom type skipped on create, and corrupt vec_model fails closed without 22P02.
+        await k.vecSetModel(model("pg-guard-model"));
+        await k.vecAdvanceBackfill(500);
+        await raw`DELETE FROM vec_queue`;
+        const plainType = await k.create({
+          parent_id: typesRow.id,
+          doc: { name: "pgnosearch", type: "atom.type", paths: [{ name: "note", type: "string", search: false }] },
+        });
+        const nonSearchable = await k.create({ parent_id: null, doc: { name: "NoSearch", type: "pgnosearch", note: "skip me" } });
+        expect(plainType.id.length).toBeGreaterThan(0);
+        let goneId = "";
+        await k.transaction(async tx => {
+          const ephem = await tx.create({ parent_id: null, doc: { name: "Ephem", type: "pgmemo", text: "bye" } });
+          goneId = ephem.id;
+          await tx.remove(ephem.id);
+        });
+        const leakedRows = await raw<{ atom_id: string }[]>`
+          SELECT atom_id FROM vec_queue WHERE atom_id IN (${nonSearchable.id}, ${goneId})
+        `;
+        expect([...leakedRows]).toEqual([]);
+
+        // Corrupt non-JSON store['vec_model'] must NOT throw 22P02 or block writes.
+        await raw`UPDATE store SET value = '{corrupt' WHERE name = 'vec_model'`;
+        const survived = await k.create({ parent_id: null, doc: { name: "AfterCorrupt", type: "pgmemo", text: "still writes" } });
+        expect(survived.id.length).toBeGreaterThan(0);
       } finally {
         await raw.close();
         await k.close().catch(() => {});

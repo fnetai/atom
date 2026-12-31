@@ -225,18 +225,19 @@ export function parseVecModelState(json: string | null | undefined): VecModelSta
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const o = parsed as Record<string, unknown>;
-  if (typeof o.model_id !== "string" || o.model_id.length === 0) return null;
+  if (typeof o.model_id !== "string" || o.model_id.length === 0 || o.model_id.length > 256) return null;
   if (typeof o.dim !== "number" || !Number.isInteger(o.dim) || o.dim < 1 || o.dim > 4_096) return null;
   if (o.quant !== "int8") return null;
-  if (typeof o.prefix_id !== "string") return null;
-  if (o.digest !== null && typeof o.digest !== "string") return null;
+  if (typeof o.prefix_id !== "string" || o.prefix_id.length > 256) return null;
+  if (o.digest !== null && (typeof o.digest !== "string" || o.digest.length > 256)) return null;
   if (!Array.isArray(o.probe_vec) || o.probe_vec.length !== o.dim) return null;
   for (let i = 0; i < o.probe_vec.length; i++) {
     const v = o.probe_vec[i];
-    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    if (typeof v !== "number" || !Number.isFinite(v) || !Number.isFinite(Math.fround(v))) return null;
   }
-  if (o.sure_high !== null && (typeof o.sure_high !== "number" || !Number.isFinite(o.sure_high))) return null;
-  if (o.sure_mid !== null && (typeof o.sure_mid !== "number" || !Number.isFinite(o.sure_mid))) return null;
+  if (o.sure_high !== null && (typeof o.sure_high !== "number" || !Number.isFinite(o.sure_high) || o.sure_high < -1 || o.sure_high > 1)) return null;
+  if (o.sure_mid !== null && (typeof o.sure_mid !== "number" || !Number.isFinite(o.sure_mid) || o.sure_mid < -1 || o.sure_mid > 1)) return null;
+  if (o.sure_high !== null && o.sure_mid !== null && o.sure_high < o.sure_mid) return null;
   if (typeof o.calibrated !== "boolean") return null;
   return {
     model_id: o.model_id,

@@ -433,12 +433,17 @@ export function vecAdvanceBackfillSqlite(host: SqliteVecHost, limit = VEC_BACKFI
   return { enqueued, scanned: rows.length, done: false, cursor: nextCursor };
 }
 
-/** Single-tx enqueue helper gated on `store['vec_model']` inside the active write transaction. */
+/**
+ * Single-tx enqueue helper gated on valid `store['vec_model']` inside the active write transaction.
+ * Re-checks live existence, `indexed(path, urn)`, and searchable paths at commit so a same-tx
+ * create/update followed by delete or kept-out move never leaks an atom ID into `vec_queue`.
+ */
 export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]): void {
   if (atomIds.length === 0) return;
   const db = host.db;
-  if (storeGet(db, VEC_STORE_KEYS.model) === null) return;
+  if (parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) === null) return;
   const nowMs = Date.now();
+  const searchableByType = new Map<string, boolean>();
   const up = db.query<unknown, [string, number, string]>(
     `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
      values (?1, ?2, ?3, 0, 0)
@@ -449,6 +454,14 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
        retry_at = 0`,
   );
   for (const aid of new Set(atomIds)) {
+    const place = host.getAtomPlace(aid);
+    if (place === null || !host.indexed(place.path, place.urn)) continue;
+    let searchable = searchableByType.get(place.type);
+    if (searchable === undefined) {
+      searchable = host.searchPathsOf(place.type).length > 0;
+      searchableByType.set(place.type, searchable);
+    }
+    if (!searchable) continue;
     up.run(aid, nowMs, host.newId());
   }
 }
@@ -460,7 +473,7 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
 export function vecEnqueueSweptSqlite(host: SqliteVecHost, items: readonly VecSweepItem[]): void {
   if (items.length === 0) return;
   const db = host.db;
-  if (storeGet(db, VEC_STORE_KEYS.model) === null) return;
+  if (parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) === null) return;
   const up = db.query<unknown, [string, number, string]>(
     `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
      values (?1, ?2, ?3, 0, 0)

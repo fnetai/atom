@@ -594,7 +594,7 @@ export interface Kernel extends ReadTx, WriteTx {
   vecReadStateSince(afterSeq: number, limit: number): Promise<VecStateRow[]>;
   /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen`. */
   vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>>;
-  /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) `atom_vec` rows from generations other than `currentGen`. */
+  /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) `atom_vec` rows strictly older than `currentGen` (`gen < currentGen`). */
   vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }>;
   /** SM10 (Format 19): prunes ONLY `rows = 0` entries from `vec_state` up to `maxSeq` and advances `store['vec_floor']`. */
   vecPruneFloor(maxSeq: number, limit?: number): Promise<{ pruned: number; floor: number }>;
