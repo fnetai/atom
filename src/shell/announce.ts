@@ -44,8 +44,11 @@ export const sheetOpen = signal<{ sheet: "more" | "new" | "new-file" | "rename" 
 const cleanups = new Set<() => void>();
 
 /** Registers a sign-out cleanup from lazily loaded modules (such as `changing.ts`). */
-export function onSignOutClean(fn: () => void): void {
+export function onSignOutClean(fn: () => void): () => void {
   cleanups.add(fn);
+  return () => {
+    cleanups.delete(fn);
+  };
 }
 
 /** Clears shared shell-level notice signals and invokes any registered lazy-module cleanups on sign-out (SC3). */
@@ -54,5 +57,5 @@ export function forgetShellNotices(): void {
   binToast.value = null;
   announced.value = null;
   sheetOpen.value = null;
-  for (const fn of cleanups) fn();
+  for (const fn of [...cleanups]) fn();
 }

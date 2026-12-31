@@ -37,6 +37,7 @@ const stateMod = (await import(STATE_MOD)) as {
 };
 const announceMod = (await import(ANNOUNCE_MOD)) as {
   forgetShellNotices: () => void;
+  onSignOutClean: (fn: () => void) => () => void;
 };
 
 function deferred<T>() {
@@ -157,5 +158,46 @@ describe("lazy update-sheet loader (SH4, SH22, SC3, DI9)", () => {
     expect(await silent4).toEqual({ signedOut: true });
     expect(await press4).toEqual({ signedOut: true });
     expect(calls4).toBe(1);
+  });
+
+  test("onSignOutClean returns an unsubscribe callback and iterates a snapshot safely", () => {
+    const calls: string[] = [];
+    const unsubA = announceMod.onSignOutClean(() => {
+      calls.push("a");
+    });
+    const unsubB = announceMod.onSignOutClean(() => {
+      calls.push("b");
+    });
+
+    try {
+      unsubA();
+      announceMod.forgetShellNotices();
+      expect(calls).toEqual(["b"]);
+    } finally {
+      unsubA();
+      unsubB();
+    }
+
+    calls.length = 0;
+    let unsubSelf = () => {};
+    unsubSelf = announceMod.onSignOutClean(() => {
+      calls.push("self");
+      unsubSelf();
+    });
+    const unsubKeep = announceMod.onSignOutClean(() => {
+      calls.push("keep");
+    });
+
+    try {
+      announceMod.forgetShellNotices();
+      expect(calls).toEqual(["self", "keep"]);
+
+      calls.length = 0;
+      announceMod.forgetShellNotices();
+      expect(calls).toEqual(["keep"]);
+    } finally {
+      unsubSelf();
+      unsubKeep();
+    }
   });
 });

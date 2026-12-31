@@ -111,6 +111,12 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
   const mountedRef = useRef(true);
   const loadingRef = useRef(false);
   const openRef = useRef(false);
+  const pressGenRef = useRef(0);
+  const resetKeyRef = useRef(resetKey);
+  if (resetKeyRef.current !== resetKey) {
+    resetKeyRef.current = resetKey;
+    pressGenRef.current++;
+  }
   loadingRef.current = loading;
   openRef.current = open;
 
@@ -118,15 +124,20 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      pressGenRef.current++;
     };
   }, []);
 
   useEffect(() => {
+    pressGenRef.current++;
+    setLoading(false);
+    setSlowLoading(false);
     setError(null);
   }, [resetKey]);
 
   useEffect(() => {
     return onSignOutClean(() => {
+      pressGenRef.current++;
       if (!mountedRef.current) return;
       setLoading(false);
       setSlowLoading(false);
@@ -174,7 +185,14 @@ export function useUpdateSheetOpener(resetKey?: string | null) {
     }
     const startWho = me.value?.id ?? null;
     const startGen = signOutGen;
-    const stillSame = () => startWho !== null && startGen === signOutGen && (me.value?.id ?? null) === startWho;
+    const startKey = resetKeyRef.current;
+    const myPress = ++pressGenRef.current;
+    const stillSame = () =>
+      pressGenRef.current === myPress &&
+      resetKeyRef.current === startKey &&
+      startWho !== null &&
+      startGen === signOutGen &&
+      (me.value?.id ?? null) === startWho;
     setLoading(true);
     void loadUpdateSheet().then(res => {
       if (!mountedRef.current || !stillSame()) return;

@@ -326,13 +326,14 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
           <button
             type="button"
             class="col-row"
+            aria-disabled={updateSheet.loading || undefined}
             aria-busy={updateSheet.loading || undefined}
             onClick={updateSheet.open}
           >
             <InfoIcon />
             <span class="col-row-name">{`avioos ${update.available.version} is out`}</span>
             {updateSheet.slowLoading ? (
-              <span class="spinner" style={{ width: "1rem", height: "1rem" }} aria-hidden="true" />
+              <span class="spinner" aria-hidden="true" />
             ) : (
               <Chevron />
             )}
