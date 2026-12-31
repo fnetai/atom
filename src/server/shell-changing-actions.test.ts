@@ -155,6 +155,142 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
     expect(changing.changingActionsWaiting.value).toBe(false);
   });
 
+  test("non-silent press joining a failing earlier attempt retries once on its own; silent callers and signed-out presses never retry", async () => {
+    const mod = changingActions as unknown as Record<string, unknown>;
+    const state = (await import(STATE_MOD)) as { me: SignalLike<{ id: string; name: string; directory: string } | null> };
+    const prevMe = state.me.value;
+    try {
+      // 1. Silent prefetch fails after non-silent press joins -> press retries once and succeeds.
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      const g1 = deferred<Record<string, unknown>>();
+      let calls1 = 0;
+      const loader1 = () => {
+        calls1++;
+        return calls1 === 1 ? g1.promise : Promise.resolve(mod);
+      };
+      const prefetch1 = changing.loadChangingActions({ silent: true, loader: loader1 });
+      const press1 = changing.loadChangingActions({
+        loader: loader1,
+        classify: async () => {
+          throw new Error("successful retry must not classify");
+        },
+      });
+      g1.reject(new TypeError("500"));
+      expect("failed" in (await prefetch1)).toBe(true);
+      expect(await press1).toBe(mod);
+      expect(calls1).toBe(2);
+      expect(changing.changingActionsWaiting.value).toBe(false);
+
+      // 2. Two non-silent presses joining the same failing silent prefetch share one single-flight retry.
+      changing.resetChangingActionsForTest();
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      const g2 = deferred<Record<string, unknown>>();
+      let calls2 = 0;
+      const loader2 = () => {
+        calls2++;
+        return calls2 === 1 ? g2.promise : Promise.resolve(mod);
+      };
+      const prefetch2 = changing.loadChangingActions({ silent: true, loader: loader2 });
+      const press2a = changing.loadChangingActions({
+        loader: loader2,
+        classify: async () => {
+          throw new Error("successful shared retry must not classify");
+        },
+      });
+      const press2b = changing.loadChangingActions({
+        loader: loader2,
+        classify: async () => {
+          throw new Error("successful shared retry must not classify");
+        },
+      });
+      g2.reject(new TypeError("500"));
+      expect("failed" in (await prefetch2)).toBe(true);
+      expect(await press2a).toBe(mod);
+      expect(await press2b).toBe(mod);
+      expect(calls2).toBe(2);
+      expect(changing.changingActionsWaiting.value).toBe(false);
+
+      // 3. If the press's own retry attempt also fails, it stops after 2 calls and classifies failure once.
+      changing.resetChangingActionsForTest();
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      const g3 = deferred<Record<string, unknown>>();
+      let calls3 = 0;
+      let classifyCalls3 = 0;
+      const loader3 = () => {
+        calls3++;
+        return calls3 === 1 ? g3.promise : Promise.reject(new TypeError("still 500"));
+      };
+      const prefetch3 = changing.loadChangingActions({ silent: true, loader: loader3 });
+      const press3 = changing.loadChangingActions({
+        loader: loader3,
+        classify: async () => {
+          classifyCalls3++;
+          return "failed";
+        },
+      });
+      g3.reject(new TypeError("500"));
+      await prefetch3;
+      expect(await press3).toEqual({ failed: { text: "Something didn’t load. Try again.", retry: true } });
+      expect(calls3).toBe(2);
+      expect(classifyCalls3).toBe(1);
+      expect(changing.changingActionsWaiting.value).toBe(false);
+
+      // 4. Two silent callers joining the same failing load never retry.
+      changing.resetChangingActionsForTest();
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      const g4 = deferred<Record<string, unknown>>();
+      let calls4 = 0;
+      const loader4 = () => {
+        calls4++;
+        return g4.promise;
+      };
+      const s1 = changing.loadChangingActions({
+        silent: true,
+        loader: loader4,
+        classify: async () => {
+          throw new Error("silent caller must not classify");
+        },
+      });
+      const s2 = changing.loadChangingActions({
+        silent: true,
+        loader: loader4,
+        classify: async () => {
+          throw new Error("silent caller must not classify");
+        },
+      });
+      g4.reject(new TypeError("500"));
+      expect("failed" in (await s1)).toBe(true);
+      expect("failed" in (await s2)).toBe(true);
+      expect(calls4).toBe(1);
+
+      // 5. Sign-out while a non-silent press is joined on a failing silent prefetch returns signedOut without retrying.
+      changing.resetChangingActionsForTest();
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      const g5 = deferred<Record<string, unknown>>();
+      let calls5 = 0;
+      const loader5 = () => {
+        calls5++;
+        return g5.promise;
+      };
+      const prefetch5 = changing.loadChangingActions({ silent: true, loader: loader5 });
+      const press5 = changing.loadChangingActions({
+        loader: loader5,
+        classify: async () => {
+          throw new Error("signed-out press must not classify");
+        },
+      });
+      changing.forgetChanges();
+      state.me.value = null;
+      g5.reject(new TypeError("500"));
+      expect(await prefetch5).toEqual({ signedOut: true });
+      expect(await press5).toEqual({ signedOut: true });
+      expect(calls5).toBe(1);
+      expect(changing.changingActionsWaiting.value).toBe(false);
+    } finally {
+      state.me.value = prevMe;
+    }
+  });
+
   test("loadChangingActions returns signedOut on user switch or re-sign-in and never lowers the new user's waiter count", async () => {
     const changing = await import(CHANGING_MOD);
     const state = await import(STATE_MOD);

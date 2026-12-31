@@ -457,10 +457,25 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
       // Flip proxy to pass without auto-releasing the held prefetch, then fail the held prefetch with 500.
       const heldBefore = proxy.logs().filter(l => l.endMs === 0).length;
       expect(heldBefore).toBeGreaterThanOrEqual(1);
-      // Set mode directly via pass + fail held waiters by calling releaseAs(500) before releasing waiters inside setMode.
-      proxy.releaseAs(500);
-      proxy.setMode("pass");
-      await expectFrameShown(p, proxy, "phone joined failing prefetch retry");
+      // Record any `.banner` element appearing between the 500 and the frame so the test proves no blink.
+      await p.evaluate<void>(`(() => {
+        const w = window;
+        w.__sawBanner = Boolean(document.querySelector('.banner'));
+        w.__bannerObserver = new MutationObserver(() => {
+          if (document.querySelector('.banner')) w.__sawBanner = true;
+        });
+        w.__bannerObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      })()`);
+      try {
+        // Set mode directly via pass + fail held waiters by calling releaseAs(500) before releasing waiters inside setMode.
+        proxy.releaseAs(500);
+        proxy.setMode("pass");
+        await expectFrameShown(p, proxy, "phone joined failing prefetch retry");
+        const sawBanner = await p.evaluate<boolean>(`Boolean(window.__sawBanner)`);
+        expect(sawBanner).toBe(false);
+      } finally {
+        await p.evaluate<void>(`(() => { window.__bannerObserver?.disconnect(); delete window.__bannerObserver; })()`);
+      }
     });
   }, 60_000);
 

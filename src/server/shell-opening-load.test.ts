@@ -884,4 +884,59 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     expect(await openingLoad.openIn(app1, atomA)).toEqual({ kind: "replaced" });
     expect(await openingLoad.requestExplicitOpening(atomA, "edit")).toBeNull();
   });
+
+  test("choosing another atom with queued cold events restarts the waiting timer for the chosen atom", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const atomB = { id: "atom-b", name: "B.txt", type: "atom.file.text" };
+    const app1 = { id: "app-1", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+
+    // Case 1: "Loading…" shows for A, open-in for B is queued, then user chooses B -> wait clears and restarts for B.
+    const panes1: PaneLike[] = [];
+    const events1: string[] = [];
+    const gate1 = deferred<Bundle>();
+    const { bundle: b1 } = makeFakeBundle();
+    b1.opening.requestWalkOpening = a => events1.push(`walk:${(a as { id: string }).id}`);
+    b1.opening.openIn = async (_app, a) => {
+      events1.push(`open-in:${(a as { id: string }).id}`);
+      return { kind: "opened", frame: "f-b" };
+    };
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes1.push(p) });
+    void openingLoad.loadOpening({ silent: true, loader: () => gate1.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestWalkOpening(atomA, true);
+    // timer-wait: wait past the 100 ms guard for the cold waiting pane timer to fire
+    await new Promise(r => setTimeout(r, 130));
+    expect(panes1.at(-1)).toEqual({ kind: "waiting", atomId: atomA.id });
+
+    const openB = openingLoad.openIn(app1, atomB);
+    openingLoad.chooseOpeningAtom(atomB.id);
+    expect(panes1.at(-1)).toEqual({ kind: "idle" });
+    // timer-wait: wait past the 100 ms guard for the restarted cold waiting pane timer
+    await new Promise(r => setTimeout(r, 130));
+    expect(panes1.at(-1)).toEqual({ kind: "waiting", atomId: atomB.id });
+
+    gate1.resolve(b1);
+    expect(await openB).toEqual({ kind: "opened", frame: "f-b" });
+    expect(events1).toEqual(["open-in:atom-b"]);
+
+    // Case 2: openIn on empty queue followed by walk for the same atom starts the waiting timer for that atom.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const panes2: PaneLike[] = [];
+    const gate2 = deferred<Bundle>();
+    const { bundle: b2 } = makeFakeBundle();
+    b2.opening.openIn = async () => ({ kind: "opened", frame: "f-b2" });
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes2.push(p) });
+    void openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
+    const openB2 = openingLoad.openIn(app1, atomB);
+    openingLoad.chooseOpeningAtom(atomB.id);
+    openingLoad.requestWalkOpening(atomB, true);
+    // timer-wait: wait past the 100 ms guard for the cold waiting pane timer on walk after openIn
+    await new Promise(r => setTimeout(r, 130));
+    expect(panes2.at(-1)).toEqual({ kind: "waiting", atomId: atomB.id });
+
+    gate2.resolve(b2);
+    expect(await openB2).toEqual({ kind: "opened", frame: "f-b2" });
+  });
 });
