@@ -461,7 +461,10 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     try {
       const makeFake = (name: string, body: string) => {
         const p = join(folder, name);
-        writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+        writeFileSync(p, `#!/bin/sh\nif [ "$1" = "--first-run" ]; then exit 0; fi\n${body}\n`, { mode: 0o755 });
+        // macOS checks a new program the first time it runs (some 130 to 280 ms here, 3 ms after that): that is paid
+        // now, so that an attempt's patience measures the fake Chrome alone.
+        expect(Bun.spawnSync([p, "--first-run"]).exitCode).toBe(0);
         return p;
       };
 
@@ -476,7 +479,7 @@ if [ "$count" -eq 1 ]; then exec sleep 30; fi
 echo "DevTools listening on ws://127.0.0.1:${mockCdp.port}/devtools/browser/ok" >&2
 exec sleep 30`,
       );
-      const page1 = await openChrome(fake1, { startPatience: 400 });
+      const page1 = await openChrome(fake1, { startPatience: 1000 });
       const pids1 = readLines(`${log1}.pids`).map(Number);
       const profiles1 = readLines(`${log1}.profiles`);
       spawnedPids.push(...pids1);
@@ -494,7 +497,7 @@ exec sleep 30`,
       const log2 = join(folder, "case2");
       logged.length = 0;
       const fake2 = makeFake("mute-twice", `${recordPreamble(log2)}\nexec sleep 30`);
-      await expect(openChrome(fake2, { startPatience: 400 })).rejects.toThrow(
+      await expect(openChrome(fake2, { startPatience: 1000 })).rejects.toThrow(
         /^Chrome did not start after 2 attempts \(attempt 1: no port in \d+\.\d s, it said nothing; attempt 2: no port in \d+\.\d s, it said nothing\): $/,
       );
       const pids2 = readLines(`${log2}.pids`).map(Number);
@@ -513,8 +516,8 @@ exec sleep 30`,
       const log3 = join(folder, "case3");
       logged.length = 0;
       const fake3 = makeFake("spoke-no-port", `${recordPreamble(log3)}\necho "started" >&2\nexec sleep 30`);
-      await expect(openChrome(fake3, { startPatience: 300 })).rejects.toThrow(
-        /^Chrome did not start \(no port in 0\.3 s; it first spoke after \d+\.\d s\): started$/,
+      await expect(openChrome(fake3, { startPatience: 1000 })).rejects.toThrow(
+        /^Chrome did not start \(no port in 1 s; it first spoke after \d+\.\d s\): started$/,
       );
       const pids3 = readLines(`${log3}.pids`).map(Number);
       const profiles3 = readLines(`${log3}.profiles`);
@@ -528,7 +531,7 @@ exec sleep 30`,
       const log4 = join(folder, "case4");
       logged.length = 0;
       const fake4 = makeFake("ended-silent", `${recordPreamble(log4)}\nexit 3`);
-      await expect(openChrome(fake4, { startPatience: 300 })).rejects.toThrow(
+      await expect(openChrome(fake4, { startPatience: 1000 })).rejects.toThrow(
         /^Chrome did not start \(it ended with 3; it said nothing\): $/,
       );
       const pids4 = readLines(`${log4}.pids`).map(Number);
