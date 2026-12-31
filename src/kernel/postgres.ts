@@ -58,6 +58,7 @@ import type {
   ExportRow,
   FindFilters,
   FindPlace,
+  FindRankBudget,
   ImportOptions,
   Kernel,
   Place,
@@ -70,6 +71,7 @@ import type {
 import {
   classifyNameMatch,
   compareNameHits,
+  compareRankedTextHits,
   compareTextHits,
   drawSearchBudget,
   MATCHES_MOST,
@@ -84,6 +86,7 @@ import {
   searchBounds,
   subtractPathSpans,
   type NameTier,
+  type TextBand,
 } from "./search-rank";
 import {
   AGENT_TRAIL_MAX_BYTES,
@@ -157,6 +160,7 @@ import {
   isNonSearchableBuiltinTypeUrn,
   pgTokensOf,
   pgTsQueryOf,
+  scoreTextDoc,
   searchPathsOfTypeAtom,
   SEARCH_WORDS_MAX,
   SWEEP_ATOMS_LIMIT,
@@ -5074,6 +5078,68 @@ export class PostgresKernel implements Kernel {
     // Reset closed-root count before Fast Path A and the places/index split (SR11).
     hiddenAsked = 0;
 
+    // SR16: caller-safe local text ranking budget (shared across both parts of `first_in`).
+    const rankBudget: FindRankBudget = filters?.rankBudget ?? {
+      docsLeft: searchBounds.rankDocsMost,
+      bytesLeft: searchBounds.rankBytesMost,
+    };
+    const loadedRows = new Map<Id, Row>();
+    const pathsCache = new Map<string, SearchPath[]>();
+    const searchPathsCached = async (typeName: string): Promise<SearchPath[]> => {
+      let cached = pathsCache.get(typeName);
+      if (cached === undefined) {
+        cached = await this.#searchPathsOfPg(pg, typeName);
+        pathsCache.set(typeName, cached);
+      }
+      return cached;
+    };
+    const rankTextRows = async (rows: (Place & { updated_at: string })[]): Promise<(Place & { updated_at: string })[]> => {
+      if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
+      const candCount = Math.min(rows.length, rankBudget.docsLeft);
+      const cand = rows.slice(0, candCount);
+      const byteRows = await pg<{ id: Id; bytes: number }[]>`
+        SELECT id, octet_length(doc)::int AS bytes FROM atom WHERE id = ANY(${pg.array(cand.map(r => r.id), "TEXT")})
+      `;
+      recordSearchWork(byteRows.length);
+      const bytesById = new Map<Id, number>();
+      for (const br of byteRows) bytesById.set(br.id, Number(br.bytes));
+
+      const toScore: (Place & { updated_at: string })[] = [];
+      let consumed = 0;
+      for (const row of cand) {
+        const bytes = bytesById.get(row.id);
+        if (bytes === undefined) {
+          consumed += 1;
+          continue;
+        }
+        if (rankBudget.docsLeft <= 0 || bytes > rankBudget.bytesLeft) break;
+        consumed += 1;
+        toScore.push(row);
+        rankBudget.docsLeft -= 1;
+        rankBudget.bytesLeft -= bytes;
+      }
+      if (toScore.length === 0) return rows;
+
+      const wholeRows = await pg<Row[]>`
+        SELECT * FROM atom WHERE id = ANY(${pg.array(toScore.map(r => r.id), "TEXT")})
+      `;
+      recordSearchWork(wholeRows.length);
+      for (const wr of wholeRows) loadedRows.set(wr.id, normalizeRow(wr));
+
+      const scored: Array<{ row: Place & { updated_at: string }; band: TextBand; id: string; path: string; name: string; updated_at: string }> = [];
+      for (const row of toScore) {
+        const norm = loadedRows.get(row.id);
+        if (!norm) continue;
+        const parsed = JSON.parse(norm.doc) as JsonObject;
+        const paths = await searchPathsCached(row.type);
+        const band = scoreTextDoc(parsed, paths, qWords, row.type === "atom.file.markdown");
+        scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
+      }
+      if (scored.length === 0) return rows;
+      scored.sort((a, b) => compareRankedTextHits(a, b, own));
+      return [...scored.map(s => s.row), ...rows.slice(consumed)];
+    };
+
     const VISIBLE_SLICE = 64;
     const scoreCandidates = async (kept: (Place & { updated_at?: string })[]): Promise<Found> => {
       const missingUpdated = kept.filter(p => p.updated_at === undefined).map(p => p.id);
@@ -5099,10 +5165,11 @@ export class PostgresKernel implements Kernel {
         items: readonly T[],
         placeOf: (item: T) => Place & { updated_at: string },
         onVisible: (item: T) => void,
+        stopWhen: () => boolean = () => found.length > most,
       ): Promise<void> => {
         let visSlice = VISIBLE_SLICE;
         for (let i = 0; i < items.length; ) {
-          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+          if (stopWhen() || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
           const slice = items.slice(i, i + visSlice);
           i += slice.length;
           const need: (Place & { updated_at: string })[] = [];
@@ -5112,7 +5179,7 @@ export class PostgresKernel implements Kernel {
           }
           if (need.length > 0) await prepareVisible(need);
           for (const item of slice) {
-            if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+            if (stopWhen() || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
             const p = placeOf(item);
             if (taken.has(p.id)) continue;
             taken.add(p.id);
@@ -5166,7 +5233,22 @@ export class PostgresKernel implements Kernel {
             if (row) these.push(row);
           }
           these.sort(compareTextTier);
-          await checkSorted(these, row => row, row => pushIfMatch(row, { place: row, found: "text", matched: [] }));
+          const needText = most + 1 - found.length;
+          const textCollectCap = found.length >= most ? needText : Math.max(needText, rankBudget.docsLeft);
+          const textVisible: (Place & { updated_at: string })[] = [];
+          await checkSorted(
+            these,
+            row => row,
+            row => {
+              if (matchesFilters(row)) textVisible.push(row);
+              else if (hasFilters) filteredOut++;
+            },
+            () => textVisible.length >= textCollectCap,
+          );
+          const orderedText = found.length >= most ? textVisible : await rankTextRows(textVisible);
+          for (const row of orderedText) {
+            found.push({ place: row, found: "text", matched: [] });
+          }
         }
       }
 
@@ -5188,11 +5270,14 @@ export class PostgresKernel implements Kernel {
       const qNearChars = nearEligible ? [...strippedQ] : [];
       const atoms: FoundAtom[] = [];
       if (picked.length > 0) {
-        const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
-        const byWholeId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
+        const missingIds = picked.map(h => h.place.id).filter(id => !loadedRows.has(id));
+        if (missingIds.length > 0) {
+          const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(missingIds, "TEXT")})`;
+          for (const r of wholeRows) loadedRows.set(r.id, normalizeRow(r));
+        }
         for (const hit of picked) {
           atoms.push({
-            ...toAtom(byWholeId.get(hit.place.id)!),
+            ...toAtom(loadedRows.get(hit.place.id)!),
             found: hit.found,
             matched:
               hit.found === "name"
@@ -5488,7 +5573,7 @@ export class PostgresKernel implements Kernel {
       }
     }
 
-    // 2. SR7 + SR3 + CL4: matches-leading text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC`).
+    // 2. SR7 + SR3 + SR16 + CL4: matches-leading text word index (`atom_text` GIN on `tsv`, ordered by `seq DESC`).
     if (within !== "names" && qWords.length > 0 && going()) {
       const tsQuery = pgTsQueryOf(qWords);
       const these: (Place & { updated_at: string })[] = [];
@@ -5501,7 +5586,8 @@ export class PostgresKernel implements Kernel {
         row => takeFiltered(row, these),
       );
       these.sort(compareTextTier);
-      for (const row of these) found.push({ place: row, found: "text", matched: [] });
+      const orderedText = found.length >= most ? these : await rankTextRows(these);
+      for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
     }
 
     // 3. SR2 + SR3 + CL4: matches-leading near tier (one-edit Damerau-Levenshtein via `name_del`).
@@ -5528,11 +5614,14 @@ export class PostgresKernel implements Kernel {
     const qNearChars = nearEligible ? [...strippedQ] : [];
     const atoms: FoundAtom[] = [];
     if (picked.length > 0) {
-      const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(picked.map(h => h.place.id), "TEXT")})`;
-      const byId = new Map(wholeRows.map(r => [r.id, normalizeRow(r)]));
+      const missingIds = picked.map(h => h.place.id).filter(id => !loadedRows.has(id));
+      if (missingIds.length > 0) {
+        const wholeRows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(missingIds, "TEXT")})`;
+        for (const r of wholeRows) loadedRows.set(r.id, normalizeRow(r));
+      }
       for (const hit of picked) {
         atoms.push({
-          ...toAtom(byId.get(hit.place.id)!),
+          ...toAtom(loadedRows.get(hit.place.id)!),
           found: hit.found,
           matched:
             hit.found === "name"

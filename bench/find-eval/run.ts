@@ -670,7 +670,9 @@ async function runPrivacyGate(
               paths = await tx.searchPathsOf(atom.type);
               cache.set(atom.type, paths);
             }
-            const builtPassage = buildPassage(atom.doc, paths, qWords) as { passage: string; heading?: string };
+            const builtPassage = buildPassage(atom.doc, paths, qWords, {
+              isMarkdown: atom.type === "atom.file.markdown",
+            });
             passages.push(builtPassage.passage);
             headings.push(builtPassage.heading);
           } else {
@@ -743,7 +745,9 @@ async function runPrivacyGate(
             paths = await tx.searchPathsOf(atom.type);
             cache.set(atom.type, paths);
           }
-          const builtPassage = buildPassage(atom.doc, paths, qWords) as { passage: string; heading?: string };
+          const builtPassage = buildPassage(atom.doc, paths, qWords, {
+            isMarkdown: atom.type === "atom.file.markdown",
+          });
           passages.push(builtPassage.passage);
           headings.push(builtPassage.heading);
         }

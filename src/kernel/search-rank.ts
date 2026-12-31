@@ -29,6 +29,13 @@ export const ROOTS_MATCHES_MOST = 10_000;
 export const MATCHES_MOST = 50_000;
 /** SR11, SR15: maximum visible rows failing `type`/`updated_since` before stopping with `more: true`. */
 export const FILTERED_OUT_MOST = 5_000;
+/** SR11, SR16: maximum visible text candidates read and scored per search (shared across both parts of `first_in`). */
+export const RANK_DOCS_MOST = 100;
+/** SR11, SR16: maximum total serialized `atom.doc` UTF-8 bytes read for text ranking per search (shared across both parts of `first_in`). */
+export const RANK_BYTES_MOST = 2 * 1024 * 1024;
+
+/** SR16: caller-safe local text ranking bands (lower is better; 5 = stale/unswept). */
+export type TextBand = 0 | 1 | 2 | 3 | 4 | 5;
 
 /** Live search bounds (tests override temporarily via `withSearchBounds`; `null` draws the limit per user, `in` and words, SR11). */
 export const searchBounds: {
@@ -36,11 +43,15 @@ export const searchBounds: {
   matchesMost: number | null;
   rootsMatchesMost: number | null;
   filteredOutMost: number;
+  rankDocsMost: number;
+  rankBytesMost: number;
 } = {
   placesMost: PLACES_MOST,
   matchesMost: null,
   rootsMatchesMost: null,
   filteredOutMost: FILTERED_OUT_MOST,
+  rankDocsMost: RANK_DOCS_MOST,
+  rankBytesMost: RANK_BYTES_MOST,
 };
 
 const SEARCH_BUDGET_KEY = crypto.getRandomValues(new Uint8Array(32));
@@ -293,6 +304,20 @@ export function compareNameHits(a: RankablePlace, b: RankablePlace, own: string 
 export function compareTextHits(a: RankablePlace, b: RankablePlace, own: string | undefined): number {
   return (
     (isOwnPath(a.path, own) ? 0 : 1) - (isOwnPath(b.path, own) ? 0 : 1) ||
+    (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+}
+
+/** SR16, SR3: ordering inside the scored text prefix: own first, best band, newest, id. */
+export function compareRankedTextHits(
+  a: RankablePlace & { readonly band: TextBand },
+  b: RankablePlace & { readonly band: TextBand },
+  own: string | undefined,
+): number {
+  return (
+    (isOwnPath(a.path, own) ? 0 : 1) - (isOwnPath(b.path, own) ? 0 : 1) ||
+    a.band - b.band ||
     (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) ||
     (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );

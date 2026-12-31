@@ -6,8 +6,8 @@
 
 import { AtomError, NAME_LIMIT, type FoundAtom, type FoundHow, type Id, type JsonObject, type MatchRange, type SearchIn } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
-import type { FindFilters, Kernel, KernelReader, Place } from "../../kernel/kernel";
-import { parseStrictIsoTimestamp } from "../../kernel/search-rank";
+import type { FindFilters, FindRankBudget, Kernel, KernelReader, Place } from "../../kernel/kernel";
+import { parseStrictIsoTimestamp, searchBounds } from "../../kernel/search-rank";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import type { AgentReads } from "../agents/reads";
 import type { Asker } from "../asker";
@@ -30,7 +30,7 @@ export function searchPrincipalOf(asker: Asker): string {
   return asker.agent !== undefined ? `agent:${asker.agent.id}` : `user:${asker.user}`;
 }
 
-/** What a search answers of an atom: its identity, way, how it was found, matched UTF-16 ranges, and passage for text. */
+/** What a search answers of an atom: its identity, way, how it was found, matched UTF-16 ranges, passage, and optional Markdown heading for text. */
 export interface SearchSeen {
   id: Id;
   name: string;
@@ -40,6 +40,7 @@ export interface SearchSeen {
   found: FoundHow;
   matched: MatchRange[];
   passage?: string;
+  heading?: string;
 }
 
 export type SearchOutcome =
@@ -208,8 +209,20 @@ async function seenOf(
       names.push(name);
     }
     if (atom.found === "text") {
-      const { passage, matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords);
-      out.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: "text", matched, passage });
+      const { passage, matched, heading } = buildPassage(atom.doc, await pathsFor(atom.type), qWords, {
+        isMarkdown: atom.type === "atom.file.markdown",
+      });
+      out.push({
+        id: atom.id,
+        name: atom.name,
+        type: atom.type,
+        path,
+        names,
+        found: "text",
+        matched,
+        passage,
+        ...(heading !== undefined ? { heading } : {}),
+      });
     } else {
       out.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched });
     }
@@ -279,13 +292,16 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
   // SC10, UX9, SR3: the asker's own directory, found here from who asks, never from the request.
   const own = (await directoryOf(tx, asker.user))?.id;
   const qWords = wordsOf(strip(opts.q.trim()));
-  const filters: FindFilters | undefined =
-    opts.type !== undefined || opts.updated_since !== undefined
-      ? {
-          ...(opts.type !== undefined ? { type: opts.type } : {}),
-          ...(opts.updated_since !== undefined ? { updatedSince: opts.updated_since } : {}),
-        }
-      : undefined;
+  // SR11, SR16: one shared doc/byte ranking budget over the whole search (including both parts of `first_in`).
+  const rankBudget: FindRankBudget = {
+    docsLeft: searchBounds.rankDocsMost,
+    bytesLeft: searchBounds.rankBytesMost,
+  };
+  const filters: FindFilters = {
+    ...(opts.type !== undefined ? { type: opts.type } : {}),
+    ...(opts.updated_since !== undefined ? { updatedSince: opts.updated_since } : {}),
+    rankBudget,
+  };
 
   let placeIds: ReadonlySet<Id> | undefined;
   let base: { places: readonly Id[]; exact: boolean } | undefined;

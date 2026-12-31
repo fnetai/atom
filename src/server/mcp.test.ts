@@ -2685,4 +2685,84 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
       await srv.stop();
     }
   });
+
+  test("SR16, MC9: atom_search returns single-line sanitized heading inside untrusted_data and compact truncation preserves it", async () => {
+    const { log } = makeLog();
+    const srv = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+    try {
+      const made = await srv.kernel.transaction(async tx => {
+        const usersId = (await tx.byUrn("users"))!.id;
+        const rolesId = (await tx.byUrn("roles"))!.id;
+        const rbacId = (await tx.byUrn("rbac"))!.id;
+        const user = await tx.create({ parent_id: usersId, doc: { name: "sr16-mcp@example.com", type: "atom.user" } });
+        const role = await tx.create({ parent_id: rolesId, doc: { name: "sr16-mcp-reader", type: "atom.role" } });
+        await tx.create({ parent_id: role.id, doc: { name: (await tx.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+        await tx.create({ parent_id: role.id, doc: { name: (await tx.byUrn("permission/atom.list"))!.id, type: "atom.role.permission" } });
+        const folder = await tx.create({ parent_id: null, doc: { name: "sr16-mcp-folder", type: "atom.folder" } });
+        const list = await tx.create({ parent_id: rbacId, doc: { name: folder.id, type: "atom.rbac" } });
+        await tx.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: role.id } });
+        const mdText = "# SR16McpHead\u0007\u202e\uFEFF\u{E0001}evil\n\nBody text matching sr16mcphead.\n";
+        const md = await tx.create({
+          parent_id: folder.id,
+          doc: {
+            name: "inject.md",
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(mdText, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(mdText).digest("hex"),
+            text: mdText,
+          },
+        });
+        const tok = await makeToken(tx, user.id, { label: "sr16-mcp-tok", permissions: ["atom.get"], atoms: [folder.id], days: 30 });
+        return { token: tok.token, mdId: md.id };
+      });
+
+      const sess = await initSession(srv, made.token);
+      const res = await rpcPost(
+        srv,
+        made.token,
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "atom_search", arguments: { q: "sr16mcphead", in: "text" } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        result: {
+          structuredContent: {
+            trusted: Record<string, unknown>;
+            untrusted_data: { atoms: { id: Id; heading?: string }[] };
+          };
+        };
+      };
+      expect("heading" in body.result.structuredContent.trusted).toBe(false);
+      const heading = body.result.structuredContent.untrusted_data.atoms.find(a => a.id === made.mdId)?.heading;
+      expect(typeof heading).toBe("string");
+      expect(heading).toContain("SR16McpHead");
+      expect(heading).not.toContain("\u0007");
+      expect(heading).not.toContain("\u202e");
+      expect(heading).not.toContain("\uFEFF");
+      expect(heading).not.toContain("\u{E0001}");
+      expect(heading).toContain("␇");
+      expect(heading).toContain("‹U+202E›");
+      expect(heading).toContain("‹U+FEFF›");
+      expect(heading).toContain("‹U+E0001›");
+
+      // Compact fallback inside frameListPayload preserves sanitized single-line heading.
+      const compact = frameListPayload(
+        [{ id: "id1", name: "a.md", type: "atom.file.markdown", found: "text", matched: [], heading: "Title\t\u202e\u{E0001}x", passage: "p".repeat(5000) }],
+        { more: false },
+        1024,
+      );
+      expect(compact.truncated).toBe(true);
+      expect(compact.atoms).toHaveLength(1);
+      const cHead = compact.atoms[0]!.heading as string;
+      expect(cHead).not.toContain("\t");
+      expect(cHead).not.toContain("\u202e");
+      expect(cHead).not.toContain("\u{E0001}");
+      expect(cHead).toContain("‹U+202E›");
+      expect(cHead).toContain("‹U+E0001›");
+    } finally {
+      await srv.stop();
+    }
+  });
 });
