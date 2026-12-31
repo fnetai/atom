@@ -893,8 +893,12 @@ describe("kernel: store", () => {
       ["Café Résumé", "name"],
       ["Field Notes", "text"],
     ]);
-    // SR2: deletion keys built on upgrade
-    expect((await upgraded.findAs(admin.id, "atom.get", "cafee")).atoms.map(a => [a.name, a.found])).toEqual([["Café Résumé", "near"]]);
+    // SR2: deletion keys built on upgrade (`in: "names"` checks name near directly; `in: "all"` also finds `cafe` in text via SR17 before `near`)
+    expect((await upgraded.findAs(admin.id, "atom.get", "cafee", undefined, undefined, undefined, "names")).atoms.map(a => [a.name, a.found])).toEqual([["Café Résumé", "near"]]);
+    expect((await upgraded.findAs(admin.id, "atom.get", "cafee")).atoms.map(a => [a.name, a.found])).toEqual([
+      ["Field Notes", "text"],
+      ["Café Résumé", "near"],
+    ]);
     // SR5: text indexed from `body` (`search: true`), while `author` (`ref: true, search: true`) was passed over
     expect((await upgraded.findAs(admin.id, "atom.get", "harbor")).atoms.map(a => [a.name, a.found])).toEqual([["Field Notes", "text"]]);
     const first = (await upgraded.byUrn("note/first"))!;

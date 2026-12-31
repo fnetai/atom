@@ -15,6 +15,7 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
 import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
+import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
 import { SORTING } from "./fold";
 import { Marks } from "./mark";
@@ -2882,6 +2883,61 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           tsQuery: "'plword':*",
         });
         assertNoSeq("places lead 500 tops", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${placesQ.sql}`, placesQ.params), 1000);
+
+        // SR17: English word-form query keeps atom_text_ix_tsv on index road (matching `#findAsPg`'s local
+        // `enable_seqscan = off` and `& !(exact)` exclusion) and atom_text_pkey on places road natively.
+        const formPlan = englishFormQueryPlan("deploying", ["deploying"])!;
+        const tsFormsQuery = pgTsFormsQueryOf(formPlan);
+        const tsFormsOnlyQuery = pgTsFormsOnlyQueryOf(formPlan, "'deploying':*");
+        const qForms = pgSearchSql.tierPage(pgSearchSql.text(tsFormsOnlyQuery, null), baseFilter, 100, FIND_READS + 1);
+        const formsPlanRaw = await raw.begin(async tx => {
+          await tx`SELECT set_config('enable_seqscan', 'off', true)`;
+          return await tx.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qForms.sql}`, qForms.params);
+        });
+        expect(JSON.stringify(formsPlanRaw)).toContain("atom_text_ix_tsv");
+        assertNoSeq("SR17 forms-only atom_text 500 tops (budget 100)", formsPlanRaw, 100);
+
+        const placesQForms = buildPgPlacesQuerySql({
+          loArr,
+          hiArr,
+          outLo: "",
+          outHi: "",
+          includeNames: true,
+          accented: false,
+          qComp: "deploying",
+          nearPieces: nearPiecesOf("deploying"),
+          includeText: true,
+          tsQuery: "'deploying':*",
+          tsFormsQuery,
+        });
+        expect(placesQForms.sql).toContain("t.tsv @@ $");
+        expect(placesQForms.params).toContain(tsFormsQuery);
+        assertNoSeq("SR17 places lead 500 tops with tsFormsQuery", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${placesQForms.sql}`, placesQForms.params), 1000);
+
+        // SR17: verify `enable_seqscan` save/restore preserves prior value on success and savepoint rollback
+        // restores it automatically on failure without masking the original error with 25P02.
+        await raw.begin(async tx => {
+          await tx`SELECT set_config('enable_seqscan', 'off', true)`;
+          const prev = (await tx<{ prev: string }[]>`SELECT current_setting('enable_seqscan') AS prev`)[0]!.prev;
+          expect(prev).toBe("off");
+          await tx`SELECT set_config('enable_seqscan', 'off', true)`;
+          await tx`SELECT set_config('enable_seqscan', ${prev}, true)`;
+          expect((await tx<{ cur: string }[]>`SELECT current_setting('enable_seqscan') AS cur`)[0]!.cur).toBe("off");
+
+          await tx`SELECT set_config('enable_seqscan', 'on', true)`;
+          let errCode = "";
+          try {
+            await tx.savepoint(async sp => {
+              await sp`SELECT set_config('enable_seqscan', 'off', true)`;
+              await sp.unsafe("SELECT 1 / 0");
+            });
+          } catch (err) {
+            errCode = (err as { errno?: string; code?: string }).errno ?? (err as { code?: string }).code ?? String(err);
+          }
+          expect(errCode).toBe("22012");
+          expect(errCode).not.toBe("25P02");
+          expect((await tx<{ cur: string }[]>`SELECT current_setting('enable_seqscan') AS cur`)[0]!.cur).toBe("on");
+        });
       } finally {
         await raw.close();
         if (!closedK) await k.close();

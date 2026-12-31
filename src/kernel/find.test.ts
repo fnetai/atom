@@ -1535,4 +1535,54 @@ describe("SR2 (E1): multi-word 1-edit name typos on existing name_del", () => {
       rmSync(file, { force: true });
     }
   });
+
+  test("SR17: English word forms stay within SR16 budget, respect exact-first order, and keep in:names untouched", async () => {
+    const file = join(folder, "e2-english-forms.sqlite");
+    const k = await Kernel.open(file);
+    try {
+      const seed = await readSnapshot(join(import.meta.dir, "../../seed/system.yaml"));
+      await loadSnapshot(asModel(k), seed);
+      const users = (await k.byUrn("users"))!;
+      const alice = (await k.create({ parent_id: users.id, doc: { name: "alice@e2.test", type: "atom.user" } })).id;
+      const shared = (await k.create({ parent_id: null, doc: { name: "e2-shared", type: "atom.folder" } })).id;
+      const role = (await reader(k)).id;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const list = (await k.create({ parent_id: rbac, doc: { name: shared, type: "atom.rbac" } })).id;
+      await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: role } });
+
+      const md = (nameStr: string, text: string) =>
+        k.create({
+          parent_id: shared,
+          doc: {
+            name: nameStr,
+            type: "atom.file.markdown",
+            content_type: "text/markdown",
+            encoding: "utf-8",
+            size: Buffer.byteLength(text, "utf8"),
+            sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+            text,
+          },
+        });
+
+      const exactDoc = (await md("e2-exact.md", "Deploying guide.")).id;
+      const formDoc = (await md("e2-form.md", "## Deployments\n\nRollout notes.")).id;
+      const mixedDoc = (await md("e2-mixed.md", "Automated deployment with mapTextRange helper.")).id;
+
+      // Exact beats form even when form is newer and in heading.
+      const res = await k.findAs(alice, "atom.get", "deploying", 10, undefined, undefined, "text");
+      expect(res.atoms.map(a => a.id)).toEqual([exactDoc, formDoc, mixedDoc]);
+      expect(res.atoms.every(a => a.found === "text")).toBe(true);
+
+      // Mixed query (English word + camelCase identifier) matches derived English form and exact identifier.
+      const mix = await k.findAs(alice, "atom.get", "deploying mapTextRange", 10, undefined, undefined, "text");
+      expect(mix.atoms.map(a => a.id)).toEqual([mixedDoc]);
+
+      // in: "names" does not apply English word-form expansion.
+      const namesOnly = await k.findAs(alice, "atom.get", "deploying", 10, undefined, undefined, "names");
+      expect(namesOnly.atoms).toEqual([]);
+    } finally {
+      await k.close();
+      rmSync(file, { force: true });
+    }
+  });
 });

@@ -60,6 +60,7 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
@@ -3500,6 +3501,7 @@ export class SqliteKernel implements Kernel {
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
     const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
+    const formPlan = within !== "names" && qWords.length > 0 ? englishFormQueryPlan(said, qWords) : null;
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
@@ -3621,9 +3623,13 @@ export class SqliteKernel implements Kernel {
       }
       return cached;
     };
-    const rankTextRows = (rows: (Place & { updated_at: string })[]): (Place & { updated_at: string })[] => {
-      if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
-      const candCount = Math.min(rows.length, rankBudget.docsLeft);
+    const rankTextRows = (
+      rows: (Place & { updated_at: string })[],
+      activeFormPlan?: EnglishFormPlan | null,
+      activeBudget: FindRankBudget = rankBudget,
+    ): (Place & { updated_at: string })[] => {
+      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) return rows;
+      const candCount = Math.min(rows.length, activeBudget.docsLeft);
       const cand = rows.slice(0, candCount);
       const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
         $ids: JSON.stringify(cand.map(r => r.id)),
@@ -3639,20 +3645,30 @@ export class SqliteKernel implements Kernel {
           consumed += 1;
           continue;
         }
-        if (rankBudget.docsLeft <= 0 || bytes > rankBudget.bytesLeft) break;
+        if (activeBudget.docsLeft <= 0 || bytes > activeBudget.bytesLeft) break;
         consumed += 1;
         const rawRow = this.#get.get(row.id);
         if (!rawRow) continue;
         loadedRows.set(row.id, rawRow);
-        rankBudget.docsLeft -= 1;
-        rankBudget.bytesLeft -= bytes;
+        activeBudget.docsLeft -= 1;
+        activeBudget.bytesLeft -= bytes;
         const parsed = JSON.parse(rawRow.doc) as JsonObject;
-        const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown");
+        const band = scoreTextDoc(parsed, searchPathsCached(row.type), qWords, row.type === "atom.file.markdown", activeFormPlan);
         scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
       }
       if (scored.length === 0) return rows;
       scored.sort((a, b) => compareRankedTextHits(a, b, own));
       return [...scored.map(s => s.row), ...rows.slice(consumed)];
+    };
+    // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
+    const rankFormRows = (rows: (Place & { updated_at: string })[]): (Place & { updated_at: string })[] => {
+      const startDocs = Math.floor(rankBudget.docsLeft / 2);
+      const startBytes = Math.floor(rankBudget.bytesLeft / 2);
+      const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
+      const ordered = rankTextRows(rows, formPlan, formBudget);
+      rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
+      rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
+      return ordered;
     };
 
     const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
@@ -3731,6 +3747,41 @@ export class SqliteKernel implements Kernel {
             const orderedText = found.length >= most ? textVisible : rankTextRows(textVisible);
             for (const row of orderedText) {
               found.push({ place: row, found: "text", matched: [] });
+            }
+            // SR17: English word-form matches strictly after exact text and before near typos.
+            if (formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+              const remRowNums = rowNums.filter(rn => !taken.has(rowToId.get(rn)!));
+              if (remRowNums.length > 0) {
+                const formRead = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
+                  $rows: JSON.stringify(remRowNums),
+                  $q: ftsFormsQueryOf(formPlan),
+                  $n: remRowNums.length,
+                });
+                const formHits: (Place & { updated_at: string })[] = [];
+                for (const { row: rowNum } of formRead) {
+                  const id = rowToId.get(rowNum);
+                  if (id === undefined || taken.has(id)) continue;
+                  const row = byId.get(id);
+                  if (row) formHits.push(row);
+                }
+                formHits.sort(compareTextTier);
+                const needForms = most + 1 - found.length;
+                const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
+                const formVisible: (Place & { updated_at: string })[] = [];
+                for (const row of formHits) {
+                  taken.add(row.id);
+                  if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
+                  if (await visible(row)) {
+                    if (matchesFilters(row)) formVisible.push(row);
+                    else if (hasFilters && ++filteredOut >= filteredOutMost) break;
+                  }
+                  if (formVisible.length >= formCollectCap) break;
+                }
+                const orderedForms = found.length >= most ? formVisible : rankFormRows(formVisible);
+                for (const row of orderedForms) {
+                  found.push({ place: row, found: "text", matched: [] });
+                }
+              }
             }
           }
         }
@@ -3999,6 +4050,16 @@ export class SqliteKernel implements Kernel {
       these.sort(compareTextTier);
       const orderedText = found.length >= most ? these : rankTextRows(these);
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
+    }
+
+    // 2b. SR17 + SR3 + SR16: English word-form matches strictly after exact text and before near typos.
+    // Excludes exact hits via FTS5 `NOT` so exact rows are never read or charged against the index budget twice.
+    if (formPlan !== null && going()) {
+      const these: PlaceSeenRow[] = [];
+      await run(sqliteSearchSql.text(ftsFormsOnlyQueryOf(formPlan, ftsQueryOfWords(qWords))), row => takeFiltered(row, these));
+      these.sort(compareTextTier);
+      const orderedForms = found.length >= most ? these : rankFormRows(these);
+      for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
     }
 
     // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars, or 1 edited word in a 2..8 word query), after name and text.

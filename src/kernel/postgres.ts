@@ -44,6 +44,7 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, type EnglishFormPlan } from "./english";
 import { sortKey } from "../shared/sort-key";
 import type {
   AgentReadBatch,
@@ -798,6 +799,7 @@ export function buildPgPlacesQuerySql(opts: {
   nearPieces?: readonly string[] | null;
   includeText: boolean;
   tsQuery: string;
+  tsFormsQuery?: string | null;
 }): { sql: string; params: unknown[] } {
   const params: unknown[] = [opts.loArr, opts.hiArr];
   let outClause = "";
@@ -829,7 +831,8 @@ export function buildPgPlacesQuerySql(opts: {
     }
   }
   if (opts.includeText) {
-    params.push(opts.tsQuery);
+    const query = opts.tsFormsQuery || opts.tsQuery;
+    params.push(query);
     branches.push(
       `SELECT p.id FROM places p CROSS JOIN LATERAL (SELECT 1 FROM atom_text t WHERE t.id = p.id AND t.tsv @@ $${params.length}::tsquery LIMIT 1) h`,
     );
@@ -5026,6 +5029,7 @@ export class PostgresKernel implements Kernel {
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
     const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
+    const formPlan = within !== "names" && qWords.length > 0 ? englishFormQueryPlan(said, qWords) : null;
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
@@ -5095,9 +5099,13 @@ export class PostgresKernel implements Kernel {
       }
       return cached;
     };
-    const rankTextRows = async (rows: (Place & { updated_at: string })[]): Promise<(Place & { updated_at: string })[]> => {
-      if (rows.length === 0 || rankBudget.docsLeft <= 0 || rankBudget.bytesLeft <= 0) return rows;
-      const candCount = Math.min(rows.length, rankBudget.docsLeft);
+    const rankTextRows = async (
+      rows: (Place & { updated_at: string })[],
+      activeFormPlan?: EnglishFormPlan | null,
+      activeBudget: FindRankBudget = rankBudget,
+    ): Promise<(Place & { updated_at: string })[]> => {
+      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) return rows;
+      const candCount = Math.min(rows.length, activeBudget.docsLeft);
       const cand = rows.slice(0, candCount);
       const byteRows = await pg<{ id: Id; bytes: number }[]>`
         SELECT id, octet_length(doc)::int AS bytes FROM atom WHERE id = ANY(${pg.array(cand.map(r => r.id), "TEXT")})
@@ -5114,11 +5122,11 @@ export class PostgresKernel implements Kernel {
           consumed += 1;
           continue;
         }
-        if (rankBudget.docsLeft <= 0 || bytes > rankBudget.bytesLeft) break;
+        if (activeBudget.docsLeft <= 0 || bytes > activeBudget.bytesLeft) break;
         consumed += 1;
         toScore.push(row);
-        rankBudget.docsLeft -= 1;
-        rankBudget.bytesLeft -= bytes;
+        activeBudget.docsLeft -= 1;
+        activeBudget.bytesLeft -= bytes;
       }
       if (toScore.length === 0) return rows;
 
@@ -5134,12 +5142,22 @@ export class PostgresKernel implements Kernel {
         if (!norm) continue;
         const parsed = JSON.parse(norm.doc) as JsonObject;
         const paths = await searchPathsCached(row.type);
-        const band = scoreTextDoc(parsed, paths, qWords, row.type === "atom.file.markdown");
+        const band = scoreTextDoc(parsed, paths, qWords, row.type === "atom.file.markdown", activeFormPlan);
         scored.push({ row, band, id: row.id, path: row.path, name: row.name, updated_at: row.updated_at });
       }
       if (scored.length === 0) return rows;
       scored.sort((a, b) => compareRankedTextHits(a, b, own));
       return [...scored.map(s => s.row), ...rows.slice(consumed)];
+    };
+    // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
+    const rankFormRows = async (rows: (Place & { updated_at: string })[]): Promise<(Place & { updated_at: string })[]> => {
+      const startDocs = Math.floor(rankBudget.docsLeft / 2);
+      const startBytes = Math.floor(rankBudget.bytesLeft / 2);
+      const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
+      const ordered = await rankTextRows(rows, formPlan, formBudget);
+      rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
+      rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
+      return ordered;
     };
 
     const VISIBLE_SLICE = 64;
@@ -5251,6 +5269,44 @@ export class PostgresKernel implements Kernel {
           for (const row of orderedText) {
             found.push({ place: row, found: "text", matched: [] });
           }
+          // SR17: English word-form matches strictly after exact text and before near typos.
+          if (formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+            const remTextIds = textIds.filter(id => !taken.has(id));
+            if (remTextIds.length > 0) {
+              const tsFormsQuery = pgTsFormsQueryOf(formPlan);
+              const formRead = await pg<{ id: string }[]>`
+                SELECT id FROM atom_text
+                WHERE id = ANY(${pg.array(remTextIds, "TEXT")})
+                  AND tsv @@ ${tsFormsQuery}::tsquery
+                ORDER BY seq DESC
+                LIMIT ${remTextIds.length}
+              `;
+              recordSearchWork(formRead.length);
+              const formHits: (Place & { updated_at: string })[] = [];
+              for (const { id } of formRead) {
+                if (taken.has(id)) continue;
+                const row = byId.get(id);
+                if (row) formHits.push(row);
+              }
+              formHits.sort(compareTextTier);
+              const needForms = most + 1 - found.length;
+              const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
+              const formVisible: (Place & { updated_at: string })[] = [];
+              await checkSorted(
+                formHits,
+                row => row,
+                row => {
+                  if (matchesFilters(row)) formVisible.push(row);
+                  else if (hasFilters) filteredOut++;
+                },
+                () => formVisible.length >= formCollectCap,
+              );
+              const orderedForms = found.length >= most ? formVisible : await rankFormRows(formVisible);
+              for (const row of orderedForms) {
+                found.push({ place: row, found: "text", matched: [] });
+              }
+            }
+          }
         }
       }
 
@@ -5359,6 +5415,7 @@ export class PostgresKernel implements Kernel {
       if (!includeNames && !includeText) return { atoms: [], more: false };
       await pg`SELECT set_config('jit', 'off', true)`;
       const tsQuery = includeText ? pgTsQueryOf(qWords) : "";
+      const tsFormsQuery = includeText && formPlan !== null ? pgTsFormsQueryOf(formPlan) : null;
       const { sql, params } = buildPgPlacesQuerySql({
         loArr,
         hiArr,
@@ -5370,6 +5427,7 @@ export class PostgresKernel implements Kernel {
         nearPieces,
         includeText,
         tsQuery,
+        tsFormsQuery,
       });
       const rows = (await pg.unsafe(sql, params)) as (Place & { updated_at: string })[];
       recordSearchWork(rows.length);
@@ -5597,6 +5655,35 @@ export class PostgresKernel implements Kernel {
       these.sort(compareTextTier);
       const orderedText = found.length >= most ? these : await rankTextRows(these);
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
+    }
+
+    // 2b. SR17 + SR3 + SR16 + CL4: English word-form matches strictly after exact text and before near typos.
+    // Excludes exact hits via `& !(exact)` so exact rows are never read or charged against the index budget twice.
+    if (formPlan !== null && going()) {
+      const tsFormsQuery = pgTsFormsOnlyQueryOf(formPlan, pgTsQueryOf(qWords));
+      const these: (Place & { updated_at: string })[] = [];
+      let beforeSeq: string | null = null;
+      // CL4, SR17: PG's `tsquerysel` inflates selectivity for multi-form OR `tsquery` (~0.5% per missing lexeme),
+      // which can trigger a full `Seq Scan` on `atom_text` instead of `atom_text_ix_tsv` GIN.
+      // Save the prior setting and restore only after success so a failed statement's real error is never
+      // replaced by `25P02`; transaction or savepoint rollback restores transaction-local GUCs automatically.
+      const prevSeqScan = (await pg<{ prev: string }[]>`SELECT current_setting('enable_seqscan') AS prev`)[0]?.prev ?? "on";
+      if (prevSeqScan !== "off") {
+        await pg`SELECT set_config('enable_seqscan', 'off', true)`;
+      }
+      await runPgTier(
+        () => pgSearchSql.text(tsFormsQuery, beforeSeq),
+        last => {
+          beforeSeq = last.cseq!;
+        },
+        row => takeFiltered(row, these),
+      );
+      if (prevSeqScan !== "off") {
+        await pg`SELECT set_config('enable_seqscan', ${prevSeqScan}, true)`;
+      }
+      these.sort(compareTextTier);
+      const orderedForms = found.length >= most ? these : await rankFormRows(these);
+      for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
     }
 
     // 3. SR2 + SR3 + CL4: matches-leading near tier (one-edit Damerau-Levenshtein via `name_del`, single- or multi-word).

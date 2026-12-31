@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { AtomError, type Atom, type JsonObject } from "../../contract/model";
 import { loadSnapshot, readSnapshot, type Snapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "./kernel";
+import { englishFormQueryPlan } from "./english";
+import { strip, wordsOf } from "./fold";
 import {
   buildPassage,
   cutUtf8,
@@ -841,5 +843,59 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
     expect(fenceRes.heading).toBeUndefined();
     expect(fenceRes.heading_matched).toBeUndefined();
     expect(fenceRes.matched.map(([s, e]) => fenceRes.passage.slice(s, e))).toEqual(["backup", "schedule"]);
+  });
+
+  test("SR17: scoreTextDoc and buildPassage support formPlan with exact-first preference and full written-word highlights", () => {
+    const mdPaths: SearchPath[] = [{ name: "text", parts: ["text"], kind: "string" }];
+    const md = (text: string): JsonObject => ({ name: "a.md", type: "atom.file.markdown", text });
+    const planOf = (q: string) => englishFormQueryPlan(q, wordsOf(strip(q)));
+
+    // 5-band ranking on inflected/derived forms.
+    const q1 = "deploying pipeline";
+    const w1 = wordsOf(strip(q1));
+    const p1 = planOf(q1);
+    expect(scoreTextDoc(md("## Deployment Pipeline\n\nDetails."), mdPaths, w1, true, p1)).toBe(0);
+    expect(scoreTextDoc(md("## Pipeline Deployment Guide\n\nDetails."), mdPaths, w1, true, p1)).toBe(1);
+    expect(scoreTextDoc(md("Automated deployments pipelines run daily."), mdPaths, w1, true, p1)).toBe(2);
+    expect(scoreTextDoc(md("Automated deployed steps feed the pipeline."), mdPaths, w1, true, p1)).toBe(3);
+    expect(scoreTextDoc(md("Deployed early. " + "filler ".repeat(15) + "pipeline later."), mdPaths, w1, true, p1)).toBe(4);
+    // Stale doc missing the word stays band 5.
+    expect(scoreTextDoc(md("Unrelated notes only."), mdPaths, w1, true, p1)).toBe(5);
+    // Exact-only (no formPlan) treats inflected doc as stale band 5.
+    expect(scoreTextDoc(md("## Deployment Pipeline\n\nDetails."), mdPaths, w1, true, null)).toBe(5);
+
+    // buildPassage highlights full real written words in heading and passage.
+    const hRes = buildPassage(md("## Deployment Pipeline\n\nWe deployed the pipelines smoothly."), mdPaths, w1, {
+      isMarkdown: true,
+      formPlan: p1,
+    });
+    expect(hRes.heading).toBe("Deployment Pipeline");
+    expect(hRes.heading_matched?.map(([s, e]) => hRes.heading!.slice(s, e))).toEqual(["Deployment", "Pipeline"]);
+    expect(hRes.passage).toBe("We deployed the pipelines smoothly.");
+    expect(hRes.matched.map(([s, e]) => hRes.passage.slice(s, e))).toEqual(["deployed", "pipelines"]);
+
+    // Exact-first preference: when exact words already match somewhere, exact wins over earlier form match.
+    const mixed = "Earlier deployment pipeline notes. " + "filler ".repeat(30) + "Later deploying pipeline exact anchor.";
+    const exactWin = buildPassage(md(mixed), mdPaths, w1, { isMarkdown: true, formPlan: p1 });
+    expect(exactWin.passage).toContain("deploying pipeline");
+    expect(exactWin.matched.map(([s, e]) => exactWin.passage.slice(s, e))).toEqual(["deploying", "pipeline"]);
+
+    // Mixed exact + form query (identifier stays exact, English word matches derived form).
+    const qMixed = "deploying mapTextRange";
+    const wMixed = wordsOf(strip(qMixed));
+    const pMixed = planOf(qMixed);
+    const mixedRes = buildPassage(md("See deployments calling mapTextRange today."), mdPaths, wMixed, {
+      isMarkdown: true,
+      formPlan: pMixed,
+    });
+    expect(mixedRes.matched.map(([s, e]) => mixedRes.passage.slice(s, e))).toEqual(["deployments", "mapTextRange"]);
+
+    // Stale doc with formPlan returns leading passage and empty matched.
+    const staleRes = buildPassage(md("## Heading\n\nNothing matches here."), mdPaths, w1, {
+      isMarkdown: true,
+      formPlan: p1,
+    });
+    expect(staleRes.heading).toBeUndefined();
+    expect(staleRes.matched).toEqual([]);
   });
 });
