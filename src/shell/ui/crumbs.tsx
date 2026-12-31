@@ -25,6 +25,7 @@ export interface Crumb {
 export function Crumbs({ items, heading = false, omitMoreWhenTight = false }: { items: Crumb[]; heading?: boolean; omitMoreWhenTight?: boolean }) {
   const hostRef = useRef<HTMLSpanElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
+  const foldedFocusedRef = useRef(false);
   const [foldCount, setFoldCount] = useState(0);
   const [omitMore, setOmitMore] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
@@ -96,6 +97,26 @@ export function Crumbs({ items, heading = false, omitMoreWhenTight = false }: { 
   const folded = showMore ? items.slice(0, effectiveFold) : [];
   const shown = effectiveFold > 0 ? items.slice(effectiveFold) : items;
 
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  if (activeEl instanceof HTMLElement && hostRef.current?.contains(activeEl)) {
+    const activeId = activeEl.getAttribute("data-crumb-id");
+    const crumbFolded = activeId !== null && effectiveFold > 0 && items.slice(0, effectiveFold).some(item => item.key === activeId);
+    const moreHidden = !showMore && activeEl.classList.contains("crumb-more");
+    if (crumbFolded || moreHidden) foldedFocusedRef.current = true;
+  }
+
+  useLayoutEffect(() => {
+    if (!foldedFocusedRef.current) return;
+    foldedFocusedRef.current = false;
+    const cur = document.activeElement;
+    if (cur !== null && cur !== document.body && cur !== document.documentElement && cur.isConnected) return;
+    const target =
+      (showMore ? hostRef.current?.querySelector<HTMLElement>("button.crumb-more") : null) ??
+      hostRef.current?.querySelector<HTMLElement>(".top-bar-title") ??
+      document.querySelector<HTMLElement>(".main .top-bar-title");
+    target?.focus({ preventScroll: true });
+  }, [effectiveFold, showMore, keysSig]);
+
   useEffect(() => {
     if (!showMore && menuAnchor !== null) {
       const active = document.activeElement;
@@ -145,7 +166,7 @@ export function Crumbs({ items, heading = false, omitMoreWhenTight = false }: { 
               {isLast && heading ? (
                 item.onClick ? (
                   <h1 class="crumb-h1 top-bar-title" tabindex={-1}>
-                    <button type="button" class={cls} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
+                    <button type="button" class={cls} data-crumb-id={item.key} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
                       {item.label}
                     </button>
                   </h1>
@@ -155,7 +176,7 @@ export function Crumbs({ items, heading = false, omitMoreWhenTight = false }: { 
                   </h1>
                 )
               ) : item.onClick ? (
-                <button type="button" class={cls} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
+                <button type="button" class={cls} data-crumb-id={item.key} aria-current={item.current ? "location" : undefined} onClick={item.onClick}>
                   {item.label}
                 </button>
               ) : (

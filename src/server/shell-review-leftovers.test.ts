@@ -12,12 +12,27 @@ import { testSettings } from "./testing/settings";
 const log: Log = { info: () => {}, error: () => {} };
 const PASS = "pass-review-leftovers-test-2026-long";
 
+type HeldView = "columns" | "list" | "tiles" | "explorer";
+
+const VIEW_CHUNK_MARKERS: Record<HeldView, string> = {
+  columns: "col-row-name",
+  list: "atoms-list-pane",
+  tiles: "atoms-tiles-grid",
+  explorer: "explorer-tree-scrim",
+};
+
 interface LeftoverProxy {
   origin: string;
   port: number;
   setHoldChildren: (on: boolean) => void;
   releaseChildren: () => void;
   childrenHeld: () => number;
+  setHoldViewChunk: (view: HeldView | null) => void;
+  setHoldViewChunks: (views: readonly HeldView[]) => void;
+  releaseViewChunk: (view?: HeldView, opts?: { fail?: boolean }) => void;
+  viewChunksHeld: (view?: HeldView) => number;
+  prefsPutCount: () => number;
+  resetPrefsPuts: () => void;
   setRefuseMore: (on: boolean) => void;
   setFailOpenCount: (n: number) => void;
   openModes: () => string[];
@@ -28,6 +43,9 @@ interface LeftoverProxy {
 function makeLeftoverProxy(targetPort: () => number): LeftoverProxy {
   let holdChildren = false;
   const childWaiters: Array<() => void> = [];
+  const heldViewChunks = new Set<HeldView>();
+  const viewChunkWaiters: Array<{ view: HeldView; resolve: (fail: boolean) => void }> = [];
+  let prefsPuts = 0;
   let refuseMore = false;
   let failOpenRemaining = 0;
   const modes: string[] = [];
@@ -59,6 +77,10 @@ function makeLeftoverProxy(targetPort: () => number): LeftoverProxy {
         }
       }
 
+      if (req.method === "PUT" && url.pathname === "/api/v1/me/prefs") {
+        prefsPuts++;
+      }
+
       if (req.method === "POST" && /\/api\/v1\/apps\/[^/]+\/open$/.test(url.pathname)) {
         const text = await req.text();
         try {
@@ -78,12 +100,25 @@ function makeLeftoverProxy(targetPort: () => number): LeftoverProxy {
       const upstream = new URL(`${url.pathname}${url.search}`, `http://127.0.0.1:${targetPort()}`);
       const headers = new Headers(req.headers);
       headers.set("host", `localhost:${server.port}`);
-      return fetch(upstream, {
+      const res = await fetch(upstream, {
         method: req.method,
         headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
         redirect: "manual",
       });
+      if (heldViewChunks.size > 0 && url.pathname.endsWith(".js")) {
+        const text = await res.clone().text();
+        if (!text.includes("segmented-btn")) {
+          for (const view of heldViewChunks) {
+            if (text.includes(VIEW_CHUNK_MARKERS[view])) {
+              const fail = await new Promise<boolean>(resolve => viewChunkWaiters.push({ view, resolve }));
+              if (fail) return new Response("chunk failed", { status: 503 });
+              break;
+            }
+          }
+        }
+      }
+      return res;
     },
     websocket: {
       open(ws) {
@@ -139,12 +174,46 @@ function makeLeftoverProxy(targetPort: () => number): LeftoverProxy {
       for (const fn of childWaiters.splice(0)) fn();
     },
     childrenHeld: () => childWaiters.length,
+    setHoldViewChunk: view => {
+      heldViewChunks.clear();
+      if (view !== null) {
+        heldViewChunks.add(view);
+        return;
+      }
+      for (const w of viewChunkWaiters.splice(0)) w.resolve(false);
+    },
+    setHoldViewChunks: views => {
+      for (const w of viewChunkWaiters.splice(0)) {
+        if (!views.includes(w.view)) w.resolve(false);
+      }
+      heldViewChunks.clear();
+      for (const view of views) heldViewChunks.add(view);
+    },
+    releaseViewChunk: (view, opts) => {
+      const fail = opts?.fail === true;
+      if (view === undefined) {
+        heldViewChunks.clear();
+        for (const w of viewChunkWaiters.splice(0)) w.resolve(fail);
+        return;
+      }
+      heldViewChunks.delete(view);
+      const keep: typeof viewChunkWaiters = [];
+      for (const w of viewChunkWaiters.splice(0)) {
+        if (w.view === view) w.resolve(fail);
+        else keep.push(w);
+      }
+      viewChunkWaiters.push(...keep);
+    },
+    viewChunksHeld: view => (view === undefined ? viewChunkWaiters.length : viewChunkWaiters.filter(w => w.view === view).length),
+    prefsPutCount: () => prefsPuts,
+    resetPrefsPuts: () => (prefsPuts = 0),
     setRefuseMore: on => (refuseMore = on),
     setFailOpenCount: n => (failOpenRemaining = n),
     openModes: () => [...modes],
     resetOpenModes: () => (modes.length = 0),
     stop: () => {
       for (const fn of childWaiters.splice(0)) fn();
+      for (const w of viewChunkWaiters.splice(0)) w.resolve(false);
       server.stop(true);
     },
   };
@@ -177,6 +246,7 @@ if (chrome !== null) {
     let dirId = "";
     let manyFolderId = "";
     let findFolderId = "";
+    let deepFileId = "";
 
     const apiReq = async (method: string, path: string, body?: unknown) => {
       const headers: Record<string, string> = {
@@ -244,11 +314,23 @@ if (chrome !== null) {
       const findFolder = await apiReq("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "FindTargetFolder", type: "atom.folder" } });
       findFolderId = (findFolder.data as { id: Id }).id;
       await atom.kernel.create({ parent_id: findFolderId, doc: { name: "FindTargetChild.md", type: "atom.file.markdown", text: "# Hi\n" } });
+      const renovation = await apiReq("POST", "/api/v1/atoms", { parent_id: dirId, doc: { name: "Renovation", type: "atom.folder" } });
+      const kitchen = await apiReq("POST", "/api/v1/atoms", {
+        parent_id: (renovation.data as { id: Id }).id,
+        doc: { name: "Kitchen and bathroom", type: "atom.folder" },
+      });
+      const quarterly = await apiReq("POST", "/api/v1/atoms", {
+        parent_id: (kitchen.data as { id: Id }).id,
+        doc: { name: "Quarterly.txt", type: "atom.file.text", text: "hello" },
+      });
+      deepFileId = (quarterly.data as { id: Id }).id;
       await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
     }, 60_000);
 
     beforeEach(() => {
       proxy.setHoldChildren(false);
+      proxy.setHoldViewChunk(null);
+      proxy.resetPrefsPuts();
       proxy.setRefuseMore(false);
       proxy.setFailOpenCount(0);
       proxy.resetOpenModes();
@@ -503,6 +585,497 @@ if (chrome !== null) {
         });
       } finally {
         await p.evaluate(`sessionStorage.removeItem("atom.focus")`).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: waiting-bar swap keeps view switcher focus in the same commit across all four views", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+
+        for (const [view, targetView] of [
+          ["list", "tiles"],
+          ["tiles", "list"],
+          ["columns", "tiles"],
+          ["explorer", "tiles"],
+        ] as const) {
+          await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: view });
+          proxy.setHoldChildren(true);
+          proxy.setHoldViewChunk(view);
+          await p.go(`${proxy.origin}/atoms`);
+          expect([
+            view,
+            await p.until(`document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.segmented-btn[data-view="${targetView}"]'))`),
+          ]).toEqual([view, true]);
+          await waitFor(() => proxy.childrenHeld() >= 1, `${view} children held`);
+          await waitFor(() => proxy.viewChunksHeld() >= 1, `${view} chunk held`);
+
+          await p.evaluate(`(() => {
+            const btn = document.querySelector('.segmented-btn[data-view="${targetView}"]');
+            window.__oldWaitingBtn = btn;
+            window.__swapSawBody = false;
+            const obs = new MutationObserver(() => {
+              if (document.querySelector(".main .atoms-view-waiting") === null) {
+                if (document.activeElement === document.body || document.activeElement === document.documentElement) {
+                  window.__swapSawBody = true;
+                }
+                obs.disconnect();
+              }
+            });
+            obs.observe(document, { childList: true, subtree: true });
+            btn.focus();
+          })()`);
+
+          proxy.releaseViewChunk();
+          expect([view, await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)]).toEqual([view, true]);
+          const afterSwap = await p.evaluate<{ same: boolean; connected: boolean; sawBody: boolean; activeView: string | null; activeTag: string | null }>(`({
+            same: window.__oldWaitingBtn === document.querySelector('.segmented-btn[data-view="${targetView}"]'),
+            connected: Boolean(window.__oldWaitingBtn?.isConnected),
+            sawBody: window.__swapSawBody === true,
+            activeView: document.activeElement?.getAttribute("data-view") ?? null,
+            activeTag: document.activeElement?.tagName ?? null,
+          })`);
+          expect([view, afterSwap.same, afterSwap.connected, afterSwap.sawBody, afterSwap.activeView]).toEqual([
+            view,
+            false,
+            false,
+            false,
+            targetView,
+          ]);
+
+          proxy.releaseChildren();
+          expect([view, await p.until(`document.body.textContent?.includes("Alpha.txt") === true`)]).toEqual([view, true]);
+          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="${targetView}"]')`, {
+            label: `Waiting-bar swap for ${view} kept focus on ${targetView} after folder loaded`,
+          });
+        }
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: waiting-bar swap keeps breadcrumb and title focus while list chunk and folder load", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+
+        // 1. Breadcrumb focus survives the waiting-bar swap without passing through body.
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunk("list");
+        await p.go(`${proxy.origin}/atoms/${findFolderId}`);
+        expect(
+          await p.until(
+            `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.main .crumbs button.crumb[data-crumb-id="${dirId}"]'))`,
+          ),
+        ).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "findFolder children held for breadcrumb");
+        await waitFor(() => proxy.viewChunksHeld("list") >= 1, "list chunk held for breadcrumb");
+        await p.evaluate(`(() => {
+          const crumb = document.querySelector('.main .crumbs button.crumb[data-crumb-id="${dirId}"]');
+          window.__oldCrumb = crumb;
+          window.__swapSawBody = false;
+          const obs = new MutationObserver(() => {
+            if (document.querySelector(".main .atoms-view-waiting") === null) {
+              if (document.activeElement === document.body || document.activeElement === document.documentElement) {
+                window.__swapSawBody = true;
+              }
+              obs.disconnect();
+            }
+          });
+          obs.observe(document, { childList: true, subtree: true });
+          crumb.focus();
+        })()`);
+
+        proxy.releaseViewChunk("list");
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)).toBe(true);
+        expect(
+          await p.evaluate(`({
+            same: window.__oldCrumb === document.querySelector('.main .crumbs button.crumb[data-crumb-id="${dirId}"]'),
+            sawBody: window.__swapSawBody === true,
+            isCrumb: document.activeElement?.getAttribute("data-crumb-id") === "${dirId}",
+          })`),
+        ).toEqual({ same: false, sawBody: false, isCrumb: true });
+
+        proxy.releaseChildren();
+        expect(await p.until(`document.body.textContent?.includes("FindTargetChild.md") === true`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        await expectFocus(p, `document.activeElement === document.querySelector('.main .crumbs button.crumb[data-crumb-id="${dirId}"]')`, {
+          label: "Breadcrumb kept focus across waiting-bar swap and folder load",
+        });
+
+        // 2. Title focus (arriving via ⌘K) survives the waiting-bar swap without passing through body.
+        await p.go(`${proxy.origin}/`);
+        expect(await p.until(`Boolean(document.querySelector(".home-title"))`)).toBe(true);
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunk("list");
+        await pressFindKey(p);
+        expect(await p.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+        await typeInPage(p, "FindTargetFolder");
+        expect(
+          await p.until(`(() => {
+            const input = document.querySelector(".find-input");
+            const id = input?.getAttribute("aria-activedescendant");
+            const opt = id ? document.getElementById(id) : null;
+            return Boolean(opt?.textContent?.includes("FindTargetFolder"));
+          })()`),
+        ).toBe(true);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await p.until(`location.pathname === "/atoms/${findFolderId}" && document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector(".main h1.top-bar-title"))`)).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "findFolder children held for title");
+        await waitFor(() => proxy.viewChunksHeld("list") >= 1, "list chunk held for title");
+        await p.evaluate(`(() => {
+          window.__swapSawBody = false;
+          const obs = new MutationObserver(() => {
+            if (document.querySelector(".main .atoms-view-waiting") === null) {
+              if (document.activeElement === document.body || document.activeElement === document.documentElement) {
+                window.__swapSawBody = true;
+              }
+              obs.disconnect();
+            }
+          });
+          obs.observe(document, { childList: true, subtree: true });
+          document.querySelector(".main h1.top-bar-title").focus();
+        })()`);
+        proxy.releaseViewChunk("list");
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)).toBe(true);
+        expect(await p.evaluate<boolean>(`window.__swapSawBody === true`)).toBe(false);
+        proxy.releaseChildren();
+        expect(await p.until(`document.body.textContent?.includes("FindTargetChild.md") === true`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        await expectFocus(
+          p,
+          `document.activeElement?.matches("h1.top-bar-title") === true && document.activeElement?.textContent?.includes("FindTargetFolder") === true`,
+          { label: "Title kept focus across waiting-bar swap and folder load" },
+        );
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: Enter on Tiles in the waiting bar works before or right after the swap, once, keeping focus", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+
+        // 1. Enter pressed while the waiting bar is still mounted.
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunk("list");
+        await p.go(`${proxy.origin}/atoms`);
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`)).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "children held for waiting-bar Enter");
+        await waitFor(() => proxy.viewChunksHeld() >= 1, "list chunk held for waiting-bar Enter");
+
+        proxy.resetPrefsPuts();
+        await p.evaluate(`document.querySelector('.segmented-btn[data-view="tiles"]').focus()`);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
+
+        proxy.releaseViewChunk();
+        proxy.releaseChildren();
+        expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(proxy.prefsPutCount()).toBe(1);
+        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="tiles"]')`, {
+          label: "Enter on Tiles in waiting bar switched once and kept focus",
+        });
+
+        // 2. Focus on Tiles in the waiting bar, then the bar swaps, then Enter arrives (must not be lost on body).
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunk("list");
+        await p.go(`${proxy.origin}/atoms`);
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`)).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "children held for post-swap Enter");
+        await waitFor(() => proxy.viewChunksHeld() >= 1, "list chunk held for post-swap Enter");
+
+        proxy.resetPrefsPuts();
+        await p.evaluate(`(() => {
+          const btn = document.querySelector('.segmented-btn[data-view="tiles"]');
+          window.__oldEnterBtn = btn;
+          btn.focus();
+        })()`);
+        proxy.releaseViewChunk();
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)).toBe(true);
+        expect(await p.evaluate<boolean>(`window.__oldEnterBtn?.isConnected === false`)).toBe(true);
+
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
+
+        proxy.releaseChildren();
+        expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(proxy.prefsPutCount()).toBe(1);
+        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="tiles"]')`, {
+          label: "Enter right after waiting-bar swap switched once and kept focus",
+        });
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: pointer switch on Tiles in the waiting bar ends on a tile", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+
+        for (const holdTiles of [true, false]) {
+          await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+          proxy.setHoldChildren(true);
+          proxy.setHoldViewChunks(holdTiles ? ["list", "tiles"] : ["list"]);
+          await p.go(`${proxy.origin}/atoms`);
+          expect(
+            await p.until(
+              `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`,
+            ),
+          ).toBe(true);
+          await waitFor(() => proxy.childrenHeld() >= 1, `children held (tilesHeld=${holdTiles})`);
+          await waitFor(() => proxy.viewChunksHeld("list") >= 1, `list chunk held (tilesHeld=${holdTiles})`);
+
+          await pressMouse(p, `document.querySelector('.segmented-btn[data-view="tiles"]')`);
+          expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
+          if (holdTiles) await waitFor(() => proxy.viewChunksHeld("tiles") >= 1, "tiles chunk held");
+          proxy.releaseViewChunk();
+          expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)).toBe(true);
+          proxy.releaseChildren();
+          expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          await expectFocus(
+            p,
+            `document.activeElement?.matches('[role="option"]') === true && document.activeElement?.textContent?.includes("Alpha.txt") === true`,
+            { label: `Pointer switch in waiting bar focused tile (tilesHeld=${holdTiles})` },
+          );
+        }
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: focused breadcrumb folded away when Explorer arrives at 820 px hands focus to Earlier steps", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 820, height: 900, mobile: false }, `document.documentElement.clientWidth === 820`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" });
+
+        proxy.setHoldViewChunk("explorer");
+        await p.go(`${proxy.origin}/atoms/${deepFileId}`);
+        expect(
+          await p.until(
+            `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.main .crumbs button.crumb[data-crumb-id]'))`,
+          ),
+        ).toBe(true);
+        await waitFor(() => proxy.viewChunksHeld("explorer") >= 1, "explorer chunk held at 820 px");
+        const focusedCrumbId = await p.evaluate<string>(`(() => {
+          const crumb = document.querySelector('.main .crumbs button.crumb[data-crumb-id]');
+          if (!crumb) return "";
+          crumb.focus();
+          return crumb.getAttribute("data-crumb-id") ?? "";
+        })()`);
+        expect(focusedCrumbId).not.toBe("");
+
+        proxy.releaseViewChunk("explorer");
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null && Boolean(document.querySelector(".atoms-explorer"))`)).toBe(true);
+        expect(await p.until(`Boolean(document.querySelector('.main .crumbs button.crumb-more[aria-label="Earlier steps"]'))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(
+          await p.evaluate<boolean>(
+            `document.querySelector('.main .crumbs button.crumb[data-crumb-id="${focusedCrumbId}"]') === null`,
+          ),
+        ).toBe(true);
+        await expectFocus(
+          p,
+          `document.activeElement?.matches('.main .crumbs button.crumb-more[aria-label="Earlier steps"]') === true`,
+          { label: "Folded breadcrumb handed focus to Earlier steps at 820 px" },
+        );
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: Enter on Tiles in the waiting bar keeps focus while Tiles loads and yields when moving to Explorer", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunks(["list", "tiles"]);
+        await p.go(`${proxy.origin}/atoms`);
+        expect(
+          await p.until(
+            `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`,
+          ),
+        ).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "children held for waiting-bar keyboard move");
+        await waitFor(() => proxy.viewChunksHeld("list") >= 1, "list chunk held for waiting-bar keyboard move");
+
+        await p.evaluate(`document.querySelector('.segmented-btn[data-view="tiles"]').focus()`);
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
+        await waitFor(() => proxy.viewChunksHeld("tiles") >= 1, "tiles chunk held after Enter");
+        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="tiles"]')`, {
+          label: "Tiles kept focus in the waiting bar while its chunk loaded",
+        });
+
+        await p.evaluate(`document.querySelector('.segmented-btn[data-view="explorer"]').focus()`);
+        proxy.releaseViewChunk();
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)).toBe(true);
+        proxy.releaseChildren();
+        expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="explorer"]')`, {
+          label: "Explorer kept focus after Tiles arrived",
+        });
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: failed chunk load with More open does not reopen More on Try again", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunk("list");
+        await p.go(`${proxy.origin}/atoms`);
+        expect(
+          await p.until(
+            `document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.main .top-bar button[aria-label="More"]'))`,
+          ),
+        ).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "children held for failed chunk");
+        await waitFor(() => proxy.viewChunksHeld("list") >= 1, "list chunk held for failed chunk");
+
+        expect(await clickWhen(p, `document.querySelector('.main .top-bar button[aria-label="More"]')`)).toBe(true);
+        expect(await p.until(`document.querySelector(".atom-menu") !== null`)).toBe(true);
+
+        proxy.releaseViewChunk("list", { fail: true });
+        expect(await p.until(`document.body.textContent?.includes("Try again") === true`)).toBe(true);
+        expect(await clickWhen(p, `[...document.querySelectorAll(".main button")].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null && document.querySelector(".atoms-list-pane") !== null`)).toBe(true);
+        proxy.releaseChildren();
+        expect(await p.until(`[...document.querySelectorAll('[role="row"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(
+          await p.evaluate(`({
+            menuOpen: document.querySelector(".atom-menu") !== null,
+            expanded: document.querySelector('.main .top-bar button[aria-label="More"]')?.getAttribute("aria-expanded") ?? null,
+          })`),
+        ).toEqual({ menuOpen: false, expanded: "false" });
+        await expectFocus(p, `document.activeElement === document.querySelector('.main .top-bar button[aria-label="More"]')`, {
+          label: "More button focused without reopening menu after chunk retry",
+        });
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
+        await p.close();
+      }
+    }, 60_000);
+
+    test("UX4: waiting-bar swap keeps label (Info) and text (Focus) button focus without passing through body", async () => {
+      const p = await openChrome(chrome);
+      try {
+        await p.send("Network.enable");
+        await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+        await p.go(proxy.origin);
+        await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientHeight === 800`);
+        await signIn(p);
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+
+        for (const [kind, findBtn] of [
+          ["Info", `document.querySelector('.main .top-bar button[aria-label="Info"]')`],
+          ["Focus", `[...document.querySelectorAll(".main .top-bar button")].find(b => b.textContent?.trim() === "Focus")`],
+        ] as const) {
+          proxy.setHoldChildren(true);
+          proxy.setHoldViewChunk("list");
+          await p.go(`${proxy.origin}/atoms/${findFolderId}`);
+          expect([kind, await p.until(`document.querySelector(".main .atoms-view-waiting") !== null && Boolean(${findBtn})`)]).toEqual([kind, true]);
+          await waitFor(() => proxy.childrenHeld() >= 1, `findFolder children held for ${kind}`);
+          await waitFor(() => proxy.viewChunksHeld("list") >= 1, `list chunk held for ${kind}`);
+
+          await p.evaluate(`(() => {
+            const btn = ${findBtn};
+            window.__oldBarBtn = btn;
+            window.__swapSawBody = false;
+            const obs = new MutationObserver(() => {
+              if (document.querySelector(".main .atoms-view-waiting") === null) {
+                if (document.activeElement === document.body || document.activeElement === document.documentElement) {
+                  window.__swapSawBody = true;
+                }
+                obs.disconnect();
+              }
+            });
+            obs.observe(document, { childList: true, subtree: true });
+            btn.focus();
+          })()`);
+
+          proxy.releaseViewChunk("list");
+          expect([kind, await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)]).toEqual([kind, true]);
+          expect(
+            await p.evaluate(`({
+              kind: ${JSON.stringify(kind)},
+              same: window.__oldBarBtn === (${findBtn}),
+              sawBody: window.__swapSawBody === true,
+              focused: document.activeElement === (${findBtn}),
+            })`),
+          ).toEqual({ kind, same: false, sawBody: false, focused: true });
+
+          proxy.releaseChildren();
+          expect([kind, await p.until(`document.body.textContent?.includes("FindTargetChild.md") === true`)]).toEqual([kind, true]);
+          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          await expectFocus(p, `document.activeElement === (${findBtn})`, {
+            label: `${kind} button kept focus across waiting-bar swap and folder load`,
+          });
+        }
+      } finally {
+        await p.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => {});
         await p.close();
       }
     }, 60_000);
