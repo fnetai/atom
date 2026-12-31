@@ -3687,7 +3687,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
     });
   }, 120_000);
 
-  test("GR1–GR3 Format 17 (PG): schema, internal text_by lifecycle, link_wake delete, bin_link empty/expire/restore, and ST8 links", async () => {
+  pgTest("GR1–GR3 Format 17 (PG): schema, internal text_by lifecycle, link_wake delete, bin_link empty/expire/restore, and ST8 links", async () => {
     await withFreshDb(async url => {
       const k = await Kernel.open(url, { unindexed: ["sessions", "vault", "agents", "held"] });
       const raw = new SQL(parsePostgresUrl(url));
