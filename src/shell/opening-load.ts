@@ -117,11 +117,18 @@ type ColdOpeningEvent =
       resolve: (res: OpenInResult) => void;
     };
 
+interface ColdLoadAttempt {
+  readonly press: OpeningPress;
+  joinedPressAtom: AtomSeen | null;
+  joinedShowWaiting: boolean;
+}
+
 let coldPane: OpeningPaneState = IDLE_PANE;
 const coldAtoms = new Map<string, AtomSeen>();
 let coldWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let coldWaitAtomId: string | null = null;
 let coldQueue: ColdOpeningEvent[] = [];
+let activeColdAttempt: ColdLoadAttempt | null = null;
 
 function sameColdPane(a: OpeningPaneState, b: OpeningPaneState): boolean {
   if (a === b) return true;
@@ -195,8 +202,20 @@ function flushColdQueue(bundle: OpeningBundle): void {
   }
 }
 
+function noteJoinedColdPress(atom: AtomSeen, showWaiting: boolean): void {
+  if (activeColdAttempt !== null) {
+    activeColdAttempt.joinedPressAtom = atom;
+    activeColdAttempt.joinedShowWaiting = activeColdAttempt.joinedShowWaiting || showWaiting;
+  }
+  if (showWaiting && coldPane.kind === "failed") {
+    clearColdWaitTimer();
+    setColdPane({ kind: "waiting", atomId: atom.id }, atom);
+  }
+}
+
 function resetColdPaneState(): void {
   clearColdWaitTimer();
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
   coldPane = IDLE_PANE;
   coldAtoms.clear();
@@ -204,6 +223,7 @@ function resetColdPaneState(): void {
 
 function cancelColdOpenings(): void {
   openGen++;
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
@@ -282,7 +302,17 @@ function syncPendingInto(bundle: OpeningBundle, handOffColdPane: boolean): void 
 }
 
 function driveColdLoad(press: OpeningPress): void {
-  void loadOpening({ press }).then(res => {
+  const attempt: ColdLoadAttempt = { press, joinedPressAtom: null, joinedShowWaiting: false };
+  activeColdAttempt = attempt;
+  void loadOpening({
+    press,
+    onRetry: () => {
+      // `loadOpening` already retried this attempt once on its own; clear any press that joined before that retry.
+      attempt.joinedPressAtom = null;
+      attempt.joinedShowWaiting = false;
+    },
+  }).then(res => {
+    if (activeColdAttempt === attempt) activeColdAttempt = null;
     if (!press.still()) return;
     if ("opening" in res) {
       syncPendingInto(res, true);
@@ -290,6 +320,13 @@ function driveColdLoad(press: OpeningPress): void {
     }
     clearColdWaitTimer();
     if ("failed" in res) {
+      if (attempt.joinedPressAtom !== null && coldQueue.length > 0) {
+        if (attempt.joinedShowWaiting) {
+          setColdPane({ kind: "waiting", atomId: attempt.joinedPressAtom.id }, attempt.joinedPressAtom);
+        }
+        driveColdLoad(press);
+        return;
+      }
       let failAtom: AtomSeen | undefined;
       let failMode: OpenMode | undefined;
       let failCaret: "end" | undefined;
@@ -363,6 +400,7 @@ export async function loadOpening(opts?: {
   press?: OpeningPress;
   loader?: () => Promise<OpeningBundle>;
   classify?: typeof classifyChunkFailure;
+  onRetry?: () => void;
 }): Promise<OpeningLoadResult> {
   const press = opts?.press ?? captureOpeningPress(false);
   const stillSame = (): boolean => press.who !== null && press.signOutGen === signOutGen && (me.value?.id ?? null) === press.who;
@@ -385,6 +423,7 @@ export async function loadOpening(opts?: {
       // A non-silent press that joined an attempt started before it retries once on its own so a dying
       // prefetch or earlier failure never swallows the user's press. No loop: only that attempt reports.
       if (!silent && joined && allowRetry) {
+        opts?.onRetry?.();
         return runAttempt(false);
       }
       if (silent) return { failed: { text: OPENING_FAILED_MESSAGE, retry: true } };
@@ -486,11 +525,12 @@ export function chooseOpeningAtom(atomId: string | null): void {
     if (!hasColdFor(atomId)) cancelColdOpenings();
     else settleOtherColdEvents(atomId);
   }
-  const staleWaiting = coldPane.kind === "waiting" && coldPane.atomId !== atomId;
+  const stalePane = (coldPane.kind === "waiting" || coldPane.kind === "failed") && coldPane.atomId !== atomId;
   const staleTimer = coldWaitTimer !== null && coldWaitAtomId !== atomId;
-  if (staleWaiting || staleTimer) {
+  const needsTimer = coldQueue.length > 0 && coldWaitTimer === null && coldPane.kind === "idle";
+  if (stalePane || staleTimer || needsTimer) {
     clearColdWaitTimer();
-    if (staleWaiting) setColdPane(IDLE_PANE);
+    if (stalePane) setColdPane(IDLE_PANE);
     const next = coldQueue[0];
     if (next !== undefined) startColdWaitTimer(next.atom, captureOpeningPress(true));
   }
@@ -544,15 +584,28 @@ export function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMod
   }
   if (me.value === null) return Promise.resolve({ kind: "replaced" });
   return new Promise<OpenInResult>(resolve => {
-    const startLoad = coldQueue.length === 0;
-    if (startLoad) openGen++;
+    const keepStanding = coldQueue.length > 0 && hasColdFor(atom.id);
+    if (!keepStanding) {
+      openGen++;
+      activeColdAttempt = null;
+      clearColdWaitTimer();
+      settleColdQueue("cancelled");
+      if ((coldPane.kind === "waiting" || coldPane.kind === "failed") && coldPane.atomId !== atom.id) {
+        setColdPane(IDLE_PANE);
+      }
+    }
     coldQueue.push({ kind: "open-in", app, atom, consent, mode, resolve });
-    if (startLoad) driveColdLoad(captureOpeningPress(true));
+    if (!keepStanding) {
+      driveColdLoad(captureOpeningPress(true));
+    } else {
+      noteJoinedColdPress(atom, false);
+    }
   });
 }
 
 export function cancelOpenings(): void {
   openGen++;
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
@@ -562,6 +615,7 @@ export function cancelOpenings(): void {
 
 export function closeOpened(): void {
   openGen++;
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
@@ -571,6 +625,7 @@ export function closeOpened(): void {
 
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
   openGen++;
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
@@ -591,12 +646,14 @@ export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReope
   if (coldQueue.length === 1 && coldQueue[0]!.kind === "walk" && coldQueue[0]!.atom.id === atom.id) {
     coldQueue[0]!.immediate = coldQueue[0]!.immediate || immediate;
     coldQueue[0]!.keepReopenNotice = coldQueue[0]!.keepReopenNotice || keepReopenNotice;
+    if (immediate) noteJoinedColdPress(atom, true);
     return;
   }
   // Standing event already queued for this atom (e.g. `open-in` or `explicit`): append in FIFO order
   // so `reduceOpening` holds and replays it instead of letting the walk kill the user's press.
   if (coldQueue.length > 0 && hasColdFor(atom.id)) {
     coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice, startedAt: Date.now() });
+    if (immediate) noteJoinedColdPress(atom, true);
     if (coldWaitTimer === null && !(coldPane.kind === "waiting" && coldPane.atomId === atom.id)) {
       startColdWaitTimer(atom, captureOpeningPress(true));
     }
@@ -604,7 +661,11 @@ export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReope
   }
   if (pendingChosenId !== undefined && pendingChosenId !== atom.id) return;
   openGen++;
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
+  if ((coldPane.kind === "waiting" || coldPane.kind === "failed") && coldPane.atomId !== atom.id) {
+    setColdPane(IDLE_PANE);
+  }
   const press = captureOpeningPress(true);
   coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice, startedAt: Date.now() });
   startColdWaitTimer(atom, press);
@@ -627,15 +688,22 @@ export function requestExplicitOpening(
     const keepStanding = coldQueue.length > 0 && hasColdFor(atom.id);
     if (!keepStanding) {
       openGen++;
+      activeColdAttempt = null;
       settleColdQueue("cancelled");
+      if ((coldPane.kind === "waiting" || coldPane.kind === "failed") && coldPane.atomId !== atom.id) {
+        setColdPane(IDLE_PANE);
+      }
     }
     const press = captureOpeningPress(true);
     coldQueue.push({ kind: "explicit", atom, mode, explicitApp, consent, initialCaret, startedAt: Date.now(), resolve });
     if (!keepStanding) {
       startColdWaitTimer(atom, press);
       driveColdLoad(press);
-    } else if (coldWaitTimer === null && !(coldPane.kind === "waiting" && coldPane.atomId === atom.id)) {
-      startColdWaitTimer(atom, press);
+    } else {
+      noteJoinedColdPress(atom, true);
+      if (coldWaitTimer === null && !(coldPane.kind === "waiting" && coldPane.atomId === atom.id)) {
+        startColdWaitTimer(atom, press);
+      }
     }
   });
 }
@@ -666,6 +734,7 @@ export function requestLiveReloadOpening(
 onSignOutClean(() => {
   signOutGen++;
   openGen++;
+  activeColdAttempt = null;
   settleColdQueue("cancelled");
   if (loaded === null) {
     loadPromise = null;

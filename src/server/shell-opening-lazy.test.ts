@@ -267,6 +267,7 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
   let adminDirId: Id;
   let folderId: Id;
   let noteId: Id;
+  let otherNoteId: Id;
   let proxy: OpeningProxy;
 
   beforeAll(async () => {
@@ -302,6 +303,12 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
       await req(atom, "POST", "/api/v1/atoms", {
         session: admin,
         body: { parent_id: adminDirId, doc: { name: "hello.txt", type: "atom.file.text", text: "lazy opening ok" } },
+      })
+    ).body.id as Id;
+    otherNoteId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "second.txt", type: "atom.file.text", text: "other file ok" } },
       })
     ).body.id as Id;
   });
@@ -397,6 +404,142 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
     });
   }, 60_000);
 
+  test("desktop: pressing a file while its failing classify is held shows waiting and opens the file once retry passes", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "explorer" } });
+    await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+      proxy.setMode("fail");
+      await p.go(`${proxy.origin}/atoms/${adminDirId}`);
+      expect(await p.until(`Boolean(document.querySelector('.atoms-explorer [data-live-id="${noteId}"]'))`)).toBe(true);
+      // classifyChunkFailure() is the only caller of fetch("/") in src/shell/, so hold "/" deterministically.
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__releaseClassifies = [];
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (new URL(u, location.origin).pathname === "/") {
+            return new Promise(resolve => { window.__releaseClassifies.push(() => resolve(orig(input, init))); });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')`)).toBe(true);
+      expect(await p.until(`window.__releaseClassifies.length >= 1`)).toBe(true);
+
+      proxy.setMode("hold");
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')`)).toBe(true);
+      await p.evaluate(`window.__releaseClassifies.splice(0).forEach(fn => fn())`);
+      await waitForProxy(() => proxy.held(), "opening chunk held during retry after held classify");
+      expect(await p.until(`Boolean(document.querySelector('.atoms-explorer .waiting'))`)).toBe(true);
+      proxy.release();
+      await expectFrameShown(p, proxy, "desktop press during held classify");
+    });
+  }, 60_000);
+
+  test("desktop: failed Explorer file does not re-walk by itself, and moving away and back retries", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "explorer" } });
+    await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+      proxy.setMode("fail");
+      await p.go(`${proxy.origin}/atoms/${adminDirId}`);
+      expect(await p.until(`Boolean(document.querySelector('.atoms-explorer [data-live-id="${noteId}"]'))`)).toBe(true);
+      // Observe UI state transitions instead of network counts so async prefetchOpening()/Inspector calls cannot race the check.
+      await p.evaluate(`(() => {
+        window.__explorerStates = [];
+        const record = () => {
+          const root = document.querySelector('.atoms-explorer');
+          if (!root) return;
+          const hasWaiting = Boolean(root.querySelector('.waiting'));
+          const hasFailed = [...root.querySelectorAll('.banner')].some(b => b.textContent?.includes("Something didn’t load. Try again."));
+          const state = hasWaiting ? "waiting" : hasFailed ? "failed" : null;
+          if (!state) return;
+          const arr = window.__explorerStates;
+          if (arr[arr.length - 1] !== state) arr.push(state);
+        };
+        const root = document.querySelector('.atoms-explorer');
+        if (root) {
+          record();
+          new MutationObserver(record).observe(root, { childList: true, subtree: true, characterData: true });
+        }
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')`)).toBe(true);
+      expect(
+        await p.until(
+          `Boolean([...document.querySelectorAll('.atoms-explorer .banner')].find(b => b.textContent?.includes("Something didn’t load. Try again.")))`,
+        ),
+      ).toBe(true);
+      // Recover the server and confirm AtomsExplorer does not re-walk or open by itself.
+      proxy.setMode("pass");
+      await nextFrames(p, 4);
+      // timer-wait: confirm AtomsExplorer does not re-walk or open by itself even after the server recovers
+      await Bun.sleep(150);
+      const states = await p.evaluate<string[]>(`window.__explorerStates`);
+      const hadFailedThenWaiting = states.some((s, i) => s === "failed" && states[i + 1] === "waiting");
+      expect(hadFailedThenWaiting).toBe(false);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(false);
+      expect(
+        await p.evaluate<boolean>(
+          `Boolean([...document.querySelectorAll('.atoms-explorer .banner')].find(b => b.textContent?.includes("Something didn’t load. Try again.")))`,
+        ),
+      ).toBe(true);
+
+      // Now move to folder via row click and return to noteId -> loads cleanly.
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${folderId}"]')`)).toBe(true);
+      expect(await p.until(`!document.querySelector('.atoms-explorer .banner')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')`)).toBe(true);
+      await expectFrameShown(p, proxy, "desktop move away and back");
+    });
+  }, 60_000);
+
+  test("desktop: clicking another file while A is classifying opens B and A's late failure never paints over B", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "explorer" } });
+    await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+      proxy.setMode("fail");
+      await p.go(`${proxy.origin}/atoms/${adminDirId}`);
+      expect(await p.until(`Boolean(document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')) && Boolean(document.querySelector('.atoms-explorer [data-live-id="${otherNoteId}"]'))`)).toBe(true);
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__releaseClassifies = [];
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (new URL(u, location.origin).pathname === "/") {
+            return new Promise(resolve => { window.__releaseClassifies.push(() => resolve(orig(input, init))); });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')`)).toBe(true);
+      expect(await p.until(`window.__releaseClassifies.length >= 1`)).toBe(true);
+
+      proxy.setMode("pass");
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${otherNoteId}"]')`)).toBe(true);
+      await expectFrameShown(p, proxy, "desktop click B while A classifying");
+      await p.evaluate(`window.__releaseClassifies.splice(0).forEach(fn => fn())`);
+      await nextFrames(p, 4);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer .banner.failure'))`)).toBe(false);
+    });
+  }, 60_000);
+
+  test("desktop: Explorer file failed, server well again, Open opens it with one press", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "explorer" } });
+    await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+      proxy.setMode("fail");
+      await p.go(`${proxy.origin}/atoms/${adminDirId}`);
+      expect(await p.until(`Boolean(document.querySelector('.atoms-explorer [data-live-id="${noteId}"]'))`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')`)).toBe(true);
+      expect(
+        await p.until(
+          `Boolean([...document.querySelectorAll('.atoms-explorer .banner')].find(b => b.textContent?.includes("Something didn’t load. Try again.")))`,
+        ),
+      ).toBe(true);
+
+      proxy.setMode("pass");
+      // Double-click the failed Explorer row to run openAtom -> AtomsOpenSurface.
+      await p.evaluate(`document.querySelector('.atoms-explorer [data-live-id="${noteId}"]')?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+      expect(await p.until(`Boolean(document.querySelector('.atoms-explorer.open-surface'))`)).toBe(true);
+      await expectFrameShown(p, proxy, "desktop Explorer Open after failed");
+    });
+  }, 60_000);
+
   test("phone: cold file press shows waiting while chunk is held, then opens the file", async () => {
     await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "list" } });
     await withFreshPage({ width: 390, height: 844, mobile: true }, async p => {
@@ -438,6 +581,74 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
         await clickWhen(p, `[...document.querySelectorAll('.phone-read .banner button')].find(b => b.textContent?.trim() === "Try again")`),
       ).toBe(true);
       await expectFrameShown(p, proxy, "phone Try again");
+    });
+  }, 60_000);
+
+  test("phone: file failed, Back, and second tap opens it with one press", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "list" } });
+    await withFreshPage({ width: 390, height: 844, mobile: true }, async p => {
+      proxy.setMode("fail");
+      await p.go(`${proxy.origin}/atoms/${adminDirId}`);
+      expect(await p.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "hello.txt")`)).toBe(true);
+      expect(
+        await clickWhen(p, `[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.textContent?.includes("hello.txt"))`),
+      ).toBe(true);
+      await waitForProxy(() => proxy.failedCount() >= 1, "opening chunk failed on phone before Back");
+      expect(
+        await p.until(
+          `Boolean([...document.querySelectorAll('.phone-read .banner')].find(b => b.textContent?.includes("Something didn’t load. Try again.")))`,
+        ),
+      ).toBe(true);
+
+      proxy.setMode("pass");
+      expect(await clickWhen(p, `document.querySelector('.phone-read .top-bar button.back')`)).toBe(true);
+      expect(await p.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "hello.txt")`)).toBe(true);
+      expect(
+        await clickWhen(p, `[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.textContent?.includes("hello.txt"))`),
+      ).toBe(true);
+      await expectFrameShown(p, proxy, "phone Back and second tap");
+    });
+  }, 60_000);
+
+  test("phone: direct link to a failing file does not flash failed -> waiting -> failed", async () => {
+    await req(atom, "PUT", "/api/v1/me/prefs", { session: admin, body: { atoms_view: "list" } });
+    await withFreshPage({ width: 390, height: 844, mobile: true }, async p => {
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__phonePaneStates = [];
+          const record = () => {
+            const read = document.querySelector('.phone-read');
+            if (!read) return;
+            const hasWaiting = Boolean(read.querySelector('.waiting'));
+            const hasFailed = [...read.querySelectorAll('.banner')].some(b => b.textContent?.includes("Something didn’t load. Try again."));
+            const state = hasWaiting ? "waiting" : hasFailed ? "failed" : null;
+            if (!state) return;
+            const arr = window.__phonePaneStates;
+            if (arr[arr.length - 1] !== state) arr.push(state);
+          };
+          const mo = new MutationObserver(record);
+          const start = () => {
+            record();
+            mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+          };
+          if (document.documentElement) start();
+          else document.addEventListener('DOMContentLoaded', start, { once: true });
+        })()`,
+      });
+      proxy.setMode("fail");
+      await p.go(`${proxy.origin}/atoms/${noteId}`);
+      expect(
+        await p.until(
+          `Boolean([...document.querySelectorAll('.phone-read .banner')].find(b => b.textContent?.includes("Something didn’t load. Try again.")))`,
+        ),
+      ).toBe(true);
+      await nextFrames(p, 4);
+      // timer-wait: confirm direct-link PhoneRead does not re-fire after failure
+      await Bun.sleep(150);
+      const states = await p.evaluate<string[]>(`window.__phonePaneStates`);
+      const hadFailedThenWaiting = states.some((s, i) => s === "failed" && states[i + 1] === "waiting");
+      expect(hadFailedThenWaiting).toBe(false);
+      expect(states.at(-1)).toBe("failed");
     });
   }, 60_000);
 

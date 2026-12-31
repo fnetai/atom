@@ -939,4 +939,357 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     gate2.resolve(b2);
     expect(await openB2).toEqual({ kind: "opened", frame: "f-b2" });
   });
+
+  test("person press joining a walk whose import already failed switches to waiting and retries once on failed classify", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const panes: PaneLike[] = [];
+    const walked: string[] = [];
+    const { bundle } = makeFakeBundle();
+    bundle.opening.requestWalkOpening = a => walked.push((a as { id: string }).id);
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    const sb = (await import(STALE_BUILD_MOD)) as {
+      registerStaleBuildHooks: (h: { isSignedIn?: () => boolean; currentUserId?: () => string | null; onSignedOut?: () => void }) => void;
+    };
+    sb.registerStaleBuildHooks({ isSignedIn: () => stateMod.me.value !== null, currentUserId: () => stateMod.me.value?.id ?? null });
+
+    let calls = 0;
+    const classifyGate = deferred<Response>();
+    let classifyHits = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input).includes("/api/v1/me")) {
+        classifyHits++;
+        if (classifyHits === 2) return classifyGate.promise;
+        return new Response(JSON.stringify({ user: { id: "user-1" } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }) as unknown as typeof fetch;
+
+    try {
+      // Attempt 1 fails immediately and leaves coldPane showing "failed".
+      openingLoad.setOpeningLoaderForTest(() => {
+        calls++;
+        if (calls <= 2) return Promise.reject(new Error("500"));
+        return Promise.resolve(bundle);
+      });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, true);
+      await new Promise(r => setTimeout(r, 25));
+      expect(calls).toBe(1);
+      expect(panes.at(-1)?.kind).toBe("failed");
+
+      // Attempt 2 (automatic walk, immediate=false) fails import() and holds in classifyChunkFailure().
+      openingLoad.requestWalkOpening(atomA, false);
+      await new Promise(r => setTimeout(r, 25));
+      expect(calls).toBe(2);
+      expect(classifyHits).toBe(2);
+
+      // Person presses Try again (immediate=true) while attempt 2 is classifying -> shows waiting immediately.
+      openingLoad.requestWalkOpening(atomA, true);
+      expect(panes.at(-1)).toEqual({ kind: "waiting", atomId: atomA.id });
+
+      // Classify resolves "failed" -> ONE new attempt runs and opens A cleanly.
+      classifyGate.resolve(new Response(JSON.stringify({ user: { id: "user-1" } }), { status: 200, headers: { "content-type": "application/json" } }));
+      await new Promise(r => setTimeout(r, 30));
+      expect(calls).toBe(3);
+      expect(walked).toEqual([atomA.id]);
+    } finally {
+      globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
+      sb.registerStaleBuildHooks({ isSignedIn: () => false, currentUserId: () => null });
+    }
+  });
+
+  test("person press joining a walk whose import fails after the press retries once and stops after 2 calls", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const panes: PaneLike[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    let calls = 0;
+    const gate1 = deferred<Bundle>();
+    openingLoad.setOpeningLoaderForTest(() => {
+      calls++;
+      if (calls === 1) return gate1.promise;
+      return Promise.reject(new Error("still 500"));
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+
+    try {
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, false);
+      expect(calls).toBe(1);
+
+      // Person press joins before gate1 fails.
+      openingLoad.requestWalkOpening(atomA, true);
+      gate1.reject(new Error("500"));
+      await new Promise(r => setTimeout(r, 40));
+
+      // Exactly ONE retry (2 calls total, no loop), then settles to failed.
+      expect(calls).toBe(2);
+      expect(panes.at(-1)?.kind).toBe("failed");
+    } finally {
+      globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
+    }
+  });
+
+  test("non-press walk joining a failing walk starts zero extra attempt", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const panes: PaneLike[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    let calls = 0;
+    const gate1 = deferred<Bundle>();
+    openingLoad.setOpeningLoaderForTest(() => {
+      calls++;
+      return gate1.promise;
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+
+    try {
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, false);
+      openingLoad.requestWalkOpening(atomA, false);
+      gate1.reject(new Error("500"));
+      await new Promise(r => setTimeout(r, 30));
+      expect(calls).toBe(1);
+      expect(panes.at(-1)?.kind).toBe("failed");
+    } finally {
+      globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
+    }
+  });
+
+  test("signed_out and updated classifications keep their own outcome with zero extra attempt even when a press joined", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const sb = (await import(STALE_BUILD_MOD)) as {
+      registerStaleBuildHooks: (h: { isSignedIn?: () => boolean; currentUserId?: () => string | null; onSignedOut?: () => void }) => void;
+    };
+    let signedOutCalled = 0;
+    sb.registerStaleBuildHooks({
+      isSignedIn: () => stateMod.me.value !== null,
+      currentUserId: () => stateMod.me.value?.id ?? null,
+      onSignedOut: () => { signedOutCalled++; },
+    });
+
+    // Case 1: signed_out (401 from /api/v1/me)
+    let calls = 0;
+    const gate = deferred<Bundle>();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: "auth" }), { status: 401, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    openingLoad.setOpeningLoaderForTest(() => {
+      calls++;
+      return gate.promise;
+    });
+    try {
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, false);
+      openingLoad.requestWalkOpening(atomA, true);
+      gate.reject(new Error("401"));
+      await new Promise(r => setTimeout(r, 30));
+      expect(calls).toBe(1);
+      expect(signedOutCalled).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
+      sb.registerStaleBuildHooks({ isSignedIn: () => false, currentUserId: () => null, onSignedOut: undefined });
+    }
+
+    // Case 2: updated build (fresh / has a different entry script than bootEntryAssets)
+    const proc = Bun.spawnSync(
+      [
+        "bun",
+        "-e",
+        `
+          import { installShellGlobals } from "./src/server/testing/shell-globals";
+          const el = (ref) => ({ getAttribute: (k) => (k === "src" ? ref : null) });
+          installShellGlobals({
+            document: {
+              visibilityState: "visible",
+              activeElement: null,
+              querySelectorAll: () => [el("/entry-old.js")],
+            },
+            window: { addEventListener() {}, removeEventListener() {} },
+          });
+          globalThis.DOMParser = class {
+            parseFromString() {
+              return { querySelectorAll: () => [el("/entry-new.js")] };
+            }
+          };
+          globalThis.fetch = async () => new Response('<script src="/entry-new.js"></script>', { status: 200, headers: { "content-type": "text/html" } });
+          const state = await import("./src/shell/state");
+          const sb = await import("./src/shell/stale-build");
+          const ol = await import("./src/shell/opening-load");
+          state.me.value = { id: "user-1", name: "Ada" };
+          let calls = 0;
+          let rej;
+          ol.setOpeningLoaderForTest(() => { calls++; return new Promise((_, r) => { rej = r; }); });
+          ol.setOpeningView(true);
+          ol.chooseOpeningAtom("atom-a");
+          ol.requestWalkOpening({ id: "atom-a", name: "A.txt", type: "atom.file.text" }, false);
+          ol.requestWalkOpening({ id: "atom-a", name: "A.txt", type: "atom.file.text" }, true);
+          rej(new Error("404"));
+          await new Promise(r => setTimeout(r, 30));
+          console.log(JSON.stringify({ calls, updated: sb.updateReloadNeeded.value }));
+        `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(proc.exitCode).toBe(0);
+    expect(JSON.parse(proc.stdout.toString().trim())).toEqual({ calls: 1, updated: true });
+  });
+
+  test("press joining a silent prefetch plus a second press before prefetch rejects retries once, never twice", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const panes: PaneLike[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+
+    const prefetchGate = deferred<Bundle>();
+    let calls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    openingLoad.setOpeningLoaderForTest(() => {
+      calls++;
+      if (calls === 1) return prefetchGate.promise;
+      return Promise.reject(new Error("500"));
+    });
+    try {
+      const prefetch = openingLoad.loadOpening({ silent: true });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, true);
+      openingLoad.requestWalkOpening(atomA, true);
+      prefetchGate.reject(new Error("500"));
+      await prefetch;
+      await new Promise(r => setTimeout(r, 40));
+      expect(calls).toBe(2);
+      expect(panes.at(-1)?.kind).toBe("failed");
+    } finally {
+      globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
+    }
+  });
+
+  test("pressing B or openIn(B) while A is classifying loads B cleanly and A never paints over B; same-atom explicit/openIn retries once", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const atomB = { id: "atom-b", name: "B.txt", type: "atom.file.text" };
+    const app1 = { id: "app-1", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+    const sb = (await import(STALE_BUILD_MOD)) as {
+      registerStaleBuildHooks: (h: { isSignedIn?: () => boolean; currentUserId?: () => string | null }) => void;
+    };
+    sb.registerStaleBuildHooks({ isSignedIn: () => stateMod.me.value !== null, currentUserId: () => stateMod.me.value?.id ?? null });
+
+    const origFetch = globalThis.fetch;
+    try {
+      // Case 1: walk B while A is held in classify -> B loads, late A failure never paints over B.
+      const panes1: PaneLike[] = [];
+      const walked1: string[] = [];
+      const { bundle: b1 } = makeFakeBundle();
+      b1.opening.requestWalkOpening = a => walked1.push((a as { id: string }).id);
+      openingLoad.registerOpeningStoreHooks({ onPane: p => panes1.push(p) });
+      const classifyA = deferred<Response>();
+      let calls1 = 0;
+      globalThis.fetch = (async (input: unknown) => {
+        if (String(input).includes("/api/v1/me")) return classifyA.promise;
+        return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+      }) as unknown as typeof fetch;
+      openingLoad.setOpeningLoaderForTest(() => {
+        calls1++;
+        if (calls1 === 1) return Promise.reject(new Error("500"));
+        return Promise.resolve(b1);
+      });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, false);
+      await new Promise(r => setTimeout(r, 20));
+      openingLoad.chooseOpeningAtom(atomB.id);
+      openingLoad.requestWalkOpening(atomB, true);
+      await new Promise(r => setTimeout(r, 20));
+      expect(walked1).toEqual([atomB.id]);
+      classifyA.resolve(new Response(JSON.stringify({ user: { id: "user-1" } }), { status: 200, headers: { "content-type": "application/json" } }));
+      await new Promise(r => setTimeout(r, 20));
+      expect(panes1.some(p => p.kind === "failed" && p.atomId === atomA.id)).toBe(false);
+
+      // Case 2: openIn(B) while A is held in classify -> B loads cleanly, late A failure ignored.
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-1", name: "Ada" };
+      const panes2: PaneLike[] = [];
+      const { bundle: b2 } = makeFakeBundle();
+      b2.opening.openIn = async (_app, a) => ({ kind: "opened", frame: `f-${(a as { id: string }).id}` });
+      openingLoad.registerOpeningStoreHooks({ onPane: p => panes2.push(p) });
+      const classifyA2 = deferred<Response>();
+      let calls2 = 0;
+      globalThis.fetch = (async (input: unknown) => {
+        if (String(input).includes("/api/v1/me")) return classifyA2.promise;
+        return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+      }) as unknown as typeof fetch;
+      openingLoad.setOpeningLoaderForTest(() => {
+        calls2++;
+        if (calls2 === 1) return Promise.reject(new Error("500"));
+        return Promise.resolve(b2);
+      });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, false);
+      await new Promise(r => setTimeout(r, 20));
+      const resB = await openingLoad.openIn(app1, atomB);
+      expect(resB).toEqual({ kind: "opened", frame: "f-atom-b" });
+      classifyA2.resolve(new Response(JSON.stringify({ user: { id: "user-1" } }), { status: 200, headers: { "content-type": "application/json" } }));
+      await new Promise(r => setTimeout(r, 20));
+      expect(panes2.some(p => p.kind === "failed" && p.atomId === atomA.id)).toBe(false);
+
+      // Case 3: same-atom explicit Edit joining a dying walk in classify retries once on "failed".
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-1", name: "Ada" };
+      const panes3: PaneLike[] = [];
+      const { bundle: b3 } = makeFakeBundle();
+      b3.opening.requestExplicitOpening = async () => null;
+      openingLoad.registerOpeningStoreHooks({ onPane: p => panes3.push(p) });
+      const classifyA3 = deferred<Response>();
+      let calls3 = 0;
+      globalThis.fetch = (async (input: unknown) => {
+        if (String(input).includes("/api/v1/me")) return classifyA3.promise;
+        return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+      }) as unknown as typeof fetch;
+      openingLoad.setOpeningLoaderForTest(() => {
+        calls3++;
+        if (calls3 === 1) return Promise.reject(new Error("500"));
+        return Promise.resolve(b3);
+      });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, false);
+      await new Promise(r => setTimeout(r, 20));
+      const editP = openingLoad.requestExplicitOpening(atomA, "edit");
+      classifyA3.resolve(new Response(JSON.stringify({ user: { id: "user-1" } }), { status: 200, headers: { "content-type": "application/json" } }));
+      expect(await editP).toBeNull();
+      expect(calls3).toBe(2);
+
+      // Case 4: chooseOpeningAtom(B) clears stale failed(A).
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-1", name: "Ada" };
+      const panes4: PaneLike[] = [];
+      openingLoad.registerOpeningStoreHooks({ onPane: p => panes4.push(p) });
+      globalThis.fetch = (async () => new Response(JSON.stringify({ user: { id: "user-1" } }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+      openingLoad.setOpeningLoaderForTest(() => Promise.reject(new Error("500")));
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, true);
+      await new Promise(r => setTimeout(r, 25));
+      expect(panes4.at(-1)?.kind).toBe("failed");
+      openingLoad.chooseOpeningAtom(atomB.id);
+      expect(panes4.at(-1)).toEqual({ kind: "idle" });
+    } finally {
+      globalThis.fetch = origFetch;
+      openingLoad.setOpeningLoaderForTest(null);
+      sb.registerStaleBuildHooks({ isSignedIn: () => false, currentUserId: () => null });
+    }
+  });
 });
