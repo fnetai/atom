@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readSettings } from "../../src/server/settings";
 import { listChangelogFragments, parseChangelogFragment } from "../release/train";
+import { PINNED_RUSTC_VERSION } from "../native/build-vec";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const WORKFLOWS_DIR = join(REPO_ROOT, ".github/workflows");
@@ -447,12 +448,15 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(devWf.stripped).not.toContain("macos-15-intel");
     expect(devWf.stripped).toContain("macos-26");
 
-    // AG15, DI15: dev-release.yml signs nested avioos-notify.app FIRST (inside-out) and verifies both bundle IDs.
+    // AG15, DI15, DI6: dev-release.yml signs libavioos_vec.dylib FIRST, avioos-notify.app SECOND, outer avioos.app THIRD.
     const devBuildRuns = allStepRuns(devWf.parsed.jobs?.build);
+    const devVecSignIdx = devBuildRuns.indexOf('/usr/bin/codesign --force --sign - --identifier "com.avioos.avioos.vec" "${VEC_DYLIB}"');
     const devHelperSignIdx = devBuildRuns.indexOf('/usr/bin/codesign --force --sign - "${HELPER_APP}"');
     const devOuterSignIdx = devBuildRuns.indexOf('/usr/bin/codesign --force --sign - "dist/avioos.app"');
-    expect(devHelperSignIdx).toBeGreaterThanOrEqual(0);
+    expect(devVecSignIdx).toBeGreaterThanOrEqual(0);
+    expect(devHelperSignIdx).toBeGreaterThan(devVecSignIdx);
     expect(devOuterSignIdx).toBeGreaterThan(devHelperSignIdx);
+    expect(devBuildRuns).toContain('=identifier "com.avioos.avioos.vec"');
     expect(devBuildRuns).toContain('=identifier "com.avioos.avioos.notify"');
     expect(devBuildRuns).toContain("avioos-notify");
   });
@@ -504,16 +508,24 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(signMacRuns).toContain('codesign --verify --deep --strict -R "${PINNED_REQ}"');
     expect(signMacRuns).toMatch(/spctl --status \| grep -q 'assessments enabled'\n\s*\/usr\/sbin\/spctl --assess/);
 
-    // AG15, DI15: release.yml signs nested avioos-notify.app FIRST (inside-out) with Hardened Runtime,
-    // secure timestamp, and ZERO entitlements, verifies pinned com.avioos.avioos.notify requirement,
-    // guards zero-match grep under pipefail, and staples ONLY outer avioos.app.
+    // AG15, DI15, DI6: release.yml signs Contents/Frameworks/libavioos_vec.dylib FIRST, nested avioos-notify.app SECOND,
+    // and outer avioos.app THIRD (inside-out), with Hardened Runtime, secure timestamp, and ZERO entitlements on dylib/helper.
+    // sign-and-publish does NO rustc or bun build.
     const signMacJoined = joinedCommands(signMacRuns);
+    expect(signMacRuns).not.toMatch(/\brustc\b/);
+    expect(signMacRuns).not.toMatch(/\bbun build\b/);
+    const vecSignRe = /\/usr\/bin\/codesign --force --sign "\$\{APPLE_DEVELOPER_ID_IDENTITY\}"[^\n]*--options runtime[^\n]*--timestamp[^\n]*--identifier "com\.avioos\.avioos\.vec"[^\n]*"\$\{VEC_DYLIB\}"/;
     const helperSignRe = /\/usr\/bin\/codesign --force --sign "\$\{APPLE_DEVELOPER_ID_IDENTITY\}"[^\n]*--options runtime[^\n]*--timestamp[^\n]*"\$\{HELPER_APP\}"/;
     const outerSignRe = /\/usr\/bin\/codesign --force --sign "\$\{APPLE_DEVELOPER_ID_IDENTITY\}"[^\n]*--options runtime[^\n]*--timestamp[^\n]*--entitlements scripts\/release\/entitlements\.plist[^\n]*"\$\{APP\}"/;
+    const vecSignIdx = signMacJoined.search(vecSignRe);
     const helperSignIdx = signMacJoined.search(helperSignRe);
     const outerSignIdx = signMacJoined.search(outerSignRe);
-    expect(helperSignIdx).toBeGreaterThanOrEqual(0);
+    expect(vecSignIdx).toBeGreaterThanOrEqual(0);
+    expect(helperSignIdx).toBeGreaterThan(vecSignIdx);
     expect(outerSignIdx).toBeGreaterThan(helperSignIdx);
+    expect(signMacJoined).not.toMatch(/\/usr\/bin\/codesign --force --sign [^\n]*--entitlements[^\n]*"\$\{VEC_DYLIB\}"/);
+    expect(signMacRuns).toContain("MACOS_VEC_BUNDLE_ID");
+    expect(signMacRuns).toContain('if [ "${VEC_KEY_COUNT}" -ne 0 ]');
     // Helper signing command must NOT carry --entitlements, and codesign -d must NOT mask errors with || true!
     expect(signMacJoined).not.toMatch(/\/usr\/bin\/codesign --force --sign [^\n]*--entitlements[^\n]*"\$\{HELPER_APP\}"/);
     expect(signMacRuns).not.toContain('codesign -d --entitlements :- "${HELPER_APP}" 2>/dev/null || true');
@@ -859,5 +871,26 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(hbRuns).toContain("update.homebrew");
     expect(hbRuns).toContain("brew upgrade");
     expect(hbRuns).toContain("scripts/macos/clean-launchservices.ts --expect-none");
+  });
+
+  test("DI6, DI12: single pinned rustc version (no rust-toolchain.toml), Dockerfile vec-builder digest, and native-arm64 CI leg", () => {
+    // No rust-toolchain.toml (prevents rustup auto-downloading a second copy on dev Macs / Mac runner).
+    expect(existsSync(join(REPO_ROOT, "rust-toolchain.toml"))).toBe(false);
+
+    // Dockerfile pins Rust builder by digest and matches PINNED_RUSTC_VERSION in build-vec.ts.
+    const dockerfile = readFileSync(join(REPO_ROOT, "Dockerfile"), "utf8");
+    const rustPin = dockerfile.match(/^ARG RUST_VERSION=(\S+)$/m)?.[1];
+    expect(rustPin).toBe(PINNED_RUSTC_VERSION);
+    expect(dockerfile).toMatch(new RegExp(`^FROM --platform=\\$TARGETPLATFORM rust:${PINNED_RUSTC_VERSION.replaceAll(".", "\\.")}-slim-bookworm@sha256:[0-9a-f]{64} AS vec-builder$`, "m"));
+    expect(dockerfile).toContain("/rootfs/usr/local/lib/avioos/libavioos_vec.so");
+
+    // test.yml native-arm64 leg is secretless, read-only, and monitored by ci.
+    const { parsed } = readWorkflow("test.yml");
+    const armJob = parsed.jobs?.["native-arm64"];
+    expect(armJob).toBeDefined();
+    expect(armJob?.["runs-on"]).toBe("ubuntu-24.04-arm");
+    expect(armJob?.permissions).toBeUndefined();
+    expect(armJob?.secrets).toBeUndefined();
+    expect(needsList(parsed.jobs?.ci?.needs)).toContain("native-arm64");
   });
 });

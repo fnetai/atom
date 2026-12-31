@@ -60,6 +60,7 @@ import {
 import { performUninstall } from "./uninstall";
 import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
+import { probeVecScanBackend } from "../kernel/vec-scan";
 import { offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat, rollbackStores, type RollbackStore } from "./update";
 import { updateSayer } from "./update-says";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
@@ -105,6 +106,8 @@ export interface DispatchContext {
   onNotice?: (line: string) => void;
   /** PT16: optional override for local process tracking probe in `avioos status` tests. */
   probeTracking?: (opts: { platform: NodeJS.Platform; running: boolean; servicePid?: number }) => ProcessTrackingStatus | null;
+  /** Optional override for native vector-scan probe in `avioos status` tests. */
+  probeVectorScan?: () => "native" | "TypeScript";
   /** Optional stderr writer for streaming approval notices (defaults to `process.stderr.write`). */
   writeStderr?: (chunk: string) => void;
   hostname?: string;
@@ -915,7 +918,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return json ? jsonOut(out) : ok(`Stopped ${profile.name}.\n`);
     }
 
-    // `avioos status` — DI1, PT16: exit 3 when stopped (not an error, still prints `{ profile, running: false, port }`!).
+    // `avioos status` — DI1, PT16: exit 3 when stopped (not an error, still prints `{ profile, running: false, port, vector_scan }`!).
     if (cmd === "status") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos status", { exitCode: EXIT_USAGE });
       const profile = requireLocal(await resolveProfile(profileEnv, parsed.profile, { createDefault: true }), "status");
@@ -927,6 +930,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         running,
         servicePid: running ? svc.pid : undefined,
       });
+      const vectorScan = (ctx.probeVectorScan ?? (() => probeVecScanBackend({ env, platform, arch: ctx.arch, execPath: ctx.execPath })))();
       const out = {
         profile: profile.name,
         running,
@@ -934,13 +938,15 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         port: profile.settings.port,
         ...(running ? { version: ver.version } : {}),
         ...(tracking !== null ? { process_tracking: tracking } : {}),
+        vector_scan: vectorScan,
       };
       const code = running ? EXIT_OK : EXIT_STOPPED;
       if (json) return jsonOut(out, code);
       const baseLine = running
         ? `${profile.name}: running${svc.pid !== undefined ? ` (pid ${svc.pid})` : ""}, port ${profile.settings.port}, version ${ver.version}\n`
         : `${profile.name}: stopped (port ${profile.settings.port})\n`;
-      const text = tracking?.degraded ? `${baseLine}${CLI_WORDS.processTrackingFallback}\n` : baseLine;
+      const withVec = `${baseLine}vector scan: ${vectorScan}\n`;
+      const text = tracking?.degraded ? `${withVec}${CLI_WORDS.processTrackingFallback}\n` : withVec;
       return ok(text, code);
     }
 

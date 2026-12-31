@@ -31,7 +31,7 @@ import { readDailyLogs } from "../server/logs";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK } from "./errors";
 import { generateTestKeyPair, type TrustRoots } from "./keys";
-import { keyFilePath, launchdPlistPath, profileDir, systemdUnitPath } from "./paths";
+import { dataDir, keyFilePath, launchdPlistPath, profileDir, systemdUnitPath } from "./paths";
 import {
   expectedAssetForTarget,
   isBundleTarget,
@@ -1469,13 +1469,18 @@ describe("DI13: clean uninstall (keeps data unless confirmed, symlink-safe, leav
     expect(existsSync(plist)).toBe(true);
     const defDir = profileDir("default", env, "darwin");
 
-    // 1. Plain `avioos uninstall`: removes service, binary, and avioos.previous, but KEEPS profile folder & key.
+    // 1. Plain `avioos uninstall`: removes service, binary, avioos.previous, AND `<dataDir>/native`, while KEEPING profile folder & key.
+    const natCacheDir = join(dataDir(env, "darwin"), "native");
+    mkdirSync(natCacheDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(natCacheDir, `${"d".repeat(64)}.so`), "cached-so", { mode: 0o700 });
     const un1 = await dispatch(["uninstall", "--json"], ctx);
     expect(un1.exitCode).toBe(EXIT_OK);
     const u1Json = JSON.parse(un1.stdout) as { removed: string[]; kept: string[] };
     expect(existsSync(plist)).toBe(false);
     expect(existsSync(execPath)).toBe(false);
     expect(existsSync(prevPath)).toBe(false);
+    expect(existsSync(natCacheDir)).toBe(false);
+    expect(u1Json.removed).toContain(natCacheDir);
     expect(existsSync(defDir)).toBe(true);
     expect(kc.get("default")).toBe("ab".repeat(32));
     expect(u1Json.kept).toContain(defDir);

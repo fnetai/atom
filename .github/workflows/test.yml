@@ -81,9 +81,15 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - name: Ensure pinned rustc toolchain
+        run: ./scripts/native/ensure-ci-rustc.sh
+      - name: Build native vector-scan library (linux-x64)
+        run: bun scripts/native/build-vec.ts --target linux-x64 --strict-version
       - id: run
         env:
           ATOM_TEST_TIER: fast
+          ATOM_REQUIRE_NATIVE_VEC: "1"
+          ATOM_EXPECT_VEC_BACKEND: "3"
         run: |
           set -euo pipefail
           START_S="$(date +%s)"
@@ -128,14 +134,24 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - name: Ensure pinned rustc toolchain (never installs on macOS)
+        run: ./scripts/native/ensure-ci-rustc.sh
+      - name: Build native vector-scan library
+        run: bun scripts/native/build-vec.ts --strict-version
       - run: bun run typecheck
       - id: suite
         env:
           ATOM_TEST_TIER: full
           MATRIX_OS: ${{ matrix.os }}
           IS_MERGE_GROUP: ${{ github.event_name == 'merge_group' }}
+          ATOM_REQUIRE_NATIVE_VEC: "1"
         run: |
           set -euo pipefail
+          if [ "${MATRIX_OS}" = "ubuntu-latest" ]; then
+            export ATOM_EXPECT_VEC_BACKEND=3
+          else
+            export ATOM_EXPECT_VEC_BACKEND=2
+          fi
           UNSTEADY_FILE="${RUNNER_TEMP}/unsteady-${MATRIX_OS}.json"
           rm -f "${UNSTEADY_FILE}"
           set +e
@@ -165,9 +181,80 @@ jobs:
       # DI14, RT3: measure idle CPU time and child-process count on the compiled program.
       - run: bun run build
       - run: bun scripts/check-idle.ts --bin ./avioos
+      - name: Verify embedded linux-x64 vector-scan binary in Alpine (musl)
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VEC_B64="$(base64 < native/vec/dist/linux-x64/libavioos_vec.so | tr -d '\r\n')"
+          bun build --compile --target=bun-linux-x64-musl \
+            --splitting --minify-whitespace --minify-syntax --public-path / \
+            --no-compile-autoload-dotenv \
+            --no-compile-autoload-bunfig \
+            --no-compile-autoload-tsconfig \
+            --no-compile-autoload-package-json \
+            --define "__AVIOOS_VEC_SO_B64__=\"${VEC_B64}\"" \
+            src/cli/main.ts --outfile dist/avioos-linux-x64-musl
+          chmod 0755 dist/avioos-linux-x64-musl
+          docker run --rm --platform linux/amd64 \
+            -v "${PWD}/dist:/dist:ro" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache libgcc libstdc++ >/dev/null
+              SMOKE_HOME="$(mktemp -d)"
+              trap "rm -rf \"${SMOKE_HOME}\"" EXIT
+              STATUS_RC=0
+              STATUS_JSON="$(HOME="${SMOKE_HOME}" XDG_DATA_HOME="${SMOKE_HOME}/data" XDG_CONFIG_HOME="${SMOKE_HOME}/config" /dist/avioos-linux-x64-musl status --json)" || STATUS_RC=$?
+              printf "status (rc=%s): %s\n" "${STATUS_RC}" "${STATUS_JSON}"
+              test "${STATUS_RC}" -eq 3
+              printf "%s\n" "${STATUS_JSON}" | grep -q "\"vector_scan\":\"native\""
+            '
+
+  native-arm64:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_full == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Ensure pinned rustc toolchain
+        run: ./scripts/native/ensure-ci-rustc.sh
+      - name: Build and verify linux-arm64 native vector-scan (glibc + Alpine musl)
+        env:
+          ATOM_REQUIRE_NATIVE_VEC: "1"
+          ATOM_EXPECT_VEC_BACKEND: "2"
+        run: |
+          set -euo pipefail
+          bun scripts/native/build-vec.ts --target linux-arm64 --strict-version
+          bun run test src/kernel/vec-scan.test.ts
+          mkdir -p dist
+          VEC_B64="$(base64 < native/vec/dist/linux-arm64/libavioos_vec.so | tr -d '\r\n')"
+          bun build --compile --target=bun-linux-arm64-musl \
+            --splitting --minify-whitespace --minify-syntax --public-path / \
+            --no-compile-autoload-dotenv \
+            --no-compile-autoload-bunfig \
+            --no-compile-autoload-tsconfig \
+            --no-compile-autoload-package-json \
+            --define "__AVIOOS_VEC_SO_B64__=\"${VEC_B64}\"" \
+            src/cli/main.ts --outfile dist/avioos-linux-arm64-musl
+          chmod 0755 dist/avioos-linux-arm64-musl
+          docker run --rm --platform linux/arm64 \
+            -v "${PWD}/dist:/dist:ro" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache libgcc libstdc++ >/dev/null
+              SMOKE_HOME="$(mktemp -d)"
+              trap "rm -rf \"${SMOKE_HOME}\"" EXIT
+              STATUS_RC=0
+              STATUS_JSON="$(HOME="${SMOKE_HOME}" XDG_DATA_HOME="${SMOKE_HOME}/data" XDG_CONFIG_HOME="${SMOKE_HOME}/config" /dist/avioos-linux-arm64-musl status --json)" || STATUS_RC=$?
+              printf "status (rc=%s): %s\n" "${STATUS_RC}" "${STATUS_JSON}"
+              test "${STATUS_RC}" -eq 3
+              printf "%s\n" "${STATUS_JSON}" | grep -q "\"vector_scan\":\"native\""
+            '
 
   ci:
-    needs: [plan, docs, fast, formats, full]
+    needs: [plan, docs, fast, formats, full, native-arm64]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -185,6 +272,7 @@ jobs:
           FAST_ELAPSED: ${{ needs.fast.outputs.elapsed_seconds }}
           FORMATS_RESULT: ${{ needs.formats.result }}
           FULL_RESULT: ${{ needs.full.result }}
+          NATIVE_ARM64_RESULT: ${{ needs.native-arm64.result }}
         run: |
           set -euo pipefail
           {
@@ -196,6 +284,7 @@ jobs:
             echo "- **fast:** ${FAST_RESULT}${FAST_ELAPSED:+ (${FAST_ELAPSED}s, budget 300s)}"
             echo "- **formats:** ${FORMATS_RESULT}"
             echo "- **full:** ${FULL_RESULT}"
+            echo "- **native-arm64:** ${NATIVE_ARM64_RESULT}"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${PLAN_RESULT}" != "success" ]; then
@@ -219,8 +308,10 @@ jobs:
           fi
           if [ "${RUN_FULL}" = "true" ]; then
             [ "${FULL_RESULT}" = "success" ] || { echo "full leg did not succeed (${FULL_RESULT})" >&2; exit 1; }
+            [ "${NATIVE_ARM64_RESULT}" = "success" ] || { echo "native-arm64 leg did not succeed (${NATIVE_ARM64_RESULT})" >&2; exit 1; }
           else
             [ "${FULL_RESULT}" = "skipped" ] || { echo "full leg ran unexpectedly (${FULL_RESULT})" >&2; exit 1; }
+            [ "${NATIVE_ARM64_RESULT}" = "skipped" ] || { echo "native-arm64 leg ran unexpectedly (${NATIVE_ARM64_RESULT})" >&2; exit 1; }
           fi
 
   main-red:

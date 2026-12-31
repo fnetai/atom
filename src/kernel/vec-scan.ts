@@ -2,17 +2,23 @@
 // and an identical pure TypeScript fallback.
 //
 // Conditions:
-// 1. A load failure latches to TypeScript for the process and logs once. A per-call `-1` return
-//    (bad caller lengths) logs once and falls back for that call only without latching.
+// 1. A load failure latches to TypeScript for the process. Non-shipping targets and unbuilt source
+//    checkouts (`ENOENT`) fall back quietly; compiled shipping binaries missing their library, and
+//    any present library that fails trust/SHA-256/`dlopen`/ABI checks, warn once. A per-call `-1`
+//    return (bad caller lengths) logs once and falls back for that call only without latching.
 // 2. Released/compiled binaries load ONLY from beside/inside the program (or the owner-only
 //    `<dataDir>/native/<sha256>.so` cache for embedded Linux binaries) — never from CWD, PATH,
 //    or an environment variable. From source, only `native/vec/dist/<target>/` is consulted.
 // 3. Not wired into search yet.
 
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { dlopen, type Library } from "bun:ffi";
+import { dataDir, type EnvMap } from "../cli/paths";
+
+/** Compile-time embedded Linux `#![no_std]` `.so` (injected only by release/CI Linux `bun build --compile`). */
+declare const __AVIOOS_VEC_SO_B64__: string | undefined;
 
 export const VEC_ABI_VERSION = 1;
 
@@ -62,6 +68,8 @@ export interface VecScannerOptions {
   arch?: string;
   /** Owner-only avioos data directory used when materializing embedded Linux bytes. */
   dataDirPath?: string;
+  /** Optional environment map used to resolve the default `dataDir` in compiled Linux mode. */
+  env?: EnvMap;
   /** Optional embedded library bytes for single-file Linux builds. */
   embeddedBytes?: Uint8Array | null;
   /** Single-line warning sink (defaults to `console.warn`). */
@@ -147,6 +155,13 @@ function libFileName(platform: NodeJS.Platform): string | null {
   return null;
 }
 
+function defaultEmbeddedBytes(): Uint8Array | null {
+  if (typeof __AVIOOS_VEC_SO_B64__ === "string" && __AVIOOS_VEC_SO_B64__.length > 0) {
+    return new Uint8Array(Buffer.from(__AVIOOS_VEC_SO_B64__, "base64"));
+  }
+  return null;
+}
+
 function isOwnedAndPrivateWritable(st: Stats, allowRoot: boolean): boolean {
   const uid = process.getuid?.();
   if (uid !== undefined) {
@@ -157,12 +172,15 @@ function isOwnedAndPrivateWritable(st: Stats, allowRoot: boolean): boolean {
 }
 
 /**
- * Verifies that `filePath` and its containing directory (plus optional intermediate directory)
- * are real, non-symlink, owner- or root-owned, and not group/world-writable.
+ * Verifies a library located beside/inside the installed program (e.g. `avioos.app/Contents/Frameworks`,
+ * `/usr/local/lib/avioos`, Homebrew prefix, or source `native/vec/dist`).
+ * Accepts group-writable directories (Homebrew `admin` `0775`, Debian `/usr/local/lib` `2775`) and
+ * other owners (admin-dragged `.app`), while rejecting symlinks, non-directories, world-writable
+ * directories/files, non-files, and empty files.
  */
-function verifyTrustedLibraryFile(filePath: string, checkDirs: readonly string[]): { ok: true } | { ok: false; reason: string } {
+function verifyProgramLibraryFile(filePath: string, checkDirs: readonly string[]): { ok: true } | { ok: false; reason: string } {
   for (const dir of checkDirs) {
-    let st: ReturnType<typeof lstatSync>;
+    let st: Stats;
     try {
       st = lstatSync(dir);
     } catch {
@@ -171,11 +189,11 @@ function verifyTrustedLibraryFile(filePath: string, checkDirs: readonly string[]
     if (st.isSymbolicLink() || !st.isDirectory()) {
       return { ok: false, reason: `untrusted directory ${dir}` };
     }
-    if (!isOwnedAndPrivateWritable(st, true)) {
-      return { ok: false, reason: `unsafe ownership or permissions on ${dir}` };
+    if ((Number(st.mode) & 0o002) !== 0) {
+      return { ok: false, reason: `world-writable directory ${dir}` };
     }
   }
-  let fileStat: ReturnType<typeof lstatSync>;
+  let fileStat: Stats;
   try {
     fileStat = lstatSync(filePath);
   } catch {
@@ -184,7 +202,51 @@ function verifyTrustedLibraryFile(filePath: string, checkDirs: readonly string[]
   if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
     return { ok: false, reason: `untrusted library file ${filePath}` };
   }
-  if (!isOwnedAndPrivateWritable(fileStat, true)) {
+  if ((Number(fileStat.mode) & 0o002) !== 0) {
+    return { ok: false, reason: `world-writable library file ${filePath}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * Verifies a cached embedded library inside `<dataDir>/native/<sha256>.so`.
+ * Keeps strict owner-only permissions (`0700`) and non-symlink checks on every component.
+ */
+function verifyCacheLibraryFile(filePath: string, dataDirPath: string, nativeDirPath: string): { ok: true } | { ok: false; reason: string } {
+  let dataStat: Stats;
+  try {
+    dataStat = lstatSync(dataDirPath);
+  } catch {
+    return { ok: false, reason: `missing directory ${dataDirPath}` };
+  }
+  if (dataStat.isSymbolicLink() || !dataStat.isDirectory() || !isOwnedAndPrivateWritable(dataStat, true)) {
+    return { ok: false, reason: `unsafe ownership or permissions on ${dataDirPath}` };
+  }
+  let nativeStat: Stats;
+  try {
+    nativeStat = lstatSync(nativeDirPath);
+  } catch {
+    return { ok: false, reason: `missing directory ${nativeDirPath}` };
+  }
+  const uid = process.getuid?.();
+  if (
+    nativeStat.isSymbolicLink() ||
+    !nativeStat.isDirectory() ||
+    (uid !== undefined && nativeStat.uid !== uid) ||
+    (Number(nativeStat.mode) & 0o077) !== 0
+  ) {
+    return { ok: false, reason: `unsafe ownership or permissions on ${nativeDirPath}` };
+  }
+  let fileStat: Stats;
+  try {
+    fileStat = lstatSync(filePath);
+  } catch {
+    return { ok: false, reason: `missing library ${filePath}` };
+  }
+  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
+    return { ok: false, reason: `untrusted library file ${filePath}` };
+  }
+  if ((uid !== undefined && fileStat.uid !== uid) || (Number(fileStat.mode) & 0o077) !== 0) {
     return { ok: false, reason: `unsafe ownership or permissions on ${filePath}` };
   }
   return { ok: true };
@@ -194,19 +256,33 @@ function sha256Hex(data: Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
 /**
  * Materializes embedded Linux `.so` bytes into `<dataDirPath>/native/<sha256>.so` (mode `0700` dir,
  * SHA-256 verified before load, older `<hash>.so` files pruned at startup). Never uses `/tmp`.
  */
 export function materializeEmbeddedVecLib(dataDirPath: string, bytes: Uint8Array, precomputedHash?: string): string {
   const hash = precomputedHash ?? sha256Hex(bytes);
+  if (!SHA256_HEX_RE.test(hash)) {
+    throw new Error(`invalid sha256 hash: ${hash}`);
+  }
   const resolvedDataDir = resolve(dataDirPath);
   const nativeDir = join(resolvedDataDir, "native");
   const targetName = `${hash}.so`;
   const targetPath = join(nativeDir, targetName);
 
-  // Verify the parent data directory itself is a real, non-symlink, safe directory.
-  const dataStat = lstatSync(resolvedDataDir);
+  // Create `<dataDir>` with 0700 on first run if absent, then verify it is real, non-symlink, and safe.
+  let dataStat: Stats | null = null;
+  try {
+    dataStat = lstatSync(resolvedDataDir);
+  } catch (err) {
+    if ((err as { code?: unknown }).code !== "ENOENT") throw err;
+  }
+  if (dataStat === null) {
+    mkdirSync(resolvedDataDir, { recursive: true, mode: 0o700 });
+    dataStat = lstatSync(resolvedDataDir);
+  }
   if (dataStat.isSymbolicLink() || !dataStat.isDirectory() || !isOwnedAndPrivateWritable(dataStat, true)) {
     throw new Error(`unsafe ownership or permissions on data directory: ${resolvedDataDir}`);
   }
@@ -299,58 +375,93 @@ function entryPresent(path: string): boolean {
   }
 }
 
-interface Candidate {
-  path: string;
-  checkDirs: string[];
-  expectedSha256?: string;
+type Candidate =
+  | { kind: "program"; path: string; checkDirs: string[] }
+  | { kind: "cache"; path: string; dataDirPath: string; nativeDirPath: string; expectedSha256: string };
+
+type ResolveResult =
+  | { status: "found"; candidate: Candidate }
+  | { status: "absent"; silent: boolean };
+
+function resolveRealExecPath(execPath: string): string {
+  try {
+    return realpathSync(execPath);
+  } catch {
+    return resolve(execPath);
+  }
 }
 
-function resolveCandidate(opts: VecScannerOptions): Candidate | null {
+function resolveCandidate(opts: VecScannerOptions): ResolveResult {
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
   const isCompiled = opts.isCompiled ?? detectCompiled();
   const fileName = libFileName(platform);
-  if (fileName === null) return null;
+  if (fileName === null) return { status: "absent", silent: true };
 
   if (!isCompiled && opts.testLibraryPath !== undefined) {
-    return { path: resolve(opts.testLibraryPath), checkDirs: [dirname(resolve(opts.testLibraryPath))] };
+    const abs = resolve(opts.testLibraryPath);
+    return { status: "found", candidate: { kind: "program", path: abs, checkDirs: [dirname(abs)] } };
   }
 
+  const target = hostTargetLabel(platform, arch);
+  if (target === null) return { status: "absent", silent: true };
+
   if (isCompiled) {
-    const execDir = dirname(resolve(opts.execPath ?? process.execPath));
+    const execDir = dirname(resolveRealExecPath(opts.execPath ?? process.execPath));
     if (platform === "darwin") {
       // Signed sibling inside `avioos.app/Contents/Frameworks/libavioos_vec.dylib`.
       const contentsDir = resolve(execDir, "..");
       const appDir = resolve(contentsDir, "..");
       const frameworksDir = join(contentsDir, "Frameworks");
-      return { path: join(frameworksDir, fileName), checkDirs: [appDir, contentsDir, frameworksDir] };
+      return {
+        status: "found",
+        candidate: { kind: "program", path: join(frameworksDir, fileName), checkDirs: [appDir, contentsDir, frameworksDir] },
+      };
     }
     if (platform === "linux") {
       const libParentDir = resolve(execDir, "..", "lib");
       const siblingLibDir = join(libParentDir, "avioos");
       const siblingLib = join(siblingLibDir, fileName);
       if (entryPresent(siblingLib)) {
-        return { path: siblingLib, checkDirs: [libParentDir, siblingLibDir] };
+        return {
+          status: "found",
+          candidate: { kind: "program", path: siblingLib, checkDirs: [libParentDir, siblingLibDir] },
+        };
       }
       const sameDir = join(execDir, fileName);
       if (entryPresent(sameDir)) {
-        return { path: sameDir, checkDirs: [execDir] };
+        return {
+          status: "found",
+          candidate: { kind: "program", path: sameDir, checkDirs: [execDir] },
+        };
       }
-      if (opts.embeddedBytes && opts.embeddedBytes.byteLength > 0 && opts.dataDirPath) {
-        const expected = sha256Hex(opts.embeddedBytes);
-        const materialized = materializeEmbeddedVecLib(opts.dataDirPath, opts.embeddedBytes, expected);
-        return { path: materialized, checkDirs: [resolve(opts.dataDirPath), dirname(materialized)], expectedSha256: expected };
+      const embedded = opts.embeddedBytes !== undefined ? opts.embeddedBytes : defaultEmbeddedBytes();
+      const targetDataDir = opts.dataDirPath ?? dataDir(opts.env ?? process.env, platform);
+      if (embedded && embedded.byteLength > 0 && targetDataDir) {
+        const expected = sha256Hex(embedded);
+        const materialized = materializeEmbeddedVecLib(targetDataDir, embedded, expected);
+        return {
+          status: "found",
+          candidate: {
+            kind: "cache",
+            path: materialized,
+            dataDirPath: resolve(targetDataDir),
+            nativeDirPath: dirname(materialized),
+            expectedSha256: expected,
+          },
+        };
       }
     }
-    return null;
+    return { status: "absent", silent: false };
   }
 
   // Source checkout mode: strictly `<repoRoot>/native/vec/dist/<target>/<fileName>`.
-  const target = hostTargetLabel(platform, arch);
-  if (target === null) return null;
+  // Quiet when not built locally (ENOENT); warns only if present and invalid/untrusted.
   const repoRoot = resolve(opts.repoRoot ?? defaultRepoRoot());
   const targetDir = join(repoRoot, "native", "vec", "dist", target);
-  return { path: join(targetDir, fileName), checkDirs: [targetDir] };
+  const srcPath = join(targetDir, fileName);
+  if (!entryPresent(srcPath)) return { status: "absent", silent: true };
+  return { status: "found", candidate: { kind: "program", path: srcPath, checkDirs: [targetDir] } };
 }
 
 export function createVecScanner(options: VecScannerOptions = {}): VecScanner {
@@ -380,28 +491,32 @@ export function createVecScanner(options: VecScannerOptions = {}): VecScanner {
     if (attempted) return lib;
     attempted = true;
 
-    let candidate: Candidate | null;
+    let resolved: ResolveResult;
     try {
-      candidate = resolveCandidate(options);
+      resolved = resolveCandidate(options);
     } catch (err) {
       latchedFallback = true;
       warnLoadOnce(err instanceof Error ? err.message : String(err));
       return null;
     }
-    if (candidate === null) {
+    if (resolved.status === "absent") {
       latchedFallback = true;
-      warnLoadOnce("no native library found");
+      if (!resolved.silent) warnLoadOnce("no native library found");
       return null;
     }
+    const candidate = resolved.candidate;
 
-    const trust = verifyTrustedLibraryFile(candidate.path, candidate.checkDirs);
+    const trust =
+      candidate.kind === "cache"
+        ? verifyCacheLibraryFile(candidate.path, candidate.dataDirPath, candidate.nativeDirPath)
+        : verifyProgramLibraryFile(candidate.path, candidate.checkDirs);
     if (!trust.ok) {
       latchedFallback = true;
       warnLoadOnce(trust.reason);
       return null;
     }
 
-    if (candidate.expectedSha256 !== undefined) {
+    if (candidate.kind === "cache") {
       try {
         const actual = sha256Hex(readFileSync(candidate.path));
         if (actual !== candidate.expectedSha256) {
@@ -523,6 +638,16 @@ export function createVecScanner(options: VecScannerOptions = {}): VecScanner {
       }
     },
   };
+}
+
+/** Quietly probes whether the native vector-scan library loads on this host/install. */
+export function probeVecScanBackend(options: VecScannerOptions = {}): "native" | "TypeScript" {
+  const scanner = createVecScanner({ ...options, warn: () => {} });
+  try {
+    return scanner.backend() === VEC_BACKEND_TS ? "TypeScript" : "native";
+  } finally {
+    scanner.close();
+  }
 }
 
 let defaultScanner: VecScanner | null = null;

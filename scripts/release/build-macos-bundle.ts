@@ -241,6 +241,8 @@ export interface AssembleBundleInput {
   notifyTemplatePath?: string;
   /** AG15: embed `Contents/Helpers/avioos-notify.app` (defaults to true on macOS or when `notifyBinaryPath` is passed). */
   includeNotifyHelper?: boolean;
+  /** DI6, DI15: optional path to prebuilt `libavioos_vec.dylib` to copy into `Contents/Frameworks/libavioos_vec.dylib`. */
+  vecDylibPath?: string;
   /** Test-only override for outer `CFBundleIdentifier` (defaults to `com.avioos.avioos`). */
   bundleId?: string;
   /** Test-only override for nested helper `CFBundleIdentifier` (defaults to `com.avioos.avioos.notify` or `<bundleId>.notify`). */
@@ -283,6 +285,18 @@ export function assembleMacBundle(input: AssembleBundleInput): void {
   const dstBin = join(macosDir, "avioos");
   copyFileSync(input.binaryPath, dstBin);
   chmodSync(dstBin, 0o755);
+
+  if (input.vecDylibPath !== undefined) {
+    if (!existsSync(input.vecDylibPath)) {
+      throw new Error(`Native vector-scan dylib not found: ${input.vecDylibPath}`);
+    }
+    const frameworksDir = join(contentsDir, "Frameworks");
+    mkdirSync(frameworksDir, { recursive: true, mode: 0o755 });
+    chmodSync(frameworksDir, 0o755);
+    const dstVec = join(frameworksDir, "libavioos_vec.dylib");
+    copyFileSync(input.vecDylibPath, dstVec);
+    chmodSync(dstVec, 0o755);
+  }
 
   const plistPath = join(contentsDir, "Info.plist");
   writeFileSync(
@@ -421,12 +435,13 @@ if (import.meta.main) {
   const icns = getFlag("--icns");
   const assetsCar = getFlag("--assets-car");
   const notifyBinary = getFlag("--notify-binary");
+  const vecDylib = getFlag("--vec-dylib");
   const withNotifyHelper = args.includes("--with-notify-helper");
   const noNotifyHelper = args.includes("--no-notify-helper");
 
   if (!binary || !version || !outApp) {
     console.error(
-      "Usage: bun scripts/release/build-macos-bundle.ts --binary <path> --version <ver> --out-app <avioos.app> [--out-zip <avioos.zip>] [--with-notify-helper] [--notify-binary <path>] [--no-notify-helper]",
+      "Usage: bun scripts/release/build-macos-bundle.ts --binary <path> --version <ver> --out-app <avioos.app> [--out-zip <avioos.zip>] [--vec-dylib <path>] [--with-notify-helper] [--notify-binary <path>] [--no-notify-helper]",
     );
     process.exit(2);
   }
@@ -438,6 +453,7 @@ if (import.meta.main) {
     icnsPath: icns,
     assetsCarPath: assetsCar,
     notifyBinaryPath: notifyBinary,
+    vecDylibPath: vecDylib,
     ...(noNotifyHelper ? { includeNotifyHelper: false } : withNotifyHelper ? { includeNotifyHelper: true } : {}),
   });
   if (outZip) {

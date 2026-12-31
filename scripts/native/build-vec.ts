@@ -1,10 +1,14 @@
 #!/usr/bin/env bun
 // Builds the zero-crate #![no_std] Rust vector-scan library for the host or a requested target.
-// Uses only the pinned toolchain in `rust-toolchain.toml` (never runs `rustup target add`).
+// Single source of truth for the CI/release toolchain version (`PINNED_RUSTC_VERSION`).
+// Sets `RUSTUP_AUTO_INSTALL=0` so rustup never downloads a toolchain behind the caller's back.
 
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { MIN_MACOS_VERSION } from "../../src/server/system";
+
+/** Exact rustc version required in CI, releases, and Dockerfile (keep Dockerfile `RUST_VERSION` in sync). */
+export const PINNED_RUSTC_VERSION = "1.100.1";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const SOURCE = join(REPO_ROOT, "native", "vec", "scan.rs");
@@ -43,21 +47,75 @@ function hostTarget(): VecTarget {
   throw new Error(`Unsupported host platform for native vec build: ${process.platform}-${process.arch}`);
 }
 
-function parseTargetArg(argv: readonly string[]): VecTarget {
+interface ParsedCliArgs {
+  printRustcVersion: boolean;
+  strictVersion: boolean;
+  target: VecTarget | null;
+}
+
+function parseArgs(argv: readonly string[]): ParsedCliArgs {
+  let printRustcVersion = false;
+  let strictVersion =
+    process.env.CI === "true" ||
+    process.env.CI === "1" ||
+    process.env.ATOM_STRICT_RUSTC === "1";
+  let target: VecTarget | null = null;
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
+    if (a === "--print-rustc-version") {
+      printRustcVersion = true;
+      continue;
+    }
+    if (a === "--strict-version") {
+      strictVersion = true;
+      continue;
+    }
     if (a === "--target") {
       const val = argv[i + 1];
-      if (val && val in TARGETS) return val as VecTarget;
+      if (val && val in TARGETS) {
+        target = val as VecTarget;
+        i++;
+        continue;
+      }
       throw new Error(`Invalid --target value: ${val ?? "(missing)"}. Expected one of: ${Object.keys(TARGETS).join(", ")}`);
     }
     if (a.startsWith("--target=")) {
       const val = a.slice("--target=".length);
-      if (val in TARGETS) return val as VecTarget;
+      if (val in TARGETS) {
+        target = val as VecTarget;
+        continue;
+      }
       throw new Error(`Invalid --target value: ${val}. Expected one of: ${Object.keys(TARGETS).join(", ")}`);
     }
+    throw new Error(`Unknown option: ${a}`);
   }
-  return hostTarget();
+  return { printRustcVersion, strictVersion, target };
+}
+
+function rustcEnv(base: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  return { ...base, RUSTUP_AUTO_INSTALL: "0" };
+}
+
+function checkRustcVersion(env: Record<string, string | undefined>, strict: boolean): string {
+  const raw = runCapture(["rustc", "--version"], { env }).trim();
+  const match = /^rustc\s+(\d+\.\d+\.\d+)\b/.exec(raw);
+  if (!match) {
+    throw new Error(`Could not parse rustc version from: ${raw}`);
+  }
+  const found = match[1]!;
+  if (strict && found !== PINNED_RUSTC_VERSION) {
+    throw new Error(
+      `Expected rustc ${PINNED_RUSTC_VERSION}, found ${found}. ` +
+        `Update PINNED_RUSTC_VERSION in scripts/native/build-vec.ts and RUST_VERSION in Dockerfile (or install ${PINNED_RUSTC_VERSION} on this runner/machine).`,
+    );
+  }
+  if (!strict && found !== PINNED_RUSTC_VERSION) {
+    console.log(`Using rustc ${found} (CI/release pins ${PINNED_RUSTC_VERSION}).`);
+  } else {
+    console.log(`Using rustc ${found}.`);
+  }
+  return found;
 }
 
 function runCapture(cmd: string[], opts: { env?: Record<string, string | undefined> } = {}): string {
@@ -114,6 +172,13 @@ function verifyNoForbiddenSymbols(unstrippedPath: string, strippedPath: string, 
         throw new Error(`Unexpected ELF dynamic entries in ${strippedPath}:\n${dynText}`);
       }
     }
+    const phCheck = Bun.spawnSync(["readelf", "-lW", strippedPath], { stdout: "pipe", stderr: "pipe" });
+    if (phCheck.exitCode === 0) {
+      const phText = phCheck.stdout.toString();
+      if (/GNU_STACK[^\n]*\bRWE\b/.test(phText)) {
+        throw new Error(`Executable GNU_STACK in ${strippedPath}:\n${phText}`);
+      }
+    }
   }
 }
 
@@ -126,13 +191,15 @@ function findRustLld(env: Record<string, string | undefined>): string | null {
   return existsSync(candidate) ? candidate : null;
 }
 
-function buildTarget(target: VecTarget): void {
+function buildTarget(target: VecTarget, strictVersion: boolean): void {
   if (!existsSync(SOURCE)) throw new Error(`Missing source file: ${SOURCE}`);
+  const env = rustcEnv();
+  checkRustcVersion(env, strictVersion);
+
   const spec = TARGETS[target];
   const outPath = join(DIST_ROOT, target, spec.outFile);
   mkdirSync(dirname(outPath), { recursive: true });
 
-  const env: Record<string, string | undefined> = { ...process.env };
   const baseArgs = [
     "rustc",
     SOURCE,
@@ -162,11 +229,12 @@ function buildTarget(target: VecTarget): void {
     if (lld !== null) {
       baseArgs.push("-C", `linker=${lld}`);
     }
+    baseArgs.push("-C", "linker-flavor=ld.lld");
+    if (target === "linux-x64") {
+      // `aarch64-unknown-linux-gnu` rejects `-C link-self-contained`.
+      baseArgs.push("-C", "link-self-contained=no");
+    }
     baseArgs.push(
-      "-C",
-      "linker-flavor=ld.lld",
-      "-C",
-      "link-self-contained=no",
       "-C",
       "default-linker-libraries=no",
       "-C",
@@ -194,5 +262,10 @@ function buildTarget(target: VecTarget): void {
 }
 
 if (import.meta.main) {
-  buildTarget(parseTargetArg(process.argv.slice(2)));
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.printRustcVersion) {
+    console.log(PINNED_RUSTC_VERSION);
+  } else {
+    buildTarget(parsed.target ?? hostTarget(), parsed.strictVersion);
+  }
 }

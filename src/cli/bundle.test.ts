@@ -19,7 +19,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   assembleMacBundle,
   bundleVersionsFor,
@@ -1030,4 +1030,99 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     expect(unregOuterIdx).toBeGreaterThan(unregHelperIdx);
     expect(existsSync(appPath)).toBe(false);
   }, 30_000);
+
+  test.skipIf(process.platform !== "darwin")("DI6, DI15: macOS bundle loads Contents/Frameworks/libavioos_vec.dylib when ad-hoc matched and falls back cleanly on Hardened Runtime mismatch", () => {
+    const repoRoot = resolve(import.meta.dir, "../..");
+    const vecDylibSrc = join(repoRoot, "native", "vec", "dist", "darwin-arm64", "libavioos_vec.dylib");
+    if (!existsSync(vecDylibSrc)) {
+      console.log("SKIP: native/vec/dist/darwin-arm64/libavioos_vec.dylib not built");
+      return;
+    }
+
+    const work = mkdtempSync("/tmp/mv-");
+    try {
+      const appPath = join(work, "avioos.app");
+      const rawBin = join(work, "avioos");
+      const compile = Bun.spawnSync(
+        [
+          "bun",
+          "build",
+          "--compile",
+          "--no-compile-autoload-dotenv",
+          "--no-compile-autoload-bunfig",
+          "--no-compile-autoload-tsconfig",
+          "--no-compile-autoload-package-json",
+          join(repoRoot, "src/cli/main.ts"),
+          "--outfile",
+          rawBin,
+        ],
+        { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(compile.exitCode, compile.stderr.toString()).toBe(0);
+
+      assembleMacBundle({
+        binaryPath: rawBin,
+        vecDylibPath: vecDylibSrc,
+        outAppPath: appPath,
+        version: "0.1.0-dev.1",
+        includeNotifyHelper: false,
+        bundleId: TEST_BUNDLE_ID,
+      });
+      const vecDylib = join(appPath, "Contents", "Frameworks", "libavioos_vec.dylib");
+      const appExec = join(appPath, "Contents", "MacOS", "avioos");
+      expect(existsSync(vecDylib)).toBe(true);
+
+      // 1. Inside-out ad-hoc signing (matches dev-release.yml): status --json exits 3 and reports native.
+      const signVec = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", "--identifier", "com.avioos.avioos.vec", vecDylib], { stdout: "pipe", stderr: "pipe" });
+      expect(signVec.exitCode, signVec.stderr.toString()).toBe(0);
+      const signApp = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", appPath], { stdout: "pipe", stderr: "pipe" });
+      expect(signApp.exitCode, signApp.stderr.toString()).toBe(0);
+      const verifyAdhoc = Bun.spawnSync([MACOS_CODESIGN, "--verify", "--deep", "--strict", appPath], { stdout: "pipe", stderr: "pipe" });
+      expect(verifyAdhoc.exitCode, verifyAdhoc.stderr.toString()).toBe(0);
+
+      const smokeHome1 = join(work, "h1");
+      mkdirSync(smokeHome1, { recursive: true, mode: 0o700 });
+      const create1 = Bun.spawnSync([appExec, "profile", "create", "vecsmoke", "--json"], {
+        env: { ...process.env, HOME: smokeHome1 },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(create1.exitCode, create1.stderr.toString()).toBe(0);
+      const run1 = Bun.spawnSync([appExec, "--profile", "vecsmoke", "status", "--json"], {
+        env: { ...process.env, HOME: smokeHome1 },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run1.exitCode, run1.stderr.toString()).toBe(3);
+      expect(JSON.parse(run1.stdout.toString()).vector_scan).toBe("native");
+
+      // 2. Hardened Runtime (allow-jit only) outer app with mismatched/ad-hoc dylib:
+      //    Library Validation refuses dlopen, and avioos falls back cleanly to TypeScript (zero crash).
+      const entPath = join(repoRoot, "scripts/release/entitlements.plist");
+      const signVecOther = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", "--identifier", "com.other.vec", vecDylib], { stdout: "pipe", stderr: "pipe" });
+      expect(signVecOther.exitCode, signVecOther.stderr.toString()).toBe(0);
+      const signOuterHr = Bun.spawnSync(
+        [MACOS_CODESIGN, "--force", "--sign", "-", "--options", "runtime", "--entitlements", entPath, appPath],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(signOuterHr.exitCode, signOuterHr.stderr.toString()).toBe(0);
+      const smokeHome2 = join(work, "h2");
+      mkdirSync(smokeHome2, { recursive: true, mode: 0o700 });
+      const create2 = Bun.spawnSync([appExec, "profile", "create", "vecsmoke", "--json"], {
+        env: { ...process.env, HOME: smokeHome2 },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(create2.exitCode, create2.stderr.toString()).toBe(0);
+      const run2 = Bun.spawnSync([appExec, "--profile", "vecsmoke", "status", "--json"], {
+        env: { ...process.env, HOME: smokeHome2 },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run2.exitCode, run2.stderr.toString()).toBe(3);
+      expect(JSON.parse(run2.stdout.toString()).vector_scan).toBe("TypeScript");
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

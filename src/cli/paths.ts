@@ -56,6 +56,11 @@ export function profileDir(name: string, env: EnvMap = process.env, platform: No
   return join(profilesDir(env, platform), validateProfileName(name));
 }
 
+/** Owner-only native vector-scan cache folder (`<dataDir>/native`). */
+export function nativeDir(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir(env, platform), "native");
+}
+
 /** DI8: owner-only short socket folder (`<dataDir>/run`) used when `<profile>/avioos.sock` exceeds `sun_path`. */
 export function runDir(env: EnvMap = process.env, platform: NodeJS.Platform = process.platform): string {
   return join(dataDir(env, platform), "run");
