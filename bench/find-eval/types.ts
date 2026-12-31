@@ -13,6 +13,7 @@ export type EvalSlice =
   | "scoped"
   | "graph"
   | "files"
+  | "ranking"
   | "multilingual";
 
 /** Blocking English-first slices evaluated by every Find PR. */
@@ -27,6 +28,7 @@ export const PRIMARY_SLICES: readonly EvalSlice[] = [
   "scoped",
   "graph",
   "files",
+  "ranking",
 ];
 
 /** Non-blocking regression slice ("do not make existing behavior worse"). */
@@ -73,6 +75,8 @@ export interface CorpusAtomSpec {
   fileText?: string;
   contentType?: string;
   fields?: JsonObject;
+  /** Optional 2 ms sleep before insertion so paired recency-tie atoms get strictly distinct `updated_at` timestamps. */
+  timestampGapBefore?: boolean;
 }
 
 export interface EvalQuerySpec {
@@ -88,6 +92,8 @@ export interface EvalQuerySpec {
   relevance: Record<string, 1 | 2>;
   /** `true` for primary English slices; `false` for non-blocking multilingual smoke checks. */
   blocking: boolean;
+  /** `true` for queries held out from tuning on frozen slices (e.g. `ranking`). */
+  holdout?: boolean;
 }
 
 export interface CanaryProbe {
@@ -112,6 +118,7 @@ export interface QueryOutcome {
   id: string;
   slice: EvalSlice;
   blocking: boolean;
+  holdout?: boolean;
   q: string;
   latencyMs: number;
   returnedCount: number;
@@ -124,7 +131,7 @@ export interface QueryOutcome {
 }
 
 export interface SliceMetrics {
-  slice: EvalSlice | "overall_english" | "overall_multilingual" | "first_in";
+  slice: EvalSlice | "overall_english" | "overall_multilingual" | "first_in" | "ranking_dev" | "ranking_holdout";
   blocking: boolean;
   queries: number;
   recall5: number;
@@ -180,6 +187,9 @@ export interface EvalReport {
   };
   /** SR13: `scoped` queries evaluated through the two-part `first_in` (`{ under }` + `{ outside }`) flow. */
   firstIn: SliceMetrics;
+  /** SR16: frozen `ranking` slice split into 2/3 dev and 1/3 holdout reported separately. */
+  rankingDev: SliceMetrics;
+  rankingHoldout: SliceMetrics;
   multilingual: SliceMetrics;
   privacy: PrivacyGateReport;
   scale: ScaleMetrics | null;

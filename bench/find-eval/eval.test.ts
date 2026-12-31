@@ -61,6 +61,13 @@ describe("find-eval dataset invariants (#235)", () => {
       expect(enVisible.has(probe.expectedVisibleSlug)).toBe(true);
     }
     expect(CANARY_PROBES.some(p => p.canary === SIGN_IN_CANARY && p.asAgent === true)).toBe(true);
+
+    const ranking = EVAL_QUERIES.filter(q => q.slice === "ranking");
+    const rankingDev = ranking.filter(q => q.holdout !== true);
+    const rankingHoldout = ranking.filter(q => q.holdout === true);
+    expect(ranking.length).toBe(24);
+    expect(rankingDev.length).toBe(16);
+    expect(rankingHoldout.length).toBe(8);
   });
 });
 
@@ -107,6 +114,9 @@ describe("find-eval runner (#235)", () => {
     expect(report.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
     expect(report.privacy.checks.find(c => c.name === "place_scoped_isolation")?.ok).toBe(true);
     expect(report.privacy.checks.find(c => c.name === "filtered_isolation")?.ok).toBe(true);
+    expect(report.privacy.checks.find(c => c.name === "ranking_hidden_invariance")?.ok).toBe(true);
+    expect(report.rankingDev.queries).toBe(16);
+    expect(report.rankingHoldout.queries).toBe(8);
 
     const overall = report.english.overall;
     expect(overall.queries).toBeGreaterThanOrEqual(100);
@@ -139,6 +149,7 @@ describe("find-eval runner (#235)", () => {
     expect(pg.privacy.checks.find(c => c.name === "bin_excluded")?.ok).toBe(true);
     expect(pg.privacy.checks.find(c => c.name === "place_scoped_isolation")?.ok).toBe(true);
     expect(pg.privacy.checks.find(c => c.name === "filtered_isolation")?.ok).toBe(true);
+    expect(pg.privacy.checks.find(c => c.name === "ranking_hidden_invariance")?.ok).toBe(true);
     expect(Math.abs(pg.english.overall.mrr10 - sqlite.english.overall.mrr10)).toBeLessThan(0.05);
     expect(Math.abs(pg.firstIn.mrr10 - sqlite.firstIn.mrr10)).toBeLessThan(0.05);
   }, 60_000);

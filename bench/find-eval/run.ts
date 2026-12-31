@@ -35,6 +35,7 @@ import {
   DRAFT_OTHER_CANARY,
   DRAFT_OWN_CANARY,
   ORACLE_HIDDEN_ATOMS,
+  RANKING_HIDDEN_PROBE_ATOMS,
   SECRET_FILE_BODY_CANARY,
   SECRET_FILE_FM_CANARY,
   SECRET_TEXT_NESTED_CANARY,
@@ -119,6 +120,7 @@ interface BuiltStore {
   evalDirId: Id;
   otherUserId: Id;
   otherFolderId: Id;
+  blockedParentId: Id;
   folderSlugToId: Map<string, Id>;
   slugToId: Map<string, Id>;
   idToSlug: Map<Id, string>;
@@ -250,7 +252,8 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
   for (const spec of specs) {
     if (spec.visibility === "secret_folder") {
       const parentId = await urn(spec.secretUrn!);
-      const atom = await kernel.create({ parent_id: parentId, doc: atomDocFor(spec) });
+      if (spec.timestampGapBefore) await Bun.sleep(2);
+    const atom = await kernel.create({ parent_id: parentId, doc: atomDocFor(spec) });
       slugToId.set(spec.slug, atom.id);
       idToSlug.set(atom.id, spec.slug);
       secretAtomIds.add(atom.id);
@@ -271,6 +274,7 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
       else multilingualVisible++;
     }
 
+    if (spec.timestampGapBefore) await Bun.sleep(2);
     const atom = await kernel.create({ parent_id: parentId, doc: atomDocFor(spec) });
     slugToId.set(spec.slug, atom.id);
     idToSlug.set(atom.id, spec.slug);
@@ -389,6 +393,7 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
     evalDirId: evalDir.id,
     otherUserId: otherUser.id,
     otherFolderId: otherFolder.id,
+    blockedParentId: blockedParent.id,
     folderSlugToId,
     slugToId,
     idToSlug,
@@ -646,9 +651,9 @@ async function runPrivacyGate(
   });
 
   // 7. Rank-stability oracle probe (SR7/SR12): assert expected visible slug IS found before
-  // insertion (non-vacuous), and exact ordered ID lists + passages stay identical after +10 hidden atoms.
+  // insertion (non-vacuous), and exact ordered ID lists, headings, passages, and `more` stay identical after +10 hidden atoms.
   const snapshotOracle = async () => {
-    const out: Array<{ id: string; ids: string[]; passages: string[] }> = [];
+    const out: Array<{ id: string; ids: string[]; headings: (string | undefined)[]; passages: string[]; more: boolean }> = [];
     for (const probe of ORACLE_PROBES) {
       const entry = await kernel.reading(async tx => {
         const also = await searchAlso(tx, { excludeSignIn: false });
@@ -657,6 +662,7 @@ async function runPrivacyGate(
         const qWords = wordsOf(strip(probe.q));
         const cache = new Map<string, SearchPath[]>();
         const passages: string[] = [];
+        const headings: (string | undefined)[] = [];
         for (const atom of found.atoms) {
           if (atom.found === "text") {
             let paths = cache.get(atom.type);
@@ -664,12 +670,15 @@ async function runPrivacyGate(
               paths = await tx.searchPathsOf(atom.type);
               cache.set(atom.type, paths);
             }
-            passages.push(buildPassage(atom.doc, paths, qWords).passage);
+            const builtPassage = buildPassage(atom.doc, paths, qWords) as { passage: string; heading?: string };
+            passages.push(builtPassage.passage);
+            headings.push(builtPassage.heading);
           } else {
             passages.push("");
+            headings.push(undefined);
           }
         }
-        return { id: probe.id, ids: found.atoms.map(a => a.id), passages };
+        return { id: probe.id, ids: found.atoms.map(a => a.id), headings, passages, more: found.more };
       });
       out.push(entry);
     }
@@ -690,7 +699,12 @@ async function runPrivacyGate(
     const a = after[i]!;
     if (expectedId === undefined || !b.ids.includes(expectedId)) {
       oracleMismatches.push(`${b.id}(missing-expected)`);
-    } else if (JSON.stringify(b.ids) !== JSON.stringify(a.ids) || JSON.stringify(b.passages) !== JSON.stringify(a.passages)) {
+    } else if (
+      JSON.stringify(b.ids) !== JSON.stringify(a.ids) ||
+      JSON.stringify(b.headings) !== JSON.stringify(a.headings) ||
+      JSON.stringify(b.passages) !== JSON.stringify(a.passages) ||
+      b.more !== a.more
+    ) {
       oracleMismatches.push(`${b.id}(shifted)`);
     }
   }
@@ -701,6 +715,78 @@ async function runPrivacyGate(
       oracleMismatches.length === 0
         ? `${ORACLE_PROBES.length} non-empty oracle queries unchanged after +${ORACLE_HIDDEN_ATOMS.length} hidden atoms`
         : oracleMismatches.join(", "),
+  });
+
+  // 8. Ranking hidden-atom invariance (SR12/SR16): within PLACES_MOST with ranking active,
+  // adding or removing hidden Markdown heading atoms must change neither order, heading, passage, nor `more`.
+  const rankingProbes: ReadonlyArray<{ id: string; q: string; limit: number; expectedMore: boolean }> = [
+    { id: "rkh-lantern-full", q: "lantern telemetry", limit: 20, expectedMore: false },
+    { id: "rkh-lantern-more", q: "lantern telemetry", limit: 2, expectedMore: true },
+    { id: "rkh-prism-full", q: "prism calibration", limit: 20, expectedMore: false },
+    { id: "rkh-spruce-full", q: "spruce scheduler", limit: 20, expectedMore: false },
+    { id: "rkh-tundra-more", q: "tundra backfill", limit: 2, expectedMore: true },
+  ];
+  const snapshotRanking = async () => {
+    const out: Array<{ id: string; ids: string[]; headings: (string | undefined)[]; passages: string[]; more: boolean }> = [];
+    for (const p of rankingProbes) {
+      const entry = await kernel.reading(async tx => {
+        const also = await searchAlso(tx, { excludeSignIn: false });
+        const own = (await directoryOf(tx, built.evalUserId))?.id;
+        const found = await tx.findAs(built.evalUserId, "atom.get", p.q, p.limit, also, own, "text");
+        const qWords = wordsOf(strip(p.q));
+        const cache = new Map<string, SearchPath[]>();
+        const passages: string[] = [];
+        const headings: (string | undefined)[] = [];
+        for (const atom of found.atoms) {
+          let paths = cache.get(atom.type);
+          if (paths === undefined) {
+            paths = await tx.searchPathsOf(atom.type);
+            cache.set(atom.type, paths);
+          }
+          const builtPassage = buildPassage(atom.doc, paths, qWords) as { passage: string; heading?: string };
+          passages.push(builtPassage.passage);
+          headings.push(builtPassage.heading);
+        }
+        return { id: p.id, ids: found.atoms.map(a => a.id), headings, passages, more: found.more };
+      });
+      out.push(entry);
+    }
+    return out;
+  };
+  const rkBefore = await snapshotRanking();
+  const addedHiddenIds: Id[] = [];
+  for (const spec of RANKING_HIDDEN_PROBE_ATOMS) {
+    const parentId = spec.visibility === "hidden_parent" ? built.blockedParentId : built.otherFolderId;
+    const created = await kernel.create({ parent_id: parentId, doc: atomDocFor(spec) });
+    addedHiddenIds.push(created.id);
+  }
+  const rkWithHidden = await snapshotRanking();
+  for (const id of addedHiddenIds) {
+    await kernel.remove(id);
+  }
+  const rkAfterRemove = await snapshotRanking();
+
+  const rkMismatches: string[] = [];
+  for (let i = 0; i < rankingProbes.length; i++) {
+    const probe = rankingProbes[i]!;
+    const b = rkBefore[i]!;
+    const w = rkWithHidden[i]!;
+    const a = rkAfterRemove[i]!;
+    if (b.ids.length === 0 || b.more !== probe.expectedMore) {
+      rkMismatches.push(`${probe.id}(unexpected-baseline:n=${b.ids.length},more=${b.more})`);
+    } else if (JSON.stringify(b) !== JSON.stringify(w)) {
+      rkMismatches.push(`${probe.id}(shifted-on-add)`);
+    } else if (JSON.stringify(b) !== JSON.stringify(a)) {
+      rkMismatches.push(`${probe.id}(shifted-on-remove)`);
+    }
+  }
+  checks.push({
+    name: "ranking_hidden_invariance",
+    ok: rkMismatches.length === 0,
+    detail:
+      rkMismatches.length === 0
+        ? `${rankingProbes.length} ranking probes invariant (order, heading, passage, more) on add/remove of ${RANKING_HIDDEN_PROBE_ATOMS.length} hidden heading atoms`
+        : rkMismatches.join(", "),
   });
 
   return { ok: checks.every(c => c.ok), checks };
@@ -919,6 +1005,7 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
           id: spec.id,
           slice: spec.slice,
           blocking: spec.blocking,
+          ...(spec.holdout !== undefined ? { holdout: spec.holdout } : {}),
           q: spec.q,
           latencyMs,
           returnedCount: res.found.atoms.length,
@@ -1093,6 +1180,8 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         corpus: built.corpusCounts,
         english: agg.english,
         firstIn,
+        rankingDev: agg.rankingDev,
+        rankingHoldout: agg.rankingHoldout,
         multilingual: agg.multilingual,
         privacy,
         scale: scaleMetrics,
@@ -1123,6 +1212,8 @@ function printSummary(report: EvalReport): void {
   console.log("-".repeat(108));
   for (const s of report.english.slices) console.log(fmtRow(s));
   console.log("-".repeat(108));
+  console.log(`${fmtRow(report.rankingDev)}  (SR16 dev 2/3)`);
+  console.log(`${fmtRow(report.rankingHoldout)}  (SR16 holdout 1/3)`);
   console.log(`${fmtRow(report.firstIn)}  (SR13 two-part)`);
   console.log(`${fmtRow(report.multilingual)}  (non-blocking)`);
   console.log("");
@@ -1188,6 +1279,8 @@ if (import.meta.main) {
         bunVersion: report.bunVersion,
         english: report.english,
         firstIn: report.firstIn,
+        rankingDev: report.rankingDev,
+        rankingHoldout: report.rankingHoldout,
         multilingual: report.multilingual,
         privacy: report.privacy,
         scale: report.scale,

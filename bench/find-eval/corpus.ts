@@ -654,10 +654,240 @@ export function buildCorpus(): CorpusAtomSpec[] {
   }
 
   atoms.push(...FILE_ATOMS);
+  atoms.push(...RANKING_ATOMS);
   atoms.push(...MULTILINGUAL_ATOMS);
   atoms.push(...HIDDEN_CANARY_ATOMS);
   return atoms;
 }
+
+const rkPad = (n: number): string =>
+  Array.from({ length: n }, (_, i) => `segment${i} value${i}`).join(" ");
+
+const rkMd = (slug: string, name: string, fileText: string, timestampGapBefore = false): CorpusAtomSpec => ({
+  slug,
+  folder: ["files", "ranking"],
+  name,
+  type: "atom.file.markdown",
+  lang: "en",
+  visibility: "visible",
+  contentType: "text/markdown",
+  fileText,
+  ...(timestampGapBefore ? { timestampGapBefore: true } : {}),
+});
+
+const rkNote = (slug: string, name: string, body: string, timestampGapBefore = false): CorpusAtomSpec => ({
+  slug,
+  folder: ["notes", "ranking"],
+  name,
+  type: "eval.note",
+  lang: "en",
+  visibility: "visible",
+  body,
+  ...(timestampGapBefore ? { timestampGapBefore: true } : {}),
+});
+
+/**
+ * Frozen `ranking` evaluation corpus (SR16): paired older target vs newer decoys,
+ * Markdown heading traps (fenced code block & YAML front matter), and recency-tie
+ * pairs where the newer note in the same band should win.
+ */
+const RANKING_ATOMS: readonly CorpusAtomSpec[] = [
+  // ---- Group A: Phrase in Markdown heading (a) vs newer body-only decoys ----
+  // rk-01 (dev): lantern telemetry
+  rkMd("rk-lantern-head", "field-manual-one.md", "# Overview\n\nGeneral operational notes.\n\n## Lantern Telemetry\n\nPeriodic sampling settings and retention guidance.\n"),
+  rkMd("rk-lantern-body-phrase", "field-journal-one.md", "# Summary\n\nRecent observations mention lantern telemetry during nightly checks.\n", true),
+  rkNote("rk-lantern-decoy-1", "Ops Digest 101", `The lantern unit started up normally. ${rkPad(18)} Later we reviewed telemetry dashboards.`, true),
+  rkNote("rk-lantern-decoy-2", "Ops Digest 102", `Archive lantern inventory logs quarterly. ${rkPad(18)} Separate telemetry export schedules apply.`, true),
+  rkNote("rk-lantern-decoy-3", "Ops Digest 103", `Confirm lantern enclosure seals. ${rkPad(18)} Rotate telemetry credentials annually.`, true),
+
+  // rk-02 (dev): prism calibration
+  rkMd("rk-prism-head", "lab-guide-two.md", "# Introduction\n\nEquipment overview.\n\n## Prism Calibration\n\nAlign optical mirrors before running baseline measurements.\n"),
+  rkMd("rk-prism-body-phrase", "lab-update-two.md", "# Update\n\nScheduled prism calibration completed without drift.\n", true),
+  rkNote("rk-prism-decoy-1", "Lab Note 201", `Inspect prism mounts for dust. ${rkPad(18)} Record calibration dates in the logbook.`, true),
+  rkNote("rk-prism-decoy-2", "Lab Note 202", `Store spare prism kits dry. ${rkPad(18)} Annual calibration certificates are archived.`, true),
+  rkNote("rk-prism-decoy-3", "Lab Note 203", `Replace cracked prism glass. ${rkPad(18)} Verify calibration tolerances after repair.`, true),
+
+  // rk-03 (dev): fjord routing
+  rkMd("rk-fjord-head", "net-handbook-three.md", "# Context\n\nTopology notes.\n\n## Fjord Routing\n\nPrefer redundant links across regional gateways.\n"),
+  rkNote("rk-fjord-body-phrase", "Net Brief 301", "Brief note covering fjord routing updates from Tuesday.", true),
+  rkNote("rk-fjord-decoy-1", "Net Brief 302", `Regional fjord links stabilized. ${rkPad(18)} BGP routing converged after restart.`, true),
+  rkNote("rk-fjord-decoy-2", "Net Brief 303", `Expand fjord capacity next quarter. ${rkPad(18)} Review routing policies monthly.`, true),
+
+  // rk-04 (dev): cobalt compaction
+  rkMd("rk-cobalt-head", "storage-guide-four.md", "# Basics\n\nDisk usage overview.\n\n## Cobalt Compaction\n\nCompact segments offline during low-traffic windows.\n"),
+  rkNote("rk-cobalt-decoy-1", "Storage Log 401", `Monitor cobalt disk quotas. ${rkPad(18)} Schedule compaction jobs on weekends.`, true),
+  rkNote("rk-cobalt-decoy-2", "Storage Log 402", `Migrate cobalt archives carefully. ${rkPad(18)} Tune compaction thresholds incrementally.`, true),
+  rkNote("rk-cobalt-decoy-3", "Storage Log 403", `Audit cobalt snapshots monthly. ${rkPad(18)} Verify compaction totals post-run.`, true),
+
+  // rk-05 (holdout): basalt failover
+  rkMd("rk-basalt-head", "ha-manual-five.md", "# Setup\n\nCluster overview.\n\n## Basalt Failover\n\nPromote standby replicas only after quorum checks.\n"),
+  rkMd("rk-basalt-body-phrase", "ha-memo-five.md", "# Memo\n\nTeam rehearsed basalt failover yesterday afternoon.\n", true),
+  rkNote("rk-basalt-decoy-1", "Cluster Note 501", `Inspect basalt node health. ${rkPad(18)} Plan failover windows with owners.`, true),
+  rkNote("rk-basalt-decoy-2", "Cluster Note 502", `Upgrade basalt agents gradually. ${rkPad(18)} Document failover steps clearly.`, true),
+  rkNote("rk-basalt-decoy-3", "Cluster Note 503", `Label basalt racks neatly. ${rkPad(18)} Test failover alarms weekly.`, true),
+
+  // rk-06 (holdout): obsidian snapshot
+  rkMd("rk-obsidian-head", "backup-guide-six.md", "# Policy\n\nRetention overview.\n\n## Obsidian Snapshot\n\nVerify checksums immediately after creating each archive.\n"),
+  rkNote("rk-obsidian-decoy-1", "Backup Note 601", `Provision obsidian buckets early. ${rkPad(18)} Prune snapshot histories older than ninety days.`, true),
+  rkNote("rk-obsidian-decoy-2", "Backup Note 602", `Encrypt obsidian volumes at rest. ${rkPad(18)} Copy snapshot metadata offsite.`, true),
+  rkNote("rk-obsidian-decoy-3", "Backup Note 603", `Rotate obsidian keys quarterly. ${rkPad(18)} Confirm snapshot sizes match expectations.`, true),
+
+  // ---- Group B: All words in one Markdown heading (b) vs newer scattered-body decoys ----
+  // rk-07 (dev): spruce scheduler
+  rkMd("rk-spruce-head", "worker-guide-seven.md", "# Workers\n\nQueue basics.\n\n## Scheduler Tuning for Spruce\n\nAdjust batch sizes to avoid starvation.\n"),
+  rkNote("rk-spruce-decoy-1", "Worker Log 701", `Deploy spruce binaries first. ${rkPad(18)} Review scheduler backlogs hourly.`, true),
+  rkNote("rk-spruce-decoy-2", "Worker Log 702", `Check spruce memory growth. ${rkPad(18)} Inspect scheduler retry counts.`, true),
+  rkNote("rk-spruce-decoy-3", "Worker Log 703", `Drain spruce pools smoothly. ${rkPad(18)} Pause scheduler cron triggers.`, true),
+
+  // rk-08 (dev): quartz replication
+  rkMd("rk-quartz-head", "db-guide-eight.md", "# Topology\n\nRead replicas.\n\n## Replication Notes for Quartz\n\nKeep WAL retention bounded during lag spikes.\n"),
+  rkNote("rk-quartz-decoy-1", "DB Log 801", `Monitor quartz CPU usage. ${rkPad(18)} Check replication slot sizes daily.`, true),
+  rkNote("rk-quartz-decoy-2", "DB Log 802", `Patch quartz minor releases. ${rkPad(18)} Audit replication lag alerts.`, true),
+  rkNote("rk-quartz-decoy-3", "DB Log 803", `Backup quartz schemas nightly. ${rkPad(18)} Confirm replication TLS mode.`, true),
+
+  // rk-09 (dev): alder checkpoint
+  rkMd("rk-alder-head", "engine-guide-nine.md", "# Engine\n\nDurability overview.\n\n## Checkpoint Behavior in Alder\n\nFlush dirty pages before rotating journal files.\n"),
+  rkNote("rk-alder-decoy-1", "Engine Log 901", `Inspect alder journal size. ${rkPad(18)} Review checkpoint intervals regularly.`, true),
+  rkNote("rk-alder-decoy-2", "Engine Log 902", `Track alder write latency. ${rkPad(18)} Avoid checkpoint storms at peak.`, true),
+  rkNote("rk-alder-decoy-3", "Engine Log 903", `Verify alder crash recovery. ${rkPad(18)} Log checkpoint completion durations.`, true),
+
+  // rk-10 (holdout): lichen quorum
+  rkMd("rk-lichen-head", "consensus-guide-ten.md", "# Consensus\n\nMembership basics.\n\n## Quorum Recovery for Lichen\n\nRejoin partitioned voters after verifying log terms.\n"),
+  rkNote("rk-lichen-decoy-1", "Consensus Log 1001", `Count lichen active nodes. ${rkPad(18)} Confirm quorum ratios stay healthy.`, true),
+  rkNote("rk-lichen-decoy-2", "Consensus Log 1002", `Freeze lichen schema changes. ${rkPad(18)} Document quorum tie-break rules.`, true),
+  rkNote("rk-lichen-decoy-3", "Consensus Log 1003", `Check lichen heartbeat latency. ${rkPad(18)} Alert when quorum drops low.`, true),
+
+  // ---- Group C: Phrase in text (c) vs newer scattered-words decoys ----
+  // rk-11 (dev): tundra backfill
+  rkNote("rk-tundra-phrase", "Migration Memo Eleven", "Run tundra backfill in small idempotent batches overnight to keep load predictable."),
+  rkNote("rk-tundra-decoy-1", "Migration Log 1101", `Check tundra cluster capacity. ${rkPad(18)} Defer backfill scripts until Monday.`, true),
+  rkNote("rk-tundra-decoy-2", "Migration Log 1102", `Notify tundra stakeholders early. ${rkPad(18)} Validate backfill row counts afterward.`, true),
+  rkNote("rk-tundra-decoy-3", "Migration Log 1103", `Archive tundra legacy tables. ${rkPad(18)} Pause backfill workers during deploys.`, true),
+
+  // rk-12 (dev): kelp throttling
+  rkNote("rk-kelp-phrase", "Edge Memo Twelve", "Enable kelp throttling when burst traffic exceeds steady-state limits."),
+  rkNote("rk-kelp-decoy-1", "Edge Log 1201", `Inspect kelp gateway counters. ${rkPad(18)} Review throttling thresholds monthly.`, true),
+  rkNote("rk-kelp-decoy-2", "Edge Log 1202", `Update kelp routing configs. ${rkPad(18)} Document throttling status codes.`, true),
+  rkNote("rk-kelp-decoy-3", "Edge Log 1203", `Scale kelp edge nodes. ${rkPad(18)} Measure throttling rejection rates.`, true),
+
+  // rk-13 (dev): pewter fencing
+  rkMd("rk-pewter-phrase", "safety-memo-thirteen.md", "# Safety\n\nAlways verify pewter fencing tokens before releasing stale locks.\n"),
+  rkNote("rk-pewter-decoy-1", "Safety Log 1301", `Review pewter lease timers. ${rkPad(18)} Confirm fencing tests pass cleanly.`, true),
+  rkNote("rk-pewter-decoy-2", "Safety Log 1302", `Replace pewter disk controllers. ${rkPad(18)} Audit fencing logs after outage.`, true),
+  rkNote("rk-pewter-decoy-3", "Safety Log 1303", `Label pewter power circuits. ${rkPad(18)} Keep fencing policies documented.`, true),
+
+  // rk-14 (holdout): saffron draining
+  rkNote("rk-saffron-phrase", "Release Memo Fourteen", "Wait for saffron draining to complete before stopping old worker pods."),
+  rkNote("rk-saffron-decoy-1", "Release Log 1401", `Prepare saffron rollout notes. ${rkPad(18)} Monitor draining timers carefully.`, true),
+  rkNote("rk-saffron-decoy-2", "Release Log 1402", `Verify saffron smoke tests. ${rkPad(18)} Confirm draining finishes under thirty seconds.`, true),
+  rkNote("rk-saffron-decoy-3", "Release Log 1403", `Freeze saffron feature flags. ${rkPad(18)} Log draining abort events.`, true),
+
+  // ---- Group D: Proximity within 10 words (d) vs newer far-apart decoys ----
+  // rk-15 (dev): marble leasehold
+  rkNote("rk-marble-near", "Coord Memo Fifteen", "Each marble node acquires a timed leasehold lock before writing state."),
+  rkNote("rk-marble-decoy-1", "Coord Log 1501", `Check marble health endpoints. ${rkPad(20)} Confirm leasehold expiration stays conservative.`, true),
+  rkNote("rk-marble-decoy-2", "Coord Log 1502", `Audit marble config diffs. ${rkPad(20)} Document leasehold renewal intervals.`, true),
+  rkNote("rk-marble-decoy-3", "Coord Log 1503", `Upgrade marble binaries slowly. ${rkPad(20)} Review leasehold contention graphs.`, true),
+
+  // rk-16 (dev): verdigris watchdog
+  rkNote("rk-verdigris-near", "Daemon Memo Sixteen", "The verdigris process notifies its local watchdog loop every second."),
+  rkNote("rk-verdigris-decoy-1", "Daemon Log 1601", `Inspect verdigris restart counts. ${rkPad(20)} Tune watchdog timeout budgets.`, true),
+  rkNote("rk-verdigris-decoy-2", "Daemon Log 1602", `Rotate verdigris socket logs. ${rkPad(20)} Confirm watchdog pings succeed.`, true),
+  rkNote("rk-verdigris-decoy-3", "Daemon Log 1603", `Check verdigris memory limits. ${rkPad(20)} Alert on watchdog misses.`, true),
+
+  // rk-17 (holdout): ochre tombstone
+  rkNote("rk-ochre-near", "Cleanup Memo Seventeen", "Sweep ochre partitions to purge expired tombstone records safely."),
+  rkNote("rk-ochre-decoy-1", "Cleanup Log 1701", `Track ochre disk utilization. ${rkPad(20)} Count tombstone entries nightly.`, true),
+  rkNote("rk-ochre-decoy-2", "Cleanup Log 1702", `Verify ochre archive checksums. ${rkPad(20)} Adjust tombstone retention windows.`, true),
+  rkNote("rk-ochre-decoy-3", "Cleanup Log 1703", `Rebalance ochre shard leaders. ${rkPad(20)} Compact tombstone overhead quarterly.`, true),
+
+  // rk-18 (holdout): cinnabar backoff
+  rkNote("rk-cinnabar-near", "Retry Memo Eighteen", "Apply cinnabar exponential jittered backoff when upstream returns busy."),
+  rkNote("rk-cinnabar-decoy-1", "Retry Log 1801", `Monitor cinnabar queue depths. ${rkPad(20)} Cap backoff delays at thirty seconds.`, true),
+  rkNote("rk-cinnabar-decoy-2", "Retry Log 1802", `Inspect cinnabar error codes. ${rkPad(20)} Review backoff histograms weekly.`, true),
+  rkNote("rk-cinnabar-decoy-3", "Retry Log 1803", `Freeze cinnabar client builds. ${rkPad(20)} Test backoff under simulated loss.`, true),
+
+  // ---- Group E: Markdown heading traps (fenced code block & YAML front matter) ----
+  // rk-19 (dev): birch heartbeat (trap: # inside ``` code block)
+  rkMd("rk-birch-real", "real-birch-doc.md", "# Service Notes\n\nBackground details.\n\n## Birch Heartbeat\n\nSend liveness checks every five seconds.\n"),
+  rkMd(
+    "rk-birch-fence-trap",
+    "example-birch-trap.md",
+    `# Code Snippet\n\n\`\`\`markdown\n# Birch Heartbeat\n\`\`\`\n\nSeparate note mentioning birch here. ${rkPad(18)} Another paragraph discussing heartbeat intervals.\n`,
+    true,
+  ),
+  rkNote("rk-birch-decoy", "Birch Misc Note", `Check birch uptime. ${rkPad(18)} Log heartbeat misses.`, true),
+
+  // rk-20 (holdout): slate watermark (trap: # inside YAML front matter)
+  rkMd("rk-slate-real", "real-slate-doc.md", "# Overview\n\nGeneral design.\n\n## Slate Watermark\n\nAdvance watermark only after durable commit.\n"),
+  rkMd(
+    "rk-slate-fm-trap",
+    "example-slate-trap.md",
+    `---\n# Slate Watermark\ntitle: Draft Note\n---\n\nParagraph mentioning slate storage. ${rkPad(18)} Later section covering watermark progression.\n`,
+    true,
+  ),
+
+  // ---- Group F: Recency-tie cases where newest in the SAME band SHOULD win ----
+  // rk-21 (dev): thistle cadence (both band a)
+  rkMd("rk-thistle-old", "thistle-cadence-v1.md", "## Thistle Cadence\n\nOlder guide repeating thistle cadence and thistle cadence details thoroughly.\n"),
+  rkMd("rk-thistle-new", "thistle-cadence-v2.md", "## Thistle Cadence\n\nUpdated schedule for weekly reviews.\n", true),
+
+  // rk-22 (dev): sorrel dispatch (both band a)
+  rkMd("rk-sorrel-old", "sorrel-dispatch-v1.md", "## Sorrel Dispatch\n\nOlder runbook repeating sorrel dispatch and sorrel dispatch examples.\n"),
+  rkMd("rk-sorrel-new", "sorrel-dispatch-v2.md", "## Sorrel Dispatch\n\nRevised handoff guide.\n", true),
+
+  // rk-23 (dev): juniper ballast (both band c)
+  rkNote("rk-juniper-old", "Juniper Note Old", "Legacy notes discussing juniper ballast, juniper ballast checks, and juniper ballast ratios."),
+  rkNote("rk-juniper-new", "Juniper Note New", "Updated specification for juniper ballast adjustments.", true),
+
+  // rk-24 (holdout): yarrow siphon (both band c)
+  rkNote("rk-yarrow-old", "Yarrow Note Old", "Legacy guide repeating yarrow siphon, yarrow siphon sizing, and yarrow siphon maintenance."),
+  rkNote("rk-yarrow-new", "Yarrow Note New", "Revised design for yarrow siphon flow rates.", true),
+];
+
+/** Hidden Markdown atoms added briefly by `ranking_hidden_invariance` (SR12/SR16). */
+export const RANKING_HIDDEN_PROBE_ATOMS: readonly CorpusAtomSpec[] = [
+  {
+    slug: "rk-hid-rbac-lantern",
+    folder: ["private-other"],
+    name: "hidden-lantern.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_rbac",
+    contentType: "text/markdown",
+    fileText: "# Lantern Telemetry\n\nHidden RBAC heading matching lantern telemetry.",
+  },
+  {
+    slug: "rk-hid-parent-prism",
+    folder: ["blocked-parent"],
+    name: "hidden-prism.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_parent",
+    contentType: "text/markdown",
+    fileText: "# Prism Calibration\n\nHidden blocked-parent heading matching prism calibration.",
+  },
+  {
+    slug: "rk-hid-rbac-spruce",
+    folder: ["private-other"],
+    name: "hidden-spruce.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_rbac",
+    contentType: "text/markdown",
+    fileText: "# Spruce Scheduler\n\nHidden RBAC heading matching spruce scheduler.",
+  },
+  {
+    slug: "rk-hid-rbac-tundra",
+    folder: ["private-other"],
+    name: "hidden-tundra.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_rbac",
+    contentType: "text/markdown",
+    fileText: "# Tundra Backfill\n\nHidden RBAC heading matching tundra backfill.",
+  },
+];
 
 /** Canary for a nested `eval.note` grandchild inside `sign-in` (exercises `atom_text` + descendant W14). */
 export const SECRET_TEXT_NESTED_CANARY = "CANARYSEC_TEXT_NESTED_7419";

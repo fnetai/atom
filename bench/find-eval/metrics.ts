@@ -61,7 +61,11 @@ export function ndcgAtK(ranked: readonly string[], relevance: Readonly<Record<st
   return idcg === 0 ? 0 : dcg / idcg;
 }
 
-function summarize(slice: SliceMetrics["slice"], blocking: boolean, items: readonly QueryOutcome[]): SliceMetrics {
+export function summarizeSlice(
+  slice: SliceMetrics["slice"],
+  blocking: boolean,
+  items: readonly QueryOutcome[],
+): SliceMetrics {
   const n = items.length;
   if (n === 0) {
     return { slice, blocking, queries: 0, recall5: 0, recall10: 0, mrr10: 0, ndcg10: 0, p50Ms: 0, p99Ms: 0 };
@@ -84,6 +88,8 @@ function summarize(slice: SliceMetrics["slice"], blocking: boolean, items: reado
 /** Aggregates per-query outcomes into blocking English slices + non-blocking multilingual summary. */
 export function aggregateMetrics(outcomes: readonly QueryOutcome[]): {
   english: { overall: SliceMetrics; slices: SliceMetrics[] };
+  rankingDev: SliceMetrics;
+  rankingHoldout: SliceMetrics;
   multilingual: SliceMetrics;
 } {
   const bySlice = new Map<EvalSlice, QueryOutcome[]>();
@@ -96,15 +102,18 @@ export function aggregateMetrics(outcomes: readonly QueryOutcome[]): {
     list.push(outcome);
   }
 
-  const slices = PRIMARY_SLICES.map(slice => summarize(slice, true, bySlice.get(slice) ?? []));
+  const slices = PRIMARY_SLICES.map(slice => summarizeSlice(slice, true, bySlice.get(slice) ?? []));
   const englishAll = outcomes.filter(o => o.blocking);
   const multiAll = outcomes.filter(o => NON_BLOCKING_SLICES.includes(o.slice));
+  const rankingAll = bySlice.get("ranking") ?? [];
 
   return {
     english: {
-      overall: summarize("overall_english", true, englishAll),
+      overall: summarizeSlice("overall_english", true, englishAll),
       slices,
     },
-    multilingual: summarize("overall_multilingual", false, multiAll),
+    rankingDev: summarizeSlice("ranking_dev", true, rankingAll.filter(o => o.holdout !== true)),
+    rankingHoldout: summarizeSlice("ranking_holdout", true, rankingAll.filter(o => o.holdout === true)),
+    multilingual: summarizeSlice("overall_multilingual", false, multiAll),
   };
 }
