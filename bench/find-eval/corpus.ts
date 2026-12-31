@@ -655,6 +655,8 @@ export function buildCorpus(): CorpusAtomSpec[] {
 
   atoms.push(...FILE_ATOMS);
   atoms.push(...RANKING_ATOMS);
+  atoms.push(...TYPO_HOLDOUT_ATOMS);
+  atoms.push(...STEMMING_HOLDOUT_ATOMS);
   atoms.push(...MULTILINGUAL_ATOMS);
   atoms.push(...HIDDEN_CANARY_ATOMS);
   return atoms;
@@ -843,6 +845,30 @@ const RANKING_ATOMS: readonly CorpusAtomSpec[] = [
   // rk-24 (holdout): yarrow siphon (both band c)
   rkNote("rk-yarrow-old", "Yarrow Note Old", "Legacy guide repeating yarrow siphon, yarrow siphon sizing, and yarrow siphon maintenance."),
   rkNote("rk-yarrow-new", "Yarrow Note New", "Revised design for yarrow siphon flow rates.", true),
+];
+
+/** Frozen E1 holdout atoms for multi-word 1-edit name typos (distinct vocabulary). */
+export const TYPO_HOLDOUT_ATOMS: readonly CorpusAtomSpec[] = [
+  rkNote("th-harbor-schedule", "Harbor Schedule Guide", "Dock arrival windows and berth assignments for winter vessels."),
+  rkNote("th-glacier-inventory", "Glacier Inventory Log", "Annual count of glacial survey poles and field thermometers."),
+  rkNote("th-meadow-calendar", "Meadow Calendar Notes", "Seasonal mowing dates and wildflower seeding windows."),
+  rkNote("th-canyon-bridge", "Canyon Bridge Map", "Pedestrian crossing markers along the eastern ridge trail."),
+  rkNote("th-cedar-workshop", "Cedar Workshop Plan", "Bench layout and dust extraction ducts for woodworking."),
+  rkNote("th-velvet-compass", "Velvet Compass Manual", "Magnetic declination offsets for northern backcountry trips."),
+  rkNote("th-go-compression", "Go Compression Spec", "Streaming deflate buffers and frame header flags for RPC payloads."),
+  rkNote("th-ops-playbook", "Ops Playbook Guide", "On-call handoff steps for overnight infrastructure shifts."),
+];
+
+/** Frozen E2 holdout atoms for English word-form matching (distinct vocabulary). */
+export const STEMMING_HOLDOUT_ATOMS: readonly CorpusAtomSpec[] = [
+  rkNote("sh-archive", "Cold Vault Ledger", "We archive older quarterly ledgers into immutable bundles; those archives remain verifiable offline."),
+  rkNote("sh-provision", "Baremetal Host Setup", "Terraform handles provisioning for edge nodes that are provisioned from golden disk images."),
+  rkNote("sh-recovery", "Disaster Playbook", "Practicing cold recovery quarterly confirms our failover drills restore state cleanly."),
+  rkNote("sh-reconcile", "Billing Ledger Sync", "Nightly jobs reconcile invoice totals and flag reconciliation discrepancies before morning."),
+  rkNote("sh-index", "Document Catalog Note", "Newly uploaded files are indexed immediately; secondary indexes rebuild in the background."),
+  rkNote("sh-consolidate", "Warehouse Consolidation", "Regional depots consolidate pallet shipments into consolidated overnight freight."),
+  rkNote("sh-cache", "Edge Response Store", "Static assets stay cached at edge pops with bounded TTLs and explicit purge keys."),
+  rkNote("sh-forecast", "Capacity Outlook Memo", "Quarterly capacity forecasts account for forecasted seasonal demand spikes."),
 ];
 
 /** Hidden Markdown atoms added briefly by `ranking_hidden_invariance` (SR12/SR16). */

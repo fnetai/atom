@@ -77,7 +77,10 @@ import {
   MATCHES_MOST,
   matchInName,
   matchNearInName,
+  matchNearMultiWordInName,
+  multiWordNearPlan,
   NAME_TIERS,
+  nearMultiWordIn,
   nearPiecesOf,
   nearWordIn,
   parseStrictIsoTimestamp,
@@ -792,7 +795,7 @@ export function buildPgPlacesQuerySql(opts: {
   includeNames: boolean;
   accented: boolean;
   qComp: string;
-  nearPieces?: readonly [string, string, string] | null;
+  nearPieces?: readonly string[] | null;
   includeText: boolean;
   tsQuery: string;
 }): { sql: string; params: unknown[] } {
@@ -804,21 +807,19 @@ export function buildPgPlacesQuerySql(opts: {
   }
   const branches: string[] = [];
   if (opts.includeNames) {
-    if (opts.nearPieces) {
-      const [p1, p2, p3] = opts.nearPieces;
+    if (opts.nearPieces && opts.nearPieces.length > 0) {
+      const checks: string[] = [];
       if (opts.accented) {
-        params.push(opts.qComp, p1, p2, p3);
-        const qIdx = params.length - 3;
-        branches.push(
-          `SELECT p.id FROM places p CROSS JOIN LATERAL (SELECT 1 FROM name_text n WHERE n.id = p.id AND (strpos(n.name, $${qIdx}) > 0 OR strpos(n.plain, $${qIdx + 1}) > 0 OR strpos(n.plain, $${qIdx + 2}) > 0 OR strpos(n.plain, $${qIdx + 3}) > 0) LIMIT 1) h`,
-        );
-      } else {
-        params.push(p1, p2, p3);
-        const pIdx = params.length - 2;
-        branches.push(
-          `SELECT p.id FROM places p CROSS JOIN LATERAL (SELECT 1 FROM name_text n WHERE n.id = p.id AND (strpos(n.plain, $${pIdx}) > 0 OR strpos(n.plain, $${pIdx + 1}) > 0 OR strpos(n.plain, $${pIdx + 2}) > 0) LIMIT 1) h`,
-        );
+        params.push(opts.qComp);
+        checks.push(`strpos(n.name, $${params.length}) > 0`);
       }
+      for (const piece of opts.nearPieces) {
+        params.push(piece);
+        checks.push(`strpos(n.plain, $${params.length}) > 0`);
+      }
+      branches.push(
+        `SELECT p.id FROM places p CROSS JOIN LATERAL (SELECT 1 FROM name_text n WHERE n.id = p.id AND (${checks.join(" OR ")}) LIMIT 1) h`,
+      );
     } else {
       params.push(opts.qComp);
       const col = opts.accented ? "name" : "plain";
@@ -5024,6 +5025,7 @@ export class PostgresKernel implements Kernel {
       qCompLen >= NEAR_QUERY_MIN &&
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
+    const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
@@ -5252,13 +5254,14 @@ export class PostgresKernel implements Kernel {
         }
       }
 
-      if (nearEligible && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-        const qNearChars = [...strippedQ];
-        if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+      if ((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+        const qNearChars = nearEligible ? [...strippedQ] : [];
+        if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
           const these: (Place & { updated_at: string })[] = [];
           for (const row of candidates) {
             if (taken.has(row.id)) continue;
-            if (!nearWordIn(strip(row.name), qNearChars)) continue;
+            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
+            if (!ok) continue;
             these.push(row);
           }
           these.sort(compareNameTier);
@@ -5283,7 +5286,9 @@ export class PostgresKernel implements Kernel {
               hit.found === "name"
                 ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
                 : hit.found === "near"
-                  ? matchNearInName(hit.place.name, qNearChars)
+                  ? multiNear !== null
+                    ? matchNearMultiWordInName(hit.place.name, multiNear)
+                    : matchNearInName(hit.place.name, qNearChars)
                   : (hit.matched ?? []),
           });
         }
@@ -5341,8 +5346,12 @@ export class PostgresKernel implements Kernel {
       ...normalizePlace(r),
       updated_at: r.updated_at,
     });
-    const nearPieces = nearEligible ? nearPiecesOf(strippedQ) : null;
-    const delKeys = nearPieces !== null ? delKeysOfWord(strippedQ) : [];
+    const nearPieces: readonly string[] | null = nearEligible
+      ? nearPiecesOf(strippedQ)
+      : multiNear !== null
+        ? multiNear.pgPieces
+        : null;
+    const delKeys = nearEligible && nearPieces !== null ? delKeysOfWord(strippedQ) : multiNear !== null ? multiNear.delKeys : [];
 
     if (!everywhere && size <= placesCap) {
       const includeNames = within !== "text";
@@ -5590,9 +5599,9 @@ export class PostgresKernel implements Kernel {
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
     }
 
-    // 3. SR2 + SR3 + CL4: matches-leading near tier (one-edit Damerau-Levenshtein via `name_del`).
+    // 3. SR2 + SR3 + CL4: matches-leading near tier (one-edit Damerau-Levenshtein via `name_del`, single- or multi-word).
     if (delKeys.length > 0 && going()) {
-      const qNearChars = [...strippedQ];
+      const qNearChars = nearEligible ? [...strippedQ] : [];
       const these: (Place & { updated_at: string })[] = [];
       for (const delKey of delKeys) {
         let afterId = "";
@@ -5601,8 +5610,10 @@ export class PostgresKernel implements Kernel {
           last => {
             afterId = last.cid!;
           },
-          async row =>
-            nearWordIn(strip(row.name), qNearChars) && (await takeFiltered(row, these)),
+          async row => {
+            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
+            return ok && (await takeFiltered(row, these));
+          },
         );
         if (visibleStopped || workCapHit) break;
       }
@@ -5627,7 +5638,9 @@ export class PostgresKernel implements Kernel {
             hit.found === "name"
               ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
               : hit.found === "near"
-                ? matchNearInName(hit.place.name, qNearChars)
+                ? multiNear !== null
+                  ? matchNearMultiWordInName(hit.place.name, multiNear)
+                  : matchNearInName(hit.place.name, qNearChars)
                 : (hit.matched ?? []),
         });
       }

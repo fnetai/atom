@@ -122,7 +122,10 @@ import {
   MATCHES_MOST,
   matchInName,
   matchNearInName,
+  matchNearMultiWordInName,
+  multiWordNearPlan,
   NAME_TIERS,
+  nearMultiWordIn,
   nearWordIn,
   parseStrictIsoTimestamp,
   PLACES_MOST,
@@ -3496,6 +3499,7 @@ export class SqliteKernel implements Kernel {
       qCompLen >= NEAR_QUERY_MIN &&
       qCompLen <= NEAR_QUERY_MAX &&
       ![...qComp].some(ch => WORD_BREAKS.has(ch));
+    const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
 
     type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
     const found: Hit[] = [];
@@ -3732,14 +3736,15 @@ export class SqliteKernel implements Kernel {
         }
       }
 
-      if (nearEligible && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-        const qNearChars = [...strippedQ];
-        if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+      if ((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
+        const qNearChars = nearEligible ? [...strippedQ] : [];
+        if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
           const these: (Place & { updated_at: string })[] = [];
           for (const row of candidates) {
             if (taken.has(row.id)) continue;
             if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-            if (!nearWordIn(strip(row.name), qNearChars)) continue;
+            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
+            if (!ok) continue;
             taken.add(row.id);
             these.push(row);
           }
@@ -3763,7 +3768,9 @@ export class SqliteKernel implements Kernel {
           hit.found === "name"
             ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
             : hit.found === "near"
-              ? matchNearInName(hit.place.name, qNearChars)
+              ? multiNear !== null
+                ? matchNearMultiWordInName(hit.place.name, multiNear)
+                : matchNearInName(hit.place.name, qNearChars)
               : (hit.matched ?? []),
       }));
       return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost };
@@ -3994,15 +4001,17 @@ export class SqliteKernel implements Kernel {
       for (const row of orderedText) found.push({ place: row, found: "text", matched: [] });
     }
 
-    // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars), after name and text.
-    if (nearEligible && going()) {
-      const qNearChars = [...strippedQ];
-      if (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX) {
+    // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars, or 1 edited word in a 2..8 word query), after name and text.
+    if ((nearEligible || multiNear !== null) && going()) {
+      const qNearChars = nearEligible ? [...strippedQ] : [];
+      if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
+        const delKeys = multiNear !== null ? multiNear.delKeys : delKeysOfWord(strippedQ);
         const these: PlaceSeenRow[] = [];
-        for (const delKey of delKeysOfWord(strippedQ)) {
-          await run(sqliteSearchSql.near(delKey), async row =>
-            nearWordIn(strip(row.name), qNearChars) && (await takeFiltered(row, these)),
-          );
+        for (const delKey of delKeys) {
+          await run(sqliteSearchSql.near(delKey), async row => {
+            const ok = multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars);
+            return ok && (await takeFiltered(row, these));
+          });
           if (visibleStopped || workCapHit) break;
         }
         these.sort(compareNameTier);
@@ -4018,7 +4027,9 @@ export class SqliteKernel implements Kernel {
         hit.found === "name"
           ? matchInName(hit.place.name, qComp, !accented, hit.tier!)
           : hit.found === "near"
-            ? matchNearInName(hit.place.name, qNearChars)
+            ? multiNear !== null
+              ? matchNearMultiWordInName(hit.place.name, multiNear)
+              : matchNearInName(hit.place.name, qNearChars)
             : (hit.matched ?? []),
     }));
     return { atoms, more: found.length > most || visibleStopped || workCapHit };

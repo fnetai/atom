@@ -190,6 +190,26 @@ export const EVAL_QUERIES: readonly EvalQuerySpec[] = [
   { id: "rk-23", slice: "ranking", q: "juniper ballast", in: "text", relevance: { "rk-juniper-new": 2, "rk-juniper-old": 1 }, blocking: true, holdout: false },
   { id: "rk-24", slice: "ranking", q: "yarrow siphon", in: "text", relevance: { "rk-yarrow-new": 2, "rk-yarrow-old": 1 }, blocking: true, holdout: true },
 
+  // ---- typo_holdout (8: frozen E1 multi-word 1-edit name typos) ----
+  { id: "th-01", slice: "typo_holdout", q: "harbor scheudle", in: "all", relevance: { "th-harbor-schedule": 2 }, blocking: true, holdout: true },
+  { id: "th-02", slice: "typo_holdout", q: "glacier inventry", in: "all", relevance: { "th-glacier-inventory": 2 }, blocking: true, holdout: true },
+  { id: "th-03", slice: "typo_holdout", q: "meadow calender", in: "all", relevance: { "th-meadow-calendar": 2 }, blocking: true, holdout: true },
+  { id: "th-04", slice: "typo_holdout", q: "canyon brige", in: "all", relevance: { "th-canyon-bridge": 2 }, blocking: true, holdout: true },
+  { id: "th-05", slice: "typo_holdout", q: "cedar workshpp", in: "all", relevance: { "th-cedar-workshop": 2 }, blocking: true, holdout: true },
+  { id: "th-06", slice: "typo_holdout", q: "velvet compss", in: "all", relevance: { "th-velvet-compass": 2 }, blocking: true, holdout: true },
+  { id: "th-07", slice: "typo_holdout", q: "go compresion", in: "all", relevance: { "th-go-compression": 2 }, blocking: true, holdout: true },
+  { id: "th-08", slice: "typo_holdout", q: "ops playbok guide", in: "all", relevance: { "th-ops-playbook": 2 }, blocking: true, holdout: true },
+
+  // ---- stemming_holdout (8: frozen E2 English word-form matching) ----
+  { id: "sh-01", slice: "stemming_holdout", q: "archiving", in: "text", relevance: { "sh-archive": 2 }, blocking: true, holdout: true },
+  { id: "sh-02", slice: "stemming_holdout", q: "provisions", in: "text", relevance: { "sh-provision": 2 }, blocking: true, holdout: true },
+  { id: "sh-03", slice: "stemming_holdout", q: "recoveries", in: "text", relevance: { "sh-recovery": 2 }, blocking: true, holdout: true },
+  { id: "sh-04", slice: "stemming_holdout", q: "reconciled", in: "text", relevance: { "sh-reconcile": 2 }, blocking: true, holdout: true },
+  { id: "sh-05", slice: "stemming_holdout", q: "indexing", in: "text", relevance: { "sh-index": 2 }, blocking: true, holdout: true },
+  { id: "sh-06", slice: "stemming_holdout", q: "consolidating", in: "text", relevance: { "sh-consolidate": 2 }, blocking: true, holdout: true },
+  { id: "sh-07", slice: "stemming_holdout", q: "caching", in: "text", relevance: { "sh-cache": 2 }, blocking: true, holdout: true },
+  { id: "sh-08", slice: "stemming_holdout", q: "forecasting", in: "text", relevance: { "sh-forecast": 2 }, blocking: true, holdout: true },
+
   // ---- multilingual smoke slice (16, NON-BLOCKING regression check for SC9/SR1) ----
   { id: "ml-01", slice: "multilingual", q: "isik", in: "names", relevance: { "ml-tr-isik": 2 }, blocking: false },
   { id: "ml-02", slice: "multilingual", q: "IŞIK", in: "names", relevance: { "ml-tr-isik": 2 }, blocking: false },

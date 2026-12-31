@@ -90,6 +90,8 @@ export function aggregateMetrics(outcomes: readonly QueryOutcome[]): {
   english: { overall: SliceMetrics; slices: SliceMetrics[] };
   rankingDev: SliceMetrics;
   rankingHoldout: SliceMetrics;
+  typoHoldout: SliceMetrics;
+  stemmingHoldout: SliceMetrics;
   multilingual: SliceMetrics;
 } {
   const bySlice = new Map<EvalSlice, QueryOutcome[]>();
@@ -103,7 +105,7 @@ export function aggregateMetrics(outcomes: readonly QueryOutcome[]): {
   }
 
   const slices = PRIMARY_SLICES.map(slice => summarizeSlice(slice, true, bySlice.get(slice) ?? []));
-  const englishAll = outcomes.filter(o => o.blocking);
+  const englishAll = outcomes.filter(o => o.blocking && PRIMARY_SLICES.includes(o.slice));
   const multiAll = outcomes.filter(o => NON_BLOCKING_SLICES.includes(o.slice));
   const rankingAll = bySlice.get("ranking") ?? [];
 
@@ -114,6 +116,8 @@ export function aggregateMetrics(outcomes: readonly QueryOutcome[]): {
     },
     rankingDev: summarizeSlice("ranking_dev", true, rankingAll.filter(o => o.holdout !== true)),
     rankingHoldout: summarizeSlice("ranking_holdout", true, rankingAll.filter(o => o.holdout === true)),
+    typoHoldout: summarizeSlice("typo_holdout", true, bySlice.get("typo_holdout") ?? []),
+    stemmingHoldout: summarizeSlice("stemming_holdout", true, bySlice.get("stemming_holdout") ?? []),
     multilingual: summarizeSlice("overall_multilingual", false, multiAll),
   };
 }
