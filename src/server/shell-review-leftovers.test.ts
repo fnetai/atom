@@ -704,7 +704,7 @@ if (chrome !== null) {
       }
     }, 60_000);
 
-    test("UX4: pressing Enter on Tiles in the waiting bar switches once and keeps focus after swap", async () => {
+    test("UX4: Enter on Tiles in the waiting bar works before or right after the swap, once, keeping focus", async () => {
       const p = await openChrome(chrome);
       try {
         await p.send("Network.enable");
@@ -714,6 +714,7 @@ if (chrome !== null) {
         await signIn(p);
         await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
 
+        // 1. Enter pressed while the waiting bar is still mounted.
         proxy.setHoldChildren(true);
         proxy.setHoldViewChunk("list");
         await p.go(`${proxy.origin}/atoms`);
@@ -734,6 +735,37 @@ if (chrome !== null) {
         expect(proxy.prefsPutCount()).toBe(1);
         await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="tiles"]')`, {
           label: "Enter on Tiles in waiting bar switched once and kept focus",
+        });
+
+        // 2. Focus on Tiles in the waiting bar, then the bar swaps, then Enter arrives (must not be lost on body).
+        await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
+        proxy.setHoldChildren(true);
+        proxy.setHoldViewChunk("list");
+        await p.go(`${proxy.origin}/atoms`);
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") !== null && Boolean(document.querySelector('.segmented-btn[data-view="tiles"]'))`)).toBe(true);
+        await waitFor(() => proxy.childrenHeld() >= 1, "children held for post-swap Enter");
+        await waitFor(() => proxy.viewChunksHeld() >= 1, "list chunk held for post-swap Enter");
+
+        proxy.resetPrefsPuts();
+        await p.evaluate(`(() => {
+          const btn = document.querySelector('.segmented-btn[data-view="tiles"]');
+          window.__oldEnterBtn = btn;
+          btn.focus();
+        })()`);
+        proxy.releaseViewChunk();
+        expect(await p.until(`document.querySelector(".main .atoms-view-waiting") === null`)).toBe(true);
+        expect(await p.evaluate<boolean>(`window.__oldEnterBtn?.isConnected === false`)).toBe(true);
+
+        await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+        expect(await p.until(`document.querySelector('.segmented-btn[data-view="tiles"].active') !== null`)).toBe(true);
+
+        proxy.releaseChildren();
+        expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(r => r.textContent?.includes("Alpha.txt"))`)).toBe(true);
+        await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        expect(proxy.prefsPutCount()).toBe(1);
+        await expectFocus(p, `document.activeElement === document.querySelector('.segmented-btn[data-view="tiles"]')`, {
+          label: "Enter right after waiting-bar swap switched once and kept focus",
         });
         await apiReq("PUT", "/api/v1/me/prefs", { atoms_view: "list" });
       } finally {
