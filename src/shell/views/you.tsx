@@ -15,10 +15,10 @@ import {
   myAgentsError,
   myAgentsList,
   myAgentsSeq,
-  signOutIfSessionEnded,
   type AgentSummary,
   type CreatedAgentResult,
 } from "../agents-data";
+import { signOutIfSessionEnded } from "../session-end";
 import { NETWORK_FAILED } from "../common-words";
 import { isFolder } from "../kinds";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";

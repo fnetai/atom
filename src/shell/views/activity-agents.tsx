@@ -27,7 +27,8 @@ import {
   changeVerb,
   heldOutcomeLabel,
 } from "../agent-words";
-import { bumpAgentsChanged, putBackAgentChange, signOutIfSessionEnded, stopAnyAgentAsAdmin, stopMyAgent } from "../agents-data";
+import { bumpAgentsChanged, putBackAgentChange, stopAnyAgentAsAdmin, stopMyAgent } from "../agents-data";
+import { signOutIfSessionEnded } from "../session-end";
 import { loadAsks } from "../asks";
 import { personLabelOf } from "../changed-by";
 import { scheduleRefresh } from "../live";

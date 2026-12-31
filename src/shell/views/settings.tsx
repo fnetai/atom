@@ -7,14 +7,15 @@ import { visibleChars } from "../../shared/shown";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS } from "../agent-words";
-import { signOutIfSessionEnded } from "../agents-data";
+import { signOutIfSessionEnded } from "../session-end";
 import { chosenApp, me, notice, settingsEntry, type SettingsEntryId } from "../state";
 import { Banner, Button, Section, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { Toggle } from "../ui/form-controls";
 import { AppIcon, BellIcon, KeyIcon, StorageIcon, UpdateIcon } from "../ui/icons";
 import { sideBar } from "../ui/layout";
-import { FRESHNESS_NOTICE_TEXT, retrySystemUpdate, UpdateSheet, useSystemUpdateState } from "../update-data";
+import { FRESHNESS_NOTICE_TEXT, retrySystemUpdate, useSystemUpdateState } from "../update-data";
+import { useUpdateSheetOpener } from "./update-sheet-load";
 import { locale } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
@@ -221,7 +222,7 @@ export function Settings() {
   const mountedRef = useRef(true);
 
   const updateState = useSystemUpdateState(true);
-  const [updating, setUpdating] = useState(false);
+  const updateSheet = useUpdateSheetOpener(selected);
 
   const [notifState, setNotifState] = useState<LoadState<NotificationStatus>>({ status: "loading", data: null });
   const [notifBusy, setNotifBusy] = useState(false);
@@ -528,11 +529,18 @@ export function Settings() {
                 </p>
                 {upd.available.changes.trim() !== "" ? <p class="settings-changes">{upd.available.changes}</p> : null}
                 {upd.managed === "homebrew" || upd.can_update ? (
-                  <div class="ld-actions">
-                    <Button kind={upd.managed === "homebrew" ? "plain" : "primary"} onClick={() => setUpdating(true)}>
-                      {upd.managed === "homebrew" ? "What’s new" : "Update"}
-                    </Button>
-                  </div>
+                  <>
+                    <div class="ld-actions">
+                      <Button kind={upd.managed === "homebrew" ? "plain" : "primary"} busy={updateSheet.loading} onClick={updateSheet.open}>
+                        {upd.managed === "homebrew" ? "What’s new" : "Update"}
+                      </Button>
+                    </div>
+                    {updateSheet.error !== null ? (
+                      <div ref={updateSheet.bannerRef}>
+                        <Banner tone="failure">{updateSheet.error}</Banner>
+                      </div>
+                    ) : null}
+                  </>
                 ) : (
                   <p class="ld-note">This avioos is updated where it is hosted.</p>
                 )}
@@ -820,12 +828,12 @@ export function Settings() {
           onConfirm={() => removeKey(removingKey.id)}
         />
       ) : null}
-      {updating && upd?.available ? (
-        <UpdateSheet
+      {updateSheet.Sheet !== null && upd?.available ? (
+        <updateSheet.Sheet
           available={upd.available}
           notice={upd.notice}
           managed={upd.managed}
-          onClose={() => setUpdating(false)}
+          onClose={updateSheet.close}
         />
       ) : null}
     </>

@@ -20,10 +20,10 @@ import {
   myAgentsSeq,
   removeMyAgent,
   removeMyAgentKey,
-  signOutIfSessionEnded,
   stopMyAgent,
   type AgentDetail as AgentDetailData,
 } from "../agents-data";
+import { signOutIfSessionEnded } from "../session-end";
 import { canApplyLateFocus } from "../late-focus";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { me, notice, pendingFocusListDetail, youAgent, youAgentTitle } from "../state";
