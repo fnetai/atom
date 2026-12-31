@@ -331,7 +331,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 
 | Step | Scope | Note |
 | --- | --- | --- |
-| **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Starts right after partial word fallback lands on `main` |
+| **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Implemented in `src/kernel/search/` (5 SQLite + 5 PostgreSQL modules) |
 | **b** | Design & rules: this updated `plan/find-anything.md`, new `contract/the-meaning-and-relations.md` (designed, not built), and aligned cross-references in sibling docs | Docs only; reviewed by roles before code |
 | **c** | `#![no_std]` zero-dependency Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), Linux/musl proof, CI builds, macOS signed sibling, TS parity tests | Packaging & signing in a follow-up PR |
 | **d** | Text link parsing (`[[Name]]` + Markdown links), remove `doc.links[].target_id` rewriting in `src/server/types/fields.ts:83-91`, Format 17 `atom.text_by` + `atom_edge` (`(from_id, kind, anchor_key, to_id)`) + `atom_link_pending` + `link_wake`, Bin outgoing/incoming anchors, `ST8` `links`, `SR5`-style sweep, backlinks, bounded BFS `related`, Info sections | First graph PR; works without a model |

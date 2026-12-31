@@ -14,15 +14,18 @@ import { AtomError, type Atom, type Id, type Model } from "../../contract/model"
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
-import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
+import { asModel, Kernel, SqliteKernel } from "./kernel";
 import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, pgTsSlotQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
 import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
-import { backfillSortKeysPg, buildPgPartialPlacesQuerySql, buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST, pgSearchSql } from "./postgres";
-import { nearPiecesOf, withSearchBounds, withSearchWorkCounter } from "./search-rank";
+import { backfillSortKeysPg } from "./postgres";
+import { pgSearchSql } from "./search/postgres";
+import { buildPgPartialPlacesQuerySql } from "./search/postgres-partial";
+import { buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST } from "./search/postgres-places";
+import { FIND_READS, MATCHES_MOST, nearPiecesOf, ROOTS_MATCHES_MOST, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { FORMAT } from "./store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));

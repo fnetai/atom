@@ -39,6 +39,56 @@ export const FILTERED_OUT_MOST = 5_000;
 export const RANK_DOCS_MOST = 100;
 /** SR11, SR16: maximum total serialized `atom.doc` UTF-8 bytes read for text ranking per search (shared across both parts of `first_in`). */
 export const RANK_BYTES_MOST = 2 * 1024 * 1024;
+/** SC8, SC9, SR11: search input and per-search result/read limits shared by SQLite and PostgreSQL kernels. */
+export const FIND_TEXT_MOST = 100;
+export const FIND_LIMIT = 20;
+export const FIND_LIMIT_MOST = 50;
+export const FIND_READS = 1000;
+
+/** SC9, SR1: keys of a name: separator-normalized folded (word 0, 1) and accent-stripped (word 2, 3), plus raw key when starting with a separator. */
+export function nameIndexKeysOf(name: string): [number, string][] {
+  const add = (base: number, key: string, out: [number, string][]) => {
+    const norm = normalizeNameSep(key);
+    out.push([base, norm]);
+    const chars = [...norm];
+    for (let i = 1; i < chars.length; i++) {
+      if (chars[i - 1] === " " && chars[i] !== " ") out.push([base + 1, chars.slice(i).join("")]);
+    }
+    if (key.length > 0 && WORD_BREAKS.has(key[0]!) && key !== norm) {
+      out.push([base, key]);
+    }
+  };
+  const keys: [number, string][] = [];
+  add(0, fold(name), keys);
+  add(2, strip(name), keys);
+  return keys;
+}
+
+/** SR6, SR16: candidate tracked during zero-hit partial fallback on the places road. */
+export interface PartialCandidate<R extends { id: string; updated_at: string }> {
+  row: R;
+  own: boolean;
+  nameMask: number;
+  textMask: number;
+  knownWords: number;
+  nameHits: number;
+  hitViaText: boolean;
+}
+
+/** SR6, SR16: deterministic pre-read ordering of partial fallback candidates across SQLite and PostgreSQL. */
+export function comparePartialCandidate<R extends { id: string; updated_at: string }>(
+  a: PartialCandidate<R>,
+  b: PartialCandidate<R>,
+): number {
+  return (
+    b.knownWords - a.knownWords ||
+    (a.own ? 0 : 1) - (b.own ? 0 : 1) ||
+    b.nameHits - a.nameHits ||
+    (b.hitViaText ? 1 : 0) - (a.hitViaText ? 1 : 0) ||
+    (a.row.updated_at < b.row.updated_at ? 1 : a.row.updated_at > b.row.updated_at ? -1 : 0) ||
+    (a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0)
+  );
+}
 
 /** SR16: caller-safe local text ranking bands (lower is better; 5 = stale/unswept). */
 export type TextBand = 0 | 1 | 2 | 3 | 4 | 5;

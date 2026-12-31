@@ -53,6 +53,8 @@ queries:
   - "input.invalid inside kernel.reading"
   - "kernel.close"
   - "src/kernel/kernel.ts"
+  - "src/kernel/search/sqlite.ts"
+  - "src/kernel/search/postgres.ts"
   - "src/kernel/store.ts"
   - "src/kernel/mark.ts"
   - "src/kernel/failures.ts"

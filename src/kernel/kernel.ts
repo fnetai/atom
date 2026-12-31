@@ -27,11 +27,8 @@ import {
   type Change,
   type Changes,
   type Found,
-  type FoundAtom,
-  type FoundHow,
   type Id,
   type JsonObject,
-  type MatchRange,
   type Model,
   type NewAtom,
   type Page,
@@ -41,29 +38,10 @@ import {
 } from "../../contract/model";
 import { nameOf, unopened } from "./failures";
 import {
-  delKeysOfName,
-  delKeysOfWord,
   fold,
-  FOLDING,
-  hasAccents,
-  ID_NAMED_TYPES,
-  isOneEdit,
-  isSeparatorOnly,
-  mapRange,
-  mapText,
-  nameIndexText,
-  nameWordSpans,
-  NEAR_QUERY_MAX,
-  NEAR_QUERY_MIN,
-  NEAR_WORD_MAX,
-  NEAR_WORD_MIN,
-  normalizeNameSep,
   SORTING,
-  strip,
-  WORD_BREAKS,
-  wordsOf,
 } from "./fold";
-import { englishFormQueryPlan, ftsFormsOnlyQueryOf, ftsFormsQueryOf, ftsSlotQueryOf, reduceSearchWords, type EnglishFormPlan } from "./english";
+
 import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
@@ -80,10 +58,8 @@ import {
   type BinAtomRow,
   type BinEntry,
   type BinGrantRow,
-  type BinLimits,
   type BinPurgeLimits,
   type BinPurgeResult,
-  type BulkAtomInsert,
   type BulkSubtreeInsertInput,
   type DraftEntry,
   type DraftMeta,
@@ -116,59 +92,31 @@ import {
   text,
   textOrNull,
 } from "./rules";
+
+import { findAsSqlite, type SqliteSearchHost } from "./search/sqlite";
 import {
-  classifyNameKey,
-  compareNameHits,
-  comparePartialTextHits,
-  compareTextHits,
-  isOwnPath,
-  drawSearchBudget,
-  FILTERED_OUT_MOST,
-  MATCHES_MOST,
-  matchInName,
-  matchNameWordsInName,
-  matchNearInName,
-  matchNearMultiWordInName,
-  mergeRankedTextBatches,
-  multiWordNearPlan,
-  NAME_TIERS,
-  nameWordsMatch,
-  nameWordsMatchKey,
-  nameWordsPlan,
-  nearMultiWordIn,
-  nearWordIn,
-  parseStrictIsoTimestamp,
-  partialNeedOf,
-  PLACES_MOST,
-  RANK_BYTES_MOST,
-  RANK_DOCS_MOST,
-  recordSearchWork,
-  ROOTS_MATCHES_MOST,
-  searchBounds,
-  subtractPathSpans,
-  type NameTier,
-  type PartialRankedPlace,
-  type RankedTextBatch,
-  type RankedTextPlace,
-} from "./search-rank";
-export { FILTERED_OUT_MOST, MATCHES_MOST, matchInName, matchNearInName, PLACES_MOST, RANK_BYTES_MOST, RANK_DOCS_MOST, ROOTS_MATCHES_MOST };
+  allTypeSearchPathsSqlite,
+  indexAtomSqlite,
+  indexNameSqlite,
+  isIndexedSqlite,
+  listedSqlite,
+  pendingSweepTypesSqlite,
+  rebuildSearchIndexesSqlite,
+  searchPathsOfSqlite,
+  settleNamesSqlite,
+  sweepBatchSqlite,
+  sweepSqlite,
+  touchBodyTextSqlite,
+  touchesTypesSqlite,
+  unindexBelowSqlite,
+  unindexNameSqlite,
+  writeBodyTextsSqlite,
+  writeTextsSqlite,
+  type SqliteSweepCursor,
+  type SqliteWordsHost,
+} from "./search/sqlite-words";
 import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
 import {
-  extractText,
-  fingerprintOfPaths,
-  ftsQueryOfWords,
-  isNonSearchableBuiltinTypeUrn,
-  compilePartialNameMatcher,
-  matchPartialNameIn,
-  popcount8,
-  scorePartialMatch,
-  scoreTextMatch,
-  SEARCH_WORDS_MAX,
-  searchPathsOfTypeAtom,
-  SWEEP_ATOMS_LIMIT,
-  SWEEP_DOC_BYTES,
-  SWEEP_TEXT_BYTES,
-  TYPE_CHAIN_MAX,
   type SearchPath,
 } from "./text";
 
@@ -654,20 +602,6 @@ const FIXED = new Set([GRANT_LIST, GRANT_TO_USER, "atom.rbac.group"]);
 
 const GRANT_TO_GROUP = "atom.rbac.group";
 
-/** SC12: what `store` keeps of the index of names: the folders kept out of it, and the folding its keys were made with. */
-interface NameIndex {
-  folders: string[];
-  fold: string;
-}
-
-/** SC8, SC11: what a search looks for, how many it answers, and how many visible matches it collects at most. */
-export const FIND_TEXT_MOST = 100;
-export const FIND_LIMIT = 20;
-export const FIND_LIMIT_MOST = 50;
-export const FIND_READS = 1000;
-const ATOM_TYPE = "atom.type";
-const BASE_TYPE = "atom";
-
 const inSubtree = (n: number) => `(path = ?${n} or (path >= ?${n + 1} and path < ?${n + 2}))`;
 
 /**
@@ -816,85 +750,6 @@ export const STATEMENTS = {
   anyChange: "select 1 as one from change where number > 0 limit 1",
 } as const;
 
-/** SQLite search tier source descriptor shared by `#findAsInner` and query-plan tests (SR11, CL4). */
-export interface SqliteSearchSource {
-  from: string;
-  where: string;
-  order: string;
-  keys: string;
-  after: string;
-  before: string;
-  atom: string;
-  bind: Record<string, string | number>;
-  start: Record<string, string | number>;
-}
-
-const SQLITE_SEARCH_COLS = "a.id, a.parent_id, a.path, a.name, a.type, a.system, a.updated_at";
-const SQLITE_SEARCH_OUT = "not (a.path >= $outLo and a.path < $outHi)";
-const SQLITE_SEARCH_IN =
-  `(substr(a.path, 1, instr(a.path || '/', '/') - 1) in (select value from json_each($roots)) or a.path = $ownExact or (a.path >= $lo and a.path < $hi)) and ${SQLITE_SEARCH_OUT}`;
-const SQLITE_SEARCH_SPAN = "json_each($spans) p cross join atom a on a.path >= p.value->>0 and a.path < p.value->>1";
-const SQLITE_SEARCH_FAR = "\u{10FFFF}";
-
-/** Shared SQLite search SQL builders used identically by the kernel and EXPLAIN QUERY PLAN tests. */
-export const sqliteSearchSql = {
-  countPlaces: () =>
-    "select count(*) as n from (select 1 from json_each($spans) p cross join atom a indexed by atom_ix_path on a.path >= p.value->>0 and a.path < p.value->>1 limit $n)",
-  scanPlaces: () => `select ${SQLITE_SEARCH_COLS} from ${SQLITE_SEARCH_SPAN} where ${SQLITE_SEARCH_OUT}`,
-  tierCount: (src: SqliteSearchSource) =>
-    `select count(*) as n from (select 1 from ${src.from} where ${src.where} and ${src.after} limit $n)`,
-  tierCut: (src: SqliteSearchSource) =>
-    `select ${src.keys} from ${src.from} where ${src.where} and ${src.after} order by ${src.order} limit 1 offset $n`,
-  tierPage: (src: SqliteSearchSource, everywhere: boolean, hasCut: boolean, bySpans = false) =>
-    bySpans && !everywhere
-      ? `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select ${src.keys}, ${SQLITE_SEARCH_COLS} from ${src.from} cross join ${src.atom} where ${src.where} and ${src.after} ${hasCut ? `and ${src.before}` : ""} and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} order by ${src.order} limit $n`
-      : `select ${src.keys}, ${SQLITE_SEARCH_COLS} from ${src.from} cross join ${src.atom} where ${src.where} and ${src.after} ${hasCut ? `and ${src.before}` : ""} and ${everywhere ? SQLITE_SEARCH_OUT : SQLITE_SEARCH_IN} order by ${src.order} limit $n`,
-  nameKey: (word: number, qComp: string, eq: boolean, startCur = eq ? "" : SQLITE_SEARCH_FAR): SqliteSearchSource => ({
-    from: "name_key k",
-    where: eq ? "k.word = $word and k.key = $key and k.key < $end" : "k.word = $word and k.key < $end",
-    order: eq ? "k.id" : "k.key, k.id",
-    keys: "k.key as ckey, k.id as cur",
-    after: eq ? "k.id > $cur" : "(k.key, k.id) > ($key, $cur)",
-    before: "(k.key, k.id) < ($cutKey, $cut)",
-    atom: "atom a on a.id = k.id",
-    bind: { $word: word, $end: qComp + SQLITE_SEARCH_FAR },
-    start: { $key: qComp, $cur: startCur },
-  }),
-  holds: (accented: boolean, qComp: string): SqliteSearchSource => ({
-    from: "name_text t",
-    where: "name_text match $q",
-    order: "t.rowid",
-    keys: "t.rowid as cur",
-    after: "t.rowid > $cur",
-    before: "t.rowid < $cut",
-    atom: "name_row r indexed by atom_ix_name_row on r.row = t.rowid cross join atom a on a.id = r.id",
-    bind: { $q: `${accented ? "name" : "plain"} : "${qComp.replaceAll('"', '""')}"` },
-    start: { $cur: 0 },
-  }),
-  text: (ftsQuery: string): SqliteSearchSource => ({
-    from: "atom_text t",
-    where: "atom_text match $q",
-    order: "t.rowid desc",
-    keys: "t.rowid as cur",
-    after: "t.rowid < $cur",
-    before: "t.rowid > $cut",
-    atom: "atom_text_row r indexed by atom_ix_text_row on r.row = t.rowid cross join atom a on a.id = r.id",
-    bind: { $q: ftsQuery },
-    start: { $cur: Number.MAX_SAFE_INTEGER },
-  }),
-  near: (delKey: string): SqliteSearchSource => ({
-    from: "name_del k",
-    where: "k.del = $del",
-    order: "k.id",
-    keys: "k.id as cur",
-    after: "k.id > $cur",
-    before: "k.id < $cut",
-    atom: "atom a on a.id = k.id",
-    bind: { $del: delKey },
-    start: { $cur: "" },
-  }),
-};
-
 interface FileWriteWaiter {
   resolve: () => void;
   reject: (error: Error) => void;
@@ -974,7 +829,7 @@ export class SqliteKernel implements Kernel {
   /** SR5: listeners notified after an outermost write transaction that touched a type commits. */
   readonly #onTypeChange = new Set<() => void>();
   /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
-  #sweepCursor: { type: string; fingerprint: string; updated_at: string; id: string } | null = null;
+  #sweepCursor: SqliteSweepCursor | null = null;
 
   readonly #beginDeferred: Statement<unknown, []>;
   readonly #beginImmediate: Statement<unknown, []>;
@@ -1616,126 +1471,24 @@ export class SqliteKernel implements Kernel {
 
   /**
    * SR5: runs one bounded sweep batch (<= 1,000 atoms, <= 4 MiB of text, <= 64 MiB of docs read
-   * before the write transaction begins, oldest first). Skips atoms whose revision changed, that
-   * were removed, retyped, or moved below a secret folder between read and write. Updates
-   * `type_search` with the fingerprint the text was read with once the type's end is reached.
+   * before the write transaction begins, oldest first).
    */
-  async sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }> {
-    // Phase 1: read candidate batch and prepare folded/stripped text outside any write lock.
-    const plan = await this.#readOp(undefined, () => {
-      const pending = this.#pendingSweepTypes();
-      if (pending.length === 0) {
-        this.#sweepCursor = null;
-        return null;
-      }
-      // Continue the type we already have a cursor for if it is still pending with the same fingerprint.
-      const chosen =
-        this.#sweepCursor !== null
-          ? pending.find(entry => entry.type === this.#sweepCursor!.type && entry.fingerprint === this.#sweepCursor!.fingerprint) ?? pending[0]!
-          : pending[0]!;
-      if (this.#sweepCursor === null || this.#sweepCursor.type !== chosen.type || this.#sweepCursor.fingerprint !== chosen.fingerprint) {
-        this.#sweepCursor = { type: chosen.type, fingerprint: chosen.fingerprint, updated_at: "", id: "" };
-      }
-
-      const prepared: { id: string; revision: number; folded: string }[] = [];
-      let scanned = 0;
-      let docBytes = 0;
-      let textBytes = 0;
-      let lastAt = this.#sweepCursor.updated_at;
-      let lastId = this.#sweepCursor.id;
-      let reachedEnd = true;
-
-      // Stream rows with `.iterate()` so SQLite stops as soon as 1,000 atoms, 64 MiB of docs, or 4 MiB of text is reached.
-      for (const row of this.#sweepSlice.iterate(chosen.type, this.#sweepCursor.updated_at, this.#sweepCursor.id, SWEEP_ATOMS_LIMIT + 1)) {
-        if (scanned >= SWEEP_ATOMS_LIMIT) {
-          reachedEnd = false;
-          break;
-        }
-        const docSize = Buffer.byteLength(row.doc, "utf8");
-        if (scanned > 0 && docBytes + docSize > SWEEP_DOC_BYTES) {
-          reachedEnd = false;
-          break;
-        }
-        const indexedNow = this.#indexed(row.path, row.urn);
-        if (!indexedNow) {
-          // SR12: never queue secret-folder rows into `prepared` (if the folder is un-secreted before Phase 2,
-          // `update()` indexes its real text without bumping revision, and Phase 2 must not overwrite it with empty text).
-          docBytes += docSize;
-          scanned++;
-          lastAt = row.updated_at;
-          lastId = row.id;
-          continue;
-        }
-        const folded = chosen.paths.length > 0 ? strip(extractText(JSON.parse(row.doc) as JsonObject, chosen.paths)) : "";
-        const textSize = Buffer.byteLength(folded, "utf8");
-        if (scanned > 0 && textBytes + textSize > SWEEP_TEXT_BYTES) {
-          reachedEnd = false;
-          break;
-        }
-        docBytes += docSize;
-        textBytes += textSize;
-        scanned++;
-        prepared.push({ id: row.id, revision: row.revision, folded });
-        lastAt = row.updated_at;
-        lastId = row.id;
-      }
-
-      return {
-        type: chosen.type,
-        fingerprint: chosen.fingerprint,
-        prepared,
-        lastAt,
-        lastId,
-        reachedEnd,
-        otherPending: pending.length > 1,
-      };
-    });
-
-    if (plan === null) return { type: null, swept: 0, more: false };
-    if (options?.beforeWrite) await options.beforeWrite();
-
-    // Phase 2: short immediate write transaction applying only unchanged, still-indexed atoms.
-    let swept = 0;
-    await this.#writeOp(undefined, () => {
-      for (const item of plan.prepared) {
-        const now = this.#sweepCheck.get(item.id);
-        if (!now || now.revision !== item.revision || now.type !== plan.type || !this.#indexed(now.path, now.urn)) continue;
-        const existing = this.#atomTextRowOf.get(item.id);
-        if (existing) {
-          this.#atomTextDrop.run(existing.row);
-          this.#atomTextRowDrop.run(item.id);
-        }
-        if (item.folded.length > 0) {
-          const put = this.#atomTextPut.run(item.folded) as { lastInsertRowid: number | bigint };
-          this.#atomTextRowPut.run(item.id, Number(put.lastInsertRowid));
-        }
-        swept++;
-      }
-      if (plan.reachedEnd) {
-        // Record the exact fingerprint the swept text was read with: if the type changed again
-        // while this sweep ran, the stored fingerprint will differ from the new one and trigger another sweep.
-        if (plan.fingerprint === "") this.#typeSearchDrop.run(plan.type);
-        else this.#typeSearchPut.run(plan.type, plan.fingerprint);
-      }
-    });
-
-    // Advance/clear cursor only after Phase 2's transaction has committed cleanly.
-    this.#sweepCursor = plan.reachedEnd ? null : { type: plan.type, fingerprint: plan.fingerprint, updated_at: plan.lastAt, id: plan.lastId };
-
-    const more = !plan.reachedEnd || plan.otherPending || (await this.sweepPending()).length > 0;
-    return { type: plan.type, swept, more };
+  sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }> {
+    return sweepBatchSqlite(
+      this.#wordsHost(),
+      { get: () => this.#sweepCursor, set: next => (this.#sweepCursor = next) },
+      {
+        readOp: fn => this.#readOp(undefined, fn),
+        writeOp: fn => this.#writeOp(undefined, fn),
+        sweepPending: () => this.sweepPending(),
+      },
+      options,
+    );
   }
 
   /** SR5: sweeps all pending types in bounded transactions, yielding between each so other requests run. */
-  async sweep(): Promise<number> {
-    let total = 0;
-    for (;;) {
-      if (this.#closed) return total;
-      const step = await this.sweepBatch();
-      total += step.swept;
-      if (!step.more) return total;
-      await Bun.sleep(0);
-    }
+  sweep(): Promise<number> {
+    return sweepSqlite(() => this.#closed, () => this.sweepBatch());
   }
 
   /**
@@ -3313,7 +3066,39 @@ export class SqliteKernel implements Kernel {
     return who !== null && this.#isMember(who, text(group_id, "group_id"), text(user_id, "user_id"));
   }
 
-  async #findAsInner(
+  #searchHost(ws: WriteState | null): SqliteSearchHost<Row, Who> {
+    return {
+      db: this.#db,
+      stmts: STATEMENTS,
+      listLookAtMost: LIST_LOOK_AT_MOST,
+      roots: ROOTS,
+      whole,
+      asker: permission => this.#asker(permission),
+      who: () => this.#who(),
+      governing: (who, path) => this.#governing(who, path),
+      holds: (who, list, user, permission_id) => this.#holds(who, list, user, permission_id),
+      listsOfWho: who => who.lists,
+      listsFor: (listsId, idsJson) => this.#listsFor.all(listsId, idsJson),
+      listed: () => this.#listed(),
+      placeByUrn: urn => this.#placeByUrn.get(urn),
+      place: id => this.#place.get(id),
+      seen: id => this.#seen.get(id),
+      getRow: id => this.#get.get(id) ?? undefined,
+      toAtom,
+      lookByOrder: (parent, key, cursor, limit) => this.#lookByOrder.all(parent, key, cursor, limit),
+      lookByOrderFrom: (parent, cursor, computedKey, limit) => this.#lookByOrderFrom.all(parent, cursor, computedKey, limit),
+      flushPendingTexts: () => {
+        if (this.#db.inTransaction && ws !== null) {
+          if (ws.textOps.length > 0) this.#writeTexts(ws, false);
+          if (ws.bodyOps.length > 0) this.#writeBodyTexts(ws, false);
+        }
+      },
+      searchPathsOf: typeName => this.#searchPathsOf(typeName),
+      scanPlacesAs: (user_id, root_id, options) => this.#scanPlacesAsSync(user_id, root_id, options),
+    };
+  }
+
+  #findAsInner(
     ws: WriteState | null,
     user_id: Id,
     permission: string,
@@ -3325,1234 +3110,7 @@ export class SqliteKernel implements Kernel {
     place?: FindPlace,
     filters?: FindFilters,
   ): Promise<Found> {
-    const user = text(user_id, "user_id");
-    if (typeof sought !== "string") throw new AtomError("input.invalid", "text: what is looked for");
-    if (within !== "names" && within !== "text" && within !== "all") throw new AtomError("input.invalid", "in: names, text or all");
-    const said = sought.trim();
-    const length = [...said].length;
-    if (length < 1 || length > FIND_TEXT_MOST) throw new AtomError("input.invalid", `text: 1 to ${FIND_TEXT_MOST} characters`);
-    // A control character is in no name a person types, and SQLite's full-text query ends at a NUL.
-    if (/[\u0000-\u001f\u007f]/.test(said)) throw new AtomError("input.invalid", "text: no control characters");
-    const strippedQ = strip(said);
-    const rawQWords = wordsOf(strippedQ);
-    // SR7: drop English function words when any other word remains, then ignore words past SEARCH_WORDS_MAX.
-    const { words: qWords, droppedFunctionWords } = reduceSearchWords(rawQWords, SEARCH_WORDS_MAX);
-    const scoreRawQWords = droppedFunctionWords ? rawQWords : undefined;
-    const most = whole(limit, FIND_LIMIT, 1, FIND_LIMIT_MOST, "limit");
-    const own = from === undefined ? undefined : text(from, "from");
-    let filterType: string | undefined;
-    let filterUpdatedSince: string | undefined;
-    if (filters !== undefined) {
-      if (typeof filters !== "object" || filters === null) {
-        throw new AtomError("input.invalid", "filters: an object");
-      }
-      if (filters.type !== undefined) {
-        filterType = text(filters.type, "type");
-        if (/[\u0000-\u001f\u007f]/.test(filterType)) {
-          throw new AtomError("input.invalid", "type: no control characters");
-        }
-      }
-      if (filters.updatedSince !== undefined) {
-        if (typeof filters.updatedSince !== "string") {
-          throw new AtomError("input.invalid", "updated_since: an ISO-8601 timestamp");
-        }
-        const parsed = parseStrictIsoTimestamp(filters.updatedSince);
-        if (parsed === null) {
-          throw new AtomError("input.invalid", "updated_since: a valid ISO-8601 timestamp with timezone");
-        }
-        filterUpdatedSince = parsed;
-      }
-    }
-    const ask = this.#asker(permission);
-    const who = this.#who();
-    if (!who) return { atoms: [], more: false };
-    // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
-    if (!said.isWellFormed()) return { atoms: [], more: false };
-    if (filterType !== undefined && ID_NAMED_TYPES.has(filterType)) return { atoms: [], more: false };
-
-    // Collect secret folders and their path spans before resolving caller places so excluded
-    // folders are dropped from counts, reads, and caller-supplied places alike.
-    const secretIds: Id[] = [];
-    const secretCuts: [string, string][] = [];
-    for (const urn of this.#listed()) {
-      const sp = this.#placeByUrn.get(urn);
-      if (sp) {
-        secretIds.push(sp.id);
-        const sub = below(sp.path);
-        secretCuts.push([sp.path, sp.path + "\u0001"], [sub.lower, sub.upper]);
-      }
-    }
-    const secretIdSet = new Set(secretIds);
-    const inSecretCut = (path: string): boolean => secretCuts.some(([lo, hi]) => path >= lo && path < hi);
-
-    // SR14: resolve optional caller-bounded places (maximal unless `exact: true`).
-    let boundPlaces: Place[] | null = null;
-    let boundPlaceIds: ReadonlySet<Id> | null = null;
-    const exactPlaces = place !== undefined && "places" in place && place.places !== undefined && place.exact === true;
-    if (place !== undefined && "places" in place && place.places !== undefined) {
-      const seenReq = new Set<Id>();
-      const fetched: Place[] = [];
-      for (const rawId of place.places) {
-        const cleanId = text(rawId, "places");
-        if (seenReq.has(cleanId)) continue;
-        seenReq.add(cleanId);
-        const foundPlace = this.#place.get(cleanId);
-        if (foundPlace && !secretIdSet.has(foundPlace.id) && !inSecretCut(foundPlace.path)) {
-          fetched.push(foundPlace);
-        }
-      }
-      if (exactPlaces) {
-        boundPlaces = fetched;
-      } else {
-        fetched.sort((a, b) => a.path.length - b.path.length);
-        const kept: Place[] = [];
-        for (const p of fetched) {
-          if (!kept.some(k => p.path === k.path || p.path.startsWith(k.path + SEPARATOR))) {
-            kept.push(p);
-          }
-        }
-        boundPlaces = kept;
-      }
-      if (boundPlaces.length === 0) return { atoms: [], more: false };
-      boundPlaceIds = new Set(boundPlaces.map(p => p.id));
-    }
-
-    // SR13: resolve optional candidate path scope (checked only on candidate rows, never ancestors).
-    let scopeRange: { lower: string; upper: string; mode: "under" | "outside" } | null = null;
-    if (place !== undefined) {
-      if ("under" in place) {
-        if (exactPlaces) return { atoms: [], more: false };
-        const sp = this.#place.get(text(place.under, "under"));
-        if (!sp) return { atoms: [], more: false };
-        if (boundPlaces !== null && !boundPlaces.some(t => sp.path === t.path || sp.path.startsWith(t.path + SEPARATOR))) {
-          return { atoms: [], more: false };
-        }
-        const { lower, upper } = below(sp.path);
-        scopeRange = { lower, upper, mode: "under" };
-      } else if ("outside" in place) {
-        const sp = this.#place.get(text(place.outside, "outside"));
-        if (sp) {
-          const { lower, upper } = below(sp.path);
-          scopeRange = { lower, upper, mode: "outside" };
-        }
-      }
-    }
-    const matchesPlace = (path: string): boolean => {
-      if (scopeRange === null) return true;
-      const inside = path >= scopeRange.lower && path < scopeRange.upper;
-      return scopeRange.mode === "under" ? inside : !inside;
-    };
-
-    // Inside a transaction, what it wrote is in the full-text tables before they are read. The
-    // marks stay: a part that is undone takes these rows with it, and they are written again at the end.
-    if (this.#db.inTransaction && ws !== null) {
-      if (ws.textOps.length > 0) this.#writeTexts(ws, false);
-      if (ws.bodyOps.length > 0) this.#writeBodyTexts(ws, false);
-    }
-
-    const may = new Map<Id, boolean>();
-    const rootListCache = new Map<Id, Id | null>();
-    let hiddenAsked = 0;
-    const visible = async (place: Place): Promise<boolean> => {
-      const known = may.get(place.id);
-      if (known !== undefined) return known;
-      // The atom and every atom above it: each asked once in a search; for place-scoped callers,
-      // from the highest bound place down; otherwise in the user's own directory, from that directory down.
-      const ids = place.path.split(SEPARATOR);
-      let start: number;
-      if (boundPlaceIds !== null) {
-        if (exactPlaces) {
-          if (!boundPlaceIds.has(place.id)) {
-            may.set(place.id, false);
-            return false;
-          }
-          start = ids.length - 1;
-        } else {
-          start = ids.findIndex(id => boundPlaceIds.has(id));
-          if (start === -1) {
-            may.set(place.id, false);
-            return false;
-          }
-        }
-      } else {
-        start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
-      }
-      let holds = true;
-      for (const id of ids.slice(start)) {
-        let answer = may.get(id);
-        if (answer === undefined) {
-          const at = id === place.id ? place : this.#place.get(id);
-          const list = at
-            ? !at.path.includes(SEPARATOR) && rootListCache.has(at.id)
-              ? rootListCache.get(at.id)!
-              : this.#governing(who, at.path)
-            : null;
-          const permission_id = at ? ask(at) : null;
-          let ok =
-            at !== null &&
-            at !== undefined &&
-            list !== null &&
-            permission_id !== null &&
-            this.#holds(who, list, user, permission_id) === true;
-          if (ok && also !== undefined) {
-            const extra = also(at!);
-            ok = extra instanceof Promise ? await extra : extra;
-          }
-          answer = ok;
-          if (!ok) hiddenAsked++;
-          may.set(id, answer);
-        }
-        if (!answer) {
-          holds = false;
-          break;
-        }
-      }
-      may.set(place.id, holds);
-      return holds;
-    };
-
-    const compareNameTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) => compareNameHits(a, b, own);
-    const compareTextTier = (a: Place & { updated_at: string }, b: Place & { updated_at: string }) => compareTextHits(a, b, own);
-
-    const accented = hasAccents(said);
-    const qComp = accented ? fold(said) : strippedQ;
-    const qCompLen = [...qComp].length;
-    const qNameKey = isSeparatorOnly(qComp) ? qComp : normalizeNameSep(qComp);
-    const qNameKeyLen = [...qNameKey].length;
-    const nwPlan = within !== "text" ? nameWordsPlan(qComp, SEARCH_WORDS_MAX) : null;
-    const nearEligible =
-      within !== "text" &&
-      qCompLen >= NEAR_QUERY_MIN &&
-      qCompLen <= NEAR_QUERY_MAX &&
-      ![...qComp].some(ch => WORD_BREAKS.has(ch));
-    const multiNear = !nearEligible && within !== "text" ? multiWordNearPlan(strippedQ) : null;
-    const formPlan = within !== "names" && qWords.length > 0 ? englishFormQueryPlan(said, qWords) : null;
-    const uniqQWords = [...new Set(qWords)];
-    const partialMode = filters?.partial ?? "auto";
-    const needPartial = partialMode !== "never" && /\s/.test(said) ? partialNeedOf(uniqQWords.length) : null;
-    const lastQIsPrefix = qWords.length > 0 && [...qWords[qWords.length - 1]!].length >= 3;
-
-    type Hit = { place: Place & { updated_at: string }; found: FoundHow; tier?: NameTier; matched?: MatchRange[] };
-    const found: Hit[] = [];
-    const taken = new Set<Id>();
-
-    let readableTops: Place[] | null = null;
-    if (boundPlaces !== null) {
-      readableTops = boundPlaces;
-    } else if (scopeRange === null || scopeRange.mode === "outside") {
-      readableTops = [];
-      let rCursor = "";
-      let rKey: string | null = "";
-      let rootsChecked = 0;
-      let rootsOverflow = false;
-      for (;;) {
-        const batch: OrderedPlace[] =
-          rKey === null
-            ? this.#lookByOrderFrom.all(ROOTS, rCursor, sortKey(rCursor), PAGE_LIMIT)
-            : this.#lookByOrder.all(ROOTS, rKey, rCursor, PAGE_LIMIT);
-        const checkable: Place[] = [];
-        for (const raw of batch) {
-          const { sort_key: rowKey, ...rp } = raw;
-          rCursor = rp.name;
-          rKey = rowKey;
-          if (secretIdSet.has(rp.id)) continue;
-          rootsChecked++;
-          if (rootsChecked > LIST_LOOK_AT_MOST) {
-            rootsOverflow = true;
-            break;
-          }
-          checkable.push(rp);
-        }
-        if (checkable.length > 0) {
-          const batchIds = checkable.map(p => p.id);
-          const ownLists = new Map(this.#listsFor.all(who.lists, JSON.stringify(batchIds)).map(f => [f.name, f.id]));
-          for (const id of batchIds) rootListCache.set(id, ownLists.get(id) ?? null);
-          for (const rp of checkable) {
-            if (await visible(rp)) readableTops.push(rp);
-          }
-        }
-        if (rootsOverflow || batch.length < PAGE_LIMIT) break;
-      }
-      if (rootsOverflow) {
-        readableTops = null;
-      } else {
-        if (own !== undefined) {
-          const ownPlace = this.#place.get(own);
-          if (
-            ownPlace &&
-            !secretIdSet.has(ownPlace.id) &&
-            !readableTops.some(rt => ownPlace.id === rt.id || ownPlace.path.startsWith(`${rt.path}${SEPARATOR}`)) &&
-            (await visible(ownPlace))
-          ) {
-            readableTops.push(ownPlace);
-          }
-        }
-        if (readableTops.length === 0) return { atoms: [], more: false };
-      }
-    }
-    // Reset closed-root count before Fast Path A and the places/index split (SR11).
-    hiddenAsked = 0;
-
-    type CountRow = { n: number };
-    type PlaceSeenRow = Place & { updated_at: string };
-    type CutRow = { cur: string | number; ckey?: string };
-    type MatchRow = PlaceSeenRow & CutRow;
-    type TextRowMap = { id: string; row: number };
-    type TextRowHit = { row: number };
-    type SqlParams = Record<string, string | number>;
-    type QueryHandle<R> = {
-      get: (params: SqlParams) => R | null;
-      getCount: (params: SqlParams) => number;
-      all: (params: SqlParams) => R[];
-    };
-    const prepare = <R>(sql: string): QueryHandle<R> => {
-      const stmt = this.#db.query(sql) as unknown as {
-        get: (params: SqlParams) => R | null;
-        all: (params: SqlParams) => R[];
-      };
-      return {
-        get: (params: SqlParams) => {
-          const row = stmt.get(params);
-          recordSearchWork(row === null ? 0 : 1);
-          return row;
-        },
-        getCount: (params: SqlParams) => {
-          const row = stmt.get(params) as unknown as CountRow | null;
-          const n = row?.n ?? 0;
-          recordSearchWork(n);
-          return n;
-        },
-        all: (params: SqlParams) => {
-          const rows = stmt.all(params);
-          recordSearchWork(rows.length);
-          return rows;
-        },
-      };
-    };
-
-    const hasFilters = filterType !== undefined || filterUpdatedSince !== undefined;
-    const matchesFilters = (row: PlaceSeenRow): boolean =>
-      (filterType === undefined || row.type === filterType) &&
-      (filterUpdatedSince === undefined || row.updated_at >= filterUpdatedSince);
-    const filteredOutMost = searchBounds.filteredOutMost;
-    let filteredOut = 0;
-
-    // SR16: caller-safe local text ranking budget (shared across both parts of `first_in`).
-    const rankBudget: FindRankBudget = filters?.rankBudget ?? {
-      docsLeft: searchBounds.rankDocsMost,
-      bytesLeft: searchBounds.rankBytesMost,
-    };
-    const loadedRows = new Map<Id, Row>();
-    const pathsCache = new Map<string, SearchPath[]>();
-    const searchPathsCached = (typeName: string): SearchPath[] => {
-      let cached = pathsCache.get(typeName);
-      if (cached === undefined) {
-        cached = this.#searchPathsOf(typeName);
-        pathsCache.set(typeName, cached);
-      }
-      return cached;
-    };
-    const rankTextRows = (
-      rows: (Place & { updated_at: string })[],
-      activeFormPlan?: EnglishFormPlan | null,
-      activeBudget: FindRankBudget = rankBudget,
-    ): RankedTextBatch<Place & { updated_at: string }> => {
-      if (rows.length === 0 || activeBudget.docsLeft <= 0 || activeBudget.bytesLeft <= 0) {
-        return { scored: [], unscored: rows };
-      }
-      const candCount = Math.min(rows.length, activeBudget.docsLeft);
-      const cand = rows.slice(0, candCount);
-      const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
-        $ids: JSON.stringify(cand.map(r => r.id)),
-      });
-      const bytesById = new Map<Id, number>();
-      for (const br of byteRows) bytesById.set(br.id, br.bytes);
-
-      const isForm = Boolean(activeFormPlan);
-      const scored: Array<{ row: Place & { updated_at: string } } & RankedTextPlace> = [];
-      let consumed = 0;
-      for (const row of cand) {
-        const bytes = bytesById.get(row.id);
-        if (bytes === undefined) {
-          consumed += 1;
-          continue;
-        }
-        if (activeBudget.docsLeft <= 0 || bytes > activeBudget.bytesLeft) break;
-        consumed += 1;
-        const rawRow = this.#get.get(row.id);
-        if (!rawRow) continue;
-        loadedRows.set(row.id, rawRow);
-        activeBudget.docsLeft -= 1;
-        activeBudget.bytesLeft -= bytes;
-        const parsed = JSON.parse(rawRow.doc) as JsonObject;
-        const { band, nameHits, tfScore } = scoreTextMatch(
-          parsed,
-          row.name,
-          searchPathsCached(row.type),
-          qWords,
-          row.type === "atom.file.markdown",
-          activeFormPlan,
-          scoreRawQWords,
-        );
-        scored.push({
-          row,
-          band,
-          isForm,
-          nameHits,
-          tfScore,
-          id: row.id,
-          path: row.path,
-          name: row.name,
-          updated_at: row.updated_at,
-        });
-      }
-      if (scored.length === 0) return { scored: [], unscored: rows };
-      return { scored, unscored: rows.slice(consumed) };
-    };
-    // SR17: word-form matches may spend at most half of the remaining ranking budget (docs and bytes, rounded down).
-    const rankFormRows = (rows: (Place & { updated_at: string })[]): RankedTextBatch<Place & { updated_at: string }> => {
-      const startDocs = Math.floor(rankBudget.docsLeft / 2);
-      const startBytes = Math.floor(rankBudget.bytesLeft / 2);
-      const formBudget: FindRankBudget = { docsLeft: startDocs, bytesLeft: startBytes };
-      const batch = rankTextRows(rows, formPlan, formBudget);
-      rankBudget.docsLeft -= startDocs - formBudget.docsLeft;
-      rankBudget.bytesLeft -= startBytes - formBudget.bytesLeft;
-      return batch;
-    };
-
-    // SR6, SR16: shared partial fallback ranker used on the places road when 0 full hits were found (`N >= 3`).
-    type PartialCandidate = {
-      row: PlaceSeenRow;
-      own: boolean;
-      nameMask: number;
-      textMask: number;
-      knownWords: number;
-      nameHits: number;
-      hitViaText: boolean;
-    };
-    const comparePartialCandidate = (a: PartialCandidate, b: PartialCandidate) =>
-      b.knownWords - a.knownWords ||
-      (a.own ? 0 : 1) - (b.own ? 0 : 1) ||
-      b.nameHits - a.nameHits ||
-      (b.hitViaText ? 1 : 0) - (a.hitViaText ? 1 : 0) ||
-      (a.row.updated_at < b.row.updated_at ? 1 : a.row.updated_at > b.row.updated_at ? -1 : 0) ||
-      (a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0);
-
-    const finalizePartial = (
-      candMap: Map<Id, PartialCandidate>,
-      partialMore: boolean,
-    ): Found => {
-      if (candMap.size === 0 || needPartial === null) {
-        return { atoms: [], more: partialMore };
-      }
-      const list = [...candMap.values()].sort(comparePartialCandidate);
-      if (within === "names") {
-        const kept = list.filter(c => c.nameHits >= needPartial);
-        if (kept.length === 0) return { atoms: [], more: partialMore };
-        kept.sort(
-          (a, b) => b.nameHits - a.nameHits || compareNameHits(a.row, b.row, own),
-        );
-        const picked = kept.slice(0, most);
-        const atoms: FoundAtom[] = picked.map(c => ({
-          ...toAtom(loadedRows.get(c.row.id) ?? this.#get.get(c.row.id)!),
-          found: "name",
-          matched: matchPartialNameIn(c.row.name, qWords),
-        }));
-        return { atoms, more: kept.length > most || partialMore, partial: true };
-      }
-
-      const candRows = list.slice(0, Math.max(0, rankBudget.docsLeft)).map(c => c.row);
-      const bytesById = new Map<Id, number>();
-      if (candRows.length > 0 && rankBudget.docsLeft > 0 && rankBudget.bytesLeft > 0) {
-        const byteRows = prepare<{ id: Id; bytes: number }>(STATEMENTS.docBytesByIds).all({
-          $ids: JSON.stringify(candRows.map(r => r.id)),
-        });
-        for (const br of byteRows) bytesById.set(br.id, br.bytes);
-      }
-
-      const ranked: Array<{ row: PlaceSeenRow; found: "name" | "text" } & PartialRankedPlace> = [];
-      const toReadIds: Id[] = [];
-      let readStopped = false;
-      let budgetExceeded = list.length > candRows.length || (candRows.length > 0 && rankBudget.bytesLeft <= 0);
-      for (const c of list) {
-        if (readStopped) break;
-        const bytes = bytesById.get(c.row.id);
-        if (bytes !== undefined && rankBudget.docsLeft > 0 && bytes <= rankBudget.bytesLeft) {
-          toReadIds.push(c.row.id);
-          rankBudget.docsLeft -= 1;
-          rankBudget.bytesLeft -= bytes;
-        } else {
-          readStopped = true;
-          budgetExceeded = true;
-        }
-      }
-      const toReadSet = new Set(toReadIds);
-      const missingLoad = toReadIds.filter(id => !loadedRows.has(id));
-      if (missingLoad.length > 0) {
-        const wholeRows = prepare<Row>(STATEMENTS.atomsByIds).all({ $ids: JSON.stringify(missingLoad) });
-        for (const wr of wholeRows) loadedRows.set(wr.id, wr);
-      }
-      for (const c of list) {
-        if (toReadSet.has(c.row.id)) {
-          const rawRow = loadedRows.get(c.row.id);
-          if (rawRow) {
-            const parsed = JSON.parse(rawRow.doc) as JsonObject;
-            const sc = scorePartialMatch(
-              parsed,
-              c.row.name,
-              searchPathsCached(c.row.type),
-              qWords,
-              c.row.type === "atom.file.markdown",
-              { includeName: within !== "text", includeText: true, formPlan },
-            );
-            if (sc.matchedWords >= needPartial) {
-              ranked.push({
-                row: c.row,
-                found: sc.bodyMatchedWords > 0 ? "text" : "name",
-                matchedWords: sc.matchedWords,
-                band: sc.band,
-                isForm: sc.isForm,
-                nameHits: sc.nameHits,
-                tfScore: sc.tfScore,
-                id: c.row.id,
-                path: c.row.path,
-                name: c.row.name,
-                updated_at: c.row.updated_at,
-              });
-            }
-            continue;
-          }
-        }
-        if (within !== "text" && c.nameHits >= needPartial) {
-          ranked.push({
-            row: c.row,
-            found: "name",
-            matchedWords: c.nameHits,
-            band: 5,
-            isForm: false,
-            nameHits: c.nameHits,
-            tfScore: 0,
-            id: c.row.id,
-            path: c.row.path,
-            name: c.row.name,
-            updated_at: c.row.updated_at,
-          });
-        }
-      }
-      if (ranked.length === 0) return { atoms: [], more: partialMore || budgetExceeded };
-      ranked.sort((a, b) => comparePartialTextHits(a, b, own));
-      const picked = ranked.slice(0, most);
-      const atoms: FoundAtom[] = picked.map(r => ({
-        ...toAtom(loadedRows.get(r.row.id) ?? this.#get.get(r.row.id)!),
-        found: r.found,
-        matched: r.found === "name" ? matchPartialNameIn(r.row.name, qWords) : [],
-      }));
-      return { atoms, more: ranked.length > most || partialMore || budgetExceeded, partial: true };
-    };
-
-    const scoreCandidates = async (candidates: (Place & { updated_at: string })[]): Promise<Found> => {
-      const byId = new Map<Id, Place & { updated_at: string }>();
-      const idxById = new Map<Id, number>();
-      for (let i = 0; i < candidates.length; i++) {
-        const row = candidates[i]!;
-        byId.set(row.id, row);
-        idxById.set(row.id, i);
-      }
-      const sepOnly = isSeparatorOnly(qComp);
-      const normTarget = sepOnly ? qComp : normalizeNameSep(qComp);
-      const normTargetLen = sepOnly ? qCompLen : [...normTarget].length;
-      const strippedByIdx = new Array<string | undefined>(candidates.length);
-      let cachedPlaceText: { rowToId: Map<number, string>; rowNums: number[]; rowNumsJson: string; textIdSet: Set<string> } | null | undefined;
-      const loadPlaceText = (ids: readonly string[]) => {
-        if (cachedPlaceText !== undefined) return cachedPlaceText;
-        if (ids.length === 0) {
-          cachedPlaceText = null;
-          return null;
-        }
-        const placeRows = prepare<TextRowMap>(STATEMENTS.atomTextRowsByIds).all({ $ids: JSON.stringify(ids) });
-        if (placeRows.length === 0) {
-          cachedPlaceText = null;
-          return null;
-        }
-        const rowToId = new Map<number, string>();
-        const rowNums: number[] = [];
-        const textIdSet = new Set<string>();
-        for (const pr of placeRows) {
-          rowToId.set(pr.row, pr.id);
-          rowNums.push(pr.row);
-          textIdSet.add(pr.id);
-        }
-        cachedPlaceText = { rowToId, rowNums, rowNumsJson: JSON.stringify(rowNums), textIdSet };
-        return cachedPlaceText;
-      };
-
-      if (partialMode !== "only" && within !== "text") {
-        const buckets: Record<NameTier, (Place & { updated_at: string })[]> = {
-          equal: [],
-          begins: [],
-          word: [],
-          holds: [],
-          words: [],
-        };
-        for (let i = 0; i < candidates.length; i++) {
-          const row = candidates[i]!;
-          let rawKey: string;
-          if (!accented) {
-            const s = strip(row.name);
-            strippedByIdx[i] = s;
-            rawKey = s;
-          } else {
-            rawKey = fold(row.name);
-          }
-          const tier = classifyNameKey(rawKey, sepOnly, normTarget, normTargetLen);
-          if (tier !== null) buckets[tier].push(row);
-          else if (nwPlan !== null && nameWordsMatchKey(rawKey, nwPlan)) buckets.words.push(row);
-        }
-        for (const tier of NAME_TIERS) {
-          const bucket = buckets[tier];
-          if (bucket.length === 0) continue;
-          bucket.sort(compareNameTier);
-          for (const row of bucket) {
-            if (taken.has(row.id)) continue;
-            if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-            taken.add(row.id);
-            if (await visible(row)) {
-              if (matchesFilters(row)) {
-                found.push({ place: row, found: "name", tier });
-                if (found.length > most) break;
-              } else if (hasFilters && ++filteredOut >= filteredOutMost) {
-                break;
-              }
-            }
-          }
-          if (found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-        }
-      }
-
-      if (partialMode !== "only" && within !== "names" && qWords.length > 0 && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-        const textIds = candidates.filter(r => !taken.has(r.id)).map(r => r.id);
-        if (textIds.length > 0) {
-          // SR13: always read the asker's text rows first before matching words in FTS5.
-          const placeText = loadPlaceText(candidates.map(r => r.id));
-          if (placeText !== null) {
-            const { rowToId, rowNums, rowNumsJson } = placeText;
-            const read = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
-              $rows: rowNumsJson,
-              $q: ftsQueryOfWords(qWords),
-              $n: rowNums.length,
-            });
-            const these: (Place & { updated_at: string })[] = [];
-            for (const { row: rowNum } of read) {
-              const id = rowToId.get(rowNum);
-              if (id === undefined || taken.has(id)) continue;
-              const row = byId.get(id);
-              if (row) these.push(row);
-            }
-            const exactIds = new Set(these.map(r => r.id));
-            these.sort(compareTextTier);
-            const needText = most + 1 - found.length;
-            const textCollectCap = found.length >= most ? needText : Math.max(needText, rankBudget.docsLeft);
-            const textVisible: (Place & { updated_at: string })[] = [];
-            for (const row of these) {
-              taken.add(row.id);
-              if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-              if (await visible(row)) {
-                if (matchesFilters(row)) textVisible.push(row);
-                else if (hasFilters && ++filteredOut >= filteredOutMost) break;
-              }
-              if (textVisible.length >= textCollectCap) break;
-            }
-            const runNearPlaces = async (): Promise<void> => {
-              if (!((nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) return;
-              const qNearChars = nearEligible ? [...strippedQ] : [];
-              if (multiNear === null && (qNearChars.length < NEAR_QUERY_MIN || qNearChars.length > NEAR_QUERY_MAX)) return;
-              const nearList: (Place & { updated_at: string })[] = [];
-              for (let i = 0; i < candidates.length; i++) {
-                const row = candidates[i]!;
-                if (taken.has(row.id)) continue;
-                if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-                const plain = strippedByIdx[i] ?? (strippedByIdx[i] = strip(row.name));
-                const ok = multiNear !== null ? nearMultiWordIn(plain, multiNear) : nearWordIn(plain, qNearChars);
-                if (!ok) continue;
-                taken.add(row.id);
-                nearList.push(row);
-              }
-              nearList.sort(compareNameTier);
-              for (const place of nearList) {
-                if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-                if (await visible(place)) {
-                  if (matchesFilters(place)) found.push({ place, found: "near" });
-                  else if (hasFilters && ++filteredOut >= filteredOutMost) break;
-                }
-                if (found.length > most) break;
-              }
-            };
-            const collectFormsPlaces = async (): Promise<(Place & { updated_at: string })[]> => {
-              if (!(formPlan !== null && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost)) {
-                return [];
-              }
-              const remRowNums = rowNums.filter(rn => {
-                const id = rowToId.get(rn)!;
-                return !taken.has(id) && !exactIds.has(id);
-              });
-              if (remRowNums.length === 0) return [];
-              const formRead = prepare<TextRowHit>(STATEMENTS.findTextByRows).all({
-                $rows: JSON.stringify(remRowNums),
-                $q: ftsFormsQueryOf(formPlan),
-                $n: remRowNums.length,
-              });
-              const formHits: (Place & { updated_at: string })[] = [];
-              for (const { row: rowNum } of formRead) {
-                const id = rowToId.get(rowNum);
-                if (id === undefined || taken.has(id) || exactIds.has(id)) continue;
-                const row = byId.get(id);
-                if (row) formHits.push(row);
-              }
-              formHits.sort(compareTextTier);
-              const needForms = most + 1 - found.length;
-              const formCollectCap = found.length >= most ? needForms : Math.max(needForms, Math.floor(rankBudget.docsLeft / 2));
-              const formVisible: (Place & { updated_at: string })[] = [];
-              for (const row of formHits) {
-                taken.add(row.id);
-                if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-                if (await visible(row)) {
-                  if (matchesFilters(row)) formVisible.push(row);
-                  else if (hasFilters && ++filteredOut >= filteredOutMost) break;
-                }
-                if (formVisible.length >= formCollectCap) break;
-              }
-              return formVisible;
-            };
-            // SR6 (SR2, SR16, SR17): when a further visible exact text matched, order exact and word-form
-            // hits together by band (exact before form in the same band), then near names; otherwise near names before word forms.
-            if (textVisible.length === 0) {
-              await runNearPlaces();
-              const formVisible = await collectFormsPlaces();
-              if (formVisible.length > 0) {
-                const orderedForms =
-                  found.length >= most
-                    ? formVisible
-                    : mergeRankedTextBatches({ scored: [], unscored: [] }, rankFormRows(formVisible), own);
-                for (const row of orderedForms) {
-                  found.push({ place: row, found: "text", matched: [] });
-                }
-              }
-            } else if (found.length >= most) {
-              for (const row of textVisible) {
-                found.push({ place: row, found: "text", matched: [] });
-              }
-            } else {
-              const exactBatch = rankTextRows(textVisible);
-              const skipForms = Math.floor(rankBudget.docsLeft / 2) === 0 && found.length + exactBatch.scored.length > most;
-              const formVisible = skipForms ? [] : await collectFormsPlaces();
-              const formsBatch: RankedTextBatch<Place & { updated_at: string }> =
-                formVisible.length > 0 ? rankFormRows(formVisible) : { scored: [], unscored: [] };
-              for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
-                found.push({ place: row, found: "text", matched: [] });
-              }
-              await runNearPlaces();
-            }
-          }
-        }
-      }
-
-      if (partialMode !== "only" && (nearEligible || multiNear !== null) && found.length <= most && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-        const qNearChars = nearEligible ? [...strippedQ] : [];
-        if (multiNear !== null || (qNearChars.length >= NEAR_QUERY_MIN && qNearChars.length <= NEAR_QUERY_MAX)) {
-          const these: (Place & { updated_at: string })[] = [];
-          for (let i = 0; i < candidates.length; i++) {
-            const row = candidates[i]!;
-            if (taken.has(row.id)) continue;
-            if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-            const plain = strippedByIdx[i] ?? (strippedByIdx[i] = strip(row.name));
-            const ok = multiNear !== null ? nearMultiWordIn(plain, multiNear) : nearWordIn(plain, qNearChars);
-            if (!ok) continue;
-            taken.add(row.id);
-            these.push(row);
-          }
-          these.sort(compareNameTier);
-          for (const place of these) {
-            if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost) break;
-            if (await visible(place)) {
-              if (matchesFilters(place)) found.push({ place, found: "near" });
-              else if (hasFilters && ++filteredOut >= filteredOutMost) break;
-            }
-            if (found.length > most) break;
-          }
-        }
-      }
-
-      // SR6, SR7, SC7: zero-hit partial fallback (`N >= 3`, `need = max(2, ceil(N / 2))`) on the places road only, inside the remaining shared budget.
-      if (partialMode !== "never" && found.length === 0 && needPartial !== null && hiddenAsked < LIST_LOOK_AT_MOST && filteredOut < filteredOutMost) {
-        const n = candidates.length;
-        const matcher = compilePartialNameMatcher(qWords);
-        const nameMasks = new Uint8Array(n);
-        const textMasks = new Uint8Array(n);
-        const hitText = new Uint8Array(n);
-
-        if (within !== "text") {
-          for (let i = 0; i < n; i++) {
-            nameMasks[i] = matcher.nameMaskOf(candidates[i]!.name);
-          }
-        }
-        if (within !== "names" && n > 0) {
-          const placeText = loadPlaceText(candidates.map(r => r.id));
-          if (placeText !== null) {
-            const { rowToId, rowNumsJson } = placeText;
-            const rowToIdx = new Map<number, number>();
-            for (const [rn, id] of rowToId) {
-              const idx = idxById.get(id);
-              if (idx !== undefined) rowToIdx.set(rn, idx);
-            }
-            const stmt = prepare<TextRowHit>(STATEMENTS.findTextByRowsUnordered);
-            for (let s = 0; s < matcher.uniqueSlots.length; s++) {
-              const k = matcher.uniqueSlots[s]!;
-              const bit = 1 << s;
-              const isLast = k === qWords.length - 1 && lastQIsPrefix;
-              const slot = formPlan?.slots[k] ?? null;
-              const read = stmt.all({
-                $rows: rowNumsJson,
-                $q: ftsSlotQueryOf(qWords[k]!, isLast, slot),
-              });
-              for (const { row: rowNum } of read) {
-                const idx = rowToIdx.get(rowNum);
-                if (idx === undefined) continue;
-                hitText[idx] = 1;
-                textMasks[idx] = textMasks[idx]! | bit;
-              }
-            }
-          }
-        }
-
-        const buckets: number[][] = Array.from({ length: 9 }, () => []);
-        const checkOwn = own !== undefined;
-        const nameHitsArr = within !== "text" ? new Uint8Array(n) : null;
-        const ownFlags = checkOwn ? new Uint8Array(n) : null;
-        let eligibleCount = 0;
-        for (let i = 0; i < n; i++) {
-          const nm = nameMasks[i]!;
-          const tm = textMasks[i]!;
-          const kw = popcount8(nm | tm);
-          if (kw < needPartial) continue;
-          if (nameHitsArr !== null) nameHitsArr[i] = popcount8(nm);
-          if (ownFlags !== null && isOwnPath(candidates[i]!.path, own)) ownFlags[i] = 1;
-          buckets[kw]!.push(i);
-          eligibleCount++;
-        }
-        if (eligibleCount > 0) {
-          const visibleCands = new Map<Id, PartialCandidate>();
-          const cmpIdx = (a: number, b: number) => {
-            if (ownFlags !== null && ownFlags[a] !== ownFlags[b]) return ownFlags[b]! - ownFlags[a]!;
-            if (nameHitsArr !== null && nameHitsArr[b] !== nameHitsArr[a]) return nameHitsArr[b]! - nameHitsArr[a]!;
-            const hta = hitText[a]!;
-            const htb = hitText[b]!;
-            if (htb !== hta) return htb - hta;
-            const ra = candidates[a]!;
-            const rb = candidates[b]!;
-            if (ra.updated_at !== rb.updated_at) return ra.updated_at < rb.updated_at ? 1 : -1;
-            return ra.id < rb.id ? -1 : ra.id > rb.id ? 1 : 0;
-          };
-          outer: for (let kw = 8; kw >= needPartial; kw--) {
-            const bucket = buckets[kw]!;
-            if (bucket.length === 0) continue;
-            if (bucket.length > 1) bucket.sort(cmpIdx);
-            for (const idx of bucket) {
-              if (hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost || visibleCands.size >= FIND_READS) break outer;
-              const row = candidates[idx]!;
-              if (taken.has(row.id)) continue;
-              taken.add(row.id);
-              if (await visible(row)) {
-                if (matchesFilters(row)) {
-                  const nm = nameMasks[idx]!;
-                  visibleCands.set(row.id, {
-                    row,
-                    own: ownFlags !== null && ownFlags[idx] === 1,
-                    nameMask: nm,
-                    textMask: textMasks[idx]!,
-                    knownWords: kw,
-                    nameHits: nameHitsArr !== null ? nameHitsArr[idx]! : 0,
-                    hitViaText: hitText[idx] === 1,
-                  });
-                } else if (hasFilters && ++filteredOut >= filteredOutMost) {
-                  break outer;
-                }
-              }
-            }
-          }
-          const moreStop = hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost || visibleCands.size >= FIND_READS;
-          return finalizePartial(visibleCands, moreStop);
-        }
-      }
-
-      const qNearChars = nearEligible ? [...strippedQ] : [];
-      const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
-        ...toAtom(loadedRows.get(hit.place.id) ?? this.#get.get(hit.place.id)!),
-        found: hit.found,
-        matched:
-          hit.found === "name"
-            ? hit.tier === "words"
-              ? matchNameWordsInName(hit.place.name, nwPlan!, accented)
-              : matchInName(hit.place.name, qComp, !accented, hit.tier!)
-            : hit.found === "near"
-              ? multiNear !== null
-                ? matchNearMultiWordInName(hit.place.name, multiNear)
-                : matchNearInName(hit.place.name, qNearChars)
-              : (hit.matched ?? []),
-      }));
-      return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST || filteredOut >= filteredOutMost };
-    };
-
-    // SR11, SR12, SR14: road is chosen by the size of the asker's places (excluding secret folders) and
-    // by whether the store has more than 2,000 roots: at most PLACES_MOST reads the places directly;
-    // over that reads the indexes within a per-user, per-`in`, per-words budget near 90 % of MATCHES_MOST (or ROOTS_MATCHES_MOST).
-    const everywhere = boundPlaces === null && scopeRange?.mode !== "under" && readableTops === null;
-    const rawSpans: [string, string][] =
-      scopeRange !== null && scopeRange.mode === "under"
-        ? [[scopeRange.lower, scopeRange.upper]]
-        : exactPlaces
-          ? (readableTops ?? []).map(t => [t.path, t.path + "\u0001"] as [string, string])
-          : (readableTops ?? []).flatMap(t => {
-              const sub = below(t.path);
-              return [
-                [t.path, t.path + "\u0001"],
-                [sub.lower, sub.upper],
-              ] as [string, string][];
-            });
-    const cuts =
-      boundPlaces !== null && scopeRange?.mode === "outside"
-        ? [...secretCuts, [scopeRange.lower, scopeRange.upper] as [string, string]]
-        : secretCuts;
-    const spans = everywhere ? [] : subtractPathSpans(rawSpans, cuts);
-    if (!everywhere && spans.length === 0) return { atoms: [], more: false };
-
-    const ownTop =
-      scopeRange !== null && scopeRange.mode === "under"
-        ? undefined
-        : (readableTops ?? []).find(t => t.path.includes(SEPARATOR));
-    const ownRange = ownTop !== undefined ? below(ownTop.path) : null;
-    const at: Record<string, string> = {
-      $spans: JSON.stringify(spans),
-      $roots: JSON.stringify((readableTops ?? []).filter(t => !t.path.includes(SEPARATOR)).map(t => t.path)),
-      $ownExact: ownTop?.path ?? "",
-      $lo: ownRange !== null ? ownRange.lower : scopeRange?.mode === "under" ? scopeRange.lower : "",
-      $hi: ownRange !== null ? ownRange.upper : scopeRange?.mode === "under" ? scopeRange.upper : "",
-      $outLo: scopeRange?.mode === "outside" ? scopeRange.lower : "",
-      $outHi: scopeRange?.mode === "outside" ? scopeRange.upper : "",
-    };
-
-    const placesCap = searchBounds.placesMost;
-    const size = everywhere
-      ? Infinity
-      : prepare<CountRow>(sqliteSearchSql.countPlaces()).getCount({ $spans: at.$spans!, $n: placesCap + 1 });
-    if (!everywhere && size === 0) return { atoms: [], more: false };
-
-    // SR12, SR15: `type` and `updated_since` run after `visible()` on every road so closed atoms
-    // count toward `LIST_LOOK_AT_MOST` before filtering and filters leak no hidden metadata.
-    if (!everywhere && size <= placesCap) {
-      const all = prepare<PlaceSeenRow>(sqliteSearchSql.scanPlaces()).all({
-        $spans: at.$spans!,
-        $outLo: at.$outLo!,
-        $outHi: at.$outHi!,
-      });
-      return await scoreCandidates(all.filter(x => !ID_NAMED_TYPES.has(x.type)));
-    }
-
-    // Fast Path A: only reached when everywhere or size > PLACES_MOST (e.g. a large folder that
-    // hides most atoms behind closed subfolders, leaving <= FIND_READS visible descendants).
-    const ownAt = own === undefined || secretIdSet.has(own) ? null : this.#place.get(own);
-    if (scopeRange !== null && scopeRange.mode === "under") {
-      const underId = (place as { under: Id }).under;
-      const includeOwn =
-        boundPlaces === null &&
-        ownAt !== null &&
-        ownAt !== undefined &&
-        ownAt.path >= scopeRange.lower &&
-        ownAt.path < scopeRange.upper &&
-        (await visible(ownAt));
-      const scanLimit = includeOwn ? FIND_READS + 2 : FIND_READS + 1;
-      const scan = this.#scanPlacesAsSync(user, includeOwn ? [ownAt.id, underId] : underId, {
-        permission,
-        limit: scanLimit,
-        maxVisited: 4 * scanLimit,
-        order: "path",
-        ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
-      });
-      const belowUnder = scan.places.filter(raw => raw.id !== underId && !ID_NAMED_TYPES.has(raw.type));
-      if (!scan.truncated && belowUnder.length <= FIND_READS) {
-        const candidates: (Place & { updated_at: string })[] = [];
-        const added = new Set<Id>();
-        for (const raw of belowUnder) {
-          if (added.has(raw.id)) continue;
-          added.add(raw.id);
-          const row = this.#seen.get(raw.id);
-          if (row) candidates.push(row);
-        }
-        return await scoreCandidates(candidates);
-      }
-    } else if (!exactPlaces && readableTops !== null && readableTops.length <= 64) {
-      const scanTops =
-        boundPlaces !== null
-          ? scopeRange?.mode === "outside"
-            ? readableTops.filter(t => matchesPlace(t.path))
-            : readableTops
-          : ownAt &&
-              matchesPlace(ownAt.path) &&
-              !readableTops.some(t => t.id === ownAt.id) &&
-              (await visible(ownAt))
-            ? [ownAt, ...readableTops]
-            : readableTops;
-      // Do NOT exclude `outside` itself from scanPlacesAs: `{ outside: target }` keeps `target`
-      // and drops only strict descendants (enforced by `matchesPlace` below).
-      const scan = this.#scanPlacesAsSync(
-        user,
-        scanTops.map(p => p.id),
-        {
-          permission,
-          limit: FIND_READS + 1,
-          maxVisited: 4 * (FIND_READS + 1),
-          order: "path",
-          ...(secretIds.length > 0 ? { excluding: secretIds } : {}),
-        },
-      );
-      if (!scan.truncated && scan.places.length <= FIND_READS) {
-        const candidates: (Place & { updated_at: string })[] = [];
-        const added = new Set<Id>();
-        for (const raw of [...scanTops, ...scan.places]) {
-          if (added.has(raw.id) || ID_NAMED_TYPES.has(raw.type) || !matchesPlace(raw.path)) continue;
-          added.add(raw.id);
-          const row = this.#seen.get(raw.id);
-          if (row && (await visible(row))) candidates.push(row);
-        }
-        return await scoreCandidates(candidates);
-      }
-    }
-
-    // Partial-only pass never runs on the index road (SR6: places road only).
-    if (partialMode === "only") return { atoms: [], more: false };
-
-    let work = everywhere
-      ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, qWords)
-      : drawSearchBudget(MATCHES_MOST, searchBounds.matchesMost, user, within, qWords);
-    let visibleLeft = FIND_READS;
-    let visibleStopped = false;
-    let workCapHit = false;
-    let subCapHit = false;
-    const PAGE_OF = FIND_READS + 1;
-
-    const run = async (
-      src: SqliteSearchSource,
-      take: (row: PlaceSeenRow) => Promise<boolean>,
-      opts?: { match?: (row: PlaceSeenRow) => boolean; subBudget?: { left: number; hit: boolean } },
-    ): Promise<void> => {
-      if (work <= 0) {
-        workCapHit = true;
-        return;
-      }
-      const sub = opts?.subBudget;
-      if (sub !== undefined && sub.left <= 0) {
-        sub.hit = true;
-        subCapHit = true;
-        return;
-      }
-      const cap = sub !== undefined ? Math.min(work, sub.left) : work;
-      const args: SqlParams = { ...src.bind, ...src.start };
-      const many = prepare<CountRow>(sqliteSearchSql.tierCount(src)).getCount({ ...args, $n: cap + 1 });
-      let cut: CutRow | null = null;
-      if (many > cap) {
-        cut = prepare<CutRow>(sqliteSearchSql.tierCut(src)).get({ ...args, $n: cap });
-      }
-      const spent = Math.min(many, cap);
-      work -= spent;
-      if (sub !== undefined) sub.left -= spent;
-      const bySpans = boundPlaces !== null;
-      const st = prepare<MatchRow>(sqliteSearchSql.tierPage(src, everywhere, cut !== null, bySpans));
-      let cur: SqlParams = src.start;
-      for (;;) {
-        const all: SqlParams = { ...src.bind, ...cur, $outLo: at.$outLo!, $outHi: at.$outHi!, $n: PAGE_OF };
-        if (!everywhere) {
-          if (bySpans) {
-            all.$spans = at.$spans!;
-          } else {
-            all.$roots = at.$roots!;
-            all.$ownExact = at.$ownExact!;
-            all.$lo = at.$lo!;
-            all.$hi = at.$hi!;
-          }
-        }
-        if (cut !== null) {
-          if (cut.ckey !== undefined) all.$cutKey = cut.ckey;
-          all.$cut = cut.cur;
-        }
-        const rows = st.all(all);
-        for (const row of rows) {
-          if (taken.has(row.id)) continue;
-          if (ID_NAMED_TYPES.has(row.type)) {
-            taken.add(row.id);
-            continue;
-          }
-          if (opts?.match !== undefined && !opts.match(row)) continue;
-          taken.add(row.id);
-          if (!(await take(row))) {
-            if (visibleStopped) return;
-            if (hiddenAsked >= LIST_LOOK_AT_MOST) {
-              workCapHit = true;
-              return;
-            }
-            continue;
-          }
-          if (--visibleLeft <= 0) {
-            visibleStopped = true;
-            return;
-          }
-        }
-        if (rows.length < PAGE_OF) break;
-        const last = rows[rows.length - 1]!;
-        cur = last.ckey !== undefined ? { $key: last.ckey, $cur: last.cur } : { $cur: last.cur };
-      }
-      if (cut !== null) {
-        if (sub !== undefined && work > 0) {
-          sub.hit = true;
-          subCapHit = true;
-        } else {
-          workCapHit = true;
-        }
-      }
-    };
-
-    const takeFiltered = async (row: PlaceSeenRow, these: PlaceSeenRow[]): Promise<boolean> => {
-      if (!(await visible(row))) return false;
-      if (!matchesFilters(row)) {
-        if (hasFilters && ++filteredOut >= filteredOutMost) visibleStopped = true;
-        return false;
-      }
-      return these.push(row) > 0;
-    };
-    const runNameTier = async (kind: NameTier, src: SqliteSearchSource): Promise<void> => {
-      const these: PlaceSeenRow[] = [];
-      await run(src, row => takeFiltered(row, these));
-      these.sort(compareNameTier);
-      for (const row of these) found.push({ place: row, found: "name", tier: kind });
-    };
-    const going = () => found.length <= most && !visibleStopped && !workCapHit;
-
-    // 1. SC9 + SR1 + SR3: name tiers (unless `in === "text"`).
-    if (within !== "text") {
-      const w = accented ? 0 : 2;
-      await runNameTier("equal", sqliteSearchSql.nameKey(w, qNameKey, true));
-      if (going()) await runNameTier("begins", sqliteSearchSql.nameKey(w, qNameKey, false));
-      if (going()) await runNameTier("word", sqliteSearchSql.nameKey(w + 1, qNameKey, false, ""));
-      if (qNameKeyLen >= 3 && going()) {
-        await runNameTier("holds", sqliteSearchSql.holds(accented, qNameKey));
-      }
-      if (nwPlan !== null && going()) {
-        const these: PlaceSeenRow[] = [];
-        const wordsBudget = { left: Math.floor(work / 2), hit: false };
-        if (wordsBudget.left <= 0) {
-          subCapHit = true;
-        } else {
-          const probeWord = async (wordIdx: number): Promise<void> => {
-            await run(
-              sqliteSearchSql.nameKey(wordIdx, nwPlan.probe, false, ""),
-              row => takeFiltered(row, these),
-              {
-                match: row => nameWordsMatch(row.name, nwPlan, accented),
-                subBudget: wordsBudget,
-              },
-            );
-          };
-          await probeWord(w);
-          if (going() && !wordsBudget.hit) await probeWord(w + 1);
-          these.sort(compareNameTier);
-          for (const row of these) found.push({ place: row, found: "name", tier: "words" });
-        }
-      }
-    }
-
-    // 2. SR7 + SR3 + SR16: text word index (unless `in === "names"`), ranked by local bands within SR16 budget.
-    const exactThese: PlaceSeenRow[] = [];
-    if (within !== "names" && qWords.length > 0 && going()) {
-      await run(sqliteSearchSql.text(ftsQueryOfWords(qWords)), row => takeFiltered(row, exactThese));
-      exactThese.sort(compareTextTier);
-    }
-
-    const collectFormsIndex = async (): Promise<PlaceSeenRow[]> => {
-      // 2b. SR17 + SR3 + SR16: English word-form matches (excludes exact hits via FTS5 `NOT`).
-      if (formPlan === null || !going()) return [];
-      const these: PlaceSeenRow[] = [];
-      await run(sqliteSearchSql.text(ftsFormsOnlyQueryOf(formPlan, ftsQueryOfWords(qWords))), row => takeFiltered(row, these));
-      these.sort(compareTextTier);
-      return these;
-    };
-
-    const runNearIndex = async (beforeForms: boolean): Promise<void> => {
-      // 3. SR2 + SR3: near tier (one typo on a single word of 4..24 chars, or 1 edited word in a 2..8 word query).
-      if (!((nearEligible || multiNear !== null) && going())) return;
-      const qNearChars = nearEligible ? [...strippedQ] : [];
-      if (multiNear === null && (qNearChars.length < NEAR_QUERY_MIN || qNearChars.length > NEAR_QUERY_MAX)) return;
-      const nearBudget = beforeForms ? { left: Math.floor(work / 2), hit: false } : undefined;
-      if (nearBudget !== undefined && nearBudget.left <= 0) {
-        subCapHit = true;
-        return;
-      }
-      const delKeys = multiNear !== null ? multiNear.delKeys : delKeysOfWord(strippedQ);
-      const these: PlaceSeenRow[] = [];
-      for (const delKey of delKeys) {
-        await run(
-          sqliteSearchSql.near(delKey),
-          row => takeFiltered(row, these),
-          {
-            match: row => (multiNear !== null ? nearMultiWordIn(strip(row.name), multiNear) : nearWordIn(strip(row.name), qNearChars)),
-            ...(nearBudget !== undefined ? { subBudget: nearBudget } : {}),
-          },
-        );
-        if (visibleStopped || workCapHit || (nearBudget?.hit ?? false)) break;
-      }
-      these.sort(compareNameTier);
-      for (const place of these) found.push({ place, found: "near" });
-    };
-
-    // SR6 (SR2, SR16, SR17): when a further visible exact text matched, order exact and word-form
-    // hits together by band (exact before form in the same band), then near names; otherwise near names before word forms.
-    if (exactThese.length === 0) {
-      await runNearIndex(within !== "names" && formPlan !== null);
-      const formThese = await collectFormsIndex();
-      if (formThese.length > 0) {
-        const orderedForms =
-          found.length >= most
-            ? formThese
-            : mergeRankedTextBatches({ scored: [], unscored: [] }, rankFormRows(formThese), own);
-        for (const row of orderedForms) found.push({ place: row, found: "text", matched: [] });
-      }
-    } else if (found.length >= most) {
-      for (const row of exactThese) found.push({ place: row, found: "text", matched: [] });
-    } else {
-      const exactBatch = rankTextRows(exactThese);
-      const skipForms = Math.floor(rankBudget.docsLeft / 2) === 0 && found.length + exactBatch.scored.length > most;
-      const formThese = skipForms ? [] : await collectFormsIndex();
-      const formsBatch: RankedTextBatch<PlaceSeenRow> =
-        formThese.length > 0 ? rankFormRows(formThese) : { scored: [], unscored: [] };
-      for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
-        found.push({ place: row, found: "text", matched: [] });
-      }
-      await runNearIndex(false);
-    }
-
-    const qNearChars = nearEligible ? [...strippedQ] : [];
-    const atoms: FoundAtom[] = found.slice(0, most).map(hit => ({
-      ...toAtom(loadedRows.get(hit.place.id) ?? this.#get.get(hit.place.id)!),
-      found: hit.found,
-      matched:
-        hit.found === "name"
-          ? hit.tier === "words"
-            ? matchNameWordsInName(hit.place.name, nwPlan!, accented)
-            : matchInName(hit.place.name, qComp, !accented, hit.tier!)
-          : hit.found === "near"
-            ? multiNear !== null
-              ? matchNearMultiWordInName(hit.place.name, multiNear)
-              : matchNearInName(hit.place.name, qNearChars)
-            : (hit.matched ?? []),
-    }));
-    return { atoms, more: found.length > most || visibleStopped || workCapHit || subCapHit };
+    return findAsSqlite(this.#searchHost(ws), user_id, permission, sought, limit, also, from, within, place, filters);
   }
 
   #childrenAsSync(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): PageAs {
@@ -6207,261 +4765,97 @@ export class SqliteKernel implements Kernel {
    * SC12: the folders kept out of the index of names, as the store has them now: read at each
    * write, so that an Atom that opened the store with another list writes by the store's.
    */
+  #wordsHost(): SqliteWordsHost {
+    return {
+      db: this.#db,
+      getUnindexed: () => this.#unindexed,
+      setUnindexed: folders => (this.#unindexed = folders),
+      getListRead: () => this.#listRead,
+      setListRead: next => (this.#listRead = next),
+      placeByUrn: this.#placeByUrn,
+      stmts: { nameIndex: STATEMENTS.nameIndex, setNameIndex: STATEMENTS.setNameIndex },
+      q: {
+        nameIndexNow: this.#nameIndexNow,
+        nameKeyPut: this.#nameKeyPut,
+        nameKeyDrop: this.#nameKeyDrop,
+        nameDelPut: this.#nameDelPut,
+        nameDelDrop: this.#nameDelDrop,
+        nameRowOf: this.#nameRowOf,
+        nameRowPut: this.#nameRowPut,
+        nameRowDrop: this.#nameRowDrop,
+        nameTextPut: this.#nameTextPut,
+        nameTextDrop: this.#nameTextDrop,
+        textedBelow: this.#textedBelow,
+        bodyTextedBelow: this.#bodyTextedBelow,
+        subtreeNames: this.#subtreeNames,
+        nameOf: this.#nameOf,
+        atomTextRowOf: this.#atomTextRowOf,
+        atomTextPut: this.#atomTextPut,
+        atomTextDrop: this.#atomTextDrop,
+        atomTextRowPut: this.#atomTextRowPut,
+        atomTextRowDrop: this.#atomTextRowDrop,
+        bodyOf: this.#bodyOf,
+        typeChild: this.#typeChild,
+        typeChildren: this.#typeChildren,
+        typeSearchPut: this.#typeSearchPut,
+        typeSearchDrop: this.#typeSearchDrop,
+        typeSearchList: this.#typeSearchList,
+        sweepSlice: this.#sweepSlice,
+        sweepCheck: this.#sweepCheck,
+      },
+    };
+  }
+
   #listed(): readonly string[] {
-    const row = this.#nameIndexNow.get();
-    const text = row ? row.value : null;
-    if (text !== this.#listRead.text) {
-      const kept = text === null ? null : (JSON.parse(text) as NameIndex | string[]);
-      this.#listRead = { text, list: kept === null ? this.#unindexed : Array.isArray(kept) ? kept : kept.folders };
-    }
-    return this.#listRead.list;
+    return listedSqlite(this.#wordsHost());
   }
 
-  /** SC12: whether an atom at `path` with `urn` is in the index of names: at or below none of the folders kept out of it. */
   #indexed(path: string, urn: string | null): boolean {
-    const listed = this.#listed();
-    if (listed.length === 0) return true;
-    if (urn !== null && listed.includes(urn)) return false;
-    for (const folder of listed) {
-      const place = this.#placeByUrn.get(folder);
-      if (place && isAtOrUnder(path, place.path)) return false;
-    }
-    return true;
+    return isIndexedSqlite(this.#wordsHost(), path, urn);
   }
 
-  /** SC9, SR1: keys of a name: separator-normalized folded (word 0, 1) and accent-stripped (word 2, 3), plus raw key when starting with a separator. */
-  #keysOf(name: string): [number, string][] {
-    const add = (base: number, key: string, out: [number, string][]) => {
-      const norm = normalizeNameSep(key);
-      out.push([base, norm]);
-      const chars = [...norm];
-      for (let i = 1; i < chars.length; i++) {
-        if (chars[i - 1] === " " && chars[i] !== " ") out.push([base + 1, chars.slice(i).join("")]);
-      }
-      if (key.length > 0 && WORD_BREAKS.has(key[0]!) && key !== norm) {
-        out.push([base, key]);
-      }
-    };
-    const keys: [number, string][] = [];
-    add(0, fold(name), keys);
-    add(2, strip(name), keys);
-    return keys;
-  }
-
-  /** SC12, SR1, SR2: name keys, deletion keys, and `name_text` row of an atom into the index. */
   #indexName(ws: WriteState, id: Id, name: string): void {
-    for (const [word, key] of this.#keysOf(name)) this.#nameKeyPut.run(word, key, id);
-    for (const del of delKeysOfName(name)) this.#nameDelPut.run(del, id);
-    // Its row in the full-text table is written when the outermost transaction ends: SQLite's
-    // full-text table writes what it holds at every savepoint, which each operation is.
-    ws.textOps.push(id);
+    indexNameSqlite(this.#wordsHost(), ws, id, name);
   }
 
-  /** SR5, SR7: marks an atom's body text dirty in append-only order to preserve last-written order across savepoints. */
   #touchBodyText(ws: WriteState, id: Id): void {
-    ws.bodyOps.push(id);
+    touchBodyTextSqlite(ws, id);
   }
 
-  /** SC12, SR5: name and body text of an atom into the index. */
   #index(ws: WriteState, id: Id, name: string): void {
-    this.#indexName(ws, id, name);
-    this.#touchBodyText(ws, id);
+    indexAtomSqlite(this.#wordsHost(), ws, id, name);
   }
 
-  /** SC12, SR1, SR2: name keys, deletion keys, and `name_text` row of an atom out of the index. */
   #unindexName(ws: WriteState, id: Id, name: string): void {
-    for (const [word, key] of this.#keysOf(name)) this.#nameKeyDrop.run(word, key, id);
-    for (const del of delKeysOfName(name)) this.#nameDelDrop.run(del, id);
-    ws.textOps.push(id);
+    unindexNameSqlite(this.#wordsHost(), ws, id, name);
   }
 
-  /** SC12, SR5: the names and body texts of an atom and everything below it out of the index, before they go. */
   #unindexBelow(ws: WriteState, path: string, lower: string, upper: string): void {
-    for (const { id } of this.#textedBelow.iterate(path, lower, upper)) ws.textOps.push(id);
-    for (const { id } of this.#bodyTextedBelow.iterate(path, lower, upper)) ws.bodyOps.push(id);
-    for (const atom of this.#subtreeNames.iterate(path, lower, upper)) {
-      for (const [word, key] of this.#keysOf(atom.name)) this.#nameKeyDrop.run(word, key, atom.id);
-      for (const del of delKeysOfName(atom.name)) this.#nameDelDrop.run(del, atom.id);
-    }
+    unindexBelowSqlite(this.#wordsHost(), ws, path, lower, upper);
   }
 
-  /**
-   * SC12: the rows of `name_text` of the atoms marked, written as the store has them now, at the
-   * end of the outermost transaction: what was undone inside it is not written.
-   */
   #writeTexts(ws: WriteState, clear = true): void {
-    if (ws.textOps.length === 0) return;
-    const unique = new Set(ws.textOps);
-    for (const id of unique) {
-      const found = this.#nameRowOf.get(id);
-      if (found) {
-        this.#nameTextDrop.run(found.row);
-        this.#nameRowDrop.run(id);
-      }
-      const atom = this.#nameOf.get(id);
-      if (atom && this.#indexed(atom.path, atom.urn)) {
-        // Folded (SC9) and accent-stripped (SR1) separator-normalized forms.
-        const put = this.#nameTextPut.run(nameIndexText(fold(atom.name)), nameIndexText(strip(atom.name))) as { lastInsertRowid: number | bigint };
-        this.#nameRowPut.run(id, Number(put.lastInsertRowid));
-      }
-    }
-    if (clear) ws.textOps.length = 0;
+    writeTextsSqlite(this.#wordsHost(), ws, clear);
   }
 
-  /**
-   * SR5, SR7: the rows of `atom_text` of the atoms marked, written in last-written order at the
-   * end of the outermost transaction (savepoint-safe like `#writeTexts`).
-   */
   #writeBodyTexts(ws: WriteState, clear = true): void {
-    if (ws.bodyOps.length === 0) return;
-    // Deduplicate keeping each atom at its LAST touched position so SR7 newest-written-first order is exact.
-    const seen = new Set<Id>();
-    const ordered: Id[] = [];
-    for (let i = ws.bodyOps.length - 1; i >= 0; i--) {
-      const id = ws.bodyOps[i]!;
-      if (!seen.has(id)) {
-        seen.add(id);
-        ordered.push(id);
-      }
-    }
-    ordered.reverse();
-    const pathsByType = new Map<string, SearchPath[]>();
-    const pathsFor = (typeName: string): SearchPath[] => {
-      let cached = pathsByType.get(typeName);
-      if (cached === undefined) {
-        cached = this.#searchPathsOf(typeName);
-        pathsByType.set(typeName, cached);
-      }
-      return cached;
-    };
-    for (const id of ordered) {
-      const found = this.#atomTextRowOf.get(id);
-      if (found) {
-        this.#atomTextDrop.run(found.row);
-        this.#atomTextRowDrop.run(id);
-      }
-      const atom = this.#bodyOf.get(id);
-      if (atom && this.#indexed(atom.path, atom.urn)) {
-        const paths = pathsFor(atom.type);
-        if (paths.length > 0) {
-          const body = strip(extractText(JSON.parse(atom.doc) as JsonObject, paths));
-          if (body.length > 0) {
-            const put = this.#atomTextPut.run(body) as { lastInsertRowid: number | bigint };
-            this.#atomTextRowPut.run(id, Number(put.lastInsertRowid));
-          }
-        }
-      }
-    }
-    if (clear) ws.bodyOps.length = 0;
+    writeBodyTextsSqlite(this.#wordsHost(), ws, clear);
   }
 
-  /** SR5: whether an atom change could affect any type's search paths. */
   #touchesTypes(parent_id: Id | null, type: string, urn: string | null): boolean {
-    if (urn === "types") return true;
-    if (type !== ATOM_TYPE || parent_id === null) return false;
-    const types = this.#placeByUrn.get("types");
-    return types !== null && parent_id === types.id;
+    return touchesTypesSqlite(this.#wordsHost(), parent_id, type, urn);
   }
 
-  /** SR4, SR5: effective `search: true` paths of `typeName` and its `extends` chain, in order. */
   #searchPathsOf(typeName: string): SearchPath[] {
-    const types = this.#placeByUrn.get("types");
-    if (!types) return [];
-    const collected: SearchPath[] = [];
-    const seenPaths = new Set<string>();
-    const seenTypes = new Set<string>();
-    let currentName: string | null = typeName;
-    for (let depth = 0; currentName !== null && depth <= TYPE_CHAIN_MAX; depth++) {
-      if (seenTypes.has(currentName)) break;
-      seenTypes.add(currentName);
-      const row = this.#typeChild.get(types.id, currentName);
-      if (!row) break;
-      // SR4, SR5, FL9: Atom's own types outside the closed 5-URN `type/atom.file*` allowlist mark none and inherit none.
-      if (isNonSearchableBuiltinTypeUrn(row.urn)) {
-        if (depth === 0) return [];
-        const doc = JSON.parse(row.doc) as JsonObject;
-        currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
-        continue;
-      }
-      const doc = JSON.parse(row.doc) as JsonObject;
-      for (const path of searchPathsOfTypeAtom(row.urn, doc)) {
-        if (!seenPaths.has(path.name)) {
-          seenPaths.add(path.name);
-          collected.push(path);
-        }
-      }
-      currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
-    }
-    return collected;
+    return searchPathsOfSqlite(this.#wordsHost(), typeName);
   }
 
-  /** SR5: effective search paths of every type currently under `types`. */
   #allTypeSearchPaths(): Map<string, SearchPath[]> {
-    const result = new Map<string, SearchPath[]>();
-    const types = this.#placeByUrn.get("types");
-    if (!types) return result;
-    const rawByName = new Map<string, { urn: string | null; doc: JsonObject }>();
-    let after = "";
-    for (;;) {
-      const batch = this.#typeChildren.all(types.id, after, PAGE_LIMIT);
-      if (batch.length === 0) break;
-      for (const row of batch) {
-        rawByName.set(row.name, { urn: row.urn, doc: JSON.parse(row.doc) as JsonObject });
-        after = row.name;
-      }
-      if (batch.length < PAGE_LIMIT) break;
-    }
-    for (const typeName of rawByName.keys()) {
-      const collected: SearchPath[] = [];
-      const seenPaths = new Set<string>();
-      const seenTypes = new Set<string>();
-      let currentName: string | null = typeName;
-      for (let depth = 0; currentName !== null && depth <= TYPE_CHAIN_MAX; depth++) {
-        if (seenTypes.has(currentName)) break;
-        seenTypes.add(currentName);
-        const entry = rawByName.get(currentName);
-        if (!entry) break;
-        if (isNonSearchableBuiltinTypeUrn(entry.urn)) {
-          if (depth === 0) break;
-          currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
-          continue;
-        }
-        for (const path of searchPathsOfTypeAtom(entry.urn, entry.doc)) {
-          if (!seenPaths.has(path.name)) {
-            seenPaths.add(path.name);
-            collected.push(path);
-          }
-        }
-        currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
-      }
-      result.set(typeName, collected);
-    }
-    return result;
+    return allTypeSearchPathsSqlite(this.#wordsHost());
   }
 
-  /** SR5: types whose current effective search-path fingerprint differs from `type_search`. */
   #pendingSweepTypes(): { type: string; paths: SearchPath[]; fingerprint: string }[] {
-    const current = this.#allTypeSearchPaths();
-    const stored = new Map<string, string>();
-    let after = "";
-    for (;;) {
-      const batch = this.#typeSearchList.all(after, PAGE_LIMIT);
-      if (batch.length === 0) break;
-      for (const row of batch) {
-        stored.set(row.type, row.fingerprint);
-        after = row.type;
-      }
-      if (batch.length < PAGE_LIMIT) break;
-    }
-    const allNames = new Set<string>([...current.keys(), ...stored.keys()]);
-    const pending: { type: string; paths: SearchPath[]; fingerprint: string }[] = [];
-    for (const name of [...allNames].sort()) {
-      const paths = current.get(name) ?? [];
-      const fp = fingerprintOfPaths(paths);
-      const kept = stored.get(name) ?? "";
-      if (fp !== kept) pending.push({ type: name, paths, fingerprint: fp });
-    }
-    return pending;
+    return pendingSweepTypesSqlite(this.#wordsHost());
   }
 
   /**
@@ -6497,7 +4891,7 @@ export class SqliteKernel implements Kernel {
         backfillSortKeysSqlite(this.#db);
         const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
         if (row) {
-          const parsed = JSON.parse(row.value) as NameIndex | string[];
+          const parsed = JSON.parse(row.value) as { folders?: string[] } | string[];
           const folders = Array.isArray(parsed) ? parsed : (parsed.folders ?? []);
           this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify({ folders, fold: "" }));
         }
@@ -6505,76 +4899,13 @@ export class SqliteKernel implements Kernel {
       .immediate();
   }
 
-  /**
-   * SC12, SC13, SR10. The indexes of names and text as the store keeps them, for the folders kept
-   * out and the current folding/accent-stripping fingerprint: built anew, holding the store, where
-   * never built (an upgraded store) or built for other folders or another folding.
-   */
   #settleNames(said: readonly string[] | undefined): void {
-    const stored = (): NameIndex | null => {
-      const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
-      return row ? (JSON.parse(row.value) as NameIndex) : null;
-    };
-    const foldersOf = (now: NameIndex | string[] | null): string[] | undefined => (Array.isArray(now) ? now : now?.folders);
-    const want = (now: NameIndex | null): NameIndex => ({ folders: said === undefined ? (foldersOf(now) ?? []) : [...new Set(said)].sort(), fold: FOLDING });
-    const same = (a: NameIndex | null, b: NameIndex) => a !== null && JSON.stringify(a.folders) === JSON.stringify(b.folders) && a.fold === b.fold;
-    const before = stored();
-    this.#unindexed = want(before).folders;
-    if (same(before, want(before))) return;
-    this.#db
-      .transaction(() => {
-        const now = stored();
-        const next = want(now);
-        this.#unindexed = next.folders;
-        if (same(now, next)) return;
-        this.#rebuildSearchIndexes(next.folders);
-      })
-      .immediate();
+    settleNamesSqlite(this.#wordsHost(), said);
   }
 
-  /** SC12, SR5, CL6: clears and rebuilds all derived search tables inside the current write transaction. */
   #rebuildSearchIndexes(folders: readonly string[]): void {
-    const next: NameIndex = { folders: [...new Set(folders)].sort(), fold: FOLDING };
-    this.#unindexed = next.folders;
-    this.#listRead = { text: null, list: next.folders };
-    this.#db.prepare(STATEMENTS.setNameIndex).run(JSON.stringify(next));
-    this.#db.run("delete from name_key");
-    this.#db.run("delete from name_del");
-    // The whole full-text tables at once: a row at a time, a million take seconds.
-    this.#db.run("insert into name_text (name_text) values ('delete-all')");
-    this.#db.run("delete from name_row");
-    this.#db.run("insert into atom_text (atom_text) values ('delete-all')");
-    this.#db.run("delete from atom_text_row");
-    this.#db.run("delete from type_search");
-
-    const pathsByType = this.#allTypeSearchPaths();
-    for (const [typeName, paths] of pathsByType) {
-      const fp = fingerprintOfPaths(paths);
-      if (fp !== "") this.#typeSearchPut.run(typeName, fp);
-    }
-
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
-    // SR5: build the word table in oldest-first order so the last written stays the last changed.
-    for (const row of this.#db
-      .query<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null }, []>(
-        "select id, path, name, type, doc, urn from atom order by updated_at asc, id asc",
-      )
-      .iterate()) {
-      if (!this.#indexed(row.path, row.urn)) continue;
-      this.#indexName(ws, row.id, row.name);
-      const paths = pathsByType.get(row.type);
-      if (paths && paths.length > 0) {
-        const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
-        if (body.length > 0) {
-          const put = this.#atomTextPut.run(body) as { lastInsertRowid: number | bigint };
-          this.#atomTextRowPut.run(row.id, Number(put.lastInsertRowid));
-        }
-      }
-    }
-    this.#writeTexts(ws);
-    ws.bodyOps.length = 0;
+    rebuildSearchIndexesSqlite(this.#wordsHost(), folders);
   }
-
 
   #asker(name: string): (place: Place) => Id | null {
     const wanted = text(name, "permission");
