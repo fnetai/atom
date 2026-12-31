@@ -1622,6 +1622,8 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         if (storeGen !== myStoreGen) return;
         if (!res.ok || res.data === null) {
           if (res.status === 403 || res.status === 404) {
+            const latest = folderMap.get(folderId);
+            if (latest !== undefined && latest.readAt > startedAt) return;
             putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false));
           }
           return;
@@ -1638,7 +1640,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         cursor = nextCursor;
       }
       let cur = folderMap.get(folderId);
-      if (storeGen !== myStoreGen || cur === undefined) return;
+      if (storeGen !== myStoreGen || cur === undefined || cur.readAt > startedAt) return;
       if (cur.loadingMore) {
         if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
         return;
@@ -1663,6 +1665,8 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
             if (storeGen !== myStoreGen) return;
             if (!res.ok || res.data === null) {
               if (res.status === 403 || res.status === 404) {
+                const latest = folderMap.get(folderId);
+                if (latest !== undefined && latest.readAt > startedAt) return;
                 putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false));
               }
               return;
@@ -1678,7 +1682,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
             nextCursor = res.data.next;
           }
           cur = folderMap.get(folderId);
-          if (storeGen !== myStoreGen || cur === undefined) return;
+          if (storeGen !== myStoreGen || cur === undefined || cur.readAt > startedAt) return;
           if (cur.loadingMore) {
             if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
             return;
