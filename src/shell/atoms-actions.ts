@@ -33,7 +33,7 @@ import { canFocusFolder, isFolder, isProtectedFolder, readable } from "./kinds";
 import { canApplyLateFocus } from "./late-focus";
 import { nextSurvivingId } from "./coalesce";
 import { nameOf } from "./names";
-import { openIn, resolveAppsForAtom } from "./opening";
+import { openIn, resolveAppsForAtom } from "./opening-load";
 import { asking, atomsBin, atomsOpen, chosenAtom, chosenId, finding, findViewTitle, me, notice, pendingFocusChosen, pendingOpenMode, place, sheetOpener, stopAllOpen, way, type App, type AtomSeen } from "./state";
 import { atomsOrder, atomsView } from "./prefs";
 import { atomsWide } from "./ui/layout";

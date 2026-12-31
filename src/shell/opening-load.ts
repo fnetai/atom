@@ -4,8 +4,8 @@
 
 import { onSignOutClean } from "./announce";
 import { classifyChunkFailure, updateReloadNeeded } from "./stale-build";
-import { me, registerFrameHooks, type App, type AtomSeen, type OpenMode } from "./state";
-import type { OpeningStoreHooks } from "./opening";
+import { me, registerFrameHooks, type App, type AtomSeen, type Opened, type OpenMode } from "./state";
+import type { OpenInResult, OpeningStoreHooks } from "./opening";
 import { shouldHideDrawnFrame, type OpeningPaneState } from "./opening-pane";
 import { said } from "./words";
 
@@ -22,8 +22,40 @@ const IDLE_PANE: OpeningPaneState = { kind: "idle" };
 const EMPTY_APPS = new Map<string, App>();
 
 export type OpeningBundle = {
-  opening: typeof import("./opening");
-  frameHost: typeof import("./frame-host");
+  opening: {
+    registerOpeningStoreHooks: (hooks: OpeningStoreHooks) => void;
+    setOpeningView: (showingContent: boolean) => void;
+    chooseOpeningAtom: (atomId: string | null) => void;
+    adoptColdPane: (pane: OpeningPaneState, atoms: ReadonlyMap<string, AtomSeen>) => void;
+    noteSeekingLoading: (shown: boolean) => void;
+    notifyOpeningFrameInteracted: () => void;
+    cancelOpenings: () => void;
+    closeOpened: () => void;
+    showNonFileOpening: (atom: AtomSeen, paneKind: "folder" | "no-app") => void;
+    requestWalkOpening: (atom: AtomSeen, immediate: boolean, keepReopenNotice?: boolean) => void;
+    requestExplicitOpening: (
+      atom: AtomSeen,
+      mode: OpenMode,
+      explicitApp?: App,
+      consent?: string,
+      initialCaret?: "end",
+    ) => Promise<string | null>;
+    requestLiveReloadOpening: (
+      app: App,
+      atom: AtomSeen,
+      preserveOpenedAt: number,
+      still: () => boolean,
+    ) => Promise<boolean>;
+    clearAppsTypeCache: () => void;
+    resolveAppsForAtom: (atom: AtomSeen) => Promise<App[] | "gone" | { failed: string }>;
+    openIn: (app: App, atom: AtomSeen, consent?: string, mode?: OpenMode) => Promise<OpenInResult>;
+  };
+  frameHost: {
+    setShownHidden: (hidden: boolean) => void;
+    requestFocusEditFrame: (atomId: string, origin?: Element | null) => void;
+    mountOpened: (opened: Opened, host: HTMLElement) => void;
+    detachBox: (host: HTMLElement) => void;
+  };
 };
 
 export type OpeningLoadResult =
@@ -117,7 +149,13 @@ function cancelColdOpenings(): void {
   if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
 }
 
-registerFrameHooks({ cancelColdOpenings });
+registerFrameHooks({
+  cancelColdOpenings,
+  hasColdPendingEditFocus: () => pendingEditFocus !== null,
+  adoptColdPendingEditOrigin: el => {
+    if (pendingEditFocus !== null) pendingEditFocus = { ...pendingEditFocus, origin: el };
+  },
+});
 
 function startColdWaitTimer(atom: AtomSeen, press: OpeningPress): void {
   clearColdWaitTimer();
@@ -255,11 +293,15 @@ export function prefetchOpening(): void {
 }
 
 /**
- * Wires any hooks registered via `opening-load.ts` immediately when `opening.ts` is imported
- * directly by another chunk (e.g. `app-view.tsx`, `atoms-phone.tsx`, or tests).
+ * Hands over immediately when `opening.ts` is evaluated directly by another chunk (e.g.
+ * `app-view.tsx`, `atoms-phone.tsx`, `inspector.tsx`, `consent.tsx`, or tests), so there is
+ * never a cold bridge beside a live owner.
  */
-export function attachOpeningStoreHooks(register: (hooks: OpeningStoreHooks) => void): void {
-  if (pendingStoreHooks !== null) register(pendingStoreHooks);
+export function attachLoadedOpening(bundle: OpeningBundle): void {
+  if (loaded !== null) return;
+  loaded = bundle;
+  loadPromise = Promise.resolve(bundle);
+  syncPendingInto(bundle, coldPane.kind !== "waiting");
 }
 
 export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void {
@@ -273,6 +315,7 @@ export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void {
 
 export function setOpeningView(showingContent: boolean): void {
   if (loaded !== null) {
+    if (!showingContent && coldRequest !== null) cancelColdOpenings();
     loaded.opening.setOpeningView(showingContent);
     return;
   }
@@ -285,6 +328,7 @@ export function setOpeningView(showingContent: boolean): void {
 
 export function chooseOpeningAtom(atomId: string | null): void {
   if (loaded !== null) {
+    if (coldRequest !== null && (atomId === null || coldRequest.atomId !== atomId)) cancelColdOpenings();
     loaded.opening.chooseOpeningAtom(atomId);
     return;
   }
@@ -314,6 +358,50 @@ export function setShownHidden(hidden: boolean): void {
 export function requestFocusEditFrame(atomId: string, origin?: Element | null): void {
   if (loaded !== null) loaded.frameHost.requestFocusEditFrame(atomId, origin);
   else pendingEditFocus = { atomId, origin };
+}
+
+export function clearAppsTypeCache(): void {
+  loaded?.opening.clearAppsTypeCache();
+}
+
+export function mountOpened(opened: Opened, host: HTMLElement): void {
+  loaded?.frameHost.mountOpened(opened, host);
+}
+
+export function detachBox(host: HTMLElement): void {
+  loaded?.frameHost.detachBox(host);
+}
+
+export function resolveAppsForAtom(atom: AtomSeen): Promise<App[] | "gone" | { failed: string }> {
+  if (loaded !== null) return loaded.opening.resolveAppsForAtom(atom);
+  const press = captureOpeningPress(false);
+  return loadOpening({ press }).then(res => {
+    if (!press.still()) return [];
+    if ("opening" in res) return res.opening.resolveAppsForAtom(atom);
+    if ("failed" in res) return { failed: res.failed.text };
+    return [];
+  });
+}
+
+export function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMode = "read"): Promise<OpenInResult> {
+  if (loaded !== null) {
+    if (coldRequest !== null) cancelColdOpenings();
+    clearColdWaitTimer();
+    syncPendingInto(loaded, true);
+    return loaded.opening.openIn(app, atom, consent, mode);
+  }
+  openGen++;
+  coldRequest = null;
+  const press = captureOpeningPress(true);
+  return loadOpening({ press }).then(res => {
+    if (!press.still()) return { kind: "replaced" };
+    if ("opening" in res) {
+      syncPendingInto(res, true);
+      return res.opening.openIn(app, atom, consent, mode);
+    }
+    if ("failed" in res) return { kind: "failed", message: res.failed.text };
+    return { kind: "replaced" };
+  });
 }
 
 export function cancelOpenings(): void {
@@ -348,7 +436,9 @@ export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"
 
 export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReopenNotice = false): void {
   if (loaded !== null) {
-    coldRequest = null;
+    if (coldRequest !== null && !(coldRequest.kind === "explicit" && coldRequest.atomId === atom.id)) {
+      cancelColdOpenings();
+    }
     clearColdWaitTimer();
     syncPendingInto(loaded, true);
     loaded.opening.requestWalkOpening(atom, immediate, keepReopenNotice);
@@ -400,7 +490,7 @@ export function requestExplicitOpening(
   initialCaret?: "end",
 ): Promise<string | null> {
   if (loaded !== null) {
-    coldRequest = null;
+    if (coldRequest !== null) cancelColdOpenings();
     clearColdWaitTimer();
     syncPendingInto(loaded, true);
     return loaded.opening.requestExplicitOpening(atom, mode, explicitApp, consent, initialCaret);

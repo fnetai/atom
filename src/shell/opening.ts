@@ -6,8 +6,8 @@ import { batch, signal } from "@preact/signals";
 import { go, here, currentVisit } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
-import { clearPendingFocusEditFrame, discardSpare, endDrawnFrame, leaveFrame, setShownHidden, spareUrlFor } from "./frame-host";
-import { attachOpeningStoreHooks } from "./opening-load";
+import { clearPendingFocusEditFrame, detachBox, discardSpare, endDrawnFrame, leaveFrame, mountOpened, requestFocusEditFrame, setShownHidden, spareUrlFor } from "./frame-host";
+import { attachLoadedOpening } from "./opening-load";
 import { isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
@@ -571,6 +571,10 @@ export function adoptColdPane(pane: OpeningPaneState, atoms: ReadonlyMap<string,
   for (const [id, atom] of atoms) atomById.set(id, atom);
   const { state } = reduceOpening(ownerState, { type: "adopt-pane", pane });
   ownerState = state;
+  if (state.pane !== pane) {
+    // Refused (owner already has current/drawn/standing-ask or pane is app/unconsented): sync UI back to owner's truth.
+    executeEffect({ type: "pane-changed", pane: state.pane }, false);
+  }
 }
 
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
@@ -661,7 +665,31 @@ export function reopen(id: string, atom: AtomSeen, still: () => boolean, afterLo
 }
 
 registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "drawn-closed" }), refuseOpening });
-attachOpeningStoreHooks(registerOpeningStoreHooks);
+attachLoadedOpening({
+  opening: {
+    registerOpeningStoreHooks,
+    setOpeningView,
+    chooseOpeningAtom,
+    adoptColdPane,
+    noteSeekingLoading,
+    notifyOpeningFrameInteracted,
+    cancelOpenings,
+    closeOpened,
+    showNonFileOpening,
+    requestWalkOpening,
+    requestExplicitOpening,
+    requestLiveReloadOpening,
+    clearAppsTypeCache,
+    resolveAppsForAtom,
+    openIn,
+  },
+  frameHost: {
+    setShownHidden,
+    requestFocusEditFrame,
+    mountOpened,
+    detachBox,
+  },
+});
 if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
 onSignOutClean(() => {
   clearPendingFocusEditFrame();

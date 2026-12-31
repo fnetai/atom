@@ -1,6 +1,6 @@
 // SH4, SH22, UX11: real-Chrome forced-order tests for lazy opening (`src/shell/opening-load.ts`).
 // Uses a local `Bun.serve` proxy (matching `shell-same-place.test.ts`) to hold or fail the dynamic
-// opening facade chunk (`adoptColdPane` + `export{`) deterministically on desktop and phone:
+// opening core chunk (`adopt-pane`) deterministically on desktop and phone:
 // - Desktop & phone: chunk held back -> cold file press shows `.waiting`, then opens the file.
 // - Desktop: folder chosen cold -> chunk arrives (`adoptColdPane`) -> switch to List and back (not stuck).
 // - Desktop & phone: chunk fails (500) -> inline `failed` pane with `Try again` -> `Try again` opens the file.
@@ -11,7 +11,7 @@ import type { Log } from "./serve";
 import { digestOf, guardOf } from "./secrets";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
@@ -78,6 +78,12 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
     isHeld = false;
     waiters.splice(0).forEach(go => go());
   };
+  const rewriteCsp = (headers: Headers): boolean => {
+    const csp = headers.get("content-security-policy");
+    if (csp === null || !csp.includes(atom.origin)) return false;
+    headers.set("content-security-policy", csp.replaceAll(atom.origin, `http://localhost:${server.port}`));
+    return true;
+  };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -87,16 +93,20 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
       if (u.pathname.endsWith("/open")) openReqs++;
       const headers = new Headers(req.headers);
       headers.set("host", `localhost:${atom.port}`);
-      if (headers.has("origin")) headers.set("origin", atom.origin);
+      if (headers.get("origin") === `http://localhost:${server.port}`) headers.set("origin", atom.origin);
       const res = await fetch(`http://127.0.0.1:${atom.port}${u.pathname}${u.search}`, {
         method: req.method,
         headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
         redirect: "manual",
       });
-      if (!u.pathname.endsWith(".js")) return res;
+      if (!u.pathname.endsWith(".js")) {
+        const next = new Headers(res.headers);
+        if (!rewriteCsp(next)) return res;
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers: next });
+      }
       const body = await res.text();
-      const isOpeningFacade = body.includes("as adoptColdPane");
+      const isOpeningFacade = body.includes("adopt-pane");
       if (isOpeningFacade) {
         if (mode === "hold") {
           isHeld = true;
@@ -113,6 +123,7 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
         }
       }
       const next = new Headers(res.headers);
+      rewriteCsp(next);
       next.set("cache-control", "no-store");
       next.delete("etag");
       next.delete("content-encoding");
@@ -386,6 +397,9 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
           `[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Done") && ![...document.querySelectorAll('.top-bar button, .explorer-head button')].some(b => b.textContent?.trim() === "Edit")`,
         ),
       ).toBe(true);
+      await expectFocus(p, `document.activeElement === document.querySelector("iframe.app-frame")`, {
+        label: "editor frame focused after cold New note",
+      });
     });
   }, 60_000);
 });

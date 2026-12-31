@@ -251,7 +251,9 @@ export interface FrameLifecycleHooks {
   notifyDrawnClosed?: () => void;
   refuseOpening?: () => void;
   hasPendingEditFocus?: () => boolean;
+  hasColdPendingEditFocus?: () => boolean;
   adoptPendingEditOrigin?: (el: Element) => void;
+  adoptColdPendingEditOrigin?: (el: Element) => void;
 }
 const frameHooks: FrameLifecycleHooks = {};
 
@@ -285,11 +287,12 @@ export function refuseOpeningIfLoaded(): void {
 }
 
 export function hasPendingEditFocus(): boolean {
-  return frameHooks.hasPendingEditFocus?.() === true;
+  return frameHooks.hasPendingEditFocus?.() === true || frameHooks.hasColdPendingEditFocus?.() === true;
 }
 
 export function adoptPendingEditOrigin(el: Element): void {
   frameHooks.adoptPendingEditOrigin?.(el);
+  frameHooks.adoptColdPendingEditOrigin?.(el);
 }
 
 /** Lazy hooks registered by `atoms-store.ts` so Home and `live-sync-apps.ts` never eagerly pull Atoms store code (SH4). */

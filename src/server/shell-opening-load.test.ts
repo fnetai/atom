@@ -5,9 +5,13 @@
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { said } from "../shell/words";
+import { installShellGlobals } from "./testing/shell-globals";
 
 // Load shell modules dynamically so root `bun check` never pulls `preact`'s DOM lib into server checking.
 const OPENING_LOAD_MOD = "../shell/opening-load";
+const ATOMS_STORE_MOD = "../shell/atoms-store";
+const OPENING_MOD = "../shell/opening";
+const FRAME_HOST_MOD = "../shell/frame-host";
 const ANNOUNCE_MOD = "../shell/announce";
 const STALE_BUILD_MOD = "../shell/stale-build";
 const STATE_MOD = "../shell/state";
@@ -32,12 +36,17 @@ type Bundle = {
     closeOpened: () => void;
     showNonFileOpening: (atom: unknown, paneKind: "folder" | "no-app") => void;
     requestWalkOpening: (atom: unknown, immediate: boolean, keepReopenNotice?: boolean) => void;
-    requestExplicitOpening: (atom: unknown, mode: "read" | "edit") => Promise<string | null>;
+    requestExplicitOpening: (atom: unknown, mode: "read" | "edit", explicitApp?: unknown) => Promise<string | null>;
     requestLiveReloadOpening: (app: unknown, atom: unknown, preserveOpenedAt: number, still: () => boolean) => Promise<boolean>;
+    clearAppsTypeCache: () => void;
+    resolveAppsForAtom: (atom: unknown) => Promise<unknown>;
+    openIn: (app: unknown, atom: unknown, consent?: string, mode?: "read" | "edit") => Promise<unknown>;
   };
   frameHost: {
     setShownHidden: (h: boolean) => void;
     requestFocusEditFrame: (id: string, origin?: unknown) => void;
+    mountOpened: (opened: unknown, host: unknown) => void;
+    detachBox: (host: unknown) => void;
   };
 };
 
@@ -45,6 +54,7 @@ interface OpeningLoadApi {
   RETIRE_MS: number;
   COLD_WAIT_MS: number;
   shouldHideDrawnFrame: (pane: { readonly kind: string }, seeking: boolean) => boolean;
+  attachLoadedOpening: (bundle: Bundle) => void;
   loadOpening: (opts?: {
     silent?: boolean;
     loader?: () => Promise<Bundle>;
@@ -104,10 +114,15 @@ function makeFakeBundle() {
       requestWalkOpening: (_a, _imm) => calls.push("walk"),
       requestExplicitOpening: async () => { calls.push("explicit"); return null; },
       requestLiveReloadOpening: async () => { calls.push("reload"); return true; },
+      clearAppsTypeCache: () => calls.push("clearCache"),
+      resolveAppsForAtom: async () => { calls.push("resolveApps"); return []; },
+      openIn: async () => { calls.push("openIn"); return { kind: "opened" }; },
     },
     frameHost: {
       setShownHidden: h => calls.push(`hidden:${h}`),
       requestFocusEditFrame: id => calls.push(`focusEdit:${id}`),
+      mountOpened: () => calls.push("mountOpened"),
+      detachBox: () => calls.push("detachBox"),
     },
   };
   return { bundle, calls, adopted };
@@ -360,7 +375,15 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
       openingLoad.resetOpeningLoadForTest();
       stateMod.me.value = { id: "user-1", name: "Ada" };
       const panes: PaneLike[] = [];
-      openingLoad.registerOpeningStoreHooks({ onPane: p => panes.push(p) });
+      openingLoad.registerOpeningStoreHooks({
+        onPane: (p: PaneLike) => panes.push(p),
+        onOpened: () => {},
+        onEditFrameEnded: () => {},
+        onFallbackOpen: () => {},
+        onClearStepApp: () => {},
+        onReopenFailed: () => {},
+        onReopenNotice: () => {},
+      } as never);
       const gate = deferred<Bundle>();
       const { bundle, calls } = makeFakeBundle();
       void openingLoad.loadOpening({ silent: true, loader: () => gate.promise });
@@ -486,5 +509,154 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     }
     expect(errText).toBe("Something didn’t load. Try again.");
     expect(panes).toEqual([{ kind: "failed", atomId: "atom-a", message: "Something didn’t load. Try again." }]);
+  });
+
+  test("SC3: cold folder pane + direct openIn + prefetch adopt refusal + sign-out still resets contentState to idle", async () => {
+    const restoreGlobals = installShellGlobals();
+    try {
+      const atomsStore = (await import(ATOMS_STORE_MOD)) as {
+        contentState: SignalLike<{ kind: string; atom?: { id: string } }>;
+        resetAtomsStore: () => void;
+      };
+      const opening = (await import(OPENING_MOD)) as unknown as Bundle["opening"] & {
+        openIn: (app: unknown, atom: unknown, consent?: string, mode?: "read" | "edit") => Promise<unknown>;
+      };
+      const frameHost = (await import(FRAME_HOST_MOD)) as unknown as Bundle["frameHost"];
+
+      const folderF = { id: "folder-sec", name: "Secret Folder", type: "atom.folder" };
+      const fileX = { id: "file-sec", name: "Doc.txt", type: "atom.file.text" };
+      const app1 = { id: "app-sec", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+
+      // Simulate cold bridge (before opening.ts handed over) drawing folder F into real contentState.
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-a", name: "Alice" };
+      openingLoad.registerOpeningStoreHooks({
+        onPane: (pane, atoms) => {
+          if (pane.kind === "idle") atomsStore.contentState.value = { kind: "idle" };
+          else if (pane.kind === "folder" && pane.atomId) {
+            const a = atoms.get(pane.atomId);
+            if (a) atomsStore.contentState.value = { kind: "folder", atom: a as { id: string } };
+          }
+        },
+      });
+      openingLoad.showNonFileOpening(folderF, "folder");
+      expect(atomsStore.contentState.value.kind).toBe("folder");
+
+      // Direct openIn from another static importer puts ownerState.current != null with /open held.
+      const openGate = deferred<Response>();
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: unknown) => {
+        const url = String(input);
+        if (url.includes("/open")) return openGate.promise;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      try {
+        const openPromise = opening.openIn(app1, fileX, undefined, "read");
+        // Prefetch resolves: adopt-pane is refused because ownerState.current is set.
+        await openingLoad.loadOpening({ loader: async () => ({ opening, frameHost }) });
+        // Sign out while contentState held folder F.
+        announceMod.forgetShellNotices();
+        stateMod.me.value = null;
+        atomsStore.resetAtomsStore();
+        openGate.resolve(new Response(JSON.stringify({ error: "gone" }), { status: 404 }));
+        await openPromise.catch(() => {});
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+
+      expect(atomsStore.contentState.value).toEqual({ kind: "idle" });
+    } finally {
+      restoreGlobals();
+    }
+  });
+
+  test("SC3: opening.ts direct load hands over immediately so showNonFileOpening closes a drawn embedded frame", async () => {
+    const restoreGlobals = installShellGlobals();
+    try {
+      const opening = (await import(OPENING_MOD)) as unknown as Bundle["opening"] & {
+        openIn: (app: unknown, atom: unknown, consent?: string, mode?: "read" | "edit") => Promise<unknown>;
+      };
+      const frameHost = (await import(FRAME_HOST_MOD)) as unknown as Bundle["frameHost"];
+      const stateFull = (await import(STATE_MOD)) as { opened: SignalLike<unknown> };
+      const folderF = { id: "folder-close", name: "Folder", type: "atom.folder" };
+      const fileA = { id: "file-drawn", name: "Note.txt", type: "atom.file.text" };
+      const app1 = { id: "app-close", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+      const panes: PaneLike[] = [];
+
+      // Reset bridge cold, register hooks on bridge, then hand over via attachLoadedOpening (as opening.ts module eval does).
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-1", name: "Ada" };
+      openingLoad.registerOpeningStoreHooks({
+        onPane: (p: PaneLike) => panes.push(p),
+        onOpened: () => {},
+        onEditFrameEnded: () => {},
+        onFallbackOpen: () => {},
+        onClearStepApp: () => {},
+        onReopenFailed: () => {},
+        onReopenNotice: () => {},
+      } as never);
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(fileA.id);
+      openingLoad.attachLoadedOpening({ opening, frameHost });
+
+      // Draw an embedded frame on the live owner.
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: unknown) => {
+        const url = String(input);
+        if (url.includes("/open")) {
+          return new Response(
+            JSON.stringify({ frame: "/f/sec-1", token: "tok", can_edit: false, builtin: true, draft: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      try {
+        await opening.requestExplicitOpening(fileA, "read", app1);
+        expect(stateFull.opened.value).not.toBeNull();
+        openingLoad.showNonFileOpening(folderF, "folder");
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+
+      expect(stateFull.opened.value).toBeNull();
+      expect(panes.at(-1)).toEqual({ kind: "folder", atomId: folderF.id });
+    } finally {
+      restoreGlobals();
+    }
+  });
+
+  test("cold hasPendingEditFocus and adoptPendingEditOrigin preserve edit focus origin until loaded or cancelled", async () => {
+    const stateFull = (await import(STATE_MOD)) as {
+      hasPendingEditFocus: () => boolean;
+      adoptPendingEditOrigin: (el: unknown) => void;
+    };
+    const seenOrigins: unknown[] = [];
+    const { bundle } = makeFakeBundle();
+    bundle.frameHost.requestFocusEditFrame = (_id, origin) => seenOrigins.push(origin);
+
+    expect(stateFull.hasPendingEditFocus()).toBe(false);
+    openingLoad.requestFocusEditFrame("atom-edit", "initial-el");
+    expect(stateFull.hasPendingEditFocus()).toBe(true);
+
+    const adoptedEl = { tag: "title-heading" };
+    stateFull.adoptPendingEditOrigin(adoptedEl);
+    await openingLoad.loadOpening({ loader: async () => bundle });
+    expect(seenOrigins).toEqual([adoptedEl]);
+
+    // Cancel clears cold pending edit focus.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    openingLoad.requestFocusEditFrame("atom-edit-2");
+    expect(stateFull.hasPendingEditFocus()).toBe(true);
+    openingLoad.cancelOpenings();
+    expect(stateFull.hasPendingEditFocus()).toBe(false);
+
+    // Sign-out clears cold pending edit focus.
+    openingLoad.requestFocusEditFrame("atom-edit-3");
+    expect(stateFull.hasPendingEditFocus()).toBe(true);
+    announceMod.forgetShellNotices();
+    stateMod.me.value = null;
+    expect(stateFull.hasPendingEditFocus()).toBe(false);
   });
 });

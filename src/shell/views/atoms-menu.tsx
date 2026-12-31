@@ -19,7 +19,7 @@ import {
 import { foldersVersion, getFolderEntry, openContentMode, selectAtom, changeOrder } from "../atoms-store";
 import { announce, asShown, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
-import { requestFocusEditFrame } from "../frame-host";
+import { requestFocusEditFrame } from "../opening-load";
 import { iconKindOf, isFolder, readable } from "../kinds";
 import { changedByOf } from "../changed-by";
 import { nameOf } from "../names";

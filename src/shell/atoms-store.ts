@@ -295,6 +295,7 @@ export function resetAtomsStore(): void {
   pendingFocusViewBtn.value = null;
   searchingChosen.value = null;
   chosenSettled.value = null;
+  contentState.value = { kind: "idle" };
   cancelOpenings();
   bumpFolders();
 }
