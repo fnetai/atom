@@ -1,8 +1,9 @@
 // Pure helpers for `bun run preflight`: CLI flag parsing, output parsers, formatting,
 // Docker free-space validation, and PowerShell/prlctl seam helpers.
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isTestOnlyPath } from "../ci/tier";
 
 export const ALL_OSES = ["macos", "linux", "windows"] as const;
 export type PreflightOs = (typeof ALL_OSES)[number];
@@ -49,9 +50,30 @@ export interface PreflightOptions {
   vmName: string;
   pg: boolean;
   cluster: boolean;
+  full: boolean;
   noChangelog: boolean;
   json: boolean;
   help: boolean;
+}
+
+export const MAX_UNSTEADY_RETRY_FILES = 3;
+
+export interface JunitFailureEntry {
+  file: string;
+  title: string;
+  kind: "failure" | "error";
+  unhandled: boolean;
+}
+
+export interface UnsteadyTestEntry {
+  file: string;
+  tests: string[];
+  format?: number;
+}
+
+export interface UnsteadyReport {
+  os: PreflightOs;
+  entries: UnsteadyTestEntry[];
 }
 
 export interface FileTiming {
@@ -132,6 +154,8 @@ export interface OsPreflightResult {
   nearLimitTests?: NearLimitEntry[];
   unreadableLimits?: UnreadableLimitEntry[];
   missingJunitReports?: string[];
+  unsteadyTests?: UnsteadyTestEntry[];
+  shortFiles?: string[];
   error?: string;
 }
 
@@ -153,6 +177,7 @@ export interface PreflightReport {
   gated?: GatedLegResult;
   dockerHygieneOk: boolean;
   dockerLeftovers: string[];
+  shortFiles?: string[];
   launchServicesHygieneOk?: boolean;
   launchServicesStale?: string[];
 }
@@ -171,6 +196,7 @@ export function parsePreflightArgs(argv: readonly string[], bunVersion: string):
     vmName: "Windows 11",
     pg: false,
     cluster: false,
+    full: false,
     noChangelog: false,
     json: false,
     help: false,
@@ -192,6 +218,10 @@ export function parsePreflightArgs(argv: readonly string[], bunVersion: string):
     }
     if (arg === "--cluster") {
       opts.cluster = true;
+      continue;
+    }
+    if (arg === "--full") {
+      opts.full = true;
       continue;
     }
     if (arg === "--no-changelog") {
@@ -265,6 +295,9 @@ export interface InnerPreflightOptions {
   formatJobs: number;
   testsOnly: boolean;
   noTypecheck: boolean;
+  retryUnsteady: boolean;
+  unsteadyOut?: string;
+  onlyFiles?: string[];
 }
 
 export function defaultPreflightOs(platform: NodeJS.Platform = process.platform): PreflightOs {
@@ -291,6 +324,7 @@ export function parseInnerArgs(
     formatJobs: 4,
     testsOnly: false,
     noTypecheck: false,
+    retryUnsteady: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -302,6 +336,10 @@ export function parseInnerArgs(
       opts.noTypecheck = true;
       continue;
     }
+    if (arg === "--retry-unsteady") {
+      opts.retryUnsteady = true;
+      continue;
+    }
     const nextValue = (flag: string): string => {
       const val = argv[++i];
       if (val === undefined || val.startsWith("-")) {
@@ -309,6 +347,34 @@ export function parseInnerArgs(
       }
       return val;
     };
+    if (arg === "--unsteady-out") {
+      const val = nextValue("--unsteady-out").trim();
+      if (!val) throw new Error("--unsteady-out cannot be empty");
+      opts.unsteadyOut = val;
+      continue;
+    }
+    if (arg === "--only-files") {
+      const raw = nextValue("--only-files");
+      const files = raw
+        .split(",")
+        .map(s => s.trim().replaceAll("\\", "/").replace(/^\.\//, ""))
+        .filter(Boolean);
+      if (files.length === 0) throw new Error("--only-files must name at least one file");
+      for (const f of files) {
+        if (
+          f.startsWith("/") ||
+          f.startsWith("-") ||
+          /^[A-Za-z]:/.test(f) ||
+          f.split("/").includes("..") ||
+          /[\r\n\0]/.test(f) ||
+          !isTestOnlyPath(f)
+        ) {
+          throw new Error(`Invalid test file path in --only-files: '${f}'`);
+        }
+      }
+      opts.onlyFiles = [...new Set(files)].sort();
+      continue;
+    }
     if (arg === "--os") {
       const raw = nextValue("--os").trim().toLowerCase();
       if (!(ALL_OSES as readonly string[]).includes(raw)) {
@@ -652,19 +718,264 @@ export function parseJunitPassedTests(xml: string): PassedTestTiming[] {
   return passed;
 }
 
-/** Never-red wrapper for reading and parsing a JUnit XML report from disk. */
-export function tryReadJunitPassedTests(
+/**
+ * Parses Bun's `--reporter=junit` XML output and aggregates per-file timings for executed
+ * (passed or failed, non-skipped) testcases so both macOS and Linux report the same source
+ * regardless of Bun's quiet/agent stdout mode (`CLAUDECODE` / `AGENT`).
+ * Throws on malformed or truncated XML so callers can turn parse errors into non-fatal warnings.
+ */
+export function parseJunitFileTimings(xml: string): FileTiming[] {
+  if (!xml.includes("<testsuite")) {
+    throw new Error("malformed JUnit XML report (missing <testsuite>)");
+  }
+  const byFile = new Map<string, { ms: number; tests: number }>();
+  let sawSuite = false;
+  let depth = 0;
+  const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)|<testsuite\b([^>]*?)(\/?)>|<\/testsuite>/g;
+  for (const match of xml.matchAll(re)) {
+    if (match[0] === "</testsuite>") {
+      if (depth === 0) {
+        throw new Error("malformed JUnit XML report (unexpected </testsuite>)");
+      }
+      depth -= 1;
+      continue;
+    }
+    if (match[3] !== undefined) {
+      sawSuite = true;
+      if (match[4] !== "/") depth += 1;
+      continue;
+    }
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/<skipped\b/.test(body)) continue;
+    const file = readXmlAttr(attrs, "file");
+    const rawTime = readXmlAttr(attrs, "time");
+    if (!file || rawTime === null) continue;
+    const sec = Number(rawTime);
+    if (!Number.isFinite(sec)) continue;
+    const entry = byFile.get(file) ?? { ms: 0, tests: 0 };
+    entry.ms += sec * 1000;
+    entry.tests += 1;
+    byFile.set(file, entry);
+  }
+  if (!sawSuite || depth !== 0) {
+    throw new Error("malformed JUnit XML report (unclosed <testsuite>)");
+  }
+  return [...byFile.entries()].map(([file, stat]) => ({
+    file,
+    ms: Math.round(stat.ms * 100) / 100,
+    tests: stat.tests,
+  }));
+}
+
+/** Never-red wrapper for reading passed testcases and per-file timings from a JUnit XML report. */
+export function tryReadJunitReport(
   junitPath: string,
-): { ok: true; tests: PassedTestTiming[] } | { ok: false; reason: string } {
+): { ok: true; tests: PassedTestTiming[]; files: FileTiming[] } | { ok: false; reason: string } {
   try {
     if (!existsSync(junitPath)) return { ok: false, reason: "did not produce junit.xml" };
     const xml = readFileSync(junitPath, "utf8");
     if (xml.trim() === "") return { ok: false, reason: "empty junit.xml report" };
-    return { ok: true, tests: parseJunitPassedTests(xml) };
+    return {
+      ok: true,
+      tests: parseJunitPassedTests(xml),
+      files: parseJunitFileTimings(xml),
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: `could not read junit.xml: ${msg}` };
   }
+}
+
+/** Never-red wrapper for reading and parsing a JUnit XML report from disk. */
+export function tryReadJunitPassedTests(
+  junitPath: string,
+): { ok: true; tests: PassedTestTiming[] } | { ok: false; reason: string } {
+  const report = tryReadJunitReport(junitPath);
+  if (!report.ok) return report;
+  return { ok: true, tests: report.tests };
+}
+
+/** Picks per-file timings from the JUnit report when available, falling back to stdout timings only if unreadable. */
+export function shardFileTimings(
+  junit: { ok: true; files: FileTiming[] } | { ok: false; reason: string },
+  parsedFiles: readonly FileTiming[],
+): FileTiming[] {
+  return junit.ok ? junit.files : [...parsedFiles];
+}
+
+/**
+ * Parses Bun's `--reporter=junit` XML output and returns total executed testcases plus every
+ * `<failure>` / `<error>` testcase entry. Throws on malformed, empty, or truncated XML.
+ */
+export function parseJunitFailedTests(xml: string): { total: number; failed: JunitFailureEntry[] } {
+  if (!xml.includes("<testsuite")) {
+    throw new Error("malformed JUnit XML report (missing <testsuite>)");
+  }
+  const failed: JunitFailureEntry[] = [];
+  const stack: Array<{ name: string; isDescribe: boolean; file: string | null }> = [];
+  let sawSuite = false;
+  let total = 0;
+  const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)|<testsuite\b([^>]*?)(\/?)>|<\/testsuite>/g;
+  for (const match of xml.matchAll(re)) {
+    if (match[0] === "</testsuite>") {
+      if (stack.length === 0) {
+        throw new Error("malformed JUnit XML report (unexpected </testsuite>)");
+      }
+      stack.pop();
+      continue;
+    }
+    if (match[3] !== undefined) {
+      sawSuite = true;
+      const attrs = match[3];
+      const selfClosing = match[4] === "/";
+      if (!selfClosing) {
+        const name = readXmlAttr(attrs, "name") ?? "";
+        const file = readXmlAttr(attrs, "file");
+        const hasLine = readXmlAttr(attrs, "line") !== null;
+        const isDescribe = name !== "" && (hasLine || name !== file);
+        stack.push({ name, isDescribe, file });
+      }
+      continue;
+    }
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/<skipped\b/.test(body)) continue;
+    total += 1;
+    const hasFailure = /<failure\b/.test(body);
+    const hasError = /<error\b/.test(body);
+    if (!hasFailure && !hasError) continue;
+    const suiteFile = [...stack].reverse().find(s => s.file)?.file ?? "";
+    const file = (readXmlAttr(attrs, "file") ?? suiteFile).trim();
+    const name = readXmlAttr(attrs, "name") ?? "";
+    const classname = readXmlAttr(attrs, "classname");
+    const describes = stack.filter(s => s.isDescribe).map(s => s.name);
+    const title =
+      describes.length > 0
+        ? [...describes, name].join(" > ")
+        : classname
+          ? [...classname.split(" > ").reverse(), name].join(" > ")
+          : name;
+    failed.push({
+      file,
+      title,
+      kind: hasError && !hasFailure ? "error" : "failure",
+      unhandled: /^\(unhandled\b/i.test(name),
+    });
+  }
+  if (!sawSuite || stack.length !== 0) {
+    throw new Error("malformed JUnit XML report (unclosed <testsuite>)");
+  }
+  return { total, failed };
+}
+
+/** Never-red wrapper for reading failed testcases and totals from a JUnit XML report on disk. */
+export function tryReadJunitFailedTests(
+  junitPath: string,
+): { ok: true; total: number; failed: JunitFailureEntry[] } | { ok: false; reason: string } {
+  try {
+    if (!existsSync(junitPath)) return { ok: false, reason: "did not produce junit.xml" };
+    const xml = readFileSync(junitPath, "utf8");
+    if (xml.trim() === "") return { ok: false, reason: "empty junit.xml report" };
+    return { ok: true, ...parseJunitFailedTests(xml) };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `could not read junit.xml: ${msg}` };
+  }
+}
+
+/** Detects Bun's top-level/unhandled error summary line (e.g. `1 error`, `2 errors`), which is not a normal failed test. */
+export function hasUnhandledErrorSummary(combinedOutput: string): boolean {
+  return /^\s*[1-9]\d*\s+errors?\s*$/m.test(Bun.stripANSI(combinedOutput));
+}
+
+/**
+ * Normalizes a JUnit `file` attribute into a repo-relative POSIX path, or `null` when it lies
+ * outside `repoRoot`, is flag-like, or escapes via symlink.
+ */
+export function normalizeRepoRelPath(filePath: string, repoRoot: string): string | null {
+  const trimmed = filePath.trim();
+  if (!trimmed || trimmed.startsWith("-") || /^[A-Za-z]:/.test(trimmed) || /[\r\n\0]/.test(trimmed)) return null;
+  const resolvedRoot = resolve(repoRoot);
+  const abs = isAbsolute(trimmed) ? resolve(trimmed) : resolve(resolvedRoot, trimmed);
+  const rel = relative(resolvedRoot, abs).replaceAll("\\", "/");
+  if (!rel || rel.startsWith("../") || rel === ".." || isAbsolute(rel)) return null;
+  if (existsSync(abs) && existsSync(resolvedRoot)) {
+    try {
+      const realRoot = realpathSync(resolvedRoot);
+      const realAbs = realpathSync(abs);
+      const realRel = relative(realRoot, realAbs).replaceAll("\\", "/");
+      if (!realRel || realRel.startsWith("../") || realRel === ".." || isAbsolute(realRel)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return rel;
+}
+
+/**
+ * RT3: decides whether a single failed test shard/leg is eligible for one isolated retry.
+ * Refuses crashes, signals/OOM (`exitCode !== 1`), missing/malformed/empty JUnit reports,
+ * top-level/unhandled errors, stdout/JUnit count mismatches, and files outside `allowedFiles`.
+ */
+export function canRetryFailedUnit(
+  exitCode: number,
+  junit: { ok: true; total: number; failed: JunitFailureEntry[] } | { ok: false; reason: string },
+  combinedOutput: string,
+  parsedFailCount: number,
+  repoRoot: string,
+  allowedFiles?: ReadonlySet<string>,
+): { ok: true; failed: JunitFailureEntry[] } | { ok: false; reason: string } {
+  if (exitCode !== 1) {
+    return { ok: false, reason: `exit code ${exitCode} (crash, signal, or OOM)` };
+  }
+  if (!junit.ok) {
+    return { ok: false, reason: junit.reason };
+  }
+  if (junit.total === 0) {
+    return { ok: false, reason: "no test results recorded" };
+  }
+  if (junit.failed.length === 0) {
+    return { ok: false, reason: "no failed testcase recorded in junit.xml" };
+  }
+  if (hasUnhandledErrorSummary(combinedOutput)) {
+    return { ok: false, reason: "unhandled error outside test assertions" };
+  }
+  const normalized: JunitFailureEntry[] = [];
+  for (const f of junit.failed) {
+    if (f.unhandled || f.kind === "error") {
+      return { ok: false, reason: `unhandled/error testcase (${f.title})` };
+    }
+    const rel = normalizeRepoRelPath(f.file, repoRoot);
+    if (rel === null) {
+      return { ok: false, reason: `unresolvable test file '${f.file}'` };
+    }
+    if (allowedFiles !== undefined && !allowedFiles.has(rel)) {
+      return { ok: false, reason: `failed test file '${rel}' was not part of this shard` };
+    }
+    normalized.push({ ...f, file: rel });
+  }
+  if (parsedFailCount !== normalized.length) {
+    return { ok: false, reason: `stdout fail count (${parsedFailCount}) != junit fail count (${normalized.length})` };
+  }
+  return { ok: true, failed: normalized };
+}
+
+function sanitizeLabel(text: string, maxLen: number): string {
+  const cleaned = text.replace(/[\x00-\x1f\x7f`@<>]/g, " ").replace(/\s+/g, " ").trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+/** Keeps an unsteady-test report bounded and free of control characters before writing to JSON/issues. */
+export function sanitizeUnsteadyReport(report: UnsteadyReport): UnsteadyReport {
+  return {
+    os: report.os,
+    entries: report.entries.slice(0, MAX_UNSTEADY_RETRY_FILES).map(entry => ({
+      file: sanitizeLabel(entry.file, 200),
+      tests: [...new Set(entry.tests.map(t => sanitizeLabel(t, 200)).filter(Boolean))].slice(0, 20),
+      ...(entry.format !== undefined ? { format: entry.format } : {}),
+    })),
+  };
 }
 
 function parseTimeoutArg(raw: string | null, defaultLimitMs: number): TestLimitResult {
@@ -1120,5 +1431,9 @@ export function formatPrSummaryLine(report: PreflightReport): string {
   if (report.launchServicesHygieneOk === false) {
     segments.push(`stale-ls=${report.launchServicesStale?.length ?? 0}`);
   }
-  return `Preflight ${overall} (Bun ${report.bunVersion}, ${formatDuration(report.ms)}): ${segments.join(" | ")}`;
+  const mode =
+    report.shortFiles && report.shortFiles.length > 0
+      ? `short: test-only [${report.shortFiles.join(", ")}], `
+      : "";
+  return `Preflight ${overall} (${mode}Bun ${report.bunVersion}, ${formatDuration(report.ms)}): ${segments.join(" | ")}`;
 }

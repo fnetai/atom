@@ -138,6 +138,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
 
     const jobs = parsed.jobs ?? {};
     const plan = jobs.plan;
+    const docs = jobs.docs;
     const fast = jobs.fast;
     const formats = jobs.formats;
     const full = jobs.full;
@@ -160,6 +161,13 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       expect(prCfg?.types).toContain(evType);
     }
 
+    expect(docs).toBeDefined();
+    expect(needsList(docs?.needs)).toEqual(["plan"]);
+    expect(normalizeExpr(docs?.if)).toBe("needs.plan.outputs.run_docs == 'true'");
+    expect(docs?.["runs-on"]).toBe("ubuntu-latest");
+    expect(allStepRuns(docs)).toContain("scripts/ci/tier.ts --run-docs");
+    expect(allStepRuns(docs)).not.toContain("${{");
+
     expect(fast).toBeDefined();
     expect(formats).toBeDefined();
     expect(allStepRuns(formats)).toContain("src/kernel/kernel.test.ts");
@@ -169,6 +177,19 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(fullRuns).toContain("bun bench/targets.ts 3");
     expect(fullRuns).toContain("bun run build");
     expect(fullRuns).toContain("scripts/check-idle.ts --bin ./avioos");
+    expect(fullRuns).not.toContain("${{");
+    const suiteStep = (full?.steps ?? []).find(s => s.id === "suite");
+    expect(normalizeExpr(String(suiteStep?.env?.IS_MERGE_GROUP ?? ""))).toBe("github.event_name == 'merge_group'");
+    const suiteRun = stripCommentLines(suiteStep?.run ?? "");
+    const branchMatch = /if \[ "\$\{IS_MERGE_GROUP\}" = "true" \]; then([\s\S]*?)else([\s\S]*?)fi/.exec(suiteRun);
+    expect(branchMatch).not.toBeNull();
+    expect(branchMatch![1]).toContain("--retry-unsteady");
+    expect(branchMatch![2]).not.toContain("--retry-unsteady");
+    expect(suiteRun).toContain('[ ! -L "${UNSTEADY_FILE}" ]');
+    const uploadStep = (full?.steps ?? []).find(s => s.uses?.startsWith("actions/upload-artifact@"));
+    expect(uploadStep).toBeDefined();
+    expect(normalizeExpr(uploadStep?.if)).toContain("github.event_name == 'merge_group'");
+    expect((full as unknown as { outputs?: unknown }).outputs).toBeUndefined();
     const fullStrategy = (full as unknown as { strategy?: { matrix?: { os?: string[] } } })?.strategy;
     expect(fullStrategy?.matrix?.os).toEqual(["ubuntu-latest", "macos-26"]);
     expect(full?.["runs-on"]).toContain("merge_group");
@@ -181,10 +202,10 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(ci).toBeDefined();
     expect(normalizeExpr(ci?.if)).toBe("always()");
     const ciNeeds = needsList(ci?.needs);
-    for (const reqJob of ["plan", "fast", "formats", "full"]) {
+    for (const reqJob of ["plan", "docs", "fast", "formats", "full"]) {
       expect(ciNeeds).toContain(reqJob);
     }
-    const nonLegJobs = new Set(["ci", "main-red", "dev-release"]);
+    const nonLegJobs = new Set(["ci", "main-red", "unsteady-test", "dev-release"]);
     for (const jobName of Object.keys(jobs)) {
       if (!nonLegJobs.has(jobName)) {
         expect(ciNeeds).toContain(jobName);
@@ -235,6 +256,96 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(hasRepoContext).toBe(true);
   });
 
+  test("RT3, RT12: unsteady-test job checks out nothing, runs only on merge_group, uses jq (no node), and safely sanitizes hostile reports", () => {
+    const { parsed } = readWorkflow("test.yml");
+    const unsteady = parsed.jobs?.["unsteady-test"];
+    expect(unsteady).toBeDefined();
+    expect(unsteady?.permissions).toEqual({ contents: "read", issues: "write" });
+    expect(normalizeExpr(unsteady?.if)).toBe(
+      "always() && !cancelled() && github.event_name == 'merge_group' && needs.full.result != 'skipped'",
+    );
+    expect((unsteady?.steps ?? []).some(s => s.uses?.startsWith("actions/checkout@"))).toBe(false);
+    const runs = allStepRuns(unsteady);
+    expect(runs).not.toContain("${{");
+    expect(runs).not.toContain("node -e");
+    expect(runs).not.toContain("node -p");
+    expect(runs).toContain("jq -r");
+    expect(runs).toContain("--body-file");
+    expect(runs).toContain("unsteady-test");
+    expect(runs).toContain("RUN_URL");
+    expect(runs).toContain("```text");
+    const dlStep = (unsteady?.steps ?? []).find(s => s.uses?.startsWith("actions/download-artifact@"));
+    expect(dlStep?.["continue-on-error"]).toBeUndefined();
+    expect(allStepRuns(readWorkflow("dev-release.yml").parsed.jobs?.build)).not.toContain("node -p");
+
+    // Extract the exact JQ_FILTER from test.yml and exercise it against valid + hostile JSON.
+    const filterMatch = /JQ_FILTER='([\s\S]*?)'/.exec(runs);
+    expect(filterMatch).not.toBeNull();
+    const jqFilter = filterMatch![1]!;
+
+    const jqBin = Bun.which("jq");
+    if (jqBin === null) {
+      console.log("SKIP: jq not installed; skipping unsteady-test JQ_FILTER runtime test");
+      return;
+    }
+
+    const runJq = (payload: unknown): string => {
+      const res = Bun.spawnSync([jqBin, "-r", jqFilter], {
+        stdin: new TextEncoder().encode(JSON.stringify(payload)),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(res.exitCode).toBe(0);
+      return new TextDecoder().decode(res.stdout).trim();
+    };
+
+    // Valid report with format number.
+    const good = runJq({
+      os: "macos-26",
+      entries: [{ file: "src/kernel/kernel.test.ts", format: 12, tests: ["handles upgrade"] }],
+    });
+    expect(good).toBe("- macos-26 — src/kernel/kernel.test.ts (format 12): handles upgrade");
+
+    // Wrong os -> rejected completely.
+    expect(runJq({ os: "evil-os", entries: [{ file: "src/a.test.ts", tests: ["t"] }] })).toBe("");
+    expect(runJq({ os: ["linux"], entries: [{ file: "src/a.test.ts", tests: ["t"] }] })).toBe("");
+
+    // Hostile entries: backticks, @mentions, newlines, control chars, HTML, bad paths, non-string file/tests, bad format, >3 entries.
+    const hostile = runJq({
+      os: "linux",
+      entries: [
+        { file: 123, tests: ["nope"] },
+        { file: "../escape.test.ts", tests: ["nope"] },
+        { file: "src/a.test.ts", format: -1, tests: ["bad`tick\n@org/team <script>\x07ok", 42, null] },
+        { file: "src/b.test.ts", tests: ["dropped-4th-entry"] },
+      ],
+    });
+    expect(hostile).toBe("- linux — src/a.test.ts: bad tick org/team script ok");
+    expect(hostile).not.toContain("`");
+    expect(hostile).not.toContain("@");
+    expect(hostile).not.toContain("<");
+    expect(hostile).not.toContain(">");
+    expect(hostile).not.toContain("dropped-4th-entry");
+    expect(hostile.split("\n")).toHaveLength(1);
+
+    // Absolute, Windows-drive, and dash-prefixed paths are rejected without crashing jq.
+    expect(
+      runJq({
+        os: "macos",
+        entries: [
+          { file: "/etc/passwd", tests: ["nope"] },
+          { file: "C:\\win\\a.test.ts", tests: ["nope"] },
+          { file: "-dash.test.ts", tests: ["nope"] },
+        ],
+      }),
+    ).toBe("");
+
+    // Empty/non-string tests list -> safe placeholder.
+    expect(runJq({ os: "linux", entries: [{ file: "src/c.test.ts", format: 1.5, tests: [123] }] })).toBe(
+      "- linux — src/c.test.ts: (unknown test)",
+    );
+  });
+
   test("RT7: test.yml dev-release caller job and dev-release.yml reusable workflow boundaries", () => {
     const testWf = readWorkflow("test.yml");
     const caller = testWf.parsed.jobs?.["dev-release"];
@@ -268,9 +379,9 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       "cancel-in-progress": false,
     });
 
-    // No other job in test.yml grants write permissions other than main-red's issues: write.
+    // No other job in test.yml grants write permissions other than main-red's and unsteady-test's issues: write.
     for (const [name, job] of Object.entries(testWf.parsed.jobs ?? {})) {
-      if (name === "dev-release" || name === "main-red") continue;
+      if (name === "dev-release" || name === "main-red" || name === "unsteady-test") continue;
       expect(job.permissions).toBeUndefined();
     }
 

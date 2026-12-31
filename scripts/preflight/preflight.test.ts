@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   ALL_OSES,
+  canRetryFailedUnit,
   checkTestsNearLimit,
   DEFAULT_OSES,
   defaultImageTag,
@@ -14,18 +15,27 @@ import {
   formatNearLimitSummaryLines,
   formatOsSummaryLine,
   formatPrSummaryLine,
+  hasUnhandledErrorSummary,
   isTransientPrlctlError,
   JSON_BEGIN,
   JSON_END,
+  MAX_UNSTEADY_RETRY_FILES,
   MIN_DOCKER_FREE_MB,
   NEAR_LIMIT_ADVICE,
+  normalizeRepoRelPath,
   parseBunTestOutput,
+  parseJunitFailedTests,
+  parseJunitFileTimings,
   parseJunitPassedTests,
   readSuiteDefaultTimeoutMs,
   readTestLimitFromSource,
+  sanitizeUnsteadyReport,
+  shardFileTimings,
   sumBunTestRuns,
   tryCheckTestsNearLimit,
+  tryReadJunitFailedTests,
   tryReadJunitPassedTests,
+  tryReadJunitReport,
   parseDockerFreeMb,
   parseFailedTests,
   parseIdleOutput,
@@ -80,9 +90,9 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
 
     // parseInnerArgs strict validation & shortTmpRoot macOS sun_path guard
     const innerDef = parseInnerArgs([], "linux");
-    expect(innerDef).toEqual({ os: "linux", suiteJobs: 2, formatJobs: 4, testsOnly: false, noTypecheck: false });
+    expect(innerDef).toEqual({ os: "linux", suiteJobs: 2, formatJobs: 4, testsOnly: false, noTypecheck: false, retryUnsteady: false });
     const innerCi = parseInnerArgs(["--os", "macos", "--suite-jobs", "4", "--format-jobs", "6", "--tests-only", "--no-typecheck"], "linux");
-    expect(innerCi).toEqual({ os: "macos", suiteJobs: 4, formatJobs: 6, testsOnly: true, noTypecheck: true });
+    expect(innerCi).toEqual({ os: "macos", suiteJobs: 4, formatJobs: 6, testsOnly: true, noTypecheck: true, retryUnsteady: false });
     expect(() => parseInnerArgs(["--os"], "linux")).toThrow(/Missing value for --os/);
     expect(() => parseInnerArgs(["--os", "--tests-only"], "linux")).toThrow(/Missing value for --os/);
     expect(() => parseInnerArgs(["--os", "freebsd"], "linux")).toThrow(/Unknown OS/);
@@ -710,4 +720,198 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("slowestFiles reads per-file timings from JUnit even when CLAUDECODE/AGENT quiet stdout suppresses per-test lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "av-junit-files-"));
+    try {
+      const testFile = join(dir, "sample-quiet.test.ts");
+      const xmlPath = join(dir, "junit.xml");
+      writeFileSync(
+        testFile,
+        [
+          'import { describe, expect, test } from "bun:test";',
+          'describe("quiet mode", () => {',
+          '  test("waits briefly", async () => { await Bun.sleep(25); expect(1).toBe(1); });',
+          '  test("instant", () => { expect(true).toBe(true); });',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const run = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", xmlPath, testFile], {
+        cwd: dir,
+        env: { ...process.env, CLAUDECODE: "1", AGENT: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run.exitCode).toBe(0);
+      const combined = new TextDecoder().decode(run.stdout) + "\n" + new TextDecoder().decode(run.stderr);
+      const parsed = parseBunTestOutput(combined);
+      expect(parsed.files).toEqual([]);
+
+      const report = tryReadJunitReport(xmlPath);
+      expect(report.ok).toBe(true);
+      if (report.ok) {
+        const top = topSlowestFiles(shardFileTimings(report, parsed.files), 10);
+        expect(top.length).toBe(1);
+        expect(top[0]!.tests).toBe(2);
+        expect(top[0]!.ms).toBeGreaterThanOrEqual(20);
+      }
+
+      // Multi-file XML sums passed and failed testcases per file and skips <skipped>.
+      const multiXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<testsuites name="bun test" tests="4" failures="1" skipped="1">',
+        '  <testsuite name="suite" tests="4">',
+        '    <testcase name="a1" file="src/a.test.ts" time="0.125" />',
+        '    <testcase name="a2" file="src/a.test.ts" time="0.25"><failure message="boom"/></testcase>',
+        '    <testcase name="a3" file="src/a.test.ts" time="9.99"><skipped/></testcase>',
+        '    <testcase name="b1" file="src/b.test.ts" time="0.5" />',
+        "  </testsuite>",
+        "</testsuites>",
+      ].join("\n");
+      expect(topSlowestFiles(parseJunitFileTimings(multiXml), 10)).toEqual([
+        { file: "src/b.test.ts", ms: 500, tests: 1 },
+        { file: "src/a.test.ts", ms: 375, tests: 2 },
+      ]);
+
+      // Fallback to stdout timings only when JUnit XML is missing/unreadable.
+      const fallback = [{ file: "src/fallback.test.ts", ms: 42, tests: 1 }];
+      expect(shardFileTimings({ ok: false, reason: "missing" }, fallback)).toEqual(fallback);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("RT3: unsteady retry guard accepts normal test failures and rejects crashes, OOM, missing XML, unhandled errors, and mismatches", () => {
+    const root = "/work";
+    const okXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<testsuites name="bun test" tests="2" failures="1">',
+      '  <testsuite name="/work/src/a.test.ts" file="/work/src/a.test.ts" tests="2" failures="1">',
+      '    <testcase name="passes" file="/work/src/a.test.ts" time="0.01" />',
+      '    <testcase name="flakes" file="/work/src/a.test.ts" time="0.02"><failure message="boom"/></testcase>',
+      "  </testsuite>",
+      "</testsuites>",
+    ].join("\n");
+    const parsedOk = parseJunitFailedTests(okXml);
+    expect(parsedOk.total).toBe(2);
+    expect(parsedOk.failed).toEqual([{ file: "/work/src/a.test.ts", title: "flakes", kind: "failure", unhandled: false }]);
+
+    const allowed = canRetryFailedUnit(1, { ok: true, ...parsedOk }, "1 pass\n1 fail", 1, root, new Set(["src/a.test.ts"]));
+    expect(allowed.ok).toBe(true);
+    if (allowed.ok) expect(allowed.failed[0]!.file).toBe("src/a.test.ts");
+    // Spoofed file not in the failed shard is refused.
+    expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "1 pass\n1 fail", 1, root, new Set(["src/b.test.ts"])).ok).toBe(false);
+
+    // Skipped testcases do NOT count toward `total` (so an all-skipped retry cannot pass as recovered).
+    const skippedXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<testsuites name="bun test" tests="1" failures="0" skipped="1">',
+      '  <testsuite name="/work/src/a.test.ts" file="/work/src/a.test.ts" tests="1" skipped="1">',
+      '    <testcase name="skipped" file="/work/src/a.test.ts" time="0"><skipped/></testcase>',
+      "  </testsuite>",
+      "</testsuites>",
+    ].join("\n");
+    expect(parseJunitFailedTests(skippedXml)).toEqual({ total: 0, failed: [] });
+
+    // Non-1 exit codes (crash, SIGKILL/OOM=137, signal=-9) are refused immediately.
+    expect(canRetryFailedUnit(137, { ok: true, ...parsedOk }, "1 fail", 1, root).ok).toBe(false);
+    expect(canRetryFailedUnit(-9, { ok: true, ...parsedOk }, "", 0, root).ok).toBe(false);
+    expect(canRetryFailedUnit(2, { ok: true, ...parsedOk }, "1 fail", 1, root).ok).toBe(false);
+
+    // Missing/empty/malformed XML is refused.
+    expect(canRetryFailedUnit(1, { ok: false, reason: "did not produce junit.xml" }, "1 fail", 1, root).ok).toBe(false);
+    expect(canRetryFailedUnit(1, { ok: true, total: 0, failed: [] }, "", 0, root).ok).toBe(false);
+    expect(canRetryFailedUnit(1, { ok: true, total: 1, failed: [] }, "", 0, root).ok).toBe(false);
+    expect(() => parseJunitFailedTests("<testsuite>")).toThrow();
+
+    // Top-level/unhandled errors (singular & plural, even with ANSI escapes) are refused; unrelated log text is ignored.
+    expect(hasUnhandledErrorSummary("0 pass\n1 fail\n1 error\n")).toBe(true);
+    expect(hasUnhandledErrorSummary("0 pass\n3 fail\n2 errors\n")).toBe(true);
+    expect(hasUnhandledErrorSummary("0 pass\n1 fail\n\x1b[31m2 errors\x1b[0m\n")).toBe(true);
+    expect(hasUnhandledErrorSummary("1 error logged during test\n1 pass\n1 fail\n")).toBe(false);
+    expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "0 pass\n1 fail\n1 error\n", 1, root).ok).toBe(false);
+    expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "0 pass\n3 fail\n2 errors\n", 1, root).ok).toBe(false);
+    const unhandledXml = okXml.replace('name="flakes"', 'name="(unhandled exception)"');
+    expect(canRetryFailedUnit(1, { ok: true, ...parseJunitFailedTests(unhandledXml) }, "1 fail", 1, root).ok).toBe(false);
+
+    // Stdout/JUnit count mismatch (including 0) and out-of-repo path traversal are refused.
+    expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "2 fail", 2, root).ok).toBe(false);
+    expect(canRetryFailedUnit(1, { ok: true, ...parsedOk }, "", 0, root).ok).toBe(false);
+    expect(normalizeRepoRelPath("/etc/passwd", root)).toBeNull();
+    expect(normalizeRepoRelPath("../outside.test.ts", root)).toBeNull();
+    expect(normalizeRepoRelPath("C:/evil.test.ts", root)).toBeNull();
+    expect(normalizeRepoRelPath("--preload=x.ts", root)).toBeNull();
+    expect(MAX_UNSTEADY_RETRY_FILES).toBe(3);
+
+    // Real missing file wrapper fails closed.
+    expect(tryReadJunitFailedTests(join(tmpdir(), "definitely-missing-junit-12345.xml")).ok).toBe(false);
+
+    // Sanitizer strips control chars, backticks, mentions, HTML brackets, and bounds entries.
+    const san = sanitizeUnsteadyReport({
+      os: "linux",
+      entries: [
+        { file: "src/a.test.ts\n", tests: ["bad\x07`@<title>", "bad\x07`@<title>"] },
+        { file: "src/b.test.ts", tests: ["t2"] },
+        { file: "src/c.test.ts", tests: ["t3"] },
+        { file: "src/d.test.ts", tests: ["t4"] },
+      ],
+    });
+    expect(san.entries.length).toBe(3);
+    expect(san.entries[0]!.file).toBe("src/a.test.ts");
+    expect(san.entries[0]!.tests).toEqual(["bad title"]);
+
+    // Real Bun child runs: normal failure -> retryable, SIGKILL crash -> refused, top-level throw -> refused.
+    const dir = mkdtempSync(join(tmpdir(), "atom-unsteady-real-"));
+    try {
+      const runCase = (name: string, code: string) => {
+        const file = join(dir, `${name}.test.ts`);
+        const xml = join(dir, `${name}.xml`);
+        writeFileSync(file, code, "utf8");
+        const proc = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", xml, file], {
+          cwd: dir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const combined = new TextDecoder().decode(proc.stdout) + "\n" + new TextDecoder().decode(proc.stderr);
+        return canRetryFailedUnit(proc.exitCode, tryReadJunitFailedTests(xml), combined, parseBunTestOutput(combined).fail, dir);
+      };
+      const normal = runCase("normal", 'import { expect, test } from "bun:test"; test("bad", () => expect(1).toBe(2));\n');
+      expect(normal.ok).toBe(true);
+      if (normal.ok) expect(normal.failed).toEqual([{ file: "normal.test.ts", title: "bad", kind: "failure", unhandled: false }]);
+      expect(runCase("crash", 'process.kill(process.pid, "SIGKILL");\n').ok).toBe(false);
+      expect(runCase("topthrow", 'throw new Error("boom");\n').ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("RT6: --full, --retry-unsteady, --unsteady-out, --only-files, and short PR summary line", () => {
+    expect(parsePreflightArgs(["--full"], "1.5.0").full).toBe(true);
+    expect(parsePreflightArgs([], "1.5.0").full).toBe(false);
+
+    const inner = parseInnerArgs(["--retry-unsteady", "--unsteady-out", "/tmp/u.json", "--only-files", "src/b.test.ts, ./src/a.test.ts"], "linux");
+    expect(inner.retryUnsteady).toBe(true);
+    expect(inner.unsteadyOut).toBe("/tmp/u.json");
+    expect(inner.onlyFiles).toEqual(["src/a.test.ts", "src/b.test.ts"]);
+    expect(() => parseInnerArgs(["--only-files", "../evil.test.ts"], "linux")).toThrow();
+    expect(() => parseInnerArgs(["--only-files", "/abs.test.ts"], "linux")).toThrow();
+    expect(() => parseInnerArgs(["--only-files", "README.md"], "linux")).toThrow();
+    expect(() => parseInnerArgs(["--only-files", "src/a.test.ts,--preload=./x.ts"], "linux")).toThrow();
+    expect(() => parseInnerArgs(["--only-files", "C:/win.test.ts"], "linux")).toThrow();
+    expect(() => parseInnerArgs(["--only-files", "src/server/testing/chrome.test.ts"], "linux")).toThrow();
+
+    const shortReport: PreflightReport = {
+      ok: true,
+      bunVersion: "1.5.0",
+      ms: 4200,
+      shortFiles: ["src/a.test.ts"],
+      results: [{ os: "macos", ok: true, ms: 4200, suite: { ok: true, ms: 4000, pass: 5, fail: 0, skip: 0 }, slowestFiles: [] }],
+      dockerHygieneOk: true,
+      dockerLeftovers: [],
+    };
+    const line = formatPrSummaryLine(shortReport);
+    expect(line).toContain("short: test-only [src/a.test.ts]");
+    expect(line).toContain("macos PASS (5/5, 4.2s)");
+  });
 });
