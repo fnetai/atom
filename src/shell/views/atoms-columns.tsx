@@ -58,7 +58,8 @@ import { finePointer } from "../ui/atoms-layout";
 import { focusRow } from "../ui/row-focus";
 import { SplitHandle, readPaneWidth } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
-import { UpdateSheet, useSystemUpdate } from "../update-data";
+import { useSystemUpdate } from "../update-data";
+import { useUpdateSheetOpener } from "./update-sheet-load";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, EmptyOf, MoreFooter, MultiSelectInfoPanel, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
@@ -247,7 +248,7 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
   const lv = levels.value;
   const showSys = showSystemAtoms.value;
   const update = useSystemUpdate(showSys && lv?.vault === true);
-  const [updateOpen, setUpdateOpen] = useState(false);
+  const updateSheet = useUpdateSheetOpener();
   const hasUpdate = showSys && update !== null && update.available !== null;
   const hasTooOld = showSys && update?.notice === "system.too_old" && typeof update.message === "string";
 
@@ -321,11 +322,28 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
         </Section>
       ) : null}
       {hasUpdate && update.available ? (
-        <button type="button" class="col-row" onClick={() => setUpdateOpen(true)}>
-          <InfoIcon />
-          <span class="col-row-name">{`avioos ${update.available.version} is out`}</span>
-          <Chevron />
-        </button>
+        <>
+          <button
+            type="button"
+            class="col-row"
+            aria-disabled={updateSheet.loading || undefined}
+            aria-busy={updateSheet.loading || undefined}
+            onClick={updateSheet.open}
+          >
+            <InfoIcon />
+            <span class="col-row-name">{`avioos ${update.available.version} is out`}</span>
+            {updateSheet.slowLoading ? (
+              <span class="spinner" aria-hidden="true" />
+            ) : (
+              <Chevron />
+            )}
+          </button>
+          {updateSheet.error !== null ? (
+            <div ref={updateSheet.bannerRef}>
+              <Banner tone="failure">{updateSheet.error}</Banner>
+            </div>
+          ) : null}
+        </>
       ) : null}
       {hasTooOld && update?.message ? <Banner tone="info">{update.message}</Banner> : null}
       <hr class="bin-nav-sep" />
@@ -333,12 +351,12 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
         <BinIcon />
         <span class="col-row-name">Bin</span>
       </button>
-      {updateOpen && update?.available ? (
-        <UpdateSheet
+      {updateSheet.Sheet !== null && update?.available ? (
+        <updateSheet.Sheet
           available={update.available}
           notice={update.notice}
           managed={update.managed}
-          onClose={() => setUpdateOpen(false)}
+          onClose={updateSheet.close}
         />
       ) : null}
     </div>

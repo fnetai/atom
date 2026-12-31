@@ -10,6 +10,10 @@
   border: var(--hairline) solid var(--line);
 }
 
+.settings-version-card .banner {
+  margin: 0;
+}
+
 .settings-version-line {
   margin: 0;
   font-size: var(--text-body);

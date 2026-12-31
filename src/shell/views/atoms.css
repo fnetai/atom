@@ -486,6 +486,10 @@
   color: var(--soft);
   white-space: nowrap;
 }
+.col-row .spinner {
+  width: 1rem;
+  height: 1rem;
+}
 .inspector-pane {
   flex: 1 1 var(--inspector-width);
   min-width: min(var(--inspector-width), calc(100% - var(--column-width)));

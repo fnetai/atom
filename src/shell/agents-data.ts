@@ -4,7 +4,7 @@
 import { signal } from "@preact/signals";
 import { onSignOutClean } from "./announce";
 import { api, type Answer } from "./api";
-import { remoteSignOut } from "./session";
+import { signOutIfSessionEnded } from "./session-end";
 import { me } from "./state";
 import type { ProofPayload } from "./vault-data";
 import type { HoldRuleItem } from "./agent-words";
@@ -66,17 +66,6 @@ onSignOutClean(() => {
 
 export function bumpAgentsChanged(): void {
   myAgentsSeq.value++;
-}
-
-/** Confirms a 401 from a session-only route against `/api/v1/me` before calling `remoteSignOut()`. */
-export async function signOutIfSessionEnded(code?: string): Promise<boolean> {
-  if (code === "sign_in.again") return false;
-  const check = await api<{ guest?: boolean; user?: { id: string } }>("/api/v1/me", { passive: true });
-  if (check.status === 401 || check.data?.guest === true || check.data?.user == null) {
-    remoteSignOut();
-    return true;
-  }
-  return false;
 }
 
 export async function loadMyAgents(passive = false): Promise<AgentSummary[] | null> {
