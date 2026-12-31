@@ -12,7 +12,8 @@ import { DIRECTORY, SEED_ROOTS, isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { classifyChunkFailure, updateReloadNeeded } from "./stale-build";
 const ACTIONS_FAILED_MESSAGE = "Something didn’t load. Try again.";
-import { me, type AtomSeen } from "./state";
+import { isEditableTarget, overlayOverPage } from "./late-focus";
+import { currentVisit, me, type AtomSeen } from "./state";
 import { said } from "./words";
 
 // MK1: what the shell offers to change.
@@ -348,25 +349,118 @@ function inOrder(atoms: AtomSeen[]): AtomSeen[] {
 
 // MK9: what is said to a reader of the screen, and where the focus goes.
 // One deferred focus wish holds at a time; starting a newer wish supersedes any older one.
-let focusWishGen = 0;
+export type FocusWishVerdict = "go" | "wait" | "stop";
+export interface FocusWish {
+  still(): boolean;
+  check(): FocusWishVerdict;
+  done(): void;
+}
 
-/** Starts a new deferred focus wish (superseding any earlier pending focus timer) and returns whether it is still the newest. */
-export function takeFocusWish(): () => boolean {
+let focusWishGen = 0;
+let focusWishCleanup: (() => void) | null = null;
+
+function clearFocusWish(): void {
+  focusWishCleanup?.();
+  focusWishCleanup = null;
+}
+
+/**
+ * Starts a new deferred focus wish (superseding any earlier pending focus wish) with the single
+ * shared late-focus rule:
+ * - gives up if superseded, signed out, navigation moved on, or Find/Consent/sheet/editable is active;
+ * - waits while the dialog that was open at wish creation closes (without user action);
+ * - gives up if the person acted (pointer or non-modifier key) AND focus rests on a real element != startEl,
+ *   or if focus moved into an app's frame (an `IFRAME` != startEl, whose events never reach this window);
+ * - applies when focus rests on nothing (body/document/disconnected), even after a key press.
+ */
+export function takeFocusWish(): FocusWish {
+  clearFocusWish();
   const mine = ++focusWishGen;
-  return () => focusWishGen === mine;
+  const startVisit = currentVisit();
+  const startEl = typeof document !== "undefined" ? document.activeElement : null;
+  const startDialog = typeof document !== "undefined" ? document.querySelector("dialog[open]") : null;
+  let userActed = false;
+  let closed = false;
+  const onPointerDown = () => {
+    userActed = true;
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === "Control" || ev.key === "Alt" || ev.key === "Shift" || ev.key === "Meta") return;
+    userActed = true;
+  };
+  const done = () => {
+    if (closed) return;
+    closed = true;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    }
+    if (focusWishCleanup === done) focusWishCleanup = null;
+  };
+  if (typeof window !== "undefined") {
+    focusWishCleanup = done;
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+  }
+  const still = () => focusWishGen === mine && me.value !== null && currentVisit() === startVisit;
+  const check = (): FocusWishVerdict => {
+    if (!still() || typeof document === "undefined") {
+      done();
+      return "stop";
+    }
+    const overlay = overlayOverPage();
+    if (overlay === true) {
+      done();
+      return "stop";
+    }
+    if (overlay !== false) {
+      if (overlay === startDialog && !userActed) return "wait";
+      done();
+      return "stop";
+    }
+    const active = document.activeElement;
+    const onNothing =
+      active === null || active === document.body || active === document.documentElement || !active.isConnected;
+    if (onNothing) return "go";
+    if (isEditableTarget(active)) {
+      done();
+      return "stop";
+    }
+    if (active.tagName === "IFRAME" && active !== startEl) {
+      done();
+      return "stop";
+    }
+    if (userActed && active !== startEl) {
+      done();
+      return "stop";
+    }
+    return "go";
+  };
+  return { still, check, done };
 }
 
 /** Puts the focus on a row by its atom's id, once it is drawn; else on what `fallback` names. */
 export function focusRow(id: string | null, fallback = ".main .top-bar-title, .main .home-title"): void {
-  const still = takeFocusWish();
+  const wish = takeFocusWish();
   let tries = 0;
   const look = () => {
-    if (!still()) return;
+    const verdict = wish.check();
+    if (verdict === "stop") return;
+    if (verdict === "wait") {
+      if (++tries < 20) return void setTimeout(look, 25);
+      wish.done();
+      return;
+    }
     if (id !== null) {
       const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
-      if (row !== null) return row.focus({ preventScroll: false });
+      if (row !== null) {
+        wish.done();
+        row.focus({ preventScroll: false });
+        return;
+      }
       if (++tries < 20) return void setTimeout(look, 25);
     }
+    wish.done();
     document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true });
   };
   setTimeout(look);
@@ -385,6 +479,7 @@ export const marked = signal<string | null>(null);
 export function forgetChanges(): void {
   signOutGen++;
   focusWishGen++;
+  clearFocusWish();
   if (actionsLoaded === null) actionsPromise = null;
   askAgain();
   listedOf.clear();
@@ -403,6 +498,7 @@ export function forgetChanges(): void {
 export function resetChangingActionsForTest(): void {
   signOutGen++;
   focusWishGen++;
+  clearFocusWish();
   actionsLoaded = null;
   actionsPromise = null;
   prefetchScheduled = false;
