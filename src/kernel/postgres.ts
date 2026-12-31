@@ -1935,6 +1935,16 @@ export class PostgresKernel implements Kernel {
           const seenKeysByFrom = new Map<Id, Set<string>>();
           const linkBatch: ExportLinkRow[] = [];
           for await (const link of input.links) {
+            if (
+              (typeof link.from === "string" && link.from.includes("\u0000")) ||
+              (typeof link.key === "string" && link.key.includes("\u0000")) ||
+              (typeof link.to === "string" && link.to.includes("\u0000"))
+            ) {
+              throw new AtomError("input.invalid", "link row contains NUL byte");
+            }
+            if (!isValidImportedLinkRow(link)) continue;
+            const seen = seenKeysByFrom.get(link.from);
+            if (seen !== undefined && (seen.has(link.key) || seen.size >= EDGE_CAP_PER_KIND)) continue;
             linkBatch.push(link);
             if (linkBatch.length >= LINK_IMPORT_BATCH) {
               links += await this.#applyImportedLinksPg(pg, linkBatch.splice(0, linkBatch.length), seenKeysByFrom, unindexedFolderIds);

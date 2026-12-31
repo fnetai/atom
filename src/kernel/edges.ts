@@ -29,7 +29,7 @@ const utf8Encoder = new TextEncoder();
 export function isValidImportedLinkRow(row: ExportLinkRow): boolean {
   if (typeof row.from !== "string" || typeof row.to !== "string" || typeof row.key !== "string") return false;
   if (row.from.length === 0 || row.to.length === 0 || row.from === row.to) return false;
-  if (row.key.length === 0 || !row.key.isWellFormed()) return false;
+  if (row.key.length === 0 || row.key.length > LINK_KEY_MAX_BYTES || !row.key.isWellFormed()) return false;
   if (utf8Encoder.encode(row.key).length > LINK_KEY_MAX_BYTES) return false;
   if (row.key !== fold(row.key)) return false;
   return true;

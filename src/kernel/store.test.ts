@@ -3858,6 +3858,26 @@ describe("kernel: store", () => {
         await dst.close();
       }
 
+      // 600 oversized keys (100 KiB each) followed by one valid link drop cleanly before batch buffering.
+      const bigDst = await Kernel.open(newFile(), { unindexed: ["secretbox"] });
+      try {
+        const bigKey = "k".repeat(100_000);
+        const bigLinks = [
+          ...Array.from({ length: 600 }, () => ({ from: noteB.id, key: bigKey, to: targets[0]!.id })),
+          { from: noteB.id, key: "t0", to: targets[0]!.id },
+        ];
+        const bigRes = await bigDst.importSnapshot({
+          seed_revision: null,
+          unindexed: ["secretbox"],
+          rows: exportedRows,
+          links: bigLinks,
+        });
+        expect(bigRes.links).toBe(1);
+        expect((await bigDst.edgesFrom([noteB.id], "link")).map(e => [e.anchor_key, e.to_id])).toEqual([["t0", targets[0]!.id]]);
+      } finally {
+        await bigDst.close();
+      }
+
       // Direct NUL byte in link row throws input.invalid and leaves store empty.
       const nulDst = await Kernel.open(newFile(), { unindexed: ["secretbox"] });
       try {

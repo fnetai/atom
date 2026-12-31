@@ -34,9 +34,8 @@ import {
   type Id,
   type JsonObject,
 } from "../../contract/model";
-import { fold } from "../kernel/fold";
+import { isValidImportedLinkRow } from "../kernel/edges";
 import { Kernel, type ExportLinkRow, type ExportMeta, type ExportRow } from "../kernel/kernel";
-import { LINK_KEY_MAX_BYTES } from "../kernel/links";
 import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kernel/pg-url";
 import { levelOf, newId, pathUnder, readConfig, readDoc, readUrn, SEPARATOR } from "../kernel/rules";
 import { FORMAT } from "../kernel/store";
@@ -76,7 +75,6 @@ const EXCLUDED_FOLDER_URNS: readonly string[] = [...SECRET_FOLDERS, "recoveries"
 const EXCLUDED_URN_SET = new Set<string>(EXCLUDED_FOLDER_URNS);
 /** GR1/GR3 (ST8): code-enforced folders whose shells and descendants may never appear as link ends. */
 const BLOCKED_LINK_URN_SET = new Set<string>([...EXCLUDED_FOLDER_URNS, "rbac"]);
-const linkUtf8 = new TextEncoder();
 
 function isBlockedLinkPath(path: string, blockedFolderIds: ReadonlySet<Id>): boolean {
   if (blockedFolderIds.size === 0) return false;
@@ -1015,15 +1013,7 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
         if (link.from === link.to) return;
         if (!exportedIds.has(link.from) || !exportedIds.has(link.to)) return;
         if (blockedLinkIds.has(link.from) || blockedLinkIds.has(link.to)) return;
-        if (
-          link.key.length === 0 ||
-          !link.key.isWellFormed() ||
-          link.key.includes("\u0000") ||
-          linkUtf8.encode(link.key).length > LINK_KEY_MAX_BYTES ||
-          link.key !== fold(link.key)
-        ) {
-          return;
-        }
+        if (link.key.includes("\u0000") || !isValidImportedLinkRow(link)) return;
         const line = `${JSON.stringify({ kind: "link", from: link.from, key: link.key, to: link.to })}\n`;
         hasher.update(line);
         await emit(line);
