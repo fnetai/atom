@@ -98,12 +98,15 @@ export function useSystemUpdateState(enabled = true): UpdateLoadState {
     return () => ctrl.abort();
   }, [userId, isAdmin, enabled, attempt]);
 
+  // Subscribe before the early return so the first render for a user updates when the answer arrives.
+  const status = cachedStatus.value;
+  const data = cachedUpdate.value;
   if (userId === null || cachedForUser !== userId) {
     return { status: enabled ? "loading" : "loaded", data: null };
   }
   return {
-    status: cachedStatus.value === "failed" ? "failed" : cachedStatus.value === "loaded" ? "loaded" : "loading",
-    data: cachedUpdate.value,
+    status: status === "failed" ? "failed" : status === "loaded" ? "loaded" : "loading",
+    data,
   };
 }
 
