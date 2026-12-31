@@ -46,8 +46,8 @@ export interface Page {
   go(url: string): Promise<void>;
   /** Loads the page again, keeping its history, and waits until it has loaded. */
   reload(): Promise<void>;
-  /** Waits until `expression` is true in the page, for at most five seconds; whether it became true. */
-  until(expression: string): Promise<boolean>;
+  /** Waits until `expression` is true in the page, for at most `timeoutMs` (default five seconds); whether it became true. */
+  until(expression: string, timeoutMs?: number): Promise<boolean>;
   /** Clicks the first button whose name (its label, else its text) begins with `text`; whether there was one. */
   press(text: string): Promise<boolean>;
   close(): Promise<void>;
@@ -344,6 +344,10 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
       }
       return within(
         new Promise<any>((resolve, reject) => {
+          if (open.readyState !== WebSocket.OPEN) {
+            reject(new Error("Chrome closed its debugging socket"));
+            return;
+          }
           const n = ++id;
           waiting.set(n, { resolve, reject, sessionId });
           open.send(JSON.stringify(sessionId === undefined ? { id: n, method, params } : { id: n, sessionId, method, params }));
@@ -367,14 +371,26 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
     return {
       send,
       evaluate,
-      async until(expression: string): Promise<boolean> {
-        for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) {
+      async until(expression: string, timeoutMs = 5_000): Promise<boolean> {
+        let lastTransient: Error | null = null;
+        for (const end = Date.now() + timeoutMs; Date.now() < end; await Bun.sleep(25)) {
           try {
-            if (await evaluate<boolean>(`!!(${expression})`)) return true;
+            const ok = await evaluate<boolean>(`!!(${expression})`);
+            lastTransient = null;
+            if (ok) return true;
           } catch (error) {
-            if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+            if (
+              !(error instanceof Error) ||
+              (!error.message.includes("Execution context was destroyed") &&
+                !error.message.includes("Inspected target navigated or closed"))
+            ) {
+              throw error;
+            }
+            if (open.readyState !== WebSocket.OPEN) throw new Error("Chrome closed its debugging socket");
+            lastTransient = error;
           }
         }
+        if (lastTransient?.message.includes("Inspected target navigated or closed")) throw lastTransient;
         return false;
       },
       press: (text: string) =>

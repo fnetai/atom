@@ -551,4 +551,109 @@ exec sleep 30`,
       rmSync(folder, { recursive: true, force: true });
     }
   }, 10_000);
+
+  test("page.until retries transient navigated-target errors and preserves closed-target errors", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-chrome-until-"));
+    let mode: "transient" | "close-socket" | "persist" | "other" = "transient";
+    let evalCalls = 0;
+
+    const mockCdp = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, server) {
+        const url = new URL(req.url);
+        if (url.pathname === "/json/list") {
+          return Response.json([{ type: "page", webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}/cdp` }]);
+        }
+        if (url.pathname === "/cdp" && server.upgrade(req)) return undefined;
+        return new Response("not found", { status: 404 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const msg = JSON.parse(String(raw)) as { id?: number; method?: string };
+          if (msg.id === undefined) return;
+          if (msg.method !== "Runtime.evaluate") {
+            ws.send(JSON.stringify({ id: msg.id, result: {} }));
+            return;
+          }
+          evalCalls++;
+          if (mode === "transient") {
+            if (evalCalls === 1) {
+              ws.send(JSON.stringify({ id: msg.id, error: { message: "Inspected target navigated or closed" } }));
+            } else {
+              ws.send(JSON.stringify({ id: msg.id, result: { result: { value: true } } }));
+            }
+          } else if (mode === "close-socket") {
+            ws.send(JSON.stringify({ id: msg.id, error: { message: "Inspected target navigated or closed" } }));
+            ws.close();
+          } else if (mode === "persist") {
+            ws.send(JSON.stringify({ id: msg.id, error: { message: "Inspected target navigated or closed" } }));
+          } else {
+            ws.send(JSON.stringify({ id: msg.id, error: { message: "Session closed" } }));
+          }
+        },
+      },
+    });
+
+    const fake = join(folder, "fake-chrome");
+    writeFileSync(
+      fake,
+      `#!/bin/sh
+if [ "$1" = "--first-run" ]; then exit 0; fi
+echo "DevTools listening on ws://127.0.0.1:${mockCdp.port}/devtools/browser/ok" >&2
+exec sleep 30
+`,
+      { mode: 0o755 },
+    );
+    expect(Bun.spawnSync([fake, "--first-run"]).exitCode).toBe(0);
+
+    try {
+      // 1. Transient "Inspected target navigated or closed" retries and resolves true.
+      evalCalls = 0;
+      mode = "transient";
+      const page1 = await openChrome(fake, { startPatience: 1000 });
+      try {
+        expect(await page1.until("window.__ready === true")).toBe(true);
+        expect(evalCalls).toBe(2);
+      } finally {
+        await page1.close();
+      }
+
+      // 2. Socket closing after "Inspected target navigated or closed" rejects immediately with the socket-closed message.
+      evalCalls = 0;
+      mode = "close-socket";
+      const page2 = await openChrome(fake, { startPatience: 1000 });
+      try {
+        await expect(page2.until("window.__ready === true", 2_000)).rejects.toThrow("Chrome closed its debugging socket");
+        expect(evalCalls).toBe(1);
+      } finally {
+        await page2.close();
+      }
+
+      // 3. Persistent "Inspected target navigated or closed" on an open socket preserves its own error after timeout.
+      evalCalls = 0;
+      mode = "persist";
+      const page3 = await openChrome(fake, { startPatience: 1000 });
+      try {
+        await expect(page3.until("window.__ready === true", 150)).rejects.toThrow("Inspected target navigated or closed");
+        expect(evalCalls).toBeGreaterThanOrEqual(2);
+      } finally {
+        await page3.close();
+      }
+
+      // 4. Unrelated CDP error throws immediately on the first call.
+      evalCalls = 0;
+      mode = "other";
+      const page4 = await openChrome(fake, { startPatience: 1000 });
+      try {
+        await expect(page4.until("window.__ready === true")).rejects.toThrow("Session closed");
+        expect(evalCalls).toBe(1);
+      } finally {
+        await page4.close();
+      }
+    } finally {
+      await mockCdp.stop(true);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
