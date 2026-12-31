@@ -71,6 +71,7 @@ interface OpeningLoadApi {
   requestWalkOpening: (atom: { id: string; name: string; type: string }, immediate: boolean, keepReopenNotice?: boolean) => void;
   requestExplicitOpening: (atom: { id: string; name: string; type: string }, mode: "read" | "edit") => Promise<string | null>;
   requestLiveReloadOpening: (app: unknown, atom: { id: string; name: string; type: string }, preserveOpenedAt: number, still: () => boolean) => Promise<boolean>;
+  openIn: (app: unknown, atom: { id: string; name: string; type: string }, consent?: string, mode?: "read" | "edit") => Promise<unknown>;
   resetOpeningLoadForTest: () => void;
 }
 
@@ -658,5 +659,71 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     announceMod.forgetShellNotices();
     stateMod.me.value = null;
     expect(stateFull.hasPendingEditFocus()).toBe(false);
+  });
+
+  test("cold openIn preserves standing walk/explicit order, fails pane on chunk failure, and survives automatic walk", async () => {
+    const atomA = { id: "atom-a", name: "A.txt", type: "atom.file.text" };
+    const app1 = { id: "app-1", scope: "@test", name: "reader", version: "1.0.0", grants: [] };
+
+    // 1. held -> walk A, open-in A, release -> order is walk, open-in.
+    const gate1 = deferred<Bundle>();
+    const { bundle: b1, calls: c1 } = makeFakeBundle();
+    b1.opening.openIn = async () => {
+      c1.push("open-in");
+      return { kind: "opened", frame: "f-1" };
+    };
+    void openingLoad.loadOpening({ silent: true, loader: () => gate1.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestWalkOpening(atomA, true);
+    const open1 = openingLoad.openIn(app1, atomA);
+    gate1.resolve(b1);
+    expect(await open1).toEqual({ kind: "opened", frame: "f-1" });
+    expect(c1.indexOf("walk")).toBeGreaterThan(-1);
+    expect(c1.indexOf("open-in")).toBeGreaterThan(c1.indexOf("walk"));
+
+    // 2. held -> walk A (>100 ms waiting), open-in A, chunk failure -> pane becomes failed, not waiting.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const panes2: PaneLike[] = [];
+    openingLoad.registerOpeningStoreHooks({ onPane: p => panes2.push(p) });
+    const gate2 = deferred<Bundle>();
+    const silent2 = openingLoad.loadOpening({ silent: true, loader: () => gate2.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    openingLoad.requestWalkOpening(atomA, true);
+    // timer-wait: wait past the 100 ms guard for the cold waiting pane timer to fire
+    await new Promise(r => setTimeout(r, 130));
+    expect(panes2.at(-1)).toEqual({ kind: "waiting", atomId: atomA.id });
+    const open2 = openingLoad.openIn(app1, atomA);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
+    try {
+      gate2.reject(new TypeError("offline"));
+      await silent2;
+      expect(await open2).toEqual({ kind: "failed", message: "Something didn’t load. Try again." });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    expect(panes2.at(-1)).toEqual({ kind: "failed", atomId: atomA.id, message: "Something didn’t load. Try again." });
+
+    // 3. held -> open-in A, automatic walk A, release -> open-in A survives and replays before walk.
+    openingLoad.resetOpeningLoadForTest();
+    stateMod.me.value = { id: "user-1", name: "Ada" };
+    const gate3 = deferred<Bundle>();
+    const { bundle: b3, calls: c3 } = makeFakeBundle();
+    b3.opening.openIn = async () => {
+      c3.push("open-in");
+      return { kind: "opened", frame: "f-3" };
+    };
+    void openingLoad.loadOpening({ silent: true, loader: () => gate3.promise });
+    openingLoad.setOpeningView(true);
+    openingLoad.chooseOpeningAtom(atomA.id);
+    const open3 = openingLoad.openIn(app1, atomA);
+    openingLoad.requestWalkOpening(atomA, true);
+    gate3.resolve(b3);
+    expect(await open3).toEqual({ kind: "opened", frame: "f-3" });
+    expect(c3.indexOf("open-in")).toBeGreaterThan(-1);
+    expect(c3.indexOf("walk")).toBeGreaterThan(c3.indexOf("open-in"));
   });
 });

@@ -85,17 +85,38 @@ let pendingSeekLoading: boolean | null = null;
 let pendingEditFocus: { atomId: string; origin?: Element | null } | null = null;
 
 // Single cold pane owned while the opener chunk is unloaded (`idle`, `waiting` after 100 ms,
-// `folder`, `no-app`, `failed`). Handed to `opening-owner.ts` via `adopt-pane` once loaded.
+// `folder`, `no-app`, `failed`). Handed to `opening-owner.ts` via `adopt-pane` once loaded,
+// followed immediately by any queued cold opening events in FIFO order so `reduceOpening`
+// remains the single place that decides precedence, holds, and replays.
+type ColdOpeningEvent =
+  | {
+      kind: "walk";
+      atom: AtomSeen;
+      immediate: boolean;
+      keepReopenNotice: boolean;
+    }
+  | {
+      kind: "explicit";
+      atom: AtomSeen;
+      mode: OpenMode;
+      explicitApp?: App;
+      consent?: string;
+      initialCaret?: "end";
+      resolve: (err: string | null) => void;
+    }
+  | {
+      kind: "open-in";
+      app: App;
+      atom: AtomSeen;
+      consent?: string;
+      mode: OpenMode;
+      resolve: (res: OpenInResult) => void;
+    };
+
 let coldPane: OpeningPaneState = IDLE_PANE;
 const coldAtoms = new Map<string, AtomSeen>();
 let coldWaitTimer: ReturnType<typeof setTimeout> | null = null;
-let coldRequest: {
-  atomId: string;
-  kind: "walk" | "explicit";
-  immediate: boolean;
-  keepReopenNotice: boolean;
-  openGen: number;
-} | null = null;
+let coldQueue: ColdOpeningEvent[] = [];
 
 function sameColdPane(a: OpeningPaneState, b: OpeningPaneState): boolean {
   if (a === b) return true;
@@ -134,16 +155,47 @@ function setColdPane(next: OpeningPaneState, atom?: AtomSeen): void {
   pendingStoreHooks?.onPane(next, new Map(coldAtoms), EMPTY_APPS);
 }
 
+function hasColdFor(atomId: string): boolean {
+  return coldQueue.some(ev => ev.atom.id === atomId);
+}
+
+function settleColdQueue(outcome: "cancelled" | "updated" | { failed: string }): void {
+  const queued = coldQueue.splice(0);
+  if (queued.length === 0) return;
+  for (const ev of queued) {
+    if (ev.kind === "explicit") {
+      ev.resolve(typeof outcome === "object" ? outcome.failed : null);
+    } else if (ev.kind === "open-in") {
+      ev.resolve(typeof outcome === "object" ? { kind: "failed", message: outcome.failed } : { kind: "replaced" });
+    }
+  }
+}
+
+function flushColdQueue(bundle: OpeningBundle): void {
+  const queued = coldQueue.splice(0);
+  if (queued.length === 0) return;
+  clearColdWaitTimer();
+  for (const ev of queued) {
+    if (ev.kind === "walk") {
+      bundle.opening.requestWalkOpening(ev.atom, ev.immediate, ev.keepReopenNotice);
+    } else if (ev.kind === "explicit") {
+      void bundle.opening.requestExplicitOpening(ev.atom, ev.mode, ev.explicitApp, ev.consent, ev.initialCaret).then(ev.resolve);
+    } else {
+      void bundle.opening.openIn(ev.app, ev.atom, ev.consent, ev.mode).then(ev.resolve);
+    }
+  }
+}
+
 function resetColdPaneState(): void {
   clearColdWaitTimer();
-  coldRequest = null;
+  settleColdQueue("cancelled");
   coldPane = IDLE_PANE;
   coldAtoms.clear();
 }
 
 function cancelColdOpenings(): void {
   openGen++;
-  coldRequest = null;
+  settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
   if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
@@ -213,6 +265,41 @@ function syncPendingInto(bundle: OpeningBundle, handOffColdPane: boolean): void 
     bundle.frameHost.requestFocusEditFrame(pendingEditFocus.atomId, pendingEditFocus.origin);
     pendingEditFocus = null;
   }
+  if (handOffColdPane) {
+    flushColdQueue(bundle);
+  }
+}
+
+function driveColdLoad(press: OpeningPress): void {
+  void loadOpening({ press }).then(res => {
+    if (!press.still()) return;
+    if ("opening" in res) {
+      syncPendingInto(res, true);
+      return;
+    }
+    clearColdWaitTimer();
+    if ("failed" in res) {
+      let failAtom: AtomSeen | undefined;
+      for (let i = coldQueue.length - 1; i >= 0; i--) {
+        const ev = coldQueue[i]!;
+        if (ev.kind === "walk" || ev.kind === "explicit") {
+          failAtom = ev.atom;
+          break;
+        }
+      }
+      if (failAtom === undefined && coldPane.kind === "waiting") {
+        failAtom = coldAtoms.get(coldPane.atomId);
+      }
+      settleColdQueue({ failed: res.failed.text });
+      if (failAtom !== undefined) {
+        pendingEditFocus = null;
+        setColdPane({ kind: "failed", atomId: failAtom.id, message: res.failed.text }, failAtom);
+      }
+      return;
+    }
+    settleColdQueue("signedOut" in res ? "cancelled" : "updated");
+    if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
+  });
 }
 
 function ensureOpeningPromise(
@@ -315,7 +402,7 @@ export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void {
 
 export function setOpeningView(showingContent: boolean): void {
   if (loaded !== null) {
-    if (!showingContent && coldRequest !== null) cancelColdOpenings();
+    if (!showingContent && coldQueue.length > 0) cancelColdOpenings();
     loaded.opening.setOpeningView(showingContent);
     return;
   }
@@ -328,14 +415,14 @@ export function setOpeningView(showingContent: boolean): void {
 
 export function chooseOpeningAtom(atomId: string | null): void {
   if (loaded !== null) {
-    if (coldRequest !== null && (atomId === null || coldRequest.atomId !== atomId)) cancelColdOpenings();
+    if (coldQueue.length > 0 && (atomId === null || !hasColdFor(atomId))) cancelColdOpenings();
     loaded.opening.chooseOpeningAtom(atomId);
     return;
   }
   pendingChosenId = atomId;
   if (
     atomId === null ||
-    (coldRequest !== null && coldRequest.atomId !== atomId) ||
+    (coldQueue.length > 0 && !hasColdFor(atomId)) ||
     (coldPane.kind === "waiting" && coldPane.atomId !== atomId)
   ) {
     cancelColdOpenings();
@@ -385,28 +472,20 @@ export function resolveAppsForAtom(atom: AtomSeen): Promise<App[] | "gone" | { f
 
 export function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMode = "read"): Promise<OpenInResult> {
   if (loaded !== null) {
-    if (coldRequest !== null) cancelColdOpenings();
-    clearColdWaitTimer();
     syncPendingInto(loaded, true);
     return loaded.opening.openIn(app, atom, consent, mode);
   }
-  openGen++;
-  coldRequest = null;
-  const press = captureOpeningPress(true);
-  return loadOpening({ press }).then(res => {
-    if (!press.still()) return { kind: "replaced" };
-    if ("opening" in res) {
-      syncPendingInto(res, true);
-      return res.opening.openIn(app, atom, consent, mode);
-    }
-    if ("failed" in res) return { kind: "failed", message: res.failed.text };
-    return { kind: "replaced" };
+  return new Promise<OpenInResult>(resolve => {
+    const startLoad = coldQueue.length === 0;
+    if (startLoad) openGen++;
+    coldQueue.push({ kind: "open-in", app, atom, consent, mode, resolve });
+    if (startLoad) driveColdLoad(captureOpeningPress(true));
   });
 }
 
 export function cancelOpenings(): void {
   openGen++;
-  coldRequest = null;
+  settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
   if (loaded !== null) loaded.opening.cancelOpenings();
@@ -415,7 +494,7 @@ export function cancelOpenings(): void {
 
 export function closeOpened(): void {
   openGen++;
-  coldRequest = null;
+  settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
   if (loaded !== null) loaded.opening.closeOpened();
@@ -424,7 +503,7 @@ export function closeOpened(): void {
 
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
   openGen++;
-  coldRequest = null;
+  settleColdQueue("cancelled");
   pendingEditFocus = null;
   clearColdWaitTimer();
   if (loaded !== null) {
@@ -436,50 +515,29 @@ export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"
 
 export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReopenNotice = false): void {
   if (loaded !== null) {
-    if (coldRequest !== null && !(coldRequest.kind === "explicit" && coldRequest.atomId === atom.id)) {
-      cancelColdOpenings();
-    }
-    clearColdWaitTimer();
     syncPendingInto(loaded, true);
     loaded.opening.requestWalkOpening(atom, immediate, keepReopenNotice);
     return;
   }
-  // Same-atom walk behind a standing cold explicit: keep both in order so the owner's hold rule preserves Edit.
-  if (coldRequest !== null && coldRequest.kind === "explicit" && coldRequest.atomId === atom.id) {
-    const press = captureOpeningPress(true);
-    void loadOpening({ press }).then(res => {
-      if (!press.still()) return;
-      if ("opening" in res) {
-        syncPendingInto(res, true);
-        res.opening.requestWalkOpening(atom, immediate, keepReopenNotice);
-      }
-    });
+  // Repeated walk alone for the same atom: merge `immediate` / `keepReopenNotice` without restarting the wait timer.
+  if (coldQueue.length === 1 && coldQueue[0]!.kind === "walk" && coldQueue[0]!.atom.id === atom.id) {
+    coldQueue[0]!.immediate = coldQueue[0]!.immediate || immediate;
+    coldQueue[0]!.keepReopenNotice = coldQueue[0]!.keepReopenNotice || keepReopenNotice;
     return;
   }
-  // Repeated walk for the same atom: merge `immediate` / `keepReopenNotice` without restarting the wait timer.
-  if (coldRequest !== null && coldRequest.kind === "walk" && coldRequest.atomId === atom.id) {
-    coldRequest.immediate = coldRequest.immediate || immediate;
-    coldRequest.keepReopenNotice = coldRequest.keepReopenNotice || keepReopenNotice;
+  // Standing event already queued for this atom (e.g. `open-in` or `explicit`): append in FIFO order
+  // so `reduceOpening` holds and replays it instead of letting the walk kill the user's press.
+  if (coldQueue.length > 0 && hasColdFor(atom.id)) {
+    coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice });
     return;
   }
+  if (pendingChosenId !== undefined && pendingChosenId !== atom.id) return;
   openGen++;
+  settleColdQueue("cancelled");
   const press = captureOpeningPress(true);
-  const req = { atomId: atom.id, kind: "walk" as const, immediate, keepReopenNotice, openGen: press.openGen };
-  coldRequest = req;
+  coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice });
   startColdWaitTimer(atom, press);
-  void loadOpening({ press }).then(res => {
-    if (!press.still()) return;
-    if (coldRequest === req) coldRequest = null;
-    clearColdWaitTimer();
-    if ("opening" in res) {
-      syncPendingInto(res, true);
-      res.opening.requestWalkOpening(atom, req.immediate, req.keepReopenNotice);
-    } else if ("failed" in res) {
-      setColdPane({ kind: "failed", atomId: atom.id, message: res.failed.text }, atom);
-    } else if ("updated" in res && coldPane.kind === "waiting") {
-      setColdPane(IDLE_PANE);
-    }
-  });
+  driveColdLoad(press);
 }
 
 export function requestExplicitOpening(
@@ -490,31 +548,21 @@ export function requestExplicitOpening(
   initialCaret?: "end",
 ): Promise<string | null> {
   if (loaded !== null) {
-    if (coldRequest !== null) cancelColdOpenings();
-    clearColdWaitTimer();
     syncPendingInto(loaded, true);
     return loaded.opening.requestExplicitOpening(atom, mode, explicitApp, consent, initialCaret);
   }
-  openGen++;
-  const press = captureOpeningPress(true);
-  const req = { atomId: atom.id, kind: "explicit" as const, immediate: true, keepReopenNotice: false, openGen: press.openGen };
-  coldRequest = req;
-  startColdWaitTimer(atom, press);
-  return loadOpening({ press }).then(res => {
-    if (!press.still()) return null;
-    if (coldRequest === req) coldRequest = null;
-    clearColdWaitTimer();
-    if ("opening" in res) {
-      syncPendingInto(res, true);
-      return res.opening.requestExplicitOpening(atom, mode, explicitApp, consent, initialCaret);
+  return new Promise<string | null>(resolve => {
+    const keepStanding = coldQueue.length > 0 && hasColdFor(atom.id);
+    if (!keepStanding) {
+      openGen++;
+      settleColdQueue("cancelled");
     }
-    if ("failed" in res) {
-      pendingEditFocus = null;
-      setColdPane({ kind: "failed", atomId: atom.id, message: res.failed.text }, atom);
-      return res.failed.text;
+    const press = captureOpeningPress(true);
+    coldQueue.push({ kind: "explicit", atom, mode, explicitApp, consent, initialCaret, resolve });
+    if (!keepStanding) {
+      startColdWaitTimer(atom, press);
+      driveColdLoad(press);
     }
-    if (coldPane.kind === "waiting") setColdPane(IDLE_PANE);
-    return null;
   });
 }
 
@@ -544,7 +592,7 @@ export function requestLiveReloadOpening(
 onSignOutClean(() => {
   signOutGen++;
   openGen++;
-  coldRequest = null;
+  settleColdQueue("cancelled");
   if (loaded === null) {
     loadPromise = null;
     prefetchScheduled = false;
