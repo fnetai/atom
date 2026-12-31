@@ -7,10 +7,7 @@ import { asking, finding, lateFocusOrigin } from "./state";
 
 /** True when `target` is an editable control (`<input>`, `<textarea>`, `<select>`, or contenteditable). */
 export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }
 
 export interface LateFocusOptions {
@@ -25,6 +22,16 @@ export interface LateFocusOptions {
 }
 
 /**
+ * Returns the active modal overlay over the page: `true` for ⌘K Find, Consent `asking`, or
+ * `sheetOpen`; the open `<dialog>` element when a dialog is open; or `false` when none is open.
+ */
+export function overlayOverPage(): boolean | Element {
+  return finding.value || asking.value !== null || sheetOpen.value !== null
+    ? true
+    : typeof document !== "undefined" && (document.querySelector("dialog[open]") ?? false);
+}
+
+/**
  * Returns true if a deferred focus request may still move focus now.
  * Refuses when any of these three exceptions hold:
  * 1. A dialog or modal sheet is open (`dialog[open]`, ⌘K Find, Consent `asking`, or `sheetOpen`).
@@ -32,19 +39,11 @@ export interface LateFocusOptions {
  * 3. The person deliberately moved focus after navigation began to something outside `allowed` (or scrolled with keys).
  */
 export function canApplyLateFocus(opts: LateFocusOptions = {}): boolean {
-  if (typeof document === "undefined") return false;
-  if (finding.value || asking.value !== null || sheetOpen.value !== null) return false;
-  if (document.querySelector("dialog[open]") !== null) return false;
+  if (typeof document === "undefined" || overlayOverPage()) return false;
   const active = document.activeElement as HTMLElement | null;
   if (isEditableTarget(active)) return false;
-  if (active === null || active === document.body || active === document.documentElement) {
-    return !(opts.scrolledByKeys?.() ?? false);
-  }
-  if (opts.blocked?.(active) === true) return false;
-  if (opts.allowed?.(active) === true) return true;
-  if (opts.fromStart !== false) {
-    const origin = lateFocusOrigin.current;
-    if (origin !== null && active === origin) return true;
-  }
-  return false;
+  if (!active || active === document.body || active === document.documentElement) return !opts.scrolledByKeys?.();
+  if (opts.blocked?.(active)) return false;
+  if (opts.allowed?.(active)) return true;
+  return opts.fromStart !== false && lateFocusOrigin.current !== null && active === lateFocusOrigin.current;
 }

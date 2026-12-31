@@ -621,15 +621,25 @@ export async function executeBatchMove(
  * - Succeeded items emit `tell({ kind: "deleted" })` and display the Undo toast.
  */
 function focusFolderPaneTarget(targetId: string | null): void {
-  const still = takeFocusWish();
+  const wish = takeFocusWish();
   let tries = 0;
   const look = () => {
-    if (!still()) return;
+    const verdict = wish.check();
+    if (verdict === "stop") return;
+    if (verdict === "wait") {
+      if (++tries < 20) requestAnimationFrame(look);
+      else wish.done();
+      return;
+    }
     const pane = document.querySelector<HTMLElement>(".explorer-folder-pane");
-    if (pane === null) return;
+    if (pane === null) {
+      wish.done();
+      return;
+    }
     if (targetId !== null) {
       const row = pane.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(targetId)}"]`);
       if (row !== null) {
+        wish.done();
         row.focus({ preventScroll: true });
         return;
       }
@@ -638,6 +648,7 @@ function focusFolderPaneTarget(targetId: string | null): void {
         return;
       }
     }
+    wish.done();
     pane.focus({ preventScroll: true });
   };
   requestAnimationFrame(look);
@@ -732,15 +743,24 @@ export async function executeMoveToBin(
           document.querySelector(".main .top-bar-title") !== null ? ".main .top-bar-title" : "[data-main]";
         if (!atomsWide.value && survivingId !== null) {
           const targetId = survivingId;
-          const still = takeFocusWish();
-          setTimeout(() => {
-            if (!still()) return;
+          const wish = takeFocusWish();
+          let tries = 0;
+          const look = () => {
+            const verdict = wish.check();
+            if (verdict === "stop") return;
+            if (verdict === "wait") {
+              if (++tries < 20) setTimeout(look, 25);
+              else wish.done();
+              return;
+            }
             const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
             const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
+            wish.done();
             if (dots) dots.focus({ preventScroll: false });
             else if (row) row.focus({ preventScroll: false });
-            else focusRow(null, phoneTitleFallback());
-          });
+            else document.querySelector<HTMLElement>(phoneTitleFallback())?.focus({ preventScroll: true });
+          };
+          setTimeout(look);
         } else if (!atomsWide.value) {
           focusRow(null, phoneTitleFallback());
         } else if (opts?.inFolderPane) {
@@ -791,7 +811,7 @@ onSignOutClean(() => {
  */
 function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
   undoFocusCleanup?.();
-  const stillWish = takeFocusWish();
+  const wish = takeFocusWish();
   let cancelled = false;
   let applied = false;
   const cancel = () => {
@@ -807,6 +827,7 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
     if (t instanceof Element && t !== startEl && t.closest(".bin-toast") === null) cancel();
   };
   const cleanup = () => {
+    wish.done();
     window.removeEventListener("pointerdown", cancel, true);
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("focusin", onFocusIn, true);
@@ -830,9 +851,10 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
           requestAnimationFrame(() => {
             const valid =
               !cancelled &&
-              stillWish() &&
+              wish.still() &&
               currentVisit() === startVisit &&
               me.value !== null;
+            const stillOwned = wish.still();
             cleanup();
             if (currentVisit() !== startVisit || me.value === null) return;
             const cur = document.activeElement;
@@ -859,7 +881,7 @@ function beginUndoFocusWish(startVisit: number, startEl: Element | null) {
                 return;
               }
             }
-            if (focusLost && stillWish()) {
+            if (focusLost && stillOwned) {
               if (wasFolderPane) focusFolderPaneTarget(null);
               else focusRow(null, ".explorer-tree-pane, [data-main], .main .top-bar-title");
             }

@@ -17,7 +17,7 @@ import {
   type ResolvedActionGroup,
 } from "../atoms-actions";
 import { foldersVersion, getFolderEntry, openContentMode, selectAtom, changeOrder } from "../atoms-store";
-import { announce, asShown, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
+import { announce, asShown, captureActionPress, focusRow, marked, plainShown, takeFocusWish, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../opening-load";
 import { iconKindOf, isFolder, readable } from "../kinds";
@@ -389,20 +389,33 @@ function PhoneAtomMenu({
 }
 
 function focusPhoneRowDots(id: string): void {
+  const wish = takeFocusWish();
   let tries = 0;
   const look = () => {
+    const verdict = wish.check();
+    if (verdict === "stop") return;
+    if (verdict === "wait") {
+      if (++tries < 20) setTimeout(look, 25);
+      else wish.done();
+      return;
+    }
     const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
     const dots = row?.closest(".phone-row-wrap")?.querySelector<HTMLElement>(".phone-row-dots");
     if (dots) {
+      wish.done();
       dots.focus({ preventScroll: false });
       return;
     }
     if (row) {
+      wish.done();
       row.focus({ preventScroll: false });
       return;
     }
     if (++tries < 20) setTimeout(look, 25);
-    else focusRow(null);
+    else {
+      wish.done();
+      document.querySelector<HTMLElement>(".main .top-bar-title, .main .home-title")?.focus({ preventScroll: true });
+    }
   };
   setTimeout(look);
 }
