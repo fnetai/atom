@@ -178,6 +178,20 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(parsedColored.pass).toBe(1);
     expect(parsedColored.fail).toBe(0);
     expect(parsedColored.files).toEqual([{ file: "src/server/c.test.ts", ms: 42.5, tests: 1 }]);
+
+    // GITHUB_ACTIONS=true wraps file headers in ::group::... and closes with ::endgroup::.
+    const gha = [
+      "::group::src/server/gh.test.ts:",
+      "(pass) gha suite > ok [12.50ms]",
+      "(fail) gha suite > bad [7.50ms]",
+      "::endgroup::",
+      " 1 pass",
+      " 1 fail",
+    ].join("\n");
+    const parsedGha = parseBunTestOutput(gha);
+    expect(parsedGha.pass).toBe(1);
+    expect(parsedGha.fail).toBe(1);
+    expect(parsedGha.files).toEqual([{ file: "src/server/gh.test.ts", ms: 20, tests: 2 }]);
   });
 
   test("parseIdleOutput, extractPreflightJson, parseDockerFreeMb, and summary formatting", () => {
@@ -487,6 +501,23 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
         title: "next suite > fails normally",
         error: "(no error line captured)",
       },
+    ]);
+
+    // GITHUB_ACTIONS=true emits ::group::, ::error ..., and ::endgroup:: lines.
+    const ghaOut = [
+      "::group::src/server/gh-a.test.ts:",
+      "error: alpha real boom",
+      "::error file=src/server/gh-a.test.ts,line=1,col=1,title=error: alpha real boom::detail",
+      "(fail) alpha test [1.00ms]",
+      "::endgroup::",
+      "::group::src/server/gh-b.test.ts:",
+      "::error file=src/server/gh-b.test.ts,line=2,col=1,title=bare annotation::detail",
+      "(fail) beta test [2.00ms]",
+      "::endgroup::",
+    ].join("\n");
+    expect(parseFailedTests(ghaOut)).toEqual([
+      { file: "src/server/gh-a.test.ts", title: "alpha test", error: "error: alpha real boom" },
+      { file: "src/server/gh-b.test.ts", title: "beta test", error: "(no error line captured)" },
     ]);
 
     const warnings: string[] = [];
@@ -877,23 +908,10 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(san.entries[1]!.error!.isWellFormed()).toBe(true);
     expect(san.entries[2]!.error).toBeUndefined();
 
-    // Real Bun child runs: normal failure -> retryable, SIGKILL crash -> refused, top-level throw -> refused.
+    // Real Bun child runs (both plain and GITHUB_ACTIONS=true): normal failure -> retryable,
+    // SIGKILL crash -> refused, top-level throw -> refused, multi-file parseFailedTests -> firstErrorOf.
     const dir = mkdtempSync(join(tmpdir(), "atom-unsteady-real-"));
     try {
-      const runCase = (name: string, code: string) => {
-        const file = join(dir, `${name}.test.ts`);
-        const xml = join(dir, `${name}.xml`);
-        writeFileSync(file, code, "utf8");
-        const proc = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", xml, file], {
-          cwd: dir,
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const combined = new TextDecoder().decode(proc.stdout) + "\n" + new TextDecoder().decode(proc.stderr);
-        return canRetryFailedUnit(proc.exitCode, tryReadJunitFailedTests(xml), combined, parseBunTestOutput(combined).fail, dir);
-      };
-      const normal = runCase("normal", 'import { expect, test } from "bun:test"; test("bad", () => expect(1).toBe(2));\n');
-      // Real Bun child output fed through parseFailedTests -> firstErrorOf: right file only, placeholder ignored, missing file -> undefined.
       const twoFiles = ["a.test.ts", "b.test.ts"];
       writeFileSync(
         join(dir, "a.test.ts"),
@@ -905,20 +923,45 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
         `import { test } from "bun:test";\ntest("beta fails", () => { throw new Error("beta boom"); });\n`,
         "utf8",
       );
-      const multiProc = Bun.spawnSync(["bun", "test", ...twoFiles], {
-        cwd: dir,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const multiOut = `${new TextDecoder().decode(multiProc.stdout)}\n${new TextDecoder().decode(multiProc.stderr)}`;
-      const multiParsed = parseFailedTests(multiOut);
-      const aErr = firstErrorOf(multiParsed, "a.test.ts");
-      const bErr = firstErrorOf(multiParsed, "b.test.ts");
-      expect(aErr).toContain("alpha boom");
-      expect(aErr).not.toContain("beta boom");
-      expect(bErr).toContain("beta boom");
-      expect(bErr).not.toContain("alpha boom");
-      expect(firstErrorOf(multiParsed, "missing.test.ts")).toBeUndefined();
+      for (const gha of [undefined, "true"] as const) {
+        const childEnv = { ...process.env };
+        if (gha === undefined) delete childEnv.GITHUB_ACTIONS;
+        else childEnv.GITHUB_ACTIONS = gha;
+        const runCase = (name: string, code: string) => {
+          const file = join(dir, `${name}.test.ts`);
+          const xml = join(dir, `${name}-${gha ?? "plain"}.xml`);
+          writeFileSync(file, code, "utf8");
+          const proc = Bun.spawnSync(["bun", "test", "--reporter=junit", "--reporter-outfile", xml, file], {
+            cwd: dir,
+            env: childEnv,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const combined = new TextDecoder().decode(proc.stdout) + "\n" + new TextDecoder().decode(proc.stderr);
+          return canRetryFailedUnit(proc.exitCode, tryReadJunitFailedTests(xml), combined, parseBunTestOutput(combined).fail, dir);
+        };
+        const normal = runCase("normal", 'import { expect, test } from "bun:test"; test("bad", () => expect(1).toBe(2));\n');
+        const multiProc = Bun.spawnSync(["bun", "test", ...twoFiles], {
+          cwd: dir,
+          env: childEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const multiOut = `${new TextDecoder().decode(multiProc.stdout)}\n${new TextDecoder().decode(multiProc.stderr)}`;
+        const multiParsed = parseFailedTests(multiOut);
+        const aErr = firstErrorOf(multiParsed, "a.test.ts");
+        const bErr = firstErrorOf(multiParsed, "b.test.ts");
+        expect(aErr).toContain("alpha boom");
+        expect(aErr).not.toContain("beta boom");
+        expect(bErr).toContain("beta boom");
+        expect(bErr).not.toContain("alpha boom");
+        expect(firstErrorOf(multiParsed, "missing.test.ts")).toBeUndefined();
+
+        expect(normal.ok).toBe(true);
+        if (normal.ok) expect(normal.failed).toEqual([{ file: "normal.test.ts", title: "bad", kind: "failure", unhandled: false }]);
+        expect(runCase("crash", 'process.kill(process.pid, "SIGKILL");\n').ok).toBe(false);
+        expect(runCase("topthrow", 'throw new Error("boom");\n').ok).toBe(false);
+      }
       expect(
         firstErrorOf(
           [
@@ -928,11 +971,6 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
           "a.test.ts",
         ),
       ).toBeUndefined();
-
-      expect(normal.ok).toBe(true);
-      if (normal.ok) expect(normal.failed).toEqual([{ file: "normal.test.ts", title: "bad", kind: "failure", unhandled: false }]);
-      expect(runCase("crash", 'process.kill(process.pid, "SIGKILL");\n').ok).toBe(false);
-      expect(runCase("topthrow", 'throw new Error("boom");\n').ok).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

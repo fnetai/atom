@@ -494,7 +494,7 @@ export function parseBunTestOutput(output: string): {
   let currentFile: string | null = null;
   for (const rawLine of clean.split("\n")) {
     const line = rawLine.trim();
-    const header = /^([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
+    const header = /^(?:::group::)?([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
     if (header) {
       currentFile = header[1]!;
       if (!byFile.has(currentFile)) byFile.set(currentFile, { ms: 0, tests: 0 });
@@ -542,7 +542,7 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
     if (!line) continue;
     // Bun repeats failing tests at the end under `N tests failed:`; stop before that summary section.
     if (/^\d+\s+tests?\s+failed:$/.test(line)) break;
-    const header = /^([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
+    const header = /^(?:::group::)?([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
     if (header) {
       currentFile = header[1]!;
       pendingError = null;
@@ -550,6 +550,7 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
       lastFailed = null;
       continue;
     }
+    if (/^::(?:endgroup::|group::|error(?:\s|::)|warning(?:\s|::)|notice(?:\s|::))/.test(line)) continue;
     const passLine = /^(?:\(pass\)|✓)\s+.*\[(\d+(?:\.\d+)?)ms\]$/.exec(line);
     if (passLine || /^\(skip\)\s+/.test(line)) {
       pendingError = null;
