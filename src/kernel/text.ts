@@ -62,6 +62,14 @@ export const SEARCHABLE_BUILTIN_TYPE_URNS: ReadonlySet<string> = new Set([
 /** FL9: markdown file type URN that additionally contributes bounded plain-text `doc.fields` projection. */
 export const MARKDOWN_FILE_TYPE_URN = "type/atom.file.markdown";
 
+/** FL9: markdown file type name stored on `atom.type`. */
+export const MARKDOWN_FILE_TYPE_NAME = "atom.file.markdown";
+
+/** Returns `true` when an atom's `type` is the built-in Markdown file type (shared by search and vec filler). */
+export function isMarkdownAtomType(type: string): boolean {
+  return type === MARKDOWN_FILE_TYPE_NAME;
+}
+
 /** FL9: bounds for the kernel-side iterative plain-text projection of `doc.fields`. */
 export const FIELDS_MAX_DEPTH = 16;
 export const FIELDS_MAX_NODES = 1_000;
