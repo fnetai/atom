@@ -41,6 +41,7 @@ export interface SearchSeen {
   matched: MatchRange[];
   passage?: string;
   heading?: string;
+  heading_matched?: MatchRange[];
 }
 
 export type SearchOutcome =
@@ -209,7 +210,7 @@ async function seenOf(
       names.push(name);
     }
     if (atom.found === "text") {
-      const { passage, matched, heading } = buildPassage(atom.doc, await pathsFor(atom.type), qWords, {
+      const { passage, matched, heading, heading_matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords, {
         isMarkdown: atom.type === "atom.file.markdown",
       });
       out.push({
@@ -221,7 +222,7 @@ async function seenOf(
         found: "text",
         matched,
         passage,
-        ...(heading !== undefined ? { heading } : {}),
+        ...(heading !== undefined ? { heading, heading_matched } : {}),
       });
     } else {
       out.push({ id: atom.id, name: atom.name, type: atom.type, path, names, found: atom.found, matched: atom.matched });

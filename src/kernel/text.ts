@@ -482,13 +482,6 @@ function cutLeading(clean: string, offsets: readonly number[], maxCodePoints = P
   return `${clean.slice(0, offsets[end]!)}…`;
 }
 
-/** SR16: caps a Markdown heading to `HEADING_LIMIT` code points on a single line. */
-function capHeading(text: string): string {
-  const clean = text.replace(/[\r\n\t]+/g, " ").trim();
-  const offsets = cpOffsetsOf(clean);
-  return cutLeading(clean, offsets, HEADING_LIMIT);
-}
-
 /** Matches a normalized token against query word `k` (last word >= 3 code points as prefix). */
 function wordMatchesQuery(word: string, qWords: readonly string[], k: number, lastIsPrefix: boolean): boolean {
   const target = qWords[k]!;
@@ -634,36 +627,17 @@ function makeRawToCleanMapper(raw: string): (rawOffset: number) => number {
 }
 
 /**
- * SR8, SR16: builds a passage of at most 160 code points (`…` counted) from `doc`'s SR4 text
- * around the winning section or span (`SR16`), cut at words, with UTF-16 `matched` ranges in
- * the returned passage and optional `heading` (Markdown only, capped at 160 code points).
- * When today's text no longer holds every word (stale, unswept atom), returns its first 160
- * code points with `matched: []` and no `heading`.
+ * SR8, SR16: tokenizes already-collapsed single-line text (fast ASCII path when pure ASCII;
+ * full `mapText` Unicode folding otherwise) into word strings and UTF-16 spans.
  */
-export function buildPassage(
-  doc: JsonObject,
-  paths: readonly SearchPath[],
-  qWords: readonly string[],
-  options?: { isMarkdown?: boolean },
-): { passage: string; matched: MatchRange[]; heading?: string } {
-  const isMarkdown = options?.isMarkdown === true;
-  const { raw, mdSlice, mdStart, mdEnd, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
-  // Collapse line breaks and tabs to single spaces so passages read cleanly without double spaces or MK13 newline glyphs.
-  const clean = raw.replace(/[\r\n\t]+/g, " ");
-  const offsets = cpOffsetsOf(clean);
-  if (clean.length === 0 || qWords.length === 0) {
-    return { passage: cutLeading(clean, offsets), matched: [] };
-  }
+interface CleanToken {
+  word: string;
+  uStart: number;
+  uEnd: number;
+}
 
-  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
-
-  // Tokenize `clean` (fast ASCII path when pure ASCII; full `mapText` otherwise).
-  interface Tok {
-    word: string;
-    uStart: number;
-    uEnd: number;
-  }
-  const tokens: Tok[] = [];
+function tokenizeClean(clean: string): { tokens: CleanToken[]; words: string[] } {
+  const tokens: CleanToken[] = [];
   const words: string[] = [];
   if (IS_ASCII.test(clean)) {
     const lower = clean.toLowerCase();
@@ -683,214 +657,16 @@ export function buildPassage(
       }
     }
   }
+  return { tokens, words };
+}
 
-  let anchorHeading: MarkdownHeading | null = null;
-  let winHeadingText: string | undefined;
-  let winStart = -1;
-  let winEnd = -1;
-  let anchorAtStart = false;
-
-  const mdHeadings = isMarkdown && mdSlice.length > 0 ? parseMarkdownHeadings(mdSlice, { truncated: mdTruncated }) : [];
-
-  // 1. Check Markdown headings first (bands 0 and 1).
-  if (mdHeadings.length > 0) {
-    let bestAllHeading: MarkdownHeading | null = null;
-    for (const h of mdHeadings) {
-      const hWords = wordsOf(strip(h.text));
-      if (findPhraseStart(hWords, qWords, lastIsPrefix) !== -1) {
-        anchorHeading = h;
-        winHeadingText = capHeading(h.text);
-        anchorAtStart = true;
-        break;
-      }
-      if (bestAllHeading === null && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix) !== null) {
-        bestAllHeading = h;
-      }
-    }
-    if (anchorHeading === null && bestAllHeading !== null) {
-      anchorHeading = bestAllHeading;
-      winHeadingText = capHeading(bestAllHeading.text);
-      anchorAtStart = true;
-    }
-  }
-
-  // 2. Otherwise select winning span in `clean` (bands 2, 3, 4).
-  if (!anchorAtStart) {
-    const phraseIdx = findPhraseStart(words, qWords, lastIsPrefix);
-    if (phraseIdx !== -1) {
-      winStart = phraseIdx;
-      winEnd = phraseIdx + qWords.length - 1;
-    } else {
-      const span = findAllWordsSpan(words, qWords, lastIsPrefix);
-      if (span === null) {
-        // Stale atom (SR8): today's text no longer holds every word of q.
-        return { passage: cutLeading(clean, offsets), matched: [] };
-      }
-      if (span.bestLen <= PROXIMITY_WINDOW_WORDS) {
-        winStart = span.bestStart;
-        winEnd = span.bestEnd;
-      } else {
-        winStart = span.firstStart;
-        winEnd = span.firstEnd;
-      }
-    }
-  }
-
-  // Compute clean UTF-16 floor for enclosing heading in a single linear pass (never rescanning from 0).
-  let sectionFloorCp = 0;
-  const toClean = makeRawToCleanMapper(raw);
-  if (anchorAtStart && anchorHeading !== null) {
-    const hCleanStart = toClean(mdStart + anchorHeading.lineStart);
-    sectionFloorCp = cpIndexAt(offsets, hCleanStart);
-    const hCleanTextStart = toClean(mdStart + anchorHeading.textStart);
-    const hCleanEnd = toClean(mdStart + anchorHeading.lineEnd);
-    const hTokIdx: number[] = [];
-    const hTokWords: string[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i]!;
-      if (tok.uStart >= hCleanTextStart && tok.uEnd <= hCleanEnd) {
-        hTokIdx.push(i);
-        hTokWords.push(tok.word);
-      }
-    }
-    const hPhrase = findPhraseStart(hTokWords, qWords, lastIsPrefix);
-    let localStart = -1;
-    let localEnd = -1;
-    if (hPhrase !== -1) {
-      localStart = hPhrase;
-      localEnd = hPhrase + qWords.length - 1;
-    } else {
-      const hSpan = findAllWordsSpan(hTokWords, qWords, lastIsPrefix);
-      if (hSpan !== null) {
-        localStart = hSpan.bestStart;
-        localEnd = hSpan.bestEnd;
-      }
-    }
-    if (localStart !== -1 && localEnd !== -1) {
-      const matchEndCp = cpIndexAt(offsets, tokens[hTokIdx[localEnd]!]!.uEnd);
-      if (matchEndCp > sectionFloorCp + PASSAGE_LIMIT - 2) {
-        // Heading > PASSAGE_LIMIT with late matched words: frame around the matched tokens, clamped >= sectionFloorCp.
-        anchorAtStart = false;
-        winStart = hTokIdx[localStart]!;
-        winEnd = hTokIdx[localEnd]!;
-      }
-    }
-  } else if (mdHeadings.length > 0 && winStart !== -1) {
-    const mdCleanStart = toClean(mdStart);
-    const tokCleanStart = tokens[winStart]!.uStart;
-    if (tokCleanStart >= mdCleanStart) {
-      let enclosing: MarkdownHeading | null = null;
-      let enclosingCleanStart = -1;
-      for (const h of mdHeadings) {
-        const hCleanStart = toClean(mdStart + h.lineStart);
-        if (hCleanStart <= tokCleanStart) {
-          enclosing = h;
-          enclosingCleanStart = hCleanStart;
-        } else {
-          break;
-        }
-      }
-      const mdCleanEnd = toClean(mdEnd);
-      if (tokCleanStart < mdCleanEnd && enclosing !== null) {
-        winHeadingText = capHeading(enclosing.text);
-        sectionFloorCp = cpIndexAt(offsets, enclosingCleanStart);
-      }
-    }
-  }
-
-  const total = offsets.length - 1;
-  let passage: string;
-  if (!anchorAtStart && total <= PASSAGE_LIMIT) {
-    passage = clean;
-  } else if (anchorAtStart) {
-    // Anchor directly at the winning heading line (never backing up into the prior section).
-    const startCp = sectionFloorCp;
-    const prefixEllipsis = startCp > 0;
-    const roomAfterPrefix = PASSAGE_LIMIT - (prefixEllipsis ? 1 : 0);
-    if (total - startCp <= roomAfterPrefix) {
-      passage = `${prefixEllipsis ? "…" : ""}${clean.slice(offsets[startCp]!)}`;
-    } else {
-      let endCp = startCp + roomAfterPrefix - 1;
-      while (endCp > startCp && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
-      let snapped = endCp;
-      while (
-        snapped > startCp &&
-        IS_WORD_CHAR.test(cpChar(clean, offsets, snapped)) &&
-        IS_WORD_CHAR.test(cpChar(clean, offsets, snapped - 1))
-      ) {
-        snapped--;
-      }
-      if (snapped > startCp && snapped >= startCp + Math.floor(roomAfterPrefix / 2)) endCp = snapped;
-      while (endCp > startCp && clean[offsets[endCp - 1]!] === " ") endCp--;
-      if (endCp <= startCp) {
-        endCp = startCp + roomAfterPrefix - 1;
-        while (endCp > startCp + 1 && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
-      }
-      passage = `${prefixEllipsis ? "…" : ""}${clean.slice(offsets[startCp]!, offsets[endCp]!)}…`;
-    }
-  } else {
-    const tStartCp = cpIndexAt(offsets, tokens[winStart]!.uStart);
-    const tEndCp = cpIndexAt(offsets, tokens[winEnd]!.uEnd);
-    const span = tEndCp - tStartCp;
-
-    // Choose start code point with ~35 code points of leading context (clamped to >= sectionFloorCp).
-    let startCp: number;
-    if (tStartCp <= 40 && tEndCp <= PASSAGE_LIMIT - 1) {
-      startCp = 0;
-    } else if (span <= PASSAGE_LIMIT - 2) {
-      const lead = Math.min(35, Math.floor((PASSAGE_LIMIT - 2 - span) / 2));
-      startCp = Math.max(0, tStartCp - lead);
-    } else {
-      startCp = Math.max(0, tStartCp - 20);
-    }
-    if (sectionFloorCp > startCp && sectionFloorCp <= tStartCp) {
-      startCp = sectionFloorCp;
-    }
-
-    if (startCp > 0) {
-      // Snap forward past a partial word without crossing tStartCp.
-      let s = startCp;
-      if (IS_WORD_CHAR.test(cpChar(clean, offsets, s)) && IS_WORD_CHAR.test(cpChar(clean, offsets, s - 1))) {
-        while (s < tStartCp && IS_WORD_CHAR.test(cpChar(clean, offsets, s))) s++;
-      }
-      while (s < tStartCp && clean[offsets[s]!] === " ") s++;
-      // Never start on a combining mark.
-      while (s < tStartCp && IS_MARK.test(cpChar(clean, offsets, s))) s++;
-      startCp = s;
-    }
-
-    const prefixEllipsis = startCp > 0;
-    const roomAfterPrefix = PASSAGE_LIMIT - (prefixEllipsis ? 1 : 0);
-    let endCp: number;
-    let suffixEllipsis: boolean;
-    if (total - startCp <= roomAfterPrefix) {
-      endCp = total;
-      suffixEllipsis = false;
-    } else {
-      suffixEllipsis = true;
-      endCp = startCp + roomAfterPrefix - 1;
-      while (endCp > startCp && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
-      // Snap backward to a word boundary while keeping at least the start of the matched token.
-      const keepPast = Math.min(endCp, Math.max(tStartCp + 1, Math.min(tEndCp, endCp)));
-      let snapped = endCp;
-      while (snapped > startCp && IS_WORD_CHAR.test(cpChar(clean, offsets, snapped)) && IS_WORD_CHAR.test(cpChar(clean, offsets, snapped - 1))) {
-        snapped--;
-      }
-      if (snapped > startCp && snapped >= Math.min(keepPast, startCp + Math.floor(roomAfterPrefix / 2))) {
-        endCp = snapped;
-      }
-      while (endCp > startCp && clean[offsets[endCp - 1]!] === " ") endCp--;
-      if (endCp <= startCp) {
-        endCp = startCp + roomAfterPrefix - 1;
-        while (endCp > startCp + 1 && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
-      }
-    }
-
-    passage = `${prefixEllipsis ? "…" : ""}${clean.slice(offsets[startCp]!, offsets[endCp]!)}${suffixEllipsis ? "…" : ""}`;
-  }
-
-  // Compute UTF-16 `matched` ranges directly within `passage` (SR6, SR8).
-  const pMapped = mapText(passage, true);
+/**
+ * SR6, SR8, SR16: computes merged UTF-16 `[start, end)` matched ranges directly inside `text`
+ * (using prefix matching only for the original last query word when >= 3 code points).
+ */
+function matchRangesIn(text: string, qWords: readonly string[], lastIsPrefix: boolean): MatchRange[] {
+  if (text.length === 0 || qWords.length === 0) return [];
+  const pMapped = mapText(text, true);
   const ranges: MatchRange[] = [];
   for (const m of pMapped.text.matchAll(WORD_RE)) {
     const word = m[0];
@@ -910,10 +686,425 @@ export function buildPassage(
       if (range !== null) ranges.push(range);
     }
   }
+  return mergeRanges(ranges);
+}
 
-  return {
-    passage,
-    matched: mergeRanges(ranges),
-    ...(winHeadingText !== undefined ? { heading: winHeadingText } : {}),
-  };
+/** Finds a consecutive phrase match for `targetIndices` in `words`, preserving original `lastIsPrefix`. */
+function findPhraseIndices(
+  words: readonly string[],
+  targetIndices: readonly number[],
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+): number {
+  const tLen = targetIndices.length;
+  if (tLen === 0 || words.length < tLen) return -1;
+  const last = words.length - tLen;
+  for (let i = 0; i <= last; i++) {
+    let ok = true;
+    for (let k = 0; k < tLen; k++) {
+      if (!wordMatchesQuery(words[i + k]!, qWords, targetIndices[k]!, lastIsPrefix)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+/** Finds the first and shortest window covering every query index in `targetIndices` (preserving `lastIsPrefix`). */
+function findAllIndicesSpan(
+  words: readonly string[],
+  targetIndices: readonly number[],
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+): { firstStart: number; firstEnd: number; bestStart: number; bestEnd: number; bestLen: number } | null {
+  const tLen = targetIndices.length;
+  if (tLen === 0 || words.length === 0) return null;
+  const lastSeen = new Array<number>(tLen).fill(-1);
+  let seenCount = 0;
+  let firstStart = -1;
+  let firstEnd = -1;
+  let bestStart = -1;
+  let bestEnd = -1;
+  let bestLen = Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    let updated = false;
+    for (let k = 0; k < tLen; k++) {
+      if (wordMatchesQuery(w, qWords, targetIndices[k]!, lastIsPrefix)) {
+        if (lastSeen[k] === -1) seenCount++;
+        lastSeen[k] = i;
+        updated = true;
+      }
+    }
+    if (updated && seenCount === tLen) {
+      let lo = i;
+      for (let k = 0; k < tLen; k++) {
+        if (lastSeen[k]! < lo) lo = lastSeen[k]!;
+      }
+      if (firstStart === -1) {
+        firstStart = lo;
+        firstEnd = i;
+      }
+      const winLen = i - lo + 1;
+      if (winLen < bestLen) {
+        bestLen = winLen;
+        bestStart = lo;
+        bestEnd = i;
+      }
+    }
+  }
+  return firstStart === -1 ? null : { firstStart, firstEnd, bestStart, bestEnd, bestLen };
+}
+
+/** Finds the first token index matching any query index in `targetIndices`. */
+function findFirstMatchingIndex(
+  words: readonly string[],
+  targetIndices: readonly number[],
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+): number {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    for (let k = 0; k < targetIndices.length; k++) {
+      if (wordMatchesQuery(w, qWords, targetIndices[k]!, lastIsPrefix)) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * SR8, SR16: frames `clean` around code-point span `[tStartCp, tEndCp]` within `maxCodePoints`
+ * (`…` counted), snapping cleanly at word boundaries and never splitting combining marks.
+ */
+function frameWindow(
+  clean: string,
+  offsets: readonly number[],
+  tStartCp: number,
+  tEndCp: number,
+  maxCodePoints: number,
+): string {
+  const total = offsets.length - 1;
+  if (total <= maxCodePoints) return clean;
+  const span = tEndCp - tStartCp;
+
+  let startCp: number;
+  if (tStartCp <= 40 && tEndCp <= maxCodePoints - 1) {
+    startCp = 0;
+  } else if (span <= maxCodePoints - 2) {
+    const lead = Math.min(35, Math.floor((maxCodePoints - 2 - span) / 2));
+    startCp = Math.max(0, tStartCp - lead);
+  } else {
+    startCp = Math.max(0, tStartCp - 20);
+  }
+
+  if (startCp > 0) {
+    let s = startCp;
+    if (IS_WORD_CHAR.test(cpChar(clean, offsets, s)) && IS_WORD_CHAR.test(cpChar(clean, offsets, s - 1))) {
+      while (s < tStartCp && IS_WORD_CHAR.test(cpChar(clean, offsets, s))) s++;
+    }
+    while (s < tStartCp && clean[offsets[s]!] === " ") s++;
+    while (s < tStartCp && IS_MARK.test(cpChar(clean, offsets, s))) s++;
+    startCp = s;
+  }
+
+  const prefixEllipsis = startCp > 0;
+  const roomAfterPrefix = maxCodePoints - (prefixEllipsis ? 1 : 0);
+  let endCp: number;
+  let suffixEllipsis: boolean;
+  if (total - startCp <= roomAfterPrefix) {
+    endCp = total;
+    suffixEllipsis = false;
+  } else {
+    suffixEllipsis = true;
+    endCp = startCp + roomAfterPrefix - 1;
+    while (endCp > startCp && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
+    const keepPast = Math.min(endCp, Math.max(tStartCp + 1, Math.min(tEndCp, endCp)));
+    let snapped = endCp;
+    while (
+      snapped > startCp &&
+      IS_WORD_CHAR.test(cpChar(clean, offsets, snapped)) &&
+      IS_WORD_CHAR.test(cpChar(clean, offsets, snapped - 1))
+    ) {
+      snapped--;
+    }
+    if (snapped > startCp && snapped >= Math.min(keepPast, startCp + Math.floor(roomAfterPrefix / 2))) {
+      endCp = snapped;
+    }
+    while (endCp > startCp && clean[offsets[endCp - 1]!] === " ") endCp--;
+    if (endCp <= startCp) {
+      endCp = startCp + roomAfterPrefix - 1;
+      while (endCp > startCp + 1 && IS_MARK.test(cpChar(clean, offsets, endCp))) endCp--;
+    }
+  }
+
+  return `${prefixEllipsis ? "…" : ""}${clean.slice(offsets[startCp]!, offsets[endCp]!)}${suffixEllipsis ? "…" : ""}`;
+}
+
+/**
+ * SR8, SR16: caps a Markdown heading to `HEADING_LIMIT` code points (framing around late matched
+ * words with `…` when it exceeds `HEADING_LIMIT`) and computes `heading_matched` UTF-16 ranges.
+ */
+function frameHeading(
+  rawHeadingText: string,
+  qWords: readonly string[],
+  lastIsPrefix: boolean,
+): { heading: string; heading_matched: MatchRange[] } {
+  const clean = rawHeadingText.replace(/[\r\n\t]+/g, " ").trim();
+  const offsets = cpOffsetsOf(clean);
+  const total = offsets.length - 1;
+  let heading: string;
+  if (total <= HEADING_LIMIT) {
+    heading = clean;
+  } else {
+    const { tokens: hTokens, words: hWords } = tokenizeClean(clean);
+    const allIndices = qWords.map((_, k) => k);
+    let hStart = -1;
+    let hEnd = -1;
+    const phrase = findPhraseIndices(hWords, allIndices, qWords, lastIsPrefix);
+    if (phrase !== -1) {
+      hStart = phrase;
+      hEnd = phrase + allIndices.length - 1;
+    } else {
+      const allSpan = findAllIndicesSpan(hWords, allIndices, qWords, lastIsPrefix);
+      if (allSpan !== null) {
+        hStart = allSpan.bestStart;
+        hEnd = allSpan.bestEnd;
+      } else {
+        const first = findFirstMatchingIndex(hWords, allIndices, qWords, lastIsPrefix);
+        if (first !== -1) {
+          hStart = first;
+          hEnd = first;
+        }
+      }
+    }
+    if (hStart !== -1 && hEnd !== -1) {
+      const tStartCp = cpIndexAt(offsets, hTokens[hStart]!.uStart);
+      const tEndCp = cpIndexAt(offsets, hTokens[hEnd]!.uEnd);
+      heading =
+        tEndCp > HEADING_LIMIT - 1
+          ? frameWindow(clean, offsets, tStartCp, tEndCp, HEADING_LIMIT)
+          : cutLeading(clean, offsets, HEADING_LIMIT);
+    } else {
+      heading = cutLeading(clean, offsets, HEADING_LIMIT);
+    }
+  }
+  return { heading, heading_matched: matchRangesIn(heading, qWords, lastIsPrefix) };
+}
+
+/** Returns original query indices NOT matched by `headingText` (preserving exact `lastIsPrefix`). */
+function unmatchedQueryIndices(headingText: string, qWords: readonly string[], lastIsPrefix: boolean): number[] {
+  const hWords = IS_ASCII.test(headingText)
+    ? (headingText.toLowerCase().match(ASCII_WORD_RE) ?? [])
+    : wordsOf(strip(headingText));
+  const rest: number[] = [];
+  for (let k = 0; k < qWords.length; k++) {
+    let found = false;
+    for (let i = 0; i < hWords.length; i++) {
+      if (wordMatchesQuery(hWords[i]!, qWords, k, lastIsPrefix)) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) rest.push(k);
+  }
+  return rest;
+}
+
+/**
+ * SR8, SR16: builds a passage of at most 160 code points (`…` counted) from `doc`'s SR4 text
+ * around the winning section or span (`SR16`), cut at words, with UTF-16 `matched` ranges in
+ * the returned passage and optional `heading` + `heading_matched` (Markdown only, `heading`
+ * capped at 160 code points, framed around late matches). When `heading` is returned, `passage`
+ * starts strictly after that heading line (never repeating it), is `""` with `matched: []` when
+ * the section has no text before the next heading, uses the section's first words when all query
+ * words appear in the heading, and anchors on the remaining query words in the section body when
+ * words span heading and body. When today's text no longer holds every word (stale, unswept atom),
+ * returns its first 160 code points with `matched: []` and omits `heading` and `heading_matched`.
+ */
+export function buildPassage(
+  doc: JsonObject,
+  paths: readonly SearchPath[],
+  qWords: readonly string[],
+  options?: { isMarkdown?: boolean },
+): { passage: string; matched: MatchRange[]; heading?: string; heading_matched?: MatchRange[] } {
+  const isMarkdown = options?.isMarkdown === true;
+  const { raw, mdSlice, mdStart, mdEnd, mdTruncated } = extractTextWithMarkdown(doc, paths, isMarkdown);
+  // Collapse line breaks and tabs to single spaces so passages read cleanly without double spaces or MK13 newline glyphs.
+  const clean = raw.replace(/[\r\n\t]+/g, " ");
+  const offsets = cpOffsetsOf(clean);
+  if (clean.length === 0 || qWords.length === 0) {
+    return { passage: cutLeading(clean, offsets), matched: [] };
+  }
+
+  const lastIsPrefix = [...qWords[qWords.length - 1]!].length >= 3;
+  const allIndices = qWords.map((_, k) => k);
+  const mdHeadings = isMarkdown && mdSlice.length > 0 ? parseMarkdownHeadings(mdSlice, { truncated: mdTruncated }) : [];
+
+  // 1. Check Markdown headings first (bands 0 and 1): all query words in one heading.
+  if (mdHeadings.length > 0) {
+    let anchorHeading: MarkdownHeading | null = null;
+    let bestAllHeading: MarkdownHeading | null = null;
+    for (const h of mdHeadings) {
+      const hWords = IS_ASCII.test(h.text)
+        ? (h.text.toLowerCase().match(ASCII_WORD_RE) ?? [])
+        : wordsOf(strip(h.text));
+      if (findPhraseStart(hWords, qWords, lastIsPrefix) !== -1) {
+        anchorHeading = h;
+        break;
+      }
+      if (bestAllHeading === null && qWords.length >= 2 && findAllWordsSpan(hWords, qWords, lastIsPrefix) !== null) {
+        bestAllHeading = h;
+      }
+    }
+    if (anchorHeading === null) anchorHeading = bestAllHeading;
+    if (anchorHeading !== null) {
+      const { heading, heading_matched } = frameHeading(anchorHeading.text, qWords, lastIsPrefix);
+      const bodyClean = mdSlice.slice(anchorHeading.lineEnd, anchorHeading.sectionEnd).replace(/[\r\n\t]+/g, " ").trim();
+      if (bodyClean.length === 0) {
+        return { passage: "", matched: [], heading, heading_matched };
+      }
+      const passage = cutLeading(bodyClean, cpOffsetsOf(bodyClean), PASSAGE_LIMIT);
+      return {
+        passage,
+        matched: matchRangesIn(passage, qWords, lastIsPrefix),
+        heading,
+        heading_matched,
+      };
+    }
+  }
+
+  // 2. Otherwise select winning span in `clean` (bands 2, 3, 4).
+  const { tokens, words } = tokenizeClean(clean);
+  let winStart = -1;
+  let winEnd = -1;
+  const phraseIdx = findPhraseStart(words, qWords, lastIsPrefix);
+  if (phraseIdx !== -1) {
+    winStart = phraseIdx;
+    winEnd = phraseIdx + qWords.length - 1;
+  } else {
+    const span = findAllWordsSpan(words, qWords, lastIsPrefix);
+    if (span === null) {
+      // Stale atom (SR8): today's text no longer holds every word of q.
+      return { passage: cutLeading(clean, offsets), matched: [] };
+    }
+    if (span.bestLen <= PROXIMITY_WINDOW_WORDS) {
+      winStart = span.bestStart;
+      winEnd = span.bestEnd;
+    } else {
+      winStart = span.firstStart;
+      winEnd = span.firstEnd;
+    }
+  }
+
+  // Check whether winning span lies inside a Markdown heading section (single linear pass).
+  let enclosing: MarkdownHeading | null = null;
+  if (mdHeadings.length > 0 && winStart !== -1) {
+    const toClean = makeRawToCleanMapper(raw);
+    const mdCleanStart = toClean(mdStart);
+    const tokCleanStart = tokens[winStart]!.uStart;
+    if (tokCleanStart >= mdCleanStart) {
+      for (const h of mdHeadings) {
+        const hCleanStart = toClean(mdStart + h.lineStart);
+        if (hCleanStart <= tokCleanStart) {
+          enclosing = h;
+        } else {
+          break;
+        }
+      }
+      const mdCleanEnd = toClean(mdEnd);
+      if (tokCleanStart >= mdCleanEnd) enclosing = null;
+    }
+  }
+
+  if (enclosing !== null) {
+    const { heading, heading_matched } = frameHeading(enclosing.text, qWords, lastIsPrefix);
+    const bodyClean = mdSlice.slice(enclosing.lineEnd, enclosing.sectionEnd).replace(/[\r\n\t]+/g, " ").trim();
+    if (bodyClean.length === 0) {
+      return { passage: "", matched: [], heading, heading_matched };
+    }
+    const bodyOffsets = cpOffsetsOf(bodyClean);
+    let passage: string;
+    if (bodyOffsets.length - 1 <= PASSAGE_LIMIT) {
+      passage = bodyClean;
+    } else {
+      const { tokens: bTokens, words: bWords } = tokenizeClean(bodyClean);
+      let bStart = -1;
+      let bEnd = -1;
+      const bodyPhrase = findPhraseIndices(bWords, allIndices, qWords, lastIsPrefix);
+      if (bodyPhrase !== -1) {
+        bStart = bodyPhrase;
+        bEnd = bodyPhrase + allIndices.length - 1;
+      } else {
+        const bodyAll = findAllIndicesSpan(bWords, allIndices, qWords, lastIsPrefix);
+        if (bodyAll !== null) {
+          if (bodyAll.bestLen <= PROXIMITY_WINDOW_WORDS) {
+            bStart = bodyAll.bestStart;
+            bEnd = bodyAll.bestEnd;
+          } else {
+            bStart = bodyAll.firstStart;
+            bEnd = bodyAll.firstEnd;
+          }
+        } else {
+          const restIndices = unmatchedQueryIndices(enclosing.text, qWords, lastIsPrefix);
+          const pickFrom = restIndices.length > 0 ? restIndices : allIndices;
+          const restPhrase = findPhraseIndices(bWords, pickFrom, qWords, lastIsPrefix);
+          if (restPhrase !== -1) {
+            bStart = restPhrase;
+            bEnd = restPhrase + pickFrom.length - 1;
+          } else {
+            const restAll = findAllIndicesSpan(bWords, pickFrom, qWords, lastIsPrefix);
+            if (restAll !== null) {
+              if (restAll.bestLen <= PROXIMITY_WINDOW_WORDS) {
+                bStart = restAll.bestStart;
+                bEnd = restAll.bestEnd;
+              } else {
+                bStart = restAll.firstStart;
+                bEnd = restAll.firstEnd;
+              }
+            } else {
+              const firstRest = findFirstMatchingIndex(bWords, pickFrom, qWords, lastIsPrefix);
+              if (firstRest !== -1) {
+                bStart = firstRest;
+                bEnd = firstRest;
+              } else {
+                const firstAny = findFirstMatchingIndex(bWords, allIndices, qWords, lastIsPrefix);
+                if (firstAny !== -1) {
+                  bStart = firstAny;
+                  bEnd = firstAny;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (bStart !== -1 && bEnd !== -1) {
+        passage = frameWindow(
+          bodyClean,
+          bodyOffsets,
+          cpIndexAt(bodyOffsets, bTokens[bStart]!.uStart),
+          cpIndexAt(bodyOffsets, bTokens[bEnd]!.uEnd),
+          PASSAGE_LIMIT,
+        );
+      } else {
+        passage = cutLeading(bodyClean, bodyOffsets, PASSAGE_LIMIT);
+      }
+    }
+    return {
+      passage,
+      matched: matchRangesIn(passage, qWords, lastIsPrefix),
+      heading,
+      heading_matched,
+    };
+  }
+
+  const passage = frameWindow(
+    clean,
+    offsets,
+    cpIndexAt(offsets, tokens[winStart]!.uStart),
+    cpIndexAt(offsets, tokens[winEnd]!.uEnd),
+    PASSAGE_LIMIT,
+  );
+  return { passage, matched: matchRangesIn(passage, qWords, lastIsPrefix) };
 }

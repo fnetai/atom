@@ -2735,8 +2735,11 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
         };
       };
       expect("heading" in body.result.structuredContent.trusted).toBe(false);
-      const heading = body.result.structuredContent.untrusted_data.atoms.find(a => a.id === made.mdId)?.heading;
+      const mdHit = body.result.structuredContent.untrusted_data.atoms.find(a => a.id === made.mdId) as { id: Id; heading?: string; passage?: string; heading_matched?: unknown } | undefined;
+      const heading = mdHit?.heading;
       expect(typeof heading).toBe("string");
+      expect("heading_matched" in (mdHit ?? {})).toBe(false);
+      expect(mdHit?.passage).not.toContain("SR16McpHead");
       expect(heading).toContain("SR16McpHead");
       expect(heading).not.toContain("\u0007");
       expect(heading).not.toContain("\u202e");
@@ -2747,14 +2750,15 @@ describe("SR11, SR13, SR14, MC9: MCP frameListPayload first_in truncation & per-
       expect(heading).toContain("‹U+FEFF›");
       expect(heading).toContain("‹U+E0001›");
 
-      // Compact fallback inside frameListPayload preserves sanitized single-line heading.
+      // Compact fallback inside frameListPayload preserves sanitized single-line heading and omits heading_matched.
       const compact = frameListPayload(
-        [{ id: "id1", name: "a.md", type: "atom.file.markdown", found: "text", matched: [], heading: "Title\t\u202e\u{E0001}x", passage: "p".repeat(5000) }],
+        [{ id: "id1", name: "a.md", type: "atom.file.markdown", found: "text", matched: [], heading: "Title\t\u202e\u{E0001}x", heading_matched: [[0, 5]], passage: "p".repeat(5000) }],
         { more: false },
         1024,
       );
       expect(compact.truncated).toBe(true);
       expect(compact.atoms).toHaveLength(1);
+      expect("heading_matched" in compact.atoms[0]!).toBe(false);
       const cHead = compact.atoms[0]!.heading as string;
       expect(cHead).not.toContain("\t");
       expect(cHead).not.toContain("\u202e");

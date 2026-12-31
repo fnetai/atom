@@ -44,6 +44,8 @@ interface SearchAtom {
   found: "name" | "text" | "near";
   matched: [number, number][];
   passage?: string;
+  heading?: string;
+  heading_matched?: [number, number][];
 }
 
 type FindGroup =
@@ -541,6 +543,8 @@ export function Find() {
         const shownTitle = atomTitle(atom);
         const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
         const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;
+        const hasHeading = atom.found === "text" && typeof atom.heading === "string" && atom.heading.trim() !== "";
+        const hasPassage = atom.found === "text" && typeof atom.passage === "string" && atom.passage.length > 0;
         items.push({
           key: `atom:${atom.id}`,
           group,
@@ -557,9 +561,16 @@ export function Find() {
           below: (
             <>
               <span class="visually-hidden">{` ${reason} `}</span>
-              {atom.found === "text" && atom.passage ? (
+              {hasHeading ? (
+                <span class="find-heading">
+                  <span class="visually-hidden">in section </span>
+                  <Marked text={atom.heading!} ranges={atom.heading_matched ?? []} />
+                  {hasPassage ? <span class="visually-hidden">. </span> : null}
+                </span>
+              ) : null}
+              {hasPassage ? (
                 <span class="find-passage">
-                  <Marked text={atom.passage} ranges={atom.matched} />
+                  <Marked text={atom.passage!} ranges={atom.matched} />
                 </span>
               ) : null}
             </>

@@ -1040,29 +1040,46 @@ describe("POST /api/v1/search place-scoped and per-principal rate (SR11, SR14, A
     try {
       const mdHead = (await md(sub, "head.md", "## SR16 Prism Guide\n\nDetails inside.")).id;
       created.unshift(mdHead);
+      const mdEmpty = (await md(sub, "empty.md", "## SR16 Prism Empty\n\n## Next\n\nLater.")).id;
+      created.unshift(mdEmpty);
       const mdPre = (await md(folder, "pre.md", "Preamble mentioning sr16prismpre.\n\n## Later\n\nBody.")).id;
       created.unshift(mdPre);
       const plain = (await txt(folder, "plain.txt", "# SR16 Prism Guide\n\nPlain text.")).id;
       created.unshift(plain);
 
-      // Markdown text hit carries heading; name hit and plain text hit omit heading.
+      // Markdown text hit carries heading + heading_matched and heading-free passage; name hit and plain text hit omit both.
       clockMs += 5000;
       const rText = await ask({ q: "sr16 prism guide", in: "text" }, as(alice));
       expect(rText.status).toBe(200);
       const hitMd = rText.body.atoms.find((a: { id: Id }) => a.id === mdHead);
       const hitTxt = rText.body.atoms.find((a: { id: Id }) => a.id === plain);
       expect(hitMd?.heading).toBe("SR16 Prism Guide");
+      expect(hitMd?.heading_matched?.map(([s, e]: [number, number]) => hitMd.heading.slice(s, e))).toEqual(["SR16", "Prism", "Guide"]);
+      expect(hitMd?.passage).toBe("Details inside.");
+      expect(hitMd?.matched).toEqual([]);
       expect("heading" in (hitTxt ?? {})).toBe(false);
+      expect("heading_matched" in (hitTxt ?? {})).toBe(false);
+
+      // Section without body before next heading returns passage: "" and matched: [].
+      const rEmpty = await ask({ q: "sr16 prism empty", in: "text" }, as(alice));
+      expect(rEmpty.status).toBe(200);
+      const hitEmpty = rEmpty.body.atoms.find((a: { id: Id }) => a.id === mdEmpty);
+      expect(hitEmpty?.heading).toBe("SR16 Prism Empty");
+      expect(hitEmpty?.heading_matched?.map(([s, e]: [number, number]) => hitEmpty.heading.slice(s, e))).toEqual(["SR16", "Prism", "Empty"]);
+      expect(hitEmpty?.passage).toBe("");
+      expect(hitEmpty?.matched).toEqual([]);
 
       const rName = await ask({ q: "head.md", in: "names" }, as(alice));
       expect(rName.status).toBe(200);
       const nameHit = rName.body.atoms.find((a: { id: Id }) => a.id === mdHead);
       expect("heading" in (nameHit ?? {})).toBe(false);
+      expect("heading_matched" in (nameHit ?? {})).toBe(false);
 
       const rPre = await ask({ q: "sr16prismpre", in: "text" }, as(alice));
       expect(rPre.status).toBe(200);
       const preHit = rPre.body.atoms.find((a: { id: Id }) => a.id === mdPre);
       expect("heading" in (preHit ?? {})).toBe(false);
+      expect("heading_matched" in (preHit ?? {})).toBe(false);
 
       // first_in shares ONE rankBudget across both parts.
       const outOld = (await md(folder, "out-old.md", "## Zircon Relay\n\nOlder heading.")).id;

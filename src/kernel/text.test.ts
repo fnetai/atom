@@ -717,41 +717,97 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
     expect(scoreTextDoc({ name: "n.txt", type: "atom.file.text", text: "# Alpha Beta\n\nBody." }, plainPaths, ["alpha", "beta"], false)).toBe(2);
   });
 
-  test("buildPassage follows winning section, omits heading for non-Markdown/preamble/stale, and handles >160-cp heading", () => {
-    // Winning section anchor does not bleed into preceding section text.
+  test("buildPassage follows winning section, omits heading line from passage, returns heading_matched, and handles empty/split/>160-cp headings", () => {
+    // Winning section anchor does not bleed into preceding section text and never repeats the heading line in passage.
     const prior = "PRIOR_SECTION_MARKER ".repeat(12);
     const md = `# Earlier\n\n${prior}\n\n## Target Section\n\nDetails about amber drift here.\n`;
     const res = buildPassage({ name: "a.md", type: "atom.file.markdown", text: md }, mdPaths, ["amber", "drift"], { isMarkdown: true });
     expect(res.heading).toBe("Target Section");
+    expect(res.heading_matched).toEqual([]);
     expect(res.passage.includes("PRIOR_SECTION_MARKER")).toBe(false);
-    expect(res.passage.includes("Target Section")).toBe(true);
-    expect(res.matched.length).toBe(2);
+    expect(res.passage.includes("Target Section")).toBe(false);
+    expect(res.passage.includes("##")).toBe(false);
+    expect(res.passage).toBe("Details about amber drift here.");
+    expect(res.matched.map(([s, e]) => res.passage.slice(s, e))).toEqual(["amber", "drift"]);
 
-    // Non-Markdown returns no heading.
+    // Heading holds all words, body does not -> passage is section's first words, matched: [], heading_matched marks heading.
+    const headOnlyMd = "## Nightly Backup Rotation\n\nKeep thirty daily snapshots and verify checksums.\n";
+    const hoRes = buildPassage({ name: "ho.md", type: "atom.file.markdown", text: headOnlyMd }, mdPaths, ["backup", "rotation"], { isMarkdown: true });
+    expect(hoRes.heading).toBe("Nightly Backup Rotation");
+    expect(hoRes.heading_matched?.map(([s, e]) => hoRes.heading!.slice(s, e))).toEqual(["Backup", "Rotation"]);
+    expect(hoRes.passage).toBe("Keep thirty daily snapshots and verify checksums.");
+    expect(hoRes.matched).toEqual([]);
+
+    // Section with no body before the next heading (and at EOF) -> passage: "", matched: [], heading & heading_matched populated.
+    const emptySecMd = "# Overview\n\n## Empty Backup Section\n\n## Next Section\n\nLater words.\n";
+    const emptyRes = buildPassage({ name: "e.md", type: "atom.file.markdown", text: emptySecMd }, mdPaths, ["backup"], { isMarkdown: true });
+    expect(emptyRes.heading).toBe("Empty Backup Section");
+    expect(emptyRes.heading_matched?.map(([s, e]) => emptyRes.heading!.slice(s, e))).toEqual(["Backup"]);
+    expect(emptyRes.passage).toBe("");
+    expect(emptyRes.matched).toEqual([]);
+
+    const eofEmptyMd = "# Overview\n\nIntro.\n\n## Final Empty Backup\n   \n";
+    const eofRes = buildPassage({ name: "eof.md", type: "atom.file.markdown", text: eofEmptyMd }, mdPaths, ["backup"], { isMarkdown: true });
+    expect(eofRes.heading).toBe("Final Empty Backup");
+    expect(eofRes.heading_matched?.map(([s, e]) => eofRes.heading!.slice(s, e))).toEqual(["Backup"]);
+    expect(eofRes.passage).toBe("");
+    expect(eofRes.matched).toEqual([]);
+
+    // Band 4 split across heading and body: anchor in body on the remaining word, preserving exact original lastIsPrefix.
+    const deepPad = "filler ".repeat(55);
+    const splitMd = `## Alpha Guide\n\n${deepPad}beta testing details.\n`;
+    const splitRes = buildPassage({ name: "sp.md", type: "atom.file.markdown", text: splitMd }, mdPaths, ["alpha", "beta"], { isMarkdown: true });
+    expect(splitRes.heading).toBe("Alpha Guide");
+    expect(splitRes.heading_matched?.map(([s, e]) => splitRes.heading!.slice(s, e))).toEqual(["Alpha"]);
+    expect(splitRes.passage.startsWith("…")).toBe(true);
+    expect(splitRes.passage.includes("Alpha Guide")).toBe(false);
+    expect(splitRes.matched.map(([s, e]) => splitRes.passage.slice(s, e))).toEqual(["beta"]);
+
+    // Original last word in heading: remaining word in body must still match whole word only (not prefix).
+    const prefixCheckMd = `## Gamma Plan\n\n${deepPad}betray beta exact.\n`;
+    const pfxRes = buildPassage({ name: "px.md", type: "atom.file.markdown", text: prefixCheckMd }, mdPaths, ["beta", "gam"], { isMarkdown: true });
+    expect(pfxRes.heading).toBe("Gamma Plan");
+    expect(pfxRes.heading_matched?.map(([s, e]) => pfxRes.heading!.slice(s, e))).toEqual(["Gam"]);
+    expect(pfxRes.matched.map(([s, e]) => pfxRes.passage.slice(s, e))).toEqual(["beta"]);
+
+    // Combining marks, BiDi override, and emoji in heading -> exact UTF-16 heading_matched slices.
+    const uniMd = "## 🚀 \u202ecafe\u0301 Backup\n\nBody text.\n";
+    const uniRes = buildPassage({ name: "u.md", type: "atom.file.markdown", text: uniMd }, mdPaths, ["cafe", "backup"], { isMarkdown: true });
+    expect(uniRes.heading).toBe("🚀 \u202ecafe\u0301 Backup");
+    expect(uniRes.heading_matched?.map(([s, e]) => uniRes.heading!.slice(s, e))).toEqual(["cafe\u0301", "Backup"]);
+    expect(uniRes.passage).toBe("Body text.");
+    expect(uniRes.matched).toEqual([]);
+
+    // Non-Markdown returns neither heading nor heading_matched.
     const txtRes = buildPassage({ name: "a.txt", type: "atom.file.text", text: "# Target Section\n\nBody." }, plainPaths, ["target"], { isMarkdown: false });
     expect(txtRes.heading).toBeUndefined();
+    expect(txtRes.heading_matched).toBeUndefined();
 
-    // Preamble before first heading returns no heading.
+    // Preamble before first heading returns neither heading nor heading_matched.
     const preRes = buildPassage({ name: "p.md", type: "atom.file.markdown", text: "Preamble cobalt text.\n\n## Later\n\nBody." }, mdPaths, ["cobalt"], { isMarkdown: true });
     expect(preRes.heading).toBeUndefined();
+    expect(preRes.heading_matched).toBeUndefined();
 
-    // Stale atom returns leading 160 cp, matched: [], heading: undefined.
+    // Stale atom returns leading 160 cp, matched: [], heading/heading_matched: undefined.
     const staleRes = buildPassage({ name: "s.md", type: "atom.file.markdown", text: "## Heading\n\nWords missing." }, mdPaths, ["absent"], { isMarkdown: true });
     expect(staleRes.heading).toBeUndefined();
+    expect(staleRes.heading_matched).toBeUndefined();
     expect(staleRes.matched).toEqual([]);
 
-    // Heading > 160 code points with matched words near the end: heading capped <= 160 cp,
-    // passage frames the late match while staying inside the heading section.
+    // Heading > 160 code points with matched words near the end: heading frames the late match <= 160 cp
+    // with heading_matched into the framed heading; passage starts strictly after the heading line.
     const filler = "intro ".repeat(34);
     const longMd = `# Before\n\nEARLIER_MARK\n\n## ${filler}Quartz Beacon\n\nSection body.\n`;
     const longRes = buildPassage({ name: "long.md", type: "atom.file.markdown", text: longMd }, mdPaths, ["quartz", "beacon"], { isMarkdown: true });
     expect(longRes.heading).toBeDefined();
     expect([...longRes.heading!].length).toBeLessThanOrEqual(HEADING_LIMIT);
+    expect(longRes.heading!.startsWith("…")).toBe(true);
+    expect(longRes.heading!.includes("Quartz Beacon")).toBe(true);
+    expect(longRes.heading_matched?.map(([s, e]) => longRes.heading!.slice(s, e))).toEqual(["Quartz", "Beacon"]);
     expect([...longRes.passage].length).toBeLessThanOrEqual(PASSAGE_LIMIT);
     expect(longRes.passage.includes("EARLIER_MARK")).toBe(false);
-    expect(longRes.passage.includes("Quartz Beacon")).toBe(true);
-    expect(longRes.matched.length).toBe(2);
-    expect(longRes.matched.map(([s, e]) => longRes.passage.slice(s, e))).toEqual(["Quartz", "Beacon"]);
+    expect(longRes.passage).toBe("Section body.");
+    expect(longRes.matched).toEqual([]);
 
     // 16,000 headings under 64 KiB cap stay O(N) linear and match the short form's heading and passage.
     const shortMany = buildPassage(
@@ -769,7 +825,8 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
       { isMarkdown: true },
     );
     expect(manyRes.heading).toBe(shortMany.heading);
-    expect(manyRes.passage.endsWith("x backup far away y z schedule end")).toBe(true);
+    expect(manyRes.heading_matched).toEqual([]);
+    expect(manyRes.passage).toBe("x backup far away y z schedule end");
     expect(manyRes.matched.map(([s, e]) => manyRes.passage.slice(s, e))).toEqual(["backup", "schedule"]);
 
     // Many fenced code blocks under 64 KiB cap stay O(N) linear and never surface fake fence headings.
@@ -782,6 +839,7 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
       { isMarkdown: true },
     );
     expect(fenceRes.heading).toBeUndefined();
+    expect(fenceRes.heading_matched).toBeUndefined();
     expect(fenceRes.matched.map(([s, e]) => fenceRes.passage.slice(s, e))).toEqual(["backup", "schedule"]);
   });
 });
