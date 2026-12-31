@@ -59,6 +59,9 @@ const PATIENCE = 15_000;
 /** How long starting Chrome, its first commands, and its first page loads may take (under the 60 s test limit). */
 export const START_PATIENCE = 45_000;
 
+/** Max time to wait on a completely silent Chrome before restarting it once with a fresh profile (#369). */
+const MUTE_START_PATIENCE = 20_000;
+
 /**
  * How long the first Chrome of a machine may take. A runner that is made anew for every job starts
  * each job with a browser that was never opened on it: the preflight pays that once, before the tests.
@@ -154,73 +157,87 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
       .find(l => !l.includes("/testing/chrome.ts"))
       ?.trim() ?? "unknown";
   const startPatience = opts.startPatience ?? START_PATIENCE;
+  const firstAttemptBudget = Math.min(MUTE_START_PATIENCE, Math.floor(startPatience / 2));
   const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
-  const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
-  const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
-  // Opt-in fine-pointer defaults on headless Linux Chrome (only for tests that never enable touch emulation).
-  if (opts.finePointer === true && process.platform === "linux") {
-    flags.push("--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2");
-  }
-  // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
-  if (process.platform === "darwin") flags.push("--use-mock-keychain");
-  // At each start Chrome on macOS makes a copy of its whole app (1,342 files) under the user's temp folder, and one that is
-  // ended by a signal leaves it there: some thousands a day. A test needs no such copy.
-  if (process.platform === "darwin") flags.push("--disable-features=MacAppCodeSignClone");
-  // A new profile fetches its default extensions and components at once, and a Chrome ended by a signal leaves them in the
-  // temp folder. A test needs neither them nor the network.
-  flags.push("--disable-background-networking", "--disable-component-update", "--disable-default-apps");
-  // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
-  if (process.getuid?.() === 0) flags.push("--no-sandbox");
-  // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell
-  // test never reaps headless Chrome before `process_.exited` settles.
-  const began = performance.now();
-  const process_ = spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
-  // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
-  let said = "";
-  let firstSaid: number | undefined;
-  const hearing = (async () => {
-    const decoder = new TextDecoder();
-    for await (const piece of process_.stderr) {
-      firstSaid ??= performance.now() - began;
-      said += decoder.decode(piece, { stream: true });
+  const overallBegan = performance.now();
+
+  type AttemptOutcome =
+    | { ok: true; port: string; end: () => Promise<void> }
+    | {
+        ok: false;
+        retryMute: boolean;
+        attemptElapsed: number;
+        exitCode: number | null;
+        firstSaid: number | undefined;
+        said: string;
+      };
+
+  const startAttempt = async (canRetryMute: boolean): Promise<AttemptOutcome> => {
+    const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
+    const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
+    // Opt-in fine-pointer defaults on headless Linux Chrome (only for tests that never enable touch emulation).
+    if (opts.finePointer === true && process.platform === "linux") {
+      flags.push("--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2");
     }
-  })();
-  let ended = false;
-  // Best-effort cleanup for normal process exits or uncaught errors where `afterAll` did not run;
-  // does not run on SIGKILL or unhooked termination signals, which still require external cleanup.
-  const onExit = () => {
-    if (ended) return;
-    ended = true;
-    const socketFolder = socketFolderOf(profile);
-    try {
-      process_.kill();
-    } catch {
-      // already exited
-    }
-    try {
-      rmSync(profile, { recursive: true, force: true });
-      if (socketFolder !== null) rmSync(socketFolder, { recursive: true, force: true });
-    } catch {
-      // best effort
-    }
-  };
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-  const onSignal = (sig: NodeJS.Signals) => {
-    onExit();
-    for (const s of signals) process.off(s, onSignal);
-    process.kill(process.pid, sig);
-  };
-  process.once("exit", onExit);
-  for (const s of signals) process.once(s, onSignal);
-  const end = async () => {
-    if (ended) return;
-    ended = true;
-    process.off("exit", onExit);
-    for (const s of signals) process.off(s, onSignal);
-    await terminateChromeProcess(process_, profile, caller);
-  };
-  let socket: WebSocket | undefined;
-  try {
+    // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
+    if (process.platform === "darwin") flags.push("--use-mock-keychain");
+    // At each start Chrome on macOS makes a copy of its whole app (1,342 files) under the user's temp folder, and one that is
+    // ended by a signal leaves it there: some thousands a day. A test needs no such copy.
+    if (process.platform === "darwin") flags.push("--disable-features=MacAppCodeSignClone");
+    // A new profile fetches its default extensions and components at once, and a Chrome ended by a signal leaves them in the
+    // temp folder. A test needs neither them nor the network.
+    flags.push("--disable-background-networking", "--disable-component-update", "--disable-default-apps");
+    // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
+    if (process.getuid?.() === 0) flags.push("--no-sandbox");
+    // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell
+    // test never reaps headless Chrome before `process_.exited` settles.
+    const attemptBegan = performance.now();
+    const process_ = spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
+    // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
+    let said = "";
+    let firstSaid: number | undefined;
+    const hearing = (async () => {
+      const decoder = new TextDecoder();
+      for await (const piece of process_.stderr) {
+        firstSaid ??= performance.now() - attemptBegan;
+        said += decoder.decode(piece, { stream: true });
+      }
+    })();
+    let ended = false;
+    // Best-effort cleanup for normal process exits or uncaught errors where `afterAll` did not run;
+    // does not run on SIGKILL or unhooked termination signals, which still require external cleanup.
+    const onExit = () => {
+      if (ended) return;
+      ended = true;
+      const socketFolder = socketFolderOf(profile);
+      try {
+        process_.kill();
+      } catch {
+        // already exited
+      }
+      try {
+        rmSync(profile, { recursive: true, force: true });
+        if (socketFolder !== null) rmSync(socketFolder, { recursive: true, force: true });
+      } catch {
+        // best effort
+      }
+    };
+    const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+    const onSignal = (sig: NodeJS.Signals) => {
+      onExit();
+      for (const s of signals) process.off(s, onSignal);
+      process.kill(process.pid, sig);
+    };
+    process.once("exit", onExit);
+    for (const s of signals) process.once(s, onSignal);
+    const end = async () => {
+      if (ended) return;
+      ended = true;
+      process.off("exit", onExit);
+      for (const s of signals) process.off(s, onSignal);
+      await terminateChromeProcess(process_, profile, caller);
+    };
+
     const file = join(profile, "DevToolsActivePort");
     // Chrome says its port on stderr and writes it into a file; whichever comes first is taken.
     const portOf = (): string => {
@@ -232,16 +249,52 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
     };
     // A runner that starts many at once can take its time.
     let port = "";
-    while ((port = portOf()) === "" && process_.exitCode === null && performance.now() - began < startPatience) await Bun.sleep(50);
-    if (port === "") {
-      const why = process_.exitCode === null ? `no port in ${startPatience / 1000} s` : `it ended with ${process_.exitCode}`;
-      // One that hangs may not hold who waits for it: it is ended for good, and its last words get a second.
-      await end();
-      await Promise.race([hearing, Bun.sleep(1000)]);
-      // When it first spoke tells a Chrome that was slow to start from one that started and then hung.
-      const spoke = firstSaid === undefined ? "it said nothing" : `it first spoke after ${(firstSaid / 1000).toFixed(1)} s`;
-      throw new Error(`Chrome did not start (${why}; ${spoke}): ${said.trim().slice(-2000)}`);
+    while (
+      (port = portOf()) === "" &&
+      process_.exitCode === null &&
+      performance.now() - overallBegan < startPatience &&
+      !(canRetryMute && firstSaid === undefined && performance.now() - attemptBegan >= firstAttemptBudget)
+    ) {
+      await Bun.sleep(50);
     }
+    if (port !== "") return { ok: true, port, end };
+
+    const exitCode = process_.exitCode;
+    const attemptElapsed = performance.now() - attemptBegan;
+    const muteHang = canRetryMute && exitCode === null && firstSaid === undefined;
+    // One that hangs may not hold who waits for it: it is ended for good, and its last words get a second.
+    await end();
+    await Promise.race([hearing, Bun.sleep(1000)]);
+    return { ok: false, retryMute: muteHang, attemptElapsed, exitCode, firstSaid, said };
+  };
+
+  let attempt = await startAttempt(true);
+  if (!attempt.ok) {
+    if (attempt.retryMute && startPatience - (performance.now() - overallBegan) > 0) {
+      const firstElapsed = attempt.attemptElapsed;
+      console.error(
+        `Chrome said nothing and showed no port after ${(firstElapsed / 1000).toFixed(1)} s; restarting once with a fresh profile (opened at ${caller})`,
+      );
+      attempt = await startAttempt(false);
+      if (!attempt.ok) {
+        const why2 = attempt.exitCode === null ? `no port in ${(attempt.attemptElapsed / 1000).toFixed(1)} s` : `it ended with ${attempt.exitCode}`;
+        const spoke2 = attempt.firstSaid === undefined ? "it said nothing" : `it first spoke after ${(attempt.firstSaid / 1000).toFixed(1)} s`;
+        throw new Error(
+          `Chrome did not start after 2 attempts (attempt 1: no port in ${(firstElapsed / 1000).toFixed(1)} s, it said nothing; attempt 2: ${why2}, ${spoke2}): ${attempt.said.trim().slice(-2000)}`,
+        );
+      }
+    } else {
+      const why = attempt.exitCode === null ? `no port in ${startPatience / 1000} s` : `it ended with ${attempt.exitCode}`;
+      // When it first spoke tells a Chrome that was slow to start from one that started and then hung.
+      const spoke = attempt.firstSaid === undefined ? "it said nothing" : `it first spoke after ${(attempt.firstSaid / 1000).toFixed(1)} s`;
+      throw new Error(`Chrome did not start (${why}; ${spoke}): ${attempt.said.trim().slice(-2000)}`);
+    }
+  }
+
+  const { port, end } = attempt;
+  const began = overallBegan;
+  let socket: WebSocket | undefined;
+  try {
     const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages", patienceAt(performance.now() - began))).json()) as { type: string; webSocketDebuggerUrl: string }[];
     const target = targets.find(target => target.type === "page");
     if (target === undefined) throw new Error("Chrome has no page");

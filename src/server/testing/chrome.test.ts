@@ -74,7 +74,9 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
         await pages.stop(true);
       }
       await expect(openChrome(fake("ends", 'echo "no display" >&2; exit 3'))).rejects.toThrow(/^Chrome did not start \(it ended with 3; it first spoke after \d+\.\d s\): no display$/);
-      await expect(openChrome(fake("mute", "exec sleep 30"), { startPatience: 300 })).rejects.toThrow("Chrome did not start (no port in 0.3 s; it said nothing): ");
+      await expect(openChrome(fake("mute", "exec sleep 30"), { startPatience: 300 })).rejects.toThrow(
+        /^Chrome did not start after 2 attempts \(attempt 1: no port in \d+\.\d s, it said nothing; attempt 2: no port in \d+\.\d s, it said nothing\): $/,
+      );
       const began = performance.now();
       await expect(openChrome(fake("deaf", "trap '' TERM; sleep 30 & echo deaf >&2; wait; sleep 30"), { startPatience: 300 })).rejects.toThrow("deaf");
       expect(performance.now() - began).toBeLessThan(15_000);
@@ -414,4 +416,136 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       expectFocus(wrongPage, `document.activeElement?.id === "title"`, { timeoutMs: 60, label: "missing title" }),
     ).rejects.toThrow(/missing title.*activeElement was body "Hello"/);
   });
+
+  test("openChrome restarts once with a fresh profile if Chrome stays mute, never loops, and does not retry when Chrome spoke or exited", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-chrome-mute-retry-"));
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const recordPreamble = (logPath: string) =>
+      [
+        `echo "$$" >> "${logPath}.pids"`,
+        `for arg in "$@"; do case "$arg" in --user-data-dir=*) echo "\${arg#--user-data-dir=}" >> "${logPath}.profiles" ;; esac; done`,
+      ].join("\n");
+    const readLines = (path: string): string[] =>
+      existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
+
+    const mockCdp = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, server) {
+        const url = new URL(req.url);
+        if (url.pathname === "/json/list") {
+          return Response.json([{ type: "page", webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}/cdp` }]);
+        }
+        if (url.pathname === "/cdp" && server.upgrade(req)) return undefined;
+        return new Response("not found", { status: 404 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const msg = JSON.parse(String(raw)) as { id?: number };
+          if (msg.id !== undefined) ws.send(JSON.stringify({ id: msg.id, result: {} }));
+        },
+      },
+    });
+
+    const logged: string[] = [];
+    const spawnedPids: number[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+    try {
+      const makeFake = (name: string, body: string) => {
+        const p = join(folder, name);
+        writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+        return p;
+      };
+
+      // 1. Mute on attempt 1, healthy on attempt 2 -> opens a working page with a fresh profile.
+      const log1 = join(folder, "case1");
+      logged.length = 0;
+      const fake1 = makeFake(
+        "mute-then-good",
+        `${recordPreamble(log1)}
+count=$(wc -l < "${log1}.pids" | tr -d ' ')
+if [ "$count" -eq 1 ]; then exec sleep 30; fi
+echo "DevTools listening on ws://127.0.0.1:${mockCdp.port}/devtools/browser/ok" >&2
+exec sleep 30`,
+      );
+      const page1 = await openChrome(fake1, { startPatience: 400 });
+      const pids1 = readLines(`${log1}.pids`).map(Number);
+      const profiles1 = readLines(`${log1}.profiles`);
+      spawnedPids.push(...pids1);
+      expect(pids1.length).toBe(2);
+      expect(isAlive(pids1[0]!)).toBe(false);
+      expect(profiles1.length).toBe(2);
+      expect(profiles1[0]).not.toBe(profiles1[1]);
+      expect(existsSync(profiles1[0]!)).toBe(false);
+      expect(logged.filter(l => l.includes("restarting once") && l.includes("chrome.test.ts")).length).toBe(1);
+      await page1.close();
+      expect(isAlive(pids1[1]!)).toBe(false);
+      expect(existsSync(profiles1[1]!)).toBe(false);
+
+      // 2. Mute twice -> one error naming both attempts, no process and no profile left.
+      const log2 = join(folder, "case2");
+      logged.length = 0;
+      const fake2 = makeFake("mute-twice", `${recordPreamble(log2)}\nexec sleep 30`);
+      await expect(openChrome(fake2, { startPatience: 400 })).rejects.toThrow(
+        /^Chrome did not start after 2 attempts \(attempt 1: no port in \d+\.\d s, it said nothing; attempt 2: no port in \d+\.\d s, it said nothing\): $/,
+      );
+      const pids2 = readLines(`${log2}.pids`).map(Number);
+      const profiles2 = readLines(`${log2}.profiles`);
+      spawnedPids.push(...pids2);
+      expect(pids2.length).toBe(2);
+      expect(isAlive(pids2[0]!)).toBe(false);
+      expect(isAlive(pids2[1]!)).toBe(false);
+      expect(profiles2.length).toBe(2);
+      expect(profiles2[0]).not.toBe(profiles2[1]);
+      expect(existsSync(profiles2[0]!)).toBe(false);
+      expect(existsSync(profiles2[1]!)).toBe(false);
+      expect(logged.filter(l => l.includes("restarting once") && l.includes("chrome.test.ts")).length).toBe(1);
+
+      // 3. Spoke but no port -> no second start.
+      const log3 = join(folder, "case3");
+      logged.length = 0;
+      const fake3 = makeFake("spoke-no-port", `${recordPreamble(log3)}\necho "started" >&2\nexec sleep 30`);
+      await expect(openChrome(fake3, { startPatience: 300 })).rejects.toThrow(
+        /^Chrome did not start \(no port in 0\.3 s; it first spoke after \d+\.\d s\): started$/,
+      );
+      const pids3 = readLines(`${log3}.pids`).map(Number);
+      const profiles3 = readLines(`${log3}.profiles`);
+      spawnedPids.push(...pids3);
+      expect(pids3.length).toBe(1);
+      expect(isAlive(pids3[0]!)).toBe(false);
+      expect(existsSync(profiles3[0]!)).toBe(false);
+      expect(logged.filter(l => l.includes("restarting once")).length).toBe(0);
+
+      // 4. Ended silently -> no second start.
+      const log4 = join(folder, "case4");
+      logged.length = 0;
+      const fake4 = makeFake("ended-silent", `${recordPreamble(log4)}\nexit 3`);
+      await expect(openChrome(fake4, { startPatience: 300 })).rejects.toThrow(
+        /^Chrome did not start \(it ended with 3; it said nothing\): $/,
+      );
+      const pids4 = readLines(`${log4}.pids`).map(Number);
+      const profiles4 = readLines(`${log4}.profiles`);
+      spawnedPids.push(...pids4);
+      expect(pids4.length).toBe(1);
+      expect(existsSync(profiles4[0]!)).toBe(false);
+      expect(logged.filter(l => l.includes("restarting once")).length).toBe(0);
+    } finally {
+      console.error = origError;
+      await mockCdp.stop(true);
+      for (const pid of spawnedPids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 10_000);
 });
