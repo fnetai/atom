@@ -381,10 +381,15 @@ describe("kernel: store", () => {
     expect(plan(STATEMENTS.exportLinksBatch)).not.toContain("TEMP B-TREE");
     expect(plan(STATEMENTS.exportLinksBatch)).not.toMatch(/^SCAN/m);
     // GR2 (d3b): link_wake and atom_link_pending queries use indexes with zero full-table SCANs.
-    expect(plan(`select from_id from atom_link_pending indexed by atom_link_pending_ix_key where key = ?1 and from_id > ?2 order by from_id asc limit ?3`)).toContain("atom_link_pending_ix_key");
-    expect(plan(`select from_id from atom_link_pending indexed by atom_link_pending_ix_key where key = ?1 and from_id > ?2 order by from_id asc limit ?3`)).not.toContain("TEMP B-TREE");
+    const pendingSql = `select p.from_id, coalesce(length(a.doc), 0) as doc_bytes from atom_link_pending p indexed by atom_link_pending_ix_key left join atom a on a.id = p.from_id where p.key = ?1 and p.from_id > ?2 order by p.from_id asc limit ?3`;
+    expect(plan(pendingSql)).toContain("atom_link_pending_ix_key");
+    expect(plan(pendingSql)).toContain("sqlite_autoindex_atom_1");
+    expect(plan(pendingSql)).not.toContain("SCAN");
+    expect(plan(pendingSql)).not.toContain("TEMP B-TREE");
     expect(plan(`select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 order by key asc limit 1`)).toContain("link_wake_ix_atom");
+    expect(plan(`select key, after_from_id from link_wake where atom_id = ?1 and key > ?2 and key not in (select value from json_each(?3)) order by key asc limit 1`)).toContain("link_wake_ix_atom");
     expect(plan(`select 1 as one from link_wake where atom_id = ?1 limit 1`)).toContain("link_wake_ix_atom");
+    expect(plan(`select 1 as one from link_wake where atom_id = ?1 and key not in (select value from json_each(?2)) limit 1`)).toContain("link_wake_ix_atom");
     db.close(true);
   });
 

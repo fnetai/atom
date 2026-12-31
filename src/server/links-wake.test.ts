@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotOf } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
-import { WAKE_AGAIN_ID, WAKE_RUNNING_ID } from "../kernel/edges";
+import { WAKE_AGAIN_ID, WAKE_RUNNING_ID, WAKE_TEXT_BYTES_MAX } from "../kernel/edges";
 import { Kernel } from "../kernel/kernel";
 import { parsePostgresUrl } from "../kernel/pg-url";
 import { SECRET_FOLDERS } from "./atoms";
@@ -17,6 +17,7 @@ import { restoreBinEntry, undoBinEntry } from "./bin";
 import { createAtom, moveAtom, removeAtom, updateAtom } from "./changes";
 import { DIRECTORY } from "./directory";
 import { namesOf } from "./gateway/names";
+import { copySubtreeEdges, syncAtomEdgesOnSave } from "./links/sync";
 import { openLinkWaker, runLinkWakeSlice } from "./links/wake";
 import { loadSeedFresh } from "./seed/upgrade";
 
@@ -348,6 +349,264 @@ describe("GR1–GR2 (d3b) key-based background link waking", () => {
       }
     } finally {
       await rig.cleanup();
+    }
+  });
+
+  test("one failing key is isolated from other keys until restart or a new wake of that key", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+
+      const waitNote = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "TwoKeys", type: "atom", text: "[[AAA]] [[ZZZ]]" },
+      })) as any;
+      const aaaTarget = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "AAA", type: "atom", text: "" },
+      })) as any;
+      const zzzTarget = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "ZZZ", type: "atom", text: "" },
+      })) as any;
+
+      let aaaAttempts = 0;
+      const failingSlice: typeof runLinkWakeSlice = async (k, opts = {}) => {
+        return await runLinkWakeSlice(k, {
+          ...opts,
+          onKey: key => {
+            opts.onKey?.(key);
+            if (key === "aaa") {
+              aaaAttempts++;
+              throw new Error("simulated aaa failure");
+            }
+          },
+        });
+      };
+
+      const waker = openLinkWaker(kernel, silentLog, { runSlice: failingSlice });
+      try {
+        await waker.drain();
+        // "aaa" failed once and was skipped; "zzz" still resolved in the very same drain.
+        expect(aaaAttempts).toBe(1);
+        expect((await kernel.edgesFrom([waitNote.id], "link")).map(e => [e.anchor_key, e.to_id])).toEqual([["zzz", zzzTarget.id]]);
+        expect((await kernel.pendingLinksFrom([waitNote.id])).map(p => p.key)).toEqual(["aaa"]);
+
+        // Repeated manual kicks do not revisit the failing key "aaa".
+        for (let i = 0; i < 6; i++) {
+          waker.kick();
+          await waker.drain();
+        }
+        expect(aaaAttempts).toBe(1);
+
+        // A new wake specifically for "aaa" clears it from failedKeys and retries it once.
+        await kernel.enqueueLinkWakes(["aaa"]);
+        await waker.drain();
+        expect(aaaAttempts).toBe(2);
+        expect((await kernel.pendingLinksFrom([waitNote.id])).map(p => p.key)).toEqual(["aaa"]);
+      } finally {
+        await waker.stop();
+      }
+
+      // After restart (fresh waker without the fault), "aaa" drains and resolves cleanly.
+      const freshWaker = openLinkWaker(kernel, silentLog);
+      try {
+        await freshWaker.drain();
+        expect(await kernel.hasLinkWake()).toBe(false);
+        const edges = await kernel.edgesFrom([waitNote.id], "link");
+        expect(edges.map(e => [e.anchor_key, e.to_id]).sort()).toEqual([
+          ["aaa", aaaTarget.id],
+          ["zzz", zzzTarget.id],
+        ]);
+      } finally {
+        await freshWaker.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("text-byte budget processes at least one oversized note per slice without bundling multiple 0.5 MiB notes", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      const bigBody = `See [[BigTarget]] ${"x".repeat(WAKE_TEXT_BYTES_MAX * 2)}`;
+
+      const notes: any[] = [];
+      for (let i = 0; i < 3; i++) {
+        notes.push(
+          await createAtom(kernel, alice, gateway, {
+            parent_id: rig.sharedDir,
+            doc: { name: `Big${i}`, type: "atom", text: bigBody },
+          }),
+        );
+      }
+      const target = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "BigTarget", type: "atom", text: "" },
+      })) as any;
+
+      const s1 = await runLinkWakeSlice(kernel);
+      const s2 = await runLinkWakeSlice(kernel);
+      const s3 = await runLinkWakeSlice(kernel);
+      expect(s1?.examined).toBe(1);
+      expect(s1?.resolved).toBe(1);
+      expect(s1?.done).toBe(false);
+      expect(s2?.examined).toBe(1);
+      expect(s2?.resolved).toBe(1);
+      expect(s2?.done).toBe(false);
+      expect(s3?.examined).toBe(1);
+      expect(s3?.resolved).toBe(1);
+      expect(s3?.done).toBe(true);
+      expect(await runLinkWakeSlice(kernel)).toBeNull();
+
+      const edges = await kernel.edgesFrom(
+        notes.map(n => n.id),
+        "link",
+      );
+      expect(edges.length).toBe(3);
+      expect(edges.every(e => e.to_id === target.id)).toBe(true);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("copySubtreeEdges enqueues wakes for eligible copied atom names", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      const waiter = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "WaitForCopy", type: "atom", text: "[[CopiedLeaf]]" },
+      })) as any;
+      const srcLeaf = await kernel.create(
+        { parent_id: rig.bobDir, doc: { name: "CopiedLeaf", type: "atom", text: "" } },
+        rig.rootUser,
+      );
+      const dstLeaf = await kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "CopiedLeaf", type: "atom", text: "" } },
+        rig.rootUser,
+      );
+      expect(await kernel.hasLinkWake()).toBe(false);
+
+      await kernel.transaction(async tx => {
+        await copySubtreeEdges(tx, alice, [srcLeaf.id], new Map([[srcLeaf.id, dstLeaf.id]]), [dstLeaf]);
+      });
+      expect(await kernel.hasLinkWake()).toBe(true);
+      await drainAll(kernel);
+      expect((await kernel.edgesFrom([waiter.id], "link")).map(e => e.to_id)).toEqual([dstLeaf.id]);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("fixed-seed randomized parity: wake result matches author's fresh save across names, folders, and authors", async () => {
+    const mulberry32 = (seed: number) => {
+      let a = seed >>> 0;
+      return () => {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const namePool = ["Plan", "plan", "Plan.md", "PLAN.MD", "Idea", "idea.md", "Spec", "Note"];
+    const linkPool = ["Plan", "plan", "Plan.md", "Idea", "idea", "Spec", "Note"];
+
+    for (const seed of [0x5eedd3b1, 0x12345678, 0x9e3779b9]) {
+      const rig = await openRig("sqlite");
+      try {
+        const { kernel } = rig;
+        const rng = mulberry32(seed);
+        const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rng() * xs.length)]!;
+        const alice = recordAsker({ user: rig.aliceId, how: "session" });
+        const bob = recordAsker({ user: rig.bobId, how: "session" });
+        const authors = [alice, bob];
+        const folders = [rig.aliceDir, rig.bobDir, rig.sharedDir];
+
+        // Create waiter notes first so links start pending.
+        const waiters: { id: string; asker: Asker }[] = [];
+        for (let i = 0; i < 24; i++) {
+          const author = pick(authors);
+          const folder = author.user === rig.aliceId ? pick([rig.aliceDir, rig.sharedDir]) : pick([rig.bobDir, rig.sharedDir]);
+          const linkCount = 1 + Math.floor(rng() * 3);
+          const links: string[] = [];
+          for (let j = 0; j < linkCount; j++) links.push(`[[${pick(linkPool)}]]`);
+          const note = (await createAtom(kernel, author, gateway, {
+            parent_id: folder,
+            doc: { name: `W${i}`, type: "atom", text: links.join(" ") },
+          })) as any;
+          waiters.push({ id: note.id, asker: author });
+        }
+
+        // Create target notes in random folders with case/.md collisions (skip duplicate sibling errors).
+        for (let i = 0; i < 16; i++) {
+          const author = pick(authors);
+          const folder = pick(folders);
+          const name = pick(namePool);
+          try {
+            await createAtom(kernel, author, gateway, {
+              parent_id: folder,
+              doc: { name, type: "atom", text: "" },
+            });
+          } catch {
+            // Exact duplicate sibling name in the same folder is expected under random sampling.
+          }
+        }
+
+        const waiterIds = waiters.map(w => w.id);
+        const preWakePending = await kernel.pendingLinksFrom(waiterIds);
+        const preWakeSet = new Set(preWakePending.map(p => `${p.from_id}\0${p.key}`));
+
+        await drainAll(kernel);
+
+        const collectOutcomes = async () => {
+          const edges = await kernel.edgesFrom(waiterIds, "link");
+          const pend = await kernel.pendingLinksFrom(waiterIds);
+          const map = new Map<string, string>();
+          for (const k of preWakeSet) map.set(k, "none");
+          for (const e of edges) {
+            const k = `${e.from_id}\0${e.anchor_key}`;
+            if (preWakeSet.has(k)) map.set(k, `edge:${e.to_id}`);
+          }
+          for (const p of pend) {
+            const k = `${p.from_id}\0${p.key}`;
+            if (preWakeSet.has(k)) map.set(k, "pending");
+          }
+          return [...map.entries()].sort();
+        };
+
+        const afterWake = await collectOutcomes();
+
+        // Remove only the links that were pending before wake, then run the author's fresh save resolver.
+        const edgesNow = await kernel.edgesFrom(waiterIds, "link");
+        const toDelete = edgesNow.filter(e => preWakeSet.has(`${e.from_id}\0${e.anchor_key}`));
+        await kernel.transaction(async tx => {
+          await tx.applyBulkEdgeOps({
+            deleteEdges: toDelete.map(e => ({ from_id: e.from_id, kind: "link", anchor_key: e.anchor_key, to_id: e.to_id })),
+          });
+        });
+        for (const w of waiters) {
+          const atom = (await kernel.get(w.id))!;
+          await kernel.transaction(async tx => {
+            await syncAtomEdgesOnSave(tx, w.asker, atom, {
+              prevDoc: atom.doc,
+              prevType: atom.type,
+              forceLinkSync: true,
+            });
+          });
+        }
+
+        const afterSave = await collectOutcomes();
+        expect(afterWake).toEqual(afterSave);
+      } finally {
+        await rig.cleanup();
+      }
     }
   });
 

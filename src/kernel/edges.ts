@@ -15,6 +15,8 @@ export const WAKE_RUNNING_ID = "/running";
 export const WAKE_AGAIN_ID = "/again";
 /** GR2 (d3b): default number of `atom_link_pending` rows processed per key per wake slice. */
 export const WAKE_SLICE_LIMIT = 20;
+/** GR2 (d3b): maximum UTF-8 text size parsed per wake slice (always processes at least one note). */
+export const WAKE_TEXT_BYTES_MAX = 256 * 1024;
 
 /**
  * GR2 (d3b): returns folded wake keys for an atom name (plus stripped `.md` base when applicable).

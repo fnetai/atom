@@ -381,4 +381,11 @@ export async function copySubtreeEdges(
   });
 
   await tx.applyBulkEdgeOps({ insertEdges, insertPending });
+
+  const wakeKeys = new Set<string>();
+  for (const a of copiedAtoms) {
+    if (!eligibleCopied.has(a.id)) continue;
+    for (const k of wakeKeysOfName(a.name)) wakeKeys.add(k);
+  }
+  if (wakeKeys.size > 0) await tx.enqueueLinkWakes([...wakeKeys]);
 }

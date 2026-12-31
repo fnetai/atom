@@ -741,7 +741,7 @@ interface PgWriteState {
   by: Maker | null;
   committedPaths: string[];
   typesTouched: boolean;
-  linkWakeEnqueued: boolean;
+  linkWakeKeys: string[];
   textOps: Id[];
   bodyOps: Id[];
   /** SM8b (Format 19): atom ids to enqueue into `vec_queue` at commit (only populated when `vecModelActive` is true). */
@@ -984,7 +984,7 @@ export class PostgresKernel implements Kernel {
   readonly #als = new AsyncLocalStorage<PgTxContext>();
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
   readonly #onTypeChange = new Set<() => void>();
-  readonly #onLinkWake = new Set<() => void>();
+  readonly #onLinkWake = new Set<(keys: readonly string[]) => void>();
 
   #closed = false;
   #closing = false;
@@ -1344,7 +1344,7 @@ export class PostgresKernel implements Kernel {
     };
   }
 
-  onLinkWake(listener: () => void): () => void {
+  onLinkWake(listener: (keys: readonly string[]) => void): () => void {
     this.#onLinkWake.add(listener);
     return () => {
       this.#onLinkWake.delete(listener);
@@ -1603,16 +1603,16 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#textAuthorsByIdsPg(pg, ids));
   }
 
-  hasLinkWake(): Promise<boolean> {
-    return this.#readOp(undefined, pg => this.#hasLinkWakePg(pg));
+  hasLinkWake(skipKeys?: ReadonlySet<string>): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#hasLinkWakePg(pg, skipKeys));
   }
 
-  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<Id[]> {
+  pendingLinksForKey(key: string, afterFromId: string, limit: number): Promise<{ from_id: Id; doc_bytes: number }[]> {
     return this.#readOp(undefined, pg => this.#pendingLinksForKeyPg(pg, key, afterFromId, limit));
   }
 
-  linkWakeCursor(afterKey: string): Promise<{ key: string; after_from_id: string } | null> {
-    return this.#readOp(undefined, pg => this.#linkWakeCursorPg(pg, afterKey));
+  linkWakeCursor(afterKey: string, skipKeys?: ReadonlySet<string>): Promise<{ key: string; after_from_id: string } | null> {
+    return this.#readOp(undefined, pg => this.#linkWakeCursorPg(pg, afterKey, skipKeys));
   }
 
   applyEdgeDiff(diff: EdgeDiff): Promise<void> {
@@ -2363,7 +2363,7 @@ export class PostgresKernel implements Kernel {
   async #writeOpInside<T>(pg: TransactionSQL, ws: PgWriteState, fn: (pg: TransactionSQL, ws: PgWriteState) => Promise<T>): Promise<T> {
     const savedLen = ws.committedPaths.length;
     const savedTypesTouched = ws.typesTouched;
-    const savedLinkWakeEnqueued = ws.linkWakeEnqueued;
+    const savedLinkWakeLen = ws.linkWakeKeys.length;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
@@ -2387,7 +2387,7 @@ export class PostgresKernel implements Kernel {
     } catch (error) {
       ws.committedPaths.length = savedLen;
       ws.typesTouched = savedTypesTouched;
-      ws.linkWakeEnqueued = savedLinkWakeEnqueued;
+      ws.linkWakeKeys.length = savedLinkWakeLen;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
@@ -2530,7 +2530,7 @@ export class PostgresKernel implements Kernel {
       let savedBy: Maker | null = null;
       let savedLen = 0;
       let savedTypesTouched = false;
-      let savedLinkWakeEnqueued = false;
+      let savedLinkWakeLen = 0;
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
@@ -2549,7 +2549,7 @@ export class PostgresKernel implements Kernel {
         savedBy = ws.by;
         savedLen = ws.committedPaths.length;
         savedTypesTouched = ws.typesTouched;
-        savedLinkWakeEnqueued = ws.linkWakeEnqueued;
+        savedLinkWakeLen = ws.linkWakeKeys.length;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
@@ -2599,7 +2599,7 @@ export class PostgresKernel implements Kernel {
           if (savedCaptured && this.#isCtxActive(outer)) {
             ws.committedPaths.length = savedLen;
             ws.typesTouched = savedTypesTouched;
-            ws.linkWakeEnqueued = savedLinkWakeEnqueued;
+            ws.linkWakeKeys.length = savedLinkWakeLen;
             ws.textOps.length = savedTextLen;
             ws.bodyOps.length = savedBodyLen;
             ws.vecOps.length = savedVecLen;
@@ -2629,7 +2629,7 @@ export class PostgresKernel implements Kernel {
       by: saidBy,
       committedPaths: [],
       typesTouched: false,
-      linkWakeEnqueued: false,
+      linkWakeKeys: [],
       textOps: [],
       bodyOps: [],
       vecOps: [],
@@ -2802,10 +2802,11 @@ export class PostgresKernel implements Kernel {
         }
       }
     }
-    if (ws.linkWakeEnqueued && this.#onLinkWake.size > 0) {
+    if (ws.linkWakeKeys.length > 0 && this.#onLinkWake.size > 0) {
+      const keys = ws.linkWakeKeys;
       for (const listener of this.#onLinkWake) {
         try {
-          listener();
+          listener(keys);
         } catch {
           // Post-commit listeners must never turn a committed write into a failure.
         }
@@ -2873,9 +2874,9 @@ export class PostgresKernel implements Kernel {
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit)),
       textAuthorsByIds: ids => this.#readOp(ctx, pg => this.#textAuthorsByIdsPg(pg, ids)),
-      hasLinkWake: () => this.#readOp(ctx, pg => this.#hasLinkWakePg(pg)),
+      hasLinkWake: skipKeys => this.#readOp(ctx, pg => this.#hasLinkWakePg(pg, skipKeys)),
       pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, pg => this.#pendingLinksForKeyPg(pg, key, afterFromId, limit)),
-      linkWakeCursor: afterKey => this.#readOp(ctx, pg => this.#linkWakeCursorPg(pg, afterKey)),
+      linkWakeCursor: (afterKey, skipKeys) => this.#readOp(ctx, pg => this.#linkWakeCursorPg(pg, afterKey, skipKeys)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
@@ -2951,9 +2952,9 @@ export class PostgresKernel implements Kernel {
       atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit)),
       childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit)),
       textAuthorsByIds: ids => this.#readOp(ctx, pg => this.#textAuthorsByIdsPg(pg, ids)),
-      hasLinkWake: () => this.#readOp(ctx, pg => this.#hasLinkWakePg(pg)),
+      hasLinkWake: skipKeys => this.#readOp(ctx, pg => this.#hasLinkWakePg(pg, skipKeys)),
       pendingLinksForKey: (key, afterFromId, limit) => this.#readOp(ctx, pg => this.#pendingLinksForKeyPg(pg, key, afterFromId, limit)),
-      linkWakeCursor: afterKey => this.#readOp(ctx, pg => this.#linkWakeCursorPg(pg, afterKey)),
+      linkWakeCursor: (afterKey, skipKeys) => this.#readOp(ctx, pg => this.#linkWakeCursorPg(pg, afterKey, skipKeys)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
@@ -5014,30 +5015,75 @@ export class PostgresKernel implements Kernel {
     return out;
   }
 
-  async #hasLinkWakePg(pg: TransactionSQL): Promise<boolean> {
-    const [row] = await pg<{ one: number }[]>`SELECT 1 AS one FROM link_wake WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C" LIMIT 1`;
+  async #hasLinkWakePg(pg: TransactionSQL, skipKeys?: ReadonlySet<string>): Promise<boolean> {
+    if (skipKeys === undefined || skipKeys.size === 0) {
+      const [row] = await pg<{ one: number }[]>`SELECT 1 AS one FROM link_wake WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C" LIMIT 1`;
+      return row !== undefined;
+    }
+    const skip = [...skipKeys];
+    const [row] = await pg<{ one: number }[]>`
+      SELECT 1 AS one
+      FROM link_wake
+      WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        AND NOT EXISTS (
+          SELECT 1 FROM UNNEST(${pg.array(skip, "TEXT")}::text[]) AS s(key) WHERE s.key COLLATE "C" = link_wake.key
+        )
+      LIMIT 1
+    `;
     return row !== undefined;
   }
 
-  async #pendingLinksForKeyPg(pg: TransactionSQL, key: string, afterFromId: string, limit: number): Promise<Id[]> {
+  async #pendingLinksForKeyPg(
+    pg: TransactionSQL,
+    key: string,
+    afterFromId: string,
+    limit: number,
+  ): Promise<{ from_id: Id; doc_bytes: number }[]> {
     if (limit <= 0) return [];
-    const rows = await pg<{ from_id: string }[]>`
-      SELECT from_id
-      FROM atom_link_pending
-      WHERE key = ${key}::text COLLATE "C"
-        AND from_id > ${afterFromId}::text COLLATE "C"
-      ORDER BY from_id ASC
+    return await pg<{ from_id: string; doc_bytes: number }[]>`
+      SELECT p.from_id, COALESCE(octet_length(a.doc), 0)::int AS doc_bytes
+      FROM atom_link_pending p
+      LEFT JOIN atom a ON a.id = p.from_id
+      WHERE p.key = ${key}::text COLLATE "C"
+        AND p.from_id > ${afterFromId}::text COLLATE "C"
+      ORDER BY p.from_id ASC
       LIMIT ${limit}
     `;
-    return rows.map(r => r.from_id);
   }
 
-  async #linkWakeCursorPg(pg: TransactionSQL, afterKey: string): Promise<{ key: string; after_from_id: string } | null> {
+  async #linkWakeCursorPg(
+    pg: TransactionSQL,
+    afterKey: string,
+    skipKeys?: ReadonlySet<string>,
+  ): Promise<{ key: string; after_from_id: string } | null> {
+    if (skipKeys === undefined || skipKeys.size === 0) {
+      const [next] = await pg<{ key: string; after_from_id: string }[]>`
+        SELECT key, after_from_id
+        FROM link_wake
+        WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+          AND key > ${afterKey}::text COLLATE "C"
+        ORDER BY key ASC
+        LIMIT 1
+      `;
+      if (next !== undefined) return next;
+      const [first] = await pg<{ key: string; after_from_id: string }[]>`
+        SELECT key, after_from_id
+        FROM link_wake
+        WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        ORDER BY key ASC
+        LIMIT 1
+      `;
+      return first ?? null;
+    }
+    const skip = [...skipKeys];
     const [next] = await pg<{ key: string; after_from_id: string }[]>`
       SELECT key, after_from_id
       FROM link_wake
       WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
         AND key > ${afterKey}::text COLLATE "C"
+        AND NOT EXISTS (
+          SELECT 1 FROM UNNEST(${pg.array(skip, "TEXT")}::text[]) AS s(key) WHERE s.key COLLATE "C" = link_wake.key
+        )
       ORDER BY key ASC
       LIMIT 1
     `;
@@ -5046,6 +5092,9 @@ export class PostgresKernel implements Kernel {
       SELECT key, after_from_id
       FROM link_wake
       WHERE atom_id = ${WAKE_RUNNING_ID}::text COLLATE "C"
+        AND NOT EXISTS (
+          SELECT 1 FROM UNNEST(${pg.array(skip, "TEXT")}::text[]) AS s(key) WHERE s.key COLLATE "C" = link_wake.key
+        )
       ORDER BY key ASC
       LIMIT 1
     `;
@@ -5069,7 +5118,7 @@ export class PostgresKernel implements Kernel {
       ON CONFLICT (key, atom_id) DO NOTHING
       RETURNING key
     `;
-    if (rows.length > 0) ws.linkWakeEnqueued = true;
+    for (const r of rows) ws.linkWakeKeys.push(r.key);
     return rows.length;
   }
 
