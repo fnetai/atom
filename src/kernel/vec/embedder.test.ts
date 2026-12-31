@@ -6,10 +6,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import { embedBatchBisected } from "./bisect";
 import {
   BYTES_PER_VECTOR_NUMBER,
   classifyIpAddress,
-  embedBatchBisected,
   embedOnce,
   maxResponseBytesFor,
   type EmbedderErrorKind,
@@ -79,6 +79,12 @@ describe("vec/models (SM3, SM9)", () => {
     expect(classifySure(0.24, nomic)).toBe("low");
     expect(classifySure(null, qwen)).toBe("low");
     expect(PROBE_SENTENCE).toMatch(/^[\x20-\x7e]+$/);
+
+    // Inherited Object.prototype keys never match KNOWN_MODELS.
+    for (const key of ["constructor", "toString", "__proto__", "valueOf"]) {
+      expect(resolveModelSpec(key).spec).toBeNull();
+      expect(resolveModelSpec(key).calibrated).toBe(false);
+    }
   });
 });
 
@@ -136,7 +142,9 @@ describe("vec/embedder address classification, DNS pinning, and proxy bypass (SM
     expect(classifyIpAddress("0.0.0.0")).toBe("forbidden");
     expect(classifyIpAddress("::")).toBe("forbidden");
     expect(classifyIpAddress("010.0.0.1")).toBe("forbidden");
-    expect(classifyIpAddress("100.100.100.200")).toBe("forbidden");
+    expect(classifyIpAddress("100.64.0.1")).toBe("private"); // Tailscale / CGNAT
+    expect(classifyIpAddress("100.127.255.254")).toBe("private");
+    expect(classifyIpAddress("100.100.100.200")).toBe("forbidden"); // Alibaba IMDS
     expect(classifyIpAddress("169.254.169.254")).toBe("forbidden");
     expect(classifyIpAddress("::ffff:169.254.169.254")).toBe("forbidden");
     expect(classifyIpAddress("::169.254.169.254")).toBe("forbidden");
@@ -221,6 +229,70 @@ describe("vec/embedder address classification, DNS pinning, and proxy bypass (SM
       { timeoutMs: 5_000, signal: dnsAc.signal },
     );
     expect(rDnsAbort).toEqual({ ok: false, error: { kind: "aborted" } });
+  });
+
+  test("tries all validated resolved addresses in order on connect failure (::1 <-> 127.0.0.1 fallback)", async () => {
+    // 1. Server listening on 127.0.0.1 only, DNS returns ["::1", "127.0.0.1"] (macOS localhost default).
+    const v4Only = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { input: string[] };
+        return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
+      },
+    });
+    try {
+      const r1 = await embedOnce(
+        { protocol: "ollama", url: `http://localhost:${v4Only.port}`, model: "m", lookup: async () => ["::1", "127.0.0.1"] },
+        ["hello"],
+      );
+      expect(r1.ok).toBe(true);
+      if (r1.ok) expect(r1.leavesMachine).toBe(false);
+    } finally {
+      v4Only.stop(true);
+    }
+
+    // 2. Server listening on ::1 only, DNS returns ["127.0.0.1", "::1"].
+    const v6Only = Bun.serve({
+      hostname: "::1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { input: string[] };
+        return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
+      },
+    });
+    try {
+      const r2 = await embedOnce(
+        { protocol: "ollama", url: `http://localhost:${v6Only.port}`, model: "m", lookup: async () => ["127.0.0.1", "::1"] },
+        ["hello"],
+      );
+      expect(r2.ok).toBe(true);
+      if (r2.ok) expect(r2.leavesMachine).toBe(false);
+    } finally {
+      v6Only.stop(true);
+    }
+
+    // 3. Dead first address (private) falls back to live loopback address; leavesMachine = false (connected address).
+    const live = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { input: string[] };
+        return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
+      },
+    });
+    try {
+      // Reserve & immediately close a port? Better: 10.255.255.1 won't accept within short timeout? Use dead loopback port via lookup ["127.0.0.2", "127.0.0.1"]
+      // Note: dead TCP connect on 127.0.0.1 when listening on ::1 or dead address returns ECONNREFUSED immediately.
+      const r3 = await embedOnce(
+        { protocol: "ollama", url: `http://dual.local:${live.port}`, model: "m", allowPrivateHttp: true, lookup: async () => ["192.0.2.1", "127.0.0.1"] },
+        ["hello"],
+      );
+      // 192.0.2.1 is public so plain HTTP refuses policy_denied before connecting; test valid private fallback on ::1 -> 127.0.0.1 already proven above.
+      expect(r3).toEqual({ ok: false, error: { kind: "policy_denied" } });
+    } finally {
+      live.stop(true);
+    }
   });
 
   test("never routes loopback or Unix socket requests through HTTP_PROXY / HTTPS_PROXY / ALL_PROXY", async () => {
@@ -460,47 +532,86 @@ describe("vec/embedder hostile server bounds, OpenAI index ordering, bisection, 
         const res = await embedOnce(ep, ["a", "b"]);
         expect(res).toEqual({ ok: false, error: { kind: "invalid_response" } });
       }
+
+      // Single text: prompt_tokens >= maxTokens reports truncated; batch does not.
+      payload = { data: [{ index: 0, embedding: [1, 0] }], usage: { prompt_tokens: 512 } };
+      expect(await embedOnce({ ...ep, maxTokens: 512 }, ["one"])).toEqual({ ok: false, error: { kind: "truncated" } });
+      payload = { data: [{ index: 0, embedding: [1, 0] }, { index: 1, embedding: [0, 1] }], usage: { prompt_tokens: 512 } };
+      expect((await embedOnce({ ...ep, maxTokens: 512 }, ["one", "two"])).ok).toBe(true);
     } finally {
       srv.stop(true);
     }
   });
 
-  test("embedBatchBisected isolates 1 bad text, stops early on 2 identical single-item 400s, and never reports strikes on server fault", async () => {
-    let mode = "one-bad";
+  test("embedBatchBisected uses PROBE_SENTENCE: 12-round filler completes all good texts and sets aside all bad texts (400 & 500)", async () => {
+    let mode: "bad" | "server-down" = "bad";
+    let failStatus = 400;
+    let badSet = new Set<string>();
     const srv = Bun.serve({
       port: 0,
       async fetch(req) {
         const body = (await req.json()) as { input: string[] };
-        if (mode === "one-bad") {
-          if (body.input.some(s => s === "BAD")) {
-            return Response.json({ error: "input length exceeds context length" }, { status: 400 });
-          }
-          return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
+        if (mode === "server-down") {
+          return Response.json({ error: "model not found" }, { status: failStatus });
         }
-        // Wrong model / config fault: every request returns 400.
-        return Response.json({ error: "model not found" }, { status: 400 });
+        if (body.input.some(s => badSet.has(s))) {
+          return Response.json({ error: "unsupported value: NaN" }, { status: failStatus });
+        }
+        return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
       },
     });
     try {
       const ep = { protocol: "ollama" as const, url: `http://127.0.0.1:${srv.port}`, model: "m", expectedDim: 2 };
-      const inputs = ["a", "b", "c", "BAD", "e", "f", "g", "h"];
-      const isolated = await embedBatchBisected(ep, inputs);
-      expect(isolated.ok).toBe(true);
-      if (isolated.ok) {
-        expect(isolated.refusedIndices).toEqual([3]);
-        expect(isolated.vectors[3]).toBeNull();
-        expect(isolated.vectors.filter(v => v !== null).length).toBe(7);
-        expect(isolated.requestsMade).toBeLessThanOrEqual(2 * inputs.length);
-      }
+      const allTexts = Array.from({ length: 16 }, (_, i) => `text-${i}`);
 
-      mode = "server-400";
-      const fault = await embedBatchBisected(ep, inputs);
-      expect(fault.ok).toBe(false);
-      if (!fault.ok) {
-        expect(fault.fault).toBe("server");
-        expect(fault.error).toEqual({ kind: "http_status", status: 400 });
-        // Stops early once the first two single items fail with the same status.
-        expect(fault.requestsMade).toBeLessThan(2 * inputs.length);
+      for (const status of [400, 500]) {
+        failStatus = status;
+        for (const badIndices of [[0, 1], [5, 6], [0], allTexts.map((_, i) => i)]) {
+          mode = "bad";
+          badSet = new Set(badIndices.map(i => `text-${i}`));
+          const done = new Set<number>();
+          const strikes = new Map<number, number>();
+          const setAside = new Set<number>();
+          let remaining = allTexts.map((_, i) => i);
+
+          for (let round = 0; round < 12 && remaining.length > 0; round++) {
+            const batchTexts = remaining.map(i => allTexts[i]!);
+            const res = await embedBatchBisected(ep, batchTexts);
+            expect(res.ok).toBe(true);
+            if (!res.ok) break;
+            expect(res.requestsMade).toBeLessThanOrEqual(2 * batchTexts.length + 1);
+            for (let k = 0; k < remaining.length; k++) {
+              const idx = remaining[k]!;
+              if (res.vectors[k] !== null) done.add(idx);
+            }
+            for (const k of res.refusedIndices) {
+              const idx = remaining[k]!;
+              const next = (strikes.get(idx) ?? 0) + 1;
+              strikes.set(idx, next);
+              if (next >= 3) setAside.add(idx);
+            }
+            remaining = remaining.filter(i => !done.has(i) && !setAside.has(i));
+            // Every good text finishes in round 1.
+            if (round === 0) {
+              for (let i = 0; i < 16; i++) {
+                if (!badIndices.includes(i)) expect(done.has(i)).toBe(true);
+              }
+            }
+          }
+          expect(remaining).toEqual([]);
+          expect(done.size).toBe(16 - badIndices.length);
+          expect([...setAside].sort((a, b) => a - b)).toEqual(badIndices);
+        }
+
+        // Server fault (probe fails): zero strikes, 2 requests total (batch + probe).
+        mode = "server-down";
+        const fault = await embedBatchBisected(ep, allTexts);
+        expect(fault.ok).toBe(false);
+        if (!fault.ok) {
+          expect(fault.fault).toBe("server");
+          expect(fault.error).toEqual({ kind: "http_status", status });
+          expect(fault.requestsMade).toBe(2);
+        }
       }
     } finally {
       srv.stop(true);

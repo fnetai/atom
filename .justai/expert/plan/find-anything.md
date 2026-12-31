@@ -299,7 +299,9 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   `store['vec_model']` holds `{ model_id, dim, quant, prefix_id, digest, probe_vec, sure_high,
   sure_mid, calibrated }`. Compare `probe_vec` by **cosine similarity** (`< 0.99` triggers rebuild,
   tolerating 1-bit GPU/Ollama rounding differences). Keys live in **Vault** or origin-bound `CL16`
-  `*_FILE` start settings.
+  `*_FILE` start settings. *(Settings note: with Ollama, cloud-tagged models are forwarded by the
+  local server to an outside service; Settings must query `/api/show` and check `remote_host` before
+  claiming a model stays on this machine.)*
 - **No lock across model calls:** embed first, then open one `kernel.reading` snapshot for words,
   catch-up, scan, live `content_hash`, permissions, and `related`.
 - **Two-road filter:** narrow road whenever caller's places hold `<= 20,000` atoms (counted as

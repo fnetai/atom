@@ -100,7 +100,11 @@ export interface ResolvedModel {
 export function resolveModelSpec(modelId: string): ResolvedModel {
   const trimmed = modelId.trim();
   const normalized = trimmed.endsWith(":latest") ? trimmed.slice(0, -":latest".length) : trimmed;
-  const spec = KNOWN_MODELS[trimmed] ?? KNOWN_MODELS[normalized] ?? null;
+  const spec = Object.hasOwn(KNOWN_MODELS, trimmed)
+    ? KNOWN_MODELS[trimmed]!
+    : Object.hasOwn(KNOWN_MODELS, normalized)
+      ? KNOWN_MODELS[normalized]!
+      : null;
   if (spec === null) {
     return {
       spec: null,
