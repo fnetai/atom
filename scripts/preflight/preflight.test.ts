@@ -10,6 +10,7 @@ import {
   defaultImageTag,
   encodePowerShellCommand,
   extractPreflightJson,
+  firstErrorOf,
   formatDuration,
   formatFailedSummaryLines,
   formatNearLimitSummaryLines,
@@ -847,19 +848,34 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     // Real missing file wrapper fails closed.
     expect(tryReadJunitFailedTests(join(tmpdir(), "definitely-missing-junit-12345.xml")).ok).toBe(false);
 
-    // Sanitizer strips control chars, backticks, mentions, HTML brackets, and bounds entries.
+    // Sanitizer strips control/bidi/zero-width chars, backticks, mentions, HTML brackets, caps by code point at 200 (never splitting surrogate pairs), and bounds entries.
+    const longErr = `boom\`\n@team <x>\x07\u009b\u202e\u2066\u200b\ufeff${"a".repeat(250)}`;
+    const emojiEdge = `${"a".repeat(198)}😀${"b".repeat(5)}`;
     const san = sanitizeUnsteadyReport({
       os: "linux",
       entries: [
-        { file: "src/a.test.ts\n", tests: ["bad\x07`@<title>", "bad\x07`@<title>"] },
-        { file: "src/b.test.ts", tests: ["t2"] },
-        { file: "src/c.test.ts", tests: ["t3"] },
+        { file: "src/a.test.ts\n", tests: ["bad\x07`@<title>", "bad\x07`@<title>"], error: longErr },
+        { file: "src/b.test.ts", tests: ["t2"], error: emojiEdge },
+        { file: "src/c.test.ts", tests: ["t3"], error: "   \n\x07  " },
         { file: "src/d.test.ts", tests: ["t4"] },
       ],
     });
     expect(san.entries.length).toBe(3);
     expect(san.entries[0]!.file).toBe("src/a.test.ts");
     expect(san.entries[0]!.tests).toEqual(["bad title"]);
+    expect(san.entries[0]!.error).toBeDefined();
+    expect([...san.entries[0]!.error!].length).toBe(200);
+    expect(san.entries[0]!.error).toMatch(/^boom team x a+…$/);
+    expect(san.entries[0]!.error).not.toContain("`");
+    expect(san.entries[0]!.error).not.toContain("@");
+    expect(san.entries[0]!.error).not.toContain("<");
+    expect(san.entries[0]!.error).not.toContain(">");
+    expect(san.entries[0]!.error).not.toContain("\u009b");
+    expect(san.entries[0]!.error).not.toContain("\u202e");
+    expect(san.entries[0]!.error).not.toContain("\u200b");
+    expect(san.entries[1]!.error).toBe(`${"a".repeat(198)}😀…`);
+    expect(san.entries[1]!.error!.isWellFormed()).toBe(true);
+    expect(san.entries[2]!.error).toBeUndefined();
 
     // Real Bun child runs: normal failure -> retryable, SIGKILL crash -> refused, top-level throw -> refused.
     const dir = mkdtempSync(join(tmpdir(), "atom-unsteady-real-"));
@@ -877,6 +893,42 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
         return canRetryFailedUnit(proc.exitCode, tryReadJunitFailedTests(xml), combined, parseBunTestOutput(combined).fail, dir);
       };
       const normal = runCase("normal", 'import { expect, test } from "bun:test"; test("bad", () => expect(1).toBe(2));\n');
+      // Real Bun child output fed through parseFailedTests -> firstErrorOf: right file only, placeholder ignored, missing file -> undefined.
+      const twoFiles = ["a.test.ts", "b.test.ts"];
+      writeFileSync(
+        join(dir, "a.test.ts"),
+        `import { test } from "bun:test";\ntest("alpha fails", () => { throw new Error("alpha boom"); });\n`,
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "b.test.ts"),
+        `import { test } from "bun:test";\ntest("beta fails", () => { throw new Error("beta boom"); });\n`,
+        "utf8",
+      );
+      const multiProc = Bun.spawnSync(["bun", "test", ...twoFiles], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const multiOut = `${new TextDecoder().decode(multiProc.stdout)}\n${new TextDecoder().decode(multiProc.stderr)}`;
+      const multiParsed = parseFailedTests(multiOut);
+      const aErr = firstErrorOf(multiParsed, "a.test.ts");
+      const bErr = firstErrorOf(multiParsed, "b.test.ts");
+      expect(aErr).toContain("alpha boom");
+      expect(aErr).not.toContain("beta boom");
+      expect(bErr).toContain("beta boom");
+      expect(bErr).not.toContain("alpha boom");
+      expect(firstErrorOf(multiParsed, "missing.test.ts")).toBeUndefined();
+      expect(
+        firstErrorOf(
+          [
+            { file: "a.test.ts", title: "no-err", error: "(no error line captured)" },
+            { file: "b.test.ts", title: "other", error: "Expected: 9" },
+          ],
+          "a.test.ts",
+        ),
+      ).toBeUndefined();
+
       expect(normal.ok).toBe(true);
       if (normal.ok) expect(normal.failed).toEqual([{ file: "normal.test.ts", title: "bad", kind: "failure", unhandled: false }]);
       expect(runCase("crash", 'process.kill(process.pid, "SIGKILL");\n').ok).toBe(false);

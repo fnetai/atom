@@ -272,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           JQ_FILTER='
-            def clean($n): gsub("[\u0000-\u001f\u007f`@<>]"; " ") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | .[0:$n];
+            def clean($n): gsub("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff`@<>]"; " ") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | .[0:$n];
             def safe_path: type == "string" and length > 0 and (startswith("/") | not) and (startswith("-") | not) and (test("^[A-Za-z]:") | not) and (split("/") | index("..") == null);
             select(type == "object" and (.entries | type == "array"))
             | .os as $os
@@ -281,7 +281,9 @@ jobs:
             | select(type == "object" and (.file | type == "string") and (.file | gsub("\\\\"; "/") | safe_path) and (.tests | type == "array"))
             | (if (.format | type == "number") and (.format | floor == .) and .format >= 0 and .format <= 10000 then " (format \(.format))" else "" end) as $fmt
             | ([.tests[] | select(type == "string") | clean(200) | select(length > 0)][:20] | join("; ") | if length > 0 then . else "(unknown test)" end) as $tests
-            | "- \($os) — \(.file | gsub("\\\\"; "/") | clean(200))\($fmt): \($tests)"
+            | (if (.error | type) == "string" then (.error | clean(200)) else "" end) as $err
+            | (if ($err | length) > 0 then " — \($err)" else "" end) as $err_suffix
+            | "- \($os) — \(.file | gsub("\\\\"; "/") | clean(200))\($fmt): \($tests)\($err_suffix)"
           '
           LINES="$(
             if [ -d "${UNSTEADY_DIR}" ]; then
