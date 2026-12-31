@@ -26,8 +26,12 @@ function makeQuery(dim: number, seed: number): { values: Int8Array; scale: numbe
 }
 
 describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
-  test("0 rows allocates 0 segments; rejects foreign gen or dim", () => {
-    const idx = new VectorIndex({ gen: 3, dim: 8, segmentRows: 16 });
+  test("fresh index starts loading; 0 rows allocates 0 segments; rejects foreign gen or dim", () => {
+    const fresh = new VectorIndex({ gen: 3, dim: 8, segmentRows: 16 });
+    expect(fresh.state).toBe("loading");
+    expect(fresh.search(makeQuery(8, 1).values, 1, 5)).toEqual({ ok: false, state: "loading" });
+
+    const idx = new VectorIndex({ gen: 3, dim: 8, segmentRows: 16, initialState: "ready" });
     expect(idx.stats().segments).toBe(0);
     expect(idx.stats().byteSize).toBe(0);
 
@@ -41,8 +45,8 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     const scanner = createVecScanner();
     try {
       const dim = 64;
-      const idxNative = new VectorIndex({ gen: 1, dim, segmentRows: 16, scan: scanner.scan });
-      const idxTs = new VectorIndex({ gen: 1, dim, segmentRows: 16, scan: vecScanTs });
+      const idxNative = new VectorIndex({ gen: 1, dim, segmentRows: 16, initialState: "ready", scan: scanner.scan });
+      const idxTs = new VectorIndex({ gen: 1, dim, segmentRows: 16, initialState: "ready", scan: vecScanTs });
 
       for (let i = 0; i < 60; i++) {
         const atomId = `atom-${String(i).padStart(3, "0")}`;
@@ -80,8 +84,8 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
   test("final tie-break order is deterministic across insertion order: score DESC, atomId ASC, chunkIdx ASC", () => {
     const dim = 4;
     const sameVec = new Int8Array([10, 0, 0, 0]);
-    const idxA = new VectorIndex({ gen: 1, dim, segmentRows: 2 });
-    const idxB = new VectorIndex({ gen: 1, dim, segmentRows: 2 });
+    const idxA = new VectorIndex({ gen: 1, dim, segmentRows: 2, initialState: "ready" });
+    const idxB = new VectorIndex({ gen: 1, dim, segmentRows: 2, initialState: "ready" });
 
     idxA.upsertAtom("zeta", 1, 1, [{ chunkIdx: 1, kind: "passage", values: sameVec, scale: 1 }, { chunkIdx: 0, kind: "passage", values: sameVec, scale: 1 }]);
     idxA.upsertAtom("alpha", 1, 2, [{ chunkIdx: 0, kind: "passage", values: sameVec, scale: 1 }]);
@@ -100,7 +104,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
   });
 
   test("monotonic per-atom seq ignores stale upserts/removals and keeps seq after removal", () => {
-    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
     expect(idx.upsertAtom("a1", 1, 10, [makeEntry(4, 1)])).toEqual({ ok: true, applied: true });
     expect(idx.upsertAtom("a1", 1, 10, [makeEntry(4, 2)])).toEqual({ ok: true, applied: false });
     expect(idx.upsertAtom("a1", 1, 9, [makeEntry(4, 3)])).toEqual({ ok: true, applied: false });
@@ -117,7 +121,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
   });
 
   test("non-whole index (loading, behind, oom, off) never answers partial results", () => {
-    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 4 });
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 4, initialState: "ready" });
     idx.upsertAtom("a1", 1, 1, [makeEntry(4, 1)]);
     const q = makeQuery(4, 1);
 
@@ -139,6 +143,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
       gen: 1,
       dim: 4,
       segmentRows: 2,
+      initialState: "ready",
       yieldEverySegments: 1,
       yieldFn: async () => {
         if (!yieldedOnce) {
@@ -182,7 +187,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
   });
 
   test("compacts one segment at a time when dead > 1,000 and > 20%, and drops empty segments", () => {
-    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 2_000 });
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 2_000, initialState: "ready" });
     for (let i = 0; i < 1_500; i++) idx.upsertAtom(`a${i}`, 1, i + 1, [makeEntry(4, i + 1)]);
     expect(idx.stats().segments).toBe(1);
     expect(idx.compactOneSegment()).toBe(false);
@@ -206,7 +211,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
   });
 
   test("catchUp handles incremental updates, deletions, and vec_floor reload trigger", async () => {
-    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
     const rows = new Map<string, readonly VectorEntryInput[]>([
       ["a1", [makeEntry(4, 1)]],
       ["a2", [makeEntry(4, 2)]],
@@ -229,13 +234,13 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     };
 
     const r1 = await idx.catchUp(source);
-    expect(r1).toEqual({ ok: true, applied: 2, lastSeq: 2, hasMore: false });
+    expect(r1).toEqual({ ok: true, applied: 2, skipped: 0, lastSeq: 2, hasMore: false });
     expect(idx.stats().liveSlots).toBe(2);
 
     changes = [{ atomId: "a1", seq: 3, gen: 1, rows: 0 }];
     curSeq = 3;
     const r2 = await idx.catchUp(source);
-    expect(r2).toEqual({ ok: true, applied: 1, lastSeq: 3, hasMore: false });
+    expect(r2).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 3, hasMore: false });
     expect(idx.stats().liveSlots).toBe(1);
 
     // Behind vec_floor triggers reload_required and moves state to "behind".
@@ -246,17 +251,29 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(idx.search(makeQuery(4, 1).values, 1, 5)).toEqual({ ok: false, state: "behind" });
   });
 
-  test("maxBytes OOM latches state cleanly without crash; clear() frees everything (SM12)", () => {
-    const idx = new VectorIndex({ gen: 1, dim: 16, segmentRows: 16, maxBytes: 500 });
-    const res = idx.upsertAtom("a1", 1, 1, [makeEntry(16, 1)]);
+  test("maxBytes OOM drops all memory immediately and records oomWantedBytes (SM12)", () => {
+    const idx = new VectorIndex({ gen: 1, dim: 16, segmentRows: 16, maxBytes: 1_500, initialState: "ready" });
+    expect(idx.upsertAtom("a1", 1, 1, [makeEntry(16, 1)]).ok).toBe(true);
+    expect(idx.stats().byteSize).toBeGreaterThan(0);
+
+    // Force OOM with a huge atom requiring a second segment beyond maxBytes.
+    const big = Array.from({ length: 18 }, (_, i) => makeEntry(16, i + 10, i));
+    const res = idx.upsertAtom("a2", 1, 2, big);
     expect(res).toEqual({ ok: false, reason: "oom" });
     expect(idx.state).toBe("oom");
+    expect(idx.stats().segments).toBe(0);
+    expect(idx.stats().liveSlots).toBe(0);
+    expect(idx.stats().internedAtoms).toBe(0);
+    expect(idx.stats().byteSize).toBe(0);
+    expect(idx.stats().oomWantedBytes).toBeGreaterThan(1_500);
     expect(idx.search(makeQuery(16, 1).values, 1, 5)).toEqual({ ok: false, state: "oom" });
+    expect(() => idx.beginLoad(0)).toThrow(/OOM/);
 
     idx.clear();
     expect(idx.state).toBe("off");
     expect(idx.stats().segments).toBe(0);
     expect(idx.stats().byteSize).toBe(0);
+    expect(idx.stats().oomWantedBytes).toBeNull();
   });
 
   test("single-segment > k exact-score ties are deterministic across reversed insertion orders", () => {
@@ -266,8 +283,8 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     const q = new Int8Array([10, 0, 0, 0]);
 
     // Case 1: 4 tied rows in a single segment with k = 2, reversed order.
-    const idxA = new VectorIndex({ gen: 1, dim, segmentRows: 16 });
-    const idxB = new VectorIndex({ gen: 1, dim, segmentRows: 16 });
+    const idxA = new VectorIndex({ gen: 1, dim, segmentRows: 16, initialState: "ready" });
+    const idxB = new VectorIndex({ gen: 1, dim, segmentRows: 16, initialState: "ready" });
     for (const [i, id] of ["delta", "gamma", "beta", "alpha"].entries()) {
       idxA.upsertAtom(id, 1, i + 1, [{ chunkIdx: 0, kind: "passage", values: tied, scale: 1 }]);
     }
@@ -308,6 +325,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
         gen: 1,
         dim: 4,
         segmentRows: 2,
+        initialState: "ready",
         yieldEverySegments: 1,
         yieldFn: async () => {
           if (!didYield) {
@@ -332,9 +350,12 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
       const res = await scanP;
       expect(res.ok).toBe(false);
       if (!res.ok) {
-        if (action === "clear") expect(res.state).toBe("off");
-        else if (action === "clear-and-ready") expect(res.state).toBe("loading");
-        else expect(res.state).toBe(action);
+        expect("state" in res).toBe(true);
+        if ("state" in res) {
+          if (action === "clear") expect(res.state).toBe("off");
+          else if (action === "clear-and-ready") expect(res.state).toBe("loading");
+          else expect(res.state).toBe(action);
+        }
       }
     }
   });
@@ -348,6 +369,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
       gen: 1,
       dim: 4,
       segmentRows: 2,
+      initialState: "ready",
       yieldEverySegments: 1,
       yieldFn: async () => {
         if (yieldIdx++ === 0) {
@@ -391,12 +413,13 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     }
   });
 
-  test("catchUp sorts by seq, stops before failed/missing rows, and respects clear() during readAtomRows", async () => {
-    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+  test("catchUp sorts by seq, skips bad rows without wedging, stops on missing_rows, and respects clear()", async () => {
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
     idx.upsertAtom("keep", 1, 1, [makeEntry(4, 1)]);
 
-    // 1. dim_mismatch mid-batch must NOT advance lastSeq past the failing row (even if out of order).
-    const rDim = await idx.catchUp({
+    // 1. Poisoned row (dim_mismatch / scale 0) is tombstoned with seq kept, counted in skippedAtoms,
+    //    and catch-up continues cleanly past it to apply later rows.
+    const rBad = await idx.catchUp({
       currentSeq: () => 5,
       floor: () => 0,
       readStateSince: () => [
@@ -411,29 +434,31 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
           ["later", [makeEntry(4, 5)]],
         ]),
     });
-    expect(rDim).toEqual({ ok: false, reason: "dim_mismatch", lastSeq: 2, floor: 0 });
-    expect(idx.lastSeq).toBe(2);
+    expect(rBad).toEqual({ ok: true, applied: 2, skipped: 1, lastSeq: 5, hasMore: false });
+    expect(idx.lastSeq).toBe(5);
+    expect(idx.stats().skippedAtoms).toBe(1);
+    expect(idx.stats().liveSlots).toBe(3); // keep, good, later
 
-    // 2. Partial readAtomRows omitting an atom returns missing_rows without deleting or advancing lastSeq.
+    // 2. Partial readAtomRows omitting an atom stops with missing_rows without deleting or advancing lastSeq.
     const rMiss = await idx.catchUp({
-      currentSeq: () => 4,
+      currentSeq: () => 7,
       floor: () => 0,
-      readStateSince: () => [{ atomId: "keep", seq: 4, gen: 1, rows: 1 }],
+      readStateSince: () => [{ atomId: "keep", seq: 7, gen: 1, rows: 1 }],
       readAtomRows: () => new Map<string, readonly VectorEntryInput[]>(),
     });
-    expect(rMiss).toEqual({ ok: false, reason: "missing_rows", lastSeq: 2, floor: 0 });
-    expect(idx.stats().liveSlots).toBe(2);
-    expect(idx.lastSeq).toBe(2);
+    expect(rMiss).toEqual({ ok: false, reason: "missing_rows", lastSeq: 5, floor: 0 });
+    expect(idx.stats().liveSlots).toBe(3);
+    expect(idx.lastSeq).toBe(5);
 
     // 3. readStateSince returning fewer rows than currentSeq reports hasMore: true; [] keeps "behind".
     idx.setState("behind");
     const rShort = await idx.catchUp({
       currentSeq: () => 10,
       floor: () => 0,
-      readStateSince: () => [{ atomId: "a3", seq: 3, gen: 1, rows: 1 }],
-      readAtomRows: () => new Map([["a3", [makeEntry(4, 3)]]]),
+      readStateSince: () => [{ atomId: "a3", seq: 6, gen: 1, rows: 1 }],
+      readAtomRows: () => new Map([["a3", [makeEntry(4, 6)]]]),
     });
-    expect(rShort).toEqual({ ok: true, applied: 1, lastSeq: 3, hasMore: true });
+    expect(rShort).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 6, hasMore: true });
     expect(idx.state).toBe("behind");
 
     const rEmpty = await idx.catchUp({
@@ -442,17 +467,17 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
       readStateSince: () => [],
       readAtomRows: () => new Map(),
     });
-    expect(rEmpty).toEqual({ ok: true, applied: 0, lastSeq: 3, hasMore: false });
+    expect(rEmpty).toEqual({ ok: true, applied: 0, skipped: 0, lastSeq: 6, hasMore: false });
     expect(idx.state).toBe("behind");
 
     // 4. clear() during readAtomRows returns off without restoring lastSeq.
     const rClear = await idx.catchUp({
       currentSeq: () => 10,
       floor: () => 0,
-      readStateSince: () => [{ atomId: "a4", seq: 4, gen: 1, rows: 1 }],
+      readStateSince: () => [{ atomId: "a4", seq: 7, gen: 1, rows: 1 }],
       readAtomRows: async () => {
         idx.clear();
-        return new Map([["a4", [makeEntry(4, 4)]]]);
+        return new Map([["a4", [makeEntry(4, 7)]]]);
       },
     });
     expect(rClear).toEqual({ ok: false, reason: "off", lastSeq: 0, floor: 0 });
@@ -461,7 +486,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
   });
 
   test("catchUp returns oom cleanly without advancing lastSeq past the failing row", async () => {
-    const idx = new VectorIndex({ gen: 1, dim: 16, segmentRows: 16, maxBytes: 500 });
+    const idx = new VectorIndex({ gen: 1, dim: 16, segmentRows: 16, maxBytes: 500, initialState: "ready" });
     const rOom = await idx.catchUp({
       currentSeq: () => 2,
       floor: () => 0,
@@ -471,13 +496,185 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(rOom).toEqual({ ok: false, reason: "oom", lastSeq: 0, floor: 0 });
     expect(idx.state).toBe("oom");
     expect(idx.lastSeq).toBe(0);
+    expect(idx.stats().byteSize).toBe(0);
+    expect(idx.stats().oomWantedBytes).toBeGreaterThan(500);
     // removeAtom also refuses while latched in oom.
     expect(idx.removeAtom("a2", 2)).toBe(false);
   });
 
+  test("direct upsertAtom/removeAtom never advance lastSeq past another replica's change", async () => {
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    idx.beginLoad(1);
+    idx.upsertAtom("a1", 1, 1, [makeEntry(4, 1)]);
+    expect(idx.finishLoad()).toBe(true);
+    expect(idx.lastSeq).toBe(1);
+    expect(idx.state).toBe("behind");
+
+    // Local direct write at seq 3 must NOT jump #lastSeq past replica's seq 2.
+    expect(idx.upsertAtom("local", 1, 3, [makeEntry(4, 3)]).ok).toBe(true);
+    expect(idx.lastSeq).toBe(1);
+
+    const seenAfter: number[] = [];
+    const res = await idx.catchUp({
+      currentSeq: () => 3,
+      floor: () => 0,
+      readStateSince: after => {
+        seenAfter.push(after);
+        return [
+          { atomId: "remote", seq: 2, gen: 1, rows: 1 },
+          { atomId: "local", seq: 3, gen: 1, rows: 1 },
+        ].filter(c => c.seq > after);
+      },
+      readAtomRows: ids => {
+        const m = new Map<string, readonly VectorEntryInput[]>();
+        for (const id of ids) m.set(id, [makeEntry(4, id === "remote" ? 2 : 3)]);
+        return m;
+      },
+    });
+    expect(seenAfter).toEqual([1]);
+    expect(res).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 3, hasMore: false });
+    expect(idx.state).toBe("ready");
+    expect(idx.stats().liveSlots).toBe(3);
+  });
+
+  test("beginLoad/finishLoad preserves concurrent rewrite, delete of loaded atom, and delete of unloaded atom", async () => {
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    // Snapshot startSeq = 10 BEFORE reading first slice.
+    idx.beginLoad(10);
+    expect(idx.state).toBe("loading");
+
+    // Slice 1 loads "a" (old seq 5) and "b" (seq 6).
+    // catchUp must refuse while still in "loading".
+    expect(
+      await idx.catchUp({
+        currentSeq: () => 10,
+        floor: () => 0,
+        readStateSince: () => [],
+        readAtomRows: () => new Map(),
+      }),
+    ).toEqual({ ok: false, reason: "loading", lastSeq: 0, floor: 0 });
+    idx.upsertAtom("a", 1, 5, [makeEntry(4, 5)]);
+    idx.upsertAtom("b", 1, 6, [makeEntry(4, 6)]);
+
+    // Slice 2 loads "z" (seq 120, newer than startSeq) and "c" (old seq 7, deleted later in catchUp).
+    idx.upsertAtom("z", 1, 120, [makeEntry(4, 120)]);
+    idx.upsertAtom("c", 1, 7, [makeEntry(4, 7)]);
+
+    // While loading ran, store recorded:
+    // - seq 100: rewrite of already-loaded "a"
+    // - seq 101: delete of already-loaded "b"
+    // - seq 102: delete of not-yet-loaded "d" (then slice arrives stale or absent)
+    expect(idx.finishLoad()).toBe(true);
+    expect(idx.state).toBe("behind");
+    expect(idx.lastSeq).toBe(10);
+    expect(idx.search(makeQuery(4, 1).values, 1, 5)).toEqual({ ok: false, state: "behind" });
+
+    const rewrittenVec = new Int8Array([120, 0, 0, 0]);
+    const res = await idx.catchUp({
+      currentSeq: () => 120,
+      floor: () => 0,
+      readStateSince: after =>
+        [
+          { atomId: "a", seq: 100, gen: 1, rows: 1 },
+          { atomId: "b", seq: 101, gen: 1, rows: 0 },
+          { atomId: "d", seq: 102, gen: 1, rows: 0 },
+          { atomId: "z", seq: 120, gen: 1, rows: 1 },
+        ].filter(c => c.seq > after),
+      readAtomRows: ids => {
+        const m = new Map<string, readonly VectorEntryInput[]>();
+        for (const id of ids) {
+          if (id === "a") m.set("a", [{ chunkIdx: 0, kind: "passage", values: rewrittenVec, scale: 1 }]);
+        }
+        return m;
+      },
+    });
+    expect(res).toEqual({ ok: true, applied: 3, skipped: 0, lastSeq: 120, hasMore: false });
+    expect(idx.state).toBe("ready");
+    // Live atoms: "a" (rewritten), "c", "z" ("b" and "d" deleted).
+    expect(idx.stats().liveSlots).toBe(3);
+
+    const search = idx.search(new Int8Array([120, 0, 0, 0]), 1, 5);
+    expect(search.ok).toBe(true);
+    if (search.ok) {
+      expect(search.hits[0]!.atomId).toBe("a");
+      expect(search.hits[0]!.seq).toBe(100);
+      expect(search.hits.some(h => h.atomId === "b" || h.atomId === "d")).toBe(false);
+    }
+
+    // If vec_floor passes startSeq during load, catchUp forces reload_required.
+    idx.beginLoad(50);
+    expect(idx.finishLoad()).toBe(true);
+    const behindRes = await idx.catchUp({
+      currentSeq: () => 100,
+      floor: () => 60,
+      readStateSince: () => [],
+      readAtomRows: () => new Map(),
+    });
+    expect(behindRes).toEqual({ ok: false, reason: "reload_required", lastSeq: 50, floor: 60 });
+    expect(idx.state).toBe("behind");
+  });
+
+  test("invalid query returns invalid_query; idle catchUp skips writer gate; tie-break uses rawScore and kind", async () => {
+    const dim = 4;
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    let yielded = false;
+    const idx = new VectorIndex({
+      gen: 1,
+      dim,
+      segmentRows: 2,
+      initialState: "ready",
+      yieldEverySegments: 1,
+      yieldFn: async () => {
+        if (!yielded) {
+          yielded = true;
+          await gate;
+        }
+      },
+    });
+    // Raw scores differ (20 vs 19) even when tiny queryScale collapses Math.fround(raw * queryScale) to 0.
+    idx.upsertAtom("lower-raw", 1, 1, [{ chunkIdx: 0, kind: "passage", values: new Int8Array([19, 0, 0, 0]), scale: 1 }]);
+    idx.upsertAtom("higher-raw", 1, 2, [{ chunkIdx: 0, kind: "passage", values: new Int8Array([20, 0, 0, 0]), scale: 1 }]);
+    // Same atom, same chunkIdx, different kind: "passage" must come before "question".
+    idx.upsertAtom("kind-tie", 1, 3, [
+      { chunkIdx: 0, kind: "question", values: new Int8Array([10, 0, 0, 0]), scale: 1 },
+      { chunkIdx: 0, kind: "passage", values: new Int8Array([10, 0, 0, 0]), scale: 1 },
+    ]);
+
+    const badQ = idx.search(new Int8Array([1, 2]), 1, 5);
+    expect(badQ).toEqual({ ok: false, reason: "invalid_query" });
+    expect(idx.search(new Int8Array([1, 0, 0, 0]), 0, 5)).toEqual({ ok: false, reason: "invalid_query" });
+    expect(idx.search(new Int8Array([1, 0, 0, 0]), 1, 0)).toEqual({ ok: false, reason: "invalid_query" });
+    expect(await idx.searchAsync(new Int8Array([1, 2]), 1, 5)).toEqual({ ok: false, reason: "invalid_query" });
+
+    const ranked = idx.search(new Int8Array([1, 0, 0, 0]), 1e-40, 4);
+    expect(ranked.ok).toBe(true);
+    if (ranked.ok) {
+      expect(ranked.hits.map(h => `${h.atomId}:${h.kind}`)).toEqual([
+        "higher-raw:passage",
+        "lower-raw:passage",
+        "kind-tie:passage",
+        "kind-tie:question",
+      ]);
+    }
+
+    // Idle catchUp must resolve while searchAsync is yielded (never takes writer gate).
+    const scanP = idx.searchAsync(new Int8Array([1, 0, 0, 0]), 1, 4);
+    await Promise.resolve();
+    const idleRes = await idx.catchUp({
+      currentSeq: () => 0,
+      floor: () => 0,
+      readStateSince: () => [],
+      readAtomRows: () => new Map(),
+    });
+    expect(idleRes).toEqual({ ok: true, applied: 0, skipped: 0, lastSeq: 0, hasMore: false });
+    release();
+    expect((await scanP).ok).toBe(true);
+  });
+
   test("compactOneSegment shifts SlotRef.segIdx when dropping segment 0 and skips cleanly under tight maxBytes", () => {
     // Drop segment 0 while segment 1 remains live.
-    const idxDrop = new VectorIndex({ gen: 1, dim: 4, segmentRows: 2 });
+    const idxDrop = new VectorIndex({ gen: 1, dim: 4, segmentRows: 2, initialState: "ready" });
     idxDrop.upsertAtom("s0-a", 1, 1, [makeEntry(4, 1)]);
     idxDrop.upsertAtom("s0-b", 1, 2, [makeEntry(4, 2)]);
     idxDrop.upsertAtom("s1-a", 1, 3, [makeEntry(4, 3)]);
@@ -497,7 +694,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(idxDrop.stats().segments).toBe(0);
 
     // Optional compaction under tight maxBytes returns false without latching oom.
-    const probe = new VectorIndex({ gen: 1, dim: 1024, segmentRows: 2_000 });
+    const probe = new VectorIndex({ gen: 1, dim: 1024, segmentRows: 2_000, initialState: "ready" });
     for (let i = 0; i < 1_500; i++) {
       probe.upsertAtom(`a${i}`, 1, i + 1, [{ chunkIdx: 0, kind: "passage", values: new Int8Array(1024), scale: 1 }]);
     }
@@ -505,7 +702,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     for (let i = 0; i < 1_100; i++) probe.removeAtom(`a${i}`, 2_000 + i);
     const tightMax = Math.max(peakUpsert, probe.stats().byteSize) + 500_000;
 
-    const idxTight = new VectorIndex({ gen: 1, dim: 1024, segmentRows: 2_000, maxBytes: tightMax });
+    const idxTight = new VectorIndex({ gen: 1, dim: 1024, segmentRows: 2_000, maxBytes: tightMax, initialState: "ready" });
     for (let i = 0; i < 1_500; i++) {
       const r = idxTight.upsertAtom(`a${i}`, 1, i + 1, [{ chunkIdx: 0, kind: "passage", values: new Int8Array(1024), scale: 1 }]);
       expect(r.ok).toBe(true);
@@ -523,12 +720,13 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(() => new VectorIndex({ gen: 1, dim: 4, yieldEverySegments: 0 })).toThrow();
     expect(() => new VectorIndex({ gen: 1, dim: 4, yieldEverySegments: 2.5 })).toThrow();
 
-    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
     expect(idx.upsertAtom("bad-chunk", 1, 1, [makeEntry(4, 1, -1)])).toEqual({ ok: false, reason: "invalid_entry" });
     expect(idx.upsertAtom("bad-chunk", 1, 1, [makeEntry(4, 1, 65_536)])).toEqual({ ok: false, reason: "invalid_entry" });
     expect(idx.stats().liveSlots).toBe(0);
 
     // #freeAtomNums reuse keeps interned/table byteSize stable across add/remove cycles.
+    idx.beginLoad(4);
     idx.upsertAtom("reuse-1", 1, 1, [makeEntry(4, 1)]);
     const bytesFirst = idx.stats().byteSize;
     idx.removeAtom("reuse-1", 2);
@@ -536,6 +734,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     idx.upsertAtom("reuse-2", 1, 3, [makeEntry(4, 2)]);
     idx.removeAtom("reuse-2", 4);
     expect(idx.stats().internedAtoms).toBe(0);
+    expect(idx.finishLoad()).toBe(true);
 
     // Pruning past floor drops removed atoms' seq entries and reduces byteSize.
     await idx.catchUp({
@@ -547,12 +746,26 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(idx.stats().byteSize).toBeLessThan(bytesAfterRemove);
     expect(idx.stats().byteSize).toBeLessThan(bytesFirst);
 
+    // Partial-byte allow bitset inversion (used = 5, non-multiple of 8, 2 dead + 3 live).
+    const partial = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
+    for (let i = 0; i < 5; i++) {
+      partial.upsertAtom(`p${i}`, 1, i + 1, [{ chunkIdx: 0, kind: "passage", values: new Int8Array([10, 0, 0, 0]), scale: 1 }]);
+    }
+    partial.removeAtom("p1", 10);
+    partial.removeAtom("p4", 11);
+    const pRes = partial.search(new Int8Array([10, 0, 0, 0]), 1, 8);
+    expect(pRes.ok).toBe(true);
+    if (pRes.ok) {
+      expect(pRes.hits.map(h => h.atomId)).toEqual(["p0", "p2", "p3"]);
+    }
+
     // Metadata pre-check prevents overshoot when maxBytes cannot fit new intern/seq entries.
-    const tiny = new VectorIndex({ gen: 1, dim: 4, segmentRows: 2, maxBytes: 79 });
+    const tiny = new VectorIndex({ gen: 1, dim: 4, segmentRows: 2, maxBytes: 79, initialState: "ready" });
     expect(tiny.upsertAtom("a1", 1, 1, [makeEntry(4, 1)])).toEqual({ ok: false, reason: "oom" });
     expect(tiny.state).toBe("oom");
     expect(tiny.stats().byteSize).toBe(0);
     expect(tiny.stats().internedAtoms).toBe(0);
     expect(tiny.lastSeq).toBe(0);
+    expect(tiny.stats().oomWantedBytes).toBeGreaterThan(79);
   });
 });

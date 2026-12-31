@@ -43,7 +43,8 @@ export interface VectorHit {
 
 export type VectorSearchResult =
   | { readonly ok: true; readonly hits: readonly VectorHit[]; readonly yieldedCount: number }
-  | { readonly ok: false; readonly state: Exclude<VectorIndexState, "ready"> };
+  | { readonly ok: false; readonly state: Exclude<VectorIndexState, "ready"> }
+  | { readonly ok: false; readonly reason: "invalid_query" };
 
 export interface VectorIndexStats {
   readonly gen: number;
@@ -57,7 +58,9 @@ export interface VectorIndexStats {
   readonly internedAtoms: number;
   readonly byteSize: number;
   readonly maxBytes: number | null;
+  readonly oomWantedBytes: number | null;
   readonly lastSeq: number;
+  readonly skippedAtoms: number;
 }
 
 export interface VectorIndexOptions {
@@ -69,7 +72,7 @@ export interface VectorIndexOptions {
   readonly segmentRows?: number;
   /** Optional RAM cap in bytes (never guessed silently; `null` = unbounded unless allocation throws). */
   readonly maxBytes?: number | null;
-  /** Initial state (default `"ready"`). */
+  /** Initial state (default `"loading"` so a fresh index never answers empty before loading completes). */
   readonly initialState?: VectorIndexState;
   /** Scan implementation (`scanner.scan` from `vec-scan.ts` or `vecScanTs`). */
   readonly scan?: VecScanFn;
@@ -94,10 +97,10 @@ export interface VecCatchUpSource {
 }
 
 export type CatchUpResult =
-  | { readonly ok: true; readonly applied: number; readonly lastSeq: number; readonly hasMore: boolean }
+  | { readonly ok: true; readonly applied: number; readonly skipped: number; readonly lastSeq: number; readonly hasMore: boolean }
   | {
       readonly ok: false;
-      readonly reason: "reload_required" | "oom" | "off" | "dim_mismatch" | "invalid_entry" | "missing_rows";
+      readonly reason: "reload_required" | "oom" | "off" | "loading" | "missing_rows";
       readonly lastSeq: number;
       readonly floor: number;
     };
@@ -154,11 +157,18 @@ function makeSegment(capacity: number, dim: number): Segment {
   };
 }
 
-function compareHits(a: VectorHit, b: VectorHit): number {
-  if (a.score !== b.score) return b.score - a.score;
-  const idCmp = compareCodePoints(a.atomId, b.atomId);
+interface RankedHit {
+  readonly rawScore: number;
+  readonly kindNum: number;
+  readonly hit: VectorHit;
+}
+
+function compareRankedHits(a: RankedHit, b: RankedHit): number {
+  if (a.rawScore !== b.rawScore) return b.rawScore - a.rawScore;
+  const idCmp = compareCodePoints(a.hit.atomId, b.hit.atomId);
   if (idCmp !== 0) return idCmp;
-  return a.chunkIdx - b.chunkIdx;
+  if (a.hit.chunkIdx !== b.hit.chunkIdx) return a.hit.chunkIdx - b.hit.chunkIdx;
+  return a.kindNum - b.kindNum;
 }
 
 function defaultYield(): Promise<void> {
@@ -177,6 +187,10 @@ export class VectorIndex {
   #state: VectorIndexState;
   #segments: Segment[] = [];
   #lastSeq = 0;
+  #loadStartSeq: number | null = null;
+  #prunedFloor = 0;
+  #skippedAtoms = 0;
+  #oomWantedBytes: number | null = null;
   #liveSlots = 0;
   #deadSlots = 0;
   #segmentBytes = 0;
@@ -220,7 +234,7 @@ export class VectorIndex {
     this.dim = options.dim;
     this.segmentRows = segmentRows;
     this.maxBytes = options.maxBytes ?? null;
-    this.#state = options.initialState ?? "ready";
+    this.#state = options.initialState ?? "loading";
     this.#scan = options.scan ?? vecScanTs;
     this.yieldEverySegments = yieldEverySegments;
     this.#yieldFn = options.yieldFn ?? defaultYield;
@@ -239,6 +253,37 @@ export class VectorIndex {
     this.#state = next;
   }
 
+  /**
+   * Starts a first load anchored at `startSeq` (`vec_seq` read BEFORE the first slice).
+   * Resets all stored rows and moves state to `"loading"` so slices can be written via `upsertAtom`.
+   * Recover from `"oom"` by creating a new `VectorIndex` (this index stays latched in `"oom"`).
+   */
+  beginLoad(startSeq: number): void {
+    if (this.#state === "oom") {
+      throw new Error("Cannot beginLoad on an OOM VectorIndex; create a new VectorIndex");
+    }
+    if (!Number.isInteger(startSeq) || startSeq < 0) {
+      throw new Error("VectorIndex beginLoad startSeq must be a non-negative integer");
+    }
+    this.#resetStorage();
+    this.#loadStartSeq = startSeq;
+    this.#state = "loading";
+  }
+
+  /**
+   * Finishes a slice-by-slice load begun with `beginLoad(startSeq)`.
+   * Anchors `#lastSeq = startSeq` and moves state to `"behind"` until `catchUp()` catches up to
+   * `currentSeq` (only then flipping `"behind"` -> `"ready"`).
+   */
+  finishLoad(): boolean {
+    if (this.#state !== "loading" || this.#loadStartSeq === null) return false;
+    this.#lastSeq = this.#loadStartSeq;
+    this.#loadStartSeq = null;
+    this.#epoch++;
+    this.#state = "behind";
+    return true;
+  }
+
   stats(): VectorIndexStats {
     let totalSlots = 0;
     for (const s of this.#segments) totalSlots += s.used;
@@ -254,7 +299,9 @@ export class VectorIndex {
       internedAtoms: this.#atomToNum.size,
       byteSize: this.#segmentBytes + this.#metaBytes,
       maxBytes: this.maxBytes,
+      oomWantedBytes: this.#oomWantedBytes,
       lastSeq: this.#lastSeq,
+      skippedAtoms: this.#skippedAtoms,
     };
   }
 
@@ -276,24 +323,6 @@ export class VectorIndex {
     } finally {
       this.#pendingWriters--;
       this.#writerActive = false;
-      this.#drainGate();
-    }
-  }
-
-  /**
-   * Waits until no async scan or exclusive mutation is active. Prefers `runMutation()` for
-   * race-free exclusive writes because another caller may enter before a microtask resumes.
-   */
-  async waitForMutationGate(): Promise<void> {
-    if (this.#activeAsyncScans === 0 && !this.#writerActive) return;
-    this.#pendingWriters++;
-    try {
-      await new Promise<void>(resolve => {
-        this.#writerQueue.push(resolve);
-      });
-      this.#writerActive = false;
-    } finally {
-      this.#pendingWriters--;
       this.#drainGate();
     }
   }
@@ -361,17 +390,47 @@ export class VectorIndex {
   #setAtomSeq(atomId: string, seq: number): void {
     if (!this.#atomSeq.has(atomId)) this.#metaBytes += MAP_ENTRY_BYTES + STRING_BASE_BYTES + atomId.length * 2;
     this.#atomSeq.set(atomId, seq);
-    if (seq > this.#lastSeq) this.#lastSeq = seq;
   }
 
   #pruneRemovedSeqs(floor: number): void {
-    if (floor <= 0) return;
+    if (floor <= this.#prunedFloor) return;
     for (const [atomId, seq] of this.#atomSeq) {
       if (seq <= floor && !this.#atomToNum.has(atomId)) {
         this.#atomSeq.delete(atomId);
         this.#metaBytes -= MAP_ENTRY_BYTES + STRING_BASE_BYTES + atomId.length * 2;
       }
     }
+    this.#prunedFloor = floor;
+  }
+
+  #resetStorage(): void {
+    this.#epoch++;
+    this.#segments = [];
+    this.#idTable = [];
+    this.#freeAtomNums = [];
+    this.#atomToNum.clear();
+    this.#numSlots.clear();
+    this.#atomSeq.clear();
+    this.#lastSeq = 0;
+    this.#loadStartSeq = null;
+    this.#prunedFloor = 0;
+    this.#skippedAtoms = 0;
+    this.#oomWantedBytes = null;
+    this.#liveSlots = 0;
+    this.#deadSlots = 0;
+    this.#segmentBytes = 0;
+    this.#metaBytes = 0;
+  }
+
+  /**
+   * Latches `"oom"`, records how many bytes were wanted, and releases all segments and maps
+   * immediately so an OOM index never holds RAM it cannot serve. Recovery is a new `VectorIndex`.
+   */
+  #enterOom(extraBytes: number): void {
+    const wanted = this.#segmentBytes + this.#metaBytes + extraBytes;
+    this.#resetStorage();
+    this.#oomWantedBytes = wanted;
+    this.#state = "oom";
   }
 
   #canAllocate(extraBytes: number): boolean {
@@ -451,7 +510,7 @@ export class VectorIndex {
       needed * SLOT_REF_BYTES;
     const extraBytes = extraSegs * segmentByteSize(this.segmentRows, this.dim) + extraMetaBytes;
     if (!this.#canAllocate(extraBytes)) {
-      this.#state = "oom";
+      this.#enterOom(extraBytes);
       return { ok: false, reason: "oom" };
     }
 
@@ -463,7 +522,7 @@ export class VectorIndex {
           newSegments.push(makeSegment(this.segmentRows, this.dim));
         }
       } catch {
-        this.#state = "oom";
+        this.#enterOom(extraBytes);
         return { ok: false, reason: "oom" };
       }
     }
@@ -563,22 +622,27 @@ export class VectorIndex {
         return false;
       }
 
-      // Copy only live slots into `fresh` and rewrite affected SlotRefs in-place.
+      // Copy only live slots into `fresh` and rewrite affected SlotRefs only for atoms in this segment.
       const remapped = new Map<number, number>();
+      const touchedAtoms = new Set<number>();
       for (let slot = 0; slot < seg.used; slot++) {
         if ((seg.deleted[slot >>> 3]! & (1 << (slot & 7))) !== 0) continue;
         const dst = fresh.used++;
+        const atomNum = seg.atomNum[slot]!;
         fresh.rows.set(seg.rows.subarray(slot * this.dim, (slot + 1) * this.dim), dst * this.dim);
         fresh.scales[dst] = seg.scales[slot]!;
-        fresh.atomNum[dst] = seg.atomNum[slot]!;
+        fresh.atomNum[dst] = atomNum;
         fresh.chunkIdx[dst] = seg.chunkIdx[slot]!;
         fresh.seq[dst] = seg.seq[slot]!;
         fresh.kind[dst] = seg.kind[slot]!;
         fresh.live++;
         remapped.set(slot, dst);
+        touchedAtoms.add(atomNum);
       }
 
-      for (const refs of this.#numSlots.values()) {
+      for (const atomNum of touchedAtoms) {
+        const refs = this.#numSlots.get(atomNum);
+        if (refs === undefined) continue;
         for (const ref of refs) {
           if (ref.segIdx === segIdx) {
             const dst = remapped.get(ref.slot);
@@ -597,18 +661,7 @@ export class VectorIndex {
 
   /** SM12: immediately clears all segments, interned IDs, and state (zero retained memory). */
   clear(): void {
-    this.#epoch++;
-    this.#segments = [];
-    this.#idTable = [];
-    this.#freeAtomNums = [];
-    this.#atomToNum.clear();
-    this.#numSlots.clear();
-    this.#atomSeq.clear();
-    this.#lastSeq = 0;
-    this.#liveSlots = 0;
-    this.#deadSlots = 0;
-    this.#segmentBytes = 0;
-    this.#metaBytes = 0;
+    this.#resetStorage();
     this.#state = "off";
   }
 
@@ -618,10 +671,12 @@ export class VectorIndex {
         if (seg.dead === 0) return null;
         const bytes = Math.ceil(seg.used / 8);
         const allow = new Uint8Array(bytes);
-        for (let slot = 0; slot < seg.used; slot++) {
-          const byteIdx = slot >>> 3;
-          const bit = 1 << (slot & 7);
-          if ((seg.deleted[byteIdx]! & bit) === 0) allow[byteIdx]! |= bit;
+        for (let b = 0; b < bytes; b++) {
+          allow[b] = (~seg.deleted[b]!) & 0xff;
+        }
+        const rem = seg.used & 7;
+        if (rem !== 0) {
+          allow[bytes - 1]! &= (1 << rem) - 1;
         }
         return allow;
       });
@@ -648,19 +703,24 @@ export class VectorIndex {
     return anyAllowed ? masks : null;
   }
 
-  #pushHit(out: VectorHit[], segIdx: number, seg: Segment, slot: number, rawScore: number, queryScale: number): void {
+  #pushHit(out: RankedHit[], segIdx: number, seg: Segment, slot: number, rawScore: number, queryScale: number): void {
     const num = seg.atomNum[slot]!;
     const atomId = this.#idTable[num];
     if (atomId === null || atomId === undefined) return;
+    const kindNum = seg.kind[slot] === 1 ? 1 : 0;
     out.push({
-      atomId,
-      chunkIdx: seg.chunkIdx[slot]!,
-      kind: seg.kind[slot] === 1 ? "question" : "passage",
-      gen: this.gen,
-      seq: seg.seq[slot]!,
-      score: Math.fround(rawScore * queryScale),
-      segmentIndex: segIdx,
-      slotIndex: slot,
+      rawScore,
+      kindNum,
+      hit: {
+        atomId,
+        chunkIdx: seg.chunkIdx[slot]!,
+        kind: kindNum === 1 ? "question" : "passage",
+        gen: this.gen,
+        seq: seg.seq[slot]!,
+        score: Math.fround(rawScore * queryScale),
+        segmentIndex: segIdx,
+        slotIndex: slot,
+      },
     });
   }
 
@@ -673,7 +733,7 @@ export class VectorIndex {
     allow: Uint8Array | null,
     scoreBuf: Float32Array,
     idxBuf: Uint32Array,
-  ): VectorHit[] {
+  ): RankedHit[] {
     if (seg.used === 0 || seg.live === 0) return [];
     const probeK = Math.min(seg.live, k + 1);
     const probeScore = probeK === scoreBuf.length ? scoreBuf : scoreBuf.subarray(0, probeK);
@@ -686,14 +746,14 @@ export class VectorIndex {
 
     const hasBoundaryTie = found === k + 1 && probeScore[k]! === probeScore[k - 1]!;
     const emitCount = hasBoundaryTie ? found : Math.min(found, k);
-    const out: VectorHit[] = [];
+    const out: RankedHit[] = [];
     for (let i = 0; i < emitCount; i++) {
       this.#pushHit(out, segIdx, seg, probeIdx[i]!, probeScore[i]!, queryScale);
     }
 
     // Cross-replica determinism: scanner breaks exact ties by lowest slot index, so when > k
     // allowed slots share `score[k - 1]`, sweep slots strictly after `probeIdx[k]` so
-    // `compareHits` (`score DESC, atomId ASC, chunkIdx ASC`) never depends on insertion order.
+    // `compareRankedHits` (`rawScore DESC, atomId ASC, chunkIdx ASC, kind ASC`) never depends on insertion order.
     if (hasBoundaryTie) {
       const tieScore = probeScore[k - 1]!;
       const allowLen = allowArg.length;
@@ -716,8 +776,9 @@ export class VectorIndex {
 
   /**
    * Synchronous exact top-`k` search across all segments. Refuses with `{ ok: false, state }`
-   * whenever the index is not `"ready"` (whole). Final order is deterministic across replicas
-   * and restarts: `(score DESC, atomId ASC, chunkIdx ASC)`.
+   * whenever the index is not `"ready"` (whole), and `{ ok: false, reason: "invalid_query" }`
+   * for wrong query dimension, non-finite/non-positive scale, or invalid `k`. Final order is
+   * deterministic across replicas and restarts: `(rawScore DESC, atomId ASC, chunkIdx ASC, kind ASC)`.
    */
   search(
     queryValues: Int8Array,
@@ -727,7 +788,7 @@ export class VectorIndex {
   ): VectorSearchResult {
     if (this.#state !== "ready") return { ok: false, state: this.#state };
     if (k <= 0 || !Number.isInteger(k) || queryValues.length !== this.dim || !Number.isFinite(queryScale) || queryScale <= 0) {
-      return { ok: true, hits: [], yieldedCount: 0 };
+      return { ok: false, reason: "invalid_query" };
     }
     if (this.#liveSlots === 0) return { ok: true, hits: [], yieldedCount: 0 };
 
@@ -736,14 +797,14 @@ export class VectorIndex {
 
     const scoreBuf = new Float32Array(k + 1);
     const idxBuf = new Uint32Array(k + 1);
-    const merged: VectorHit[] = [];
+    const merged: RankedHit[] = [];
 
     for (let segIdx = 0; segIdx < this.#segments.length; segIdx++) {
       const hits = this.#scanOneSegment(segIdx, this.#segments[segIdx]!, queryValues, queryScale, k, masks[segIdx]!, scoreBuf, idxBuf);
       for (const h of hits) merged.push(h);
     }
-    merged.sort(compareHits);
-    return { ok: true, hits: merged.slice(0, k), yieldedCount: 0 };
+    merged.sort(compareRankedHits);
+    return { ok: true, hits: merged.slice(0, k).map(r => r.hit), yieldedCount: 0 };
   }
 
   /**
@@ -759,7 +820,7 @@ export class VectorIndex {
   ): Promise<VectorSearchResult> {
     if (this.#state !== "ready") return { ok: false, state: this.#state };
     if (k <= 0 || !Number.isInteger(k) || queryValues.length !== this.dim || !Number.isFinite(queryScale) || queryScale <= 0) {
-      return { ok: true, hits: [], yieldedCount: 0 };
+      return { ok: false, reason: "invalid_query" };
     }
     if (this.#liveSlots === 0) return { ok: true, hits: [], yieldedCount: 0 };
 
@@ -774,7 +835,7 @@ export class VectorIndex {
 
       const scoreBuf = new Float32Array(k + 1);
       const idxBuf = new Uint32Array(k + 1);
-      const merged: VectorHit[] = [];
+      const merged: RankedHit[] = [];
       let yieldedCount = 0;
 
       for (let segIdx = 0; segIdx < this.#segments.length; segIdx++) {
@@ -789,8 +850,8 @@ export class VectorIndex {
       }
       if (this.#state !== "ready") return { ok: false, state: this.#state };
       if (this.#epoch !== startEpoch) return { ok: false, state: "loading" };
-      merged.sort(compareHits);
-      return { ok: true, hits: merged.slice(0, k), yieldedCount };
+      merged.sort(compareRankedHits);
+      return { ok: true, hits: merged.slice(0, k).map(r => r.hit), yieldedCount };
     } finally {
       this.#releaseScanGate();
     }
@@ -800,20 +861,26 @@ export class VectorIndex {
     const state = this.#state;
     if (state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor };
     if (state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor };
+    if (state === "loading") return { ok: false, reason: "loading", lastSeq: this.#lastSeq, floor };
     if (this.#epoch !== startEpoch) return { ok: false, reason: "reload_required", lastSeq: this.#lastSeq, floor };
     return null;
   }
 
   /**
    * SM10: bounded replica catch-up against `vec_state` (no timers, `DI14`).
+   * - Refuses while `"loading"`, `"off"`, or `"oom"` (call `finishLoad()` before `catchUp()`).
    * - If `lastSeq < floor`, flips state to `"behind"` and returns `reload_required`.
-   * - Otherwise reads up to `limit` ascending `vec_state` changes (`seq > lastSeq`), sorts
-   *   deduplicated atoms by ascending `seq`, and applies under `runMutation()` without ever
-   *   advancing `#lastSeq` past a failed or missing row.
+   * - Idle catch-up (no rows to apply, `floor <= prunedFloor`, and not `"behind"`) never takes
+   *   the writer gate so concurrent searches run freely.
+   * - Bad rows (`dim_mismatch` / `invalid_entry`) tombstone that atom (keeping its per-atom `seq`),
+   *   increment `skippedAtoms` (so `e5` can re-queue them), and continue without blocking the index.
+   * - `missing_rows` stops without advancing `#lastSeq` so the next catch-up re-reads the newer
+   *   state (`e5`'s caller must bound retries on persistent `missing_rows`).
    */
   async catchUp(source: VecCatchUpSource, limit: number = DEFAULT_CATCHUP_LIMIT): Promise<CatchUpResult> {
     if (this.#state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor: 0 };
     if (this.#state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor: 0 };
+    if (this.#state === "loading") return { ok: false, reason: "loading", lastSeq: this.#lastSeq, floor: 0 };
     const startEpoch = this.#epoch;
 
     const floor = await source.floor();
@@ -829,6 +896,10 @@ export class VectorIndex {
     const afterCur = this.#checkCatchUpState(startEpoch, floor);
     if (afterCur !== null) return afterCur;
     if (this.#lastSeq >= currentSeq) {
+      // Idle fast path: skip the writer gate when there is nothing to prune and no "behind" to clear.
+      if (floor <= this.#prunedFloor && this.#state !== "behind") {
+        return { ok: true, applied: 0, skipped: 0, lastSeq: this.#lastSeq, hasMore: false };
+      }
       return this.runMutation(() => {
         const inside = this.#checkCatchUpState(startEpoch, floor);
         if (inside !== null) return inside;
@@ -837,7 +908,7 @@ export class VectorIndex {
           this.#epoch++;
           this.#state = "ready";
         }
-        return { ok: true, applied: 0, lastSeq: this.#lastSeq, hasMore: false };
+        return { ok: true, applied: 0, skipped: 0, lastSeq: this.#lastSeq, hasMore: false };
       });
     }
 
@@ -845,7 +916,7 @@ export class VectorIndex {
     const afterChanges = this.#checkCatchUpState(startEpoch, floor);
     if (afterChanges !== null) return afterChanges;
     if (changes.length === 0) {
-      return { ok: true, applied: 0, lastSeq: this.#lastSeq, hasMore: false };
+      return { ok: true, applied: 0, skipped: 0, lastSeq: this.#lastSeq, hasMore: false };
     }
 
     // Keep only the highest seq per atomId in this batch, then apply strictly in ascending seq order.
@@ -872,25 +943,39 @@ export class VectorIndex {
       if (inside !== null) return inside;
 
       let applied = 0;
+      let skipped = 0;
       for (const c of ordered) {
         if (c.rows === 0 || c.gen !== this.gen) {
           if (this.removeAtom(c.atomId, c.seq)) applied++;
+          if (c.seq > this.#lastSeq) this.#lastSeq = c.seq;
           continue;
         }
         const prevSeq = this.#atomSeq.get(c.atomId);
         if (prevSeq !== undefined && c.seq <= prevSeq) {
+          if (c.seq > this.#lastSeq) this.#lastSeq = c.seq;
           continue;
         }
-        // Never treat a missing entry from a partial `readAtomRows` response as a deletion.
+        // Never treat a missing entry from a partial `readAtomRows` response as a deletion;
+        // stop without advancing `#lastSeq` (e5's caller must bound retries on `missing_rows`).
         if (!fetched.has(c.atomId)) {
           return { ok: false, reason: "missing_rows", lastSeq: this.#lastSeq, floor };
         }
         const res = this.upsertAtom(c.atomId, c.gen, c.seq, fetched.get(c.atomId)!);
         if (!res.ok) {
-          const reason = res.reason === "gen_mismatch" ? "dim_mismatch" : res.reason;
+          if (res.reason === "dim_mismatch" || res.reason === "invalid_entry") {
+            // Do not let one poisoned row wedge catch-up forever: tombstone it (keeping seq),
+            // count it for e5 to re-queue, and continue.
+            this.removeAtom(c.atomId, c.seq);
+            skipped++;
+            this.#skippedAtoms++;
+            if (c.seq > this.#lastSeq) this.#lastSeq = c.seq;
+            continue;
+          }
+          const reason = res.reason === "oom" ? "oom" : "off";
           return { ok: false, reason, lastSeq: this.#lastSeq, floor };
         }
         if (res.applied) applied++;
+        if (c.seq > this.#lastSeq) this.#lastSeq = c.seq;
       }
       if (maxSeqInBatch > this.#lastSeq) this.#lastSeq = maxSeqInBatch;
       this.#pruneRemovedSeqs(floor);
@@ -900,7 +985,7 @@ export class VectorIndex {
         this.#epoch++;
         this.#state = "ready";
       }
-      return { ok: true, applied, lastSeq: this.#lastSeq, hasMore };
+      return { ok: true, applied, skipped, lastSeq: this.#lastSeq, hasMore };
     });
   }
 }
