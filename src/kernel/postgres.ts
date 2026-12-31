@@ -103,7 +103,9 @@ import {
 import type {
   VecBackfillResult,
   VecConfigState,
+  VecEligibleResult,
   VecModelState,
+  VecQueueCounts,
   VecQueueItem,
   VecRowRecord,
   VecSliceCursor,
@@ -123,8 +125,11 @@ import {
   vecEnqueueSweptPg,
   vecFailQueuePg,
   vecMetaPg,
+  vecNextWakeAtPg,
   vecPruneFloorPg,
+  vecQueueCountsPg,
   vecReadAtomRowsPg,
+  vecReadEligiblePg,
   vecReadSlicePg,
   vecReadStateSincePg,
   vecSetModelPg,
@@ -761,6 +766,8 @@ interface PgWriteState {
   vecDim: number | null;
   /** Pre-loaded `store['vec_gen']` from the single-RTT `STORE_WRITE_LOCK` preload (`null` when meaning was never enabled). */
   vecGen: number | null;
+  /** SM8b (Format 19): set true when a write tx actually enqueues rows into `vec_queue` (fires `onVecQueued` post-commit). */
+  vecQueued: boolean;
   changeLast: number | null;
   changeDirty: boolean;
   textSeq: number | null;
@@ -998,6 +1005,8 @@ export class PostgresKernel implements Kernel {
   readonly #onLinkWake = new Set<(keys: readonly string[]) => void>();
   readonly #onLinkPending = new Set<() => void>();
   readonly #onLinkSweepNeeded = new Set<() => void>();
+  readonly #onVecQueued = new Set<() => void>();
+  readonly storeKind = "postgres" as const;
 
   #closed = false;
   #closing = false;
@@ -1375,6 +1384,13 @@ export class PostgresKernel implements Kernel {
     this.#onLinkSweepNeeded.add(listener);
     return () => {
       this.#onLinkSweepNeeded.delete(listener);
+    };
+  }
+
+  onVecQueued(listener: () => void): () => void {
+    this.#onVecQueued.add(listener);
+    return () => {
+      this.#onVecQueued.delete(listener);
     };
   }
 
@@ -1950,6 +1966,7 @@ export class PostgresKernel implements Kernel {
       const res = await vecSetModelPg(pg, model);
       ws.vecDim = model !== null ? model.dim : null;
       ws.vecGen = res.gen;
+      if (model !== null) ws.vecQueued = true;
       return res;
     });
   }
@@ -1984,6 +2001,19 @@ export class PostgresKernel implements Kernel {
     if (atomIds.length === 0) return Promise.resolve(new Map());
     const clean = atomIds.map(id => text(id, "atom_id"));
     return this.#readOp(undefined, pg => vecReadAtomRowsPg(pg, clean, gen));
+  }
+
+  vecReadEligible(atomIds: readonly Id[]): Promise<VecEligibleResult> {
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, pg => vecReadEligiblePg(this.#vecHost(), pg, clean));
+  }
+
+  vecNextWakeAt(nowMs: number, quietMs?: number): Promise<number | null> {
+    return this.#readOp(undefined, pg => vecNextWakeAtPg(pg, nowMs, quietMs));
+  }
+
+  vecQueueCounts(nowMs: number): Promise<VecQueueCounts> {
+    return this.#readOp(undefined, pg => vecQueueCountsPg(pg, nowMs));
   }
 
   /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) rows with `gen < currentGen` using `atom_vec_ix_gen`. */
@@ -2039,9 +2069,11 @@ export class PostgresKernel implements Kernel {
 
   /** SM8b (Format 19): fills `vec_queue` with up to `limit` (<= 500) unindexed atoms and advances `store['vec_fill_after']` atomically. */
   vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult> {
-    return this.#writeOp(undefined, (pg, ws) =>
-      vecAdvanceBackfillPg(this.#vecHost(), pg, { vecDim: ws.vecDim, vecGen: ws.vecGen }, limit),
-    );
+    return this.#writeOp(undefined, async (pg, ws) => {
+      const res = await vecAdvanceBackfillPg(this.#vecHost(), pg, { vecDim: ws.vecDim, vecGen: ws.vecGen }, limit);
+      if (res.enqueued > 0) ws.vecQueued = true;
+      return res;
+    });
   }
 
   /** AG13, ST12, ST13: operational daily read count upsert outside `STORE_WRITE_LOCK` (zero C1 changes, skips deleted agents). */
@@ -2125,6 +2157,7 @@ export class PostgresKernel implements Kernel {
           const full = ws as PgWriteState;
           if (full.vecDim !== null && items.length > 0) {
             await vecEnqueueSweptPg(pg, items, newId);
+            full.vecQueued = true;
           }
         },
       },
@@ -2328,6 +2361,7 @@ export class PostgresKernel implements Kernel {
         this.#onLinkWake.clear();
         this.#onLinkPending.clear();
         this.#onLinkSweepNeeded.clear();
+        this.#onVecQueued.clear();
         await this.#sql.close();
       } catch (error) {
         throw nameOf(error);
@@ -2720,6 +2754,7 @@ export class PostgresKernel implements Kernel {
       vecOps: [],
       vecDim: null,
       vecGen: null,
+      vecQueued: false,
       changeLast: null,
       changeDirty: false,
       textSeq: null,
@@ -2848,6 +2883,7 @@ export class PostgresKernel implements Kernel {
             if (ws.vecOps.length > 0 && ws.vecDim !== null) {
               await vecEnqueueManyPg(this.#vecHost(), pgTx, ws.vecOps);
               ws.vecOps.length = 0;
+              ws.vecQueued = true;
             }
             await this.#flushCountersPg(pgTx, ws);
           } catch (error) {
@@ -2908,6 +2944,15 @@ export class PostgresKernel implements Kernel {
     }
     if (ws.linkSweepNeeded && this.#onLinkSweepNeeded.size > 0) {
       for (const listener of this.#onLinkSweepNeeded) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.vecQueued && this.#onVecQueued.size > 0) {
+      for (const listener of this.#onVecQueued) {
         try {
           listener();
         } catch {

@@ -29,7 +29,8 @@ import { buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST } from "./search/postgre
 import { FIND_READS, MATCHES_MOST, nearPiecesOf, ROOTS_MATCHES_MOST, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { FORMAT } from "./store";
 import { packQuantizedVec } from "./vec/quantize";
-import type { VecModelState, VecRowInput } from "./vec-store";
+import { VecFiller } from "./vec/filler";
+import { VEC_PARK_MS, type VecModelState, type VecRowInput } from "./vec-store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
 
@@ -4338,6 +4339,131 @@ describe("search counts only asker's places (PostgreSQL)", () => {
       } finally {
         await raw.close();
         await k.close().catch(() => {});
+      }
+    });
+  }, 120_000);
+
+  pgTest("Format 19 e5 PG parity: onVecQueued, two-kernel off between claim and read sends nothing, vecNextWakeAt, vecQueueCounts, slow poll", async () => {
+    await withFreshDb(async url => {
+      const kA = await Kernel.open(url);
+      const kB = await Kernel.open(url);
+      const raw = new SQL(url);
+      let embedCalls = 0;
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+          embedCalls++;
+          return new Response(JSON.stringify({ model: "pg-test", embeddings: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      });
+      try {
+        expect(kA.storeKind).toBe("postgres");
+        expect(kB.storeKind).toBe("postgres");
+
+        let types = await kA.byUrn("types");
+        if (!types) types = await kA.create({ parent_id: null, urn: "types", doc: { name: "Types", type: "atom.folder", system: true } });
+        await kA.create({
+          parent_id: types.id,
+          doc: { name: "pgnote5", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] },
+        });
+
+        // onVecQueued must NOT fire while meaning is off.
+        let queuedCount = 0;
+        const unsub = kA.onVecQueued(() => queuedCount++);
+        const n1 = await kA.create({ parent_id: null, doc: { name: "PG-E5-1", type: "pgnote5", text: "Hello cross replica." } });
+        expect(queuedCount).toBe(0);
+
+        const dim = 8;
+        const model: VecModelState = {
+          model_id: "pg-test",
+          dim,
+          quant: "int8",
+          prefix_id: "none",
+          digest: "sha256:pg",
+          probe_vec: Array.from({ length: dim }, (_, i) => (i === 0 ? 1 : 0)),
+          sure_high: 0.65,
+          sure_mid: 0.45,
+          calibrated: true,
+        };
+        await kA.vecSetModel(model);
+        expect(queuedCount).toBe(1);
+        expect((await kA.vecAdvanceBackfill(500)).done).toBe(true);
+        // Backdate n1 so kB can claim it immediately.
+        const past = Date.now() - 10_000;
+        await raw`UPDATE vec_queue SET updated_at = ${past}, retry_at = 0 WHERE atom_id = ${n1.id}`;
+
+        // PG vecNextWakeAt & vecQueueCounts parity (pending vs 24 h parked).
+        const nowMs = Date.now();
+        expect(await kA.vecNextWakeAt(nowMs, 0)).toBe(past);
+        expect(await kA.vecQueueCounts(nowMs)).toEqual({ pending: 1, parked: 0 });
+        await raw`INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at) VALUES ('parked-pg', ${past}, 'tok-park', 3, ${nowMs + VEC_PARK_MS})`;
+        expect(await kA.vecQueueCounts(nowMs)).toEqual({ pending: 1, parked: 1 });
+        await raw`DELETE FROM vec_queue WHERE atom_id = 'parked-pg'`;
+
+        // Slow poll timer is armed on PG while model is known set and queue is empty.
+        const n2 = await kA.create({ parent_id: null, doc: { name: "PG-E5-2", type: "pgnote5", text: "Second note." } });
+        await raw`DELETE FROM vec_queue WHERE atom_id = ${n2.id}`;
+
+        // Two kernels on one PG: kA turns meaning OFF between kB's claim and vecReadEligible!
+        // kB's fake embedder MUST receive 0 calls, RAM stays empty, and slow-poll timer is cleared.
+        const origClaim = kB.vecClaimQueue.bind(kB);
+        let switchedOff = false;
+        (kB as unknown as { vecClaimQueue: typeof origClaim }).vecClaimQueue = async opts => {
+          const items = await origClaim(opts);
+          if (!switchedOff && items.length > 0) {
+            switchedOff = true;
+            await kA.vecSetModel(null);
+          }
+          return items;
+        };
+
+        const fillerB = new VecFiller({
+          kernel: kB,
+          endpoint: { protocol: "ollama", url: `http://127.0.0.1:${server.port}`, model: "pg-test", expectedDim: dim },
+          quietMs: 0,
+          noteRestMs: 0,
+          backfillRestMs: 0,
+          pgSlowPollMs: 60_000,
+          probeOnStart: false,
+        });
+        fillerB.start();
+        await fillerB.idle();
+
+        expect(switchedOff).toBe(true);
+        expect(embedCalls).toBe(0);
+        expect(fillerB.state).toBe("off");
+        expect(fillerB.hasTimer).toBe(false);
+        expect(fillerB.sync.index).toBeNull();
+        await fillerB.close();
+
+        // Confirm PG slow-poll timer IS armed when idle with a model set (PG-only exception).
+        await kA.vecSetModel(model);
+        expect((await kA.vecAdvanceBackfill(500)).done).toBe(true);
+        await raw`DELETE FROM vec_queue`;
+        const fillerA = new VecFiller({
+          kernel: kA,
+          endpoint: { protocol: "ollama", url: `http://127.0.0.1:${server.port}`, model: "pg-test", expectedDim: dim },
+          quietMs: 0,
+          noteRestMs: 0,
+          backfillRestMs: 0,
+          pgSlowPollMs: 60_000,
+          probeOnStart: false,
+        });
+        fillerA.start();
+        await fillerA.idle();
+        expect(fillerA.state).toBe("on");
+        expect(fillerA.hasTimer).toBe(true);
+        await fillerA.close();
+        unsub();
+      } finally {
+        server.stop(true);
+        await raw.close();
+        await kB.close().catch(() => {});
+        await kA.close().catch(() => {});
       }
     });
   }, 120_000);
