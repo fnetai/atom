@@ -12,7 +12,7 @@ import { readConfig, readDoc } from "./rules";
 import { sortKey } from "../shared/sort-key";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 18;
+export const FORMAT = 19;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -340,6 +340,46 @@ export const STEPS: Record<number, string[]> = {
   18: [
     // GR1–GR3 (Format 18): write-time link/ref/trigger edges, Bin link anchors (including pending
     // links as `to_id = ''`), and delete/kept-out demotion. Empty SQL step so Format-17 Atoms stop (ST12).
+  ],
+  19: [
+    // SM6, SM7, SM8b, SM9, SM10 (Format 19): derived vector storage (excluded from ST8 exports).
+    // `atom_vec` uses a normal ROWID table (NOT WITHOUT ROWID) so large packed vector blobs stay
+    // on lean B-tree leaves (~1,114 B/row 768-d, ~1,460 B/row 1024-d, zero overflow at 4 KiB pages).
+    `create table atom_vec (
+       atom_id      text not null,
+       chunk_no     integer not null check (chunk_no >= 0 and chunk_no <= 65535),
+       gen          integer not null check (gen >= 0),
+       kind         text not null check (kind in ('passage', 'question')),
+       path_key     text not null check (length(path_key) > 0),
+       start_u16    integer not null check (start_u16 >= 0),
+       end_u16      integer not null check (end_u16 >= start_u16),
+       heading_u16  integer not null check (heading_u16 >= -1),
+       vec          blob not null check (length(vec) >= 5),
+       content_hash blob not null check (length(content_hash) = 32),
+       input_hash   blob not null check (length(input_hash) = 32),
+       primary key (atom_id, chunk_no)
+     ) strict`,
+    `create table vec_state (
+       atom_id text not null primary key,
+       seq     integer not null check (seq >= 1),
+       gen     integer not null check (gen >= 0),
+       rows    integer not null check (rows >= 0)
+     ) without rowid, strict`,
+    `create table vec_queue (
+       atom_id    text not null primary key,
+       updated_at integer not null check (updated_at >= 0),
+       token      text not null,
+       attempts   integer not null default 0 check (attempts >= 0),
+       retry_at   integer not null default 0 check (retry_at >= 0)
+     ) without rowid, strict`,
+    // SM9, SM10: old-gen bounded drains and keyset first-load slices.
+    `create index atom_vec_ix_gen on atom_vec (gen, atom_id, chunk_no)`,
+    // SM6: unique per atom across all rows (no `gen` column); duplicate passages inside one note share one row.
+    `create unique index atom_vec_ix_input on atom_vec (atom_id, kind, input_hash)`,
+    // SM10: keyset replica catch-up and `rows = 0` floor pruning.
+    `create unique index vec_state_ix_seq on vec_state (seq)`,
+    // SM8b: newest-first queue claiming order.
+    `create index vec_queue_ix_order on vec_queue (updated_at desc, atom_id)`,
   ],
 };
 

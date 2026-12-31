@@ -3,7 +3,7 @@
 // `seq` guard, `vec_state` catch-up & `vec_floor` reload, compaction, non-whole refusal, and OOM.
 
 import { describe, expect, test } from "bun:test";
-import { createVecScanner, vecScanTs } from "../vec-scan";
+import { createVecScanner, vecScanTs, type VecScanFn } from "../vec-scan";
 import {
   VectorIndex,
   type VecStateChange,
@@ -879,5 +879,99 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(readStateSinceCalls).toBe(2);
     expect(res1.every(r => r.ok && r.lastSeq === 1)).toBe(true);
     expect(res2.every(r => r.ok && r.lastSeq === 2)).toBe(true);
+  });
+
+  test("turn-taking searchAsync interleaves concurrent TS scans one batch per turn", async () => {
+    const dim = 4;
+    let calls = 0;
+    let maxCallsPerTurn = 0;
+    let callsThisTurn = 0;
+    let yieldTicks = 0;
+    const order: number[] = [];
+    const customScan: VecScanFn = (rows, query, scales, allow, outScores, outIdx) => {
+      calls++;
+      callsThisTurn++;
+      if (callsThisTurn > maxCallsPerTurn) maxCallsPerTurn = callsThisTurn;
+      order.push(calls);
+      return vecScanTs(rows, query, scales, allow, outScores, outIdx);
+    };
+
+    const idx = new VectorIndex({
+      gen: 1,
+      dim,
+      segmentRows: 4,
+      initialState: "ready",
+      scan: customScan,
+      shareScanTurns: true,
+      yieldEverySegments: 1,
+      yieldFn: async () => {
+        yieldTicks++;
+        callsThisTurn = 0;
+        await new Promise<void>(r => setImmediate(r));
+      },
+    });
+    for (let i = 0; i < 12; i++) {
+      idx.upsertAtom(`a${i}`, 1, i + 1, [makeEntry(dim, i + 1)]);
+    }
+
+    const q = new Int8Array([1, 0, 0, 0]);
+    const results = await Promise.all(Array.from({ length: 10 }, () => idx.searchAsync(q, 1, 3)));
+    expect(results.every(r => r.ok && r.hits.length === 3)).toBe(true);
+    expect(calls).toBe(30); // 10 scans * 3 segments
+    expect(maxCallsPerTurn).toBe(1); // never stacks multiple segments on the same turn
+    expect(yieldTicks).toBeGreaterThanOrEqual(29);
+    // Exact same hits as synchronous search.
+    const sync = idx.search(q, 1, 3);
+    expect(sync.ok).toBe(true);
+    if (sync.ok) {
+      for (const r of results) {
+        expect(r.ok).toBe(true);
+        if (r.ok) expect(r.hits).toEqual(sync.hits);
+      }
+    }
+  });
+
+  test("catchUp waiter arriving after currentSeq swallows failed active run and starts its own", async () => {
+    const idx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
+    let releaseFloor!: () => void;
+    const holdFloor = new Promise<void>(r => (releaseFloor = r));
+    let markEnteredRead!: () => void;
+    const enteredRead = new Promise<void>(r => (markEnteredRead = r));
+    let releaseRead!: () => void;
+    const holdRead = new Promise<void>(r => (releaseRead = r));
+
+    let attempt = 0;
+    let floorCalls = 0;
+    const flakySource = {
+      floor: async () => {
+        if (floorCalls++ === 0) await holdFloor;
+        return 0;
+      },
+      currentSeq: () => 5,
+      readStateSince: () => [{ atomId: "x1", seq: 5, gen: 1, rows: 1 }],
+      readAtomRows: async () => {
+        attempt++;
+        if (attempt === 1) {
+          markEnteredRead();
+          await holdRead;
+          throw new Error("boom: transient DB failure");
+        }
+        return new Map<string, readonly VectorEntryInput[]>([["x1", [makeEntry(4, 1)]]]);
+      },
+    };
+
+    const early1 = idx.catchUp(flakySource);
+    const early2 = idx.catchUp(flakySource);
+    releaseFloor();
+    await enteredRead;
+    // Arrives AFTER currentSeq was read: must swallow early run's error and succeed on retry.
+    const waiter = idx.catchUp(flakySource);
+    releaseRead();
+
+    await expect(early1).rejects.toThrow("boom: transient DB failure");
+    await expect(early2).rejects.toThrow("boom: transient DB failure");
+    const waiterRes = await waiter;
+    expect(waiterRes).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 5, hasMore: false });
+    expect(attempt).toBe(2);
   });
 });
