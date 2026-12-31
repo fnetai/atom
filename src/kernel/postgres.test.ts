@@ -3989,7 +3989,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
     });
   }, 120_000);
 
-  test("GR1 (ST8): SQLite <-> PostgreSQL link lines round-trip (>500 paging), duplicate parity, EXPLAIN PK index, COLLATE UNNEST helpers, and refusals", async () => {
+  pgTest("GR1 (ST8): SQLite <-> PostgreSQL link lines round-trip (>500 paging), duplicate parity, EXPLAIN PK index, COLLATE UNNEST helpers, and refusals", async () => {
     await withFreshDb(async pgUrl => {
       const dir = mkdtempSync(join(tmpdir(), "atom-pg-st8-links-"));
       try {
