@@ -583,10 +583,10 @@ export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"
   dispatch({ type: "show-non-file", atomId: atom.id, paneKind });
 }
 
-export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReopenNotice = false): void {
+export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReopenNotice = false, waitedMs?: number): void {
   syncSignedIn();
   remember(atom);
-  dispatch({ type: "request-walk", atomId: atom.id, immediate });
+  dispatch({ type: "request-walk", atomId: atom.id, immediate, ...(waitedMs !== undefined ? { waitedMs } : {}) });
   const cur = ownerState.current;
   if (keepReopenNotice && cur?.kind === "walk" && cur.atomId === atom.id) {
     seqMeta.set(cur.seq, { ...(seqMeta.get(cur.seq) ?? { who: me.value?.id ?? "", atom, mode: "read", embedded: true }), keepReopenNotice: true });
@@ -609,12 +609,19 @@ function startAsync<K extends "resolveOpenIn" | "resolveExplicit" | "resolveLive
   });
 }
 
-export function requestExplicitOpening(atom: AtomSeen, mode: OpenMode, explicitApp?: App, consent?: string, initialCaret?: "end"): Promise<string | null> {
+export function requestExplicitOpening(
+  atom: AtomSeen,
+  mode: OpenMode,
+  explicitApp?: App,
+  consent?: string,
+  initialCaret?: "end",
+  waitedMs?: number,
+): Promise<string | null> {
   const who = me.value?.id ?? null;
   if (!who) return Promise.resolve(null);
   remember(atom, explicitApp);
   return startAsync(
-    { type: "request-explicit-mode", atomId: atom.id, appId: explicitApp?.id ?? null, mode },
+    { type: "request-explicit-mode", atomId: atom.id, appId: explicitApp?.id ?? null, mode, ...(waitedMs !== undefined ? { waitedMs } : {}) },
     "explicit-mode",
     { who, atom, app: explicitApp, back: explicitApp ? backLabelFor(atom, explicitApp, false) : undefined, consent, mode, embedded: true, initialCaret },
     "resolveExplicit",

@@ -37,6 +37,7 @@ export interface ActiveOpening {
   mode: OwnerOpenMode;
   embedded: boolean;
   afterLoading?: boolean;
+  waitedMs?: number;
 }
 
 export interface DrawnFrame {
@@ -80,8 +81,8 @@ export type OpeningEvent =
   | { type: "choose-atom"; atomId: string | null }
   | { type: "adopt-pane"; pane: OpeningPaneState }
   | { type: "show-non-file"; atomId: string; paneKind: "folder" | "no-app" }
-  | { type: "request-walk"; atomId: string; immediate: boolean }
-  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode }
+  | { type: "request-walk"; atomId: string; immediate: boolean; waitedMs?: number }
+  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode; waitedMs?: number }
   | { type: "request-open-in"; atomId: string; appId: string; mode: OwnerOpenMode }
   | { type: "request-reopen"; atomId: string; appId: string; afterLoading?: boolean }
   | { type: "request-live-reload"; atomId: string; appId: string }
@@ -255,8 +256,15 @@ function needsWaitTimer(state: OpeningState, active: ActiveOpening): boolean {
 
 function waitDelayFor(state: OpeningState, active: ActiveOpening): number {
   if (active.kind === "reopen" && active.afterLoading === true) return 0;
-  if (active.kind === "reopen") return state.drawn !== null ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
-  return state.drawn !== null && state.drawn.atomId !== active.atomId ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
+  const base =
+    active.kind === "reopen"
+      ? state.drawn !== null
+        ? OPENING_SWAP_WAIT_MS
+        : OPENING_WAIT_MS
+      : state.drawn !== null && state.drawn.atomId !== active.atomId
+        ? OPENING_SWAP_WAIT_MS
+        : OPENING_WAIT_MS;
+  return active.waitedMs !== undefined ? Math.max(0, base - active.waitedMs) : base;
 }
 
 function ensureWaitTimer(ctx: Context, active: ActiveOpening): void {
@@ -293,9 +301,20 @@ function startOpening(
   embedded: boolean,
   phase: OpeningPhase = appId !== null ? "open" : "apps",
   afterLoading?: boolean,
+  waitedMs?: number,
 ): void {
   const seq = ++ctx.state.seq;
-  const active: ActiveOpening = { seq, kind, phase, atomId, appId, mode, embedded, ...(afterLoading ? { afterLoading: true } : {}) };
+  const active: ActiveOpening = {
+    seq,
+    kind,
+    phase,
+    atomId,
+    appId,
+    mode,
+    embedded,
+    ...(afterLoading ? { afterLoading: true } : {}),
+    ...(waitedMs !== undefined && waitedMs > 0 ? { waitedMs } : {}),
+  };
   ctx.state.current = active;
   if (phase === "rest") {
     setTimer(ctx, "rest", seq, OPENING_REST_MS);
@@ -447,7 +466,7 @@ function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "reque
     return;
   }
   clearCurrent(ctx);
-  startOpening(ctx, "walk", event.atomId, null, "read", true, event.immediate ? "apps" : "rest");
+  startOpening(ctx, "walk", event.atomId, null, "read", true, event.immediate ? "apps" : "rest", undefined, event.waitedMs);
 }
 
 function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type: "request-explicit-mode" }>): void {
@@ -457,7 +476,7 @@ function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type
     ctx.state.heldWalk = null;
   }
   clearCurrent(ctx);
-  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true);
+  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true, undefined, undefined, event.waitedMs);
 }
 
 function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "request-open-in" }>): void {

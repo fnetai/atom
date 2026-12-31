@@ -32,13 +32,14 @@ export type OpeningBundle = {
     cancelOpenings: () => void;
     closeOpened: () => void;
     showNonFileOpening: (atom: AtomSeen, paneKind: "folder" | "no-app") => void;
-    requestWalkOpening: (atom: AtomSeen, immediate: boolean, keepReopenNotice?: boolean) => void;
+    requestWalkOpening: (atom: AtomSeen, immediate: boolean, keepReopenNotice?: boolean, waitedMs?: number) => void;
     requestExplicitOpening: (
       atom: AtomSeen,
       mode: OpenMode,
       explicitApp?: App,
       consent?: string,
       initialCaret?: "end",
+      waitedMs?: number,
     ) => Promise<string | null>;
     requestLiveReloadOpening: (
       app: App,
@@ -82,7 +83,7 @@ let pendingStoreHooks: OpeningStoreHooks | null = null;
 let pendingView: boolean | null = null;
 let pendingChosenId: string | null | undefined = undefined;
 let pendingSeekLoading: boolean | null = null;
-let pendingEditFocus: { atomId: string; origin?: Element | null } | null = null;
+let pendingEditFocus: { atomId: string; origin: Element | null } | null = null;
 
 // Single cold pane owned while the opener chunk is unloaded (`idle`, `waiting` after 100 ms,
 // `folder`, `no-app`, `failed`). Handed to `opening-owner.ts` via `adopt-pane` once loaded,
@@ -94,6 +95,7 @@ type ColdOpeningEvent =
       atom: AtomSeen;
       immediate: boolean;
       keepReopenNotice: boolean;
+      startedAt: number;
     }
   | {
       kind: "explicit";
@@ -102,6 +104,7 @@ type ColdOpeningEvent =
       explicitApp?: App;
       consent?: string;
       initialCaret?: "end";
+      startedAt: number;
       resolve: (err: string | null) => void;
     }
   | {
@@ -175,11 +178,14 @@ function flushColdQueue(bundle: OpeningBundle): void {
   const queued = coldQueue.splice(0);
   if (queued.length === 0) return;
   clearColdWaitTimer();
+  const now = Date.now();
   for (const ev of queued) {
     if (ev.kind === "walk") {
-      bundle.opening.requestWalkOpening(ev.atom, ev.immediate, ev.keepReopenNotice);
+      bundle.opening.requestWalkOpening(ev.atom, ev.immediate, ev.keepReopenNotice, Math.max(0, now - ev.startedAt));
     } else if (ev.kind === "explicit") {
-      void bundle.opening.requestExplicitOpening(ev.atom, ev.mode, ev.explicitApp, ev.consent, ev.initialCaret).then(ev.resolve);
+      void bundle.opening
+        .requestExplicitOpening(ev.atom, ev.mode, ev.explicitApp, ev.consent, ev.initialCaret, Math.max(0, now - ev.startedAt))
+        .then(ev.resolve);
     } else {
       void bundle.opening.openIn(ev.app, ev.atom, ev.consent, ev.mode).then(ev.resolve);
     }
@@ -444,7 +450,7 @@ export function setShownHidden(hidden: boolean): void {
 
 export function requestFocusEditFrame(atomId: string, origin?: Element | null): void {
   if (loaded !== null) loaded.frameHost.requestFocusEditFrame(atomId, origin);
-  else pendingEditFocus = { atomId, origin };
+  else pendingEditFocus = { atomId, origin: origin !== undefined ? origin : (typeof document !== "undefined" ? document.activeElement : null) };
 }
 
 export function clearAppsTypeCache(): void {
@@ -528,14 +534,14 @@ export function requestWalkOpening(atom: AtomSeen, immediate: boolean, keepReope
   // Standing event already queued for this atom (e.g. `open-in` or `explicit`): append in FIFO order
   // so `reduceOpening` holds and replays it instead of letting the walk kill the user's press.
   if (coldQueue.length > 0 && hasColdFor(atom.id)) {
-    coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice });
+    coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice, startedAt: Date.now() });
     return;
   }
   if (pendingChosenId !== undefined && pendingChosenId !== atom.id) return;
   openGen++;
   settleColdQueue("cancelled");
   const press = captureOpeningPress(true);
-  coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice });
+  coldQueue.push({ kind: "walk", atom, immediate, keepReopenNotice, startedAt: Date.now() });
   startColdWaitTimer(atom, press);
   driveColdLoad(press);
 }
@@ -558,7 +564,7 @@ export function requestExplicitOpening(
       settleColdQueue("cancelled");
     }
     const press = captureOpeningPress(true);
-    coldQueue.push({ kind: "explicit", atom, mode, explicitApp, consent, initialCaret, resolve });
+    coldQueue.push({ kind: "explicit", atom, mode, explicitApp, consent, initialCaret, startedAt: Date.now(), resolve });
     if (!keepStanding) {
       startColdWaitTimer(atom, press);
       driveColdLoad(press);

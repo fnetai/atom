@@ -35,8 +35,8 @@ type Bundle = {
     cancelOpenings: () => void;
     closeOpened: () => void;
     showNonFileOpening: (atom: unknown, paneKind: "folder" | "no-app") => void;
-    requestWalkOpening: (atom: unknown, immediate: boolean, keepReopenNotice?: boolean) => void;
-    requestExplicitOpening: (atom: unknown, mode: "read" | "edit", explicitApp?: unknown) => Promise<string | null>;
+    requestWalkOpening: (atom: unknown, immediate: boolean, keepReopenNotice?: boolean, waitedMs?: number) => void;
+    requestExplicitOpening: (atom: unknown, mode: "read" | "edit", explicitApp?: unknown, consent?: string, initialCaret?: "end", waitedMs?: number) => Promise<string | null>;
     requestLiveReloadOpening: (app: unknown, atom: unknown, preserveOpenedAt: number, still: () => boolean) => Promise<boolean>;
     clearAppsTypeCache: () => void;
     resolveAppsForAtom: (atom: unknown) => Promise<unknown>;
@@ -725,5 +725,70 @@ describe("lazy opening loader (SH4, SH22, SC3)", () => {
     expect(await open3).toEqual({ kind: "opened", frame: "f-3" });
     expect(c3.indexOf("open-in")).toBeGreaterThan(-1);
     expect(c3.indexOf("walk")).toBeGreaterThan(c3.indexOf("open-in"));
+  });
+
+  test("cold requestFocusEditFrame captures document.activeElement at press time, not chunk arrival", async () => {
+    const pressEl = { tag: "new-note-btn" };
+    const otherEl = { tag: "hide-sidebar-btn" };
+    const restoreGlobals = installShellGlobals();
+    try {
+      const fakeDoc = (globalThis as unknown as { document: { activeElement: unknown } }).document;
+      fakeDoc.activeElement = pressEl;
+      const seen: unknown[] = [];
+      const { bundle } = makeFakeBundle();
+      bundle.frameHost.requestFocusEditFrame = (_id, origin) => seen.push(origin);
+
+      openingLoad.requestFocusEditFrame("atom-edit-press");
+      // Focus moves elsewhere before the chunk resolves.
+      fakeDoc.activeElement = otherEl;
+      await openingLoad.loadOpening({ loader: async () => bundle });
+      expect(seen).toEqual([pressEl]);
+    } finally {
+      restoreGlobals();
+    }
+  });
+
+  test("cold walk and explicit forward elapsed waitedMs when the chunk arrives", async () => {
+    const atomA = { id: "atom-a", name: "Note.md", type: "atom.file.markdown" };
+    const origNow = Date.now;
+    let fakeNow = 1_000;
+    Date.now = () => fakeNow;
+    try {
+      // Cold walk held 60 ms forwards waitedMs === 60.
+      const seenWalk: Array<number | undefined> = [];
+      const gateW = deferred<Bundle>();
+      const { bundle: bW } = makeFakeBundle();
+      bW.opening.requestWalkOpening = (_a, _imm, _keep, waitedMs) => seenWalk.push(waitedMs);
+      void openingLoad.loadOpening({ silent: true, loader: () => gateW.promise });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      openingLoad.requestWalkOpening(atomA, true);
+      fakeNow = 1_060;
+      gateW.resolve(bW);
+      await new Promise(r => setTimeout(r, 15));
+      expect(seenWalk).toEqual([60]);
+
+      // Cold explicit held 75 ms forwards waitedMs === 75.
+      openingLoad.resetOpeningLoadForTest();
+      stateMod.me.value = { id: "user-1", name: "Ada" };
+      const seenExp: Array<number | undefined> = [];
+      const gateE = deferred<Bundle>();
+      const { bundle: bE } = makeFakeBundle();
+      bE.opening.requestExplicitOpening = async (_a, _m, _app, _c, _caret, waitedMs) => {
+        seenExp.push(waitedMs);
+        return null;
+      };
+      void openingLoad.loadOpening({ silent: true, loader: () => gateE.promise });
+      openingLoad.setOpeningView(true);
+      openingLoad.chooseOpeningAtom(atomA.id);
+      fakeNow = 2_000;
+      const pExp = openingLoad.requestExplicitOpening(atomA, "edit");
+      fakeNow = 2_075;
+      gateE.resolve(bE);
+      await pExp;
+      expect(seenExp).toEqual([75]);
+    } finally {
+      Date.now = origNow;
+    }
   });
 });

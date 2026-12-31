@@ -11,7 +11,7 @@ import type { Log } from "./serve";
 import { digestOf, guardOf } from "./secrets";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, expectFocus, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, typeInFrame, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
 const chrome = chromeOf();
@@ -28,7 +28,9 @@ interface SessionCred {
 type ProxyMode = "pass" | "hold" | "fail";
 
 interface OpeningProxy {
+  port: number;
   origin: string;
+  setTargetPort(port: number): void;
   setMode(mode: ProxyMode): void;
   resetCounts(): void;
   held(): boolean;
@@ -45,7 +47,7 @@ async function req(
   path: string,
   opts: { session?: SessionCred; body?: unknown; headers?: Record<string, string> } = {},
 ): Promise<{ status: number; body: any }> {
-  const headers: Record<string, string> = { host: `localhost:${atom.port}`, ...(opts.headers ?? {}) };
+  const headers: Record<string, string> = { host: new URL(atom.origin).host, ...(opts.headers ?? {}) };
   if (opts.session) {
     headers.cookie = opts.session.cookie;
     if (method !== "GET" && method !== "HEAD") {
@@ -67,7 +69,8 @@ async function req(
   return { status: res.status, body };
 }
 
-function makeOpeningProxy(atom: Started): OpeningProxy {
+function makeOpeningProxy(): OpeningProxy {
+  let targetPort = 0;
   let mode: ProxyMode = "pass";
   let isHeld = false;
   let served = 0;
@@ -78,12 +81,6 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
     isHeld = false;
     waiters.splice(0).forEach(go => go());
   };
-  const rewriteCsp = (headers: Headers): boolean => {
-    const csp = headers.get("content-security-policy");
-    if (csp === null || !csp.includes(atom.origin)) return false;
-    headers.set("content-security-policy", csp.replaceAll(atom.origin, `http://localhost:${server.port}`));
-    return true;
-  };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -91,20 +88,13 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
     async fetch(req) {
       const u = new URL(req.url);
       if (u.pathname.endsWith("/open")) openReqs++;
-      const headers = new Headers(req.headers);
-      headers.set("host", `localhost:${atom.port}`);
-      if (headers.get("origin") === `http://localhost:${server.port}`) headers.set("origin", atom.origin);
-      const res = await fetch(`http://127.0.0.1:${atom.port}${u.pathname}${u.search}`, {
+      const res = await fetch(`http://127.0.0.1:${targetPort}${u.pathname}${u.search}`, {
         method: req.method,
-        headers,
+        headers: req.headers,
         body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
         redirect: "manual",
       });
-      if (!u.pathname.endsWith(".js")) {
-        const next = new Headers(res.headers);
-        if (!rewriteCsp(next)) return res;
-        return new Response(res.body, { status: res.status, statusText: res.statusText, headers: next });
-      }
+      if (!u.pathname.endsWith(".js")) return res;
       const body = await res.text();
       const isOpeningFacade = body.includes("adopt-pane");
       if (isOpeningFacade) {
@@ -123,7 +113,6 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
         }
       }
       const next = new Headers(res.headers);
-      rewriteCsp(next);
       next.set("cache-control", "no-store");
       next.delete("etag");
       next.delete("content-encoding");
@@ -132,7 +121,11 @@ function makeOpeningProxy(atom: Started): OpeningProxy {
     },
   });
   return {
+    port: server.port!,
     origin: `http://localhost:${server.port}`,
+    setTargetPort(port) {
+      targetPort = port;
+    },
     setMode(next) {
       mode = next;
       if (next !== "hold") release();
@@ -161,6 +154,42 @@ async function waitForProxy(check: () => boolean, what: string, timeoutMs = 5_00
     await Bun.sleep(15);
   }
   if (!check()) throw new Error(`Timed out waiting for ${what}`);
+}
+
+async function evalInAppFrame<T>(p: Page, expression: string): Promise<T> {
+  const shownSrc = await p.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+  if (!shownSrc) throw new Error("No shown iframe.app-frame");
+  const { targetInfos } = (await p.send("Target.getTargets")) as {
+    targetInfos: Array<{ targetId: string; type: string; url: string }>;
+  };
+  const target = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+  if (target) {
+    const { sessionId } = (await p.send("Target.attachToTarget", { targetId: target.targetId, flatten: true })) as { sessionId: string };
+    try {
+      const res = (await p.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as {
+        result?: { value: T };
+        exceptionDetails?: { text: string; exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+      return res.result!.value;
+    } finally {
+      await p.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    }
+  }
+  const tree = (await p.send("Page.getFrameTree")) as {
+    frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
+  };
+  const frame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
+  if (!frame) throw new Error("No iframe found");
+  const world = (await p.send("Page.createIsolatedWorld", { frameId: frame.frame.id, worldName: "probe", grantUniveralAccess: false })) as {
+    executionContextId: number;
+  };
+  const res = (await p.send("Runtime.evaluate", { contextId: world.executionContextId, expression, returnByValue: true, awaitPromise: true })) as {
+    result?: { value: T };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  };
+  if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+  return res.result!.value;
 }
 
 async function signInAt(p: Page, origin: string): Promise<void> {
@@ -195,7 +224,18 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
   let proxy: OpeningProxy;
 
   beforeAll(async () => {
-    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
+    proxy = makeOpeningProxy();
+    atom = await start(
+      testSettings({
+        AVIOOS_STORE: ":memory:",
+        AVIOOS_PORT: "0",
+        AVIOOS_ORIGIN: proxy.origin,
+        AVIOOS_HOSTS: `localhost:${proxy.port}`,
+      }),
+      silentLog,
+      { terminal: false },
+    );
+    proxy.setTargetPort(atom.port);
     const setupRes = await req(atom, "POST", "/api/v1/setup", {
       body: { code: atom.gate.setup!.code, name: "admin@atom.test", password: ADMIN_PASS },
       headers: { origin: atom.origin },
@@ -218,8 +258,6 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
         body: { parent_id: adminDirId, doc: { name: "hello.txt", type: "atom.file.text", text: "lazy opening ok" } },
       })
     ).body.id as Id;
-
-    proxy = makeOpeningProxy(atom);
   });
 
   afterAll(async () => {
@@ -399,6 +437,64 @@ describe.skipIf(chrome === null)("lazy opening forced-order browser checks (SH4,
       ).toBe(true);
       await expectFocus(p, `document.activeElement === document.querySelector("iframe.app-frame")`, {
         label: "editor frame focused after cold New note",
+      });
+      // Prove the iframe is real and accepts typing without clicking inside it.
+      let cmReady = false;
+      const cmDeadline = Date.now() + 8_000;
+      while (Date.now() < cmDeadline) {
+        try {
+          cmReady = await evalInAppFrame<boolean>(p, `!!document.activeElement?.classList?.contains("cm-content")`);
+          if (cmReady) break;
+        } catch {}
+        // timer-wait: polling interval waiting for lazy CodeMirror editor inside sandboxed iframe to focus
+        await Bun.sleep(50);
+      }
+      expect(cmReady).toBe(true);
+      const typed = await typeInFrame(p, expr => evalInAppFrame(p, expr), "hello lazy");
+      expect(typed.text).toContain("hello lazy");
+    });
+  }, 60_000);
+
+  test("desktop: moving focus to Hide side bar while chunk is held keeps focus off the editor after cold New note", async () => {
+    await withFreshPage({ width: 1280, height: 800, mobile: false }, async p => {
+      proxy.setMode("hold");
+      expect(await clickWhen(p, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New note")`)).toBe(true);
+      expect(await p.until(`Boolean(document.querySelector('dialog[open] input'))`)).toBe(true);
+      await p.evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "focus-check.md");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Create")`)).toBe(true);
+      await waitForProxy(() => proxy.held(), "opening chunk held after New note before moving focus");
+
+      await p.evaluate(`document.querySelector('button[aria-label="Hide side bar"]')?.focus()`);
+      await expectFocus(p, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`, {
+        label: "Hide side bar focused while chunk held",
+      });
+
+      proxy.release();
+      expect(await p.until(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
+      expect(
+        await p.until(
+          `[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Done") && ![...document.querySelectorAll('.top-bar button, .explorer-head button')].some(b => b.textContent?.trim() === "Edit")`,
+        ),
+      ).toBe(true);
+      let cmMounted = false;
+      const cmDeadline = Date.now() + 8_000;
+      while (Date.now() < cmDeadline) {
+        try {
+          cmMounted = await evalInAppFrame<boolean>(p, `document.querySelector(".cm-content") !== null`);
+          if (cmMounted) break;
+        } catch {}
+        // timer-wait: polling interval waiting for CodeMirror editor inside sandboxed iframe to mount
+        await Bun.sleep(50);
+      }
+      expect(cmMounted).toBe(true);
+      // timer-wait: confirm editor-ready does not steal focus from Hide side bar
+      await Bun.sleep(150);
+      await expectFocus(p, `document.activeElement?.getAttribute("aria-label") === "Hide side bar"`, {
+        label: "Hide side bar keeps focus after cold New note editor-ready",
       });
     });
   }, 60_000);
