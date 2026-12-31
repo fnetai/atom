@@ -35,7 +35,7 @@ queries:
   - "Does looking at a package in the package store run its code?"
   - "What does a package contribute to avioos?"
   - "What are contribution points in avioos?"
-  - "How are semantic search, Qdrant and the Markdown app installed?"
+  - "How are the Markdown app and optional services installed?"
   - "What are activation events in avioos?"
   - "onOpen"
   - "Why does Atom say package store instead of store?"
@@ -100,8 +100,8 @@ avioos must stay simple, flexible, extendable and powerful. The model is VS Code
 1. A small core that is useful with nothing added: Atom (the tree, permissions, the record) and
    word search.
 2. Everything else is a **package**, the built-in ones too, through the same door: the Markdown
-   app, flows, and optional service runtimes. (Core meaning search and relations live in the store
-   itself per `find-anything.md`.)
+   app, flows, and optional service runtimes. (Core meaning search and relations will live in
+   Atom's own store per `the-meaning-and-relations.md`, designed, not built.)
 3. A package says in a **manifest** what it contributes (**contribution points**). The core knows
    the contribution points, never the packages.
 4. A package wakes when it is needed; one nobody turns on costs nothing (DI14).
@@ -137,7 +137,6 @@ my avioos
       team            (id 0b91…44d0 shown short, at https://team.example)     trusted, policy: @team/* only
     installed
       @avioos/markdown   1.0.0   from built-in
-      @find/semantic     0.3.1   from team
       @friend/recipes    2.1.0   from friend
 ```
 
@@ -165,7 +164,7 @@ my avioos
 | PK11 | **Installing copies, outside the registry.** Installing fetches the version's archive, reads it to exactly the `size` its statement names, checks its digest before reading a byte of it, and holds it to G18 (the shape of a tar, its paths, no links) and to this avioos's own G19 and G21 limits, unpacking to exactly `unpacked_size`. The copy is kept under the package store, per source, outside the registry and every listing: it is never served again under this avioos's key, which would be exactly the trust that "never binds another package store" forbids. An installed package keeps working when its source is offline, moved or removed. |
 | PK12 | **Looking never runs code, and never tells the repository.** Browsing, a package's page, searching, comparing versions: all read data only, from listings already synced (one sync per source at a time, bounded in bytes, entries, versions and JSON depth, with DI7's 30-second stall). The manifest is JSON checked against its schema. Icon and readme are files of their own, named by digest in the statement and capped (icon 256 KiB, readme 256 KiB, and a total per source that the start settings bound), fetched with the listing only for entries shown and served as SH7 serves icons. A readme is plain text or Markdown without raw HTML and without images (a remote image would tell the repository who looked), its links shown as their full address. Every remote string passes through MK13 (control and direction characters shown as signs) and is capped in length. Nothing of a package is evaluated before it is installed and allowed to run. (Homebrew 6.0.0's tap trust had to fix exactly this: `brew info` on an untrusted tap evaluated its Ruby, GHSA-8rrh-86hp-m68g.) |
 | PK13 | **Installing asks as SH6 and F2 ask.** Installing, and an update that asks more, is a request of an administrator's session with its guard and A27's proof in the same request; it is refused to tokens and joins AG3's list, so agents are refused too. Before it, the package store shows the contribution points of the package and of every dependency it brings, and what each needs (types it opens, places it reads or writes, permissions, services it runs, MCP tools it adds, network it reaches), the source label and fingerprint, the signing key and the version; consent is to that list. A member may install, where policy allows (PK18), only for themselves, by the same request in their own session with its guard and A27's proof (still refused to tokens and agents): listed and opened only for that member, never anyone's default (SH12), and never a process (PK14). |
-| PK14 | **What runs on the server runs in a process of its own, is full trust, and says so.** An app runs isolated as today: a frame of no origin with a token for its place (SH8 to SH14). Any other code a package brings (the planned `flows`, `service`, `embedder`, `search.provider` and `mcp.tools`, `find-anything.md` §7.1) runs in a process apart from Atom's, as a flow does today (F5), and is never loaded into Atom's own. So a package that crashes or hangs ends that package, not the core: Atom waits for its process a bounded time and takes only bounded messages from it (as F10 and F12). What the process takes of the machine's memory, disk and processor is not bounded (F12), so it can still starve Atom. It is no wall against a hostile one either: the process runs as Atom's own account (F5) and can read and write what Atom can, `AVIOOS_KEY` and so everything the Vault holds among it (A37, VT2). Until a sandbox exists it is **full trust**. Atom decides this from the contribution points (PK20), never from what the package says of itself, and asks it of **every package an install or an update would bring, its dependencies included**, at the exact versions: where any of them runs a process, the whole is an administrator's request. Its install screen says "can read and change everything in this avioos"; it is never updated automatically, whatever its source, and never installed by a member. An avioos that signs as a repository is advised not to run process packages from other sources. In a cluster with a runner, flows run behind CL11's wall; other server code of a package does not run in such a cluster at all, neither on Atom's pods nor in the runner, until Part 6 says where. |
+| PK14 | **What runs on the server runs in a process of its own, is full trust, and says so.** An app runs isolated as today: a frame of no origin with a token for its place (SH8 to SH14). Any other code a package brings (the planned `flows` and `service`, `find-anything.md` §5) runs in a process apart from Atom's, as a flow does today (F5), and is never loaded into Atom's own. So a package that crashes or hangs ends that package, not the core: Atom waits for its process a bounded time and takes only bounded messages from it (as F10 and F12). What the process takes of the machine's memory, disk and processor is not bounded (F12), so it can still starve Atom. It is no wall against a hostile one either: the process runs as Atom's own account (F5) and can read and write what Atom can, `AVIOOS_KEY` and so everything the Vault holds among it (A37, VT2). Until a sandbox exists it is **full trust**. Atom decides this from the contribution points (PK20), never from what the package says of itself, and asks it of **every package an install or an update would bring, its dependencies included**, at the exact versions: where any of them runs a process, the whole is an administrator's request. Its install screen says "can read and change everything in this avioos"; it is never updated automatically, whatever its source, and never installed by a member. An avioos that signs as a repository is advised not to run process packages from other sources. In a cluster with a runner, flows run behind CL11's wall; other server code of a package does not run in such a cluster at all, neither on Atom's pods nor in the runner, until Part 6 says where. |
 | PK15 | **Updates are offered, and taken in one step with the way back.** The package store syncs its sources once a day (DI9; never while idle beyond that, DI14), offers newer versions that satisfy a package's track, and installs one in a step that keeps the previous copy until the new one has started (as DI10). Automatic updates are a choice per source, off by default for every source but the built-in one, and never for a process (PK14). |
 
 ### Revocation, policy, audit
@@ -222,8 +221,9 @@ Compared with TUF 1.0.37: one root key (no threshold) is acceptable for a person
 - **Releases**: the key pattern (root, version, freshness, rotation) is DI7's, reused per repository.
 - **Vault**: holds each repository's version and freshness keys as a class of their own; the root key stays offline (PK2).
 - **Find (#233)**: the package store's search is find's first real customer (all bound sources, locally).
-  Core meaning search and relations now live in Atom's own store (`the-meaning-and-relations.md`);
-  Qdrant (`#239`) is deferred unless a measured limit fires (`find-anything.md` §5).
+  Core meaning search and relations will live in Atom's own store (`the-meaning-and-relations.md`,
+  designed, not built); Qdrant (`#239`) is deferred unless a measured limit fires
+  (`find-anything.md` §5).
 - **Peer protocol (step 8)**: when it exists, it is one more way to reach a repository; the trust
   (PK6, PK8) does not change.
 - **Payment (later)**: a version may say it is paid; nothing here assumes free, nothing here pays.
@@ -240,7 +240,7 @@ Each part is one PR, with the roles that read it.
 | 3 | Repository identity and signatures: keys in the Vault, signed version statements and marks, signed fresh listings, rotation | security, platform, contract |
 | 4 | Remote sources: add by address and fingerprint, listing sync, install-copies, untrust, upstream marks | security, contract, kernel |
 | 5 | Policy for teams and clusters: allow and forbid lists, scopes per source, who may install | security, contract |
-| 6 | Contribution points for find: `search.provider`, `embedder`, `service`, `mcp.tools`; then #236 to #240 are built as packages | contract, security, platform |
+| 6 | Optional contribution points for `service` runtimes (core meaning and relations will live in Atom's store per `the-meaning-and-relations.md`, designed, not built) | contract, security, platform |
 
 ## Left for the contract chapter
 

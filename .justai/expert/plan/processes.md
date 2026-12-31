@@ -55,7 +55,6 @@ queries:
   - "cgroup scope subreaper"
   - "orphan process"
   - "fork bomb"
-  - "keep Qdrant running with avioos"
   - "NOTE_FORK NOTE_TRACK macOS"
   - "PROC_PIDUNIQIDENTIFIERINFO"
   - "p_uniqueid p_puniqueid flavor 17"

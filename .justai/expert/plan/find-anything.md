@@ -101,7 +101,7 @@ library and its cross-target build/signing are proven.
 
 ## 2. What we learned from our own knowledge base and Qdrant
 
-### 2.1 Lessons from another knowledge base of ours (internal lessons, general rules)
+### 2.1 Lessons from an earlier trial (general rules)
 
 1. **Questions at the head of each document** (`queries:` in Markdown frontmatter) mattered more
    than the choice of embedding model. Each question is stored as its own `kind = 'question'`
@@ -114,8 +114,8 @@ library and its cross-target build/signing are proven.
 3. **At most two passages per document**, prefixed with the atom title and heading when embedded.
    Bullet lists of links make poor passages and are skipped during chunking; relations surface
    those links under `related` instead.
-4. **Fusing with word search hurt pure meaning** (three regressions in that system, reproduced in
-   our own trial below).
+4. **Fusing with word search hurt pure meaning** (three regressions in that earlier trial,
+   reproduced in our own trial below).
 
 ### 2.2 Qdrant source findings (pinned commit `59dc45d1027ff33546093a6448b28a53d719544b`)
 
@@ -139,8 +139,9 @@ Base URL: `https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a5
 
 ### 3.1 Model trial (50 `docs` questions, 1,557 passages, local Ollama, exact scan)
 
-Environment: Apple M4 Max, 64 GB RAM, macOS arm64, `127ef0cf`, frozen 50-document corpus cut at
-headings with title and heading prefixed to each passage. Metric: wanted document in top `1 / 3 / 10`.
+Environment: Apple M4 Max, 64 GB RAM, macOS arm64, partial word fallback enabled, frozen
+50-document corpus cut at headings with title and heading prefixed to each passage. Metric: wanted
+document in top `1 / 3 / 10`.
 
 | Configuration | All 50 (`1 / 3 / 10`) | Pure `meaning` (12) (`1 / 3 / 10`) |
 | --- | --- | --- |
@@ -170,6 +171,17 @@ Key findings:
 Earlier smoke benchmark (`Int8` symmetric per-vector quantization vs `Float32`, M4 Max):
 `0.000` MRR/nDCG loss on `nomic-embed-text-v1.5`, `nomic-embed-text-v2-moe`, and
 `qwen3-embedding:0.6b` across both English and small EN+TR checks.
+
+**Model prefixes and licences to keep out (for step `e`):**
+
+| Model | Prefix (query / document) | Licence / shipping rule |
+| --- | --- | --- |
+| `Qwen/Qwen3-Embedding-0.6B` (`1024-d`) | instruction prefix / empty | `Apache-2.0` (reference) |
+| `nomic-ai/nomic-embed-text-v1.5` (`768-d`) | `search_query: ` / `search_document: ` | `Apache-2.0` |
+| `nomic-ai/nomic-embed-text-v2-moe` (`768-d`) | `search_query: ` / `search_document: ` | `Apache-2.0` |
+| `intfloat/multilingual-e5-small` (`384-d`) | `query: ` / `passage: ` | `MIT` |
+| `google/embeddinggemma-300m` | — | **`gemma` (non-OSI Terms of Use)** — do not bundle; user-chosen external only |
+| `jinaai/jina-embeddings-v5-text-small-retrieval` | — | **`cc-by-nc-4.0` (non-commercial)** — do not ship or recommend |
 
 ### 3.2 Native scan library (`#![no_std]` Rust, `bun:ffi`, M4 Max, Bun 1.5.0)
 
@@ -211,17 +223,18 @@ bit mask, and matched TypeScript results and scores identically across all 12 ca
   sparse PPR `8.61 ms` (`27,538` visited). Step **d** ships bounded BFS first; PageRank stays in
   reserve until it shows a measured gain.
 
-### 3.4 Disk and RAM budget (`Int8`, avg ~2.5 rows/atom)
+### 3.4 Disk and RAM budget (estimated, `Int8`, avg ~2.5 rows/atom)
 
 | Atoms | Off (`DI14`) | On @ `768-d Int8` (`772 B/vec`) | On @ `1024-d Int8` (`1,028 B/vec`) |
 | --- | --- | --- | --- |
 | **0** | `0` disk / `0` RAM / `0` timers | `0` | `0` |
-| **1,000** (~2,500 rows) | `0` | ~`2.0 MiB` DB / ~`1.9 MiB` RAM | ~`2.6 MiB` DB / ~`2.5 MiB` RAM |
-| **100,000** (~250,000 rows) | `0` | ~`210 MiB` DB / ~`185 MiB` RAM | ~`275 MiB` DB / ~`250 MiB` RAM |
+| **1,000** (~2,500 rows) | `0` | ~`2.0 MiB` DB / ~`1.9 MiB` RAM | ~`3.3 MiB` DB / ~`2.5 MiB` RAM |
+| **100,000** (~250,000 rows) | `0` | ~`210 MiB` DB / ~`185 MiB` RAM | ~`327 MiB` DB / ~`250 MiB` RAM |
 
-*(Includes ~10–15% SQLite index/page overhead on a normal `ROWID` table; RAM holds dense matrices
-with `deleted` bitset. Cold load of 250k × 768-d rows is ~200–300 ms from SQLite on M4 Max — loaded
-asynchronously in slices of `<= 5,000` rows.)*
+*(Estimated from measured `1.31 MiB` per 1,000 `1024-d Int8` rows on a normal `ROWID` table, before
+`input_hash`, `content_hash`, and index overhead; RAM holds dense matrices with `deleted` bitset.
+Cold load of 250k × 768-d rows is ~200–300 ms from SQLite on M4 Max — loaded asynchronously in
+slices of `<= 5,000` rows.)*
 
 ---
 
@@ -239,10 +252,12 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
     `[[Name|Display]]`, Markdown links; `ref` = `ref: true` paths; `trigger` = trigger target/type;
     `parent` read straight from `atom.parent_id`).
 - **`atom_link_pending`:** `(from_id, key)` PK, index `(key, from_id)`.
-- **`link_wake`:** `(key, atom_id, by, after_from_id)` durable cursor for pending link wakes
-    beyond the 200 examined per write.
-- **Bin incoming anchors:** `(bin_id, from_id, key, to_id)` so restoring a renamed target
-    restores links whose pending row still waits (`GR2`).
+- **`link_wake`:** `(key, atom_id, by, by_via, by_token, after_from_id)` durable cursor for pending
+  link wakes beyond the 200 examined per write (keeping maker's agent/token; gone = no rights).
+- **Format 17 `atom.text_by`:** nullable column updated only when `doc` text changes (never on
+  moves); the initial sweep takes `updated_by` as the nearest known for existing notes.
+- **Bin anchors:** keeps **both outgoing and incoming anchors** `(bin_id, from_id, key, to_id)` so
+  restoring a renamed target restores links whose pending row still waits (`GR2`).
 - **Snapshot export/import (`ST8`):** atoms first, then `links` (only when both ends are in the
     stream, hash-covered; import validates and never fails on a bad link; sweep keeps them).
 - **Existing notes:** Format 17 creates empty tables; resumable `SR5`-style sweep (`1,000`
@@ -268,9 +283,9 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   consistent set (raising asynchronously past `64 KiB` is a separate future change once measured).
 - **`vec_state` (`STRICT, WITHOUT ROWID` on SQLite):**
   `(atom_id PK, seq, gen, rows)` with **`store['vec_seq']`** incremented under `STORE_WRITE_LOCK`,
-  a **unique index on `seq`**, and pruning up to **`store['vec_floor']`** (replicas behind
-  `vec_floor` reload). Replicas catch up bounded before each scan (no timer); RAM slots carry `seq`,
-  dropping hits whose stored `seq` differs (catching moved `chunk_idx`).
+  a **unique index on `seq`**, and pruning **only `rows = 0` entries** up to **`store['vec_floor']`**
+  (replicas behind `vec_floor` reload). Replicas catch up bounded before each scan (no timer); RAM
+  slots carry `seq`, dropping hits whose stored `seq` differs (catching moved `chunk_idx`).
 - **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite):**
   `(atom_id PK, updated_at, token)`, index **`(updated_at desc, atom_id)`**. Quiet time **`5 s`**
   (tunable in step `e`); filler batch deadline. Write deletes by `(atom_id, token)` so concurrent
@@ -315,7 +330,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Starts right after partial word fallback lands on `main` |
 | **b** | Design & rules: this updated `plan/find-anything.md`, new `contract/the-meaning-and-relations.md` (designed, not built), and aligned cross-references in sibling docs | Docs only; reviewed by roles before code |
 | **c** | `#![no_std]` zero-dependency Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), Linux/musl proof, CI builds, macOS signed sibling, TS parity tests | Packaging & signing in a follow-up PR |
-| **d** | Text link parsing (`[[Name]]` + Markdown links), Format 17 `atom_edge` (`(from_id, kind, anchor_key, to_id)`) + `atom_link_pending`, `ST8` `links`, `SR5`-style sweep, backlinks, bounded BFS `related`, Info sections | First graph PR; works without a model |
+| **d** | Text link parsing (`[[Name]]` + Markdown links), remove `doc.links[].target_id` rewriting in `src/server/types/fields.ts:83-91`, Format 17 `atom.text_by` + `atom_edge` (`(from_id, kind, anchor_key, to_id)`) + `atom_link_pending` + `link_wake`, Bin outgoing/incoming anchors, `ST8` `links`, `SR5`-style sweep, backlinks, bounded BFS `related`, Info sections | First graph PR; works without a model |
 | **e** | Pluggable embedder config (local/Unix/private-HTTP `A47`/remote HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, single-filler `vec_queue` + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash` | Off by default (`DI14`); bounded batch drain; dedicated `CL` lease rule |
 | **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model; future door open for agents/flows to propose `queries:` |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |

@@ -72,8 +72,8 @@ what they keep needs more:
 - a name typed with a slip;
 - and, in a list, to see why each result is there.
 
-This part adds those, keeping everything SC8 to SC13 promise. Search by meaning (embeddings, a
-model run locally) is a later part of its own.
+This part adds those, keeping everything SC8 to SC13 promise. Search by meaning, relations, and
+`ask` are designed in `the-meaning-and-relations.md` (not built).
 
 ## What is decided, and why
 
