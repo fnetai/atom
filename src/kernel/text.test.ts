@@ -911,7 +911,7 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
     expect(staleRes.matched).toEqual([]);
   });
 
-  test("F2: scoreTextMatch computes nameHits and BM25 length-normalised TF, and mergeRankedTextBatches orders ties cleanly", () => {
+  test("SR16: scoreTextMatch computes nameHits and BM25 length-normalised TF, and mergeRankedTextBatches orders ties cleanly", () => {
     const mdPaths: SearchPath[] = [{ name: "text", parts: ["text"], kind: "string" }];
     const md = (text: string): JsonObject => ({ name: "doc.md", type: "atom.file.markdown", text });
     const q = "deploying pipeline";
@@ -937,10 +937,11 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
     const tfLong = scoreTextMatch(md("alpha beta " + "pad ".repeat(200)), "n.md", mdPaths, ["alpha", "beta"], true).tfScore;
     expect(tfShort).toBeGreaterThan(tfLong);
 
-    // Exact BM25 TF formula spot-check for 1 word occurring 2 times in a 500-word doc (denomBase = TF_K1).
+    // Exact BM25 TF formula spot-check: 2 occurrences in 500 words (checks k1 and avg) and in 1,000 words (checks b).
     const doc500 = md("alpha alpha " + "pad ".repeat(498));
-    const expectedTf = (2 * (1.2 + 1)) / (2 + 1.2);
-    expect(scoreTextMatch(doc500, "x.md", mdPaths, ["alpha"], true).tfScore).toBeCloseTo(expectedTf, 10);
+    expect(scoreTextMatch(doc500, "x.md", mdPaths, ["alpha"], true).tfScore).toBeCloseTo((2 * 2.2) / (2 + 1.2), 10);
+    const doc1000 = md("alpha alpha " + "pad ".repeat(998));
+    expect(scoreTextMatch(doc1000, "x.md", mdPaths, ["alpha"], true).tfScore).toBeCloseTo(4.4 / 4.1, 10);
 
     // Heading match still computes tfScore instead of returning early.
     const headingScore = scoreTextMatch(md("# Alpha\n\nalpha alpha"), "x.md", mdPaths, ["alpha"], true);
@@ -960,15 +961,33 @@ describe("SR16: Markdown heading parser, 5-band scorer, and section-following pa
     const formB3Name = { row: mk("f3n", "s/f3n", "2020-01-01T00:00:00.000Z"), ...mk("f3n", "s/f3n", "2020-01-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 2, tfScore: 1 };
     const formB3Tf = { row: mk("f3t", "s/f3t", "2020-01-01T00:00:00.000Z"), ...mk("f3t", "s/f3t", "2020-01-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 2 };
     const formB3Low = { row: mk("f3l", "s/f3l", "2025-01-01T00:00:00.000Z"), ...mk("f3l", "s/f3l", "2025-01-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 1 };
+    // Time tie-break: newer with greater id beats older with smaller id.
+    const tNew = { row: mk("z-new", "s/z-new", "2025-06-01T00:00:00.000Z"), ...mk("z-new", "s/z-new", "2025-06-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 0.5 };
+    const tOld = { row: mk("a-old", "s/a-old", "2024-06-01T00:00:00.000Z"), ...mk("a-old", "s/a-old", "2024-06-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 0.5 };
+    // Id tie-break: equal in everything else, given in reverse order.
+    const idZ = { row: mk("z-id", "s/z-id", "2023-06-01T00:00:00.000Z"), ...mk("z-id", "s/z-id", "2023-06-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 0.5 };
+    const idA = { row: mk("a-id", "s/a-id", "2023-06-01T00:00:00.000Z"), ...mk("a-id", "s/a-id", "2023-06-01T00:00:00.000Z"), band: 3 as const, isForm: true, nameHits: 1, tfScore: 0.5 };
     const ovExactOld = mk("oe", "s/oe", "2020-01-01T00:00:00.000Z");
     const ovFormNew = mk("of", "s/of", "2026-01-01T00:00:00.000Z");
+    const ovOwnOld = mk("oo", "u/oo", "2019-01-01T00:00:00.000Z");
 
-    const merged = mergeRankedTextBatches(
-      { scored: [exactB3, exactB2], unscored: [ovExactOld] },
-      { scored: [ownHit, formB2, formB3Low, formB3Tf, formB3Name], unscored: [ovFormNew] },
+    // When exact.unscored is empty, scored exact and forms merge together; unscored forms follow (own first).
+    const mergedAllScored = mergeRankedTextBatches(
+      { scored: [exactB3, exactB2], unscored: [] },
+      { scored: [ownHit, formB2, formB3Low, formB3Tf, formB3Name, tOld, tNew, idZ, idA], unscored: [ovFormNew, ovOwnOld] },
       "u",
     );
-    expect(merged.map(r => r.id)).toEqual(["own", "e2", "f2", "e3", "f3n", "f3t", "f3l", "oe", "of"]);
+    expect(mergedAllScored.map(r => r.id)).toEqual([
+      "own", "e2", "f2", "e3", "f3n", "f3t", "f3l", "z-new", "a-old", "a-id", "z-id", "oo", "of",
+    ]);
     expect(compareRankedTextHits(exactB2, formB2, "u")).toBeLessThan(0);
+
+    // When exact.unscored is non-empty, ALL exact hits (scored then unscored) precede ALL word forms.
+    const mergedExactCap = mergeRankedTextBatches(
+      { scored: [exactB3], unscored: [ovExactOld] },
+      { scored: [formB2], unscored: [ovFormNew] },
+      "u",
+    );
+    expect(mergedExactCap.map(r => r.id)).toEqual(["e3", "oe", "f2", "of"]);
   });
 });

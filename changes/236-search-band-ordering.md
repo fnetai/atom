@@ -1,1 +1,2 @@
-- Document search orders exact matches and common English word forms together by local match band (exact before a word form in the same band) when the typed words match visible text, and breaks ties inside a band by query words in the atom's own name and length-normalised term frequency from that atom's own text before recency.
+- Search inside your files puts the best place first, also when it holds another form of your word: for `deploying`, a heading with `Deployment` comes before a mention in the text.
+- Between equally good matches, a file with your words in its name comes first, then one that uses them more often for its length.

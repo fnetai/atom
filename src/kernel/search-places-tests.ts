@@ -1476,14 +1476,14 @@ export function registerSearchPlacesTests(opts: {
     }
   }, 180_000);
 
-  testFn(`${name}: F2 (SR6, SR16, SR17) extending a type, failurs, name/TF tie-breaks, exact-cap dedup, and hidden invariance`, async () => {
+  testFn(`${name}: SR6, SR16, SR17: extending a type, failurs, name/TF tie-breaks, budget edge cases, and hidden invariance`, async () => {
     const { kernel, close } = await open();
     try {
       await seedKernel(kernel);
       const users = (await kernel.byUrn("users"))!;
-      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice-f2", type: "atom.user" } });
-      const team = await kernel.create({ parent_id: null, doc: { name: "team-f2", type: "atom.folder" } });
-      const hidden = await kernel.create({ parent_id: team.id, doc: { name: "hidden-f2", type: "atom.folder" } });
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice-sr16", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "team-sr16", type: "atom.folder" } });
+      const hidden = await kernel.create({ parent_id: team.id, doc: { name: "hidden-sr16", type: "atom.folder" } });
       await grantViewer(kernel, team, alice);
       await makeClosed(kernel, hidden);
 
@@ -1501,16 +1501,25 @@ export function registerSearchPlacesTests(opts: {
           },
         });
 
-      // 1. "extending a type": 3 exact hits in band 3 (proximity) + 1 form hit in band 2 (phrase) + 1 exact hit in band 2 (phrase).
+      // Ensure `placesMost: 0` executes the real index road (not Fast Path A) across every check below.
+      const skipFolder = await kernel.create({ parent_id: team.id, doc: { name: "skip-forms", type: "atom.folder" } });
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < FIND_READS + 20; i++) {
+          await tx.create({ parent_id: skipFolder.id, doc: { name: `sfpad-${String(i).padStart(4, "0")}`, type: "atom" } });
+        }
+      });
+
+      // 1. "extending a type": 3 exact hits in band 3 (proximity) + exact & newer form both in band 2 (phrase).
       const extExactB3a = await md(team.id, "ext-a.md", "Notes on extending a custom schema type.");
       await Bun.sleep(2);
       const extExactB3b = await md(team.id, "ext-b.md", "Guide for extending one base record type.");
       await Bun.sleep(2);
       const extExactB3c = await md(team.id, "ext-c.md", "Steps for extending the local model type.");
       await Bun.sleep(2);
-      const extFormB2 = await md(team.id, "ext-form.md", "Docs covering extend type rules.");
-      await Bun.sleep(2);
       const extExactB2 = await md(team.id, "ext-exact2.md", "Docs covering extending type rules.");
+      await Bun.sleep(2);
+      // Created AFTER extExactB2 so exact-before-form cannot pass by newest-first.
+      const extFormB2 = await md(team.id, "ext-form.md", "Docs covering extend type rules.");
 
       const checkBoth = async (q: string, limit: number, within: SearchIn = "all") => {
         const direct = await kernel.findAs(alice.id, "atom.get", q, limit, undefined, undefined, within);
@@ -1526,8 +1535,8 @@ export function registerSearchPlacesTests(opts: {
         return direct;
       };
 
-      // Even when exact hits alone exceed limit (3 exact > limit 2), better-band form beats weaker-band exact,
-      // and same-band exact beats same-band form.
+      // Even when exact hits alone exceed limit (4 exact > limit 2), better-band form beats weaker-band exact,
+      // and older same-band exact beats newer same-band form.
       const rExt = await checkBoth("extending a type", 2, "text");
       expect(rExt.atoms.map(a => a.id)).toEqual([extExactB2.id, extFormB2.id]);
       expect(rExt.more).toBe(true);
@@ -1543,7 +1552,46 @@ export function registerSearchPlacesTests(opts: {
       expect(new Set(capIds).size).toBe(capIds.length);
       expect(capIds.length).toBe(5);
 
-      // 3. "failurs": hidden exact hit never counts -> near name precedes body forms on both roads.
+      // 3. rankDocsMost: 2 with 2 exact body hits + 1 newer heading form hit -> exact hits come first (form unscored).
+      const dBody1 = await md(team.id, "rb-body-1.md", "Deploying budget guide one.");
+      await Bun.sleep(2);
+      const dBody2 = await md(team.id, "rb-body-2.md", "Deploying budget guide two.");
+      await Bun.sleep(2);
+      const dHeadForm = await md(team.id, "rb-head-form.md", "## Deployment Budget\n\nNewer heading form.");
+      const rDocCap = await withSearchBounds({ rankDocsMost: 2 }, () =>
+        kernel.findAs(alice.id, "atom.get", "deploying budget", 10, undefined, undefined, "text"),
+      );
+      expect(rDocCap.atoms.map(a => a.id)).toEqual([dBody2.id, dBody1.id, dHeadForm.id]);
+
+      // 4. Byte budget stops exact matches: all exact hits (scored then unscored) precede all word forms.
+      const byteFolder = await kernel.create({ parent_id: team.id, doc: { name: "byte-cap", type: "atom.folder" } });
+      const good0 = await md(byteFolder.id, "good-0.md", "# extending amberquartz\n\nHeading zero.");
+      await Bun.sleep(2);
+      const good1 = await md(byteFolder.id, "good-1.md", "# extending amberquartz\n\nHeading one.");
+      await Bun.sleep(2);
+      const good2 = await md(byteFolder.id, "good-2.md", "# extending amberquartz\n\nHeading two.");
+      await Bun.sleep(2);
+      const bigPad = "filler ".repeat(130_000);
+      for (let i = 0; i < 4; i++) {
+        await md(byteFolder.id, `form-${i}.md`, `extend ${"gap ".repeat(15)}amberquartz.`);
+        await Bun.sleep(2);
+      }
+      const big0 = await md(byteFolder.id, "big-0.md", `# extending amberquartz\n\n${bigPad}`);
+      await Bun.sleep(2);
+      const big1 = await md(byteFolder.id, "big-1.md", `# extending amberquartz\n\n${bigPad}`);
+      await Bun.sleep(2);
+      const big2 = await md(byteFolder.id, "big-2.md", `# extending amberquartz\n\n${bigPad}`);
+      const rByteDirect = await kernel.findAs(alice.id, "atom.get", "extending amberquartz", 5, undefined, undefined, "text", { under: byteFolder.id });
+      const rByteIdx = await withSearchBounds({ placesMost: 0 }, () =>
+        kernel.findAs(alice.id, "atom.get", "extending amberquartz", 5, undefined, undefined, "text"),
+      );
+      expect(rByteDirect.atoms.map(a => a.id)).toEqual([big2.id, big1.id, big0.id, good2.id, good1.id]);
+      expect(rByteDirect.more).toBe(true);
+      expect(rByteIdx.atoms.map(a => a.id)).toEqual([big2.id, big1.id, big0.id, good2.id, good1.id]);
+      expect(rByteIdx.more).toBe(true);
+      expect(good0.id).toBeTruthy();
+
+      // 5. "failurs": hidden exact hit never counts -> near name precedes body forms on both roads.
       const failName = await md(team.id, "failures.md", "Unrelated body.");
       await md(team.id, "notes-trig.md", "This triggers a failure condition.");
       await md(hidden.id, "hidden-failurs.md", "failurs exact hidden text");
@@ -1551,25 +1599,67 @@ export function registerSearchPlacesTests(opts: {
       expect(rFail.atoms.map(a => a.found)).toEqual(["near", "text"]);
       expect(rFail.atoms[0]!.id).toBe(failName.id);
 
-      // 4. Tie-break inside same band & kind: query words in atom's own name > length-normalised TF > updated_at DESC.
+      // 6. Tie-break inside same band & kind (winners created FIRST so plain newest-first fails):
+      // query words in atom's own name > length-normalised TF > updated_at DESC.
       const padLong = "spacer ".repeat(120);
-      const tfLongLow = await md(team.id, "note-a.md", `cobalt harbor ${padLong} notes.`);
+      const tfNameWin = await md(team.id, "cobalt-notes.md", `cobalt harbor ${padLong} notes.`);
       await Bun.sleep(2);
       const tfShortHigh = await md(team.id, "note-b.md", "cobalt harbor cobalt harbor cobalt harbor notes.");
       await Bun.sleep(2);
-      const tfNameWin = await md(team.id, "cobalt-notes.md", `cobalt harbor ${padLong} notes.`);
-      await Bun.sleep(2);
-      const tfNameNewer = await md(team.id, "cobalt-other.md", `cobalt harbor ${padLong} notes.`);
+      const tfLongLow = await md(team.id, "note-a.md", `cobalt harbor ${padLong} notes.`);
 
       const rTie = await checkBoth("cobalt harbor", 10, "text");
-      expect(rTie.atoms.map(a => a.id)).toEqual([tfNameNewer.id, tfNameWin.id, tfShortHigh.id, tfLongLow.id]);
+      expect(rTie.atoms.map(a => a.id)).toEqual([tfNameWin.id, tfShortHigh.id, tfLongLow.id]);
 
-      // 5. Hidden atom invariance: adding high-TF hidden doc leaves order and more unchanged.
+      // 7. Hidden atom invariance: adding high-TF hidden doc leaves order and more unchanged.
       const before = await kernel.findAs(alice.id, "atom.get", "cobalt harbor", 10, undefined, undefined, "text");
       await md(hidden.id, "cobalt-harbor.md", "cobalt harbor ".repeat(20));
       const after = await kernel.findAs(alice.id, "atom.get", "cobalt harbor", 10, undefined, undefined, "text");
       expect(after.atoms.map(a => a.id)).toEqual(before.atoms.map(a => a.id));
       expect(after.more).toBe(before.more);
+
+      // 8. Skip collecting forms when floor(rankBudget.docsLeft / 2) === 0 and scored exact hits already fill limit.
+      await md(skipFolder.id, "sf-exact-1.md", "Deploying lantern one.");
+      await md(skipFolder.id, "sf-exact-2.md", "Deploying lantern two.");
+      await md(skipFolder.id, "sf-exact-3.md", "Deploying lantern three.");
+      const workWithoutForms = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, rankDocsMost: 2 }, () =>
+          kernel.findAs(alice.id, "atom.get", "deploying lantern", 1, undefined, undefined, "text", { under: skipFolder.id }),
+        ),
+      );
+      expect(workWithoutForms.work.statements).toBeGreaterThanOrEqual(4);
+      await kernel.transaction(async tx => {
+        for (let i = 0; i < 40; i++) {
+          const text = `Deployment lantern note ${i}.`;
+          await tx.create({
+            parent_id: skipFolder.id,
+            doc: {
+              name: `sf-form-${i}.md`,
+              type: "atom.file.markdown",
+              content_type: "text/markdown",
+              encoding: "utf-8",
+              size: Buffer.byteLength(text, "utf8"),
+              sha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+              text,
+            },
+          });
+        }
+      });
+      const workWithForms = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, rankDocsMost: 2 }, () =>
+          kernel.findAs(alice.id, "atom.get", "deploying lantern", 1, undefined, undefined, "text", { under: skipFolder.id }),
+        ),
+      );
+      expect(workWithForms.work.rowsRead).toBe(workWithoutForms.work.rowsRead);
+      expect(workWithForms.work.statements).toBe(workWithoutForms.work.statements);
+      expect(workWithForms.result.more).toBe(true);
+      // Sanity check: when docs remain in rankBudget, forms ARE collected (higher rowsRead).
+      const workWithBudget = await withSearchWorkCounter(() =>
+        withSearchBounds({ placesMost: 0, rankDocsMost: 100 }, () =>
+          kernel.findAs(alice.id, "atom.get", "deploying lantern", 1, undefined, undefined, "text", { under: skipFolder.id }),
+        ),
+      );
+      expect(workWithBudget.work.rowsRead).toBeGreaterThan(workWithForms.work.rowsRead);
     } finally {
       await close();
     }

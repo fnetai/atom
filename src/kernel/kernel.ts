@@ -3873,7 +3873,8 @@ export class SqliteKernel implements Kernel {
               }
             } else {
               const exactBatch = rankTextRows(textVisible);
-              const formVisible = await collectFormsPlaces();
+              const skipForms = Math.floor(rankBudget.docsLeft / 2) === 0 && found.length + exactBatch.scored.length > most;
+              const formVisible = skipForms ? [] : await collectFormsPlaces();
               const formsBatch: RankedTextBatch<Place & { updated_at: string }> =
                 formVisible.length > 0 ? rankFormRows(formVisible) : { scored: [], unscored: [] };
               for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
@@ -4251,7 +4252,8 @@ export class SqliteKernel implements Kernel {
       for (const row of exactThese) found.push({ place: row, found: "text", matched: [] });
     } else {
       const exactBatch = rankTextRows(exactThese);
-      const formThese = await collectFormsIndex();
+      const skipForms = Math.floor(rankBudget.docsLeft / 2) === 0 && found.length + exactBatch.scored.length > most;
+      const formThese = skipForms ? [] : await collectFormsIndex();
       const formsBatch: RankedTextBatch<PlaceSeenRow> =
         formThese.length > 0 ? rankFormRows(formThese) : { scored: [], unscored: [] };
       for (const row of mergeRankedTextBatches(exactBatch, formsBatch, own)) {
