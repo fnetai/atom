@@ -14,10 +14,10 @@
 
 import { release } from "node:os";
 import type { MatchRange } from "../../contract/model";
-import { fold, foldChar, strip, stripFolded } from "../shared/fold";
+import { fold, foldChar, limitCombiningMarks, MAX_COMBINING_MARKS, strip, stripFolded } from "../shared/fold";
 import { sortKey } from "../shared/sort-key";
 
-export { fold, foldChar, strip, stripFolded };
+export { fold, foldChar, limitCombiningMarks, MAX_COMBINING_MARKS, strip, stripFolded };
 
 /** SR1: scripts whose accents (combining Mn marks) are stripped when accents are not typed (used by `mapText`). */
 const STRIP_SCRIPT = /\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}/u;
@@ -178,10 +178,12 @@ export function mapText(src: string, stripped: boolean): MappedText {
 
     // Absorb all following combining marks (`\p{M}`) so ranges cover base + trailing marks.
     while (i < src.length) {
+      const nextCu = src.charCodeAt(i);
+      if (nextCu < 0x0300) break;
       const nextCp = src.codePointAt(i)!;
-      const nextCh = String.fromCodePoint(nextCp);
-      if (!IS_MARK.test(nextCh)) break;
-      i += nextCp > 0xffff ? 2 : 1;
+      const nextStep = nextCp > 0xffff ? 2 : 1;
+      if (!IS_MARK.test(src.slice(i, i + nextStep))) break;
+      i += nextStep;
     }
 
     const raw = src.slice(start, i);
@@ -202,7 +204,7 @@ export function mapText(src: string, stripped: boolean): MappedText {
         }
       }
       prevAfter = after;
-      piece = strippedPiece.normalize("NFC");
+      piece = limitCombiningMarks(strippedPiece).normalize("NFC");
     } else {
       piece = folded;
     }
@@ -326,11 +328,13 @@ export function isOneEdit(a: readonly string[], b: readonly string[]): boolean {
   return i === short.length;
 }
 
+const OVER_LIMIT_SAMPLE = "\u0301".repeat(64);
+
 /**
- * SC12, SR10: a fingerprint of SC9's folding and SR1's accent stripping over the Basic
- * Multilingual Plane. The store keeps the one its keys were made with: an Atom whose folding or
- * accent stripping is another builds the name index and word table anew, so that a key is always
- * found again from the name or text it was made of.
+ * SC12, SR10: a fingerprint of SC9's folding (including its 30-mark combining-mark cap) and
+ * SR1's accent stripping over the Basic Multilingual Plane. The store keeps the one its keys were
+ * made with: an Atom whose folding or accent stripping is another builds the name index and word
+ * table anew, so that a key is always found again from the name or text it was made of.
  */
 export const FOLDING: string = (() => {
   let all = "f1a-sep-v1\0";
@@ -340,6 +344,7 @@ export const FOLDING: string = (() => {
     const f = foldChar(c);
     all += f + stripFolded(f) + stripFolded(f + "\u0301") + c.normalize("NFD").normalize("NFC");
   }
+  all += "\0" + fold("a" + OVER_LIMIT_SAMPLE) + "\0" + strip("\u05e9" + OVER_LIMIT_SAMPLE) + "\0" + fold("a" + "\u0344".repeat(20));
   return new Bun.CryptoHasher("sha256").update(all).digest("hex").slice(0, 16);
 })();
 

@@ -2,7 +2,22 @@
 // Basic Multilingual Plane, on the SQLite this Atom runs with (macOS's own, or Bun's on Linux).
 
 import { describe, expect, test } from "bun:test";
-import { fold, foldChar, hasAccents, isSeparatorOnly, mapName, mapRange, mapText, nameIndexText, normalizeNameSep, strip } from "./fold";
+import {
+  fold,
+  foldChar,
+  FOLDING,
+  hasAccents,
+  isSeparatorOnly,
+  limitCombiningMarks,
+  mapName,
+  mapRange,
+  mapText,
+  MAX_COMBINING_MARKS,
+  nameIndexText,
+  normalizeNameSep,
+  strip,
+  stripFolded,
+} from "./fold";
 import { foldClasses } from "./fold-classes";
 
 describe("the folding of names (SC9)", () => {
@@ -114,5 +129,94 @@ describe("the folding of names (SC9)", () => {
     expect(envMapped.text).toBe(" env");
     const er = mapRange(envMapped, 1, 4)!;
     expect(".env".slice(er[0], er[1])).toBe("env");
+  });
+
+  test("SC9: combining-mark runs are capped at 30 (UAX #15 Stream-Safe), leaving ordinary text identical", () => {
+    expect(MAX_COMBINING_MARKS).toBe(30);
+    expect(FOLDING).toMatch(/^[0-9a-f]{16}$/);
+
+    // Zero-copy identity on ASCII, Vietnamese, Hebrew with niqqud/cantillation, Thai, Devanagari, and 30-mark runs.
+    const unchanged = [
+      "Plain ASCII text 0123456789.",
+      "Tiếng Việt o\u031b\u0301 a\u0302\u0323 u\u031b\u0309",
+      "שָׁלוֹם בְּרֵאשִׁית אֶ\u05adרֶץ",
+      "กิน ผู้ใหญ่ น้ำ",
+      "हिन्दी संस्कृतम्",
+      "e" + "\u0301".repeat(30),
+      "ש" + "\u0301\u0323".repeat(15),
+    ];
+    for (const s of unchanged) {
+      expect(limitCombiningMarks(s)).toBe(s);
+    }
+
+    // Runs over 30 marks (BMP and astral combining marks) are capped to 30.
+    expect([...limitCombiningMarks("e" + "\u0301".repeat(31))].length).toBe(31);
+    expect(limitCombiningMarks("e" + "\u0301".repeat(31))).toBe("e" + "\u0301".repeat(30));
+    expect([...limitCombiningMarks("a" + "\u{E0100}".repeat(40))].length).toBe(31);
+
+    // Consistency and idempotence across Latin, Hebrew, Thai, Hangul Jamo, leading marks, Me+Mn, and alternating marks.
+    const overLimit = [
+      "a" + "\u0301".repeat(50),
+      "a" + "\u0301\u0323".repeat(40),
+      "\u05e9" + "\u0301\u0323".repeat(40),
+      "ก" + "\u0e31\u0e49".repeat(30),
+      "\u1100\u1161" + "\u0301\u0323".repeat(35),
+      "\u0301\u0323".repeat(40) + "end",
+      "x\u20dd" + "\u0301".repeat(45) + "y",
+      // NFC-expanding combining marks (1 \p{M} -> 2 \p{M} under NFC) capped both before and after NFC.
+      "a" + "\u0344".repeat(16) + "\u20dd",
+      "a" + "\u0344".repeat(16) + "\u09be",
+      "a" + "\u0344".repeat(30),
+      "x" + "\u0f73".repeat(30),
+      "y" + "\ufb2c".repeat(20),
+      "z" + "\u{1d160}".repeat(20),
+    ];
+    for (const s of overLimit) {
+      const f = fold(s);
+      const st = strip(s);
+      expect(stripFolded(f)).toBe(st);
+      expect(fold(f)).toBe(f);
+      expect(strip(st)).toBe(st);
+      expect(mapText(s, false).text).toBe(f);
+      expect(mapText(s, true).text).toBe(st);
+    }
+
+    // UTF-16 offset mapping stays exact around and across a capped combining-mark run (including emoji surrogate pairs).
+    const longMarkRun = "e" + "\u0301\u0323".repeat(40);
+    const src = `🎉 cafe ${longMarkRun} note`;
+    for (const stripped of [false, true]) {
+      const mapped = mapText(src, stripped);
+      for (const word of ["cafe", "note"]) {
+        const at = mapped.text.indexOf(word);
+        expect(at).toBeGreaterThanOrEqual(0);
+        const r = mapRange(mapped, at, at + word.length)!;
+        expect(src.slice(r[0], r[1])).toBe(word);
+      }
+      const clusterAt = mapped.text.indexOf("cafe") + 5;
+      const clusterEnd = mapped.text.indexOf(" note");
+      const cr = mapRange(mapped, clusterAt, clusterEnd)!;
+      expect(src.slice(cr[0], cr[1])).toBe(longMarkRun);
+    }
+  });
+
+  test("SC9: folding and accent stripping take bounded time on 1 MiB of combining marks", () => {
+    const samples = [
+      "a" + "\u0301\u0323".repeat(262_144),
+      "\u05e9" + "\u0301\u0323".repeat(262_144),
+      "\u0301\u0323".repeat(262_144),
+    ];
+    for (const s of samples) {
+      const t0 = performance.now();
+      const f = fold(s);
+      const st = strip(s);
+      const sf = stripFolded(s);
+      const mf = mapText(s, false);
+      const mt = mapText(s, true);
+      const elapsed = performance.now() - t0;
+      expect(mf.text).toBe(f);
+      expect(mt.text).toBe(st);
+      expect(sf.length).toBeLessThanOrEqual(32);
+      expect(elapsed).toBeLessThan(1_500);
+    }
   });
 });

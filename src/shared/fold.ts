@@ -35,6 +35,22 @@ const STRIP_SCRIPT = /\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}/u;
 const IS_LETTER = /\p{General_Category=L}/u;
 const IS_MN = /\p{General_Category=Mn}/u;
 const ALL_MN = /\p{General_Category=Mn}/gu;
+const ASCII = /^[\x00-\x7f]*$/;
+
+/** UAX #15 Stream-Safe maximum consecutive combining marks kept before Unicode normalization. */
+export const MAX_COMBINING_MARKS = 30;
+const OVER_MARK_LIMIT = /\p{General_Category=M}{31}/u;
+const CAP_MARK_RUN = /(\p{General_Category=M}{30})\p{General_Category=M}+/gu;
+
+/**
+ * Bounds every run of Unicode combining marks (`\p{M}`) to at most `MAX_COMBINING_MARKS` (30)
+ * code points before normalization so folding takes bounded time. Returns `text` unchanged
+ * (zero copies) when no run exceeds 30 marks.
+ */
+export function limitCombiningMarks(text: string): string {
+  if (!OVER_MARK_LIMIT.test(text)) return text;
+  return text.replace(CAP_MARK_RUN, "$1");
+}
 
 /** One character folded: what the table says, else its lowercase where that is one character, else itself. */
 export function foldChar(c: string): string {
@@ -44,24 +60,26 @@ export function foldChar(c: string): string {
   return l.length === c.length ? l : c;
 }
 
-/** A text folded: composed (NFC), then character by character. */
+/** A text folded: composed (NFC) with combining-mark runs capped at 30 before and after NFC, then character by character. */
 export function fold(text: string): string {
+  if (ASCII.test(text)) return text.toLowerCase();
   let out = "";
-  for (const c of text.normalize("NFC")) out += foldChar(c);
+  for (const c of limitCombiningMarks(limitCombiningMarks(text).normalize("NFC"))) out += foldChar(c);
   return out;
 }
 
 /**
  * SR1: removes accents from an already SC9-folded text. Only characters of Unicode scripts
  * Latin, Greek or Cyrillic are decomposed (NFD) with their `Mn` combining marks removed, plus any
- * `Mn` combining mark immediately following such a letter, then recomposed (NFC). Characters of
- * other scripts (Thai, Hebrew, Devanagari, etc.) and letters without a combining-mark
- * decomposition (`ß`, `æ`, `ø`) stay unchanged.
+ * `Mn` combining mark immediately following such a letter, then recomposed (NFC) with
+ * combining-mark runs capped at 30. Characters of other scripts (Thai, Hebrew, Devanagari, etc.)
+ * and letters without a combining-mark decomposition (`ß`, `æ`, `ø`) stay unchanged.
  */
 export function stripFolded(folded: string): string {
+  if (ASCII.test(folded)) return folded;
   let out = "";
   let after = false;
-  for (const ch of folded) {
+  for (const ch of limitCombiningMarks(folded)) {
     if (STRIP_SCRIPT.test(ch)) {
       out += ch.normalize("NFD").replace(ALL_MN, "");
       if (!IS_MN.test(ch)) after = IS_LETTER.test(ch);
@@ -72,10 +90,9 @@ export function stripFolded(folded: string): string {
       after = false;
     }
   }
-  return out.normalize("NFC");
+  return limitCombiningMarks(out).normalize("NFC");
 }
 
-const ASCII = /^[\x00-\x7f]*$/;
 // 0: other non-mark; 1: L/G/C letter; 2: L/G/C non-letter non-mark; 3: L/G/C Mn mark; 4: other Mn mark.
 type Piece = readonly [text: string, kind: 0 | 1 | 2 | 3 | 4];
 /** Bounded per-codepoint cache for `strip()` (at most 20,000 single-codepoint entries). */
@@ -100,7 +117,7 @@ export function strip(text: string): string {
   if (ASCII.test(text)) return text.toLowerCase();
   let out = "";
   let after = false;
-  for (const c of text.normalize("NFC")) {
+  for (const c of limitCombiningMarks(limitCombiningMarks(text).normalize("NFC"))) {
     const [piece, kind] = pieceOf(c);
     if (kind === 3) {
       out += piece;
@@ -113,5 +130,5 @@ export function strip(text: string): string {
     out += piece;
     after = kind === 1;
   }
-  return out.normalize("NFC");
+  return limitCombiningMarks(out).normalize("NFC");
 }
