@@ -45,6 +45,8 @@ export interface EmbedderState {
 export interface EmbedCallOptions {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Optional guard invoked right before sending note-text requests (skipped for `PROBE_SENTENCE`). */
+  readonly beforeSend?: () => Promise<boolean> | boolean;
 }
 
 export type EmbedResult =
