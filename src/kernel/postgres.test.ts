@@ -2110,6 +2110,8 @@ try {
         // EXPLAIN checks: atom_ix_order used with no Sort node for start and after queries.
         await raw.begin(async tx => {
           await tx`SET LOCAL enable_seqscan = off`;
+          // Prevent fresh-table stats timing from picking Bitmap Heap Scan + Sort over Index Scan.
+          await tx`SET LOCAL enable_bitmapscan = off`;
           const planStart = (
             await tx<{ "QUERY PLAN": string }[]>`
               EXPLAIN (FORMAT TEXT)
