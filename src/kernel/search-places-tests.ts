@@ -6,15 +6,21 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import type { Atom, SearchIn } from "../../contract/model";
 import {
   asModel,
-  FIND_READS,
   LIST_LOOK_AT_MOST,
-  MATCHES_MOST,
-  PLACES_MOST,
-  ROOTS_MATCHES_MOST,
   type FindPlace,
   type Kernel,
 } from "./kernel";
-import { drawSearchBudget, withSearchBounds, withSearchWorkCounter, nearPiecesOf, nearWordIn } from "./search-rank";
+import {
+  drawSearchBudget,
+  FIND_READS,
+  MATCHES_MOST,
+  nearPiecesOf,
+  nearWordIn,
+  PLACES_MOST,
+  ROOTS_MATCHES_MOST,
+  withSearchBounds,
+  withSearchWorkCounter,
+} from "./search-rank";
 import { strip } from "./fold";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));

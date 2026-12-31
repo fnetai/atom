@@ -57,8 +57,12 @@ function collectProductFiles(dir: string, out: string[] = []): string[] {
       if (entry === "testing" || entry === "fixtures") continue;
       collectProductFiles(full, out);
     } else if (/\.(ts|tsx)$/.test(entry) && !entry.endsWith(".test.ts") && !entry.endsWith(".test.tsx")) {
-      // Exclude the two store implementation files themselves so interface/impl declarations don't count as callers.
-      if (full === join(SRC_ROOT, "kernel", "kernel.ts") || full === join(SRC_ROOT, "kernel", "postgres.ts")) continue;
+      // Exclude the store implementation files themselves so interface/impl declarations don't count as callers.
+      if (
+        full === join(SRC_ROOT, "kernel", "kernel.ts") ||
+        full === join(SRC_ROOT, "kernel", "postgres.ts") ||
+        full.startsWith(join(SRC_ROOT, "kernel", "search") + "/")
+      ) continue;
       out.push(full);
     }
   }

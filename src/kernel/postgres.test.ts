@@ -14,15 +14,18 @@ import { AtomError, type Atom, type Id, type Model } from "../../contract/model"
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
-import { asModel, FIND_READS, Kernel, MATCHES_MOST, ROOTS_MATCHES_MOST, SqliteKernel } from "./kernel";
+import { asModel, Kernel, SqliteKernel } from "./kernel";
 import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, pgTsSlotQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
 import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
-import { backfillSortKeysPg, buildPgPartialPlacesQuerySql, buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST, pgSearchSql } from "./postgres";
-import { nearPiecesOf, withSearchBounds, withSearchWorkCounter } from "./search-rank";
+import { backfillSortKeysPg } from "./postgres";
+import { pgSearchSql } from "./search/postgres";
+import { buildPgPartialPlacesQuerySql } from "./search/postgres-partial";
+import { buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST } from "./search/postgres-places";
+import { FIND_READS, MATCHES_MOST, nearPiecesOf, ROOTS_MATCHES_MOST, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { FORMAT } from "./store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
@@ -2847,7 +2850,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const qCommon = pgSearchSql.tierPage(pgSearchSql.text("'filler'", null), baseFilter, 100, FIND_READS + 1);
         assertNoSeq("common word atom_text 500 tops (budget 100)", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qCommon.sql}`, qCommon.params), 100);
 
-        // Pin `scoreCandidates`'s `id = ANY(ids) AND tsv @@ q` plan: must not be led by the word index (`atom_text_ix_tsv`).
+        // Pin `runPgPlacesRoad`'s `id = ANY(ids) AND tsv @@ q` plan: must not be led by the word index (`atom_text_ix_tsv`).
         const scoreSampleIds = (await raw<{ id: string }[]>`SELECT id FROM atom_text LIMIT 5`).map(r => r.id);
         const pScoreText = await raw.unsafe(
           `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id FROM atom_text WHERE id = ANY($1::text[]) AND tsv @@ $2::tsquery ORDER BY seq DESC LIMIT $3`,
@@ -2855,7 +2858,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         );
         const scorePlanJson = JSON.stringify(pScoreText);
         expect(scorePlanJson).not.toContain("atom_text_ix_tsv");
-        assertNoSeq("scoreCandidates text lookup (common word)", pScoreText, scoreSampleIds.length);
+        assertNoSeq("runPgPlacesRoad text lookup (common word)", pScoreText, scoreSampleIds.length);
 
         const nearPieces = nearPiecesOf("plword");
         const placesQ50 = buildPgPlacesQuerySql({
@@ -2886,7 +2889,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         });
         assertNoSeq("places lead 500 tops", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${placesQ.sql}`, placesQ.params), 1000);
 
-        // SR17: English word-form query keeps atom_text_ix_tsv on index road (matching `#findAsPg`'s local
+        // SR17: English word-form query keeps atom_text_ix_tsv on index road (matching `runPgIndexRoad`'s local
         // `enable_seqscan = off` and `& !(exact)` exclusion) and atom_text_pkey on places road natively.
         const formPlan = englishFormQueryPlan("deploying", ["deploying"])!;
         const tsFormsQuery = pgTsFormsQueryOf(formPlan);

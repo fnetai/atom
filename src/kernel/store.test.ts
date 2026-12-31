@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, PAGE_LIMIT, type ErrorCode, type Id } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
-import { ASK_AT_MOST, asModel, Kernel, sqliteSearchSql, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
+import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
+import { sqliteSearchSql } from "./search/sqlite";
 import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
 import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
@@ -1583,6 +1584,14 @@ describe("kernel: store", () => {
     expect(
       pgUpdates.every(m => (m.index! > writerStart && m.index! < writerEnd) || (m.index! > bfStart && m.index! < bfEnd)),
     ).toBe(true);
+
+    const searchDir = Bun.fileURLToPath(new URL("./search", import.meta.url));
+    for (const name of readdirSync(searchDir)) {
+      if (!name.endsWith(".ts")) continue;
+      const src = readFileSync(join(searchDir, name), "utf8");
+      expect([...src.matchAll(/INSERT\s+INTO\s+atom\s*\(/gi)]).toHaveLength(0);
+      expect(updateWritesNameOrKey(src)).toHaveLength(0);
+    }
   });
 
   test("#309 H14 Commit 2 (SQLite): ordering, empty-key chars, 63x U+1D160 mark, v1 marks -> page 1, stale row, and renamed/deleted cursor", async () => {
