@@ -34,7 +34,7 @@ import {
   type Id,
   type JsonObject,
 } from "../../contract/model";
-import { Kernel, type ExportMeta, type ExportRow } from "../kernel/kernel";
+import { Kernel, type ExportLink, type ExportMeta, type ExportRow } from "../kernel/kernel";
 import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kernel/pg-url";
 import { levelOf, newId, pathUnder, readConfig, readDoc, readUrn, SEPARATOR } from "../kernel/rules";
 import { FORMAT } from "../kernel/store";
@@ -731,6 +731,8 @@ function formatAtomLine(row: ExportRow): string {
     // AG12: the agent beside its owner, only where an agent wrote, so that what no agent wrote is written as before.
     (row.created_via == null ? "" : `,"created_via":${JSON.stringify(row.created_via)}`) +
     (row.updated_via == null ? "" : `,"updated_via":${JSON.stringify(row.updated_via)}`) +
+    // GR1 (Format 17): internal `text_by`, omitted when null so pre-Format-17 exports stay unchanged.
+    (row.text_by == null ? "" : `,"text_by":${JSON.stringify(row.text_by)}`) +
     `}\n`
   );
 }
@@ -878,6 +880,7 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
     const typesExtends = new Map<string, string | null>();
     const withdrawnByEntry = new Map<Id, Set<string>>();
     const versionCandidates: Array<{ entryId: Id; name: string; type: string; doc: JsonObject }> = [];
+    const emittedIds = new Set<Id>();
 
     const exportedAt = (opts.now ? opts.now() : new Date()).toISOString();
 
@@ -974,7 +977,14 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
         const line = formatAtomLine(row);
         hasher.update(line);
         await emit(line);
+        emittedIds.add(row.id);
         atomCount++;
+      },
+      async (link: ExportLink) => {
+        if (link.from === link.to || !emittedIds.has(link.from) || !emittedIds.has(link.to)) return;
+        const line = `${JSON.stringify({ kind: "link", from: link.from, key: link.key, to: link.to })}\n`;
+        hasher.update(line);
+        await emit(line);
       },
     );
 
@@ -1186,6 +1196,7 @@ interface ParsedAtomLine {
   updated_by: string | null;
   created_via: string | null;
   updated_via: string | null;
+  text_by: string | null;
 }
 
 function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine {
@@ -1219,6 +1230,8 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
   // AG12: absent where no agent wrote it, and in an export written before agents.
   const created_via = obj.created_via === undefined ? null : validNullableTextField(obj.created_via, `atom ${id} created_via`);
   const updated_via = obj.updated_via === undefined ? null : validNullableTextField(obj.updated_via, `atom ${id} updated_via`);
+  // GR1 (Format 17): absent in exports written before format 17.
+  const text_by = obj.text_by === undefined ? null : validNullableTextField(obj.text_by, `atom ${id} text_by`);
 
   return {
     id,
@@ -1237,6 +1250,7 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
     updated_by,
     created_via,
     updated_via,
+    text_by,
   };
 }
 
@@ -1315,6 +1329,12 @@ async function preverifyStream(
     if (obj.kind === "trailer") {
       verifiedSha = verifyTrailerLine(obj, atomCount, hasher.digest("hex"));
       trailerSeen = true;
+      continue;
+    }
+
+    if (obj.kind === "link") {
+      hasher.update(rawWithNl);
+      // GR1: validate shape; failing links wait or drop without failing import.
       continue;
     }
 
@@ -1547,6 +1567,7 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
       const expectedShaBuf = Buffer.from(verified.sha256, "hex");
       const fd = inputFd;
 
+      const pass2Links: ExportLink[] = [];
       async function* streamRows(): AsyncGenerator<ExportRow> {
         let headerSeen = false;
         for await (const { rawWithNl, text } of readLinesFromFd(fd)) {
@@ -1570,6 +1591,21 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
           }
           if (obj.kind === "trailer") {
             pass2TrailerSeen = true;
+            continue;
+          }
+          if (obj.kind === "link") {
+            pass2Hasher.update(rawWithNl);
+            if (
+              typeof obj.from === "string" &&
+              typeof obj.key === "string" &&
+              typeof obj.to === "string" &&
+              obj.from !== obj.to &&
+              obj.key.length > 0 &&
+              obj.key.isWellFormed() &&
+              Buffer.byteLength(obj.key, "utf8") <= 255
+            ) {
+              pass2Links.push({ from: obj.from, key: obj.key, to: obj.to });
+            }
             continue;
           }
           if (obj.kind !== "atom") {
@@ -1604,6 +1640,7 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
             updated_by: parsed.updated_by,
             created_via: parsed.created_via,
             updated_via: parsed.updated_via,
+            text_by: parsed.text_by,
           };
         }
       }
@@ -1612,6 +1649,7 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
         seed_revision: verified.header.seed_revision,
         unindexed: verified.header.unindexed,
         rows: streamRows(),
+        links: pass2Links,
         onBeforeCommit: bulkInsert => {
           const pass2ShaBuf = Buffer.from(pass2Hasher.digest("hex"), "hex");
           if (

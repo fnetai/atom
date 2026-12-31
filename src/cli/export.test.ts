@@ -682,4 +682,57 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
     for (let i = 0; i < pipedLines.length - 1; i++) pipedHash.update(`${pipedLines[i]}\n`);
     expect(pipedHash.digest("hex")).toBe(trailer.sha256);
   });
+
+  test("ST8 GR1 Format 17 export/import round-trips text_by and link lines covered by trailer.sha256", async () => {
+    const { Database } = await import("bun:sqlite");
+    const { Kernel } = await import("../kernel/kernel");
+    const dir = mkdtempSync(join(tmpdir(), "atom-export-links-"));
+    try {
+      const srcDb = join(dir, "src.sqlite");
+      const dstDb = join(dir, "dst.sqlite");
+      const k = await Kernel.open(srcDb, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const a = await k.create({ parent_id: null, doc: { name: "Alpha", type: "atom", text: "See [[Beta]]" } }, "alice");
+      const b = await k.create({ parent_id: null, doc: { name: "Beta", type: "atom", text: "Target" } }, "bob");
+      const s = await k.create({ parent_id: null, doc: { name: "sessions", type: "atom.folder" }, urn: "sessions" }, "alice");
+      const hidden = await k.create({ parent_id: s.id, doc: { name: "Hidden", type: "atom", text: "x" } }, "alice");
+      await k.close();
+
+      const raw = new Database(srcDb);
+      raw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'beta', ?2, 1.0)").run(a.id, b.id);
+      raw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'hidden', ?2, 1.0)").run(a.id, hidden.id);
+      raw.close(true);
+
+      const outPath = join(dir, "dump.ndjson");
+      const expRes = await dispatch(["export", "--store", srcDb, "--out", outPath, "--json"], cliCtx(dir));
+      expect(expRes.exitCode).toBe(0);
+
+      const text = readFileSync(outPath, "utf8");
+      const lines = text.trimEnd().split("\n");
+      const linkLines = lines.map(l => JSON.parse(l) as Record<string, unknown>).filter(o => o.kind === "link");
+      expect(linkLines).toEqual([{ kind: "link", from: a.id, key: "beta", to: b.id }]);
+
+      const impRes = await dispatch(["import", "--store", dstDb, "--in", outPath, "--json"], cliCtx(dir));
+      expect(impRes.exitCode).toBe(0);
+
+      const dstRaw = new Database(dstDb, { readonly: true });
+      try {
+        expect(dstRaw.query("select from_id, kind, anchor_key, to_id from atom_edge").all()).toEqual([
+          { from_id: a.id, kind: "link", anchor_key: "beta", to_id: b.id },
+        ]);
+        expect((dstRaw.query("select text_by from atom where id = ?1").get(a.id) as { text_by: string | null }).text_by).toBe("alice");
+        expect((dstRaw.query("select text_by from atom where id = ?1").get(b.id) as { text_by: string | null }).text_by).toBe("bob");
+      } finally {
+        dstRaw.close(true);
+      }
+
+      // Tampering a link line breaks trailer.sha256 verification.
+      const tampered = text.replace('"beta"', '"gamma"');
+      const tamperedPath = join(dir, "tampered.ndjson");
+      writeFileSync(tamperedPath, tampered, "utf8");
+      const badRes = await dispatch(["import", "--store", join(dir, "bad.sqlite"), "--in", tamperedPath, "--json"], cliCtx(dir));
+      expect(badRes.exitCode).toBe(EXIT_FAIL);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

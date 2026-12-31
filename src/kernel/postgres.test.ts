@@ -321,8 +321,8 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -389,8 +389,8 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await stray.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key");
+        await stray.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
@@ -414,8 +414,8 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
@@ -1540,8 +1540,8 @@ try {
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
@@ -1796,7 +1796,9 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by`;
+        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`ALTER TABLE draft DROP COLUMN base`;
         await raw`UPDATE store SET value = '14' WHERE name = 'format'`;
@@ -1836,7 +1838,9 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by`;
+        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`UPDATE store SET value = '15' WHERE name = 'format'`;
       } finally {
@@ -3678,6 +3682,165 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           await k3.close();
         }
       } finally {
+        await k.close().catch(() => {});
+      }
+    });
+  }, 120_000);
+
+  test("GR1–GR3 Format 17 (PG): schema, internal text_by lifecycle, link_wake delete, bin_link empty/expire/restore, and ST8 links", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        const folder = await k.create({ parent_id: null, doc: { name: "Notes", type: "atom.folder" } }, "alice");
+        const note = await k.create({ parent_id: folder.id, doc: { name: "Plan", type: "atom", text: "v1" } }, "alice");
+        const sysNote = await k.create({ parent_id: folder.id, doc: { name: "Sys", type: "atom", text: "s1" } });
+        expect("text_by" in (note as unknown as Record<string, unknown>)).toBe(false);
+        expect("text_by" in ((await k.get(note.id))! as unknown as Record<string, unknown>)).toBe(false);
+
+        const getTextBy = async (id: string) => {
+          const [row] = await raw<{ text_by: string | null }[]>`SELECT text_by FROM atom WHERE id = ${id}`;
+          return row?.text_by ?? null;
+        };
+
+        expect(await getTextBy(folder.id)).toBeNull();
+        expect(await getTextBy(note.id)).toBe("alice");
+        expect(await getTextBy(sysNote.id)).toBeNull();
+
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v1" }, expecting: 1 }, "bob");
+        expect(await getTextBy(note.id)).toBe("alice");
+        await k.move(note.id, null, "charlie");
+        expect(await getTextBy(note.id)).toBe("alice");
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v2" }, expecting: 3 }, "bob");
+        expect(await getTextBy(note.id)).toBe("bob");
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v3" }, expecting: 4 });
+        expect(await getTextBy(note.id)).toBeNull();
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v4" }, expecting: 5 }, "alice");
+        expect(await getTextBy(note.id)).toBe("alice");
+
+        const wakeTarget = await k.create({ parent_id: folder.id, doc: { name: "Wake", type: "atom", text: "hi" } }, "alice");
+        await raw`INSERT INTO link_wake (key, atom_id, by, after_from_id) VALUES ('k1', ${wakeTarget.id}, 'alice', '')`;
+        await raw`INSERT INTO link_wake (key, atom_id, by, after_from_id) VALUES ('k2', ${note.id}, 'alice', '')`;
+        await k.remove(wakeTarget.id, "alice");
+        const [w1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM link_wake WHERE atom_id = ${wakeTarget.id}`;
+        const [w2] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM link_wake WHERE atom_id = ${note.id}`;
+        expect([Number(w1!.n), Number(w2!.n)]).toEqual([0, 1]);
+
+        const binNote = await k.create({ parent_id: folder.id, doc: { name: "Binned", type: "atom", text: "keep" } }, "alice");
+        const binNote2 = await k.create({ parent_id: folder.id, doc: { name: "Binned2", type: "atom", text: "keep2" } }, "alice");
+        const binNote3 = await k.create({ parent_id: folder.id, doc: { name: "Binned3", type: "atom", text: "keep3" } }, "alice");
+        const now = Date.now();
+        const mkMove = (binId: string, atomId: string, name: string, at: number) => ({
+          atomId,
+          binId,
+          ownerId: "alice",
+          by: "alice",
+          byVia: null,
+          byAllowedBy: null,
+          fromParent: folder.id,
+          name,
+          rootId: atomId,
+          rootType: "atom",
+          at,
+          atoms: 1,
+          bytes: 64,
+          grants: [],
+          shareCount: 0,
+          asked: "alice",
+        });
+        const { binId: b1 } = await k.moveToBin(mkMove("pg-bin-1", binNote.id, "Binned", now));
+        const { binId: b2 } = await k.moveToBin(mkMove("pg-bin-2", binNote2.id, "Binned2", now - 10 * 86_400_000));
+        const { binId: b3 } = await k.moveToBin(mkMove("pg-bin-3", binNote3.id, "Binned3", now));
+        expect((await k.binAtoms(b1))[0]?.text_by).toBe("alice");
+
+        await raw`INSERT INTO bin_link (bin_id, from_id, key, to_id) VALUES (${b1}, ${binNote.id}, 'plan', 'dead-id')`;
+        await raw`INSERT INTO bin_link (bin_id, from_id, key, to_id) VALUES (${b2}, ${binNote2.id}, 'plan', 'dead-id-2')`;
+        await raw`INSERT INTO bin_link (bin_id, from_id, key, to_id) VALUES (${b3}, ${binNote3.id}, 'plan', 'dead-id-3')`;
+
+        await k.purgeExpiredBinStep(now + 21 * 86_400_000);
+        const countBinLinks = async (bid: string) => Number((await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM bin_link WHERE bin_id = ${bid}`)[0]!.n);
+        expect(await countBinLinks(b2)).toBe(0);
+        expect(await countBinLinks(b1)).toBe(1);
+
+        const b1Row = (await k.binAtoms(b1))[0]!;
+        await k.insertBulkSubtree({
+          atoms: [{
+            id: b1Row.id,
+            parent_id: folder.id,
+            path: `${folder.path}/${b1Row.id}`,
+            name: b1Row.name,
+            type: b1Row.type,
+            system: b1Row.system,
+            doc: JSON.parse(b1Row.doc),
+            docText: b1Row.doc,
+            config: b1Row.config === null ? null : JSON.parse(b1Row.config),
+            configText: b1Row.config,
+            urn: b1Row.urn,
+            revision: b1Row.revision,
+            created_at: b1Row.created_at,
+            updated_at: b1Row.updated_at,
+            created_by: b1Row.created_by,
+            updated_by: b1Row.updated_by,
+            created_via: b1Row.created_via,
+            updated_via: b1Row.updated_via,
+            text_by: b1Row.text_by ?? null,
+          }],
+          grants: [],
+          rootId: b1Row.id,
+          by: "alice",
+          deleteBinId: b1,
+        });
+        expect(await getTextBy(binNote.id)).toBe("alice");
+        expect(await countBinLinks(b1)).toBe(0);
+
+        await k.emptyBinStep("alice", now);
+        expect(await countBinLinks(b3)).toBe(0);
+
+        // ST8 exportSnapshot / importSnapshot round-trip on PG.
+        const secret = await k.create({ parent_id: null, doc: { name: "sessions", type: "atom.folder" }, urn: "sessions" }, "alice");
+        const hidden = await k.create({ parent_id: secret.id, doc: { name: "Tok", type: "atom", text: "secret" } }, "alice");
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'binned', ${binNote.id}, 1.0)`;
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'tok', ${hidden.id}, 1.0)`;
+
+        const exportedRows: Parameters<Kernel["importSnapshot"]>[0]["rows"] extends AsyncIterable<infer R> | Iterable<infer R> ? R[] : never = [];
+        const exportedLinks: { from: string; key: string; to: string }[] = [];
+        await k.exportSnapshot(
+          () => {},
+          r => { exportedRows.push(r); },
+          l => { exportedLinks.push(l); },
+        );
+
+        await withFreshDb(async dstUrl => {
+          const dst = await Kernel.open(dstUrl, { unindexed: ["sessions", "vault", "agents", "held"] });
+          const dstRaw = new SQL(parsePostgresUrl(dstUrl));
+          try {
+            await dst.importSnapshot({
+              rows: exportedRows,
+              seed_revision: null,
+              unindexed: ["sessions", "vault", "agents", "held"],
+              links: [
+                ...exportedLinks,
+                { from: note.id, key: "self", to: note.id },
+                { from: note.id, key: "a".repeat(256), to: binNote.id },
+                { from: note.id, key: "bad\uD800", to: binNote.id },
+                { from: note.id, key: "missing", to: "no-such-id" },
+                { from: note.id, key: "secret", to: hidden.id },
+              ],
+            });
+            const edges = await dstRaw<{ from_id: string; kind: string; anchor_key: string; to_id: string }[]>`
+              SELECT from_id, kind, anchor_key, to_id FROM atom_edge ORDER BY from_id, anchor_key
+            `;
+            expect([...edges]).toEqual([{ from_id: note.id, kind: "link", anchor_key: "binned", to_id: binNote.id }]);
+            const [t1] = await dstRaw<{ text_by: string | null }[]>`SELECT text_by FROM atom WHERE id = ${note.id}`;
+            const [t2] = await dstRaw<{ text_by: string | null }[]>`SELECT text_by FROM atom WHERE id = ${sysNote.id}`;
+            expect([t1?.text_by ?? null, t2?.text_by ?? null]).toEqual(["alice", null]);
+          } finally {
+            await dstRaw.close();
+            await dst.close();
+          }
+        });
+      } finally {
+        await raw.close();
         await k.close().catch(() => {});
       }
     });

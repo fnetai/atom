@@ -27,6 +27,16 @@ export const DRAFT_MAX_BYTES = 1024 * 1024;
 export const DRAFT_MAX_PER_USER = 50;
 export const DRAFT_BASE_MAX_BYTES = 128;
 
+/** GR1 (Format 17): extracts string `doc.text` from serialized atom JSON, or `null` if absent/non-string. */
+export function docTextOf(docJson: string): string | null {
+  try {
+    const parsed = JSON.parse(docJson) as { text?: unknown };
+    return typeof parsed?.text === "string" ? parsed.text : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Validates optional `draft.base` (file text `sha256`, or `null` for types without one). */
 export function validateDraftBase(base: unknown): string | null {
   if (base === null) return null;
@@ -139,6 +149,8 @@ export interface BinAtomRow {
   updated_by: Id | null;
   created_via: Id | null;
   updated_via: Id | null;
+  /** GR1 (Format 17): user who last wrote `doc.text` (internal only, never returned by API/MCP). */
+  text_by?: Id | null;
 }
 
 export interface BinGrantRow {
@@ -214,6 +226,8 @@ export interface BulkAtomInsert {
   updated_by: Id | null;
   created_via: Id | null;
   updated_via: Id | null;
+  /** GR1 (Format 17): user who last wrote `doc.text` (internal only). */
+  text_by?: Id | null;
 }
 
 export interface BulkGrantInsert {
