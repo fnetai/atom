@@ -2,7 +2,8 @@
 // extracted out of `src/kernel/kernel.ts` (matching `src/kernel/search/`).
 
 import type { Database } from "bun:sqlite";
-import type { Id } from "../../../contract/model";
+import type { Id, JsonObject } from "../../../contract/model";
+import type { SearchPath } from "../text";
 import {
   diffVecAtomRows,
   parseVecCounter,
@@ -13,6 +14,7 @@ import {
   VEC_BACKFILL_BATCH,
   VEC_CLAIM_LEASE_MS,
   VEC_DRAIN_LIMIT,
+  VEC_PARK_THRESHOLD_MS,
   VEC_QUIET_MS,
   VEC_SQLITE_SLICE_LIMIT,
   VEC_STORE_KEYS,
@@ -20,8 +22,11 @@ import {
   type VecBackfillResult,
   type VecConfigState,
   type VecDiffRow,
+  type VecEligibleAtom,
+  type VecEligibleResult,
   type VecLoadRow,
   type VecModelState,
+  type VecQueueCounts,
   type VecQueueItem,
   type VecRowRecord,
   type VecSliceCursor,
@@ -36,7 +41,7 @@ export interface SqliteVecHost {
   readonly db: Database;
   readonly getAtomPlace: (id: Id) => { id: Id; path: string; type: string; urn: string | null } | null;
   readonly indexed: (path: string, urn: string | null) => boolean;
-  readonly searchPathsOf: (typeName: string) => readonly unknown[];
+  readonly searchPathsOf: (typeName: string) => readonly SearchPath[];
   readonly newId: () => Id;
 }
 
@@ -302,6 +307,77 @@ export function vecReadAtomRowsSqlite(host: SqliteVecHost, atomIds: readonly Id[
   return out;
 }
 
+export function vecReadEligibleSqlite(host: SqliteVecHost, atomIds: readonly Id[]): VecEligibleResult {
+  const db = host.db;
+  const gen = parseVecCounter(storeGet(db, VEC_STORE_KEYS.gen));
+  const enabled = parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) !== null;
+  const out = new Map<Id, VecEligibleAtom>();
+  if (!enabled || atomIds.length === 0) return { gen, enabled, atoms: out };
+  const pathsByType = new Map<string, readonly SearchPath[]>();
+  const rows = db
+    .query<{ id: string; name: string; path: string; type: string; urn: string | null; doc: string }, [string]>(
+      `select id, name, path, type, urn, doc
+       from atom
+       where id in (select value from json_each(?1))`,
+    )
+    .all(JSON.stringify([...new Set(atomIds)]));
+  for (const r of rows) {
+    if (!host.indexed(r.path, r.urn)) continue;
+    let paths = pathsByType.get(r.type);
+    if (paths === undefined) {
+      paths = host.searchPathsOf(r.type);
+      pathsByType.set(r.type, paths);
+    }
+    if (paths.length === 0) continue;
+    let parsed: JsonObject;
+    try {
+      const value: unknown = JSON.parse(r.doc);
+      if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+      parsed = value as JsonObject;
+    } catch {
+      continue;
+    }
+    out.set(r.id, { id: r.id, name: r.name, type: r.type, urn: r.urn, doc: parsed, paths });
+  }
+  return { gen, enabled, atoms: out };
+}
+
+export function vecNextWakeAtSqlite(
+  host: SqliteVecHost,
+  nowMs: number,
+  quietMs = VEC_QUIET_MS,
+  parkThresholdMs = VEC_PARK_THRESHOLD_MS,
+): number | null {
+  const now = Math.floor(nowMs);
+  const quiet = Math.max(0, Math.floor(quietMs));
+  const parkCutoff = now + Math.max(0, Math.floor(parkThresholdMs));
+  const row = host.db
+    .query<{ next_at: number | null }, [number, number]>(
+      `select min(max(updated_at + ?1, retry_at)) as next_at
+       from vec_queue
+       where retry_at <= ?2`,
+    )
+    .get(quiet, parkCutoff);
+  return row?.next_at ?? null;
+}
+
+export function vecQueueCountsSqlite(
+  host: SqliteVecHost,
+  nowMs: number,
+  parkThresholdMs = VEC_PARK_THRESHOLD_MS,
+): VecQueueCounts {
+  const parkCutoff = Math.floor(nowMs) + Math.max(0, Math.floor(parkThresholdMs));
+  const row = host.db
+    .query<{ pending: number; parked: number }, [number]>(
+      `select
+         coalesce(sum(case when retry_at <= ?1 then 1 else 0 end), 0) as pending,
+         coalesce(sum(case when retry_at > ?1 then 1 else 0 end), 0) as parked
+       from vec_queue`,
+    )
+    .get(parkCutoff);
+  return { pending: row?.pending ?? 0, parked: row?.parked ?? 0 };
+}
+
 /** SM9, SM12: deletes up to `limit` rows strictly older than `currentGen` using `atom_vec_ix_gen`. */
 export function vecDrainOldGenSqlite(host: SqliteVecHost, currentGen: number, limit = VEC_DRAIN_LIMIT): { deleted: number; more: boolean } {
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);
@@ -437,11 +513,12 @@ export function vecAdvanceBackfillSqlite(host: SqliteVecHost, limit = VEC_BACKFI
  * Single-tx enqueue helper gated on valid `store['vec_model']` inside the active write transaction.
  * Re-checks live existence, `indexed(path, urn)`, and searchable paths at commit so a same-tx
  * create/update followed by delete or kept-out move never leaks an atom ID into `vec_queue`.
+ * Returns `true` if rows were enqueued.
  */
-export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]): void {
-  if (atomIds.length === 0) return;
+export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]): boolean {
+  if (atomIds.length === 0) return false;
   const db = host.db;
-  if (parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) === null) return;
+  if (parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) === null) return false;
   const nowMs = Date.now();
   const searchableByType = new Map<string, boolean>();
   const up = db.query<unknown, [string, number, string]>(
@@ -455,6 +532,7 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
   );
   const hasVecRow = db.query<{ n: number }, [string]>(`select 1 as n from atom_vec where atom_id = ?1 limit 1`);
   const hasLiveState = db.query<{ n: number }, [string]>(`select 1 as n from vec_state where atom_id = ?1 and rows > 0 limit 1`);
+  let touched = false;
   for (const aid of new Set(atomIds)) {
     const place = host.getAtomPlace(aid);
     if (place === null || !host.indexed(place.path, place.urn)) continue;
@@ -465,17 +543,20 @@ export function vecEnqueueManySqlite(host: SqliteVecHost, atomIds: readonly Id[]
     }
     if (!searchable && hasVecRow.get(aid) === null && hasLiveState.get(aid) === null) continue;
     up.run(aid, nowMs, host.newId());
+    touched = true;
   }
+  return touched;
 }
 
 /**
  * Type-sweep enqueue helper: always issues a NEW `token` (invalidating any in-flight write cut with
  * old paths) while keeping `updated_at = max(existing, atom's own)` so swept atoms stay behind fresh saves.
+ * Returns `true` if rows were enqueued.
  */
-export function vecEnqueueSweptSqlite(host: SqliteVecHost, items: readonly VecSweepItem[]): void {
-  if (items.length === 0) return;
+export function vecEnqueueSweptSqlite(host: SqliteVecHost, items: readonly VecSweepItem[]): boolean {
+  if (items.length === 0) return false;
   const db = host.db;
-  if (parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) === null) return;
+  if (parseVecModelState(storeGet(db, VEC_STORE_KEYS.model)) === null) return false;
   const up = db.query<unknown, [string, number, string]>(
     `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
      values (?1, ?2, ?3, 0, 0)
@@ -488,6 +569,7 @@ export function vecEnqueueSweptSqlite(host: SqliteVecHost, items: readonly VecSw
   for (const item of items) {
     up.run(item.id, item.updatedAt, host.newId());
   }
+  return true;
 }
 
 /**

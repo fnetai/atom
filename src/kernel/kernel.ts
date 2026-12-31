@@ -65,7 +65,9 @@ import { sortKey } from "../shared/sort-key";
 import type {
   VecBackfillResult,
   VecConfigState,
+  VecEligibleResult,
   VecModelState,
+  VecQueueCounts,
   VecQueueItem,
   VecRowRecord,
   VecSliceCursor,
@@ -83,8 +85,11 @@ import {
   vecEnqueueSweptSqlite,
   vecFailQueueSqlite,
   vecMetaSqlite,
+  vecNextWakeAtSqlite,
   vecPruneFloorSqlite,
+  vecQueueCountsSqlite,
   vecReadAtomRowsSqlite,
+  vecReadEligibleSqlite,
   vecReadSliceSqlite,
   vecReadStateSinceSqlite,
   vecSetModelSqlite,
@@ -594,6 +599,16 @@ export interface Kernel extends ReadTx, WriteTx {
   vecReadStateSince(afterSeq: number, limit: number): Promise<VecStateRow[]>;
   /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen`. */
   vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>>;
+  /** CL1: backing store engine (`"sqlite"` single-process vs `"postgres"` multi-replica). */
+  readonly storeKind: "sqlite" | "postgres";
+  /** SM8b, SM11 (Format 19): reads live `gen`, `enabled`, and eligible searchable atoms in one batch before any text leaves the kernel. */
+  vecReadEligible(atomIds: readonly Id[]): Promise<VecEligibleResult>;
+  /** SM8b, DI14 (Format 19): earliest non-parked `max(updated_at + quietMs, retry_at)` in `vec_queue`, or `null`. */
+  vecNextWakeAt(nowMs: number, quietMs?: number): Promise<number | null>;
+  /** SM8b (Format 19): pending and parked `vec_queue` counts (called rate-limited when Settings looks). */
+  vecQueueCounts(nowMs: number): Promise<VecQueueCounts>;
+  /** SM8b, DI14 (Format 19): fires post-commit only when rows were actually put into `vec_queue` (never fires while meaning is off). */
+  onVecQueued(listener: () => void): () => void;
   /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) `atom_vec` rows strictly older than `currentGen` (`gen < currentGen`). */
   vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }>;
   /** SM10 (Format 19): prunes ONLY `rows = 0` entries from `vec_state` up to `maxSeq` and advances `store['vec_floor']`. */
@@ -646,6 +661,8 @@ interface WriteState {
   bodyOps: Id[];
   /** SM8b (Format 19): append-only log of atom ids to enqueue into `vec_queue` at commit (O(1) savepoint rollback). */
   vecOps: Id[];
+  /** SM8b (Format 19): set true when a write tx actually enqueues rows into `vec_queue` (fires `onVecQueued` post-commit). */
+  vecQueued: boolean;
   /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
   sortingChecked: boolean;
 }
@@ -944,6 +961,8 @@ export class SqliteKernel implements Kernel {
   readonly #onCommit = new Set<(paths: readonly string[]) => void>();
   /** SR5: listeners notified after an outermost write transaction that touched a type commits. */
   readonly #onTypeChange = new Set<() => void>();
+  readonly #onVecQueued = new Set<() => void>();
+  readonly storeKind = "sqlite" as const;
   /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
   #sweepCursor: SqliteSweepCursor | null = null;
 
@@ -1607,8 +1626,12 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => vecMetaSqlite(this.#vecHost()));
   }
 
-  vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
-    return this.#writeOp(undefined, () => vecSetModelSqlite(this.#vecHost(), model));
+  async vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
+    return this.#writeOp(undefined, ws => {
+      const res = vecSetModelSqlite(this.#vecHost(), model);
+      if (model !== null) ws.vecQueued = true;
+      return res;
+    });
   }
 
   async vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult> {
@@ -1637,6 +1660,26 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => vecReadAtomRowsSqlite(this.#vecHost(), clean, gen));
   }
 
+  vecReadEligible(atomIds: readonly Id[]): Promise<VecEligibleResult> {
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, () => vecReadEligibleSqlite(this.#vecHost(), clean));
+  }
+
+  vecNextWakeAt(nowMs: number, quietMs?: number): Promise<number | null> {
+    return this.#readOp(undefined, () => vecNextWakeAtSqlite(this.#vecHost(), nowMs, quietMs));
+  }
+
+  vecQueueCounts(nowMs: number): Promise<VecQueueCounts> {
+    return this.#readOp(undefined, () => vecQueueCountsSqlite(this.#vecHost(), nowMs));
+  }
+
+  onVecQueued(listener: () => void): () => void {
+    this.#onVecQueued.add(listener);
+    return () => {
+      this.#onVecQueued.delete(listener);
+    };
+  }
+
   vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }> {
     if (!Number.isInteger(currentGen) || currentGen < 0) {
       throw new AtomError("input.invalid", "currentGen must be a non-negative integer");
@@ -1659,7 +1702,11 @@ export class SqliteKernel implements Kernel {
   }
 
   vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult> {
-    return this.#writeOp(undefined, () => vecAdvanceBackfillSqlite(this.#vecHost(), limit));
+    return this.#writeOp(undefined, ws => {
+      const res = vecAdvanceBackfillSqlite(this.#vecHost(), limit);
+      if (res.enqueued > 0) ws.vecQueued = true;
+      return res;
+    });
   }
 
   #vecEnqueueSync(ws: WriteState, atomId: Id): void {
@@ -1733,7 +1780,11 @@ export class SqliteKernel implements Kernel {
         readOp: fn => this.#readOp(undefined, fn),
         writeOp: fn => this.#writeOp(undefined, fn),
         sweepPending: () => this.sweepPending(),
-        onSwept: items => vecEnqueueSweptSqlite(this.#vecHost(), items),
+        onSwept: (items, ws) => {
+          if (vecEnqueueSweptSqlite(this.#vecHost(), items) && ws !== undefined) {
+            (ws as WriteState).vecQueued = true;
+          }
+        },
       },
       options,
     );
@@ -4606,6 +4657,7 @@ export class SqliteKernel implements Kernel {
         this.#closing = false;
         this.#onCommit.clear();
         this.#onTypeChange.clear();
+        this.#onVecQueued.clear();
         releaseFileWriteLockRef(this.#fileKey, this.#fileWriteLock);
         this.#db.close(true);
       } finally {
@@ -4834,6 +4886,7 @@ export class SqliteKernel implements Kernel {
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
+    const savedVecQueued = ws.vecQueued;
     const savedSortingChecked = ws.sortingChecked;
     let saved = false;
     try {
@@ -4848,6 +4901,7 @@ export class SqliteKernel implements Kernel {
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
+      ws.vecQueued = savedVecQueued;
       ws.sortingChecked = savedSortingChecked;
       if (saved && this.#db.inTransaction) {
         try {
@@ -4865,7 +4919,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], vecQueued: false, sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4876,7 +4930,7 @@ export class SqliteKernel implements Kernel {
       const result = fn(ws);
       this.#writeTexts(ws);
       this.#writeBodyTexts(ws);
-      if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
+      if (ws.vecOps.length > 0 && vecEnqueueManySqlite(this.#vecHost(), ws.vecOps)) ws.vecQueued = true;
       this.#commit.run();
       committed = true;
       return result;
@@ -4906,7 +4960,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], vecQueued: false, sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4917,7 +4971,7 @@ export class SqliteKernel implements Kernel {
       const result = fn(ws);
       this.#writeTexts(ws);
       this.#writeBodyTexts(ws);
-      if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
+      if (ws.vecOps.length > 0 && vecEnqueueManySqlite(this.#vecHost(), ws.vecOps)) ws.vecQueued = true;
       this.#commit.run();
       committed = true;
       return result;
@@ -5162,7 +5216,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], vecQueued: false, sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5197,7 +5251,7 @@ export class SqliteKernel implements Kernel {
       try {
         this.#writeTexts(ws);
         this.#writeBodyTexts(ws);
-        if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
+        if (ws.vecOps.length > 0 && vecEnqueueManySqlite(this.#vecHost(), ws.vecOps)) ws.vecQueued = true;
         this.#commit.run();
       } catch (error) {
         throw nameOf(error);
@@ -5244,6 +5298,15 @@ export class SqliteKernel implements Kernel {
     }
     if (ws.typesTouched && this.#onTypeChange.size > 0) {
       for (const listener of this.#onTypeChange) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.vecQueued && this.#onVecQueued.size > 0) {
+      for (const listener of this.#onVecQueued) {
         try {
           listener();
         } catch {
