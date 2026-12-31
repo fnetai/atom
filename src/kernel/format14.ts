@@ -149,8 +149,10 @@ export interface BinAtomRow {
   updated_by: Id | null;
   created_via: Id | null;
   updated_via: Id | null;
-  /** GR1 (Format 17): user who last wrote `doc.text` (internal only, never returned by API/MCP). */
-  text_by?: Id | null;
+  /** GR1 (Format 17): user who last wrote `doc.text` (internal only; `""` for system writer, `null` for no text or pre-format-17). */
+  text_by: Id | null;
+  /** GR1 (Format 17): agent that last wrote `doc.text` (internal only; `null` when not written by an agent). */
+  text_via: Id | null;
 }
 
 export interface BinGrantRow {
@@ -226,8 +228,10 @@ export interface BulkAtomInsert {
   updated_by: Id | null;
   created_via: Id | null;
   updated_via: Id | null;
-  /** GR1 (Format 17): user who last wrote `doc.text` (internal only). */
-  text_by?: Id | null;
+  /** GR1 (Format 17): user who last wrote `doc.text` (internal only; `""` for system writer, `null` for no text or pre-format-17). */
+  text_by: Id | null;
+  /** GR1 (Format 17): agent that last wrote `doc.text` (internal only; `null` when not written by an agent). */
+  text_via: Id | null;
 }
 
 export interface BulkGrantInsert {

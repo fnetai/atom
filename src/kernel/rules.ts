@@ -23,6 +23,8 @@ export interface Said {
   name: string;
   type: string;
   system: boolean;
+  /** GR1: `doc.text` when present as a string, read without re-parsing `json`. */
+  text: string | null;
   /** The doc as it is stored. */
   json: string;
 }
@@ -38,7 +40,7 @@ export function readDoc(doc: unknown): Said {
   if (typeof type !== "string" || type === "") throw new AtomError("atom.type_required");
   if (!fits(name)) throw new AtomError("atom.name_invalid", `a name is well-formed text of at most ${NAME_LIMIT} bytes`);
   if (!fits(type)) throw new AtomError("atom.type_invalid", `a type is well-formed text of at most ${NAME_LIMIT} bytes`);
-  return { name, type, system: value.system === true, json };
+  return { name, type, system: value.system === true, text: typeof value.text === "string" ? value.text : null, json };
 }
 
 /** R13, R14. A config as it is stored: an object or nothing. */

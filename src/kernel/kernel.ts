@@ -140,8 +140,10 @@ type Row = {
   /** AG12: the agent that made it and that changed it last, beside the user they wrote for. */
   created_via: string | null;
   updated_via: string | null;
-  /** GR1 (Format 17): user who last wrote `doc.text`; internal only, never exposed by `toAtom()`. */
+  /** GR1 (Format 17): user who last wrote `doc.text` (`""` for system writer, `null` for no text or pre-format-17); internal only. */
   text_by?: string | null;
+  /** GR1 (Format 17): agent that last wrote `doc.text` (`null` when not written by an agent); internal only. */
+  text_via?: string | null;
   /** H14 (#309): stored sort key; never exposed by `toAtom()`. */
   sort_key?: string;
 };
@@ -165,23 +167,19 @@ export interface ExportMeta {
   unindexed: string[];
 }
 
-/** CL6: one atom row as streamed by `ST8` export and accepted by `ST8` import; an export written before agents (format 9) has no `*_via`, and before format 17 has no `text_by`. */
-export type ExportRow = Omit<Row, "created_via" | "updated_via"> & { created_via?: string | null; updated_via?: string | null; text_by?: string | null };
-
-/** GR1, CL6 (ST8): one resolved `'link'` edge streamed after atoms in an `ST8` export. */
-export interface ExportLink {
-  from: Id;
-  key: string;
-  to: Id;
-}
+/** CL6: one atom row as streamed by `ST8` export and accepted by `ST8` import; an export written before agents (format 9) has no `*_via`, and before format 17 has no `text_by`/`text_via`. */
+export type ExportRow = Omit<Row, "created_via" | "updated_via"> & {
+  created_via?: string | null;
+  updated_via?: string | null;
+  text_by?: string | null;
+  text_via?: string | null;
+};
 
 /** CL6, CL7: options for `Kernel.importSnapshot`, loading a verified stream atomically into an empty store. */
 export interface ImportOptions {
   seed_revision: number | null;
   unindexed: readonly string[];
   rows: Iterable<ExportRow> | AsyncIterable<ExportRow>;
-  /** Optional GR1 `'link'` edges loaded after all atoms (invalid entries wait or drop without failing import). */
-  links?: Iterable<ExportLink> | AsyncIterable<ExportLink>;
   /** Optional hook invoked inside the import transaction before search indexes are rebuilt (e.g. CL7 `registry.archive` rows). */
   onBeforeCommit?: (bulkInsert: (row: ExportRow) => void) => void | Promise<void>;
 }
@@ -518,7 +516,6 @@ export interface Kernel extends ReadTx, WriteTx {
   exportSnapshot(
     onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
     onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
-    onLink?: (link: ExportLink, tx: ReadTx) => void | Promise<void>,
   ): Promise<void>;
   importSnapshot(input: ImportOptions): Promise<{ atoms: number }>;
   /** CL5: runs server startup steps under PostgreSQL's `UPGRADE_LOCK_KEY` (direct passthrough on SQLite). */
@@ -653,9 +650,9 @@ export const STATEMENTS = {
   byUrn: "select * from atom where urn = ?",
   placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
   childPlace: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2",
-  insert: `insert into atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by)
-           values ($id, $parent_id, $path, $name, $sort_key, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via, $text_by)`,
-  write: "update atom set name = ?, sort_key = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ?, text_by = ? where id = ?",
+  insert: `insert into atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via)
+           values ($id, $parent_id, $path, $name, $sort_key, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via, $text_by, $text_via)`,
+  write: "update atom set name = ?, sort_key = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ?, text_by = ?, text_via = ? where id = ?",
   reparent: "update atom set parent_id = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
   // H7: the new path of the moved atom, then what followed the old one.
   repath: `update atom set path = ?1 || substr(path, ?2) where ${inSubtree(3)}`,
@@ -758,7 +755,7 @@ export const STATEMENTS = {
   setNameIndex: "insert into store (name, value) values ('name_index', ?1) on conflict (name) do update set value = excluded.value",
   // CL6 (ST8): keyset-paginated export in strict parent-before-child UTF-8 path order, and empty-store checks.
   exportBatch:
-    "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by from atom where path > ?1 order by path limit ?2",
+    "select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via from atom where path > ?1 order by path limit ?2",
   anyAtom: "select 1 as one from atom indexed by atom_ix_path where path > '' limit 1",
   anyChange: "select 1 as one from change where number > 0 limit 1",
 } as const;
@@ -887,7 +884,7 @@ export class SqliteKernel implements Kernel {
   readonly #placeByUrn: Statement<Place, [string]>;
   readonly #childPlace: Statement<Place, [string, string]>;
   readonly #insert: Statement<unknown, [Row & { sort_key: string }]>;
-  readonly #write: Statement<unknown, [string, string, string, number, string, string | null, string | null, number, string, string | null, string | null, string | null, string]>;
+  readonly #write: Statement<unknown, [string, string, string, number, string, string | null, string | null, number, string, string | null, string | null, string | null, string | null, string]>;
   readonly #reparent: Statement<unknown, [string | null, number, string, string | null, string | null, string]>;
   readonly #repath: Statement<unknown, [string, number, string, string, string]>;
   readonly #count: Statement<{ n: number }, [string, string, string]>;
@@ -1557,7 +1554,6 @@ export class SqliteKernel implements Kernel {
   async exportSnapshot(
     onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
     onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
-    onLink?: (link: ExportLink, tx: ReadTx) => void | Promise<void>,
   ): Promise<void> {
     await this.reading(async tx => {
       let meta: ExportMeta;
@@ -1585,32 +1581,6 @@ export class SqliteKernel implements Kernel {
           after = row.path;
         }
         if (batch.length < PAGE_LIMIT) break;
-      }
-      if (onLink !== undefined) {
-        const readLinks = this.#db.prepare<{ from_id: string; anchor_key: string; to_id: string }, [string, string, string, number]>(
-          `select from_id, anchor_key, to_id from atom_edge
-           where kind = 'link' and (from_id > ?1 or (from_id = ?1 and (anchor_key > ?2 or (anchor_key = ?2 and to_id > ?3))))
-           order by from_id asc, anchor_key asc, to_id asc limit ?4`,
-        );
-        let lf = "";
-        let lk = "";
-        let lt = "";
-        for (;;) {
-          let batch: Array<{ from_id: string; anchor_key: string; to_id: string }>;
-          try {
-            batch = readLinks.all(lf, lk, lt, PAGE_LIMIT);
-          } catch (error) {
-            throw nameOf(error);
-          }
-          if (batch.length === 0) break;
-          for (const row of batch) {
-            await onLink({ from: row.from_id, key: row.anchor_key, to: row.to_id }, tx);
-            lf = row.from_id;
-            lk = row.anchor_key;
-            lt = row.to_id;
-          }
-          if (batch.length < PAGE_LIMIT) break;
-        }
       }
     });
   }
@@ -1643,7 +1613,13 @@ export class SqliteKernel implements Kernel {
         try {
           this.#writeAtomRow(this.#als.getStore()!.writeState!, {
             kind: "insert",
-            row: { ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null, text_by: row.text_by ?? null },
+            row: {
+              ...row,
+              created_via: row.created_via ?? null,
+              updated_via: row.updated_via ?? null,
+              text_by: row.text_by ?? null,
+              text_via: row.text_via ?? null,
+            },
           });
         } catch (error) {
           throw nameOf(error);
@@ -1664,38 +1640,6 @@ export class SqliteKernel implements Kernel {
             this.#setSeedRevisionSync(input.seed_revision);
           }
           this.#rebuildSearchIndexes(input.unindexed);
-          if (input.links !== undefined) {
-            const perNote = new Map<string, number>();
-            const putEdge = this.#db.prepare(
-              `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', ?2, ?3, 1.0) on conflict do nothing`,
-            );
-            const dropEdge = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
-            const dropPend = this.#db.prepare(`delete from atom_link_pending where from_id = ?1 and key = ?2`);
-            for await (const link of input.links) {
-              if (
-                !link ||
-                typeof link.from !== "string" ||
-                typeof link.key !== "string" ||
-                typeof link.to !== "string" ||
-                link.from === link.to ||
-                link.key.length === 0 ||
-                !link.key.isWellFormed() ||
-                Buffer.byteLength(link.key, "utf8") > 255
-              ) {
-                continue;
-              }
-              const count = perNote.get(link.from) ?? 0;
-              if (count >= 500) continue;
-              const fromPlace = this.#place.get(link.from);
-              const toPlace = this.#place.get(link.to);
-              if (!fromPlace || !toPlace) continue;
-              if (!this.#indexed(fromPlace.path, null) || !this.#indexed(toPlace.path, null)) continue;
-              dropEdge.run(link.from, link.key);
-              dropPend.run(link.from, link.key);
-              putEdge.run(link.from, link.key, link.to);
-              perNote.set(link.from, count + 1);
-            }
-          }
         } catch (error) {
           throw nameOf(error);
         }
@@ -1751,7 +1695,9 @@ export class SqliteKernel implements Kernel {
       updated_by: maker?.user ?? null,
       created_via: maker?.via ?? null,
       updated_via: maker?.via ?? null,
-      text_by: docTextOf(said.json) !== null ? (maker?.user ?? null) : null,
+      // GR1: `text_by` is `""` for a system writer (no rights), `null` when there is no string text.
+      text_by: said.text !== null ? (maker?.user ?? "") : null,
+      text_via: said.text !== null ? (maker?.via ?? null) : null,
     };
     this.#writeAtomRow(ws, { kind: "insert", row });
     if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
@@ -1880,9 +1826,8 @@ export class SqliteKernel implements Kernel {
     const listedNow = urn !== null && listed.includes(urn);
     const listedBefore = row.urn !== null && listed.includes(row.urn);
     const wasIndexed = this.#indexed(row.path, row.urn);
-    const prevText = said === null ? null : docTextOf(row.doc);
-    const nextText = said === null ? null : docTextOf(said.json);
-    const textChanged = said !== null && nextText !== prevText;
+    const docUnchanged = said === null || said.json === row.doc;
+    const textChanged = !docUnchanged && said.text !== docTextOf(row.doc);
     const updated: Row = {
       ...row,
       name: said ? said.name : row.name,
@@ -1896,8 +1841,9 @@ export class SqliteKernel implements Kernel {
       // R10, AG12: where nobody is said, who wrote it last with a name stays, the agent with them.
       updated_by: maker === null ? row.updated_by : maker.user,
       updated_via: maker === null ? row.updated_via : maker.via,
-      // GR1: `text_by` changes only when `doc.text` changes; system writer (maker === null) stores null.
-      text_by: textChanged ? (nextText !== null ? (maker?.user ?? null) : null) : (row.text_by ?? null),
+      // GR1: `text_by`/`text_via` change only when `doc.text` changes; system writer writes `""`/`null`; removing text writes `null`/`null`.
+      text_by: textChanged ? (said.text !== null ? (maker?.user ?? "") : null) : (row.text_by ?? null),
+      text_via: textChanged ? (said.text !== null ? (maker?.via ?? null) : null) : (row.text_via ?? null),
     };
     const renamed = updated.name !== row.name;
     if (listedNow !== listedBefore) {
@@ -2003,10 +1949,11 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = true;
     }
     this.#unindexBelow(ws, row.path, lower, upper);
-    // GR2: remove any wake cursors belonging to deleted atoms in the same transaction.
-    this.#db
-      .query(`delete from link_wake where atom_id in (select id from atom where path = ?1 or (path >= ?2 and path < ?3))`)
-      .run(row.path, lower, upper);
+    // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for permanently deleted atoms in the same transaction.
+    const gone = `select id from atom where path = ?1 or (path >= ?2 and path < ?3)`;
+    this.#db.query(`delete from link_wake where atom_id in (${gone})`).run(row.path, lower, upper);
+    this.#db.query(`delete from atom_edge where from_id in (${gone}) or to_id in (${gone})`).run(row.path, lower, upper);
+    this.#db.query(`delete from atom_link_pending where from_id in (${gone})`).run(row.path, lower, upper);
     this.#delete.run(row.path, lower, upper);
     // C2, C4: one change for all that went. Its time is the clock's, and after the atom's last, as any change's is (R10).
     this.#changed(ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
@@ -2638,7 +2585,7 @@ export class SqliteKernel implements Kernel {
   #binAtomsSync(binId: Id): BinAtomRow[] {
     const rows = this.#db
       .query<any, [string, number]>(
-        `select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by
+        `select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via
          from bin_atom
          where bin_id = ?
          order by path asc
@@ -2805,8 +2752,8 @@ export class SqliteKernel implements Kernel {
     // #297: copy subtree directly via INSERT ... SELECT — zero whole-subtree JSON built in memory.
     this.#db
       .query(
-        `insert into bin_atom (bin_id, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by)
-         select ?1, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by
+        `insert into bin_atom (bin_id, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via)
+         select ?1, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via
          from atom
          where path = ?2 or (path >= ?3 and path < ?4)`,
       )
@@ -2913,7 +2860,8 @@ export class SqliteKernel implements Kernel {
         updated_by: a.updated_by,
         created_via: a.created_via,
         updated_via: a.updated_via,
-        text_by: a.text_by ?? null,
+        text_by: a.text_by,
+        text_via: a.text_via,
       };
       this.#writeAtomRow(ws, { kind: "insert", row });
       if (this.#indexed(row.path, row.urn)) this.#index(ws, row.id, row.name);
@@ -4950,10 +4898,10 @@ export class SqliteKernel implements Kernel {
     }
     const key = sortKey(op.row.name);
     if (op.kind === "insert") {
-      this.#insert.run({ ...op.row, text_by: op.row.text_by ?? null, sort_key: key });
+      this.#insert.run({ ...op.row, text_by: op.row.text_by ?? null, text_via: op.row.text_via ?? null, sort_key: key });
     } else {
       const r = op.row;
-      this.#write.run(r.name, key, r.type, r.system, r.doc, r.config, r.urn, r.revision, r.updated_at, r.updated_by, r.updated_via, r.text_by ?? null, r.id);
+      this.#write.run(r.name, key, r.type, r.system, r.doc, r.config, r.urn, r.revision, r.updated_at, r.updated_by, r.updated_via, r.text_by ?? null, r.text_via ?? null, r.id);
     }
   }
 

@@ -293,11 +293,13 @@ export const STEPS: Record<number, string[]> = {
     `alter table atom add column sort_key text not null default ''`,
   ],
   17: [
-    // GR1–GR3 (Format 17, open through Step d4): internal `text_by` column recording who last
-    // wrote `doc.text`, plus WITHOUT ROWID tables for edges, pending links, wake cursors, and
-    // Bin link anchors. No table backfill during upgrade (nullable columns + empty tables only).
+    // GR1–GR3 (Format 17): internal nullable `text_by` and `text_via` recording who last wrote
+    // `doc.text`, plus WITHOUT ROWID tables for edges, pending links, wake cursors, and Bin link
+    // anchors. No table backfill during upgrade (nullable columns + empty tables only).
     `alter table atom add column text_by text`,
+    `alter table atom add column text_via text`,
     `alter table bin_atom add column text_by text`,
+    `alter table bin_atom add column text_via text`,
     `create table atom_edge (
        from_id    text not null,
        kind       text not null,
@@ -331,8 +333,9 @@ export const STEPS: Record<number, string[]> = {
     // GR1, GR4: reverse edge lookup (backlinks / related), plus single-target invariant for `'link'`.
     `create index atom_edge_ix_to on atom_edge (to_id, kind, from_id, anchor_key)`,
     `create unique index atom_edge_ix_link_one on atom_edge (from_id, anchor_key) where kind = 'link'`,
-    // GR2: reverse lookup of waiting links by folded target key.
+    // GR2: reverse lookup of waiting links by folded target key, and delete lookup on `link_wake`.
     `create index atom_link_pending_ix_key on atom_link_pending (key, from_id)`,
+    `create index link_wake_ix_atom on link_wake (atom_id)`,
   ],
 };
 
