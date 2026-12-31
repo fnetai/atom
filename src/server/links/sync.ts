@@ -1,0 +1,351 @@
+// GR1–GR3 (Format 18): orchestrates write-time `'link'`, `'ref'`, and `'trigger'` edge diffs,
+// Bin restore (`to_id = ''` pending carry-over + missing/kept-out targets becoming pending), and
+// Copy edge carry-over. Waking (`link_wake` runtime) belongs to `d3b`; background sweep belongs to `d4`.
+
+import type { Atom, Id, JsonObject } from "../../../contract/model";
+import type { BinLinkRow, EdgeKind } from "../../kernel/edges";
+import type { BulkAtomInsert } from "../../kernel/format14";
+import type { KernelWriter, Place } from "../../kernel/kernel";
+import { extractLinks, type ParsedLink } from "../../kernel/links";
+import { SEPARATOR } from "../../kernel/rules";
+import type { Asker } from "../asker";
+import { remembering } from "../types/read";
+import { collectRefTargets, collectTriggerTargets, diffKindTargets, makeTriggerLookupCtx, type RefRuleCache } from "./refs";
+import { resolveNameLinks } from "./resolve-names";
+import { resolvePathLinks } from "./resolve-paths";
+import {
+  asPathArray,
+  COPY_LINK_CHECK_MAX,
+  docNonTextChanged,
+  filterVisibleCandidates,
+  FOLDER_FOLDED_LIMIT,
+  FOLDER_SCAN_PER_PARENT,
+  FOLDER_SCAN_TOTAL,
+  GLOBAL_ROUND1_PER_KEY,
+  isEligiblePlace,
+  LINK_CLOSED_MAX,
+  LINK_LOOKS_MAX,
+  LINK_VISIBLE_MAX,
+  loadEligibility,
+  type LinkBudget,
+} from "./shared";
+
+export {
+  COPY_LINK_CHECK_MAX,
+  FOLDER_FOLDED_LIMIT,
+  FOLDER_SCAN_PER_PARENT,
+  FOLDER_SCAN_TOTAL,
+  GLOBAL_ROUND1_PER_KEY,
+  LINK_CLOSED_MAX,
+  LINK_LOOKS_MAX,
+  LINK_VISIBLE_MAX,
+};
+
+/**
+ * GR1–GR3 (Format 18): synchronizes `'link'`, `'ref'`, and `'trigger'` edges (and `atom_link_pending`)
+ * inside the active write transaction. Returns before any SQL call when nothing relevant changed.
+ */
+export async function syncAtomEdgesOnSave(
+  tx: KernelWriter,
+  asker: Asker,
+  atom: Atom,
+  opts: {
+    prevDoc: JsonObject | null;
+    prevType: string | null;
+    prevConfig?: JsonObject | null;
+    forceLinkSync?: boolean;
+  },
+): Promise<void> {
+  // Check change flags purely in memory BEFORE touching the store (0 SQL on unchanged saves).
+  const nextText = typeof atom.doc.text === "string" ? atom.doc.text : null;
+  const prevText = opts.prevDoc !== null && typeof opts.prevDoc.text === "string" ? opts.prevDoc.text : null;
+  const needLinkSync = opts.prevDoc === null || opts.forceLinkSync === true || nextText !== prevText;
+  const docOrTypeChanged =
+    opts.prevDoc === null ||
+    opts.forceLinkSync === true ||
+    atom.type !== opts.prevType ||
+    opts.prevConfig !== undefined ||
+    docNonTextChanged(atom.doc, opts.prevDoc);
+
+  if (!needLinkSync && !docOrTypeChanged) return;
+
+  const ctx = await loadEligibility(tx, asker);
+  if (!(await isEligiblePlace(ctx, { id: atom.id, path: atom.path, type: atom.type, name: atom.name }))) {
+    return;
+  }
+
+  const deleteEdges: { kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
+  const insertEdges: { kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
+  const deletePending: string[] = [];
+  const insertPending: string[] = [];
+
+  if (needLinkSync) {
+    const existingLinks = await tx.edgesFrom([atom.id], "link");
+    const existingPending = await tx.pendingLinksFrom([atom.id]);
+    const existingByKey = new Map<string, Id>();
+    for (const e of existingLinks) existingByKey.set(e.anchor_key, e.to_id);
+    const existingPendingSet = new Set(existingPending.map(p => p.key));
+
+    if (nextText === null) {
+      for (const e of existingLinks) deleteEdges.push({ kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
+      for (const p of existingPending) deletePending.push(p.key);
+    } else {
+      const parsed = extractLinks(nextText);
+      const desiredEdges = new Map<string, Id>();
+      const desiredPending = new Set<string>();
+      const nameLinks: ParsedLink[] = [];
+      const pathLinks: ParsedLink[] = [];
+
+      for (const link of parsed) {
+        if (existingByKey.has(link.key)) {
+          // GR2: unchanged anchor keeps its existing target whoever saves (no rights check, non-leaking).
+          desiredEdges.set(link.key, existingByKey.get(link.key)!);
+        } else if (link.isPath) {
+          pathLinks.push(link);
+        } else {
+          nameLinks.push(link);
+        }
+      }
+
+      const budget: LinkBudget = { looksUsed: 0 };
+      const nameRes = await resolveNameLinks(tx, asker, ctx, atom, nameLinks, budget);
+      for (const [k, id] of nameRes.resolved) desiredEdges.set(k, id);
+      for (const k of nameRes.pending) desiredPending.add(k);
+
+      const pathRes = await resolvePathLinks(tx, asker, ctx, atom, pathLinks, budget);
+      for (const [k, id] of pathRes.resolved) desiredEdges.set(k, id);
+      for (const k of pathRes.pending) desiredPending.add(k);
+
+      for (const e of existingLinks) {
+        if (desiredEdges.get(e.anchor_key) !== e.to_id) {
+          deleteEdges.push({ kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
+        }
+      }
+      for (const [key, toId] of desiredEdges) {
+        if (existingByKey.get(key) !== toId) {
+          insertEdges.push({ kind: "link", anchor_key: key, to_id: toId });
+        }
+      }
+      for (const p of existingPending) {
+        if (!desiredPending.has(p.key)) deletePending.push(p.key);
+      }
+      for (const k of desiredPending) {
+        if (!existingPendingSet.has(k)) insertPending.push(k);
+      }
+    }
+  }
+
+  if (docOrTypeChanged) {
+    await remembering(tx, async () => {
+      const refTargets = await collectRefTargets(tx, ctx, atom);
+      const refDiff = await diffKindTargets(tx, atom, "ref", refTargets);
+      deleteEdges.push(...refDiff.del);
+      insertEdges.push(...refDiff.ins);
+
+      const trigTargets = await collectTriggerTargets(tx, ctx, atom, makeTriggerLookupCtx());
+      const trigDiff = await diffKindTargets(tx, atom, "trigger", trigTargets);
+      deleteEdges.push(...trigDiff.del);
+      insertEdges.push(...trigDiff.ins);
+    });
+  }
+
+  await tx.applyEdgeDiff({ fromId: atom.id, deleteEdges, insertEdges, deletePending, insertPending });
+}
+
+/** Converts `BulkAtomInsert` rows already in memory into `Atom` values without re-reading docs from the store. */
+export function bulkInsertsToAtoms(bulk: readonly BulkAtomInsert[]): Atom[] {
+  return bulk.map(a => ({
+    id: a.id,
+    parent_id: a.parent_id,
+    path: a.path.split(SEPARATOR),
+    name: a.name,
+    type: a.type,
+    system: a.system,
+    doc: a.doc,
+    config: a.config,
+    urn: a.urn,
+    revision: a.revision,
+    created_at: a.created_at,
+    updated_at: a.updated_at,
+    created_by: a.created_by,
+    updated_by: a.updated_by,
+    ...(a.created_via !== null ? { created_via: a.created_via } : {}),
+    ...(a.updated_via !== null ? { updated_via: a.updated_via } : {}),
+  }));
+}
+
+/**
+ * GR1–GR2 (Format 18): restores `bin_link` rows after Undo/Restore of `restoredAtoms`.
+ * - `to_id === ""` (was waiting): restored to `atom_link_pending`.
+ * - Outgoing anchor whose target is gone or kept-out: demoted to `atom_link_pending` (never dropped).
+ * - Incoming anchor: restored only when `atom_link_pending(from_id, key)` still waits (deletes pending row).
+ * - Re-syncs `'ref'` and `'trigger'` edges under one `remembering` cache, reading trigger roots lazily only if needed.
+ */
+export async function restoreBinLinks(
+  tx: KernelWriter,
+  restoredAtoms: readonly Atom[],
+  savedLinks: readonly BinLinkRow[],
+): Promise<void> {
+  if (restoredAtoms.length === 0) return;
+  const ctx = await loadEligibility(tx);
+  const restoredById = new Map<Id, Atom>();
+  for (const a of restoredAtoms) {
+    if (await isEligiblePlace(ctx, { id: a.id, path: a.path, type: a.type, name: a.name })) {
+      restoredById.set(a.id, a);
+    }
+  }
+
+  const insertEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
+  const deletePending: { from_id: Id; key: string }[] = [];
+  const insertPending: { from_id: Id; key: string }[] = [];
+
+  if (savedLinks.length > 0) {
+    const extTargetIds = new Set<Id>();
+    const extSourceIds = new Set<Id>();
+    const incomingPairs: { from_id: Id; key: string }[] = [];
+
+    for (const row of savedLinks) {
+      if (row.to_id === "") continue;
+      const fromRestored = restoredById.has(row.from_id);
+      const toRestored = restoredById.has(row.to_id);
+      if (fromRestored && !toRestored) extTargetIds.add(row.to_id);
+      if (!fromRestored && toRestored) {
+        extSourceIds.add(row.from_id);
+        incomingPairs.push({ from_id: row.from_id, key: row.key });
+      }
+    }
+
+    const placeLookupIds = [...new Set([...extTargetIds, ...extSourceIds])];
+    const places = placeLookupIds.length > 0 ? await tx.places(placeLookupIds) : new Map<Id, Place>();
+    const stillPending = incomingPairs.length > 0 ? await tx.pendingLinksExist(incomingPairs) : new Set<string>();
+
+    for (const row of savedLinks) {
+      const fromRestored = restoredById.has(row.from_id);
+      const toRestored = restoredById.has(row.to_id);
+
+      if (row.to_id === "") {
+        if (fromRestored) insertPending.push({ from_id: row.from_id, key: row.key });
+        continue;
+      }
+
+      if (fromRestored) {
+        if (row.from_id === row.to_id) continue;
+        if (toRestored) {
+          insertEdges.push({ from_id: row.from_id, kind: "link", anchor_key: row.key, to_id: row.to_id });
+        } else {
+          const target = places.get(row.to_id);
+          const ok =
+            target !== undefined &&
+            (await isEligiblePlace(ctx, { id: target.id, path: asPathArray(target.path), type: target.type, name: target.name }));
+          if (ok) insertEdges.push({ from_id: row.from_id, kind: "link", anchor_key: row.key, to_id: row.to_id });
+          else insertPending.push({ from_id: row.from_id, key: row.key });
+        }
+        continue;
+      }
+
+      if (toRestored) {
+        const src = places.get(row.from_id);
+        const srcOk =
+          src !== undefined &&
+          (await isEligiblePlace(ctx, { id: src.id, path: asPathArray(src.path), type: src.type, name: src.name }));
+        if (srcOk && stillPending.has(`${row.from_id}\0${row.key}`)) {
+          deletePending.push({ from_id: row.from_id, key: row.key });
+          insertEdges.push({ from_id: row.from_id, kind: "link", anchor_key: row.key, to_id: row.to_id });
+        }
+      }
+    }
+  }
+
+  await remembering(tx, async () => {
+    const refCache: RefRuleCache = new Map();
+    const trigCtx = makeTriggerLookupCtx();
+    for (const a of restoredById.values()) {
+      for (const toId of await collectRefTargets(tx, ctx, a, refCache)) {
+        insertEdges.push({ from_id: a.id, kind: "ref", anchor_key: "", to_id: toId });
+      }
+      for (const toId of await collectTriggerTargets(tx, ctx, a, trigCtx)) {
+        insertEdges.push({ from_id: a.id, kind: "trigger", anchor_key: "", to_id: toId });
+      }
+    }
+  });
+
+  await tx.applyBulkEdgeOps({ insertEdges, deletePending, insertPending });
+}
+
+/**
+ * GR2 (Format 18): carries over `'link'` and pending links for a copied subtree, remapping
+ * internal targets via `idMap` and checking up to `COPY_LINK_CHECK_MAX` distinct external targets
+ * in one batched rights check (ineligible, unreadable, or over-bound targets become `atom_link_pending`).
+ */
+export async function copySubtreeEdges(
+  tx: KernelWriter,
+  asker: Asker,
+  sourceIds: readonly Id[],
+  idMap: ReadonlyMap<Id, Id>,
+  copiedAtoms: readonly Atom[],
+): Promise<void> {
+  if (sourceIds.length === 0) return;
+  const ctx = await loadEligibility(tx, asker);
+  const eligibleCopied = new Set<Id>();
+  for (const a of copiedAtoms) {
+    if (await isEligiblePlace(ctx, { id: a.id, path: a.path, type: a.type, name: a.name })) {
+      eligibleCopied.add(a.id);
+    }
+  }
+  if (eligibleCopied.size === 0) return;
+
+  const srcLinks = await tx.edgesFrom(sourceIds, "link");
+  const srcPending = await tx.pendingLinksFrom(sourceIds);
+
+  const extIds = new Set<Id>();
+  for (const e of srcLinks) {
+    if (!idMap.has(e.to_id)) extIds.add(e.to_id);
+  }
+  const boundedExtIds = [...extIds].sort().slice(0, COPY_LINK_CHECK_MAX);
+  const extPlaces = boundedExtIds.length > 0 ? await tx.places(boundedExtIds) : new Map<Id, Place>();
+  const visExt = extPlaces.size > 0 ? await filterVisibleCandidates(tx, asker, ctx, [...extPlaces.values()]) : new Set<Id>();
+
+  const insertEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
+  const insertPending: { from_id: Id; key: string }[] = [];
+
+  for (const e of srcLinks) {
+    const newFrom = idMap.get(e.from_id);
+    if (newFrom === undefined || !eligibleCopied.has(newFrom)) continue;
+    const mappedTo = idMap.get(e.to_id);
+    if (mappedTo !== undefined) {
+      if (mappedTo !== newFrom) {
+        if (eligibleCopied.has(mappedTo)) {
+          insertEdges.push({ from_id: newFrom, kind: "link", anchor_key: e.anchor_key, to_id: mappedTo });
+        } else {
+          insertPending.push({ from_id: newFrom, key: e.anchor_key });
+        }
+      }
+    } else if (visExt.has(e.to_id)) {
+      insertEdges.push({ from_id: newFrom, kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
+    } else {
+      insertPending.push({ from_id: newFrom, key: e.anchor_key });
+    }
+  }
+
+  for (const p of srcPending) {
+    const newFrom = idMap.get(p.from_id);
+    if (newFrom === undefined || !eligibleCopied.has(newFrom)) continue;
+    insertPending.push({ from_id: newFrom, key: p.key });
+  }
+
+  await remembering(tx, async () => {
+    const refCache: RefRuleCache = new Map();
+    const trigCtx = makeTriggerLookupCtx();
+    for (const a of copiedAtoms) {
+      if (!eligibleCopied.has(a.id)) continue;
+      for (const toId of await collectRefTargets(tx, ctx, a, refCache)) {
+        insertEdges.push({ from_id: a.id, kind: "ref", anchor_key: "", to_id: toId });
+      }
+      for (const toId of await collectTriggerTargets(tx, ctx, a, trigCtx)) {
+        insertEdges.push({ from_id: a.id, kind: "trigger", anchor_key: "", to_id: toId });
+      }
+    }
+  });
+
+  await tx.applyBulkEdgeOps({ insertEdges, insertPending });
+}

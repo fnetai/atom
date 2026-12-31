@@ -14,6 +14,7 @@ import { matchesHold } from "./agents/holds";
 import { recordAgentWrite, type TrailContext } from "./agents/trail";
 import { askedBy, type Asker } from "./asker";
 import { out } from "./atoms";
+import { bulkInsertsToAtoms, copySubtreeEdges } from "./links/sync";
 import { hasDisallowedBulkType, isDisallowedBulkParent, isEligibleForBinOrCopy, isReservedUrn, numberedSiblingName } from "./bin";
 import { mayDo, need, type HoldContext } from "./changes";
 import { addressAsLeft, type Gateway } from "./gateway/written";
@@ -317,6 +318,13 @@ export async function copyAtom(
     rootId: newRootId,
     by: askedBy(asker),
   });
+  await copySubtreeEdges(
+    tx,
+    asker,
+    sourceAtoms.map(a => a.id),
+    idMap,
+    bulkInsertsToAtoms(bulkAtoms),
+  );
 
   const created = (await tx.get(newRootId))!;
   await recordAgentWrite(

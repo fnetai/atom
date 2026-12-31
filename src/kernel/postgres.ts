@@ -27,10 +27,12 @@ import {
   type SearchIn,
 } from "../../contract/model";
 import { nameOf } from "./failures";
+import type { BinLinkRow, BulkEdgeOps, EdgeDiff, EdgeKind, EdgeRow, FolderScanResult, FoldedLookupResult, LinkCandidate, PendingLinkRow } from "./edges";
 import {
   delKeysOfName,
   fold,
   nameIndexText,
+  normalizeNameSep,
   SORTING,
   strip,
 } from "./fold";
@@ -521,6 +523,10 @@ const PG_STEPS: Record<number, readonly string[]> = {
       to_id   text COLLATE "C" NOT NULL,
       PRIMARY KEY (bin_id, from_id, key, to_id)
     )`,
+  ],
+  18: [
+    // GR1–GR3 (Format 18): write-time link/ref/trigger edges, Bin link anchors, and delete/kept-out demotion.
+    // Empty SQL step so Format-17 Atoms stop (ST12).
   ],
 };
 
@@ -1425,6 +1431,54 @@ export class PostgresKernel implements Kernel {
 
   binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]> {
     return this.#readOp(undefined, pg => this.#binGrantSnapshotPg(pg, listedAtomIds));
+  }
+
+  edgesFrom(fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]> {
+    return this.#readOp(undefined, pg => this.#edgesFromPg(pg, fromIds, kind));
+  }
+
+  pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
+    return this.#readOp(undefined, pg => this.#pendingLinksFromPg(pg, fromIds));
+  }
+
+  pendingLinksExist(pairs: readonly { from_id: Id; key: string }[]): Promise<Set<string>> {
+    return this.#readOp(undefined, pg => this.#pendingLinksExistPg(pg, pairs));
+  }
+
+  binLinks(binId: Id): Promise<BinLinkRow[]> {
+    return this.#readOp(undefined, pg => this.#binLinksPg(pg, binId));
+  }
+
+  placesByUrn(urns: readonly string[]): Promise<Map<string, Place>> {
+    return this.#readOp(undefined, pg => this.#placesByUrnPg(pg, urns));
+  }
+
+  childrenByExactNames(pairs: readonly { parent_id: Id | null; name: string }[]): Promise<Place[]> {
+    return this.#readOp(undefined, pg => this.#childrenByExactNamesPg(pg, pairs));
+  }
+
+  unindexedIds(): Promise<ReadonlySet<Id>> {
+    return this.#readOp(undefined, pg => this.#unindexedIdsPg(pg));
+  }
+
+  childrenByFoldedKeys(parentIds: readonly (Id | null)[], foldedKeys: readonly string[], perKeyLimit: number): Promise<FoldedLookupResult> {
+    return this.#readOp(undefined, pg => this.#childrenByFoldedKeysPg(pg, parentIds, foldedKeys, perKeyLimit));
+  }
+
+  atomsByFoldedKeys(foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): Promise<FoldedLookupResult> {
+    return this.#readOp(undefined, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit));
+  }
+
+  childrenPlacesBounded(parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): Promise<FolderScanResult> {
+    return this.#readOp(undefined, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit));
+  }
+
+  applyEdgeDiff(diff: EdgeDiff): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#applyEdgeDiffPg(pg, diff));
+  }
+
+  applyBulkEdgeOps(ops: BulkEdgeOps): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#applyBulkEdgeOpsPg(pg, ops));
   }
 
   binIdsTaken(binId: Id): Promise<boolean> {
@@ -2414,6 +2468,16 @@ export class PostgresKernel implements Kernel {
       binAtoms: binId => this.#readOp(ctx, pg => this.#binAtomsPg(pg, binId)),
       binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
+      edgesFrom: (fromIds, kind) => this.#readOp(ctx, pg => this.#edgesFromPg(pg, fromIds, kind)),
+      pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
+      pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
+      binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
+      placesByUrn: urns => this.#readOp(ctx, pg => this.#placesByUrnPg(pg, urns)),
+      childrenByExactNames: pairs => this.#readOp(ctx, pg => this.#childrenByExactNamesPg(pg, pairs)),
+      unindexedIds: () => this.#readOp(ctx, pg => this.#unindexedIdsPg(pg)),
+      childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, pg => this.#childrenByFoldedKeysPg(pg, parentIds, foldedKeys, perKeyLimit)),
+      atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit)),
+      childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
@@ -2478,6 +2542,16 @@ export class PostgresKernel implements Kernel {
       binAtoms: binId => this.#readOp(ctx, pg => this.#binAtomsPg(pg, binId)),
       binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
+      edgesFrom: (fromIds, kind) => this.#readOp(ctx, pg => this.#edgesFromPg(pg, fromIds, kind)),
+      pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
+      pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
+      binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
+      placesByUrn: urns => this.#readOp(ctx, pg => this.#placesByUrnPg(pg, urns)),
+      childrenByExactNames: pairs => this.#readOp(ctx, pg => this.#childrenByExactNamesPg(pg, pairs)),
+      unindexedIds: () => this.#readOp(ctx, pg => this.#unindexedIdsPg(pg)),
+      childrenByFoldedKeys: (parentIds, foldedKeys, perKeyLimit) => this.#readOp(ctx, pg => this.#childrenByFoldedKeysPg(pg, parentIds, foldedKeys, perKeyLimit)),
+      atomsByFoldedKeys: (foldedKeys, perKeyLimit, totalLimit) => this.#readOp(ctx, pg => this.#atomsByFoldedKeysPg(pg, foldedKeys, perKeyLimit, totalLimit)),
+      childrenPlacesBounded: (parentIds, perParentLimit, totalLimit) => this.#readOp(ctx, pg => this.#childrenPlacesBoundedPg(pg, parentIds, perParentLimit, totalLimit)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
@@ -2504,6 +2578,8 @@ export class PostgresKernel implements Kernel {
       transferBinToAdmin: removedUserId => this.#writeOp(ctx, pg => this.#transferBinToAdminPg(pg, removedUserId)),
       clearUserDraftsAndOpened: userId => this.#writeOp(ctx, pg => this.#clearUserDraftsAndOpenedPg(pg, userId)),
       insertBulkSubtree: input => this.#writeOp(ctx, (pg, ws) => this.#insertBulkSubtreePg(pg, ws, input)),
+      applyEdgeDiff: diff => this.#writeOp(ctx, pg => this.#applyEdgeDiffPg(pg, diff)),
+      applyBulkEdgeOps: ops => this.#writeOp(ctx, pg => this.#applyBulkEdgeOpsPg(pg, ops)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
@@ -2843,6 +2919,12 @@ export class PostgresKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
+      if (listedNow) {
+        const goneRows = await pg<{ id: string }[]>`
+          SELECT id FROM atom WHERE path = ${row.path} OR (path >= ${under} AND path < ${over})
+        `;
+        await this.#cleanGoingLinksPg(pg, goneRows.map(r => r.id));
+      }
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
         SELECT id, path, name, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
@@ -2988,14 +3070,8 @@ export class PostgresKernel implements Kernel {
       DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}) RETURNING id
     `;
     if (removedRows.length > 0) {
-      // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for going atoms (permanent delete or move to Bin) in the same transaction.
-      for (let i = 0; i < removedRows.length; i += 1000) {
-        const ids = removedRows.slice(i, i + 1000).map(r => r.id);
-        const arr = pg.array(ids, "TEXT");
-        await pg`DELETE FROM link_wake WHERE atom_id = ANY(${arr})`;
-        await pg`DELETE FROM atom_edge WHERE from_id = ANY(${arr}) OR to_id = ANY(${arr})`;
-        await pg`DELETE FROM atom_link_pending WHERE from_id = ANY(${arr})`;
-      }
+      // GR1–GR2 (Format 18): clean wake cursors, outgoing edges, pending rows, demote incoming `'link'` rows to pending, and remove remaining incoming edges in one tx.
+      await this.#cleanGoingLinksPg(pg, removedRows.map(r => r.id));
     }
     if (!keepDraftsAndOpened && removedRows.length > 0) {
       for (let i = 0; i < removedRows.length; i += 1000) {
@@ -4089,8 +4165,409 @@ export class PostgresKernel implements Kernel {
       WHERE path = ${row.path} OR (path >= ${lower} AND path < ${upper})
     `;
 
+    // GR1–GR2 (Format 18): snapshot outgoing & incoming `'link'` anchors AND waiting links (`to_id = ''`) BEFORE `#removePg` deletes/demotes them.
+    const goneRows = await pg<{ id: string }[]>`
+      SELECT id FROM atom WHERE path = ${row.path} OR (path >= ${lower} AND path < ${upper})
+    `;
+    const goneIds = goneRows.map(r => r.id);
+    for (let i = 0; i < goneIds.length; i += 1000) {
+      const arr = pg.array(goneIds.slice(i, i + 1000), "TEXT");
+      await pg`
+        INSERT INTO bin_link (bin_id, from_id, key, to_id)
+        SELECT ${input.binId}, from_id, anchor_key, to_id FROM atom_edge WHERE kind = 'link' AND from_id = ANY(${arr})
+        UNION
+        SELECT ${input.binId}, from_id, anchor_key, to_id FROM atom_edge WHERE kind = 'link' AND to_id = ANY(${arr})
+        ON CONFLICT DO NOTHING
+      `;
+      await pg`
+        INSERT INTO bin_link (bin_id, from_id, key, to_id)
+        SELECT ${input.binId}, from_id, key, '' FROM atom_link_pending WHERE from_id = ANY(${arr})
+        ON CONFLICT DO NOTHING
+      `;
+    }
+
     const removed = await this.#removePg(pg, ws, input.atomId, input.asked, true);
     return { removed, binId: input.binId };
+  }
+
+  // ---- GR1–GR3 (Format 18): edge, pending, bin_link, and set-based lookup helpers ----
+
+  async #cleanGoingLinksPg(pg: TransactionSQL, goneIds: readonly string[]): Promise<void> {
+    if (goneIds.length === 0) return;
+    // Pass 1 across all batches: delete wake cursors, ALL outgoing edges (so internal subtree links are not demoted), and outgoing pending rows.
+    for (let i = 0; i < goneIds.length; i += 1000) {
+      const arr = pg.array(goneIds.slice(i, i + 1000), "TEXT");
+      await pg`DELETE FROM link_wake WHERE atom_id = ANY(${arr})`;
+      await pg`DELETE FROM atom_edge WHERE from_id = ANY(${arr})`;
+      await pg`DELETE FROM atom_link_pending WHERE from_id = ANY(${arr})`;
+    }
+    // Pass 2 across all batches: demote remaining incoming `'link'` rows to pending, then remove all remaining incoming edges.
+    for (let i = 0; i < goneIds.length; i += 1000) {
+      const arr = pg.array(goneIds.slice(i, i + 1000), "TEXT");
+      await pg`
+        INSERT INTO atom_link_pending (from_id, key)
+        SELECT from_id, anchor_key FROM atom_edge
+        WHERE to_id = ANY(${arr}) AND kind = 'link'
+        ON CONFLICT DO NOTHING
+      `;
+      await pg`DELETE FROM atom_edge WHERE to_id = ANY(${arr})`;
+    }
+  }
+
+  async #edgesFromPg(pg: TransactionSQL, fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]> {
+    if (fromIds.length === 0) return [];
+    const arr = pg.array([...fromIds], "TEXT");
+    if (kind !== undefined) {
+      const rows = await pg<EdgeRow[]>`
+        SELECT from_id, kind, anchor_key, to_id, weight FROM atom_edge
+        WHERE from_id = ANY(${arr}) AND kind = ${kind}
+        ORDER BY from_id ASC, anchor_key ASC, to_id ASC
+      `;
+      return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+    }
+    const rows = await pg<EdgeRow[]>`
+      SELECT from_id, kind, anchor_key, to_id, weight FROM atom_edge
+      WHERE from_id = ANY(${arr})
+      ORDER BY from_id ASC, kind ASC, anchor_key ASC, to_id ASC
+    `;
+    return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+  }
+
+  async #pendingLinksFromPg(pg: TransactionSQL, fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
+    if (fromIds.length === 0) return [];
+    const rows = await pg<PendingLinkRow[]>`
+      SELECT from_id, key FROM atom_link_pending
+      WHERE from_id = ANY(${pg.array([...fromIds], "TEXT")})
+      ORDER BY from_id ASC, key ASC
+    `;
+    return [...rows];
+  }
+
+  async #pendingLinksExistPg(pg: TransactionSQL, pairs: readonly { from_id: Id; key: string }[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (pairs.length === 0) return out;
+    for (let i = 0; i < pairs.length; i += 1000) {
+      const slice = pairs.slice(i, i + 1000);
+      const froms = slice.map(p => p.from_id);
+      const keys = slice.map(p => p.key);
+      const rows = await pg<{ from_id: string; key: string }[]>`
+        SELECT p.from_id, p.key
+        FROM atom_link_pending p
+        JOIN UNNEST(${pg.array(froms, "TEXT")}::text[], ${pg.array(keys, "TEXT")}::text[]) AS q(from_id, key)
+          ON p.from_id = q.from_id AND p.key = q.key
+      `;
+      for (const r of rows) out.add(`${r.from_id}\0${r.key}`);
+    }
+    return out;
+  }
+
+  async #binLinksPg(pg: TransactionSQL, binId: Id): Promise<BinLinkRow[]> {
+    const rows = await pg<BinLinkRow[]>`
+      SELECT bin_id, from_id, key, to_id FROM bin_link
+      WHERE bin_id = ${text(binId, "bin_id")}
+      ORDER BY from_id ASC, key ASC, to_id ASC
+    `;
+    return [...rows];
+  }
+
+  async #placesByUrnPg(pg: TransactionSQL, urns: readonly string[]): Promise<Map<string, Place>> {
+    const out = new Map<string, Place>();
+    if (urns.length === 0) return out;
+    const unique = [...new Set(urns)];
+    const rows = await pg<(Place & { urn: string })[]>`
+      SELECT id, parent_id, path, name, type, system, urn FROM atom WHERE urn = ANY(${pg.array(unique, "TEXT")})
+    `;
+    for (const r of rows) out.set(r.urn, { id: r.id, parent_id: r.parent_id, path: r.path, name: r.name, type: r.type, system: Number(r.system) });
+    return out;
+  }
+
+  async #childrenByExactNamesPg(pg: TransactionSQL, pairs: readonly { parent_id: Id | null; name: string }[]): Promise<Place[]> {
+    if (pairs.length === 0) return [];
+    const seen = new Set<string>();
+    const parents: string[] = [];
+    const names: string[] = [];
+    for (const p of pairs) {
+      const parentKey = p.parent_id ?? ROOTS;
+      const dedup = `${parentKey}\0${p.name}`;
+      if (seen.has(dedup)) continue;
+      seen.add(dedup);
+      parents.push(parentKey);
+      names.push(p.name);
+    }
+    const rows = await pg<Place[]>`
+      SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+      FROM atom a
+      JOIN UNNEST(${pg.array(parents, "TEXT")}::text[], ${pg.array(names, "TEXT")}::text[]) AS q(parent_id, name)
+        ON coalesce(a.parent_id, '') = q.parent_id AND a.name = q.name
+    `;
+    return rows.map(r => ({ ...r, system: Number(r.system) }));
+  }
+
+  async #unindexedIdsPg(pg: TransactionSQL): Promise<ReadonlySet<Id>> {
+    const out = new Set<Id>();
+    const listed = await this.#listedPg(pg);
+    if (listed.length === 0) return out;
+    for (const p of (await this.#placesByUrnPg(pg, listed)).values()) out.add(p.id);
+    return out;
+  }
+
+  async #childrenByFoldedKeysPg(pg: TransactionSQL, parentIds: readonly (Id | null)[], foldedKeys: readonly string[], perKeyLimit: number): Promise<FoldedLookupResult> {
+    const rawCountByNormKey = new Map<string, number>();
+    if (parentIds.length === 0 || foldedKeys.length === 0 || perKeyLimit <= 0) return { rows: [], rawCountByNormKey, rawTotal: 0 };
+    const parentSet = new Set(parentIds.map(p => p ?? ROOTS));
+    const wanted = new Set(foldedKeys);
+    const normKeys = [...new Set(foldedKeys.map(normalizeNameSep))];
+    const rows = await pg<(LinkCandidate & { norm_key: string })[]>`
+      SELECT q.key AS norm_key, nk.key, a.id, a.parent_id, a.path, a.name, a.type, a.system
+      FROM UNNEST(${pg.array(normKeys, "TEXT")}::text[]) WITH ORDINALITY AS q(key, ord)
+      CROSS JOIN LATERAL (
+        SELECT k.key, k.id FROM name_key k
+        WHERE k.word = 0 AND k.key = q.key
+        ORDER BY k.id COLLATE "C" ASC
+        LIMIT ${perKeyLimit}
+      ) nk
+      JOIN atom a ON a.id = nk.id
+      ORDER BY q.ord ASC, nk.id COLLATE "C" ASC
+    `;
+    const out: LinkCandidate[] = [];
+    for (const r of rows) {
+      rawCountByNormKey.set(r.norm_key, (rawCountByNormKey.get(r.norm_key) ?? 0) + 1);
+      if (!parentSet.has(r.parent_id ?? ROOTS)) continue;
+      const fk = fold(r.name);
+      if (wanted.has(fk)) {
+        out.push({ key: fk, id: r.id, parent_id: r.parent_id, path: r.path, name: r.name, type: r.type, system: Number(r.system) });
+      }
+    }
+    out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { rows: out, rawCountByNormKey, rawTotal: rows.length };
+  }
+
+  async #atomsByFoldedKeysPg(pg: TransactionSQL, foldedKeys: readonly string[], perKeyLimit: number, totalLimit: number): Promise<FoldedLookupResult> {
+    const rawCountByNormKey = new Map<string, number>();
+    if (foldedKeys.length === 0 || perKeyLimit <= 0 || totalLimit <= 0) return { rows: [], rawCountByNormKey, rawTotal: 0 };
+    const wanted = new Set(foldedKeys);
+    const normKeys = [...new Set(foldedKeys.map(normalizeNameSep))];
+    const rows = await pg<(LinkCandidate & { norm_key: string })[]>`
+      SELECT q.key AS norm_key, nk.key, a.id, a.parent_id, a.path, a.name, a.type, a.system
+      FROM UNNEST(${pg.array(normKeys, "TEXT")}::text[]) WITH ORDINALITY AS q(key, ord)
+      CROSS JOIN LATERAL (
+        SELECT k.key, k.id FROM name_key k
+        WHERE k.word = 0 AND k.key = q.key
+        ORDER BY k.id COLLATE "C" ASC
+        LIMIT ${perKeyLimit}
+      ) nk
+      JOIN atom a ON a.id = nk.id
+      ORDER BY q.ord ASC, nk.id COLLATE "C" ASC
+      LIMIT ${totalLimit}
+    `;
+    const out: LinkCandidate[] = [];
+    for (const r of rows) {
+      rawCountByNormKey.set(r.norm_key, (rawCountByNormKey.get(r.norm_key) ?? 0) + 1);
+      const fk = fold(r.name);
+      if (wanted.has(fk)) {
+        out.push({ key: fk, id: r.id, parent_id: r.parent_id, path: r.path, name: r.name, type: r.type, system: Number(r.system) });
+      }
+    }
+    return { rows: out, rawCountByNormKey, rawTotal: rows.length };
+  }
+
+  async #childrenPlacesBoundedPg(pg: TransactionSQL, parentIds: readonly (Id | null)[], perParentLimit: number, totalLimit: number): Promise<FolderScanResult> {
+    const overflowedParents = new Set<Id | null>();
+    if (parentIds.length === 0 || perParentLimit <= 0 || totalLimit <= 0) {
+      return { rows: [], overflowedParents, hitTotalLimit: false };
+    }
+    const uniqueParents: string[] = [];
+    const seen = new Set<string>();
+    for (const p of parentIds) {
+      const k = p ?? ROOTS;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      uniqueParents.push(k);
+    }
+    const rows = await pg<(Place & { ord: number })[]>`
+      SELECT q.ord, c.id, c.parent_id, c.path, c.name, c.type, c.system
+      FROM UNNEST(${pg.array(uniqueParents, "TEXT")}::text[]) WITH ORDINALITY AS q(parent_id, ord)
+      CROSS JOIN LATERAL (
+        SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+        FROM atom a
+        WHERE coalesce(a.parent_id, '') = q.parent_id
+        ORDER BY a.name COLLATE "C" ASC
+        LIMIT ${perParentLimit + 1}
+      ) c
+      ORDER BY q.ord ASC, c.name COLLATE "C" ASC
+      LIMIT ${totalLimit + 1}
+    `;
+    const hitTotalLimit = rows.length > totalLimit;
+    const countByParent = new Map<string, number>();
+    const kept: Place[] = [];
+    const byParentRows = new Map<string, Place[]>();
+    for (const r of rows.slice(0, totalLimit)) {
+      const pk = r.parent_id ?? ROOTS;
+      countByParent.set(pk, (countByParent.get(pk) ?? 0) + 1);
+      let list = byParentRows.get(pk);
+      if (list === undefined) {
+        list = [];
+        byParentRows.set(pk, list);
+      }
+      list.push({ id: r.id, parent_id: r.parent_id, path: r.path, name: r.name, type: r.type, system: Number(r.system) });
+    }
+    // If totalLimit cut off inside or before a later parent, mark that parent (and any remaining parents) overflowed.
+    const cutOrd = hitTotalLimit ? Number(rows[totalLimit]!.ord) : Number.POSITIVE_INFINITY;
+    for (let idx = 0; idx < uniqueParents.length; idx++) {
+      const pk = uniqueParents[idx]!;
+      const origParent: Id | null = pk === ROOTS ? null : pk;
+      const cnt = countByParent.get(pk) ?? 0;
+      const ord = idx + 1;
+      if (cnt > perParentLimit || ord >= cutOrd) {
+        overflowedParents.add(origParent);
+        continue;
+      }
+      for (const item of byParentRows.get(pk) ?? []) kept.push(item);
+    }
+    return { rows: kept, overflowedParents, hitTotalLimit };
+  }
+
+  async #applyEdgeDiffPg(pg: TransactionSQL, diff: EdgeDiff): Promise<void> {
+    const delE = diff.deleteEdges;
+    const insE = diff.insertEdges;
+    const delP = diff.deletePending;
+    const insP = diff.insertPending;
+    if (
+      (delE === undefined || delE.length === 0) &&
+      (insE === undefined || insE.length === 0) &&
+      (delP === undefined || delP.length === 0) &&
+      (insP === undefined || insP.length === 0)
+    ) {
+      return;
+    }
+    if (delE && delE.length > 0) {
+      await pg`
+        DELETE FROM atom_edge e
+        USING UNNEST(
+          ${pg.array(delE.map(x => x.kind), "TEXT")}::text[],
+          ${pg.array(delE.map(x => x.anchor_key), "TEXT")}::text[],
+          ${pg.array(delE.map(x => x.to_id), "TEXT")}::text[]
+        ) AS d(kind, anchor_key, to_id)
+        WHERE e.from_id = ${diff.fromId} AND e.kind = d.kind AND e.anchor_key = d.anchor_key AND e.to_id = d.to_id
+      `;
+    }
+    if (delP && delP.length > 0) {
+      await pg`
+        DELETE FROM atom_link_pending
+        WHERE from_id = ${diff.fromId} AND key = ANY(${pg.array([...delP], "TEXT")})
+      `;
+    }
+    if (insE && insE.length > 0) {
+      const linkKeys = insE.filter(x => x.kind === "link").map(x => x.anchor_key);
+      if (linkKeys.length > 0) {
+        await pg`
+          DELETE FROM atom_edge
+          WHERE from_id = ${diff.fromId} AND kind = 'link' AND anchor_key = ANY(${pg.array(linkKeys, "TEXT")})
+        `;
+      }
+      await pg`
+        INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight)
+        SELECT ${diff.fromId}, kind, anchor_key, to_id, weight
+        FROM UNNEST(
+          ${pg.array(insE.map(x => x.kind), "TEXT")}::text[],
+          ${pg.array(insE.map(x => x.anchor_key), "TEXT")}::text[],
+          ${pg.array(insE.map(x => x.to_id), "TEXT")}::text[],
+          ${pg.array(insE.map(x => x.weight ?? 1.0), "FLOAT8")}::double precision[]
+        ) AS t(kind, anchor_key, to_id, weight)
+        ON CONFLICT DO NOTHING
+      `;
+    }
+    if (insP && insP.length > 0) {
+      await pg`
+        INSERT INTO atom_link_pending (from_id, key)
+        SELECT ${diff.fromId}, k FROM UNNEST(${pg.array([...insP], "TEXT")}::text[]) AS t(k)
+        ON CONFLICT DO NOTHING
+      `;
+    }
+  }
+
+  async #applyBulkEdgeOpsPg(pg: TransactionSQL, ops: BulkEdgeOps): Promise<void> {
+    const delE = ops.deleteEdges;
+    const insE = ops.insertEdges;
+    const delP = ops.deletePending;
+    const insP = ops.insertPending;
+    if (
+      (delE === undefined || delE.length === 0) &&
+      (insE === undefined || insE.length === 0) &&
+      (delP === undefined || delP.length === 0) &&
+      (insP === undefined || insP.length === 0)
+    ) {
+      return;
+    }
+    if (delE && delE.length > 0) {
+      for (let i = 0; i < delE.length; i += 1000) {
+        const s = delE.slice(i, i + 1000);
+        await pg`
+          DELETE FROM atom_edge e
+          USING UNNEST(
+            ${pg.array(s.map(x => x.from_id), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.kind), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.anchor_key), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.to_id), "TEXT")}::text[]
+          ) AS d(from_id, kind, anchor_key, to_id)
+          WHERE e.from_id = d.from_id AND e.kind = d.kind AND e.anchor_key = d.anchor_key AND e.to_id = d.to_id
+        `;
+      }
+    }
+    if (delP && delP.length > 0) {
+      for (let i = 0; i < delP.length; i += 1000) {
+        const s = delP.slice(i, i + 1000);
+        await pg`
+          DELETE FROM atom_link_pending p
+          USING UNNEST(
+            ${pg.array(s.map(x => x.from_id), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.key), "TEXT")}::text[]
+          ) AS d(from_id, key)
+          WHERE p.from_id = d.from_id AND p.key = d.key
+        `;
+      }
+    }
+    if (insE && insE.length > 0) {
+      for (let i = 0; i < insE.length; i += 1000) {
+        const s = insE.slice(i, i + 1000);
+        const linkPairs = s.filter(x => x.kind === "link");
+        if (linkPairs.length > 0) {
+          await pg`
+            DELETE FROM atom_edge e
+            USING UNNEST(
+              ${pg.array(linkPairs.map(x => x.from_id), "TEXT")}::text[],
+              ${pg.array(linkPairs.map(x => x.anchor_key), "TEXT")}::text[]
+            ) AS d(from_id, anchor_key)
+            WHERE e.from_id = d.from_id AND e.kind = 'link' AND e.anchor_key = d.anchor_key
+          `;
+        }
+        await pg`
+          INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight)
+          SELECT from_id, kind, anchor_key, to_id, weight
+          FROM UNNEST(
+            ${pg.array(s.map(x => x.from_id), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.kind), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.anchor_key), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.to_id), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.weight ?? 1.0), "FLOAT8")}::double precision[]
+          ) AS t(from_id, kind, anchor_key, to_id, weight)
+          ON CONFLICT DO NOTHING
+        `;
+      }
+    }
+    if (insP && insP.length > 0) {
+      for (let i = 0; i < insP.length; i += 1000) {
+        const s = insP.slice(i, i + 1000);
+        await pg`
+          INSERT INTO atom_link_pending (from_id, key)
+          SELECT from_id, key FROM UNNEST(
+            ${pg.array(s.map(x => x.from_id), "TEXT")}::text[],
+            ${pg.array(s.map(x => x.key), "TEXT")}::text[]
+          ) AS t(from_id, key)
+          ON CONFLICT DO NOTHING
+        `;
+      }
+    }
   }
 
   async #deleteBinEntryPg(pg: TransactionSQL, binId: Id, ownerId: Id | null, nowMs: number): Promise<boolean> {

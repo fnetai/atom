@@ -1,0 +1,202 @@
+// GR1–GR3 (Format 18): shared constants, eligibility checks, candidate indexing, and match selection
+// for write-time link/ref/trigger sync, waking, and background sweeps.
+
+import type { Id, JsonObject } from "../../../contract/model";
+import type { LinkCandidate } from "../../kernel/edges";
+import { fold, normalizeNameSep } from "../../kernel/fold";
+import type { KernelReader, Place } from "../../kernel/kernel";
+import { LINK_KEY_MAX_BYTES } from "../../kernel/links";
+import { SEPARATOR } from "../../kernel/rules";
+import { within, type Asker } from "../asker";
+import { out } from "../atoms";
+
+/** GR2: visible matches inspected per target before treating a name as ambiguous. */
+export const LINK_VISIBLE_MAX = 64;
+/** GR2: closed matches inspected per target before stopping (`SR11`/`SR12`). */
+export const LINK_CLOSED_MAX = 2_000;
+/** GR2: shared candidate-look budget across global Round 2 and path steps in one save. */
+export const LINK_LOOKS_MAX = 2_000;
+/** GR2: rows fetched per normalized key in local folded-name lookup before falling back to reading the folder itself. */
+export const FOLDER_FOLDED_LIMIT = 65;
+/** GR2: maximum children read per folder when a local folded key hit `FOLDER_FOLDED_LIMIT`. */
+export const FOLDER_SCAN_PER_PARENT = 2_000;
+/** GR2: total children read across all parents in one bounded folder scan (`resolve-names` / `resolve-paths`). */
+export const FOLDER_SCAN_TOTAL = 4_000;
+/** GR2: rows fetched per normalized key in Round 1 global lookup so common names cannot starve rare ones. */
+export const GLOBAL_ROUND1_PER_KEY = 8;
+/** GR2: maximum distinct external targets whose rights Copy checks in one operation (remainder waits as pending). */
+export const COPY_LINK_CHECK_MAX = 2_000;
+/** GR1: maximum edges stored per source atom per kind. */
+export const EDGE_CAP_PER_KIND = 500;
+
+export const GRANT_TYPES = new Set(["atom.rbac", "atom.rbac.user", "atom.rbac.group"]);
+const utf8 = new TextEncoder();
+
+export interface EligibilityCtx {
+  hidden: Awaited<ReturnType<typeof out>>;
+  unindexed: ReadonlySet<Id>;
+  signInId: Id | null;
+}
+
+export interface LinkBudget {
+  looksUsed: number;
+}
+
+export interface LinkResolutionResult {
+  resolved: Map<string, Id>;
+  pending: Set<string>;
+}
+
+export async function loadEligibility(tx: KernelReader, asker?: Asker): Promise<EligibilityCtx> {
+  const hidden = await out(tx);
+  const unindexed = await tx.unindexedIds();
+  const signInId = asker?.agent !== undefined ? ((await tx.placeByUrn("settings/sign-in"))?.id ?? null) : null;
+  return { hidden, unindexed, signInId };
+}
+
+export function asPathArray(path: string | readonly Id[]): readonly Id[] {
+  return typeof path === "string" ? path.split(SEPARATOR) : path;
+}
+
+export async function isEligiblePlace(
+  ctx: EligibilityCtx,
+  item: { id: Id; path: readonly Id[]; type: string; name: string },
+): Promise<boolean> {
+  if (GRANT_TYPES.has(item.type)) return false;
+  if (ctx.unindexed.size > 0 && item.path.some(seg => ctx.unindexed.has(seg))) return false;
+  if (await ctx.hidden.ofReach({ id: item.id, path: [...item.path], type: item.type, name: item.name })) return false;
+  return true;
+}
+
+/** Filters candidate places to those eligible and readable (`atom.get`) by `asker` in ONE `canMany` call. */
+export async function filterVisibleCandidates(
+  tx: KernelReader,
+  asker: Asker,
+  ctx: EligibilityCtx,
+  candidates: readonly Place[],
+): Promise<Set<Id>> {
+  const visible = new Set<Id>();
+  if (candidates.length === 0) return visible;
+  const checkIds: Id[] = [];
+  const scope = asker.scope;
+  const scopeCache = new Map<Id, boolean>();
+  const seen = new Set<Id>();
+  for (const c of candidates) {
+    if (seen.has(c.id)) continue;
+    seen.add(c.id);
+    const pathArr = asPathArray(c.path);
+    if (ctx.signInId !== null && pathArr.includes(ctx.signInId)) continue;
+    if (!(await isEligiblePlace(ctx, { id: c.id, path: pathArr, type: c.type, name: c.name }))) continue;
+    if (scope !== undefined) {
+      if (!(await within(tx, scope, "atom.get", { id: c.id, parent_id: c.parent_id, system: c.system === 1 }, scopeCache))) {
+        continue;
+      }
+    }
+    checkIds.push(c.id);
+  }
+  if (checkIds.length === 0) return visible;
+  const perms = await tx.canMany(asker.user, ["atom.get"], checkIds);
+  for (const id of checkIds) {
+    if (perms.get(id)?.has("atom.get")) visible.add(id);
+  }
+  return visible;
+}
+
+export function withMdExtension(foldedKey: string): string | null {
+  if (foldedKey.endsWith(".md")) return null;
+  const ext = `${foldedKey}.md`;
+  return utf8.encode(ext).length <= LINK_KEY_MAX_BYTES ? ext : null;
+}
+
+export function exactMdName(rawName: string): string | null {
+  if (rawName.toLowerCase().endsWith(".md")) return null;
+  const ext = `${rawName}.md`;
+  return utf8.encode(ext).length <= LINK_KEY_MAX_BYTES ? ext : null;
+}
+
+export function stripMdExt(name: string): string {
+  return name.toLowerCase().endsWith(".md") ? name.slice(0, -3) : name;
+}
+
+export function indexByKey(rows: readonly LinkCandidate[]): Map<string, LinkCandidate[]> {
+  const map = new Map<string, LinkCandidate[]>();
+  for (const row of rows) {
+    let list = map.get(row.key);
+    if (list === undefined) {
+      list = [];
+      map.set(row.key, list);
+    }
+    list.push(row);
+  }
+  return map;
+}
+
+export function indexPlacesByParentAndName(rows: readonly Place[]): Map<string, Place> {
+  const map = new Map<string, Place>();
+  for (const r of rows) map.set(`${r.parent_id ?? ""}\0${r.name}`, r);
+  return map;
+}
+
+export function isKeyTruncated(
+  rawCountByNormKey: ReadonlyMap<string, number>,
+  limit: number,
+  base: string,
+  ext: string | null,
+): boolean {
+  if ((rawCountByNormKey.get(normalizeNameSep(base)) ?? 0) >= limit) return true;
+  if (ext !== null && (rawCountByNormKey.get(normalizeNameSep(ext)) ?? 0) >= limit) return true;
+  return false;
+}
+
+/**
+ * Picks the winning visible candidate among `matches` for `(rawTarget, foldedKey)`:
+ * exact raw name first, then folded exact name, then exact `.md`, then folded `.md`.
+ */
+export function pickMatch(
+  rawTarget: string,
+  foldedKey: string,
+  matches: readonly LinkCandidate[],
+  visibleIds: ReadonlySet<Id>,
+): { status: "one"; id: Id } | { status: "none" } | { status: "ambiguous" } {
+  const vis: LinkCandidate[] = [];
+  const seen = new Set<Id>();
+  for (const m of matches) {
+    if (!visibleIds.has(m.id) || seen.has(m.id)) continue;
+    seen.add(m.id);
+    vis.push(m);
+  }
+  if (vis.length === 0) return { status: "none" };
+  if (vis.length === 1) return { status: "one", id: vis[0]!.id };
+
+  const exactRaw = vis.filter(m => m.name === rawTarget);
+  if (exactRaw.length === 1) return { status: "one", id: exactRaw[0]!.id };
+  if (exactRaw.length > 1) return { status: "ambiguous" };
+
+  const exactFold = vis.filter(m => fold(m.name) === foldedKey);
+  if (exactFold.length === 1) return { status: "one", id: exactFold[0]!.id };
+  if (exactFold.length > 1) return { status: "ambiguous" };
+
+  const exactRawMd = vis.filter(m => stripMdExt(m.name) === rawTarget);
+  if (exactRawMd.length === 1) return { status: "one", id: exactRawMd[0]!.id };
+  if (exactRawMd.length > 1) return { status: "ambiguous" };
+
+  const exactFoldMd = vis.filter(m => fold(stripMdExt(m.name)) === foldedKey);
+  if (exactFoldMd.length === 1) return { status: "one", id: exactFoldMd[0]!.id };
+  return { status: "ambiguous" };
+}
+
+export function docNonTextChanged(a: JsonObject, b: JsonObject): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return true;
+  for (const k of keysA) {
+    if (k === "text") continue;
+    if (!(k in b)) return true;
+    const va = a[k];
+    const vb = b[k];
+    if (va === vb) continue;
+    if (va === null || vb === null || typeof va !== "object" || typeof vb !== "object") return true;
+    if (JSON.stringify(va) !== JSON.stringify(vb)) return true;
+  }
+  return false;
+}

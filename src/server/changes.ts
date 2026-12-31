@@ -11,6 +11,7 @@ import { manifestFor } from "./apps/builtin";
 import type { OpenedTracker } from "./apps/opened";
 import { appCanonicalName } from "./drafts";
 import { askedBy, may, within, writingAs, type Asker } from "./asker";
+import { syncAtomEdgesOnSave } from "./links/sync";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
 import { checkListedReadableForBin, hasDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin, type ListedPrecheck } from "./bin";
@@ -399,6 +400,8 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
 
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
   if (made.type === USER && made.parent_id === (await kernel.byUrn("users"))?.id) await welcome(kernel, made, asker);
+  // GR1–GR3 (Format 18): extract and store `'link'`, `'ref'`, and `'trigger'` edges in the same write tx.
+  await syncAtomEdgesOnSave(kernel, asker, made, { prevDoc: null, prevType: null });
   return made;
 }
 
@@ -510,7 +513,21 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   const wasDoc = atom.doc;
   const wasConfig = atom.config;
   const wasUrn = atom.urn;
+  const prevUnindexed = change.urn !== undefined ? await kernel.unindexedIds() : null;
   const changed = await kernel.update(id, change, askedBy(asker));
+  const nextUnindexed = prevUnindexed !== null ? await kernel.unindexedIds() : null;
+  const leftKeptOut =
+    prevUnindexed !== null &&
+    nextUnindexed !== null &&
+    atom.path.some(seg => prevUnindexed.has(seg)) &&
+    !changed.path.some(seg => nextUnindexed.has(seg));
+  // GR1–GR3 (Format 18): sync edges in the same write tx (skips completely when `doc.text` is unchanged).
+  await syncAtomEdgesOnSave(kernel, asker, changed, {
+    prevDoc: wasDoc,
+    prevType: atom.type,
+    prevConfig: change.config !== undefined ? wasConfig : undefined,
+    forceLinkSync: leftKeptOut,
+  });
   await recordAgentWrite(
     kernel,
     asker,

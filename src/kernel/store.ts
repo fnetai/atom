@@ -12,7 +12,7 @@ import { readConfig, readDoc } from "./rules";
 import { sortKey } from "../shared/sort-key";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 17;
+export const FORMAT = 18;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -336,6 +336,10 @@ export const STEPS: Record<number, string[]> = {
     // GR2: reverse lookup of waiting links by folded target key, and delete lookup on `link_wake`.
     `create index atom_link_pending_ix_key on atom_link_pending (key, from_id)`,
     `create index link_wake_ix_atom on link_wake (atom_id)`,
+  ],
+  18: [
+    // GR1–GR3 (Format 18): write-time link/ref/trigger edges, Bin link anchors (including pending
+    // links as `to_id = ''`), and delete/kept-out demotion. Empty SQL step so Format-17 Atoms stop (ST12).
   ],
 };
 
