@@ -14,6 +14,7 @@ import { AtomError, type Atom, type Id, type Model } from "../../contract/model"
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
+import { SECRET_FOLDERS } from "../server/atoms";
 import { asModel, Kernel, SqliteKernel } from "./kernel";
 import { englishFormQueryPlan, pgTsFormsOnlyQueryOf, pgTsFormsQueryOf, pgTsSlotQueryOf } from "./english";
 import { registerSearchPlacesTests } from "./search-places-tests";
@@ -3984,6 +3985,154 @@ describe("search counts only asker's places (PostgreSQL)", () => {
       } finally {
         await raw.close();
         await k.close().catch(() => {});
+      }
+    });
+  }, 120_000);
+
+  pgTest("GR1 (ST8): SQLite <-> PostgreSQL link lines round-trip (>500 paging), duplicate parity, EXPLAIN PK index, COLLATE UNNEST helpers, and refusals", async () => {
+    await withFreshDb(async pgUrl => {
+      const dir = mkdtempSync(join(tmpdir(), "atom-pg-st8-links-"));
+      try {
+        const sqliteSrc = join(dir, "src.sqlite");
+        const sqliteDst = join(dir, "dst.sqlite");
+        const ndjson1 = join(dir, "s2p.ndjson");
+        const ndjson2 = join(dir, "p2s.ndjson");
+        const urlFile = join(dir, "pg.url");
+        writeFileSync(urlFile, pgUrl, { mode: 0o600 });
+        const profileEnv: ProfileEnv = {
+          env: { HOME: dir, XDG_CONFIG_HOME: join(dir, "cfg"), XDG_DATA_HOME: join(dir, "data") },
+          platform: process.platform,
+          channel: "stable",
+        };
+
+        const src = await Kernel.open(sqliteSrc, { unindexed: SECRET_FOLDERS });
+        await loadSnapshot(asModel(src), await readSnapshot(seedFile));
+        const rootDir = (await src.byUrn("userdirs"))!;
+        const rbacDir = (await src.byUrn("rbac"))!;
+        const vaultDir = (await src.byUrn("vault"))!;
+        const aliceDir = await src.create({ parent_id: rootDir.id, doc: { name: "alice", type: "atom.folder" } }, "alice");
+        const targets: { id: string; name: string }[] = [];
+        for (let i = 0; i < 500; i++) {
+          const name = `t${i}`;
+          const t = await src.create({ parent_id: aliceDir.id, doc: { name, type: "atom", text: "" } }, "alice");
+          targets.push({ id: t.id, name });
+        }
+        const noteA = await src.create(
+          { parent_id: aliceDir.id, doc: { name: "NoteA", type: "atom", text: targets.map(t => `[[${t.name}]]`).join(" ") } },
+          "alice",
+        );
+        const noteB = await src.create(
+          { parent_id: aliceDir.id, doc: { name: "NoteB", type: "atom", text: targets.slice(0, 30).map(t => `[[${t.name}]]`).join(" ") } },
+          "alice",
+        );
+        await src.transaction(async tx => {
+          await tx.applyEdgeDiff({
+            fromId: noteA.id,
+            insertEdges: targets.map(t => ({ kind: "link" as const, anchor_key: t.name, to_id: t.id })),
+          });
+          await tx.applyEdgeDiff({
+            fromId: noteB.id,
+            insertEdges: targets.slice(0, 30).map(t => ({ kind: "link" as const, anchor_key: t.name, to_id: t.id })),
+          });
+        });
+        await src.close();
+
+        // SQLite -> NDJSON -> PG
+        const exp1 = await exportStore({ store: sqliteSrc, out: ndjson1, env: {}, profileEnv });
+        expect(exp1.links).toBe(530);
+        const impPg = await importStore({ storeFile: urlFile, inPath: ndjson1, env: {}, profileEnv });
+        expect(impPg.links).toBe(530);
+
+        // Verify PG EXPLAIN uses atom_edge_pkey for keyset link export pagination and COLLATE "C" UNNEST helpers run cleanly.
+        const raw = new SQL(parsePostgresUrl(pgUrl));
+        const pgk = await Kernel.open(pgUrl, { unindexed: SECRET_FOLDERS });
+        try {
+          const [expPlan] = await raw<{ "QUERY PLAN": unknown }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT from_id, anchor_key, to_id
+            FROM atom_edge
+            WHERE kind = 'link'
+              AND (from_id, anchor_key) >= (''::text COLLATE "C", ''::text COLLATE "C")
+              AND (from_id, kind, anchor_key, to_id) > (''::text COLLATE "C", 'link'::text COLLATE "C", ''::text COLLATE "C", ''::text COLLATE "C")
+            ORDER BY from_id ASC, kind ASC, anchor_key ASC, to_id ASC
+            LIMIT 500
+          `;
+          const planText = JSON.stringify(expPlan!["QUERY PLAN"]);
+          expect(planText).toMatch(/atom_edge_ix_link_one|atom_edge_pkey/);
+          expect(planText).toContain("anchor_key");
+          expect(planText).not.toContain("Seq Scan");
+
+          // Smoke-check all Format 18 COLLATE "C" UNNEST helpers against PG.
+          expect(await pgk.pendingLinksExist([{ from_id: noteA.id, key: "t0" }])).toBeInstanceOf(Set);
+          expect((await pgk.childrenByExactNames([{ parent_id: aliceDir.id, name: "t0" }])).length).toBe(1);
+          expect((await pgk.childrenByFoldedKeys([aliceDir.id], ["t0"], 10)).rows.length).toBe(1);
+          expect((await pgk.atomsByFoldedKeys(["t0"], 10, 20)).rows.length).toBe(1);
+          expect((await pgk.childrenPlacesBounded([aliceDir.id], 5, 10)).overflowedParents.has(aliceDir.id)).toBe(true);
+        } finally {
+          await pgk.close();
+          await raw.close();
+        }
+
+        // PG -> NDJSON -> SQLite
+        const exp2 = await exportStore({ storeFile: urlFile, out: ndjson2, env: {}, profileEnv });
+        expect(exp2.links).toBe(530);
+        const impSq = await importStore({ store: sqliteDst, inPath: ndjson2, env: {}, profileEnv });
+        expect(impSq.links).toBe(530);
+        const dst = await Kernel.open(sqliteDst, { unindexed: SECRET_FOLDERS });
+        try {
+          expect((await dst.edgesFrom([noteA.id], "link")).length).toBe(500);
+          expect((await dst.edgesFrom([noteB.id], "link")).length).toBe(30);
+        } finally {
+          await dst.close();
+        }
+
+        // Duplicate (from, key) parity & rbac/vault/NUL refusal on PG import.
+        await withFreshDb(async pgDupUrl => {
+          const dupFile = join(dir, "dup.url");
+          writeFileSync(dupFile, pgDupUrl, { mode: 0o600 });
+          const rawLines = readFileSync(ndjson1, "utf8").trimEnd().split("\n");
+          const hdr = JSON.parse(rawLines[0]!) as Record<string, unknown>;
+          const firstLinkIdx = rawLines.findIndex(l => (JSON.parse(l) as { kind: string }).kind === "link");
+          const atomLines = rawLines.slice(1, firstLinkIdx);
+          const sign = (headerLine: string, links: string[]): string => {
+            const body = [headerLine, ...atomLines, ...links].map(l => `${l}\n`).join("");
+            const h = new Bun.CryptoHasher("sha256");
+            h.update(body);
+            return `${body}${JSON.stringify({ kind: "trailer", count: atomLines.length, link_count: links.length, sha256: h.digest("hex") })}\n`;
+          };
+
+          const dupNdjson = join(dir, "dup.ndjson");
+          writeFileSync(
+            dupNdjson,
+            sign(rawLines[0]!, [
+              JSON.stringify({ kind: "link", from: noteB.id, key: "t0", to: targets[0]!.id }),
+              JSON.stringify({ kind: "link", from: noteB.id, key: "t0", to: targets[1]!.id }),
+            ]),
+            "utf8",
+          );
+          const dupImp = await importStore({ storeFile: dupFile, inPath: dupNdjson, env: {}, profileEnv });
+          expect(dupImp.links).toBe(1);
+          const kDup = await Kernel.open(pgDupUrl, { unindexed: SECRET_FOLDERS });
+          try {
+            expect((await kDup.edgesFrom([noteB.id], "link")).map(e => [e.anchor_key, e.to_id])).toEqual([["t0", targets[0]!.id]]);
+          } finally {
+            await kDup.close();
+          }
+
+          const badHdr = JSON.stringify({ ...hdr, unindexed: [] });
+          for (const badLink of [
+            { kind: "link", from: noteB.id, key: "t0", to: rbacDir.id },
+            { kind: "link", from: noteB.id, key: "t0", to: vaultDir.id },
+            { kind: "link", from: noteB.id, key: "t0\u0000x", to: targets[0]!.id },
+          ]) {
+            const badPath = join(dir, "bad-pg.ndjson");
+            writeFileSync(badPath, sign(badHdr, [JSON.stringify(badLink)]), "utf8");
+            const err = await importStore({ storeFile: dupFile, inPath: badPath, env: {}, profileEnv }).then(() => null, e => e);
+            expect(err).not.toBeNull();
+          }
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     });
   }, 120_000);

@@ -744,4 +744,177 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("ST8 link lines: round-trip, ordering, trailer.link_count, tamper, code-enforced rbac/SECRET_FOLDERS refusal, U+0000/id/order refusal, drops, and duplicate winner", async () => {
+    const dir = makeDir("atom-export-links-");
+    const srcDb = join(dir, "src.sqlite");
+    const dstDb = join(dir, "dst.sqlite");
+    const dumpFile = join(dir, "links.ndjson");
+
+    const src = await Kernel.open(srcDb, { unindexed: SECRET_FOLDERS });
+    await loadSeedFresh(src, SEED, silentLog);
+    const rootDir = (await src.byUrn("userdirs"))!;
+    const rbacDir = (await src.byUrn("rbac"))!;
+    const vaultDir = (await src.byUrn("vault"))!;
+    const recoveriesDir = (await src.byUrn("recoveries"))!;
+    const aliceDir = await src.create({ parent_id: rootDir.id, doc: { name: "alice", type: "atom.folder" } }, "alice");
+    const targetA = await src.create({ parent_id: aliceDir.id, doc: { name: "Plan A", type: "atom", text: "" } }, "alice");
+    const targetB = await src.create({ parent_id: aliceDir.id, doc: { name: "Plan B", type: "atom", text: "" } }, "alice");
+    const note = await src.create(
+      { parent_id: aliceDir.id, doc: { name: "Hub", type: "atom", text: "See [[Plan A]] and [[Plan B]]." } },
+      "alice",
+    );
+    // Grant list governing a non-secret folder (exported in stream, still forbidden as link end!).
+    const grantList = await src.create({ parent_id: rbacDir.id, doc: { name: aliceDir.id, type: "atom.rbac" } }, "alice");
+
+    await src.transaction(async tx => {
+      await tx.applyEdgeDiff({
+        fromId: note.id,
+        insertEdges: [
+          { kind: "link", anchor_key: "plan a", to_id: targetA.id },
+          { kind: "link", anchor_key: "plan b", to_id: targetB.id },
+          { kind: "ref", anchor_key: "", to_id: targetA.id },
+          { kind: "trigger", anchor_key: "", to_id: targetB.id },
+        ],
+      });
+    });
+    await src.close();
+
+    // Export and inspect NDJSON wire shape.
+    const exp = await dispatch(["export", "--store", srcDb, "--out", dumpFile, "--json"], cliCtx(dir));
+    expect(exp.exitCode).toBe(EXIT_OK);
+    const expJson = JSON.parse(exp.stdout) as { atoms: number; links: number; sha256: string };
+    expect(expJson.links).toBe(2);
+
+    const raw = readFileSync(dumpFile, "utf8");
+    const rawLines = raw.trimEnd().split("\n");
+    const parsed = rawLines.map(l => JSON.parse(l) as Record<string, unknown>);
+    const header = parsed[0]!;
+    const trailer = parsed.at(-1)!;
+    expect(header.kind).toBe("header");
+    expect(trailer.kind).toBe("trailer");
+    expect(trailer.count).toBe(expJson.atoms);
+    expect(trailer.link_count).toBe(2);
+    expect(trailer.sha256).toBe(expJson.sha256);
+
+    // Every atom line strictly precedes every link line; only 'link' edges appear.
+    const firstLinkIdx = parsed.findIndex(o => o.kind === "link");
+    expect(firstLinkIdx).toBe(expJson.atoms + 1);
+    const linkObjs = parsed.slice(firstLinkIdx, -1);
+    expect(linkObjs).toEqual([
+      { kind: "link", from: note.id, key: "plan a", to: targetA.id },
+      { kind: "link", from: note.id, key: "plan b", to: targetB.id },
+    ]);
+
+    // Round-trip import preserves 'link' edges and does not invent 'ref'/'trigger'.
+    const imp = await dispatch(["import", "--store", dstDb, "--in", dumpFile, "--json"], cliCtx(dir));
+    expect(imp.exitCode).toBe(EXIT_OK);
+    const impJson = JSON.parse(imp.stdout) as { atoms: number; links: number };
+    expect(impJson.atoms).toBe(expJson.atoms);
+    expect(impJson.links).toBe(2);
+    const dst = await Kernel.open(dstDb, { unindexed: SECRET_FOLDERS });
+    try {
+      const edges = await dst.edgesFrom([note.id], "link");
+      expect(edges.map(e => [e.anchor_key, e.to_id])).toEqual([
+        ["plan a", targetA.id],
+        ["plan b", targetB.id],
+      ]);
+      expect(await dst.edgesFrom([note.id], "ref")).toEqual([]);
+      expect(await dst.edgesFrom([note.id], "trigger")).toEqual([]);
+    } finally {
+      await dst.close();
+    }
+
+    // Tampering a link line breaks sha256 verification.
+    const tamperedDump = join(dir, "tampered-link.ndjson");
+    writeFileSync(tamperedDump, raw.replace('"plan a"', '"plan c"'), "utf8");
+    expect((await dispatch(["import", "--store", join(dir, "t1.sqlite"), "--in", tamperedDump, "--json"], cliCtx(dir))).exitCode).toBe(EXIT_FAIL);
+
+    const atomRawLines = rawLines.slice(1, firstLinkIdx);
+    const headerWithEmptyUnindexed = JSON.stringify({ ...header, unindexed: [] });
+    const rehashWithLinks = (hdr: string, bodyLines: string[], linkLines: string[]): string => {
+      const all = [hdr, ...bodyLines, ...linkLines];
+      const body = all.map(l => `${l}\n`).join("");
+      const h = new Bun.CryptoHasher("sha256");
+      h.update(body);
+      const t = linkLines.length > 0
+        ? { kind: "trailer", count: bodyLines.length, link_count: linkLines.length, sha256: h.digest("hex") }
+        : { kind: "trailer", count: bodyLines.length, sha256: h.digest("hex") };
+      return `${body}${JSON.stringify(t)}\n`;
+    };
+    const expectRefused = async (label: string, content: string) => {
+      const p = join(dir, `${label}.ndjson`);
+      writeFileSync(p, content, "utf8");
+      const res = await dispatch(["import", "--store", join(dir, `${label}.sqlite`), "--in", p, "--json"], cliCtx(dir));
+      expect(res.exitCode, label).toBe(EXIT_FAIL);
+    };
+
+    // Code-enforced refusal even when header.unindexed is tampered to [].
+    await expectRefused(
+      "refuse-rbac",
+      rehashWithLinks(headerWithEmptyUnindexed, atomRawLines, [JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: rbacDir.id })]),
+    );
+    await expectRefused(
+      "refuse-grant-list",
+      rehashWithLinks(headerWithEmptyUnindexed, atomRawLines, [JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: grantList.id })]),
+    );
+    await expectRefused(
+      "refuse-vault",
+      rehashWithLinks(headerWithEmptyUnindexed, atomRawLines, [JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: vaultDir.id })]),
+    );
+    await expectRefused(
+      "refuse-recoveries",
+      rehashWithLinks(headerWithEmptyUnindexed, atomRawLines, [JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: recoveriesDir.id })]),
+    );
+
+    // U+0000 and ID-length framing refusals.
+    await expectRefused(
+      "refuse-nul-key",
+      rehashWithLinks(rawLines[0]!, atomRawLines, [JSON.stringify({ kind: "link", from: note.id, key: "plan\u0000a", to: targetA.id })]),
+    );
+    await expectRefused(
+      "refuse-nul-from",
+      rehashWithLinks(rawLines[0]!, atomRawLines, [JSON.stringify({ kind: "link", from: "bad\u0000id", key: "plan a", to: targetA.id })]),
+    );
+    await expectRefused(
+      "refuse-long-to",
+      rehashWithLinks(rawLines[0]!, atomRawLines, [JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: "a".repeat(20) })]),
+    );
+
+    // Atom line after link line is refused.
+    const outOfOrderBody = [rawLines[0]!, JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: targetA.id }), ...atomRawLines];
+    const ooHash = new Bun.CryptoHasher("sha256");
+    ooHash.update(outOfOrderBody.map(l => `${l}\n`).join(""));
+    await expectRefused(
+      "refuse-atom-after-link",
+      `${outOfOrderBody.map(l => `${l}\n`).join("")}${JSON.stringify({ kind: "trailer", count: atomRawLines.length, link_count: 1, sha256: ooHash.digest("hex") })}\n`,
+    );
+
+    // Drops (non-folded, absent from text, >255B, self-loop, missing to) + duplicate first-valid-wins succeed cleanly.
+    const dropFile = join(dir, "drops.ndjson");
+    const dropDb = join(dir, "drops.sqlite");
+    writeFileSync(
+      dropFile,
+      rehashWithLinks(rawLines[0]!, atomRawLines, [
+        JSON.stringify({ kind: "link", from: note.id, key: "Plan A", to: targetA.id }),
+        JSON.stringify({ kind: "link", from: note.id, key: "not in note", to: targetA.id }),
+        JSON.stringify({ kind: "link", from: note.id, key: "z".repeat(256), to: targetA.id }),
+        JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: note.id }),
+        JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: "missing999" }),
+        JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: targetA.id }),
+        JSON.stringify({ kind: "link", from: note.id, key: "plan a", to: targetB.id }),
+      ]),
+      "utf8",
+    );
+    const dropImp = await dispatch(["import", "--store", dropDb, "--in", dropFile, "--json"], cliCtx(dir));
+    expect(dropImp.exitCode).toBe(EXIT_OK);
+    expect((JSON.parse(dropImp.stdout) as { links: number }).links).toBe(1);
+    const dropDst = await Kernel.open(dropDb, { unindexed: SECRET_FOLDERS });
+    try {
+      const edges = await dropDst.edgesFrom([note.id], "link");
+      expect(edges.map(e => [e.anchor_key, e.to_id])).toEqual([["plan a", targetA.id]]);
+    } finally {
+      await dropDst.close();
+    }
+  });
 });

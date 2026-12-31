@@ -376,6 +376,10 @@ describe("kernel: store", () => {
     expect(plan(`select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2`)).toContain("atom_ix_sibling");
     expect(plan(`select from_id, anchor_key from atom_edge where to_id = ?1 and kind = 'link'`)).toContain("atom_edge_ix_to");
     expect(plan(`delete from link_wake where atom_id = ?1`)).toContain("link_wake_ix_atom");
+    // GR1 (ST8): exportLinksBatch keyset-paginates strictly via covering index atom_edge_ix_link_one with no TEMP B-TREE.
+    expect(plan(STATEMENTS.exportLinksBatch)).toContain("USING COVERING INDEX atom_edge_ix_link_one");
+    expect(plan(STATEMENTS.exportLinksBatch)).not.toContain("TEMP B-TREE");
+    expect(plan(STATEMENTS.exportLinksBatch)).not.toMatch(/^SCAN/m);
     db.close(true);
   });
 
@@ -3763,5 +3767,133 @@ describe("kernel: store", () => {
 
     const f17Plan: Plan = { format: 17, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 17)) };
     expect(() => openStore(upFile, { plan: f17Plan })).toThrow("store.too_new");
+  });
+
+  test("GR1 (ST8): exportSnapshot/importSnapshot link paging (>500), first-valid-wins, 500 cap, validation drops, unindexed drop, and NUL refusal", async () => {
+    const srcFile = newFile();
+    const k = await Kernel.open(srcFile, { unindexed: ["secretbox"] });
+    try {
+      const secretFolder = await k.create({ parent_id: null, urn: "secretbox", doc: { name: "SecretBox", type: "atom.folder" } }, "alice");
+      const secretNote = await k.create({ parent_id: secretFolder.id, doc: { name: "Hidden", type: "atom", text: "[[t0]]" } }, "alice");
+
+      // Create 502 target atoms t0..t501.
+      const targets: { id: string; name: string }[] = [];
+      for (let i = 0; i < 502; i++) {
+        const name = `t${i}`;
+        const t = await k.create({ parent_id: null, doc: { name, type: "atom", text: "" } }, "alice");
+        targets.push({ id: t.id, name });
+      }
+      // Note A links to t0..t501 (502 distinct keys -> capped at 500).
+      const textA = targets.map(t => `[[${t.name}]]`).join(" ");
+      const noteA = await k.create({ parent_id: null, doc: { name: "NoteA", type: "atom", text: textA } }, "alice");
+      // Note B links to t0..t29 (30 links -> total 530 > LINK_EXPORT_BATCH 500).
+      const textB = targets.slice(0, 30).map(t => `[[${t.name}]]`).join(" ");
+      const noteB = await k.create({ parent_id: null, doc: { name: "NoteB", type: "atom", text: textB } }, "alice");
+
+      await k.transaction(async tx => {
+        // Insert 500 links from noteA (t0..t499) + 30 from noteB (t0..t29) + 1 ref + 1 trigger.
+        await tx.applyEdgeDiff({
+          fromId: noteA.id,
+          insertEdges: [
+            ...targets.slice(0, 500).map(t => ({ kind: "link" as const, anchor_key: t.name, to_id: t.id })),
+            { kind: "ref", anchor_key: "", to_id: targets[0]!.id },
+            { kind: "trigger", anchor_key: "", to_id: targets[1]!.id },
+          ],
+        });
+        await tx.applyEdgeDiff({
+          fromId: noteB.id,
+          insertEdges: targets.slice(0, 30).map(t => ({ kind: "link" as const, anchor_key: t.name, to_id: t.id })),
+        });
+      });
+
+      const exportedRows: Parameters<Kernel["importSnapshot"]>[0]["rows"] extends AsyncIterable<infer R> | Iterable<infer R> ? R[] : never = [];
+      const exportedLinks: { from: string; key: string; to: string }[] = [];
+      await k.exportSnapshot(
+        () => {},
+        r => { exportedRows.push(r); },
+        l => { exportedLinks.push(l); },
+      );
+      // Only 'link' edges are emitted (530 total, paged across 2 batches of 500 + 30).
+      expect(exportedLinks.length).toBe(530);
+
+      // Build crafted link stream testing drops, duplicates (invalid-then-valid and valid-then-valid), 500 cap, and unindexed drop.
+      const craftedLinks = [
+        // Invalid line for (noteA, "t0") first -> skipped so valid next line wins.
+        { from: noteA.id, key: "t0", to: "doesnotexist" },
+        // Valid lines for noteA t0..t501 (502 distinct -> cap keeps first 500: t0..t499).
+        ...targets.map(t => ({ from: noteA.id, key: t.name, to: t.id })),
+        // Duplicate valid line for (noteA, "t0") pointing to t1 -> first valid (t0) wins.
+        { from: noteA.id, key: "t0", to: targets[1]!.id },
+        // Dropped: non-folded key, absent from note text, self-loop, >255 bytes, unindexed source/target.
+        { from: noteB.id, key: "T0", to: targets[0]!.id },
+        { from: noteB.id, key: "t99", to: targets[99]!.id },
+        { from: noteB.id, key: "t0", to: noteB.id },
+        { from: noteB.id, key: "x".repeat(256), to: targets[0]!.id },
+        { from: secretNote.id, key: "t0", to: targets[0]!.id },
+        { from: noteB.id, key: "t0", to: secretNote.id },
+        // Valid noteB links t0..t29 (30).
+        ...targets.slice(0, 30).map(t => ({ from: noteB.id, key: t.name, to: t.id })),
+      ];
+
+      const dstFile = newFile();
+      const dst = await Kernel.open(dstFile, { unindexed: ["secretbox"] });
+      try {
+        const res = await dst.importSnapshot({
+          seed_revision: null,
+          unindexed: ["secretbox"],
+          rows: exportedRows,
+          links: craftedLinks,
+        });
+        expect(res.links).toBe(530);
+        const edgesA = await dst.edgesFrom([noteA.id], "link");
+        expect(edgesA.length).toBe(500);
+        expect(edgesA.find(e => e.anchor_key === "t0")?.to_id).toBe(targets[0]!.id);
+        expect(edgesA.some(e => e.anchor_key === "t500")).toBe(false);
+        const edgesB = await dst.edgesFrom([noteB.id], "link");
+        expect(edgesB.length).toBe(30);
+        expect(await dst.edgesFrom([secretNote.id], "link")).toEqual([]);
+        expect(await dst.edgesFrom([noteA.id], "ref")).toEqual([]);
+        expect(await dst.edgesFrom([noteA.id], "trigger")).toEqual([]);
+      } finally {
+        await dst.close();
+      }
+
+      // 600 oversized keys (100 KiB each) followed by one valid link drop cleanly before batch buffering.
+      const bigDst = await Kernel.open(newFile(), { unindexed: ["secretbox"] });
+      try {
+        const bigKey = "k".repeat(100_000);
+        const bigLinks = [
+          ...Array.from({ length: 600 }, () => ({ from: noteB.id, key: bigKey, to: targets[0]!.id })),
+          { from: noteB.id, key: "t0", to: targets[0]!.id },
+        ];
+        const bigRes = await bigDst.importSnapshot({
+          seed_revision: null,
+          unindexed: ["secretbox"],
+          rows: exportedRows,
+          links: bigLinks,
+        });
+        expect(bigRes.links).toBe(1);
+        expect((await bigDst.edgesFrom([noteB.id], "link")).map(e => [e.anchor_key, e.to_id])).toEqual([["t0", targets[0]!.id]]);
+      } finally {
+        await bigDst.close();
+      }
+
+      // Direct NUL byte in link row throws input.invalid and leaves store empty.
+      const nulDst = await Kernel.open(newFile(), { unindexed: ["secretbox"] });
+      try {
+        await expect(
+          nulDst.importSnapshot({
+            seed_revision: null,
+            unindexed: ["secretbox"],
+            rows: exportedRows,
+            links: [{ from: noteA.id, key: "t0\u0000x", to: targets[0]!.id }],
+          }),
+        ).rejects.toThrow("input.invalid");
+      } finally {
+        await nulDst.close();
+      }
+    } finally {
+      await k.close();
+    }
   });
 });

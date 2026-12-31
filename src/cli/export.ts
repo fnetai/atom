@@ -34,7 +34,8 @@ import {
   type Id,
   type JsonObject,
 } from "../../contract/model";
-import { Kernel, type ExportMeta, type ExportRow } from "../kernel/kernel";
+import { isValidImportedLinkRow } from "../kernel/edges";
+import { Kernel, type ExportLinkRow, type ExportMeta, type ExportRow } from "../kernel/kernel";
 import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kernel/pg-url";
 import { levelOf, newId, pathUnder, readConfig, readDoc, readUrn, SEPARATOR } from "../kernel/rules";
 import { FORMAT } from "../kernel/store";
@@ -72,6 +73,16 @@ const ARCHIVE_TYPE = "registry.archive";
 /** CL6: W14 secret folders plus `system/recoveries` — keep the empty folder shell, exclude descendants. */
 const EXCLUDED_FOLDER_URNS: readonly string[] = [...SECRET_FOLDERS, "recoveries"];
 const EXCLUDED_URN_SET = new Set<string>(EXCLUDED_FOLDER_URNS);
+/** GR1/GR3 (ST8): code-enforced folders whose shells and descendants may never appear as link ends. */
+const BLOCKED_LINK_URN_SET = new Set<string>([...EXCLUDED_FOLDER_URNS, "rbac"]);
+
+function isBlockedLinkPath(path: string, blockedFolderIds: ReadonlySet<Id>): boolean {
+  if (blockedFolderIds.size === 0) return false;
+  for (const seg of path.split(SEPARATOR)) {
+    if (blockedFolderIds.has(seg)) return true;
+  }
+  return false;
+}
 
 export interface StoreTargetFlags {
   profile?: string;
@@ -92,6 +103,7 @@ export interface ExportCommandOptions extends StoreTargetFlags {
 
 export interface ExportResult {
   atoms: number;
+  links: number;
   archives: number;
   sha256: string;
   out: string | null;
@@ -109,6 +121,7 @@ export interface ImportCommandOptions extends StoreTargetFlags {
 
 export interface ImportResult {
   atoms: number;
+  links: number;
   archives: number;
   sha256: string;
   store: string;
@@ -875,6 +888,10 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
 
     const hasher = new Bun.CryptoHasher("sha256");
     let atomCount = 0;
+    let linkCount = 0;
+    const exportedIds = new Set<Id>();
+    const blockedLinkFolderIds = new Set<Id>();
+    const blockedLinkIds = new Set<Id>();
 
     // Collect metadata inside the SAME reading() snapshot to identify excluded secret folders,
     // governed-secret grant lists, and non-withdrawn registry versions.
@@ -897,11 +914,20 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
 
     await kernel.exportSnapshot(
       async (meta: ExportMeta, tx) => {
+        const byUrn = await tx.placesByUrn([...BLOCKED_LINK_URN_SET, ...meta.unindexed]);
         for (const urn of EXCLUDED_FOLDER_URNS) {
-          const place = await tx.placeByUrn(urn);
-          if (place !== null) excludedPaths.push(place.path);
+          const place = byUrn.get(urn);
+          if (place !== undefined) {
+            excludedPaths.push(place.path);
+            blockedLinkFolderIds.add(place.id);
+          }
         }
-        rbacPlace = await tx.placeByUrn("rbac");
+        for (const urn of meta.unindexed) {
+          const place = byUrn.get(urn);
+          if (place !== undefined) blockedLinkFolderIds.add(place.id);
+        }
+        rbacPlace = byUrn.get("rbac") ?? null;
+        if (rbacPlace !== null) blockedLinkFolderIds.add(rbacPlace.id);
         rbacPrefix = rbacPlace !== null ? rbacPlace.path + SEPARATOR : null;
         typesPlace = await tx.placeByUrn("types");
         const registryPlace = await tx.placeByUrn("registry");
@@ -977,12 +1003,28 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
         const line = formatAtomLine(row);
         hasher.update(line);
         await emit(line);
+        exportedIds.add(row.id);
+        if (FIXED_TYPES.has(row.type) || isBlockedLinkPath(row.path, blockedLinkFolderIds)) {
+          blockedLinkIds.add(row.id);
+        }
         atomCount++;
+      },
+      async (link: ExportLinkRow) => {
+        if (link.from === link.to) return;
+        if (!exportedIds.has(link.from) || !exportedIds.has(link.to)) return;
+        if (blockedLinkIds.has(link.from) || blockedLinkIds.has(link.to)) return;
+        if (link.key.includes("\u0000") || !isValidImportedLinkRow(link)) return;
+        const line = `${JSON.stringify({ kind: "link", from: link.from, key: link.key, to: link.to })}\n`;
+        hasher.update(line);
+        await emit(line);
+        linkCount++;
       },
     );
 
     const sha256 = hasher.digest("hex");
-    const trailerLine = `${JSON.stringify({ kind: "trailer", count: atomCount, sha256 })}\n`;
+    const trailerObj =
+      linkCount > 0 ? { kind: "trailer", count: atomCount, link_count: linkCount, sha256 } : { kind: "trailer", count: atomCount, sha256 };
+    const trailerLine = `${JSON.stringify(trailerObj)}\n`;
     await emit(trailerLine);
 
     let archiveCount = 0;
@@ -1010,7 +1052,7 @@ export async function exportStore(opts: ExportCommandOptions): Promise<ExportRes
     }
 
     fileSink?.commit();
-    return { atoms: atomCount, archives: archiveCount, sha256, out: fileSink ? fileSink.target : null };
+    return { atoms: atomCount, links: linkCount, archives: archiveCount, sha256, out: fileSink ? fileSink.target : null };
   } catch (error) {
     fileSink?.abort();
     throw error;
@@ -1257,9 +1299,30 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
   };
 }
 
-function verifyTrailerLine(obj: Record<string, unknown>, expectedCount: number, expectedSha256: string): string {
+function parseAndValidateLinkLine(obj: Record<string, unknown>): ExportLinkRow {
+  const from = validIdField(obj.from, "link.from");
+  const to = validIdField(obj.to, "link.to");
+  if (typeof obj.key !== "string" || !obj.key.isWellFormed() || obj.key.includes("\u0000")) {
+    throw new CliError("store.failed", "link.key: invalid link key", { exitCode: EXIT_FAIL });
+  }
+  return { from, key: obj.key, to };
+}
+
+function verifyTrailerLine(
+  obj: Record<string, unknown>,
+  expectedCount: number,
+  expectedSha256: string,
+  expectedLinkCount: number,
+): string {
   if (typeof obj.count !== "number" || !Number.isSafeInteger(obj.count) || obj.count !== expectedCount) {
     throw new CliError("store.failed", "export trailer count mismatch", { exitCode: EXIT_FAIL });
+  }
+  if (obj.link_count !== undefined) {
+    if (typeof obj.link_count !== "number" || !Number.isSafeInteger(obj.link_count) || obj.link_count !== expectedLinkCount) {
+      throw new CliError("store.failed", "export trailer link_count mismatch", { exitCode: EXIT_FAIL });
+    }
+  } else if (expectedLinkCount > 0) {
+    throw new CliError("store.failed", "export trailer missing link_count", { exitCode: EXIT_FAIL });
   }
   if (typeof obj.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(obj.sha256)) {
     throw new CliError("store.failed", "export trailer has invalid sha256", { exitCode: EXIT_FAIL });
@@ -1274,9 +1337,9 @@ function verifyTrailerLine(obj: Record<string, unknown>, expectedCount: number, 
 
 /**
  * Pass 1 (pre-lock): verifies the entire NDJSON stream on a single open `O_NOFOLLOW` fd (header,
- * SHA-256 trailer, parent-before-child ST16 invariants, anti-smuggling) and collects non-withdrawn
- * registry archive references so `--archives` can be verified and copied to `AVIOOS_FILES` *before*
- * acquiring the store write lock (CL6, CL7).
+ * SHA-256 trailer, parent-before-child ST16 invariants, anti-smuggling, and GR1 link checks) and
+ * collects non-withdrawn registry archive references so `--archives` can be verified and copied to
+ * `AVIOOS_FILES` *before* acquiring the store write lock (CL6, CL7).
  */
 async function preverifyStream(
   fd: number,
@@ -1284,14 +1347,17 @@ async function preverifyStream(
 ): Promise<{
   header: ParsedHeader;
   atomCount: number;
+  linkCount: number;
   sha256: string;
   archiveRefs: Map<string, ArchiveRef>;
 }> {
   const hasher = new Bun.CryptoHasher("sha256");
   let header: ParsedHeader | null = null;
   let trailerSeen = false;
+  let linksStarted = false;
   let verifiedSha = "";
   let atomCount = 0;
+  let linkCount = 0;
 
   // Minimal per-atom metadata tracked for parent-before-child, depth, uniqueness, P13/P16, and anti-smuggling.
   const byId = new Map<Id, { path: string; type: string }>();
@@ -1299,6 +1365,7 @@ async function preverifyStream(
   const urns = new Set<string>();
   const groupGrantsByList = new Map<Id, number>();
   const excludedFolderIds = new Set<Id>();
+  const blockedLinkFolderIds = new Set<Id>();
   const grantListTargets: Array<{ id: Id; governedId: Id }> = [];
   let rbacId: Id | null = null;
   let typesId: Id | null = null;
@@ -1330,13 +1397,34 @@ async function preverifyStream(
     }
 
     if (obj.kind === "trailer") {
-      verifiedSha = verifyTrailerLine(obj, atomCount, hasher.digest("hex"));
+      verifiedSha = verifyTrailerLine(obj, atomCount, hasher.digest("hex"), linkCount);
       trailerSeen = true;
+      continue;
+    }
+
+    if (obj.kind === "link") {
+      linksStarted = true;
+      hasher.update(rawWithNl);
+      const link = parseAndValidateLinkLine(obj);
+      // Refuse ends under rbac, SECRET_FOLDERS, or recoveries by code (never by header.unindexed).
+      for (const endId of [link.from, link.to]) {
+        const meta = byId.get(endId);
+        if (meta !== undefined && (FIXED_TYPES.has(meta.type) || isBlockedLinkPath(meta.path, blockedLinkFolderIds))) {
+          throw new CliError("store.failed", `link references blocked atom ${endId} under rbac or excluded folder`, {
+            exitCode: EXIT_FAIL,
+          });
+        }
+      }
+      linkCount++;
       continue;
     }
 
     if (obj.kind !== "atom") {
       throw new CliError("store.failed", `unknown record kind ${JSON.stringify(obj.kind)} in export stream`, { exitCode: EXIT_FAIL });
+    }
+
+    if (linksStarted) {
+      throw new CliError("store.failed", "export stream must list all atoms before links", { exitCode: EXIT_FAIL });
     }
 
     hasher.update(rawWithNl);
@@ -1383,6 +1471,7 @@ async function preverifyStream(
       }
       urns.add(parsed.urn);
       if (EXCLUDED_URN_SET.has(parsed.urn)) excludedFolderIds.add(parsed.id);
+      if (BLOCKED_LINK_URN_SET.has(parsed.urn)) blockedLinkFolderIds.add(parsed.id);
       if (parsed.urn === "rbac") rbacId = parsed.id;
       if (parsed.urn === "types") typesId = parsed.id;
       if (parsed.urn === "registry") registryPathPrefix = path + SEPARATOR;
@@ -1451,7 +1540,7 @@ async function preverifyStream(
   }
 
   const archiveRefs = collectArchives ? collectActiveArchiveRefs(typesExtends, withdrawnByEntry, versionCandidates) : new Map<string, ArchiveRef>();
-  return { header, atomCount, sha256: verifiedSha, archiveRefs };
+  return { header, atomCount, linkCount, sha256: verifiedSha, archiveRefs };
 }
 
 /**
@@ -1560,17 +1649,18 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
       const nowIso = (opts.now ? opts.now() : new Date()).toISOString();
       const pass2Hasher = new Bun.CryptoHasher("sha256");
       let pass2Count = 0;
+      let pass2LinkCount = 0;
       let pass2TrailerSeen = false;
+      let firstLink: ExportLinkRow | null = null;
       const expectedShaBuf = Buffer.from(verified.sha256, "hex");
-      const fd = inputFd;
+      const iter = readLinesFromFd(inputFd);
 
       async function* streamRows(): AsyncGenerator<ExportRow> {
         let headerSeen = false;
-        for await (const { rawWithNl, text } of readLinesFromFd(fd)) {
-          if (pass2TrailerSeen) {
-            if (text.trim() === "") continue;
-            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
-          }
+        for (;;) {
+          const step = await iter.next();
+          if (step.done) break;
+          const { rawWithNl, text } = step.value;
           if (!headerSeen) {
             headerSeen = true;
             pass2Hasher.update(rawWithNl);
@@ -1587,7 +1677,13 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
           }
           if (obj.kind === "trailer") {
             pass2TrailerSeen = true;
-            continue;
+            break;
+          }
+          if (obj.kind === "link") {
+            pass2Hasher.update(rawWithNl);
+            firstLink = parseAndValidateLinkLine(obj);
+            pass2LinkCount++;
+            break;
           }
           if (obj.kind !== "atom") {
             throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
@@ -1627,58 +1723,103 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
         }
       }
 
-      const loaded = await kernel.importSnapshot({
-        seed_revision: verified.header.seed_revision,
-        unindexed: verified.header.unindexed,
-        rows: streamRows(),
-        onBeforeCommit: bulkInsert => {
-          const pass2ShaBuf = Buffer.from(pass2Hasher.digest("hex"), "hex");
-          if (
-            !pass2TrailerSeen ||
-            pass2Count !== verified.atomCount ||
-            pass2ShaBuf.length !== expectedShaBuf.length ||
-            !timingSafeEqual(pass2ShaBuf, expectedShaBuf)
-          ) {
-            throw new CliError("store.failed", "export stream integrity check failed during import (modified between passes)", {
-              exitCode: EXIT_FAIL,
-            });
+      async function* streamLinks(): AsyncGenerator<ExportLinkRow> {
+        if (firstLink !== null) {
+          const pending = firstLink;
+          firstLink = null;
+          yield pending;
+        }
+        for (;;) {
+          const step = await iter.next();
+          if (step.done) break;
+          const { rawWithNl, text } = step.value;
+          if (pass2TrailerSeen) {
+            if (text.trim() === "") continue;
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
           }
-          if (copiedArchives.length === 0) return;
-          if (archivesFolder === null) {
-            throw new CliError("store.failed", "imported store has no archives folder for --archives", { exitCode: EXIT_FAIL });
+          let obj: unknown;
+          try {
+            obj = JSON.parse(text);
+          } catch {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
           }
-          for (const arch of copiedArchives) {
-            const id = newId();
-            const doc = JSON.stringify({
-              name: arch.digest,
-              type: ARCHIVE_TYPE,
-              size: arch.size,
-              count: arch.count,
-              waiting: 0,
-              held: arch.held,
-            });
-            bulkInsert({
-              id,
-              parent_id: archivesFolder.id,
-              path: pathUnder(archivesFolder.path, id),
-              name: arch.digest,
-              type: ARCHIVE_TYPE,
-              system: 0,
-              doc,
-              config: null,
-              urn: null,
-              revision: 1,
-              created_at: nowIso,
-              updated_at: nowIso,
-              created_by: null,
-              updated_by: null,
-            });
+          if (!isPlainObj(obj) || typeof obj.kind !== "string") {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
           }
-        },
-      });
+          if (obj.kind === "trailer") {
+            pass2TrailerSeen = true;
+            continue;
+          }
+          if (obj.kind !== "link") {
+            throw new CliError("store.failed", "export stream modified during import", { exitCode: EXIT_FAIL });
+          }
+          pass2Hasher.update(rawWithNl);
+          const link = parseAndValidateLinkLine(obj);
+          pass2LinkCount++;
+          yield link;
+        }
+      }
+
+      let loaded: { atoms: number; links: number };
+      try {
+        loaded = await kernel.importSnapshot({
+          seed_revision: verified.header.seed_revision,
+          unindexed: verified.header.unindexed,
+          rows: streamRows(),
+          links: streamLinks(),
+          onBeforeCommit: bulkInsert => {
+            const pass2ShaBuf = Buffer.from(pass2Hasher.digest("hex"), "hex");
+            if (
+              !pass2TrailerSeen ||
+              pass2Count !== verified.atomCount ||
+              pass2LinkCount !== verified.linkCount ||
+              pass2ShaBuf.length !== expectedShaBuf.length ||
+              !timingSafeEqual(pass2ShaBuf, expectedShaBuf)
+            ) {
+              throw new CliError("store.failed", "export stream integrity check failed during import (modified between passes)", {
+                exitCode: EXIT_FAIL,
+              });
+            }
+            if (copiedArchives.length === 0) return;
+            if (archivesFolder === null) {
+              throw new CliError("store.failed", "imported store has no archives folder for --archives", { exitCode: EXIT_FAIL });
+            }
+            for (const arch of copiedArchives) {
+              const id = newId();
+              const doc = JSON.stringify({
+                name: arch.digest,
+                type: ARCHIVE_TYPE,
+                size: arch.size,
+                count: arch.count,
+                waiting: 0,
+                held: arch.held,
+              });
+              bulkInsert({
+                id,
+                parent_id: archivesFolder.id,
+                path: pathUnder(archivesFolder.path, id),
+                name: arch.digest,
+                type: ARCHIVE_TYPE,
+                system: 0,
+                doc,
+                config: null,
+                urn: null,
+                revision: 1,
+                created_at: nowIso,
+                updated_at: nowIso,
+                created_by: null,
+                updated_by: null,
+              });
+            }
+          },
+        });
+      } finally {
+        await iter.return?.(undefined);
+      }
 
       return {
         atoms: loaded.atoms,
+        links: loaded.links,
         archives: copiedArchives.length,
         sha256: verified.sha256,
         store: target.fromStoreFile ? "(from store-file)" : target.isPostgres ? "(postgresql)" : target.store,

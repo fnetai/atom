@@ -134,13 +134,8 @@ export async function resolveNameLinks(
 
       // Note's own folder (complete for <= 2,000 children even when cut keys triggered a folder scan).
       if (parentOverflowed) {
-        const pMd = exactMdName(link.target);
-        const pMdHit = pMd === null ? undefined : exactMap.get(`${atom.parent_id ?? ""}\0${pMd}`);
-        if (pMdHit && pMdHit.id !== atom.id && visExact.has(pMdHit.id)) {
-          resolved.set(link.key, pMdHit.id);
-        } else {
-          pending.add(link.key);
-        }
+        // Without a complete scan of the folder, a folded match in the unscanned tail could outrank `.md`.
+        pending.add(link.key);
         continue;
       }
 
@@ -164,13 +159,7 @@ export async function resolveNameLinks(
         }
         const userOverflowed = wasCut && scanOverflowed.has(userdirId);
         if (userOverflowed) {
-          const uMd = exactMdName(link.target);
-          const uMdHit = uMd === null ? undefined : exactMap.get(`${userdirId}\0${uMd}`);
-          if (uMdHit && uMdHit.id !== atom.id && visExact.has(uMdHit.id)) {
-            resolved.set(link.key, uMdHit.id);
-          } else {
-            pending.add(link.key);
-          }
+          pending.add(link.key);
           continue;
         }
         const inUserdir = cands.filter(c => c.parent_id === userdirId);

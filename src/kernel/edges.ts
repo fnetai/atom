@@ -1,8 +1,55 @@
 // GR1–GR3 (Format 18): shared types for `atom_edge`, `atom_link_pending`, `bin_link`, and set-based link lookup.
 
 import type { Id } from "../../contract/model";
+import { fold } from "./fold";
+import { extractLinks, LINK_KEY_MAX_BYTES } from "./links";
+
+/** GR1: maximum edges stored per source atom per kind. */
+export const EDGE_CAP_PER_KIND = 500;
+/** ST8 (GR1): keyset page size when streaming `'link'` edges during export. */
+export const LINK_EXPORT_BATCH = 500;
+/** ST8 (GR1): batch size when validating and inserting `'link'` edges during import. */
+export const LINK_IMPORT_BATCH = 500;
 
 export type EdgeKind = "link" | "ref" | "trigger";
+
+/** GR1 (ST8): one `'link'` edge row as streamed by `ST8` export and accepted by `ST8` import. */
+export interface ExportLinkRow {
+  from: Id;
+  key: string;
+  to: Id;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * GR1 (ST8): checks whether an imported link row is eligible before checking target existence and
+ * source note text. NUL (`U+0000`) is refused separately by callers as a framing error (`R13`).
+ */
+export function isValidImportedLinkRow(row: ExportLinkRow): boolean {
+  if (typeof row.from !== "string" || typeof row.to !== "string" || typeof row.key !== "string") return false;
+  if (row.from.length === 0 || row.to.length === 0 || row.from === row.to) return false;
+  if (row.key.length === 0 || row.key.length > LINK_KEY_MAX_BYTES || !row.key.isWellFormed()) return false;
+  if (utf8Encoder.encode(row.key).length > LINK_KEY_MAX_BYTES) return false;
+  if (row.key !== fold(row.key)) return false;
+  return true;
+}
+
+/** GR1 (ST8): extracts folded link keys present in an atom's JSON `doc.text` (empty when absent or malformed). */
+export function extractLinkKeysFromDocJson(docJson: string): Set<string> {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(docJson);
+  } catch {
+    return new Set();
+  }
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return new Set();
+  const text = (obj as Record<string, unknown>).text;
+  if (typeof text !== "string" || text.length === 0) return new Set();
+  const keys = new Set<string>();
+  for (const link of extractLinks(text)) keys.add(link.key);
+  return keys;
+}
 
 export interface EdgeRow {
   from_id: Id;

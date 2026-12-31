@@ -27,7 +27,23 @@ import {
   type SearchIn,
 } from "../../contract/model";
 import { nameOf } from "./failures";
-import type { BinLinkRow, BulkEdgeOps, EdgeDiff, EdgeKind, EdgeRow, FolderScanResult, FoldedLookupResult, LinkCandidate, PendingLinkRow } from "./edges";
+import {
+  EDGE_CAP_PER_KIND,
+  extractLinkKeysFromDocJson,
+  isValidImportedLinkRow,
+  LINK_EXPORT_BATCH,
+  LINK_IMPORT_BATCH,
+  type BinLinkRow,
+  type BulkEdgeOps,
+  type EdgeDiff,
+  type EdgeKind,
+  type EdgeRow,
+  type ExportLinkRow,
+  type FolderScanResult,
+  type FoldedLookupResult,
+  type LinkCandidate,
+  type PendingLinkRow,
+} from "./edges";
 import {
   delKeysOfName,
   fold,
@@ -1795,6 +1811,7 @@ export class PostgresKernel implements Kernel {
   async exportSnapshot(
     onHeader: (meta: ExportMeta, tx: ReadTx) => void | Promise<void>,
     onAtom: (row: ExportRow, tx: ReadTx) => void | Promise<void>,
+    onLink?: (row: ExportLinkRow, tx: ReadTx) => void | Promise<void>,
   ): Promise<void> {
     await this.reading(async tx => {
       const ctx = this.#als.getStore()!;
@@ -1831,11 +1848,40 @@ export class PostgresKernel implements Kernel {
         }
         if (batch.length < PAGE_LIMIT) break;
       }
+      if (onLink) {
+        let afterFrom = "";
+        let afterKey = "";
+        let afterTo = "";
+        for (;;) {
+          let batch: { from_id: string; anchor_key: string; to_id: string }[];
+          try {
+            batch = await ctx.pg<{ from_id: string; anchor_key: string; to_id: string }[]>`
+              SELECT from_id, anchor_key, to_id
+              FROM atom_edge
+              WHERE kind = 'link'
+                AND (from_id, anchor_key) >= (${afterFrom}::text COLLATE "C", ${afterKey}::text COLLATE "C")
+                AND (from_id, kind, anchor_key, to_id) > (${afterFrom}::text COLLATE "C", 'link'::text COLLATE "C", ${afterKey}::text COLLATE "C", ${afterTo}::text COLLATE "C")
+              ORDER BY from_id ASC, kind ASC, anchor_key ASC, to_id ASC
+              LIMIT ${LINK_EXPORT_BATCH}
+            `;
+          } catch (error) {
+            throw nameOf(error);
+          }
+          if (batch.length === 0) break;
+          for (const row of batch) {
+            await onLink({ from: row.from_id, key: row.anchor_key, to: row.to_id }, tx);
+            afterFrom = row.from_id;
+            afterKey = row.anchor_key;
+            afterTo = row.to_id;
+          }
+          if (batch.length < LINK_EXPORT_BATCH) break;
+        }
+      }
     });
   }
 
   /** CL6, CL7 (ST8): atomically bulk-loads a verified stream via batched multi-row inserts into an empty PostgreSQL store. */
-  async importSnapshot(input: ImportOptions): Promise<{ atoms: number }> {
+  async importSnapshot(input: ImportOptions): Promise<{ atoms: number; links: number }> {
     return await this.transaction(async () => {
       const ctx = this.#als.getStore()!;
       const pg = ctx.pg;
@@ -1853,6 +1899,7 @@ export class PostgresKernel implements Kernel {
       }
 
       let atoms = 0;
+      let links = 0;
       let insertActive = true;
       const batch: ExportRow[] = [];
 
@@ -1880,6 +1927,33 @@ export class PostgresKernel implements Kernel {
           if (batch.length >= IMPORT_BATCH_SIZE) await flushBatch();
         }
         await flushBatch();
+        if (input.links) {
+          const unindexedFolderIds = new Set<Id>();
+          if (input.unindexed.length > 0) {
+            for (const p of (await this.#placesByUrnPg(pg, input.unindexed)).values()) unindexedFolderIds.add(p.id);
+          }
+          const seenKeysByFrom = new Map<Id, Set<string>>();
+          const linkBatch: ExportLinkRow[] = [];
+          for await (const link of input.links) {
+            if (
+              (typeof link.from === "string" && link.from.includes("\u0000")) ||
+              (typeof link.key === "string" && link.key.includes("\u0000")) ||
+              (typeof link.to === "string" && link.to.includes("\u0000"))
+            ) {
+              throw new AtomError("input.invalid", "link row contains NUL byte");
+            }
+            if (!isValidImportedLinkRow(link)) continue;
+            const seen = seenKeysByFrom.get(link.from);
+            if (seen !== undefined && (seen.has(link.key) || seen.size >= EDGE_CAP_PER_KIND)) continue;
+            linkBatch.push(link);
+            if (linkBatch.length >= LINK_IMPORT_BATCH) {
+              links += await this.#applyImportedLinksPg(pg, linkBatch.splice(0, linkBatch.length), seenKeysByFrom, unindexedFolderIds);
+            }
+          }
+          if (linkBatch.length > 0) {
+            links += await this.#applyImportedLinksPg(pg, linkBatch, seenKeysByFrom, unindexedFolderIds);
+          }
+        }
         if (input.onBeforeCommit) {
           await input.onBeforeCommit(bulkInsert);
         }
@@ -1892,7 +1966,7 @@ export class PostgresKernel implements Kernel {
         } catch (error) {
           throw nameOf(error);
         }
-        return { atoms };
+        return { atoms, links };
       } catch (error) {
         this.#unindexed = prevUnindexed;
         this.#listRead = prevListRead;
@@ -4254,7 +4328,7 @@ export class PostgresKernel implements Kernel {
         SELECT p.from_id, p.key
         FROM atom_link_pending p
         JOIN UNNEST(${pg.array(froms, "TEXT")}::text[], ${pg.array(keys, "TEXT")}::text[]) AS q(from_id, key)
-          ON p.from_id = q.from_id AND p.key = q.key
+          ON p.from_id = q.from_id COLLATE "C" AND p.key = q.key COLLATE "C"
       `;
       for (const r of rows) out.add(`${r.from_id}\0${r.key}`);
     }
@@ -4298,7 +4372,7 @@ export class PostgresKernel implements Kernel {
       SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
       FROM atom a
       JOIN UNNEST(${pg.array(parents, "TEXT")}::text[], ${pg.array(names, "TEXT")}::text[]) AS q(parent_id, name)
-        ON coalesce(a.parent_id, '') = q.parent_id AND a.name = q.name
+        ON coalesce(a.parent_id, '') = q.parent_id COLLATE "C" AND a.name = q.name COLLATE "C"
     `;
     return rows.map(r => ({ ...r, system: Number(r.system) }));
   }
@@ -4322,7 +4396,7 @@ export class PostgresKernel implements Kernel {
       FROM UNNEST(${pg.array(normKeys, "TEXT")}::text[]) WITH ORDINALITY AS q(key, ord)
       CROSS JOIN LATERAL (
         SELECT k.key, k.id FROM name_key k
-        WHERE k.word = 0 AND k.key = q.key
+        WHERE k.word = 0 AND k.key = q.key COLLATE "C"
         ORDER BY k.id COLLATE "C" ASC
         LIMIT ${perKeyLimit}
       ) nk
@@ -4352,7 +4426,7 @@ export class PostgresKernel implements Kernel {
       FROM UNNEST(${pg.array(normKeys, "TEXT")}::text[]) WITH ORDINALITY AS q(key, ord)
       CROSS JOIN LATERAL (
         SELECT k.key, k.id FROM name_key k
-        WHERE k.word = 0 AND k.key = q.key
+        WHERE k.word = 0 AND k.key = q.key COLLATE "C"
         ORDER BY k.id COLLATE "C" ASC
         LIMIT ${perKeyLimit}
       ) nk
@@ -4390,7 +4464,7 @@ export class PostgresKernel implements Kernel {
       CROSS JOIN LATERAL (
         SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
         FROM atom a
-        WHERE coalesce(a.parent_id, '') = q.parent_id
+        WHERE coalesce(a.parent_id, '') = q.parent_id COLLATE "C"
         ORDER BY a.name COLLATE "C" ASC
         LIMIT ${perParentLimit + 1}
       ) c
@@ -4425,6 +4499,87 @@ export class PostgresKernel implements Kernel {
       for (const item of byParentRows.get(pk) ?? []) kept.push(item);
     }
     return { rows: kept, overflowedParents, hitTotalLimit };
+  }
+
+  /** GR1 (ST8): validates and inserts a batch of imported `'link'` rows (first valid row wins per `(from, key)`). */
+  async #applyImportedLinksPg(
+    pg: TransactionSQL,
+    batch: readonly ExportLinkRow[],
+    seenKeysByFrom: Map<Id, Set<string>>,
+    unindexedFolderIds: ReadonlySet<Id>,
+  ): Promise<number> {
+    const candidates: ExportLinkRow[] = [];
+    const fromIds = new Set<Id>();
+    const toIds = new Set<Id>();
+    for (const row of batch) {
+      if (
+        (typeof row.from === "string" && row.from.includes("\u0000")) ||
+        (typeof row.key === "string" && row.key.includes("\u0000")) ||
+        (typeof row.to === "string" && row.to.includes("\u0000"))
+      ) {
+        throw new AtomError("input.invalid", "link row contains NUL byte");
+      }
+      if (!isValidImportedLinkRow(row)) continue;
+      const seen = seenKeysByFrom.get(row.from);
+      if (seen !== undefined && (seen.has(row.key) || seen.size >= EDGE_CAP_PER_KIND)) continue;
+      candidates.push(row);
+      fromIds.add(row.from);
+      toIds.add(row.to);
+    }
+    if (candidates.length === 0) return 0;
+
+    const isUnindexedPath = (p: string): boolean => {
+      if (unindexedFolderIds.size === 0) return false;
+      return p.split(SEPARATOR).some(seg => unindexedFolderIds.has(seg));
+    };
+
+    const docRows = await pg<{ id: string; path: string; doc: string }[]>`
+      SELECT id, path, doc FROM atom WHERE id = ANY(${pg.array([...fromIds], "TEXT")})
+    `;
+    const docKeysByFrom = new Map<Id, Set<string>>();
+    for (const r of docRows) {
+      if (isUnindexedPath(r.path)) continue;
+      docKeysByFrom.set(r.id, extractLinkKeysFromDocJson(r.doc));
+    }
+
+    const toRows = await pg<{ id: string; path: string }[]>`
+      SELECT id, path FROM atom WHERE id = ANY(${pg.array([...toIds], "TEXT")})
+    `;
+    const existingTo = new Set<Id>();
+    for (const r of toRows) {
+      if (!isUnindexedPath(r.path)) existingTo.add(r.id);
+    }
+
+    const insFrom: string[] = [];
+    const insKey: string[] = [];
+    const insTo: string[] = [];
+    for (const row of candidates) {
+      const noteKeys = docKeysByFrom.get(row.from);
+      if (!noteKeys || !noteKeys.has(row.key)) continue;
+      if (!existingTo.has(row.to)) continue;
+      let seen = seenKeysByFrom.get(row.from);
+      if (seen !== undefined && (seen.has(row.key) || seen.size >= EDGE_CAP_PER_KIND)) continue;
+      if (seen === undefined) {
+        seen = new Set<string>();
+        seenKeysByFrom.set(row.from, seen);
+      }
+      seen.add(row.key);
+      insFrom.push(row.from);
+      insKey.push(row.key);
+      insTo.push(row.to);
+    }
+    if (insFrom.length === 0) return 0;
+    await pg`
+      INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight)
+      SELECT from_id COLLATE "C", 'link', anchor_key COLLATE "C", to_id COLLATE "C", 1.0
+      FROM UNNEST(
+        ${pg.array(insFrom, "TEXT")}::text[],
+        ${pg.array(insKey, "TEXT")}::text[],
+        ${pg.array(insTo, "TEXT")}::text[]
+      ) AS t(from_id, anchor_key, to_id)
+      ON CONFLICT DO NOTHING
+    `;
+    return insFrom.length;
   }
 
   async #applyEdgeDiffPg(pg: TransactionSQL, diff: EdgeDiff): Promise<void> {

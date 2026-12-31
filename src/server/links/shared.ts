@@ -2,7 +2,7 @@
 // for write-time link/ref/trigger sync, waking, and background sweeps.
 
 import type { Id, JsonObject } from "../../../contract/model";
-import type { LinkCandidate } from "../../kernel/edges";
+import { EDGE_CAP_PER_KIND, type LinkCandidate } from "../../kernel/edges";
 import { fold, normalizeNameSep } from "../../kernel/fold";
 import type { KernelReader, Place } from "../../kernel/kernel";
 import { LINK_KEY_MAX_BYTES } from "../../kernel/links";
@@ -26,8 +26,7 @@ export const FOLDER_SCAN_TOTAL = 4_000;
 export const GLOBAL_ROUND1_PER_KEY = 8;
 /** GR2: maximum distinct external targets whose rights Copy checks in one operation (remainder waits as pending). */
 export const COPY_LINK_CHECK_MAX = 2_000;
-/** GR1: maximum edges stored per source atom per kind. */
-export const EDGE_CAP_PER_KIND = 500;
+export { EDGE_CAP_PER_KIND };
 
 export const GRANT_TYPES = new Set(["atom.rbac", "atom.rbac.user", "atom.rbac.group"]);
 const utf8 = new TextEncoder();
