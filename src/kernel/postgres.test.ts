@@ -4290,7 +4290,8 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const memo = await k.create({ parent_id: null, doc: { name: "PGM1", type: "pgmemo", text: "later" } });
         await k.vecSetModel(model("pg-sweep-model"));
         expect((await k.vecAdvanceBackfill(500)).done).toBe(true);
-        // Drain any backfill entries for old notes so only sweep enqueue shows up.
+        // Drain any pending sweep/backfill entries for old notes so only memoDef's sweep enqueue shows up.
+        await k.sweep();
         await raw`DELETE FROM vec_queue`;
         await k.update(memoDef.id, { doc: { name: "pgmemo", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
         await k.sweep();
