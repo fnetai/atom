@@ -311,13 +311,19 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       "plaincleanup",
       "1.0.0",
       ["p3.cleanup"],
-      ["atom.get"],
+      ["atom.get", "atom.edit"],
       `export function createApp({ container }) {
         return {
           run(props) {
             container.textContent = "CLEANUP-READY";
-            window.parent.postMessage({ __probe: "cleanup-ready", atomId: props.atom.id }, "*");
+            window.parent.postMessage({ __probe: "cleanup-ready", atomId: props.atom.id, mode: props.mode }, "*");
             return () => {
+              fetch(props.api + "/api/v1/atoms/" + encodeURIComponent(props.atom.id), {
+                method: "PATCH",
+                keepalive: true,
+                headers: { "content-type": "application/json", authorization: "Bearer " + props.token },
+                body: JSON.stringify({ doc: { name: "cleanup-doc", type: "p3.cleanup", text: "plain-cleanup-fired" } }),
+              });
               window.parent.postMessage({ __probe: "plain-cleanup-fired", atomId: props.atom.id }, "*");
             };
           }
@@ -531,6 +537,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }, 30_000);
 
   test("SH8, SH11: second load inside a frame closes port, removes iframe, calls leave, and shows 'The app left its page.' + 'Open again'", async () => {
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
     await goToAtom(navDoc);
@@ -554,16 +562,24 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }, 20_000);
 
   test("Plain-function run() cleanup fires on pagehide when leaving the frame", async () => {
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
     await goToAtom(cleanupDoc);
-    expect(await page.until(`window.__probes.some(p => p.__probe === "cleanup-ready")`)).toBe(true);
+    expect(await page.until(`window.__probes.some(p => p.__probe === "cleanup-ready" && p.mode === "read")`)).toBe(true);
+    await page.evaluate(`window.__probes = []`);
+    expect(await page.press("Edit")).toBe(true);
+    expect(await page.until(`window.__probes.some(p => p.__probe === "cleanup-ready" && p.mode === "edit")`)).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
 
-    // Click Home -> iframe removed -> pagehide runs plain-function cleanup!
+    // Click Home -> edit frame retires and pagehide runs plain-function cleanup!
     expect(await page.press("Home")).toBe(true);
     expect(await page.until(`!!document.querySelector(".home-title") && document.querySelectorAll("iframe.app-frame").length === 0`)).toBe(true);
-    expect(await page.until(`window.__probes.some(p => p.__probe === "plain-cleanup-fired" && p.atomId === ${JSON.stringify(cleanupDoc)})`)).toBe(true);
+    expect(
+      await waitUntil(async () => (await req(atom, "GET", `/api/v1/atoms/${cleanupDoc}`, { session: admin })).body.doc.text === "plain-cleanup-fired", 5000),
+    ).toBe(true);
+    expect(await page.until(`!document.querySelector("iframe.app-frame-retiring")`)).toBe(true);
   }, 20_000);
 
   test("SH8, SH11: each opening gets its own distinct <iframe> and unsolicited frame handshakes never receive another opening's props", async () => {
