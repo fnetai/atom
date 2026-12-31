@@ -1465,3 +1465,74 @@ describe("SR14 multi-place findAs (SQLite)", () => {
     }
   });
 });
+
+describe("SR2 (E1): multi-word 1-edit name typos on existing name_del", () => {
+  test("matches multi-word queries with exactly one edited word (4..24 cp) across places and index roads with exact matched ranges and strict rejections", async () => {
+    const file = join(folder, "e1-multiword.sqlite");
+    const k = await Kernel.open(file);
+    try {
+      const seed = await readSnapshot(join(import.meta.dir, "../../seed/system.yaml"));
+      await loadSnapshot(asModel(k), seed);
+      const users = (await k.byUrn("users"))!;
+      const alice = (await k.create({ parent_id: users.id, doc: { name: "alice@e1.test", type: "atom.user" } })).id;
+      const shared = (await k.create({ parent_id: null, doc: { name: "e1-shared", type: "atom.folder" } })).id;
+      const role = (await reader(k)).id;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const list = (await k.create({ parent_id: rbac, doc: { name: shared, type: "atom.rbac" } })).id;
+      await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: role } });
+
+      const len25 = "abcdefghijklmnopqrstuvwxy"; // exactly 25 code points
+      const docSqlite = (await k.create({ parent_id: shared, doc: { name: "SQLite WAL Concurrency Guide", type: "atom" } })).id;
+      const docGo = (await k.create({ parent_id: shared, doc: { name: "Go Compression Spec", type: "atom" } })).id;
+      const docOps = (await k.create({ parent_id: shared, doc: { name: "Ops Playbook Guide", type: "atom" } })).id;
+      const docLen25 = (await k.create({ parent_id: shared, doc: { name: `${len25} Backup Plan`, type: "atom" } })).id;
+      const docCafe = (await k.create({ parent_id: shared, doc: { name: "Café Schedule Notes", type: "atom" } })).id;
+      const docOrder = (await k.create({ parent_id: shared, doc: { name: "Alpha Beta", type: "atom" } })).id;
+      const docSingleDup = (await k.create({ parent_id: shared, doc: { name: "Zeta", type: "atom" } })).id;
+      const docLen3 = (await k.create({ parent_id: shared, doc: { name: "Foo Barz", type: "atom" } })).id;
+
+      const checkBothRoads = async (q: string, expectIds: string[], expectPieces?: string[], within: "all" | "names" | "text" = "all") => {
+        const direct = await k.findAs(alice, "atom.get", q, 20, undefined, undefined, within);
+        const index = await withSearchBounds({ placesMost: 0 }, () =>
+          k.findAs(alice, "atom.get", q, 20, undefined, undefined, within),
+        );
+        expect([q, "direct", direct.atoms.map(a => a.id)]).toEqual([q, "direct", expectIds]);
+        expect([q, "index", index.atoms.map(a => a.id)]).toEqual([q, "index", expectIds]);
+        if (expectPieces !== undefined && direct.atoms.length === 1) {
+          const hit = direct.atoms[0]!;
+          expect(hit.found).toBe("near");
+          expect(hit.matched.map(([s, e]) => hit.name.slice(s, e))).toEqual(expectPieces);
+        }
+      };
+
+      // 2-word & 3-word 1-edit matches with exact + edited UTF-16 ranges.
+      await checkBothRoads("sqlite concurrncy", [docSqlite], ["SQLite", "Concurrency"]);
+      await checkBothRoads("go compresion", [docGo], ["Go", "Compression"]);
+      await checkBothRoads("ops playbok guide", [docOps], ["Ops", "Playbook", "Guide"]);
+      // Len-25 word stays exact while editable word has 1 edit.
+      await checkBothRoads(`${len25} backp`, [docLen25], [len25, "Backup"]);
+      // Accented query strips accents for near tier.
+      await checkBothRoads("café schedle", [docCafe], ["Café", "Schedule"]);
+
+      // Strict rejections:
+      // 1) 2 edited words
+      await checkBothRoads("sqlit concurrncy", []);
+      // 2) 2 edits in 1 word
+      await checkBothRoads("sqlite concurrcy", []);
+      // 3) 0-edit out-of-order exact words (never triggers near)
+      await checkBothRoads("beta alpha", []);
+      // 4) len-3 word typo (len 3 is exact-only)
+      await checkBothRoads("fop barz", []);
+      // 5) duplicate query word against single name word
+      await checkBothRoads("zeta zeta", []);
+      // 6) `in: "text"` skips near tier
+      await checkBothRoads("sqlite concurrncy", [], undefined, "text");
+
+      // Sanity: exact targets still unused/present
+      expect([docOrder, docSingleDup, docLen3].every(id => typeof id === "string")).toBe(true);
+    } finally {
+      await k.close();
+      rmSync(file, { force: true });
+    }
+  });
+});

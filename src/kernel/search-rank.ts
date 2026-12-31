@@ -9,10 +9,12 @@ import {
   NEAR_QUERY_MAX,
   NEAR_WORD_MIN,
   NEAR_WORD_MAX,
+  delKeysOfWord,
   fold,
   isOneEdit,
   mapRange,
   mapText,
+  mergeRanges,
   nameWordSpans,
   strip,
   wordsOf,
@@ -198,6 +200,134 @@ export function matchInName(name: string, needle: string, stripped: boolean, tie
   if (at === -1) return [];
   const r = mapRange(mapped, at, at + needle.length);
   return r === null ? [] : [r];
+}
+
+/** SR2: maximum words in a multi-word 1-edit name query (matches SR7's 8-word limit without circular import). */
+export const NEAR_MULTI_WORDS_MAX = 8;
+
+export interface MultiWordNearPlan {
+  /** Query words split at `WORD_BREAKS` (2..8 words), each as code-point array from `strip(q)`. */
+  words: string[][];
+  /** String forms matching `words` 1-to-1. */
+  wordStrings: string[];
+  /** Exact `name_del` keys to probe on the index road (pigeonhole-sound). */
+  delKeys: string[];
+  /** Substring pre-check pieces for PostgreSQL `buildPgPlacesQuerySql` (`strpos(n.plain, piece) > 0`). */
+  pgPieces: string[];
+}
+
+/**
+ * SR2 (E1): builds a pigeonhole-sound multi-word 1-edit near-match plan reusing existing `name_del`.
+ * Allows 2..8 words (split at `WORD_BREAKS`), edits strictly words of 4..24 code points (`len 3` and
+ * `len 25` are exact-only), requires at least one editable word, and picks selective probe keys:
+ * (1) a `len === 25` word exact if present;
+ * (2) else the 2 longest editable words (`4..24`) if at least 2 exist (avoiding hot `len === 3` keys);
+ * (3) else `delKeysOfWord` / `nearPiecesOf` on the single editable word.
+ */
+export function multiWordNearPlan(strippedQ: string): MultiWordNearPlan | null {
+  const spans = nameWordSpans(strippedQ);
+  if (spans.length < 2 || spans.length > NEAR_MULTI_WORDS_MAX) return null;
+  const len25 = spans.filter(s => s.chars.length === NEAR_WORD_MAX);
+  const editable = spans.filter(s => s.chars.length >= NEAR_QUERY_MIN && s.chars.length <= NEAR_QUERY_MAX);
+  if (editable.length === 0) return null;
+
+  let delKeys: string[];
+  let pgPieces: string[];
+  if (len25.length >= 1) {
+    delKeys = [len25[0]!.word];
+    pgPieces = [len25[0]!.word];
+  } else if (editable.length >= 2) {
+    const sorted = [...editable].sort((a, b) => b.chars.length - a.chars.length);
+    const picked = [...new Set([sorted[0]!.word, sorted[1]!.word])];
+    delKeys = picked;
+    pgPieces = picked;
+  } else {
+    const only = editable[0]!.word;
+    const pieces = nearPiecesOf(only);
+    if (pieces === null) return null;
+    delKeys = delKeysOfWord(only);
+    pgPieces = [...pieces];
+  }
+
+  return {
+    words: spans.map(s => s.chars),
+    wordStrings: spans.map(s => s.word),
+    delKeys,
+    pgPieces,
+  };
+}
+
+/**
+ * SR2 (E1): exact-first 1-to-1 matcher over `nameSpans` allowing EXACTLY one edited query word
+ * (`4..24` cp within 1 Damerau-Levenshtein edit of an unused `3..25` cp name word). Returns the
+ * matched name-span indices, or `null` for 0 edits (out-of-order exact words) or >= 2 edits.
+ */
+function matchMultiWordIndices(
+  nameSpans: readonly { word: string; chars: string[] }[],
+  plan: MultiWordNearPlan,
+): number[] | null {
+  const qLen = plan.wordStrings.length;
+  if (nameSpans.length < qLen) return null;
+  const usedName = new Set<number>();
+  const matchedIndices: number[] = [];
+  let remQuery = -1;
+
+  // Pass 1: greedy exact 1-to-1 matches (exact because at most 1 query word may differ).
+  for (let qi = 0; qi < qLen; qi++) {
+    const target = plan.wordStrings[qi]!;
+    let foundIdx = -1;
+    for (let ni = 0; ni < nameSpans.length; ni++) {
+      if (usedName.has(ni)) continue;
+      if (nameSpans[ni]!.word === target) {
+        foundIdx = ni;
+        break;
+      }
+    }
+    if (foundIdx !== -1) {
+      usedName.add(foundIdx);
+      matchedIndices.push(foundIdx);
+    } else {
+      if (remQuery !== -1) return null; // >= 2 unmatched query words -> >= 2 edits
+      remQuery = qi;
+    }
+  }
+
+  // Must have EXACTLY 1 unmatched query word (editsUsed === 1; rejects 0-edit out-of-order matches).
+  if (remQuery === -1) return null;
+  const qChars = plan.words[remQuery]!;
+  if (qChars.length < NEAR_QUERY_MIN || qChars.length > NEAR_QUERY_MAX) return null;
+
+  for (let ni = 0; ni < nameSpans.length; ni++) {
+    if (usedName.has(ni)) continue;
+    const nChars = nameSpans[ni]!.chars;
+    if (nChars.length < NEAR_WORD_MIN || nChars.length > NEAR_WORD_MAX) continue;
+    if (isOneEdit(nChars, qChars)) {
+      matchedIndices.push(ni);
+      return matchedIndices;
+    }
+  }
+  return null;
+}
+
+/** SR2 (E1): fast pre-check on `strip(name)` before calling `mapText`. */
+export function nearMultiWordIn(plain: string, plan: MultiWordNearPlan): boolean {
+  return matchMultiWordIndices(nameWordSpans(plain), plan) !== null;
+}
+
+/** SR2, SR6 (E1): maps all matched words (exact + single 1-edit word) back to UTF-16 ranges in `name`. */
+export function matchNearMultiWordInName(name: string, plan: MultiWordNearPlan): MatchRange[] {
+  if (!nearMultiWordIn(strip(name), plan)) return [];
+  const mapped = mapText(name, true);
+  const spans = nameWordSpans(mapped.text);
+  const indices = matchMultiWordIndices(spans, plan);
+  if (indices === null) return [];
+  const ranges: MatchRange[] = [];
+  for (const ni of indices) {
+    const span = spans[ni]!;
+    const r = mapRange(mapped, span.start, span.end);
+    if (r !== null) ranges.push(r);
+  }
+  return mergeRanges(ranges);
 }
 
 /** SR2, SR6: verifies a candidate name has a word (3..25 chars) within 1 edit of `qNearChars`, returning its UTF-16 range in `name`. */

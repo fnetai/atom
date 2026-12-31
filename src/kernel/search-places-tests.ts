@@ -852,11 +852,13 @@ export function registerSearchPlacesTests(opts: {
       const bobHome = await kernel.create({ parent_id: homes.id, doc: { name: "bob-home", type: "atom.folder" } });
       await makeClosed(kernel, bobHome);
 
-      const ownHit = await kernel.create({ parent_id: aliceHome.id, doc: { name: "cutneedle xx zz mine", type: "atom" } });
+      // 26-char + 2-char words stay outside SR2 single- and multi-word near so this test pins name_key/holds closed-folder skipping.
+      const cutWord = "cutneedle00000000000000000";
+      const ownHit = await kernel.create({ parent_id: aliceHome.id, doc: { name: `${cutWord} xx zz mine`, type: "atom" } });
       for (let b = 0; b < 5; b++) {
         await kernel.transaction(async tx => {
           for (let i = 0; i < 1000; i++) {
-            await tx.create({ parent_id: bobHome.id, doc: { name: `cutneedle xx aa ${String(b * 1000 + i).padStart(4, "0")}`, type: "atom" } });
+            await tx.create({ parent_id: bobHome.id, doc: { name: `${cutWord} xx aa ${String(b * 1000 + i).padStart(4, "0")}`, type: "atom" } });
           }
         });
       }
@@ -868,7 +870,7 @@ export function registerSearchPlacesTests(opts: {
 
       const { result, work } = await withSearchWorkCounter(() =>
         withSearchBounds({ placesMost: 0, matchesMost: 100_000 }, () =>
-          kernel.findAs(alice.id, "atom.get", "cutneedle xx", 20, undefined, aliceHome.id, "names", { under: team.id }),
+          kernel.findAs(alice.id, "atom.get", `${cutWord} xx`, 20, undefined, aliceHome.id, "names", { under: team.id }),
         ),
       );
       expect(result.atoms.map(a => a.id)).toEqual([ownHit.id]);
@@ -882,4 +884,46 @@ export function registerSearchPlacesTests(opts: {
       await close();
     }
   }, 120_000);
+
+  testFn(`${name}: SR2 (E1) multi-word 1-edit name typos agree across direct and index roads`, async () => {
+    const { kernel, close } = await open();
+    try {
+      await seedKernel(kernel);
+      const users = (await kernel.byUrn("users"))!;
+      const alice = await kernel.create({ parent_id: users.id, doc: { name: "alice@e1p.test", type: "atom.user" } });
+      const team = await kernel.create({ parent_id: null, doc: { name: "TeamE1", type: "atom.folder" } });
+      await grantViewer(kernel, team, alice);
+      const hidden = await kernel.create({ parent_id: team.id, doc: { name: "HidE1", type: "atom.folder" } });
+      await makeClosed(kernel, hidden);
+
+      const hit1 = await kernel.create({ parent_id: team.id, doc: { name: "Harbor Schedule Guide", type: "atom" } });
+      const hit2 = await kernel.create({ parent_id: team.id, doc: { name: "Go Compression Spec", type: "atom" } });
+      const hit3 = await kernel.create({ parent_id: team.id, doc: { name: "Ops Playbook Guide", type: "atom" } });
+      await kernel.create({ parent_id: hidden.id, doc: { name: "Harbor Schedule Secret", type: "atom" } });
+
+      for (const [q, expectedId, pieces] of [
+        ["harbor scheudle", hit1.id, ["Harbor", "Schedule"]],
+        ["go compresion", hit2.id, ["Go", "Compression"]],
+        ["ops playbok guide", hit3.id, ["Ops", "Playbook", "Guide"]],
+      ] as const) {
+        const direct = await kernel.findAs(alice.id, "atom.get", q, 20);
+        const index = await withSearchBounds({ placesMost: 0 }, () => kernel.findAs(alice.id, "atom.get", q, 20));
+        expect([q, "direct", direct.atoms.map(a => a.id)]).toEqual([q, "direct", [expectedId]]);
+        expect([q, "index", index.atoms.map(a => a.id)]).toEqual([q, "index", [expectedId]]);
+        expect(direct.atoms[0]!.found).toBe("near");
+        expect(direct.atoms[0]!.matched.map(([s, e]) => direct.atoms[0]!.name.slice(s, e))).toEqual([...pieces]);
+        expect(index.atoms[0]!.matched).toEqual(direct.atoms[0]!.matched);
+      }
+
+      // 2 edits & 0-edit out-of-order rejected on both roads.
+      for (const q of ["harbr scheudle", "schedule harbor"]) {
+        const direct = await kernel.findAs(alice.id, "atom.get", q, 20);
+        const index = await withSearchBounds({ placesMost: 0 }, () => kernel.findAs(alice.id, "atom.get", q, 20));
+        expect(direct.atoms).toEqual([]);
+        expect(index.atoms).toEqual([]);
+      }
+    } finally {
+      await close();
+    }
+  }, 60_000);
 }
