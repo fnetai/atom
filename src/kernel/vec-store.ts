@@ -15,6 +15,9 @@ export const VEC_PG_SLICE_LIMIT = 5_000;
 /** SM9, SM12: maximum old-generation rows deleted per bounded background drain transaction. */
 export const VEC_DRAIN_LIMIT = 2_000;
 
+/** SM8b: maximum atoms scanned per bounded backfill queue-filling transaction. */
+export const VEC_BACKFILL_BATCH = 500;
+
 /** SM8b: default quiet time before a queued atom is claimed for embedding. */
 export const VEC_QUIET_MS = 5_000;
 
@@ -61,13 +64,13 @@ export interface VecModelState {
   readonly calibrated: boolean;
 }
 
-/** Snapshot of Format 19 `store['vec_*']` metadata. */
+/** Snapshot of Format 19 `store['vec_*']` metadata (`fillAfter === null` means finished; `""` means start from beginning). */
 export interface VecConfigState {
   readonly gen: number;
   readonly seq: number;
   readonly floor: number;
   readonly model: VecModelState | null;
-  readonly fillAfter: string;
+  readonly fillAfter: string | null;
 }
 
 /** Input row for `Kernel.vecWriteAtom` (derived from `cutPassages` + embedder output). */
@@ -87,6 +90,14 @@ export interface VecRowInput {
 export interface VecRowRecord extends VecRowInput {
   readonly atomId: Id;
   readonly gen: number;
+}
+
+/** Lean row returned from `vecReadSlice` for first load (SM10: omits hashes/offsets/path_key). */
+export interface VecLoadRow {
+  readonly atomId: Id;
+  readonly chunkNo: number;
+  readonly kind: PassageKind;
+  readonly vec: Uint8Array;
 }
 
 /** Persisted row returned from `vec_state` (`vecReadStateSince`). */
@@ -109,8 +120,8 @@ export interface VecQueueItem {
 export interface VecWriteAtomInput {
   readonly atomId: Id;
   readonly gen: number;
-  /** Optional `vec_queue` claim token; when provided, mismatched/missing queue rows discard the write cleanly. */
-  readonly token?: string | null;
+  /** Required `vec_queue` claim token so a backfill write can never clobber a newer fresh save. */
+  readonly token: string;
   readonly rows: readonly VecRowInput[];
 }
 
@@ -124,8 +135,15 @@ export type VecWriteAtomResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "off" | "gen_mismatch" | "stale_token" | "ineligible";
+      readonly reason: "off" | "gen_mismatch" | "stale_token" | "ineligible" | "dim_mismatch";
     };
+
+export interface VecBackfillResult {
+  readonly enqueued: number;
+  readonly scanned: number;
+  readonly done: boolean;
+  readonly cursor: string | null;
+}
 
 export interface VecSliceCursor {
   readonly atomId: Id;
@@ -133,7 +151,7 @@ export interface VecSliceCursor {
 }
 
 export interface VecSlicePage {
-  readonly rows: VecRowRecord[];
+  readonly rows: VecLoadRow[];
   readonly next: VecSliceCursor | null;
   readonly more: boolean;
 }
@@ -311,13 +329,15 @@ export function toUint8Copy(value: Uint8Array | ArrayBufferView): Uint8Array {
   return Uint8Array.from(view);
 }
 
-/** Normalizes `atom_vec` row replacement order: returns exact rows to delete and rows to insert. */
+/** Normalizes `atom_vec` row replacement order: returns exact rows to delete and rows to insert.
+ * SM6: offsets (`start_u16`, `end_u16`, `heading_u16`) are hints only and are intentionally NOT
+ * compared, so shifting earlier passages never rewrites unchanged rows.
+ */
 export function diffVecAtomRows(
   existing: readonly VecRowRecord[],
   next: readonly VecRowInput[],
   gen: number,
 ): { toDelete: VecRowRecord[]; toInsert: VecRowInput[] } {
-  // Match identical rows in the current gen (same chunk_no, kind, path_key, offsets, vec, hashes).
   const keptChunkNos = new Set<number>();
   const toDelete: VecRowRecord[] = [];
   const nextByChunk = new Map<number, VecRowInput>();
@@ -331,12 +351,8 @@ export function diffVecAtomRows(
       old.gen === gen &&
       old.kind === candidate.kind &&
       old.pathKey === candidate.pathKey &&
-      old.startU16 === candidate.startU16 &&
-      old.endU16 === candidate.endU16 &&
-      old.headingU16 === candidate.headingU16 &&
       bytesEqual(old.contentHash, candidate.contentHash) &&
-      bytesEqual(old.inputHash, candidate.inputHash) &&
-      bytesEqual(old.vec, candidate.vec);
+      bytesEqual(old.inputHash, candidate.inputHash);
     if (matches) {
       keptChunkNos.add(old.chunkNo);
     } else {
@@ -345,4 +361,24 @@ export function diffVecAtomRows(
   }
   const toInsert = next.filter(row => !keptChunkNos.has(row.chunkNo));
   return { toDelete, toInsert };
+}
+
+/** Shared raw database row shape for full `atom_vec` reads (`vecReadAtomRows` / diffing). */
+export interface RawVecRow {
+  atom_id: string;
+  chunk_no: number;
+  gen: number;
+  kind: PassageKind;
+  path_key: string;
+  start_u16: number;
+  end_u16: number;
+  heading_u16: number;
+  vec: Uint8Array;
+  content_hash: Uint8Array;
+  input_hash: Uint8Array;
+}
+
+/** Encodes bytes as lowercase hex for PostgreSQL `decode(..., 'hex')` in batched JSONB inserts. */
+export function bytesToHex(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex");
 }

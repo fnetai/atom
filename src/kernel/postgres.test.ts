@@ -4194,11 +4194,21 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const n2 = await k.create({ parent_id: f1.id, doc: { name: "N2", type: "note", text: "two" } });
         const sharedInput = hash32("pg-shared-input");
 
+        const putToken = async (atomId: string, token: string) => {
+          await raw`
+            INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
+            VALUES (${atomId}, ${Date.now()}, ${token}, 1, ${Date.now() + 60_000})
+            ON CONFLICT (atom_id) DO UPDATE SET token = EXCLUDED.token, retry_at = EXCLUDED.retry_at
+          `;
+          return token;
+        };
+
         // Same input_hash allowed across passage vs question; rejected within same kind.
         expect(
           await k.vecWriteAtom({
             atomId: n1.id,
             gen: g1,
+            token: await putToken(n1.id, "pg-t1"),
             rows: [
               { ...row(0, "p0", "passage"), inputHash: sharedInput },
               { ...row(1, "q1", "question"), inputHash: sharedInput },
@@ -4206,25 +4216,54 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           }),
         ).toEqual({ ok: true, seq: 1, written: 2, deleted: 0, rows: 2 });
 
-        // 1-line edit in 90-passage note writes 1 row.
+        // Item #9: wrong vec byte length rejected with dim_mismatch.
+        expect(
+          await k.vecWriteAtom({
+            atomId: n1.id,
+            gen: g1,
+            token: await putToken(n1.id, "pg-dim"),
+            rows: [{ ...row(0, "bad"), vec: vecBytes(4, 1) }],
+          }),
+        ).toEqual({ ok: false, reason: "dim_mismatch" });
+
+        // Item #4 & #5: 90-passage single multi-row INSERT; shifted offsets write only the 1 edited row.
         const rows90 = Array.from({ length: 90 }, (_, i) => row(i, `pg-${i}`));
-        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, rows: rows90 })).toEqual({ ok: true, seq: 2, written: 90, deleted: 0, rows: 90 });
-        const edited90 = rows90.map((r, i) => (i === 17 ? row(17, "pg-17-edit") : r));
-        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, rows: edited90 })).toEqual({ ok: true, seq: 3, written: 1, deleted: 1, rows: 90 });
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, token: await putToken(n2.id, "pg-t2"), rows: rows90 })).toEqual({ ok: true, seq: 2, written: 90, deleted: 0, rows: 90 });
+        const edited90 = rows90.map((r, i) =>
+          i === 0 ? row(0, "pg-0-edit") : { ...r, startU16: r.startU16 + 19, endU16: r.endU16 + 19, headingU16: 3 },
+        );
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, token: await putToken(n2.id, "pg-t3"), rows: edited90 })).toEqual({ ok: true, seq: 3, written: 1, deleted: 1, rows: 90 });
 
         // Same-tx delete-before-insert on cutter shift & gen bump.
         const shifted = [{ ...edited90[1]!, chunkNo: 0 }, { ...edited90[0]!, chunkNo: 1 }, ...edited90.slice(2)];
-        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, rows: shifted })).toEqual({ ok: true, seq: 4, written: 2, deleted: 2, rows: 90 });
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, token: await putToken(n2.id, "pg-t4"), rows: shifted })).toEqual({ ok: true, seq: 4, written: 2, deleted: 2, rows: 90 });
 
         // Move leaves vec_queue empty; rename enqueues.
-        await k.vecWriteAtom({ atomId: keep.id, gen: g1, rows: [row(0, "keep")] });
-        const claimedBefore = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
-        expect(claimedBefore.length).toBe(0);
+        await k.vecWriteAtom({ atomId: keep.id, gen: g1, token: await putToken(keep.id, "pg-tk"), rows: [row(0, "keep")] });
+        expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
         await k.move(keep.id, f2.id);
         expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
         await k.update(keep.id, { doc: { name: "KeepRenamed", type: "note", text: "alive" } });
         const afterRename = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
         expect(afterRename.map(q => q.atomId)).toEqual([keep.id]);
+
+        // Items #1-#3: queue-filling backfill leaves fresh save alone and deletes vec_fill_after when done.
+        expect((await k.vecMeta()).fillAfter).toBe("");
+        const bf = await k.vecAdvanceBackfill(500);
+        expect(bf.done).toBe(true);
+        expect((await k.vecMeta()).fillAfter).toBeNull();
+
+        // Item #7: EXPLAIN confirms `gen < current` uses `atom_vec_ix_gen`.
+        await raw`SET enable_seqscan = off`;
+        const explainRows = await raw<{ "QUERY PLAN": string }[]>`
+          EXPLAIN SELECT atom_id, chunk_no FROM atom_vec WHERE gen < ${g1 + 1} ORDER BY gen ASC, atom_id ASC, chunk_no ASC LIMIT 100
+        `;
+        await raw`SET enable_seqscan = on`;
+        expect(explainRows.map(r => r["QUERY PLAN"]).join(" ")).toContain("atom_vec_ix_gen");
+
+        // Item #8: lean vecReadSlice returns only { atomId, chunkNo, kind, vec }.
+        const s1 = await k.vecReadSlice(g1, null, 2);
+        expect(Object.keys(s1.rows[0]!).sort()).toEqual(["atomId", "chunkNo", "kind", "vec"]);
 
         // Subtree delete removes atom_vec + vec_queue and bumps vec_state (rows=0) in one CTE.
         const seqBefore = (await k.vecMeta()).seq;

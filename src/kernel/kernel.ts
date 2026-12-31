@@ -62,28 +62,34 @@ import {
 } from "./fold";
 
 import { sortKey } from "../shared/sort-key";
-import {
-  diffVecAtomRows,
-  parseVecCounter,
-  parseVecModelState,
-  serializeVecModelState,
-  toUint8Copy,
-  validateVecRowBatch,
-  VEC_CLAIM_LEASE_MS,
-  VEC_DRAIN_LIMIT,
-  VEC_QUIET_MS,
-  VEC_SQLITE_SLICE_LIMIT,
-  VEC_STORE_KEYS,
-  type VecConfigState,
-  type VecModelState,
-  type VecQueueItem,
-  type VecRowRecord,
-  type VecSliceCursor,
-  type VecSlicePage,
-  type VecStateRow,
-  type VecWriteAtomInput,
-  type VecWriteAtomResult,
+import type {
+  VecBackfillResult,
+  VecConfigState,
+  VecModelState,
+  VecQueueItem,
+  VecRowRecord,
+  VecSliceCursor,
+  VecSlicePage,
+  VecStateRow,
+  VecWriteAtomInput,
+  VecWriteAtomResult,
 } from "./vec-store";
+import {
+  vecAdvanceBackfillSqlite,
+  vecClaimQueueSqlite,
+  vecDrainOldGenSqlite,
+  vecDropSubtreeSqlite,
+  vecEnqueueManySqlite,
+  vecFailQueueSqlite,
+  vecMetaSqlite,
+  vecPruneFloorSqlite,
+  vecReadAtomRowsSqlite,
+  vecReadSliceSqlite,
+  vecReadStateSinceSqlite,
+  vecSetModelSqlite,
+  vecWriteAtomSqlite,
+  type SqliteVecHost,
+} from "./vec/store-sqlite";
 import {
   BIN_MAX_ATOMS,
   BIN_OWNER_MAX_BYTES,
@@ -595,8 +601,8 @@ export interface Kernel extends ReadTx, WriteTx {
   vecClaimQueue(options: { nowMs: number; quietMs?: number; leaseMs?: number; limit?: number }): Promise<VecQueueItem[]>;
   /** SM8b (Format 19): reschedules a claimed `vec_queue` row if its claim `token` still matches. */
   vecFailQueue(atomId: Id, token: string, nextRetryAtMs: number): Promise<boolean>;
-  /** SM8b (Format 19): advances bounded `store['vec_fill_after']` backfill cursor over indexed text-bearing atoms. */
-  vecNextFillBatch(afterId: string, limit: number): Promise<{ atomIds: Id[]; nextAfter: string | null }>;
+  /** SM8b (Format 19): fills `vec_queue` with up to `limit` (<= 500) unindexed atoms and advances `store['vec_fill_after']` atomically. */
+  vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
@@ -637,6 +643,8 @@ interface WriteState {
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
   bodyOps: Id[];
+  /** SM8b (Format 19): append-only log of atom ids to enqueue into `vec_queue` at commit (O(1) savepoint rollback). */
+  vecOps: Id[];
   /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
   sortingChecked: boolean;
 }
@@ -1579,509 +1587,81 @@ export class SqliteKernel implements Kernel {
     return this.#writeOp(undefined, () => this.#recordOpenedSync(entries));
   }
 
+  #vecHost(): SqliteVecHost {
+    return {
+      db: this.#db,
+      getAtom: id => this.#get.get(id),
+      indexed: (path, urn) => this.#indexed(path, urn),
+      searchPathsOf: typeName => this.#searchPathsOf(typeName),
+      newId,
+    };
+  }
+
   vecMeta(): Promise<VecConfigState> {
-    return this.#readOp(undefined, () => this.#vecMetaSync());
+    return this.#readOp(undefined, () => vecMetaSqlite(this.#vecHost()));
   }
 
   vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
-    return this.#writeOp(undefined, () => {
-      const prevGen = parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.gen));
-      const seq = parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.seq));
-      const nextGen = prevGen + 1;
-      this.#vecStoreSet(VEC_STORE_KEYS.gen, String(nextGen));
-      if (model === null) {
-        this.#vecStoreDel(VEC_STORE_KEYS.model);
-        this.#vecStoreDel(VEC_STORE_KEYS.fillAfter);
-        this.#db.query(`delete from vec_queue`).run();
-      } else {
-        const json = serializeVecModelState(model);
-        this.#vecStoreSet(VEC_STORE_KEYS.model, json);
-        this.#vecStoreSet(VEC_STORE_KEYS.fillAfter, "");
-      }
-      return { gen: nextGen, seq };
-    });
+    return this.#writeOp(undefined, () => vecSetModelSqlite(this.#vecHost(), model));
   }
 
   async vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult> {
     const atomId = text(input.atomId, "atom_id");
+    const token = text(input.token, "token");
     if (!Number.isInteger(input.gen) || input.gen < 0) {
       throw new AtomError("input.invalid", "gen must be a non-negative integer");
     }
-    validateVecRowBatch(input.rows);
-    return this.#writeOp(undefined, () => {
-      if (this.#vecStoreGet(VEC_STORE_KEYS.model) === null) {
-        return { ok: false, reason: "off" } as const;
-      }
-      const currentGen = parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.gen));
-      if (currentGen !== input.gen) {
-        return { ok: false, reason: "gen_mismatch" } as const;
-      }
-      if (input.token !== undefined && input.token !== null) {
-        const qRow = this.#db
-          .query<{ token: string }, [string]>(`select token from vec_queue where atom_id = ?1`)
-          .get(atomId);
-        if (!qRow || qRow.token !== input.token) {
-          return { ok: false, reason: "stale_token" } as const;
-        }
-      }
-      const atomRow = this.#get.get(atomId);
-      const eligible =
-        atomRow !== null &&
-        this.#indexed(atomRow.path, atomRow.urn) &&
-        (input.rows.length === 0 || this.#searchPathsOf(atomRow.type).length > 0);
-      if (!eligible) {
-        if (input.token !== undefined && input.token !== null) {
-          this.#db.query(`delete from vec_queue where atom_id = ?1 and token = ?2`).run(atomId, input.token);
-        }
-        return { ok: false, reason: "ineligible" } as const;
-      }
-
-      const existing = this.#vecReadAtomRowsForIdSync(atomId);
-      const { toDelete, toInsert } = diffVecAtomRows(existing, input.rows, input.gen);
-      const stateRow = this.#db
-        .query<{ seq: number; gen: number; rows: number }, [string]>(`select seq, gen, rows from vec_state where atom_id = ?1`)
-        .get(atomId);
-      const stateMatches = stateRow !== null && stateRow.gen === input.gen && stateRow.rows === input.rows.length;
-
-      let nextSeq: number | null = null;
-      if (toDelete.length > 0 || toInsert.length > 0 || !stateMatches) {
-        if (toDelete.length > 0) {
-          const del = this.#db.query<unknown, [string, number]>(`delete from atom_vec where atom_id = ?1 and chunk_no = ?2`);
-          for (const old of toDelete) del.run(atomId, old.chunkNo);
-        }
-        if (toInsert.length > 0) {
-          const ins = this.#db.query<
-            unknown,
-            [string, number, number, string, string, number, number, number, Uint8Array, Uint8Array, Uint8Array]
-          >(
-            `insert into atom_vec (atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash)
-             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-          );
-          for (const row of toInsert) {
-            ins.run(
-              atomId,
-              row.chunkNo,
-              input.gen,
-              row.kind,
-              row.pathKey,
-              row.startU16,
-              row.endU16,
-              row.headingU16,
-              row.vec,
-              row.contentHash,
-              row.inputHash,
-            );
-          }
-        }
-        nextSeq = this.#vecNextSeqSync();
-        this.#db
-          .query<unknown, [string, number, number, number]>(
-            `insert into vec_state (atom_id, seq, gen, rows) values (?1, ?2, ?3, ?4)
-             on conflict (atom_id) do update set seq = excluded.seq, gen = excluded.gen, rows = excluded.rows`,
-          )
-          .run(atomId, nextSeq, input.gen, input.rows.length);
-      }
-
-      if (input.token !== undefined && input.token !== null) {
-        this.#db.query(`delete from vec_queue where atom_id = ?1 and token = ?2`).run(atomId, input.token);
-      } else {
-        this.#db.query(`delete from vec_queue where atom_id = ?1`).run(atomId);
-      }
-      return {
-        ok: true,
-        seq: nextSeq,
-        written: toInsert.length,
-        deleted: toDelete.length,
-        rows: input.rows.length,
-      } as const;
-    });
+    return await this.#writeOp(undefined, () => vecWriteAtomSqlite(this.#vecHost(), { ...input, token }, atomId));
   }
 
-  vecReadSlice(gen: number, after: VecSliceCursor | null, limit = VEC_SQLITE_SLICE_LIMIT): Promise<VecSlicePage> {
+  vecReadSlice(gen: number, after: VecSliceCursor | null, limit?: number): Promise<VecSlicePage> {
     if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
-    const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_SQLITE_SLICE_LIMIT);
-    return this.#readOp(undefined, () => {
-      type RawVecRow = {
-        atom_id: string;
-        chunk_no: number;
-        gen: number;
-        kind: "passage" | "question";
-        path_key: string;
-        start_u16: number;
-        end_u16: number;
-        heading_u16: number;
-        vec: Uint8Array;
-        content_hash: Uint8Array;
-        input_hash: Uint8Array;
-      };
-      const rows =
-        after === null
-          ? this.#db
-              .query<RawVecRow, [number, number]>(
-                `select atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash
-                 from atom_vec
-                 where gen = ?1
-                 order by atom_id asc, chunk_no asc
-                 limit ?2`,
-              )
-              .all(gen, cap + 1)
-          : this.#db
-              .query<RawVecRow, [number, string, number, number]>(
-                `select atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash
-                 from atom_vec
-                 where gen = ?1 and (atom_id > ?2 or (atom_id = ?2 and chunk_no > ?3))
-                 order by atom_id asc, chunk_no asc
-                 limit ?4`,
-              )
-              .all(gen, text(after.atomId, "atom_id"), after.chunkNo, cap + 1);
-      const more = rows.length > cap;
-      const slice = more ? rows.slice(0, cap) : rows;
-      const out: VecRowRecord[] = slice.map(r => ({
-        atomId: r.atom_id,
-        chunkNo: r.chunk_no,
-        gen: r.gen,
-        kind: r.kind,
-        pathKey: r.path_key,
-        startU16: r.start_u16,
-        endU16: r.end_u16,
-        headingU16: r.heading_u16,
-        vec: toUint8Copy(r.vec),
-        contentHash: toUint8Copy(r.content_hash),
-        inputHash: toUint8Copy(r.input_hash),
-      }));
-      const last = out.at(-1);
-      return {
-        rows: out,
-        next: more && last !== undefined ? { atomId: last.atomId, chunkNo: last.chunkNo } : null,
-        more,
-      };
-    });
+    const cursor = after === null ? null : { atomId: text(after.atomId, "atom_id"), chunkNo: after.chunkNo };
+    return this.#readOp(undefined, () => vecReadSliceSqlite(this.#vecHost(), gen, cursor, limit));
   }
 
   vecReadStateSince(afterSeq: number, limit: number): Promise<VecStateRow[]> {
-    const start = Math.max(0, Math.floor(afterSeq));
-    const cap = Math.max(1, Math.floor(limit));
-    return this.#readOp(undefined, () =>
-      this.#db
-        .query<{ atom_id: string; seq: number; gen: number; rows: number }, [number, number]>(
-          `select atom_id, seq, gen, rows from vec_state where seq > ?1 order by seq asc limit ?2`,
-        )
-        .all(start, cap)
-        .map(r => ({ atomId: r.atom_id, seq: r.seq, gen: r.gen, rows: r.rows })),
-    );
+    return this.#readOp(undefined, () => vecReadStateSinceSqlite(this.#vecHost(), afterSeq, limit));
   }
 
   vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>> {
     if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
     if (atomIds.length === 0) return Promise.resolve(new Map());
-    const clean = [...new Set(atomIds.map(id => text(id, "atom_id")))];
-    return this.#readOp(undefined, () => {
-      type RawVecRow = {
-        atom_id: string;
-        chunk_no: number;
-        gen: number;
-        kind: "passage" | "question";
-        path_key: string;
-        start_u16: number;
-        end_u16: number;
-        heading_u16: number;
-        vec: Uint8Array;
-        content_hash: Uint8Array;
-        input_hash: Uint8Array;
-      };
-      const out = new Map<Id, VecRowRecord[]>();
-      const rows = this.#db
-        .query<RawVecRow, [number, string]>(
-          `select atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash
-           from atom_vec
-           where gen = ?1 and atom_id in (select value from json_each(?2))
-           order by atom_id asc, chunk_no asc`,
-        )
-        .all(gen, JSON.stringify(clean));
-      for (const r of rows) {
-        let list = out.get(r.atom_id);
-        if (list === undefined) {
-          list = [];
-          out.set(r.atom_id, list);
-        }
-        list.push({
-          atomId: r.atom_id,
-          chunkNo: r.chunk_no,
-          gen: r.gen,
-          kind: r.kind,
-          pathKey: r.path_key,
-          startU16: r.start_u16,
-          endU16: r.end_u16,
-          headingU16: r.heading_u16,
-          vec: toUint8Copy(r.vec),
-          contentHash: toUint8Copy(r.content_hash),
-          inputHash: toUint8Copy(r.input_hash),
-        });
-      }
-      return out;
-    });
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, () => vecReadAtomRowsSqlite(this.#vecHost(), clean, gen));
   }
 
-  vecDrainOldGen(currentGen: number, limit = VEC_DRAIN_LIMIT): Promise<{ deleted: number; more: boolean }> {
+  vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }> {
     if (!Number.isInteger(currentGen) || currentGen < 0) {
       throw new AtomError("input.invalid", "currentGen must be a non-negative integer");
     }
-    const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);
-    return this.#writeOp(undefined, () => {
-      const targets = this.#db
-        .query<{ atom_id: string; chunk_no: number }, [number, number]>(
-          `select atom_id, chunk_no from atom_vec where gen <> ?1 order by gen asc, atom_id asc, chunk_no asc limit ?2`,
-        )
-        .all(currentGen, cap + 1);
-      const more = targets.length > cap;
-      const batch = more ? targets.slice(0, cap) : targets;
-      if (batch.length > 0) {
-        const del = this.#db.query<unknown, [string, number]>(`delete from atom_vec where atom_id = ?1 and chunk_no = ?2`);
-        for (const t of batch) del.run(t.atom_id, t.chunk_no);
-      }
-      return { deleted: batch.length, more };
-    });
+    return this.#writeOp(undefined, () => vecDrainOldGenSqlite(this.#vecHost(), currentGen, limit));
   }
 
-  vecPruneFloor(maxSeq: number, limit = VEC_DRAIN_LIMIT): Promise<{ pruned: number; floor: number }> {
-    const upper = Math.max(0, Math.floor(maxSeq));
-    const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);
-    return this.#writeOp(undefined, () => {
-      const oldFloor = parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.floor));
-      const rows = this.#db
-        .query<{ atom_id: string; seq: number }, [number, number]>(
-          `select atom_id, seq from vec_state where rows = 0 and seq <= ?1 order by seq asc limit ?2`,
-        )
-        .all(upper, cap + 1);
-      const hasMore = rows.length > cap;
-      const batch = hasMore ? rows.slice(0, cap) : rows;
-      if (batch.length > 0) {
-        const del = this.#db.query<unknown, [string]>(`delete from vec_state where atom_id = ?1 and rows = 0`);
-        for (const r of batch) del.run(r.atom_id);
-      }
-      const nextFloor = hasMore
-        ? Math.max(oldFloor, batch.at(-1)!.seq)
-        : Math.max(oldFloor, upper);
-      if (nextFloor > oldFloor) {
-        this.#vecStoreSet(VEC_STORE_KEYS.floor, String(nextFloor));
-      }
-      return { pruned: batch.length, floor: nextFloor };
-    });
+  vecPruneFloor(maxSeq: number, limit?: number): Promise<{ pruned: number; floor: number }> {
+    return this.#writeOp(undefined, () => vecPruneFloorSqlite(this.#vecHost(), maxSeq, limit));
   }
 
   vecClaimQueue(options: { nowMs: number; quietMs?: number; leaseMs?: number; limit?: number }): Promise<VecQueueItem[]> {
-    const nowMs = Math.floor(options.nowMs);
-    const quietMs = Math.max(0, Math.floor(options.quietMs ?? VEC_QUIET_MS));
-    const leaseMs = Math.max(1, Math.floor(options.leaseMs ?? VEC_CLAIM_LEASE_MS));
-    const cap = Math.min(Math.max(1, Math.floor(options.limit ?? 32)), VEC_DRAIN_LIMIT);
-    const quietBefore = nowMs - quietMs;
-    const retryAt = nowMs + leaseMs;
-    return this.#writeOp(undefined, () => {
-      const rows = this.#db
-        .query<{ atom_id: string; updated_at: number; token: string; attempts: number }, [number, number, number]>(
-          `select atom_id, updated_at, token, attempts
-           from vec_queue
-           where updated_at <= ?1 and retry_at <= ?2
-           order by updated_at desc, atom_id asc
-           limit ?3`,
-        )
-        .all(quietBefore, nowMs, cap);
-      if (rows.length === 0) return [];
-      const claim = this.#db.query<unknown, [number, string]>(
-        `update vec_queue set retry_at = ?1, attempts = attempts + 1 where atom_id = ?2`,
-      );
-      const out: VecQueueItem[] = [];
-      for (const r of rows) {
-        claim.run(retryAt, r.atom_id);
-        out.push({
-          atomId: r.atom_id,
-          updatedAt: r.updated_at,
-          token: r.token,
-          attempts: r.attempts + 1,
-          retryAt,
-        });
-      }
-      return out;
-    });
+    return this.#writeOp(undefined, () => vecClaimQueueSqlite(this.#vecHost(), options));
   }
 
   vecFailQueue(atomId: Id, token: string, nextRetryAtMs: number): Promise<boolean> {
     const aid = text(atomId, "atom_id");
     const tok = text(token, "token");
-    const retry = Math.max(0, Math.floor(nextRetryAtMs));
-    return this.#writeOp(undefined, () => {
-      const res = this.#db
-        .query<unknown, [number, string, string]>(`update vec_queue set retry_at = ?1 where atom_id = ?2 and token = ?3`)
-        .run(retry, aid, tok);
-      return res.changes > 0;
-    });
+    return this.#writeOp(undefined, () => vecFailQueueSqlite(this.#vecHost(), aid, tok, nextRetryAtMs));
   }
 
-  vecNextFillBatch(afterId: string, limit: number): Promise<{ atomIds: Id[]; nextAfter: string | null }> {
-    const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);
-    return this.#writeOp(undefined, () => {
-      const rows = this.#db
-        .query<{ id: string; path: string; type: string; urn: string | null }, [string, number]>(
-          `select id, path, type, urn from atom where id > ?1 order by id asc limit ?2`,
-        )
-        .all(afterId, cap);
-      if (rows.length === 0) {
-        this.#vecStoreSet(VEC_STORE_KEYS.fillAfter, "");
-        return { atomIds: [], nextAfter: null };
-      }
-      const atomIds: Id[] = [];
-      for (const r of rows) {
-        if (this.#indexed(r.path, r.urn) && this.#searchPathsOf(r.type).length > 0) {
-          atomIds.push(r.id);
-        }
-      }
-      const nextAfter = rows.length < cap ? null : rows.at(-1)!.id;
-      this.#vecStoreSet(VEC_STORE_KEYS.fillAfter, nextAfter ?? "");
-      return { atomIds, nextAfter };
-    });
+  vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult> {
+    return this.#writeOp(undefined, () => vecAdvanceBackfillSqlite(this.#vecHost(), limit));
   }
 
-  #vecStoreGet(name: string): string | null {
-    const row = this.#db.query<{ value: string }, [string]>(`select value from store where name = ?1`).get(name);
-    return row ? row.value : null;
+  #vecEnqueueSync(ws: WriteState, atomId: Id): void {
+    ws.vecOps.push(atomId);
   }
 
-  #vecStoreSet(name: string, value: string): void {
-    this.#db
-      .query<unknown, [string, string]>(
-        `insert into store (name, value) values (?1, ?2) on conflict (name) do update set value = excluded.value`,
-      )
-      .run(name, value);
-  }
-
-  #vecStoreDel(name: string): void {
-    this.#db.query<unknown, [string]>(`delete from store where name = ?1`).run(name);
-  }
-
-  #vecMetaSync(): VecConfigState {
-    return {
-      gen: parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.gen)),
-      seq: parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.seq)),
-      floor: parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.floor)),
-      model: parseVecModelState(this.#vecStoreGet(VEC_STORE_KEYS.model)),
-      fillAfter: this.#vecStoreGet(VEC_STORE_KEYS.fillAfter) ?? "",
-    };
-  }
-
-  #vecNextSeqSync(): number {
-    const cur = parseVecCounter(this.#vecStoreGet(VEC_STORE_KEYS.seq));
-    const maxRow = this.#db.query<{ n: number | null }, []>(`select max(seq) as n from vec_state`).get();
-    const next = Math.max(cur, maxRow?.n ?? 0) + 1;
-    this.#vecStoreSet(VEC_STORE_KEYS.seq, String(next));
-    return next;
-  }
-
-  #vecReadAtomRowsForIdSync(atomId: Id): VecRowRecord[] {
-    type RawVecRow = {
-      atom_id: string;
-      chunk_no: number;
-      gen: number;
-      kind: "passage" | "question";
-      path_key: string;
-      start_u16: number;
-      end_u16: number;
-      heading_u16: number;
-      vec: Uint8Array;
-      content_hash: Uint8Array;
-      input_hash: Uint8Array;
-    };
-    return this.#db
-      .query<RawVecRow, [string]>(
-        `select atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash
-         from atom_vec where atom_id = ?1 order by chunk_no asc`,
-      )
-      .all(atomId)
-      .map(r => ({
-        atomId: r.atom_id,
-        chunkNo: r.chunk_no,
-        gen: r.gen,
-        kind: r.kind,
-        pathKey: r.path_key,
-        startU16: r.start_u16,
-        endU16: r.end_u16,
-        headingU16: r.heading_u16,
-        vec: toUint8Copy(r.vec),
-        contentHash: toUint8Copy(r.content_hash),
-        inputHash: toUint8Copy(r.input_hash),
-      }));
-  }
-
-  /** SM8b: single-statement enqueue gated on `store['vec_model']` inside the active write transaction. */
-  #vecEnqueueSync(atomId: Id): void {
-    this.#db
-      .query<unknown, [string, number, string]>(
-        `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
-         select ?1, ?2, ?3, 0, 0
-         where exists (select 1 from store where name = 'vec_model')
-         on conflict (atom_id) do update set
-           updated_at = excluded.updated_at,
-           token = excluded.token,
-           attempts = 0,
-           retry_at = 0`,
-      )
-      .run(atomId, Date.now(), newId());
-  }
-
-  /**
-   * SM7, SM10: deletes `vec_queue` + `atom_vec` for a removed or newly kept-out subtree and bumps
-   * `vec_state` (`rows = 0`) with monotonic `vec_seq` via `row_number()` in one SQL statement.
-   */
   #vecDropSubtreeSync(rootPath: string, lower: string, upper: string): void {
-    const genRaw = this.#vecStoreGet(VEC_STORE_KEYS.gen);
-    if (genRaw === null) return;
-    const gen = parseVecCounter(genRaw);
-    this.#db
-      .query<unknown, [string, string, string]>(
-        `delete from vec_queue where atom_id in (select id from atom where path = ?1 or (path >= ?2 and path < ?3))`,
-      )
-      .run(rootPath, lower, upper);
-    const bumped = this.#db
-      .query<unknown, [string, string, string, number]>(
-        `with
-           base(seq) as (
-             select max(
-               coalesce((select cast(value as integer) from store where name = 'vec_seq'), 0),
-               coalesce((select max(seq) from vec_state), 0)
-             )
-           ),
-           affected(id, rn) as (
-             select id, row_number() over (order by id)
-             from (
-               select distinct a.id
-               from atom a
-               where (a.path = ?1 or (a.path >= ?2 and a.path < ?3))
-                 and (
-                   exists (select 1 from atom_vec v where v.atom_id = a.id)
-                   or exists (select 1 from vec_state s where s.atom_id = a.id and s.rows > 0)
-                 )
-             )
-           )
-         insert into vec_state (atom_id, seq, gen, rows)
-         select affected.id, base.seq + affected.rn, ?4, 0
-         from affected, base
-         where true
-         on conflict (atom_id) do update set
-           seq = excluded.seq,
-           gen = excluded.gen,
-           rows = 0`,
-      )
-      .run(rootPath, lower, upper, gen);
-    if (bumped.changes > 0) {
-      const maxRow = this.#db.query<{ n: number | null }, []>(`select max(seq) as n from vec_state`).get();
-      if (maxRow?.n !== null && maxRow?.n !== undefined) {
-        this.#vecStoreSet(VEC_STORE_KEYS.seq, String(maxRow.n));
-      }
-    }
-    this.#db
-      .query<unknown, [string, string, string]>(
-        `delete from atom_vec where atom_id in (select id from atom where path = ?1 or (path >= ?2 and path < ?3))`,
-      )
-      .run(rootPath, lower, upper);
+    vecDropSubtreeSqlite(this.#vecHost(), rootPath, lower, upper);
   }
 
   async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
@@ -2408,7 +1988,7 @@ export class SqliteKernel implements Kernel {
     this.#writeAtomRow(ws, { kind: "insert", row });
     if (this.#indexed(row.path, urn)) {
       this.#index(ws, id, row.name);
-      if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(id);
+      if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(ws, id);
     }
     if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
     this.#changed(ws, "created", row, maker);
@@ -2583,7 +2163,7 @@ export class SqliteKernel implements Kernel {
           )
           .all(row.path, under, over);
         for (const s of subTypes) {
-          if (this.#indexed(s.path, s.urn) && this.#searchPathsOf(s.type).length > 0) this.#vecEnqueueSync(s.id);
+          if (this.#indexed(s.path, s.urn) && this.#searchPathsOf(s.type).length > 0) this.#vecEnqueueSync(ws, s.id);
         }
       }
       isIndexedNow = this.#indexed(row.path, urn);
@@ -2601,7 +2181,7 @@ export class SqliteKernel implements Kernel {
         (renamed || !docUnchanged || typeChanged || !wasIndexed) &&
         (this.#searchPathsOf(updated.type).length > 0 || this.#searchPathsOf(row.type).length > 0)
       ) {
-        this.#vecEnqueueSync(id);
+        this.#vecEnqueueSync(ws, id);
       }
     }
     if (wasIndexed && !isIndexedNow) {
@@ -3999,7 +3579,7 @@ export class SqliteKernel implements Kernel {
       this.#writeAtomRow(ws, { kind: "insert", row });
       if (this.#indexed(row.path, row.urn)) {
         this.#index(ws, row.id, row.name);
-        if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(row.id);
+        if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(ws, row.id);
       }
       if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
       if (a.id === input.rootId) rootRow = row;
@@ -5249,6 +4829,7 @@ export class SqliteKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
+    const savedVecLen = ws.vecOps.length;
     const savedSortingChecked = ws.sortingChecked;
     let saved = false;
     try {
@@ -5262,6 +4843,7 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
+      ws.vecOps.length = savedVecLen;
       ws.sortingChecked = savedSortingChecked;
       if (saved && this.#db.inTransaction) {
         try {
@@ -5279,7 +4861,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -5290,6 +4872,7 @@ export class SqliteKernel implements Kernel {
       const result = fn(ws);
       this.#writeTexts(ws);
       this.#writeBodyTexts(ws);
+      if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
       this.#commit.run();
       committed = true;
       return result;
@@ -5319,7 +4902,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -5330,6 +4913,7 @@ export class SqliteKernel implements Kernel {
       const result = fn(ws);
       this.#writeTexts(ws);
       this.#writeBodyTexts(ws);
+      if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
       this.#commit.run();
       committed = true;
       return result;
@@ -5486,6 +5070,7 @@ export class SqliteKernel implements Kernel {
       let savedTypesTouched = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
+      let savedVecLen = 0;
       let savedSortingChecked = false;
       let sp = "";
       let saved = false;
@@ -5509,6 +5094,7 @@ export class SqliteKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
+        savedVecLen = ws.vecOps.length;
         savedSortingChecked = ws.sortingChecked;
         sp = `sp_${++this.#spSeq}`;
         try {
@@ -5536,6 +5122,7 @@ export class SqliteKernel implements Kernel {
           ws.typesTouched = savedTypesTouched;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
+          ws.vecOps.length = savedVecLen;
           ws.sortingChecked = savedSortingChecked;
           if (saved && this.#db.inTransaction) {
             try {
@@ -5571,7 +5158,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5606,6 +5193,7 @@ export class SqliteKernel implements Kernel {
       try {
         this.#writeTexts(ws);
         this.#writeBodyTexts(ws);
+        if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
         this.#commit.run();
       } catch (error) {
         throw nameOf(error);
