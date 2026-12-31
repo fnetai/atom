@@ -68,6 +68,7 @@ export interface JunitFailureEntry {
 export interface UnsteadyTestEntry {
   file: string;
   tests: string[];
+  error?: string;
   format?: number;
 }
 
@@ -493,7 +494,7 @@ export function parseBunTestOutput(output: string): {
   let currentFile: string | null = null;
   for (const rawLine of clean.split("\n")) {
     const line = rawLine.trim();
-    const header = /^([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
+    const header = /^(?:::group::)?([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
     if (header) {
       currentFile = header[1]!;
       if (!byFile.has(currentFile)) byFile.set(currentFile, { ms: 0, tests: 0 });
@@ -541,7 +542,7 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
     if (!line) continue;
     // Bun repeats failing tests at the end under `N tests failed:`; stop before that summary section.
     if (/^\d+\s+tests?\s+failed:$/.test(line)) break;
-    const header = /^([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
+    const header = /^(?:::group::)?([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
     if (header) {
       currentFile = header[1]!;
       pendingError = null;
@@ -549,6 +550,7 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
       lastFailed = null;
       continue;
     }
+    if (/^::(?:endgroup::|group::|error(?:\s|::)|warning(?:\s|::)|notice(?:\s|::))/.test(line)) continue;
     const passLine = /^(?:\(pass\)|✓)\s+.*\[(\d+(?:\.\d+)?)ms\]$/.exec(line);
     if (passLine || /^\(skip\)\s+/.test(line)) {
       pendingError = null;
@@ -962,19 +964,42 @@ export function canRetryFailedUnit(
 }
 
 function sanitizeLabel(text: string, maxLen: number): string {
-  const cleaned = text.replace(/[\x00-\x1f\x7f`@<>]/g, " ").replace(/\s+/g, " ").trim();
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+  const cleaned = text
+    .toWellFormed()
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff`@<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = [...cleaned];
+  return chars.length > maxLen ? `${chars.slice(0, maxLen - 1).join("")}…` : cleaned;
+}
+
+/**
+ * Picks the first real error line for a failing file from `parseFailedTests` output (skipping empty
+ * entries and `"(no error line captured)"`). Note that `parseFailedTests` may fall back to a plain
+ * output line before `(fail)` when no explicit error line matched.
+ */
+export function firstErrorOf(failedTests: readonly FailedTestEntry[], relFile?: string): string | undefined {
+  const hit = failedTests.find(t => {
+    if (!t.error || t.error === "(no error line captured)") return false;
+    if (relFile === undefined) return true;
+    return t.file.replaceAll("\\", "/") === relFile;
+  });
+  return hit?.error;
 }
 
 /** Keeps an unsteady-test report bounded and free of control characters before writing to JSON/issues. */
 export function sanitizeUnsteadyReport(report: UnsteadyReport): UnsteadyReport {
   return {
     os: report.os,
-    entries: report.entries.slice(0, MAX_UNSTEADY_RETRY_FILES).map(entry => ({
-      file: sanitizeLabel(entry.file, 200),
-      tests: [...new Set(entry.tests.map(t => sanitizeLabel(t, 200)).filter(Boolean))].slice(0, 20),
-      ...(entry.format !== undefined ? { format: entry.format } : {}),
-    })),
+    entries: report.entries.slice(0, MAX_UNSTEADY_RETRY_FILES).map(entry => {
+      const error = typeof entry.error === "string" ? sanitizeLabel(entry.error, 200) : "";
+      return {
+        file: sanitizeLabel(entry.file, 200),
+        tests: [...new Set(entry.tests.map(t => sanitizeLabel(t, 200)).filter(Boolean))].slice(0, 20),
+        ...(error ? { error } : {}),
+        ...(entry.format !== undefined ? { format: entry.format } : {}),
+      };
+    }),
   };
 }
 

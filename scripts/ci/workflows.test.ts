@@ -299,12 +299,42 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       return new TextDecoder().decode(res.stdout).trim();
     };
 
-    // Valid report with format number.
+    // Valid report with format number and first error line.
     const good = runJq({
       os: "macos-26",
-      entries: [{ file: "src/kernel/kernel.test.ts", format: 12, tests: ["handles upgrade"] }],
+      entries: [{ file: "src/kernel/kernel.test.ts", format: 12, tests: ["handles upgrade"], error: "Expected: true" }],
     });
-    expect(good).toBe("- macos-26 — src/kernel/kernel.test.ts (format 12): handles upgrade");
+    expect(good).toBe("- macos-26 — src/kernel/kernel.test.ts (format 12): handles upgrade — Expected: true");
+
+    // Hostile/oversized error is cleaned through clean(200) and capped at 200 code points (incl. C1/bidi/zero-width and emoji boundary).
+    const emojiEdge = `${"a".repeat(198)}😀…`;
+    const hostileErr = runJq({
+      os: "linux",
+      entries: [
+        {
+          file: "src/a.test.ts",
+          tests: ["t1"],
+          error: `err\`\n@org <tag>\x07\u009b\u202e\u2066\u200b\ufeff ${"x".repeat(260)}`,
+        },
+        { file: "src/b.test.ts", tests: ["t2"], error: emojiEdge },
+        { file: "src/c.test.ts", tests: ["t3"], error: 123 },
+        { file: "src/d.test.ts", tests: ["t4"], error: "  \n\t  " },
+      ],
+    });
+    const errLines = hostileErr.split("\n");
+    expect(errLines).toHaveLength(3);
+    expect(errLines[0]).toBe(`- linux — src/a.test.ts: t1 — ${`err org tag ${"x".repeat(260)}`.slice(0, 200)}`);
+    expect(errLines[0]).not.toContain("`");
+    expect(errLines[0]).not.toContain("@");
+    expect(errLines[0]).not.toContain("<");
+    expect(errLines[0]).not.toContain(">");
+    expect(errLines[0]).not.toContain("\u009b");
+    expect(errLines[0]).not.toContain("\u202e");
+    expect(errLines[0]).not.toContain("\u2066");
+    expect(errLines[0]).not.toContain("\u200b");
+    expect(errLines[0]).not.toContain("\ufeff");
+    expect(errLines[1]).toBe(`- linux — src/b.test.ts: t2 — ${emojiEdge}`);
+    expect(errLines[2]).toBe("- linux — src/c.test.ts: t3");
 
     // Wrong os -> rejected completely.
     expect(runJq({ os: "evil-os", entries: [{ file: "src/a.test.ts", tests: ["t"] }] })).toBe("");

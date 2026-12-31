@@ -17,6 +17,7 @@ import { discoverFormats } from "../ci/tier";
 import { assembleMacBundle, compileNotifyHelperCached } from "../release/build-macos-bundle";
 import {
   canRetryFailedUnit,
+  firstErrorOf,
   formatDuration,
   hasUnhandledErrorSummary,
   JSON_BEGIN,
@@ -576,8 +577,8 @@ async function main(): Promise<void> {
   const failedKernelLegs = kernelLegOutputs.filter(item => item.res.code !== 0);
   if (retryUnsteady && (failedSuiteShards.length > 0 || failedKernelLegs.length > 0)) {
     type RetryItem =
-      | { kind: "suite"; file: string; tests: string[] }
-      | { kind: "kernel"; leg: { kind: "fresh" } | { kind: "format"; format: number }; file: string; tests: string[] };
+      | { kind: "suite"; file: string; tests: string[]; error?: string }
+      | { kind: "kernel"; leg: { kind: "fresh" } | { kind: "format"; format: number }; file: string; tests: string[]; error?: string };
 
     let eligible = true;
     const retryMap = new Map<string, RetryItem>();
@@ -601,8 +602,13 @@ async function main(): Promise<void> {
         const existing = retryMap.get(key);
         if (existing) {
           if (!existing.tests.includes(f.title)) existing.tests.push(f.title);
+          if (!existing.error) {
+            const err = firstErrorOf(item.failedTests, f.file);
+            if (err) existing.error = err;
+          }
         } else {
-          retryMap.set(key, { kind: "suite", file: f.file, tests: [f.title] });
+          const err = firstErrorOf(item.failedTests, f.file);
+          retryMap.set(key, { kind: "suite", file: f.file, tests: [f.title], ...(err ? { error: err } : {}) });
         }
       }
     }
@@ -623,11 +629,13 @@ async function main(): Promise<void> {
           break;
         }
         const key = item.leg.kind === "fresh" ? "kernel:fresh" : `kernel:format-${item.leg.format}`;
+        const err = firstErrorOf(item.failedTests, "src/kernel/kernel.test.ts") ?? firstErrorOf(item.failedTests);
         retryMap.set(key, {
           kind: "kernel",
           leg: item.leg,
           file: "src/kernel/kernel.test.ts",
           tests: [...new Set(check.failed.map(f => f.title))],
+          ...(err ? { error: err } : {}),
         });
       }
     }
@@ -675,6 +683,7 @@ async function main(): Promise<void> {
             unsteadyEntries.push({
               file: item.file,
               tests: [...item.tests].sort(),
+              ...(item.error ? { error: item.error } : {}),
               ...(isKernel && item.leg.kind === "format" ? { format: item.leg.format } : {}),
             });
           } else {
