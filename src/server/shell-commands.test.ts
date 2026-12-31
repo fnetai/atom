@@ -1283,4 +1283,45 @@ describe.skipIf(chrome === null)("SC7 commands in Search in Chrome", () => {
       await p.close();
     }
   }, 90_000);
+
+  test("SC7: opening Search on phone while folder is still loading populates folder commands once loaded", async () => {
+    const p = await openChrome(chrome!, { finePointer: false });
+    try {
+      await signInAs(p, adaToken);
+      await p.go(`${origin}/`);
+      await resize(p, { width: 390, height: 844, mobile: true }, shellReady(844));
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const orig = window.fetch.bind(window);
+          const pending = [];
+          window.__folderHeld = 0;
+          window.__holdFolder = ${JSON.stringify(ids.thoughts)};
+          window.__releaseFolder = () => {
+            window.__holdFolder = null;
+            while (pending.length > 0) pending.shift()();
+          };
+          window.fetch = (...args) => {
+            const url = String(args[0]?.url ?? args[0]);
+            if (window.__holdFolder && url.includes("/api/v1/atoms/" + window.__holdFolder)) {
+              window.__folderHeld++;
+              return new Promise(resolve => pending.push(() => resolve(orig(...args))));
+            }
+            return orig(...args);
+          };
+        })()`,
+      });
+      await p.go(`${origin}/atoms/${ids.thoughts}`);
+      expect(await p.until(`window.__folderHeld >= 1 && document.querySelector('button[aria-label="Search"]') !== null`)).toBe(true);
+      await clickWhen(p, `document.querySelector('button[aria-label="Search"]')`);
+      expect(await p.until(`document.querySelector(".find-input") !== null`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll(".find-hint-touch button")].find(el => el.textContent?.trim() === "Commands")`)).toBe(true);
+      expect(await p.until(`document.querySelector(".find-input")?.value === ">"`)).toBe(true);
+      expect(await p.evaluate<boolean>(`document.getElementById("find-group-cmd-atom") === null`)).toBe(true);
+
+      await p.evaluate(`window.__releaseFolder()`);
+      expect(await p.until(`document.getElementById("find-group-cmd-atom") !== null`)).toBe(true);
+    } finally {
+      await p.close();
+    }
+  }, 90_000);
 });
