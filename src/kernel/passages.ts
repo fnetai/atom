@@ -305,12 +305,12 @@ function parseYamlListScalar(raw: string, steps: StepCounter): string {
     return raw.slice(s, e).trim();
   }
 
-  // Plain scalar: strip inline comment (` #...`) only when `#` is preceded by space/tab.
+  // Plain scalar: strip inline comment (`#...` at start or ` #...` preceded by space/tab).
   let i = s;
   let cutEnd = e;
   while (i < e) {
     steps.count++;
-    if (raw.charCodeAt(i) === 0x23 && i > s && isSpaceOrTab(raw.charCodeAt(i - 1))) {
+    if (raw.charCodeAt(i) === 0x23 && (i === s || isSpaceOrTab(raw.charCodeAt(i - 1)))) {
       cutEnd = i;
       break;
     }
@@ -972,6 +972,7 @@ export function cutPassagesCounted(
   for (const block of blocks) {
     // SM4: bullet lists of links alone make poor passages and are skipped; relations surface them.
     if (markdown && !block.isFence && block.listLike && block.listHasLink && !block.listHasProse) {
+      flushPassage();
       continue;
     }
 

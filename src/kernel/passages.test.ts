@@ -193,6 +193,7 @@ describe("cutPassages contract behavior (SM2c, SM4, SM6, SM7)", () => {
       "queries:",
       "  - first question",
       "  - second question",
+      "  - # comment-only item",
       "  - first question",
       "  - 'second question'",
       ...Array.from({ length: 30 }, (_, i) => `  - unique ${i}`),
@@ -261,6 +262,24 @@ describe("cutPassages contract behavior (SM2c, SM4, SM6, SM7)", () => {
     expect(cut.passages[0]!.text).toContain("First install");
     expect(cut.passages[1]!.heading).toBe("Astral");
     expect(cut.passages[1]!.text).toBe("- [[Link]] \u{20000}");
+
+    // A link-only bullet list sandwiched between two prose paragraphs must not be swallowed into a merged passage.
+    const sandwiched = [
+      "# Notes",
+      "",
+      "First paragraph.",
+      "",
+      "- [[Link One]]",
+      "- [[Link Two]]",
+      "",
+      "Second paragraph.",
+    ].join("\n");
+    const sandCut = cutPassages(sandwiched);
+    expect(sandCut.passages.map(p => p.text)).toEqual(["First paragraph.", "Second paragraph."]);
+    for (const p of sandCut.passages) {
+      expect(p.heading).toBe("Notes");
+      expect(sandCut.boundedText.slice(p.startU16, p.endU16)).toBe(p.text);
+    }
   });
 
   test("SM2c: packs consecutive paragraphs up to 1,500 cp, splits oversized blocks without splitting surrogates", () => {
@@ -319,6 +338,10 @@ describe("cutPassages contract behavior (SM2c, SM4, SM6, SM7)", () => {
     // Passage moved into closed YAML frontmatter is no longer a live passage and returns null.
     const inFrontmatter = `---\nqueries:\n  - ${body}\n---\n\n# Empty\n\nOther text.\n`;
     expect(verifyPassageAtOffset(inFrontmatter, v1.passages[0]!.startU16, v1.passages[0]!.endU16, v1.passages[0]!.contentHash)).toBeNull();
+
+    // Non-32-byte hashes are rejected immediately.
+    expect(verifyPassageInCut(dupCut, second.startU16, second.endU16, new Uint8Array(31))).toBeNull();
+    expect(verifyPassageInCut(dupCut, second.startU16, second.endU16, new Uint8Array(33))).toBeNull();
 
     // Edited body returns null (stale vector row must be dropped).
     const edited = `# New Title\n\nCompletely different passage body.\n`;
