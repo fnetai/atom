@@ -128,6 +128,7 @@ function captureWaitingBarHandoff(): void {
     waitingBarHandoff = { kind: "open-menu", label: openLabel, visit };
     return;
   }
+  if (pendingFocusViewBtn.value !== null) return;
   const active = document.activeElement;
   if (!(active instanceof HTMLElement) || active === document.body || active === document.documentElement) return;
   if (active === findViewTitle()) {
