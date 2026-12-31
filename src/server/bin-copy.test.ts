@@ -670,6 +670,8 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
         updated_by: env.aliceId,
         created_via: null,
         updated_via: null,
+        text_by: null,
+        text_via: null,
       }],
       grants: [],
       rootId: idTarget.body.id,
@@ -1135,6 +1137,8 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
           updated_by: env.aliceId,
           created_via: null,
           updated_via: null,
+          text_by: null,
+          text_via: null,
         };
       });
       await tx.insertBulkSubtree({ atoms: bulk, grants: [], rootId: bulk[0]!.id });
@@ -1176,6 +1180,8 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
             updated_by: bench.aliceId,
             created_via: null,
             updated_via: null,
+            text_by: null,
+            text_via: null,
           };
         });
         await tx.insertBulkSubtree({ atoms: bulk, grants: [], rootId: bulk[0]!.id });
@@ -1233,6 +1239,8 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
             updated_by: bench.aliceId,
             created_via: null,
             updated_via: null,
+            text_by: null,
+            text_via: null,
           };
         });
         await tx.insertBulkSubtree({ atoms: bulk, grants: [], rootId: bulk[0]!.id });
@@ -1386,6 +1394,8 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
           updated_by: r.updated_by,
           created_via: r.created_via,
           updated_via: r.updated_via,
+          text_by: r.text_by,
+          text_via: r.text_via,
         }],
         grants: [],
         rootId: r.id,
@@ -1901,4 +1911,83 @@ describe.skipIf(!PG_URL)("#297 Draft 6: PostgreSQL round-trip parity", () => {
       },
     };
   });
+});
+
+test("GR1–GR2 Format 17 server flow: text_by/text_via across agent write + owner rename, copy, Undo, and Restore (never exposed)", async () => {
+  const dbPath = join(tempRoot, "format17-text-by-server.sqlite");
+  const env = await makeServer({}, dbPath);
+  const { Database } = await import("bun:sqlite");
+  const readTextAuthors = (atomId: Id): { text_by: string | null; text_via: string | null } => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db.query("select text_by, text_via from atom where id = ?1").get(atomId) as { text_by: string | null; text_via: string | null };
+    } finally {
+      db.close(true);
+    }
+  };
+  const assertHidden = (obj: unknown) => {
+    const rec = obj as Record<string, unknown>;
+    expect("text_by" in rec).toBe(false);
+    expect("text_via" in rec).toBe(false);
+  };
+  try {
+    const { agentId, token } = await env.makeAgentAndKey(env.alice, ["atom.get", "atom.create", "atom.edit"]);
+    const created = await env.ask("POST", "/api/v1/atoms", {
+      token,
+      body: { parent_id: env.aliceDir, doc: { name: "AgentPlan", type: "atom", text: "draft v1" } },
+    });
+    expect(created.status).toBe(201);
+    assertHidden(created.body);
+    const noteId: Id = created.body.id;
+    expect(readTextAuthors(noteId)).toEqual({ text_by: env.aliceId, text_via: agentId });
+
+    // Owner renames the note without changing doc.text -> text_by AND text_via survive.
+    const renamed = await env.ask("PATCH", `/api/v1/atoms/${noteId}`, {
+      session: env.alice,
+      body: { doc: { name: "OwnerRenamedPlan", type: "atom", text: "draft v1" }, expecting: created.body.revision },
+    });
+    expect(renamed.status).toBe(200);
+    assertHidden(renamed.body);
+    expect(readTextAuthors(noteId)).toEqual({ text_by: env.aliceId, text_via: agentId });
+
+    // Copy assigns the copier (Bob) as text_by, text_via = null; copying a folder keeps both null.
+    await env.grantUser(env.aliceDir, env.bobId, env.viewerRole);
+    const copied = await env.ask("POST", `/api/v1/atoms/${noteId}/copy`, {
+      session: env.bob,
+      body: { parent_id: env.bobDir, name: "BobCopy" },
+    });
+    expect(copied.status).toBe(201);
+    assertHidden(copied.body);
+    expect(readTextAuthors(copied.body.id)).toEqual({ text_by: env.bobId, text_via: null });
+
+    const folder = await env.ask("POST", "/api/v1/atoms", {
+      session: env.alice,
+      body: { parent_id: env.aliceDir, doc: { name: "EmptyFolder", type: "atom.folder" } },
+    });
+    expect(folder.status).toBe(201);
+    const folderCopy = await env.ask("POST", `/api/v1/atoms/${folder.body.id}/copy`, {
+      session: env.bob,
+      body: { parent_id: env.bobDir, name: "EmptyFolderCopy" },
+    });
+    expect(folderCopy.status).toBe(201);
+    expect(readTextAuthors(folderCopy.body.id)).toEqual({ text_by: null, text_via: null });
+
+    // Delete to Bin -> Undo preserves text_by and text_via verbatim.
+    const del1 = await env.ask("DELETE", `/api/v1/atoms/${noteId}?bin=required`, { session: env.alice });
+    expect(del1.status).toBe(200);
+    const undone = await env.ask("POST", `/api/v1/bin/${del1.body.bin}/undo`, { session: env.alice });
+    expect(undone.status).toBe(200);
+    assertHidden(undone.body.atom);
+    expect(readTextAuthors(noteId)).toEqual({ text_by: env.aliceId, text_via: agentId });
+
+    // Delete to Bin -> Restore preserves text_by and text_via verbatim.
+    const del2 = await env.ask("DELETE", `/api/v1/atoms/${noteId}?bin=required`, { session: env.alice });
+    expect(del2.status).toBe(200);
+    const restored = await env.ask("POST", `/api/v1/me/bin/${del2.body.bin}/restore`, { session: env.alice });
+    expect(restored.status).toBe(200);
+    assertHidden(restored.body.atom);
+    expect(readTextAuthors(noteId)).toEqual({ text_by: env.aliceId, text_via: agentId });
+  } finally {
+    await env.atom.stop();
+  }
 });

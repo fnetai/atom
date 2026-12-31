@@ -731,6 +731,9 @@ function formatAtomLine(row: ExportRow): string {
     // AG12: the agent beside its owner, only where an agent wrote, so that what no agent wrote is written as before.
     (row.created_via == null ? "" : `,"created_via":${JSON.stringify(row.created_via)}`) +
     (row.updated_via == null ? "" : `,"updated_via":${JSON.stringify(row.updated_via)}`) +
+    // GR1 (Format 17): internal `text_by` (including `""` for system writer) and `text_via`, omitted when null.
+    (row.text_by == null ? "" : `,"text_by":${JSON.stringify(row.text_by)}`) +
+    (row.text_via == null ? "" : `,"text_via":${JSON.stringify(row.text_via)}`) +
     `}\n`
   );
 }
@@ -1133,6 +1136,13 @@ function validNullableTextField(v: unknown, label: string): string | null {
   return validTextField(v, label);
 }
 
+/** GR1 (Format 17): `text_by` accepts `null` (pre-17 or no text), `""` (system writer), or a non-empty valid user ID. */
+function validNullableTextByField(v: unknown, label: string): string | null {
+  if (v === null) return null;
+  if (v === "") return "";
+  return validTextField(v, label);
+}
+
 function parseHeaderLine(text: string): ParsedHeader {
   let obj: unknown;
   try {
@@ -1186,6 +1196,8 @@ interface ParsedAtomLine {
   updated_by: string | null;
   created_via: string | null;
   updated_via: string | null;
+  text_by: string | null;
+  text_via: string | null;
 }
 
 function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine {
@@ -1219,6 +1231,9 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
   // AG12: absent where no agent wrote it, and in an export written before agents.
   const created_via = obj.created_via === undefined ? null : validNullableTextField(obj.created_via, `atom ${id} created_via`);
   const updated_via = obj.updated_via === undefined ? null : validNullableTextField(obj.updated_via, `atom ${id} updated_via`);
+  // GR1 (Format 17): absent in exports written before format 17; `""` means written by the system.
+  const text_by = obj.text_by === undefined ? null : validNullableTextByField(obj.text_by, `atom ${id} text_by`);
+  const text_via = obj.text_via === undefined ? null : validNullableTextField(obj.text_via, `atom ${id} text_via`);
 
   return {
     id,
@@ -1237,6 +1252,8 @@ function parseAndValidateAtomLine(obj: Record<string, unknown>): ParsedAtomLine 
     updated_by,
     created_via,
     updated_via,
+    text_by,
+    text_via,
   };
 }
 
@@ -1604,6 +1621,8 @@ export async function importStore(opts: ImportCommandOptions): Promise<ImportRes
             updated_by: parsed.updated_by,
             created_via: parsed.created_via,
             updated_via: parsed.updated_via,
+            text_by: parsed.text_by,
+            text_via: parsed.text_via,
           };
         }
       }

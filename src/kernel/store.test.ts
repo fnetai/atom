@@ -489,11 +489,14 @@ describe("kernel: store", () => {
     // C9: beside the atoms, the record of what changed; and the little the store knows of itself;
     // SC12, SR1, SR2, SR5: name keys, deletion keys, full-text tables and per-type search fingerprints;
     // AG13: operational per-agent trail and approximate daily read counts (beside atoms, apart from `change`);
-    // #297 (Format 14): operational Bin (`bin`, `bin_atom`, `bin_grant`), `draft`, and `opened` tables.
+    // #297 (Format 14): operational Bin (`bin`, `bin_atom`, `bin_grant`), `draft`, and `opened` tables;
+    // GR1–GR3 (Format 17): `atom_edge`, `atom_link_pending`, `link_wake`, `bin_link`.
     expect(tables).toEqual([
       "agent_reads",
       "agent_trail",
       "atom",
+      "atom_edge",
+      "atom_link_pending",
       "atom_text",
       "atom_text_config",
       "atom_text_data",
@@ -503,8 +506,10 @@ describe("kernel: store", () => {
       "bin",
       "bin_atom",
       "bin_grant",
+      "bin_link",
       "change",
       "draft",
+      "link_wake",
       "name_del",
       "name_key",
       "name_row",
@@ -519,7 +524,7 @@ describe("kernel: store", () => {
       "type_search",
     ]);
     expect(columns).toEqual(
-      ["config", "created_at", "created_by", "created_via", "doc", "id", "name", "parent_id", "path", "revision", "sort_key", "system", "type", "updated_at", "updated_by", "updated_via", "urn"].sort(),
+      ["config", "created_at", "created_by", "created_via", "doc", "id", "name", "parent_id", "path", "revision", "sort_key", "system", "text_by", "text_via", "type", "updated_at", "updated_by", "updated_via", "urn"].sort(),
     );
     expect(unlike.n).toBe(0);
     expect(astray(file)).toBe(0);
@@ -944,7 +949,7 @@ describe("kernel: store", () => {
 
     const db = new Database(file);
     const columns = (table: string) => (db.query(`select name from pragma_table_info('${table}')`).all() as { name: string }[]).map(row => row.name);
-    expect(columns("atom").slice(-3)).toEqual(["created_via", "updated_via", "sort_key"]);
+    expect(columns("atom").slice(-5)).toEqual(["created_via", "updated_via", "sort_key", "text_by", "text_via"]);
     expect(columns("change").slice(-2)).toEqual(["for_user", "allowed_by"]);
     const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes from atom").get() as { atoms: number; changes: number };
     expect(counted).toEqual({ atoms: before.atoms + 1, changes: before.changes + 1 });
@@ -1407,7 +1412,7 @@ describe("kernel: store", () => {
     expect(formatOf(file)).toBe(15);
 
     const recovered = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
-    expect(recovered.pragma("user_version")).toBe(16);
+    expect(recovered.pragma("user_version")).toBe(FORMAT);
     await recovered.close();
 
     const db = new Database(file);
@@ -1475,6 +1480,8 @@ describe("kernel: store", () => {
           updated_by: rootUser,
           created_via: null,
           updated_via: null,
+          text_by: null,
+          text_via: null,
         },
         {
           id: "restored0002",
@@ -1495,6 +1502,8 @@ describe("kernel: store", () => {
           updated_by: rootUser,
           created_via: null,
           updated_via: null,
+          text_by: null,
+          text_via: null,
         },
       ],
       grants: [],
@@ -1790,6 +1799,7 @@ describe("kernel: store", () => {
       14: "0279d0e6373de9dbfacb2d98f1166a2bd470a7c44fe151367abc41ba046a6acd",
       15: "971d224907c5f3a02c1efad6895f4476c601ef3b490c40c329ceba1f8dc00d74",
       16: "289a8021eab9de4ca661a89be9e7e6a6166c86601f9ba8aae359d5683b0bf3b1",
+      17: "47de2dfa2a7628ee8373862c1950658bc277d819eae7aa8d767b63d245394bb1",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -3465,6 +3475,256 @@ describe("kernel: store", () => {
       }
     } finally {
       await k.close().catch(() => {});
+    }
+  });
+
+  test("GR1–GR3 Format 17 upgrade from format-16.sqlite, constraints, internal text_by/text_via lifecycle, bin_link, link_wake, and ST8", async () => {
+    // 1. Format 16 -> 17 upgrade + ST12 refusal for Format 16 Atom.
+    const upFile = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-16.sqlite", import.meta.url)), upFile);
+    expect(formatOf(upFile)).toBe(16);
+    const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upKernel.pragma("user_version")).toBe(17);
+    const beforeUpRows = await upKernel.children(null, { limit: 50 });
+    expect(beforeUpRows.atoms.length).toBeGreaterThan(0);
+    for (const a of beforeUpRows.atoms) {
+      expect("text_by" in (a as unknown as Record<string, unknown>)).toBe(false);
+      expect("text_via" in (a as unknown as Record<string, unknown>)).toBe(false);
+    }
+    await upKernel.close();
+
+    const f16Plan: Plan = { format: 16, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 16)) };
+    expect(() => openStore(upFile, { plan: f16Plan })).toThrow("store.too_new");
+
+    const upDb = new Database(upFile, { readonly: true });
+    try {
+      const tables = (upDb.query("select name from sqlite_master where type = 'table'").all() as { name: string }[]).map(r => r.name);
+      expect(tables).toContain("atom_edge");
+      expect(tables).toContain("atom_link_pending");
+      expect(tables).toContain("link_wake");
+      expect(tables).toContain("bin_link");
+      const idxs = (upDb.query("select name from sqlite_master where type = 'index'").all() as { name: string }[]).map(r => r.name);
+      expect(idxs).toContain("atom_edge_ix_to");
+      expect(idxs).toContain("atom_edge_ix_link_one");
+      expect(idxs).toContain("atom_link_pending_ix_key");
+      expect(idxs).toContain("link_wake_ix_atom");
+      const nonNullText = upDb.query("select count(*) as n from atom where text_by is not null or text_via is not null").get() as { n: number };
+      expect(nonNullText.n).toBe(0);
+      const binCols = (upDb.query("select name from pragma_table_info('bin_atom')").all() as { name: string }[]).map(r => r.name);
+      expect(binCols).toContain("text_by");
+      expect(binCols).toContain("text_via");
+      const binCount = upDb.query("select count(*) as n from bin_atom where bin_id = 'fixture-bin-16' and text_by is null and text_via is null").get() as { n: number };
+      expect(binCount.n).toBe(1);
+    } finally {
+      upDb.close(true);
+    }
+
+    // 2. text_by/text_via lifecycle + constraints + internal-only guarantee (atom, change).
+    const file = newFile();
+    const k = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    try {
+      const folder = await k.create({ parent_id: null, doc: { name: "Notes", type: "atom.folder" } }, "alice");
+      const note = await k.create({ parent_id: folder.id, doc: { name: "Plan", type: "atom", text: "v1" } }, "alice");
+      const agentNote = await k.create({ parent_id: folder.id, doc: { name: "AgentPlan", type: "atom", text: "a1" } }, { agent: "agent-1", for: "alice" });
+      const sysNote = await k.create({ parent_id: folder.id, doc: { name: "Sys", type: "atom", text: "s1" } });
+      expect("text_by" in (note as unknown as Record<string, unknown>)).toBe(false);
+      expect("text_via" in (note as unknown as Record<string, unknown>)).toBe(false);
+      expect("text_by" in ((await k.get(note.id))! as unknown as Record<string, unknown>)).toBe(false);
+      expect("text_via" in ((await k.get(agentNote.id))! as unknown as Record<string, unknown>)).toBe(false);
+
+      const getTextAuthors = (id: string) => {
+        const db = new Database(file, { readonly: true });
+        try {
+          return db.query("select text_by, text_via from atom where id = ?1").get(id) as { text_by: string | null; text_via: string | null } | null;
+        } finally {
+          db.close(true);
+        }
+      };
+
+      expect(getTextAuthors(folder.id)).toEqual({ text_by: null, text_via: null });
+      expect(getTextAuthors(note.id)).toEqual({ text_by: "alice", text_via: null });
+      expect(getTextAuthors(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+      expect(getTextAuthors(sysNote.id)).toEqual({ text_by: "", text_via: null });
+
+      // Rename/move and non-text edits preserve BOTH text_by and text_via; text edit by bob updates; system text edit sets ""/null; removing text sets null/null.
+      await k.update(agentNote.id, { doc: { name: "AgentPlan 2", type: "atom", text: "a1" }, expecting: 1 }, "bob");
+      expect(getTextAuthors(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+      await k.move(agentNote.id, null, "charlie");
+      expect(getTextAuthors(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+      await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v1" }, expecting: 1 }, "bob");
+      expect(getTextAuthors(note.id)).toEqual({ text_by: "alice", text_via: null });
+      await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v2" }, expecting: 2 }, "bob");
+      expect(getTextAuthors(note.id)).toEqual({ text_by: "bob", text_via: null });
+      await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v3" }, expecting: 3 });
+      expect(getTextAuthors(note.id)).toEqual({ text_by: "", text_via: null });
+      await k.update(note.id, { doc: { name: "Plan 2", type: "atom" }, expecting: 4 }, "alice");
+      expect(getTextAuthors(note.id)).toEqual({ text_by: null, text_via: null });
+      await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v4" }, expecting: 5 }, "alice");
+      expect(getTextAuthors(note.id)).toEqual({ text_by: "alice", text_via: null });
+
+      // Changes never expose text_by or text_via.
+      const ch = await k.changes(0, 50);
+      for (const c of ch.changes) {
+        expect("text_by" in (c as unknown as Record<string, unknown>)).toBe(false);
+        expect("text_via" in (c as unknown as Record<string, unknown>)).toBe(false);
+      }
+
+      // Table constraints: self-link, weight = 0, two `'link'` targets for one `(from_id, anchor_key)`.
+      const cdb = new Database(file);
+      try {
+        expect(() =>
+          cdb.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'self', ?1, 1.0)").run(note.id),
+        ).toThrow();
+        expect(() =>
+          cdb.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'z', ?2, 0)").run(note.id, folder.id),
+        ).toThrow();
+        cdb.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'dup', ?2, 1.0)").run(note.id, folder.id);
+        expect(() =>
+          cdb.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'dup', ?2, 1.0)").run(note.id, agentNote.id),
+        ).toThrow();
+        // `'ref'` allows multiple targets with empty anchor_key.
+        cdb.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'ref', '', ?2, 1.0)").run(note.id, folder.id);
+        cdb.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'ref', '', ?2, 1.0)").run(note.id, agentNote.id);
+        cdb.query("delete from atom_edge where from_id = ?1").run(note.id);
+      } finally {
+        cdb.close(true);
+      }
+
+      // 3. link_wake, atom_edge (from/to), and atom_link_pending removed on permanent delete in the same transaction.
+      const wakeTarget = await k.create({ parent_id: folder.id, doc: { name: "Wake", type: "atom", text: "hi" } }, "alice");
+      const rw = new Database(file);
+      rw.query("insert into link_wake (key, atom_id, by, after_from_id) values ('k1', ?1, 'alice', '')").run(wakeTarget.id);
+      rw.query("insert into link_wake (key, atom_id, by, after_from_id) values ('k2', ?1, 'alice', '')").run(note.id);
+      rw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'plan', ?2, 1.0)").run(wakeTarget.id, note.id);
+      rw.query("insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, 'link', 'wake', ?2, 1.0)").run(note.id, wakeTarget.id);
+      rw.query("insert into atom_link_pending (from_id, key) values (?1, 'missing')").run(wakeTarget.id);
+      rw.close(true);
+      await k.remove(wakeTarget.id, "alice");
+      const checkWake = new Database(file, { readonly: true });
+      try {
+        expect((checkWake.query("select count(*) as n from link_wake where atom_id = ?1").get(wakeTarget.id) as { n: number }).n).toBe(0);
+        expect((checkWake.query("select count(*) as n from link_wake where atom_id = ?1").get(note.id) as { n: number }).n).toBe(1);
+        expect((checkWake.query("select count(*) as n from atom_edge where from_id = ?1 or to_id = ?1").get(wakeTarget.id) as { n: number }).n).toBe(0);
+        expect((checkWake.query("select count(*) as n from atom_link_pending where from_id = ?1").get(wakeTarget.id) as { n: number }).n).toBe(0);
+      } finally {
+        checkWake.close(true);
+      }
+
+      // 4. Bin keeps text_by/text_via; empty/expire deletes bin_link in same tx; dead IDs harmless on restore.
+      const binNote = await k.create({ parent_id: folder.id, doc: { name: "Binned", type: "atom", text: "keep" } }, { agent: "agent-bin", for: "alice" });
+      const binNote2 = await k.create({ parent_id: folder.id, doc: { name: "Binned2", type: "atom", text: "keep2" } }, "alice");
+      const binNote3 = await k.create({ parent_id: folder.id, doc: { name: "Binned3", type: "atom", text: "keep3" } }, "alice");
+      const now = Date.now();
+      const mkMove = (binId: string, atomId: string, name: string, at: number) => ({
+        atomId,
+        binId,
+        ownerId: "alice",
+        by: "alice",
+        byVia: null,
+        byAllowedBy: null,
+        fromParent: folder.id,
+        name,
+        rootId: atomId,
+        rootType: "atom",
+        at,
+        atoms: 1,
+        bytes: 64,
+        grants: [],
+        shareCount: 0,
+        asked: "alice",
+      });
+      const { binId: b1 } = await k.moveToBin(mkMove("bin-1", binNote.id, "Binned", now));
+      const { binId: b2 } = await k.moveToBin(mkMove("bin-2", binNote2.id, "Binned2", now - 10 * 86_400_000));
+      const { binId: b3 } = await k.moveToBin(mkMove("bin-3", binNote3.id, "Binned3", now));
+      expect((await k.binAtoms(b1))[0]?.text_by).toBe("alice");
+      expect((await k.binAtoms(b1))[0]?.text_via).toBe("agent-bin");
+
+      const rw2 = new Database(file);
+      rw2.query("insert into bin_link (bin_id, from_id, key, to_id) values (?1, ?2, 'plan', 'dead-id')").run(b1, binNote.id);
+      rw2.query("insert into bin_link (bin_id, from_id, key, to_id) values (?1, ?2, 'plan', 'dead-id-2')").run(b2, binNote2.id);
+      rw2.query("insert into bin_link (bin_id, from_id, key, to_id) values (?1, ?2, 'plan', 'dead-id-3')").run(b3, binNote3.id);
+      rw2.close(true);
+
+      // Expired entry purged removes its bin_link while leaving newer entries intact.
+      await k.purgeExpiredBinStep(now + 21 * 86_400_000);
+      const countBinLinks = (bid: string) => {
+        const db = new Database(file, { readonly: true });
+        try {
+          return (db.query("select count(*) as n from bin_link where bin_id = ?1").get(bid) as { n: number }).n;
+        } finally {
+          db.close(true);
+        }
+      };
+      expect(countBinLinks(b2)).toBe(0);
+      expect(countBinLinks(b1)).toBe(1);
+
+      // Restore b1 succeeds despite dead-id in bin_link and restores text_by/text_via; deletes b1's bin_link.
+      const b1Row = (await k.binAtoms(b1))[0]!;
+      await k.insertBulkSubtree({
+        atoms: [{
+          id: b1Row.id,
+          parent_id: folder.id,
+          path: `${folder.path}/${b1Row.id}`,
+          name: b1Row.name,
+          type: b1Row.type,
+          system: b1Row.system,
+          doc: JSON.parse(b1Row.doc),
+          docText: b1Row.doc,
+          config: b1Row.config === null ? null : JSON.parse(b1Row.config),
+          configText: b1Row.config,
+          urn: b1Row.urn,
+          revision: b1Row.revision,
+          created_at: b1Row.created_at,
+          updated_at: b1Row.updated_at,
+          created_by: b1Row.created_by,
+          updated_by: b1Row.updated_by,
+          created_via: b1Row.created_via,
+          updated_via: b1Row.updated_via,
+          text_by: b1Row.text_by,
+          text_via: b1Row.text_via,
+        }],
+        grants: [],
+        rootId: b1Row.id,
+        by: "alice",
+        deleteBinId: b1,
+      });
+      expect(getTextAuthors(binNote.id)).toEqual({ text_by: "alice", text_via: "agent-bin" });
+      expect(countBinLinks(b1)).toBe(0);
+
+      // Empty Bin deletes b3's bin_link.
+      await k.emptyBinStep("alice", now);
+      expect(countBinLinks(b3)).toBe(0);
+
+      // 5. ST8 exportSnapshot / importSnapshot round-trip of text_by (user, "", null) and text_via.
+      const exportedRows: Parameters<Kernel["importSnapshot"]>[0]["rows"] extends AsyncIterable<infer R> | Iterable<infer R> ? R[] : never = [];
+      await k.exportSnapshot(
+        () => {},
+        r => { exportedRows.push(r); },
+      );
+      const dstFile = newFile();
+      const dst = await Kernel.open(dstFile, { unindexed: ["sessions", "vault", "agents", "held"] });
+      try {
+        await dst.importSnapshot({
+          rows: exportedRows,
+          seed_revision: null,
+          unindexed: ["sessions", "vault", "agents", "held"],
+        });
+        const ddb = new Database(dstFile, { readonly: true });
+        try {
+          const readPair = (id: string) =>
+            ddb.query("select text_by, text_via from atom where id = ?1").get(id) as { text_by: string | null; text_via: string | null };
+          expect(readPair(note.id)).toEqual({ text_by: "alice", text_via: null });
+          expect(readPair(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+          expect(readPair(sysNote.id)).toEqual({ text_by: "", text_via: null });
+          expect(readPair(folder.id)).toEqual({ text_by: null, text_via: null });
+        } finally {
+          ddb.close(true);
+        }
+      } finally {
+        await dst.close();
+      }
+    } finally {
+      await k.close();
     }
   });
 });

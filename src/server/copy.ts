@@ -292,6 +292,9 @@ export async function copyAtom(
       updated_by: createdBy,
       created_via: createdVia,
       updated_via: createdVia,
+      // GR2: a copy's `text_by`/`text_via` are the copier when the atom has string text (`""` for system).
+      text_by: typeof finalDoc.text === "string" ? (createdBy ?? "") : null,
+      text_via: typeof finalDoc.text === "string" ? createdVia : null,
     };
   });
 

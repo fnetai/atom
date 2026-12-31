@@ -682,4 +682,66 @@ describe("CL6, CL7 (ST8): avioos export and import", () => {
     for (let i = 0; i < pipedLines.length - 1; i++) pipedHash.update(`${pipedLines[i]}\n`);
     expect(pipedHash.digest("hex")).toBe(trailer.sha256);
   });
+
+  test("ST8 GR1 Format 17 export/import preserves text_by (user, empty system, null) and text_via, omitting nulls", async () => {
+    const { Database } = await import("bun:sqlite");
+    const { Kernel } = await import("../kernel/kernel");
+    const dir = mkdtempSync(join(tmpdir(), "atom-export-text-by-"));
+    try {
+      const srcDb = join(dir, "src.sqlite");
+      const dstDb = join(dir, "dst.sqlite");
+      const k = await Kernel.open(srcDb, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const userNote = await k.create({ parent_id: null, doc: { name: "Alpha", type: "atom", text: "See [[Beta]]" } }, "alice");
+      const agentNote = await k.create(
+        { parent_id: null, doc: { name: "AgentNote", type: "atom", text: "by agent" } },
+        { agent: "agent-1", for: "alice" },
+      );
+      const sysNote = await k.create({ parent_id: null, doc: { name: "SystemNote", type: "atom", text: "by system" } });
+      const folder = await k.create({ parent_id: null, doc: { name: "Folder", type: "atom.folder" } }, "alice");
+      await k.close();
+
+      const outPath = join(dir, "dump.ndjson");
+      const expRes = await dispatch(["export", "--store", srcDb, "--out", outPath, "--json"], cliCtx(dir));
+      expect(expRes.exitCode).toBe(0);
+
+      const text = readFileSync(outPath, "utf8");
+      const lines = text
+        .trimEnd()
+        .split("\n")
+        .map(l => JSON.parse(l) as Record<string, unknown>);
+      const byId = new Map(lines.filter(o => o.kind === "atom").map(o => [o.id as string, o]));
+      expect(byId.get(userNote.id)?.text_by).toBe("alice");
+      expect("text_via" in byId.get(userNote.id)!).toBe(false);
+      expect(byId.get(agentNote.id)?.text_by).toBe("alice");
+      expect(byId.get(agentNote.id)?.text_via).toBe("agent-1");
+      expect(byId.get(sysNote.id)?.text_by).toBe("");
+      expect("text_via" in byId.get(sysNote.id)!).toBe(false);
+      expect("text_by" in byId.get(folder.id)!).toBe(false);
+      expect("text_via" in byId.get(folder.id)!).toBe(false);
+
+      const impRes = await dispatch(["import", "--store", dstDb, "--in", outPath, "--json"], cliCtx(dir));
+      expect(impRes.exitCode).toBe(0);
+
+      const dstRaw = new Database(dstDb, { readonly: true });
+      try {
+        const readPair = (id: string) =>
+          dstRaw.query("select text_by, text_via from atom where id = ?1").get(id) as { text_by: string | null; text_via: string | null };
+        expect(readPair(userNote.id)).toEqual({ text_by: "alice", text_via: null });
+        expect(readPair(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+        expect(readPair(sysNote.id)).toEqual({ text_by: "", text_via: null });
+        expect(readPair(folder.id)).toEqual({ text_by: null, text_via: null });
+      } finally {
+        dstRaw.close(true);
+      }
+
+      // Tampering text_via breaks trailer.sha256 verification.
+      const tampered = text.replace('"agent-1"', '"agent-2"');
+      const tamperedPath = join(dir, "tampered.ndjson");
+      writeFileSync(tamperedPath, tampered, "utf8");
+      const badRes = await dispatch(["import", "--store", join(dir, "bad.sqlite"), "--in", tamperedPath, "--json"], cliCtx(dir));
+      expect(badRes.exitCode).toBe(EXIT_FAIL);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

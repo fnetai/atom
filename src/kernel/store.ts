@@ -12,7 +12,7 @@ import { readConfig, readDoc } from "./rules";
 import { sortKey } from "../shared/sort-key";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 16;
+export const FORMAT = 17;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -291,6 +291,51 @@ export const STEPS: Record<number, string[]> = {
     // by `(coalesce(parent_id, ''), sort_key, name)`. Backfilled in batches inside the upgrade
     // transaction via `PLAN.after[16]` (`backfillSortKeysSqlite`).
     `alter table atom add column sort_key text not null default ''`,
+  ],
+  17: [
+    // GR1–GR3 (Format 17): internal nullable `text_by` and `text_via` recording who last wrote
+    // `doc.text`, plus WITHOUT ROWID tables for edges, pending links, wake cursors, and Bin link
+    // anchors. No table backfill during upgrade (nullable columns + empty tables only).
+    `alter table atom add column text_by text`,
+    `alter table atom add column text_via text`,
+    `alter table bin_atom add column text_by text`,
+    `alter table bin_atom add column text_via text`,
+    `create table atom_edge (
+       from_id    text not null,
+       kind       text not null,
+       anchor_key text not null,
+       to_id      text not null,
+       weight     real not null default 1.0 check (weight > 0),
+       check (from_id != to_id),
+       primary key (from_id, kind, anchor_key, to_id)
+     ) without rowid, strict`,
+    `create table atom_link_pending (
+       from_id text not null,
+       key     text not null,
+       primary key (from_id, key)
+     ) without rowid, strict`,
+    `create table link_wake (
+       key           text not null,
+       atom_id       text not null,
+       by            text,
+       by_via        text,
+       by_token      text,
+       after_from_id text not null default '',
+       primary key (key, atom_id)
+     ) without rowid, strict`,
+    `create table bin_link (
+       bin_id  text not null,
+       from_id text not null,
+       key     text not null,
+       to_id   text not null,
+       primary key (bin_id, from_id, key, to_id)
+     ) without rowid, strict`,
+    // GR1, GR4: reverse edge lookup (backlinks / related), plus single-target invariant for `'link'`.
+    `create index atom_edge_ix_to on atom_edge (to_id, kind, from_id, anchor_key)`,
+    `create unique index atom_edge_ix_link_one on atom_edge (from_id, anchor_key) where kind = 'link'`,
+    // GR2: reverse lookup of waiting links by folded target key, and delete lookup on `link_wake`.
+    `create index atom_link_pending_ix_key on atom_link_pending (key, from_id)`,
+    `create index link_wake_ix_atom on link_wake (atom_id)`,
   ],
 };
 

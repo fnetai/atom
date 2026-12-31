@@ -83,6 +83,7 @@ import {
   DRAFT_MAX_BYTES,
   DRAFT_MAX_PER_USER,
   validateDraftBase,
+  docTextOf,
   LIGHT_ATOM_SQL_PG,
   OPENED_MAX_PER_USER,
   type BinAtomRow,
@@ -195,7 +196,9 @@ const PG_CORE_DDL: readonly string[] = [
     created_by  text COLLATE "C",
     updated_by  text COLLATE "C",
     created_via text COLLATE "C",
-    updated_via text COLLATE "C"
+    updated_via text COLLATE "C",
+    text_by     text COLLATE "C",
+    text_via    text COLLATE "C"
   )`,
   `CREATE TABLE IF NOT EXISTS store (
     name  text COLLATE "C" PRIMARY KEY,
@@ -324,6 +327,8 @@ const PG_CORE_DDL: readonly string[] = [
     updated_by  text COLLATE "C",
     created_via text COLLATE "C",
     updated_via text COLLATE "C",
+    text_by     text COLLATE "C",
+    text_via    text COLLATE "C",
     PRIMARY KEY (bin_id, id)
   )`,
   `CREATE TABLE IF NOT EXISTS bin_grant (
@@ -332,6 +337,36 @@ const PG_CORE_DDL: readonly string[] = [
     kind         text COLLATE "C" NOT NULL,
     principal_id text COLLATE "C" NOT NULL,
     role_id      text COLLATE "C" NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS atom_edge (
+    from_id    text COLLATE "C" NOT NULL,
+    kind       text COLLATE "C" NOT NULL,
+    anchor_key text COLLATE "C" NOT NULL,
+    to_id      text COLLATE "C" NOT NULL,
+    weight     double precision NOT NULL DEFAULT 1.0 CHECK (weight > 0),
+    CHECK (from_id <> to_id),
+    PRIMARY KEY (from_id, kind, anchor_key, to_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS atom_link_pending (
+    from_id text COLLATE "C" NOT NULL,
+    key     text COLLATE "C" NOT NULL,
+    PRIMARY KEY (from_id, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS link_wake (
+    key           text COLLATE "C" NOT NULL,
+    atom_id       text COLLATE "C" NOT NULL,
+    by            text COLLATE "C",
+    by_via        text COLLATE "C",
+    by_token      text COLLATE "C",
+    after_from_id text COLLATE "C" NOT NULL DEFAULT '',
+    PRIMARY KEY (key, atom_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS bin_link (
+    bin_id  text COLLATE "C" NOT NULL,
+    from_id text COLLATE "C" NOT NULL,
+    key     text COLLATE "C" NOT NULL,
+    to_id   text COLLATE "C" NOT NULL,
+    PRIMARY KEY (bin_id, from_id, key, to_id)
   )`,
 ];
 
@@ -450,6 +485,43 @@ const PG_STEPS: Record<number, readonly string[]> = {
   16: [
     `ALTER TABLE atom ADD COLUMN sort_key text COLLATE "C"`,
   ],
+  17: [
+    // GR1–GR3 (Format 17): internal nullable `text_by`/`text_via` + link/edge/pending/wake/bin_link tables.
+    `ALTER TABLE atom ADD COLUMN text_by text COLLATE "C"`,
+    `ALTER TABLE atom ADD COLUMN text_via text COLLATE "C"`,
+    `ALTER TABLE bin_atom ADD COLUMN text_by text COLLATE "C"`,
+    `ALTER TABLE bin_atom ADD COLUMN text_via text COLLATE "C"`,
+    `CREATE TABLE atom_edge (
+      from_id    text COLLATE "C" NOT NULL,
+      kind       text COLLATE "C" NOT NULL,
+      anchor_key text COLLATE "C" NOT NULL,
+      to_id      text COLLATE "C" NOT NULL,
+      weight     double precision NOT NULL DEFAULT 1.0 CHECK (weight > 0),
+      CHECK (from_id <> to_id),
+      PRIMARY KEY (from_id, kind, anchor_key, to_id)
+    )`,
+    `CREATE TABLE atom_link_pending (
+      from_id text COLLATE "C" NOT NULL,
+      key     text COLLATE "C" NOT NULL,
+      PRIMARY KEY (from_id, key)
+    )`,
+    `CREATE TABLE link_wake (
+      key           text COLLATE "C" NOT NULL,
+      atom_id       text COLLATE "C" NOT NULL,
+      by            text COLLATE "C",
+      by_via        text COLLATE "C",
+      by_token      text COLLATE "C",
+      after_from_id text COLLATE "C" NOT NULL DEFAULT '',
+      PRIMARY KEY (key, atom_id)
+    )`,
+    `CREATE TABLE bin_link (
+      bin_id  text COLLATE "C" NOT NULL,
+      from_id text COLLATE "C" NOT NULL,
+      key     text COLLATE "C" NOT NULL,
+      to_id   text COLLATE "C" NOT NULL,
+      PRIMARY KEY (bin_id, from_id, key, to_id)
+    )`,
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
@@ -510,6 +582,11 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS bin_ix_at ON bin (at, id COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS bin_atom_ix_path ON bin_atom (bin_id COLLATE "C", path COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS bin_grant_ix_bin_atom ON bin_grant (bin_id COLLATE "C", atom_id COLLATE "C")`,
+  // GR1, GR2, GR4: reverse edge lookup, single-target `'link'` invariant, and waiting-link key lookup.
+  `CREATE INDEX IF NOT EXISTS atom_edge_ix_to ON atom_edge (to_id COLLATE "C", kind COLLATE "C", from_id COLLATE "C", anchor_key COLLATE "C")`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_edge_ix_link_one ON atom_edge (from_id COLLATE "C", anchor_key COLLATE "C") WHERE kind = 'link'`,
+  `CREATE INDEX IF NOT EXISTS atom_link_pending_ix_key ON atom_link_pending (key COLLATE "C", from_id COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS link_wake_ix_atom ON link_wake (atom_id COLLATE "C")`,
 ];
 
 interface Row {
@@ -530,6 +607,10 @@ interface Row {
   /** AG12: the agent beside its owner, where an agent wrote. */
   created_via?: string | null;
   updated_via?: string | null;
+  /** GR1 (Format 17): user who last wrote `doc.text` (`""` for system writer, `null` for no text or pre-format-17); internal only. */
+  text_by?: string | null;
+  /** GR1 (Format 17): agent that last wrote `doc.text` (`null` when not written by an agent); internal only. */
+  text_via?: string | null;
   /** H14 (#309): stored sort key; never exposed by `toAtom()`. */
   sort_key?: string;
 }
@@ -1679,7 +1760,7 @@ export class PostgresKernel implements Kernel {
         let batch: Row[];
         try {
           batch = await ctx.pg<Row[]>`
-            SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+            SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via
             FROM atom
             WHERE path > ${after}
             ORDER BY path ASC
@@ -2553,6 +2634,9 @@ export class PostgresKernel implements Kernel {
       updated_by: maker?.user ?? null,
       created_via: maker?.via ?? null,
       updated_via: maker?.via ?? null,
+      // GR1: `text_by` is `""` for a system writer (no rights), `null` when there is no string text.
+      text_by: said.text !== null ? (maker?.user ?? "") : null,
+      text_via: said.text !== null ? (maker?.via ?? null) : null,
     };
 
     const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
@@ -2735,6 +2819,8 @@ export class PostgresKernel implements Kernel {
     const listedNow = urn !== null && listed.includes(urn);
     const listedBefore = row.urn !== null && listed.includes(row.urn);
     const wasIndexed = await this.#indexedPg(pg, row.path, row.urn);
+    const docUnchanged = said === null || said.json === row.doc;
+    const textChanged = !docUnchanged && said.text !== docTextOf(row.doc);
     const updated: Row = {
       ...row,
       name: said ? said.name : row.name,
@@ -2748,6 +2834,9 @@ export class PostgresKernel implements Kernel {
       // R10, AG12: where nobody is said, who wrote it last with a name stays, the agent with them.
       updated_by: maker === null ? row.updated_by : maker.user,
       updated_via: maker === null ? (row.updated_via ?? null) : maker.via,
+      // GR1: `text_by`/`text_via` change only when `doc.text` changes; system writer writes `""`/`null`; removing text writes `null`/`null`.
+      text_by: textChanged ? (said.text !== null ? (maker?.user ?? "") : null) : (row.text_by ?? null),
+      text_via: textChanged ? (said.text !== null ? (maker?.via ?? null) : null) : (row.text_via ?? null),
     };
     const renamed = updated.name !== row.name;
 
@@ -2898,6 +2987,16 @@ export class PostgresKernel implements Kernel {
     const removedRows = await pg<{ id: string }[]>`
       DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}) RETURNING id
     `;
+    if (removedRows.length > 0) {
+      // GR1–GR2: remove wake cursors, edges (from/to), and pending rows for going atoms (permanent delete or move to Bin) in the same transaction.
+      for (let i = 0; i < removedRows.length; i += 1000) {
+        const ids = removedRows.slice(i, i + 1000).map(r => r.id);
+        const arr = pg.array(ids, "TEXT");
+        await pg`DELETE FROM link_wake WHERE atom_id = ANY(${arr})`;
+        await pg`DELETE FROM atom_edge WHERE from_id = ANY(${arr}) OR to_id = ANY(${arr})`;
+        await pg`DELETE FROM atom_link_pending WHERE from_id = ANY(${arr})`;
+      }
+    }
     if (!keepDraftsAndOpened && removedRows.length > 0) {
       for (let i = 0; i < removedRows.length; i += 1000) {
         const ids = removedRows.slice(i, i + 1000).map(r => r.id);
@@ -3811,7 +3910,7 @@ export class PostgresKernel implements Kernel {
 
   async #binAtomsPg(pg: TransactionSQL, binId: Id): Promise<BinAtomRow[]> {
     const rows = await pg<any[]>`
-      SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+      SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via
       FROM bin_atom
       WHERE bin_id = ${text(binId, "bin_id")}
       ORDER BY path ASC
@@ -3916,6 +4015,7 @@ export class PostgresKernel implements Kernel {
     await pg`DELETE FROM opened WHERE atom_id IN (SELECT id FROM bin_atom WHERE bin_id = ANY(${idArr}))`;
     await pg`DELETE FROM bin WHERE id = ANY(${idArr})`;
     await pg`DELETE FROM bin_grant WHERE bin_id = ANY(${idArr})`;
+    await pg`DELETE FROM bin_link WHERE bin_id = ANY(${idArr})`;
     await pg`DELETE FROM bin_atom WHERE bin_id = ANY(${idArr})`;
   }
 
@@ -3983,8 +4083,8 @@ export class PostgresKernel implements Kernel {
 
     // #297: copy subtree directly via INSERT ... SELECT — zero whole-subtree JSON built in memory.
     await pg`
-      INSERT INTO bin_atom (bin_id, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-      SELECT ${input.binId}, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+      INSERT INTO bin_atom (bin_id, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via)
+      SELECT ${input.binId}, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via
       FROM atom
       WHERE path = ${row.path} OR (path >= ${lower} AND path < ${upper})
     `;
@@ -4085,6 +4185,8 @@ export class PostgresKernel implements Kernel {
         updated_by: a.updated_by,
         created_via: a.created_via,
         updated_via: a.updated_via,
+        text_by: a.text_by,
+        text_via: a.text_via,
       };
       rowsToInsert.push(row);
       if (a.id === input.rootId) rootRow = row;
@@ -4298,6 +4400,7 @@ export class PostgresKernel implements Kernel {
     if (input.deleteBinId !== undefined) {
       const bid = text(input.deleteBinId, "bin_id");
       await pg`DELETE FROM bin_grant WHERE bin_id = ${bid}`;
+      await pg`DELETE FROM bin_link WHERE bin_id = ${bid}`;
       await pg`DELETE FROM bin_atom WHERE bin_id = ${bid}`;
       await pg`DELETE FROM bin WHERE id = ${bid}`;
     }
@@ -5656,7 +5759,7 @@ export class PostgresKernel implements Kernel {
       await pg`
         INSERT INTO atom (
           id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision,
-          created_at, updated_at, created_by, updated_by, created_via, updated_via
+          created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via
         )
         SELECT * FROM UNNEST(
           ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
@@ -5675,7 +5778,9 @@ export class PostgresKernel implements Kernel {
           ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
           ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[],
           ${pg.array(rows.map(r => r.created_via ?? null), "TEXT")}::text[],
-          ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
+          ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.text_by ?? null), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.text_via ?? null), "TEXT")}::text[]
         )
       `;
       ws.sortingChecked = true;
@@ -5690,7 +5795,7 @@ export class PostgresKernel implements Kernel {
         UPDATE atom
         SET name = ${r.name}, sort_key = ${sortKey(r.name)}, type = ${r.type}, system = ${r.system},
             doc = ${r.doc}, config = ${r.config}, urn = ${r.urn},
-            revision = ${r.revision}, updated_at = ${r.updated_at}, updated_by = ${r.updated_by}, updated_via = ${r.updated_via ?? null}
+            revision = ${r.revision}, updated_at = ${r.updated_at}, updated_by = ${r.updated_by}, updated_via = ${r.updated_via ?? null}, text_by = ${r.text_by ?? null}, text_via = ${r.text_via ?? null}
         WHERE id = ${r.id}
       `;
       ws.sortingChecked = true;
@@ -5706,11 +5811,11 @@ export class PostgresKernel implements Kernel {
             DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING} AND ${checkSorting}
           ),
           ins_atom AS (
-            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via)
             VALUES (
               ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
               ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}, ${row.text_by ?? null}, ${row.text_via ?? null}
             )
           ),
           ins_key AS (
@@ -5748,11 +5853,11 @@ export class PostgresKernel implements Kernel {
             DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING} AND ${checkSorting}
           ),
           ins_atom AS (
-            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via, text_by, text_via)
             VALUES (
               ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
               ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}, ${row.text_by ?? null}, ${row.text_via ?? null}
             )
           )
         INSERT INTO change (

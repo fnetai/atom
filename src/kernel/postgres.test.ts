@@ -320,9 +320,9 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
-        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key");
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -388,9 +388,9 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const stray = new SQL(parsePostgresUrl(url));
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
-        await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await stray.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key");
+        await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
+        await stray.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
@@ -414,8 +414,8 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
@@ -1540,8 +1540,8 @@ try {
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
@@ -1699,6 +1699,8 @@ try {
             updated_by: r.updated_by,
             created_via: r.created_via,
             updated_via: r.updated_via,
+            text_by: r.text_by,
+            text_via: r.text_via,
           })),
           grants: [
             {
@@ -1796,7 +1798,9 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
+        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`ALTER TABLE draft DROP COLUMN base`;
         await raw`UPDATE store SET value = '14' WHERE name = 'format'`;
@@ -1836,7 +1840,9 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
+        await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`UPDATE store SET value = '15' WHERE name = 'format'`;
       } finally {
@@ -1890,6 +1896,8 @@ try {
                 updated_by: rootUser.id,
                 created_via: null,
                 updated_via: null,
+                text_by: null,
+                text_via: null,
               },
             ],
             grants: [],
@@ -2024,6 +2032,8 @@ try {
                 updated_by: rootUser.id,
                 created_via: null,
                 updated_via: null,
+                text_by: null,
+                text_via: null,
               },
             ],
             grants: [],
@@ -3678,6 +3688,297 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           await k3.close();
         }
       } finally {
+        await k.close().catch(() => {});
+      }
+    });
+  }, 120_000);
+
+  pgTest("GR1–GR3 Format 17 (PG): upgrade 16->17 column parity, constraints, text_by/text_via lifecycle, link_wake delete, bin_link, and ST8", async () => {
+    // 1. Format 16 -> 17 upgrade on a real downgraded store + exact column parity vs a fresh Format 17 store.
+    await withFreshDb(async freshUrl => {
+      await withFreshDb(async upUrl => {
+        const freshK = await Kernel.open(freshUrl, { unindexed: ["sessions", "vault", "agents", "held"] });
+        await freshK.close();
+
+        const upInit = await Kernel.open(upUrl, { unindexed: ["sessions", "vault", "agents", "held"] });
+        const preFolder = await upInit.create({ parent_id: null, doc: { name: "Pre", type: "atom.folder" } }, "alice");
+        const preNote = await upInit.create({ parent_id: preFolder.id, doc: { name: "OldNote", type: "atom", text: "before" } }, "alice");
+        await upInit.moveToBin({
+          atomId: preNote.id,
+          binId: "pg-pre-bin",
+          ownerId: "alice",
+          by: "alice",
+          byVia: null,
+          byAllowedBy: null,
+          fromParent: preFolder.id,
+          name: "OldNote",
+          rootId: preNote.id,
+          rootType: "atom",
+          at: Date.now(),
+          atoms: 1,
+          bytes: 64,
+          grants: [],
+          shareCount: 0,
+          asked: "alice",
+        });
+        await upInit.close();
+
+        const down = new SQL(parsePostgresUrl(upUrl));
+        try {
+          await down`UPDATE store SET value = '16' WHERE name = 'format'`;
+          await down.unsafe("DROP INDEX IF EXISTS link_wake_ix_atom");
+          await down.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+          await down.unsafe("ALTER TABLE atom DROP COLUMN text_by, DROP COLUMN text_via");
+          await down.unsafe("ALTER TABLE bin_atom DROP COLUMN text_by, DROP COLUMN text_via");
+        } finally {
+          await down.close();
+        }
+
+        const upgraded = await Kernel.open(upUrl, { upgradeCopy: 16, unindexed: ["sessions", "vault", "agents", "held"] });
+        await upgraded.close();
+
+        const readSchema = async (dbUrl: string) => {
+          const s = new SQL(parsePostgresUrl(dbUrl));
+          try {
+            const cols = await s<{
+              table_name: string;
+              column_name: string;
+              data_type: string;
+              is_nullable: string;
+              column_default: string | null;
+              collation_name: string | null;
+            }[]>`
+              SELECT table_name, column_name, data_type, is_nullable, column_default, collation_name
+              FROM information_schema.columns
+              WHERE table_schema = 'public'
+              ORDER BY table_name, column_name
+            `;
+            return [...cols];
+          } finally {
+            await s.close();
+          }
+        };
+        const freshCols = await readSchema(freshUrl);
+        const upCols = await readSchema(upUrl);
+        expect(upCols).toEqual(freshCols);
+
+        const readIndexesAndChecks = async (dbUrl: string) => {
+          const s = new SQL(parsePostgresUrl(dbUrl));
+          try {
+            const indexes = await s<{ tablename: string; indexname: string; indexdef: string }[]>`
+              SELECT tablename, indexname, indexdef
+              FROM pg_indexes
+              WHERE schemaname = 'public'
+              ORDER BY tablename, indexname
+            `;
+            const checks = await s<{ table_name: string; conname: string; def: string }[]>`
+              SELECT c.relname AS table_name, con.conname, pg_get_constraintdef(con.oid) AS def
+              FROM pg_constraint con
+              JOIN pg_class c ON c.oid = con.conrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND con.contype = 'c'
+              ORDER BY c.relname, con.conname
+            `;
+            return { indexes: [...indexes], checks: [...checks] };
+          } finally {
+            await s.close();
+          }
+        };
+        expect(await readIndexesAndChecks(upUrl)).toEqual(await readIndexesAndChecks(freshUrl));
+
+        const checkUp = new SQL(parsePostgresUrl(upUrl));
+        try {
+          const [fmt] = await checkUp<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+          expect(fmt?.value).toBe("17");
+          const idxs = (
+            await checkUp<{ indexname: string }[]>`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`
+          ).map(r => r.indexname);
+          expect(idxs).toContain("atom_edge_ix_to");
+          expect(idxs).toContain("atom_edge_ix_link_one");
+          expect(idxs).toContain("atom_link_pending_ix_key");
+          expect(idxs).toContain("link_wake_ix_atom");
+          const [nonNullAtom] = await checkUp<{ n: string }[]>`SELECT count(*)::text AS n FROM atom WHERE text_by IS NOT NULL OR text_via IS NOT NULL`;
+          const [nonNullBin] = await checkUp<{ n: string }[]>`SELECT count(*)::text AS n FROM bin_atom WHERE text_by IS NOT NULL OR text_via IS NOT NULL`;
+          expect([Number(nonNullAtom!.n), Number(nonNullBin!.n)]).toEqual([0, 0]);
+        } finally {
+          await checkUp.close();
+        }
+      });
+    });
+
+    // 2. Lifecycle, constraints, delete cleanup, Bin carry-over, and ST8 export/import on PG.
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        const folder = await k.create({ parent_id: null, doc: { name: "Notes", type: "atom.folder" } }, "alice");
+        const note = await k.create({ parent_id: folder.id, doc: { name: "Plan", type: "atom", text: "v1" } }, "alice");
+        const agentNote = await k.create({ parent_id: folder.id, doc: { name: "AgentPlan", type: "atom", text: "a1" } }, { agent: "agent-1", for: "alice" });
+        const sysNote = await k.create({ parent_id: folder.id, doc: { name: "Sys", type: "atom", text: "s1" } });
+        expect("text_by" in (note as unknown as Record<string, unknown>)).toBe(false);
+        expect("text_via" in (note as unknown as Record<string, unknown>)).toBe(false);
+        expect("text_by" in ((await k.get(note.id))! as unknown as Record<string, unknown>)).toBe(false);
+        expect("text_via" in ((await k.get(agentNote.id))! as unknown as Record<string, unknown>)).toBe(false);
+
+        const getTextAuthors = async (id: string) => {
+          const [row] = await raw<{ text_by: string | null; text_via: string | null }[]>`SELECT text_by, text_via FROM atom WHERE id = ${id}`;
+          return row ? { text_by: row.text_by ?? null, text_via: row.text_via ?? null } : null;
+        };
+
+        expect(await getTextAuthors(folder.id)).toEqual({ text_by: null, text_via: null });
+        expect(await getTextAuthors(note.id)).toEqual({ text_by: "alice", text_via: null });
+        expect(await getTextAuthors(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+        expect(await getTextAuthors(sysNote.id)).toEqual({ text_by: "", text_via: null });
+
+        await k.update(agentNote.id, { doc: { name: "AgentPlan 2", type: "atom", text: "a1" }, expecting: 1 }, "bob");
+        expect(await getTextAuthors(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+        await k.move(agentNote.id, null, "charlie");
+        expect(await getTextAuthors(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v1" }, expecting: 1 }, "bob");
+        expect(await getTextAuthors(note.id)).toEqual({ text_by: "alice", text_via: null });
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v2" }, expecting: 2 }, "bob");
+        expect(await getTextAuthors(note.id)).toEqual({ text_by: "bob", text_via: null });
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v3" }, expecting: 3 });
+        expect(await getTextAuthors(note.id)).toEqual({ text_by: "", text_via: null });
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom" }, expecting: 4 }, "alice");
+        expect(await getTextAuthors(note.id)).toEqual({ text_by: null, text_via: null });
+        await k.update(note.id, { doc: { name: "Plan 2", type: "atom", text: "v4" }, expecting: 5 }, "alice");
+        expect(await getTextAuthors(note.id)).toEqual({ text_by: "alice", text_via: null });
+
+        // Constraints: self-link, weight = 0, two `'link'` targets for one `(from_id, anchor_key)`.
+        const expectReject = async (work: () => Promise<unknown>) => {
+          let failed = false;
+          try {
+            await work();
+          } catch {
+            failed = true;
+          }
+          expect(failed).toBe(true);
+        };
+        await expectReject(() => raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'self', ${note.id}, 1.0)`);
+        await expectReject(() => raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'zero', ${folder.id}, 0)`);
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'dup', ${folder.id}, 1.0)`;
+        await expectReject(() => raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'dup', ${agentNote.id}, 1.0)`);
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'ref', '', ${folder.id}, 1.0)`;
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'ref', '', ${agentNote.id}, 1.0)`;
+        await raw`DELETE FROM atom_edge WHERE from_id = ${note.id}`;
+
+        const wakeTarget = await k.create({ parent_id: folder.id, doc: { name: "Wake", type: "atom", text: "hi" } }, "alice");
+        await raw`INSERT INTO link_wake (key, atom_id, by, after_from_id) VALUES ('k1', ${wakeTarget.id}, 'alice', '')`;
+        await raw`INSERT INTO link_wake (key, atom_id, by, after_from_id) VALUES ('k2', ${note.id}, 'alice', '')`;
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${wakeTarget.id}, 'link', 'plan', ${note.id}, 1.0)`;
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight) VALUES (${note.id}, 'link', 'wake', ${wakeTarget.id}, 1.0)`;
+        await raw`INSERT INTO atom_link_pending (from_id, key) VALUES (${wakeTarget.id}, 'missing')`;
+        await k.remove(wakeTarget.id, "alice");
+        const [w1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM link_wake WHERE atom_id = ${wakeTarget.id}`;
+        const [w2] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM link_wake WHERE atom_id = ${note.id}`;
+        const [e1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM atom_edge WHERE from_id = ${wakeTarget.id} OR to_id = ${wakeTarget.id}`;
+        const [p1] = await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM atom_link_pending WHERE from_id = ${wakeTarget.id}`;
+        expect([Number(w1!.n), Number(w2!.n), Number(e1!.n), Number(p1!.n)]).toEqual([0, 1, 0, 0]);
+
+        const binNote = await k.create({ parent_id: folder.id, doc: { name: "Binned", type: "atom", text: "keep" } }, { agent: "agent-bin", for: "alice" });
+        const binNote2 = await k.create({ parent_id: folder.id, doc: { name: "Binned2", type: "atom", text: "keep2" } }, "alice");
+        const binNote3 = await k.create({ parent_id: folder.id, doc: { name: "Binned3", type: "atom", text: "keep3" } }, "alice");
+        const now = Date.now();
+        const mkMove = (binId: string, atomId: string, name: string, at: number) => ({
+          atomId,
+          binId,
+          ownerId: "alice",
+          by: "alice",
+          byVia: null,
+          byAllowedBy: null,
+          fromParent: folder.id,
+          name,
+          rootId: atomId,
+          rootType: "atom",
+          at,
+          atoms: 1,
+          bytes: 64,
+          grants: [],
+          shareCount: 0,
+          asked: "alice",
+        });
+        const { binId: b1 } = await k.moveToBin(mkMove("pg-bin-1", binNote.id, "Binned", now));
+        const { binId: b2 } = await k.moveToBin(mkMove("pg-bin-2", binNote2.id, "Binned2", now - 10 * 86_400_000));
+        const { binId: b3 } = await k.moveToBin(mkMove("pg-bin-3", binNote3.id, "Binned3", now));
+        expect((await k.binAtoms(b1))[0]?.text_by).toBe("alice");
+        expect((await k.binAtoms(b1))[0]?.text_via).toBe("agent-bin");
+
+        await raw`INSERT INTO bin_link (bin_id, from_id, key, to_id) VALUES (${b1}, ${binNote.id}, 'plan', 'dead-id')`;
+        await raw`INSERT INTO bin_link (bin_id, from_id, key, to_id) VALUES (${b2}, ${binNote2.id}, 'plan', 'dead-id-2')`;
+        await raw`INSERT INTO bin_link (bin_id, from_id, key, to_id) VALUES (${b3}, ${binNote3.id}, 'plan', 'dead-id-3')`;
+
+        await k.purgeExpiredBinStep(now + 21 * 86_400_000);
+        const countBinLinks = async (bid: string) => Number((await raw<{ n: string }[]>`SELECT count(*)::text AS n FROM bin_link WHERE bin_id = ${bid}`)[0]!.n);
+        expect(await countBinLinks(b2)).toBe(0);
+        expect(await countBinLinks(b1)).toBe(1);
+
+        const b1Row = (await k.binAtoms(b1))[0]!;
+        await k.insertBulkSubtree({
+          atoms: [{
+            id: b1Row.id,
+            parent_id: folder.id,
+            path: `${folder.path}/${b1Row.id}`,
+            name: b1Row.name,
+            type: b1Row.type,
+            system: b1Row.system,
+            doc: JSON.parse(b1Row.doc),
+            docText: b1Row.doc,
+            config: b1Row.config === null ? null : JSON.parse(b1Row.config),
+            configText: b1Row.config,
+            urn: b1Row.urn,
+            revision: b1Row.revision,
+            created_at: b1Row.created_at,
+            updated_at: b1Row.updated_at,
+            created_by: b1Row.created_by,
+            updated_by: b1Row.updated_by,
+            created_via: b1Row.created_via,
+            updated_via: b1Row.updated_via,
+            text_by: b1Row.text_by,
+            text_via: b1Row.text_via,
+          }],
+          grants: [],
+          rootId: b1Row.id,
+          by: "alice",
+          deleteBinId: b1,
+        });
+        expect(await getTextAuthors(binNote.id)).toEqual({ text_by: "alice", text_via: "agent-bin" });
+        expect(await countBinLinks(b1)).toBe(0);
+
+        await k.emptyBinStep("alice", now);
+        expect(await countBinLinks(b3)).toBe(0);
+
+        // ST8 exportSnapshot / importSnapshot round-trip on PG (text_by user, "", null + text_via).
+        const exportedRows: Parameters<Kernel["importSnapshot"]>[0]["rows"] extends AsyncIterable<infer R> | Iterable<infer R> ? R[] : never = [];
+        await k.exportSnapshot(
+          () => {},
+          r => { exportedRows.push(r); },
+        );
+
+        await withFreshDb(async dstUrl => {
+          const dst = await Kernel.open(dstUrl, { unindexed: ["sessions", "vault", "agents", "held"] });
+          const dstRaw = new SQL(parsePostgresUrl(dstUrl));
+          try {
+            await dst.importSnapshot({
+              rows: exportedRows,
+              seed_revision: null,
+              unindexed: ["sessions", "vault", "agents", "held"],
+            });
+            const readPair = async (id: string) => {
+              const [r] = await dstRaw<{ text_by: string | null; text_via: string | null }[]>`SELECT text_by, text_via FROM atom WHERE id = ${id}`;
+              return { text_by: r?.text_by ?? null, text_via: r?.text_via ?? null };
+            };
+            expect(await readPair(note.id)).toEqual({ text_by: "alice", text_via: null });
+            expect(await readPair(agentNote.id)).toEqual({ text_by: "alice", text_via: "agent-1" });
+            expect(await readPair(sysNote.id)).toEqual({ text_by: "", text_via: null });
+            expect(await readPair(folder.id)).toEqual({ text_by: null, text_via: null });
+          } finally {
+            await dstRaw.close();
+            await dst.close();
+          }
+        });
+      } finally {
+        await raw.close();
         await k.close().catch(() => {});
       }
     });

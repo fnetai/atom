@@ -461,6 +461,8 @@ export async function undoBinEntry(
       updated_by: row.updated_by,
       created_via: row.created_via,
       updated_via: row.updated_via,
+      text_by: row.text_by,
+      text_via: row.text_via,
     });
   }
 
@@ -666,6 +668,8 @@ export async function restoreBinEntry(
         updated_by: row.updated_by,
         created_via: row.created_via,
         updated_via: row.updated_via,
+        text_by: row.text_by,
+        text_via: row.text_via,
       });
     }
 
