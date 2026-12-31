@@ -2818,6 +2818,28 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           assertNoSeq(`name_del 500 tops (budget ${budget})`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qNear.sql}`, qNear.params), budget);
         }
 
+        // SR14 multi-place span filter on the PG index road: must never Seq Scan any search/atom table (10 and 500 spans).
+        for (const spanCount of [10, 500]) {
+          const spanFilter = {
+            ...baseFilter,
+            spanLo: loArr.slice(0, spanCount),
+            spanHi: hiArr.slice(0, spanCount),
+          };
+          const qSpanNameKey = pgSearchSql.tierPage(
+            pgSearchSql.nameKey(3, "plword", false, "plword", "", "plword\u{10FFFF}"),
+            spanFilter,
+            100,
+            FIND_READS + 1,
+          );
+          assertNoSeq(`spans name_key ${spanCount} tops (budget 100)`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qSpanNameKey.sql}`, qSpanNameKey.params), 100);
+          const qSpanText = pgSearchSql.tierPage(pgSearchSql.text("'plword'", null), spanFilter, 100, FIND_READS + 1);
+          assertNoSeq(`spans atom_text ${spanCount} tops (budget 100)`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qSpanText.sql}`, qSpanText.params), 100);
+          const qSpanHolds = pgSearchSql.tierPage(pgSearchSql.holds(false, ["plw", "lwo", "wor", "ord"], "plword", ""), spanFilter, 100, FIND_READS + 1);
+          assertNoSeq(`spans name_text holds ${spanCount} tops (budget 100)`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qSpanHolds.sql}`, qSpanHolds.params), 100);
+          const qSpanNear = pgSearchSql.tierPage(pgSearchSql.near("lword", ""), spanFilter, 100, FIND_READS + 1);
+          assertNoSeq(`spans name_del ${spanCount} tops (budget 100)`, await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qSpanNear.sql}`, qSpanNear.params), 100);
+        }
+
         // Common word (`filler`, present on 5,800 atoms) must still never Seq Scan `atom`.
         const qCommon = pgSearchSql.tierPage(pgSearchSql.text("'filler'", null), baseFilter, 100, FIND_READS + 1);
         assertNoSeq("common word atom_text 500 tops (budget 100)", await raw.unsafe(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${qCommon.sql}`, qCommon.params), 100);
@@ -2961,6 +2983,102 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         expect(result.atoms.map(a => a.id)).toEqual([hit.id]);
         expect(result.more).toBe(false);
         expect(work.statements).toBe(10);
+      } finally {
+        await k.close();
+      }
+    });
+  }, 120_000);
+
+  pgTest("SR14 multi-place findAs (PostgreSQL): disjoint, overlap dedup, exact, under/outside, outside invariance, and index road", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { durability: "normal" });
+      try {
+        const seed = await readSnapshot(seedFile);
+        await loadSnapshot(asModel(k), seed);
+        const users = (await k.byUrn("users"))!.id;
+        const roles = (await k.byUrn("roles"))!.id;
+        const rbac = (await k.byUrn("rbac"))!.id;
+        const permGet = (await k.byUrn("permission/atom.get"))!.id;
+        const alice = (await k.create({ parent_id: users, doc: { name: "alice@sr14pg.test", type: "atom.user" } })).id;
+        const reader = (await k.create({ parent_id: roles, doc: { name: "sr14pg-reader", type: "atom.role" } })).id;
+        await k.create({ parent_id: reader, doc: { name: permGet, type: "atom.role.permission" } });
+        const grantOn = async (atomId: string) => {
+          const list = (await k.create({ parent_id: rbac, doc: { name: atomId, type: "atom.rbac" } })).id;
+          await k.create({ parent_id: list, doc: { name: alice, type: "atom.rbac.user", role_id: reader } });
+        };
+
+        const placeA = (await k.create({ parent_id: null, doc: { name: "SR14PgA", type: "atom.folder" } })).id;
+        const placeASub = (await k.create({ parent_id: placeA, doc: { name: "SR14PgASub", type: "atom.folder" } })).id;
+        const hitA = (await k.create({ parent_id: placeASub, doc: { name: "sr14pgneedle A", type: "atom" } })).id;
+        const closedSub = (await k.create({ parent_id: placeA, doc: { name: "SR14PgClosedSub", type: "atom.folder" } })).id;
+        await k.create({ parent_id: rbac, doc: { name: closedSub, type: "atom.rbac" } });
+        const hiddenInA = (await k.create({ parent_id: closedSub, doc: { name: "sr14pgneedle Hidden", type: "atom" } })).id;
+
+        const closedParent = (await k.create({ parent_id: null, doc: { name: "SR14PgClosedParent", type: "atom.folder" } })).id;
+        await k.create({ parent_id: rbac, doc: { name: closedParent, type: "atom.rbac" } });
+        const placeB = (await k.create({ parent_id: closedParent, doc: { name: "sr14pgneedle PlaceB", type: "atom.folder" } })).id;
+        const hitB = (await k.create({ parent_id: placeB, doc: { name: "sr14pgneedle B", type: "atom" } })).id;
+        const outside = (await k.create({ parent_id: null, doc: { name: "SR14PgOutside", type: "atom.folder" } })).id;
+
+        await grantOn(placeA);
+        await grantOn(placeB);
+        await grantOn(outside);
+
+        const res = await withSearchBounds({ placesMost: 20 }, () =>
+          k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeA, placeASub, placeB] }),
+        );
+        expect(res.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+        expect(res.atoms.map(a => a.id)).not.toContain(hiddenInA);
+
+        const exactRes = await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeA, placeB], exact: true });
+        expect(exactRes.atoms.map(a => a.id)).toEqual([placeB]);
+        const exactOverlap = await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeB, hitB], exact: true });
+        expect(exactOverlap.atoms.map(a => a.id).sort()).toEqual([hitB, placeB].sort());
+        expect(await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { under: placeB, places: [placeB], exact: true })).toEqual({ atoms: [], more: false });
+        await expect(k.findAs(alice, "atom.get", "", 20, undefined, undefined, "all", { places: [] })).rejects.toThrow(/1 to 100/);
+        expect(await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [] })).toEqual({ atoms: [], more: false });
+
+        const underA = await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { under: placeA, places: [placeA, placeB] });
+        expect(underA.atoms.map(a => a.id)).toEqual([hitA]);
+        const outA = await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { outside: placeA, places: [placeA, placeB] });
+        expect(outA.atoms.map(a => a.id).sort()).toEqual([hitB, placeB].sort());
+        expect(await k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { under: outside, places: [placeA, placeB] })).toEqual({ atoms: [], more: false });
+
+        // Outside invariance within placesMost (20).
+        const { result: before, work: wBefore } = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 20 }, () =>
+            k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+          ),
+        );
+        await k.transaction(async tx => {
+          for (let i = 0; i < 40; i++) {
+            await tx.create({ parent_id: outside, doc: { name: `sr14pgneedle out-${i}`, type: "atom" } });
+          }
+        });
+        const { result: after, work: wAfter } = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 20 }, () =>
+            k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+          ),
+        );
+        expect(after.atoms.map(a => a.id)).toEqual(before.atoms.map(a => a.id));
+        expect(after.more).toBe(before.more);
+        expect(wAfter.rowsRead).toBe(wBefore.rowsRead);
+
+        // Shared SR11 placesMost bound across all places together (placesMost 20 leaves the direct road vs placesMost 60 direct road).
+        const { result: directShared, work: wDirectShared } = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 60 }, () =>
+            k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+          ),
+        );
+        const { result: idxRes, work: wIdxShared } = await withSearchWorkCounter(() =>
+          withSearchBounds({ placesMost: 0 }, () =>
+            k.findAs(alice, "atom.get", "sr14pgneedle", 20, undefined, undefined, "all", { places: [placeA, placeB] }),
+          ),
+        );
+        expect(directShared.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+        expect(idxRes.atoms.map(a => a.id).sort()).toEqual([hitA, hitB, placeB].sort());
+        expect(wIdxShared.statements).not.toBe(wDirectShared.statements);
+        expect(wIdxShared.rowsRead).toBeLessThan(wDirectShared.rowsRead);
       } finally {
         await k.close();
       }

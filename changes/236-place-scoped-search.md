@@ -1,0 +1,1 @@
+- Your agents can now search in the places you gave them.

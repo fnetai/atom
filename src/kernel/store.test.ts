@@ -331,6 +331,12 @@ describe("kernel: store", () => {
       sqliteSearchSql.tierPage(tx, false, false),
       sqliteSearchSql.tierPage(tx, false, true),
       sqliteSearchSql.tierPage(nr, false, false),
+      sqliteSearchSql.tierPage(eq, false, false, true),
+      sqliteSearchSql.tierPage(bg, false, true, true),
+      sqliteSearchSql.tierPage(wd, false, false, true),
+      sqliteSearchSql.tierPage(hl, false, true, true),
+      sqliteSearchSql.tierPage(tx, false, true, true),
+      sqliteSearchSql.tierPage(nr, false, false, true),
       STATEMENTS.sweepSlice,
       STATEMENTS.typeChildren,
       STATEMENTS.typeSearchList,
@@ -339,6 +345,7 @@ describe("kernel: store", () => {
     }
     expect(plan(sqliteSearchSql.tierPage(tx, false, false))).toContain("USING COVERING INDEX atom_ix_text_row");
     expect(plan(sqliteSearchSql.tierPage(tx, false, true))).toContain("USING COVERING INDEX atom_ix_text_row");
+    expect(plan(sqliteSearchSql.tierPage(tx, false, true, true))).toContain("USING COVERING INDEX atom_ix_text_row");
     expect(plan(STATEMENTS.sweepSlice)).toContain("USING INDEX atom_ix_type_at");
     // CL6 (ST8): exportBatch keyset-paginates strictly by path index with no TEMP B-TREE.
     expect(plan(STATEMENTS.exportBatch)).toContain("USING INDEX atom_ix_path");

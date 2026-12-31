@@ -10,6 +10,7 @@ import { may, writingAs, type Asker, type Scope } from "../asker";
 import { out, SECRET_FOLDERS } from "../atoms";
 import { createAtom, updateAtom, type HoldContext } from "../changes";
 import { directoryOf } from "../directory";
+import { searchPrincipalOf } from "../search/find";
 import { fileKindOf, type FileKind } from "../files/prepare";
 import { isHeldNotice } from "../agents/held";
 import { isPlaceScoped, placesOf, type PlaceRecord } from "../places";
@@ -1056,8 +1057,8 @@ export async function handleGrep(
     limit = args.limit;
   }
 
-  // SR11 + MC10: count `grep` against the shared 10/s per-user search rate limit (in addition to /mcp's 120/min limit).
-  ctx.searchRate.take(asker.user);
+  // SR11 + MC10: count `grep` against the shared 10/s per-principal search rate limit (in addition to /mcp's 120/min limit).
+  ctx.searchRate.take(searchPrincipalOf(asker));
 
   const needle = caseSensitive ? pattern : pattern.toLowerCase();
 

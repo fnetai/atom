@@ -327,8 +327,11 @@ export function agentTrailEntryBytes(entry: AgentTrailInput): number {
   return total;
 }
 
-/** SR13: internal candidate-path scope for `findAs` (`under` strictly below a folder; `outside` everything else including the folder itself). */
-export type FindPlace = { readonly under: Id } | { readonly outside: Id };
+/** SR13, SR14: internal candidate-path scope for `findAs` (`under` strictly below a folder; `outside` everything else including the folder itself; optional `places` bounds the caller to maximal places, or exact atoms when `exact: true`). */
+export type FindPlace =
+  | { readonly under: Id; readonly places?: readonly Id[]; readonly exact?: boolean }
+  | { readonly outside: Id; readonly places?: readonly Id[]; readonly exact?: boolean }
+  | { readonly places: readonly Id[]; readonly exact?: boolean };
 
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 export interface KernelReader {
@@ -795,8 +798,10 @@ export const sqliteSearchSql = {
     `select count(*) as n from (select 1 from ${src.from} where ${src.where} and ${src.after} limit $n)`,
   tierCut: (src: SqliteSearchSource) =>
     `select ${src.keys} from ${src.from} where ${src.where} and ${src.after} order by ${src.order} limit 1 offset $n`,
-  tierPage: (src: SqliteSearchSource, everywhere: boolean, hasCut: boolean) =>
-    `select ${src.keys}, ${SQLITE_SEARCH_COLS} from ${src.from} cross join ${src.atom} where ${src.where} and ${src.after} ${hasCut ? `and ${src.before}` : ""} and ${everywhere ? SQLITE_SEARCH_OUT : SQLITE_SEARCH_IN} order by ${src.order} limit $n`,
+  tierPage: (src: SqliteSearchSource, everywhere: boolean, hasCut: boolean, bySpans = false) =>
+    bySpans && !everywhere
+      ? `with _sp(lo, hi) as materialized (select value->>0, value->>1 from json_each($spans)) select ${src.keys}, ${SQLITE_SEARCH_COLS} from ${src.from} cross join ${src.atom} where ${src.where} and ${src.after} ${hasCut ? `and ${src.before}` : ""} and exists (select 1 from _sp p where a.path >= p.lo and a.path < p.hi) and ${SQLITE_SEARCH_OUT} order by ${src.order} limit $n`
+      : `select ${src.keys}, ${SQLITE_SEARCH_COLS} from ${src.from} cross join ${src.atom} where ${src.where} and ${src.after} ${hasCut ? `and ${src.before}` : ""} and ${everywhere ? SQLITE_SEARCH_OUT : SQLITE_SEARCH_IN} order by ${src.order} limit $n`,
   nameKey: (word: number, qComp: string, eq: boolean, startCur = eq ? "" : SQLITE_SEARCH_FAR): SqliteSearchSource => ({
     from: "name_key k",
     where: eq ? "k.word = $word and k.key = $key and k.key < $end" : "k.word = $word and k.key < $end",
@@ -3291,15 +3296,66 @@ export class SqliteKernel implements Kernel {
     // Lone UTF-16 surrogates match no valid UTF-8 atom name or text; avoid SQLite U+FFFD substitution.
     if (!said.isWellFormed()) return { atoms: [], more: false };
 
+    // Collect secret folders and their path spans before resolving caller places so excluded
+    // folders are dropped from counts, reads, and caller-supplied places alike.
+    const secretIds: Id[] = [];
+    const secretCuts: [string, string][] = [];
+    for (const urn of this.#listed()) {
+      const sp = this.#placeByUrn.get(urn);
+      if (sp) {
+        secretIds.push(sp.id);
+        const sub = below(sp.path);
+        secretCuts.push([sp.path, sp.path + "\u0001"], [sub.lower, sub.upper]);
+      }
+    }
+    const secretIdSet = new Set(secretIds);
+    const inSecretCut = (path: string): boolean => secretCuts.some(([lo, hi]) => path >= lo && path < hi);
+
+    // SR14: resolve optional caller-bounded places (maximal unless `exact: true`).
+    let boundPlaces: Place[] | null = null;
+    let boundPlaceIds: ReadonlySet<Id> | null = null;
+    const exactPlaces = place !== undefined && "places" in place && place.places !== undefined && place.exact === true;
+    if (place !== undefined && "places" in place && place.places !== undefined) {
+      const seenReq = new Set<Id>();
+      const fetched: Place[] = [];
+      for (const rawId of place.places) {
+        const cleanId = text(rawId, "places");
+        if (seenReq.has(cleanId)) continue;
+        seenReq.add(cleanId);
+        const foundPlace = this.#place.get(cleanId);
+        if (foundPlace && !secretIdSet.has(foundPlace.id) && !inSecretCut(foundPlace.path)) {
+          fetched.push(foundPlace);
+        }
+      }
+      if (exactPlaces) {
+        boundPlaces = fetched;
+      } else {
+        fetched.sort((a, b) => a.path.length - b.path.length);
+        const kept: Place[] = [];
+        for (const p of fetched) {
+          if (!kept.some(k => p.path === k.path || p.path.startsWith(k.path + SEPARATOR))) {
+            kept.push(p);
+          }
+        }
+        boundPlaces = kept;
+      }
+      if (boundPlaces.length === 0) return { atoms: [], more: false };
+      boundPlaceIds = new Set(boundPlaces.map(p => p.id));
+    }
+
     // SR13: resolve optional candidate path scope (checked only on candidate rows, never ancestors).
     let scopeRange: { lower: string; upper: string; mode: "under" | "outside" } | null = null;
     if (place !== undefined) {
       if ("under" in place) {
+        if (exactPlaces) return { atoms: [], more: false };
         const sp = this.#place.get(text(place.under, "under"));
         if (!sp) return { atoms: [], more: false };
+        if (boundPlaces !== null && !boundPlaces.some(t => sp.path === t.path || sp.path.startsWith(t.path + SEPARATOR))) {
+          return { atoms: [], more: false };
+        }
         const { lower, upper } = below(sp.path);
         scopeRange = { lower, upper, mode: "under" };
-      } else {
+      } else if ("outside" in place) {
         const sp = this.#place.get(text(place.outside, "outside"));
         if (sp) {
           const { lower, upper } = below(sp.path);
@@ -3326,10 +3382,27 @@ export class SqliteKernel implements Kernel {
     const visible = async (place: Place): Promise<boolean> => {
       const known = may.get(place.id);
       if (known !== undefined) return known;
-      // The atom and every atom above it: each asked once in a search; in the user's own
-      // directory, from that directory down.
+      // The atom and every atom above it: each asked once in a search; for place-scoped callers,
+      // from the highest bound place down; otherwise in the user's own directory, from that directory down.
       const ids = place.path.split(SEPARATOR);
-      const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      let start: number;
+      if (boundPlaceIds !== null) {
+        if (exactPlaces) {
+          if (!boundPlaceIds.has(place.id)) {
+            may.set(place.id, false);
+            return false;
+          }
+          start = ids.length - 1;
+        } else {
+          start = ids.findIndex(id => boundPlaceIds.has(id));
+          if (start === -1) {
+            may.set(place.id, false);
+            return false;
+          }
+        }
+      } else {
+        start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      }
       let holds = true;
       for (const id of ids.slice(start)) {
         let answer = may.get(id);
@@ -3380,21 +3453,10 @@ export class SqliteKernel implements Kernel {
     const found: Hit[] = [];
     const taken = new Set<Id>();
 
-    // Collect secret folders and their path spans so they are excluded from counts and reads.
-    const secretIds: Id[] = [];
-    const secretCuts: [string, string][] = [];
-    for (const urn of this.#listed()) {
-      const sp = this.#placeByUrn.get(urn);
-      if (sp) {
-        secretIds.push(sp.id);
-        const sub = below(sp.path);
-        secretCuts.push([sp.path, sp.path + "\u0001"], [sub.lower, sub.upper]);
-      }
-    }
-    const secretIdSet = new Set(secretIds);
-
     let readableTops: Place[] | null = null;
-    if (scopeRange === null || scopeRange.mode === "outside") {
+    if (boundPlaces !== null) {
+      readableTops = boundPlaces;
+    } else if (scopeRange === null || scopeRange.mode === "outside") {
       readableTops = [];
       let rCursor = "";
       let rKey: string | null = "";
@@ -3586,21 +3648,27 @@ export class SqliteKernel implements Kernel {
       return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST };
     };
 
-    // SR11, SR12: road is chosen by the size of the asker's places (excluding secret folders) and
+    // SR11, SR12, SR14: road is chosen by the size of the asker's places (excluding secret folders) and
     // by whether the store has more than 2,000 roots: at most PLACES_MOST reads the places directly;
     // over that reads the indexes within a per-user, per-`in`, per-words budget near 90 % of MATCHES_MOST (or ROOTS_MATCHES_MOST).
-    const everywhere = scopeRange?.mode !== "under" && readableTops === null;
+    const everywhere = boundPlaces === null && scopeRange?.mode !== "under" && readableTops === null;
     const rawSpans: [string, string][] =
       scopeRange !== null && scopeRange.mode === "under"
         ? [[scopeRange.lower, scopeRange.upper]]
-        : (readableTops ?? []).flatMap(t => {
-            const sub = below(t.path);
-            return [
-              [t.path, t.path + "\u0001"],
-              [sub.lower, sub.upper],
-            ] as [string, string][];
-          });
-    const spans = everywhere ? [] : subtractPathSpans(rawSpans, secretCuts);
+        : exactPlaces
+          ? (readableTops ?? []).map(t => [t.path, t.path + "\u0001"] as [string, string])
+          : (readableTops ?? []).flatMap(t => {
+              const sub = below(t.path);
+              return [
+                [t.path, t.path + "\u0001"],
+                [sub.lower, sub.upper],
+              ] as [string, string][];
+            });
+    const cuts =
+      boundPlaces !== null && scopeRange?.mode === "outside"
+        ? [...secretCuts, [scopeRange.lower, scopeRange.upper] as [string, string]]
+        : secretCuts;
+    const spans = everywhere ? [] : subtractPathSpans(rawSpans, cuts);
     if (!everywhere && spans.length === 0) return { atoms: [], more: false };
 
     const ownTop =
@@ -3639,6 +3707,7 @@ export class SqliteKernel implements Kernel {
     if (scopeRange !== null && scopeRange.mode === "under") {
       const underId = (place as { under: Id }).under;
       const includeOwn =
+        boundPlaces === null &&
         ownAt !== null &&
         ownAt !== undefined &&
         ownAt.path >= scopeRange.lower &&
@@ -3664,14 +3733,18 @@ export class SqliteKernel implements Kernel {
         }
         return await scoreCandidates(candidates);
       }
-    } else if (readableTops !== null && readableTops.length <= 64) {
+    } else if (!exactPlaces && readableTops !== null && readableTops.length <= 64) {
       const scanTops =
-        ownAt &&
-        matchesPlace(ownAt.path) &&
-        !readableTops.some(t => t.id === ownAt.id) &&
-        (await visible(ownAt))
-          ? [ownAt, ...readableTops]
-          : readableTops;
+        boundPlaces !== null
+          ? scopeRange?.mode === "outside"
+            ? readableTops.filter(t => matchesPlace(t.path))
+            : readableTops
+          : ownAt &&
+              matchesPlace(ownAt.path) &&
+              !readableTops.some(t => t.id === ownAt.id) &&
+              (await visible(ownAt))
+            ? [ownAt, ...readableTops]
+            : readableTops;
       // Do NOT exclude `outside` itself from scanPlacesAs: `{ outside: target }` keeps `target`
       // and drops only strict descendants (enforced by `matchesPlace` below).
       const scan = this.#scanPlacesAsSync(
@@ -3719,15 +3792,20 @@ export class SqliteKernel implements Kernel {
         cut = prepare<CutRow>(sqliteSearchSql.tierCut(src)).get({ ...args, $n: work });
       }
       work -= Math.min(many, work);
-      const st = prepare<MatchRow>(sqliteSearchSql.tierPage(src, everywhere, cut !== null));
+      const bySpans = boundPlaces !== null;
+      const st = prepare<MatchRow>(sqliteSearchSql.tierPage(src, everywhere, cut !== null, bySpans));
       let cur: SqlParams = src.start;
       for (;;) {
         const all: SqlParams = { ...src.bind, ...cur, $outLo: at.$outLo!, $outHi: at.$outHi!, $n: PAGE_OF };
         if (!everywhere) {
-          all.$roots = at.$roots!;
-          all.$ownExact = at.$ownExact!;
-          all.$lo = at.$lo!;
-          all.$hi = at.$hi!;
+          if (bySpans) {
+            all.$spans = at.$spans!;
+          } else {
+            all.$roots = at.$roots!;
+            all.$ownExact = at.$ownExact!;
+            all.$lo = at.$lo!;
+            all.$hi = at.$hi!;
+          }
         }
         if (cut !== null) {
           if (cut.ckey !== undefined) all.$cutKey = cut.ckey;

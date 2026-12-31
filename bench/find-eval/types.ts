@@ -153,6 +153,8 @@ export interface ScaleMetrics {
   rebuildMs: number | null;
   p50Ms: number;
   p99Ms: number;
+  placeScopedP50Ms: number;
+  placeScopedP99Ms: number;
   queriesRun: number;
 }
 

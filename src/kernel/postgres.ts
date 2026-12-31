@@ -861,6 +861,8 @@ export interface PgPlaceFilter {
   readonly ownExact: string;
   readonly loBound: string;
   readonly hiBound: string;
+  readonly spanLo?: readonly string[];
+  readonly spanHi?: readonly string[];
   readonly outLo: string;
   readonly outHi: string;
   readonly closedPermRanges: readonly [string, string][];
@@ -945,11 +947,18 @@ export const pgSearchSql = {
     const whereClause = src.after ? `${src.where} AND ${src.after}` : src.where;
     const preds: string[] = [];
     if (!filter.everywhere) {
-      params.push(filter.rootNames, filter.ownExact, filter.loBound, filter.hiBound);
-      const rIdx = params.length - 3;
-      preds.push(
-        `(split_part(a.path, '/', 1) = ANY($${rIdx}::text[]) OR a.path COLLATE "C" = $${rIdx + 1} OR (a.path COLLATE "C" >= $${rIdx + 2} AND a.path COLLATE "C" < $${rIdx + 3}))`,
-      );
+      if (filter.spanLo !== undefined && filter.spanHi !== undefined) {
+        params.push(filter.spanLo, filter.spanHi);
+        preds.push(
+          `EXISTS (SELECT 1 FROM unnest($${params.length - 1}::text[], $${params.length}::text[]) s(lo, hi) WHERE a.path COLLATE "C" >= s.lo AND a.path COLLATE "C" < s.hi)`,
+        );
+      } else {
+        params.push(filter.rootNames, filter.ownExact, filter.loBound, filter.hiBound);
+        const rIdx = params.length - 3;
+        preds.push(
+          `(split_part(a.path, '/', 1) = ANY($${rIdx}::text[]) OR a.path COLLATE "C" = $${rIdx + 1} OR (a.path COLLATE "C" >= $${rIdx + 2} AND a.path COLLATE "C" < $${rIdx + 3}))`,
+        );
+      }
     }
     if (filter.outLo !== "") {
       params.push(filter.outLo, filter.outHi);
@@ -4728,15 +4737,70 @@ export class PostgresKernel implements Kernel {
     if (!who) return { atoms: [], more: false };
     if (!said.isWellFormed()) return { atoms: [], more: false };
 
+    const listed = await this.#listedPg(pg, ws ?? undefined);
+    const secretIds: Id[] = [];
+    const secretCuts: [string, string][] = [];
+    for (const folder of listed) {
+      const sp = await this.#placeByUrnRowPg(pg, folder);
+      if (sp) {
+        secretIds.push(sp.id);
+        const sub = below(sp.path);
+        secretCuts.push([sp.path, sp.path + "\u0001"], [sub.lower, sub.upper]);
+      }
+    }
+    const secretIdSet = new Set(secretIds);
+    const inSecretCut = (path: string): boolean => secretCuts.some(([lo, hi]) => path >= lo && path < hi);
+
+    // SR14: resolve optional caller-bounded places (batched doc-free lookup, maximal unless `exact: true`).
+    let boundPlaces: Place[] | null = null;
+    let boundPlaceIds: ReadonlySet<Id> | null = null;
+    const exactPlaces = place !== undefined && "places" in place && place.places !== undefined && place.exact === true;
+    if (place !== undefined && "places" in place && place.places !== undefined) {
+      const reqIds: Id[] = [];
+      const seenReq = new Set<Id>();
+      for (const rawId of place.places) {
+        const cleanId = text(rawId, "places");
+        if (seenReq.has(cleanId)) continue;
+        seenReq.add(cleanId);
+        reqIds.push(cleanId);
+      }
+      const loaded = await this.#placesPg(pg, reqIds);
+      const fetched: Place[] = [];
+      for (const id of reqIds) {
+        const foundPlace = loaded.get(id);
+        if (foundPlace && !secretIdSet.has(foundPlace.id) && !inSecretCut(foundPlace.path)) {
+          fetched.push(foundPlace);
+        }
+      }
+      if (exactPlaces) {
+        boundPlaces = fetched;
+      } else {
+        fetched.sort((a, b) => a.path.length - b.path.length);
+        const kept: Place[] = [];
+        for (const p of fetched) {
+          if (!kept.some(k => p.path === k.path || p.path.startsWith(k.path + SEPARATOR))) {
+            kept.push(p);
+          }
+        }
+        boundPlaces = kept;
+      }
+      if (boundPlaces.length === 0) return { atoms: [], more: false };
+      boundPlaceIds = new Set(boundPlaces.map(p => p.id));
+    }
+
     // SR13: resolve optional candidate path scope (checked only on candidate rows, never ancestors).
     let scopeRange: { lower: string; upper: string; mode: "under" | "outside" } | null = null;
     if (place !== undefined) {
       if ("under" in place) {
+        if (exactPlaces) return { atoms: [], more: false };
         const sp = await this.#placeRowPg(pg, text(place.under, "under"));
         if (!sp) return { atoms: [], more: false };
+        if (boundPlaces !== null && !boundPlaces.some(t => sp.path === t.path || sp.path.startsWith(t.path + SEPARATOR))) {
+          return { atoms: [], more: false };
+        }
         const { lower, upper } = below(sp.path);
         scopeRange = { lower, upper, mode: "under" };
-      } else {
+      } else if ("outside" in place) {
         const sp = await this.#placeRowPg(pg, text(place.outside, "outside"));
         if (sp) {
           const { lower, upper } = below(sp.path);
@@ -4795,7 +4859,17 @@ export class PostgresKernel implements Kernel {
       for (const row of rows) {
         placeCache.set(row.id, row);
         const ids = row.path.split(SEPARATOR);
-        const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+        const start =
+          boundPlaceIds !== null
+            ? exactPlaces
+              ? boundPlaceIds.has(row.id)
+                ? ids.length - 1
+                : -1
+              : ids.findIndex(id => boundPlaceIds.has(id))
+            : own === undefined
+              ? 0
+              : Math.max(0, ids.indexOf(own));
+        if (boundPlaceIds !== null && start === -1) continue;
         for (let i = start; i < ids.length; i++) {
           const seg = ids[i]!;
           if (!listByAtom.has(seg)) needLists.add(seg);
@@ -4841,7 +4915,24 @@ export class PostgresKernel implements Kernel {
       if (known !== undefined) return known;
       placeCache.set(place.id, place);
       const ids = place.path.split(SEPARATOR);
-      const start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      let start: number;
+      if (boundPlaceIds !== null) {
+        if (exactPlaces) {
+          if (!boundPlaceIds.has(place.id)) {
+            may.set(place.id, false);
+            return false;
+          }
+          start = ids.length - 1;
+        } else {
+          start = ids.findIndex(id => boundPlaceIds.has(id));
+          if (start === -1) {
+            may.set(place.id, false);
+            return false;
+          }
+        }
+      } else {
+        start = own === undefined ? 0 : Math.max(0, ids.indexOf(own));
+      }
       let holds = true;
       for (let idx = start; idx < ids.length; idx++) {
         const id = ids[idx]!;
@@ -4899,21 +4990,10 @@ export class PostgresKernel implements Kernel {
     const found: Hit[] = [];
     const taken = new Set<Id>();
 
-    const listed = await this.#listedPg(pg, ws ?? undefined);
-    const secretIds: Id[] = [];
-    const secretCuts: [string, string][] = [];
-    for (const folder of listed) {
-      const sp = await this.#placeByUrnRowPg(pg, folder);
-      if (sp) {
-        secretIds.push(sp.id);
-        const sub = below(sp.path);
-        secretCuts.push([sp.path, sp.path + "\u0001"], [sub.lower, sub.upper]);
-      }
-    }
-    const secretIdSet = new Set(secretIds);
-
     let readableTops: Place[] | null = null;
-    if (scopeRange === null || scopeRange.mode === "outside") {
+    if (boundPlaces !== null) {
+      readableTops = boundPlaces;
+    } else if (scopeRange === null || scopeRange.mode === "outside") {
       readableTops = [];
       let rAfter: string | undefined;
       let rootsChecked = 0;
@@ -5083,21 +5163,27 @@ export class PostgresKernel implements Kernel {
       return { atoms, more: found.length > most || hiddenAsked >= LIST_LOOK_AT_MOST };
     };
 
-    // SR11, SR12, CL4: road is chosen by the size of the asker's places (excluding secret folders)
+    // SR11, SR12, SR14, CL4: road is chosen by the size of the asker's places (excluding secret folders)
     // and by whether the store has more than 2,000 roots: at most PLACES_MOST reads places via
     // LATERAL lookups; over that reads the indexes within a per-user, per-`in`, per-words budget near 90 %.
-    const everywhere = scopeRange?.mode !== "under" && readableTops === null;
+    const everywhere = boundPlaces === null && scopeRange?.mode !== "under" && readableTops === null;
     const rawSpans: [string, string][] =
       scopeRange !== null && scopeRange.mode === "under"
         ? [[scopeRange.lower, scopeRange.upper]]
-        : (readableTops ?? []).flatMap(t => {
-            const sub = below(t.path);
-            return [
-              [t.path, t.path + "\u0001"],
-              [sub.lower, sub.upper],
-            ] as [string, string][];
-          });
-    const spans = everywhere ? [] : subtractPathSpans(rawSpans, secretCuts);
+        : exactPlaces
+          ? (readableTops ?? []).map(t => [t.path, t.path + "\u0001"] as [string, string])
+          : (readableTops ?? []).flatMap(t => {
+              const sub = below(t.path);
+              return [
+                [t.path, t.path + "\u0001"],
+                [sub.lower, sub.upper],
+              ] as [string, string][];
+            });
+    const cuts =
+      boundPlaces !== null && scopeRange?.mode === "outside"
+        ? [...secretCuts, [scopeRange.lower, scopeRange.upper] as [string, string]]
+        : secretCuts;
+    const spans = everywhere ? [] : subtractPathSpans(rawSpans, cuts);
     if (!everywhere && spans.length === 0) return { atoms: [], more: false };
 
     const loArr = spans.map(s => s[0]);
@@ -5159,6 +5245,7 @@ export class PostgresKernel implements Kernel {
     if (scopeRange !== null && scopeRange.mode === "under") {
       const underId = (place as { under: Id }).under;
       const includeOwn =
+        boundPlaces === null &&
         ownAt !== null &&
         ownAt.path >= scopeRange.lower &&
         ownAt.path < scopeRange.upper &&
@@ -5182,14 +5269,18 @@ export class PostgresKernel implements Kernel {
         }
         return await scoreCandidates(dedup);
       }
-    } else if (readableTops !== null && readableTops.length <= 64) {
+    } else if (!exactPlaces && readableTops !== null && readableTops.length <= 64) {
       const scanTops =
-        ownAt &&
-        matchesPlace(ownAt.path) &&
-        !readableTops.some(t => t.id === ownAt.id) &&
-        (await visible(ownAt))
-          ? [ownAt, ...readableTops]
-          : readableTops;
+        boundPlaces !== null
+          ? scopeRange?.mode === "outside"
+            ? readableTops.filter(t => matchesPlace(t.path))
+            : readableTops
+          : ownAt &&
+              matchesPlace(ownAt.path) &&
+              !readableTops.some(t => t.id === ownAt.id) &&
+              (await visible(ownAt))
+            ? [ownAt, ...readableTops]
+            : readableTops;
       // Do NOT exclude `outside` itself from scanPlacesAs: `{ outside: target }` keeps `target`
       // and drops only strict descendants (enforced by `matchesPlace` below).
       const scan = await this.#scanPlacesAsPg(
@@ -5219,7 +5310,7 @@ export class PostgresKernel implements Kernel {
     }
 
     trackClosedRanges = true;
-    ownPathNow = ownAt?.path ?? null;
+    ownPathNow = boundPlaces !== null ? null : (ownAt?.path ?? null);
     const budgetWords = wordsOf(fold(said));
     let work = everywhere
       ? drawSearchBudget(ROOTS_MATCHES_MOST, searchBounds.rootsMatchesMost, user, within, budgetWords)
@@ -5234,6 +5325,7 @@ export class PostgresKernel implements Kernel {
       ownExact,
       loBound,
       hiBound,
+      ...(boundPlaces !== null ? { spanLo: loArr, spanHi: hiArr } : {}),
       outLo,
       outHi,
       closedPermRanges,
