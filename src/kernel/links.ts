@@ -1,6 +1,7 @@
 // GR1, GR2, GR3: pure Markdown wiki-link and path-link parser (zero store or I/O dependencies).
-// Extracts `[[Name]]`, `[[Name|Display]]`, and `[label](target)` from note text while skipping
-// fenced code blocks, inline code spans, images, external schemes, and fragments.
+// Extracts `[[Name]]`, `[[Name|Display]]`, and `[label](target)` from note text in guaranteed
+// linear time O(N), skipping YAML frontmatter, fenced code blocks, inline code spans (bounded to
+// their paragraph), images, external schemes, and fragments.
 
 import { fold } from "./fold";
 
@@ -13,12 +14,15 @@ export const LINK_MAX_PER_NOTE = 500;
 /** GR1: maximum UTF-8 byte length of a folded `anchor_key`. */
 export const LINK_KEY_MAX_BYTES = 255;
 
+/** Upper bound on raw destination bytes scanned before giving up on a malformed link destination. */
+const DEST_RAW_MAX = 4096;
+
 export type ParsedLinkKind = "wiki" | "markdown";
 
 export interface ParsedLink {
   /** Folded written target stored as `anchor_key` (`<= 255` UTF-8 bytes). */
   readonly key: string;
-  /** Trimmed written target (`%20` decoded for Markdown path links; alias removed for `[[Name|Display]]`). */
+  /** Trimmed written target (percent-decoded & unescaped for Markdown links; alias removed for `[[Name|Display]]`). */
   readonly target: string;
   /** True when `target` contains `/` (resolved relative to the note's folder; never woken by name). */
   readonly isPath: boolean;
@@ -26,8 +30,10 @@ export interface ParsedLink {
   readonly kind: ParsedLinkKind;
 }
 
-const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-const ENCODED_SPACE_RE = /%20/gi;
+const MD_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const WIKI_SCHEME_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|mailto:)/i;
+const ASCII_PUNCT_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const utf8 = new TextEncoder();
 
 function isEscaped(text: string, pos: number): boolean {
@@ -46,9 +52,44 @@ function stripFragmentAndQuery(raw: string, stripQuery: boolean): string {
   return out;
 }
 
+/** Splits a wiki-link body on its first `|` separator, reading table-escaped `\|` as the separator too. */
+function splitWikiAlias(raw: string): string {
+  const pipe = raw.indexOf("|");
+  if (pipe < 0) return raw;
+  return pipe > 0 && raw.charCodeAt(pipe - 1) === 92 ? raw.slice(0, pipe - 1) : raw.slice(0, pipe);
+}
+
+/**
+ * Decodes a Markdown destination segment-by-segment: malformed `%` escapes stay as written,
+ * backslash escapes of ASCII punctuation are undone, and any segment containing `/` or a control
+ * character after decoding rejects the link.
+ */
+function decodeMarkdownDestination(raw: string): string | null {
+  const parts = raw.split("/");
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    let seg = parts[i]!;
+    if (seg.includes("%")) {
+      try {
+        seg = decodeURIComponent(seg);
+      } catch {
+        // Keep malformed percent sequences as written.
+      }
+      if (seg.includes("/")) return null;
+    }
+    if (seg.includes("\\")) {
+      seg = seg.replace(ASCII_PUNCT_RE, "$1");
+      if (seg.includes("/")) return null;
+    }
+    if (CONTROL_CHAR_RE.test(seg)) return null;
+    out.push(seg);
+  }
+  return out.join("/").trim();
+}
+
 /**
  * GR1, GR2: normalizes a raw written link target into `{ key, target, isPath }`, or returns `null`
- * for empty, external, fragment-only, or overlong (`> 255` UTF-8 bytes) targets.
+ * for empty, external, fragment-only, control-containing, or overlong (`> 255` UTF-8 bytes) targets.
  */
 export function normalizeLinkTarget(rawTarget: string, kind: ParsedLinkKind): Omit<ParsedLink, "kind"> | null {
   let target = rawTarget.trim();
@@ -59,126 +100,26 @@ export function normalizeLinkTarget(rawTarget: string, kind: ParsedLinkKind): Om
       target = target.slice(1, -1).trim();
     }
     if (target.length === 0 || target.startsWith("#") || target.startsWith("?") || target.startsWith("//")) return null;
-    if (SCHEME_RE.test(target)) return null;
-    target = stripFragmentAndQuery(target, true).replace(ENCODED_SPACE_RE, " ").trim();
+    if (MD_SCHEME_RE.test(target)) return null;
+    const stripped = stripFragmentAndQuery(target, true);
+    if (stripped.length === 0) return null;
+    const decoded = decodeMarkdownDestination(stripped);
+    if (decoded === null) return null;
+    target = decoded;
   } else {
-    const pipe = target.indexOf("|");
-    if (pipe >= 0) target = target.slice(0, pipe);
-    target = target.trim();
+    target = splitWikiAlias(target).trim();
     if (target.length === 0 || target.startsWith("#") || target.startsWith("//")) return null;
-    if (SCHEME_RE.test(target)) return null;
+    if (WIKI_SCHEME_RE.test(target)) return null;
     target = stripFragmentAndQuery(target, false).trim();
   }
 
   if (target.length === 0) return null;
-  if (target.includes("\n") || target.includes("\r") || target.includes("\0")) return null;
+  if (target.includes("\n") || target.includes("\r") || CONTROL_CHAR_RE.test(target)) return null;
 
   const isPath = target.includes("/");
   const key = fold(target);
   if (key.length === 0 || utf8.encode(key).byteLength > LINK_KEY_MAX_BYTES) return null;
   return { key, target, isPath };
-}
-
-/**
- * Advances past a fenced code block starting at line-start index `i`, returning the index right
- * after the closing fence line (or `text.length` if unclosed).
- */
-function skipFence(text: string, i: number): number {
-  const ch = text.charCodeAt(i);
-  let len = 0;
-  while (i + len < text.length && text.charCodeAt(i + len) === ch) len++;
-  let pos = text.indexOf("\n", i + len);
-  if (pos < 0) return text.length;
-  pos++;
-  while (pos < text.length) {
-    let lead = pos;
-    let spaces = 0;
-    while (lead < text.length && text.charCodeAt(lead) === 32 && spaces < 3) {
-      lead++;
-      spaces++;
-    }
-    if (text.charCodeAt(lead) === ch) {
-      let run = 0;
-      while (lead + run < text.length && text.charCodeAt(lead + run) === ch) run++;
-      if (run >= len) {
-        let tail = lead + run;
-        while (tail < text.length && (text.charCodeAt(tail) === 32 || text.charCodeAt(tail) === 9 || text.charCodeAt(tail) === 13)) {
-          tail++;
-        }
-        if (tail >= text.length || text.charCodeAt(tail) === 10) {
-          return tail < text.length ? tail + 1 : text.length;
-        }
-      }
-    }
-    const nl = text.indexOf("\n", pos);
-    if (nl < 0) return text.length;
-    pos = nl + 1;
-  }
-  return text.length;
-}
-
-/** Skips a Markdown inline code span opening with `ticks` backticks at index `i`. */
-function skipInlineCode(text: string, i: number): number {
-  let ticks = 0;
-  while (i + ticks < text.length && text.charCodeAt(i + ticks) === 96) ticks++;
-  let pos = i + ticks;
-  while (pos < text.length) {
-    const next = text.indexOf("`", pos);
-    if (next < 0) return i + ticks;
-    let run = 0;
-    while (next + run < text.length && text.charCodeAt(next + run) === 96) run++;
-    if (run === ticks) return next + run;
-    pos = next + run;
-  }
-  return i + ticks;
-}
-
-/** Reads a Markdown link destination starting right after `(` (handles `<...>` and balanced parens). */
-function readMarkdownDestination(text: string, start: number): { raw: string; end: number } | null {
-  let i = start;
-  while (i < text.length && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i++;
-  if (i >= text.length) return null;
-  if (text.charCodeAt(i) === 60) {
-    // Angle-bracket destination: <...>
-    const close = text.indexOf(">", i + 1);
-    if (close < 0) return null;
-    const raw = text.slice(i, close + 1);
-    if (raw.includes("\n") || raw.includes("\r")) return null;
-    const paren = text.indexOf(")", close + 1);
-    if (paren < 0) return null;
-    const between = text.slice(close + 1, paren);
-    if (between.includes("\n")) return null;
-    return { raw, end: paren + 1 };
-  }
-  let depth = 0;
-  let destEnd = -1;
-  let end = -1;
-  for (let p = i; p < text.length; p++) {
-    const c = text.charCodeAt(p);
-    if (c === 10 || c === 13) return null;
-    if (c === 92 && p + 1 < text.length) {
-      p++;
-      continue;
-    }
-    if (c === 40) {
-      depth++;
-      continue;
-    }
-    if (c === 41) {
-      if (depth === 0) {
-        if (destEnd < 0) destEnd = p;
-        end = p + 1;
-        break;
-      }
-      depth--;
-      continue;
-    }
-    if ((c === 32 || c === 9) && depth === 0 && destEnd < 0) {
-      destEnd = p;
-    }
-  }
-  if (end < 0 || destEnd < 0) return null;
-  return { raw: text.slice(i, destEnd), end };
 }
 
 /**
@@ -205,12 +146,213 @@ function skipFrontmatter(text: string): number {
   return len;
 }
 
+/** Finds the end of a fenced code block starting at `fenceStart`, or `text.length` if unclosed. */
+function skipFence(text: string, fenceStart: number, steps: { count: number }): number {
+  const ch = text.charCodeAt(fenceStart);
+  let len = 0;
+  while (fenceStart + len < text.length && text.charCodeAt(fenceStart + len) === ch) {
+    len++;
+    steps.count++;
+  }
+  let pos = text.indexOf("\n", fenceStart + len);
+  if (pos < 0) return text.length;
+  pos++;
+  while (pos < text.length) {
+    steps.count++;
+    let lead = pos;
+    let spaces = 0;
+    while (lead < text.length && text.charCodeAt(lead) === 32 && spaces < 3) {
+      lead++;
+      spaces++;
+      steps.count++;
+    }
+    if (text.charCodeAt(lead) === ch) {
+      let run = 0;
+      while (lead + run < text.length && text.charCodeAt(lead + run) === ch) {
+        run++;
+        steps.count++;
+      }
+      if (run >= len) {
+        let tail = lead + run;
+        while (tail < text.length && (text.charCodeAt(tail) === 32 || text.charCodeAt(tail) === 9 || text.charCodeAt(tail) === 13)) {
+          tail++;
+          steps.count++;
+        }
+        if (tail >= text.length || text.charCodeAt(tail) === 10) {
+          return tail < text.length ? tail + 1 : text.length;
+        }
+      }
+    }
+    const nl = text.indexOf("\n", pos);
+    if (nl < 0) return text.length;
+    pos = nl + 1;
+  }
+  return text.length;
+}
+
+interface BacktickIndex {
+  byLen: Map<number, number[]>;
+  cursor: Map<number, number>;
+  paraEnd: number;
+}
+
+/** Finds the end offset of the current CommonMark paragraph (stops at the next blank line). */
+function findParagraphEnd(text: string, start: number, steps: { count: number }): number {
+  let pos = start;
+  while (pos < text.length) {
+    steps.count++;
+    const nl = text.indexOf("\n", pos);
+    if (nl < 0) return text.length;
+    let next = nl + 1;
+    // A blank line ends the paragraph (spaces/tabs/\r only before next \n or EOF).
+    let p = next;
+    while (p < text.length) {
+      const c = text.charCodeAt(p);
+      if (c === 32 || c === 9 || c === 13) {
+        p++;
+        steps.count++;
+        continue;
+      }
+      break;
+    }
+    if (p < text.length && text.charCodeAt(p) === 10) return nl;
+    pos = next;
+  }
+  return text.length;
+}
+
+/** Indexes all unescaped backtick runs in `[start, paraEnd)` once so matching is O(1) amortized. */
+function indexParagraphBackticks(text: string, start: number, paraEnd: number, steps: { count: number }): BacktickIndex {
+  const byLen = new Map<number, number[]>();
+  const cursor = new Map<number, number>();
+  let p = start;
+  while (p < paraEnd) {
+    const next = text.indexOf("`", p);
+    steps.count++;
+    if (next < 0 || next >= paraEnd) break;
+    let run = 0;
+    while (next + run < paraEnd && text.charCodeAt(next + run) === 96) {
+      run++;
+      steps.count++;
+    }
+    if (!isEscaped(text, next)) {
+      let arr = byLen.get(run);
+      if (arr === undefined) {
+        arr = [];
+        byLen.set(run, arr);
+        cursor.set(run, 0);
+      }
+      arr.push(next);
+    }
+    p = next + run;
+  }
+  return { byLen, cursor, paraEnd };
+}
+
+function findMatchingBacktickEnd(idx: BacktickIndex, openPos: number, ticks: number, steps: { count: number }): number {
+  const arr = idx.byLen.get(ticks);
+  if (arr === undefined) return openPos + ticks;
+  let c = idx.cursor.get(ticks) ?? 0;
+  while (c < arr.length && arr[c]! <= openPos) {
+    c++;
+    steps.count++;
+  }
+  idx.cursor.set(ticks, c);
+  if (c >= arr.length) return openPos + ticks;
+  const closePos = arr[c]!;
+  idx.cursor.set(ticks, c + 1);
+  return closePos + ticks;
+}
+
+interface LineParenTable {
+  lineStart: number;
+  lineEnd: number;
+  matches: Map<number, number>;
+  built: boolean;
+}
+
 /**
- * GR1, GR2: extracts up to `LINK_MAX_PER_NOTE` (`500`) unique links from Markdown text in a single
- * linear pass, deduplicated by folded `anchor_key` in first-occurrence order.
+ * Lazily builds exact `(` -> `)` matches (respecting backslash escapes) for a single line in one
+ * linear pass so nested or unclosed `((...` destinations never trigger quadratic rescans.
  */
-export function parseLinks(text: string, limit: number = LINK_MAX_PER_NOTE): ParsedLink[] {
-  if (text.length === 0 || limit <= 0) return [];
+function ensureLineParens(text: string, table: LineParenTable, steps: { count: number }): void {
+  if (table.built) return;
+  table.built = true;
+  const stack: number[] = [];
+  for (let p = table.lineStart; p < table.lineEnd; p++) {
+    steps.count++;
+    const c = text.charCodeAt(p);
+    if (c === 92 && p + 1 < table.lineEnd) {
+      p++;
+      continue;
+    }
+    if (c === 40) {
+      stack.push(p);
+    } else if (c === 41 && stack.length > 0) {
+      const open = stack.pop()!;
+      table.matches.set(open, p);
+    }
+  }
+}
+
+/** Reads a Markdown link destination starting right after `(` in O(1) amortized using line tables. */
+function readMarkdownDestinationLinear(
+  text: string,
+  start: number,
+  line: LineParenTable,
+  nextGtCache: { value: number },
+  steps: { count: number },
+): { raw: string; end: number } | null {
+  let i = start;
+  while (i < line.lineEnd && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) {
+    i++;
+    steps.count++;
+  }
+  if (i >= line.lineEnd) return null;
+
+  // Angle-bracket destination: `<...>` (bounded to current line and DEST_RAW_MAX).
+  if (text.charCodeAt(i) === 60) {
+    if (nextGtCache.value < i + 1 && nextGtCache.value !== -2) {
+      const found = text.indexOf(">", i + 1);
+      steps.count++;
+      nextGtCache.value = found < 0 || found >= line.lineEnd ? -2 : found;
+    }
+    const close = nextGtCache.value;
+    if (close < 0 || close - i > DEST_RAW_MAX) return null;
+    // Skip any whitespace/optional title before `)` using the prebuilt paren map.
+    ensureLineParens(text, line, steps);
+    const paren = line.matches.get(start - 1);
+    if (paren === undefined || paren <= close || paren - i > DEST_RAW_MAX) return null;
+    return { raw: text.slice(i, close + 1), end: paren + 1 };
+  }
+
+  // Regular destination: use the prebuilt paren match table to jump straight to the matching `)`.
+  ensureLineParens(text, line, steps);
+  const paren = line.matches.get(start - 1);
+  if (paren === undefined || paren - i > DEST_RAW_MAX) return null;
+
+  // Find the first unescaped space/tab inside the destination (before any optional title).
+  let destEnd = paren;
+  for (let p = i; p < paren; p++) {
+    steps.count++;
+    const c = text.charCodeAt(p);
+    if (c === 92 && p + 1 < paren) {
+      p++;
+      continue;
+    }
+    if (c === 32 || c === 9) {
+      destEnd = p;
+      break;
+    }
+  }
+  return { raw: text.slice(i, destEnd), end: paren + 1 };
+}
+
+/** Internal step-counted entry point used by `links.test.ts` to prove O(N) parsing bounds. */
+export function parseLinksCounted(text: string, limit: number = LINK_MAX_PER_NOTE): { links: ParsedLink[]; steps: number } {
+  const steps = { count: 0 };
+  if (text.length === 0 || limit <= 0) return { links: [], steps: 0 };
+
   const out: ParsedLink[] = [];
   const seen = new Set<string>();
   const add = (raw: string, kind: ParsedLinkKind): void => {
@@ -223,36 +365,64 @@ export function parseLinks(text: string, limit: number = LINK_MAX_PER_NOTE): Par
 
   let i = skipFrontmatter(text);
   let lineStart = true;
-  let lineEnd = -1;
+  let paraIdx: BacktickIndex = { byLen: new Map(), cursor: new Map(), paraEnd: -1 };
+  const line: LineParenTable = { lineStart: i, lineEnd: -1, matches: new Map(), built: false };
+  const nextGtCache = { value: -1 };
   let nextWikiClose = -1;
   let nextWikiOpen = -1;
-  let nextMdClose = -1;
-  let nextCloseParen = -1;
+  let bracketStack: Array<{ pos: number; isImage: boolean; hasInnerLink: boolean }> = [];
+
   const ensureLine = (pos: number): void => {
-    if (lineEnd < pos) {
+    if (line.lineEnd < pos) {
       const nl = text.indexOf("\n", pos);
-      lineEnd = nl < 0 ? text.length : nl;
+      line.lineStart = pos;
+      line.lineEnd = nl < 0 ? text.length : nl;
+      line.matches.clear();
+      line.built = false;
+      nextGtCache.value = -1;
       nextWikiClose = -1;
       nextWikiOpen = -1;
-      nextMdClose = -1;
-      nextCloseParen = -1;
+      bracketStack.length = 0;
     }
   };
+
+  const ensureParaBackticks = (pos: number): BacktickIndex => {
+    if (paraIdx.paraEnd <= pos) {
+      const end = findParagraphEnd(text, pos, steps);
+      paraIdx = indexParagraphBackticks(text, pos, end, steps);
+    }
+    return paraIdx;
+  };
+
+  const markOuterBracketsWithInnerLink = (): void => {
+    for (let k = bracketStack.length - 1; k >= 0; k--) {
+      if (bracketStack[k]!.hasInnerLink) break;
+      bracketStack[k]!.hasInnerLink = true;
+    }
+  };
+
   while (i < text.length && out.length < limit) {
+    steps.count++;
     if (lineStart) {
       let lead = i;
       let spaces = 0;
       while (lead < text.length && text.charCodeAt(lead) === 32 && spaces < 3) {
         lead++;
         spaces++;
+        steps.count++;
       }
       const fc = text.charCodeAt(lead);
       if (fc === 96 || fc === 126) {
         let run = 0;
-        while (lead + run < text.length && text.charCodeAt(lead + run) === fc) run++;
+        while (lead + run < text.length && text.charCodeAt(lead + run) === fc) {
+          run++;
+          steps.count++;
+        }
         if (run >= 3) {
-          i = skipFence(text, lead);
-          lineEnd = -1;
+          i = skipFence(text, lead, steps);
+          line.lineEnd = -1;
+          paraIdx = { byLen: new Map(), cursor: new Map(), paraEnd: -1 };
+          bracketStack.length = 0;
           lineStart = true;
           continue;
         }
@@ -263,27 +433,42 @@ export function parseLinks(text: string, limit: number = LINK_MAX_PER_NOTE): Par
     const c = text.charCodeAt(i);
     if (c === 10) {
       lineStart = true;
+      bracketStack.length = 0;
       i++;
       continue;
     }
-    if (c === 96 && !isEscaped(text, i)) {
-      i = skipInlineCode(text, i);
+    if (c === 92 && i + 1 < text.length) {
+      i += 2;
       continue;
     }
-    if (c === 91 && !isEscaped(text, i)) {
+    if (c === 96) {
+      let ticks = 0;
+      while (i + ticks < text.length && text.charCodeAt(i + ticks) === 96) {
+        ticks++;
+        steps.count++;
+      }
+      const idx = ensureParaBackticks(i);
+      const nextPos = findMatchingBacktickEnd(idx, i, ticks, steps);
+      i = nextPos;
+      continue;
+    }
+    if (c === 91) {
       ensureLine(i);
       // Wiki-link: [[target]] or [[target|display]] (do not swallow a later `[[` on the same line)
       if (text.charCodeAt(i + 1) === 91) {
         if (nextWikiClose < i + 2 && nextWikiClose !== -2) {
           const found = text.indexOf("]]", i + 2);
-          nextWikiClose = found < 0 || found >= lineEnd ? -2 : found;
+          steps.count++;
+          nextWikiClose = found < 0 || found >= line.lineEnd ? -2 : found;
         }
         if (nextWikiClose > i + 2) {
           if (nextWikiOpen < i + 2 && nextWikiOpen !== -2) {
             const found = text.indexOf("[[", i + 2);
-            nextWikiOpen = found < 0 || found >= lineEnd ? -2 : found;
+            steps.count++;
+            nextWikiOpen = found < 0 || found >= line.lineEnd ? -2 : found;
           }
           if (nextWikiOpen < 0 || nextWikiClose < nextWikiOpen) {
+            markOuterBracketsWithInnerLink();
             add(text.slice(i + 2, nextWikiClose), "wiki");
             i = nextWikiClose + 2;
             continue;
@@ -292,46 +477,38 @@ export function parseLinks(text: string, limit: number = LINK_MAX_PER_NOTE): Par
         i += 2;
         continue;
       }
-      // Markdown link or image: `[label](target)` / `![alt](target)` (images skip their destination too)
+      // Track open `[` for O(1) Markdown link / image matching on this line.
       const isImage = i > 0 && text.charCodeAt(i - 1) === 33 && !isEscaped(text, i - 1);
-      if (nextMdClose === -2) {
-        i++;
-        continue;
-      }
-      let closeBracket = -1;
-      for (let p = i + 1; p < lineEnd; p++) {
-        const bc = text.charCodeAt(p);
-        if (bc === 13) break;
-        if (bc === 92 && p + 1 < lineEnd) {
-          p++;
-          continue;
-        }
-        if (bc === 96) {
-          p = skipInlineCode(text, p) - 1;
-          continue;
-        }
-        if (bc === 93) {
-          closeBracket = p;
-          break;
-        }
-      }
-      if (closeBracket < 0) nextMdClose = -2;
-      if (closeBracket > i && text.charCodeAt(closeBracket + 1) === 40) {
-        if (nextCloseParen < closeBracket + 2 && nextCloseParen !== -2) {
-          const found = text.indexOf(")", closeBracket + 2);
-          nextCloseParen = found < 0 || found >= lineEnd ? -2 : found;
-        }
-        if (nextCloseParen >= 0) {
-          const dest = readMarkdownDestination(text, closeBracket + 2);
-          if (dest !== null) {
-            if (!isImage) add(dest.raw, "markdown");
-            i = dest.end;
-            continue;
+      bracketStack.push({ pos: i, isImage, hasInnerLink: false });
+      i++;
+      continue;
+    }
+    if (c === 93 && bracketStack.length > 0) {
+      const open = bracketStack.pop()!;
+      if (text.charCodeAt(i + 1) === 40) {
+        ensureLine(i);
+        const dest = readMarkdownDestinationLinear(text, i + 2, line, nextGtCache, steps);
+        if (dest !== null) {
+          if (!open.isImage && !open.hasInnerLink) {
+            markOuterBracketsWithInnerLink();
+            add(dest.raw, "markdown");
           }
+          i = dest.end;
+          continue;
         }
       }
+      i++;
+      continue;
     }
     i++;
   }
-  return out;
+  return { links: out, steps: steps.count };
+}
+
+/**
+ * GR1, GR2: extracts up to `LINK_MAX_PER_NOTE` (`500`) unique links from Markdown text in guaranteed
+ * linear time O(N), deduplicated by folded `anchor_key` in first-occurrence order.
+ */
+export function parseLinks(text: string, limit: number = LINK_MAX_PER_NOTE): ParsedLink[] {
+  return parseLinksCounted(text, limit).links;
 }

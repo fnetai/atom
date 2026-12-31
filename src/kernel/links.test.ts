@@ -1,7 +1,24 @@
 // GR1, GR2, GR3: unit tests for pure Markdown wiki-link and path-link parsing (`src/kernel/links.ts`).
 
 import { describe, expect, test } from "bun:test";
-import { LINK_KEY_MAX_BYTES, LINK_MAX_PER_NOTE, LINK_PARSER_FINGERPRINT, normalizeLinkTarget, parseLinks } from "./links";
+import {
+  LINK_KEY_MAX_BYTES,
+  LINK_MAX_PER_NOTE,
+  LINK_PARSER_FINGERPRINT,
+  normalizeLinkTarget,
+  parseLinks,
+  parseLinksCounted,
+} from "./links";
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 describe("GR1–GR3: pure link parser", () => {
   test("exports stable fingerprint and caps", () => {
@@ -16,6 +33,45 @@ describe("GR1–GR3: pure link parser", () => {
       { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
       { key: "roadmap", target: "Roadmap", isPath: false, kind: "wiki" },
       { key: "notes", target: "Notes", isPath: false, kind: "wiki" },
+    ]);
+  });
+
+  test("handles colons in wiki-links, escaped table pipes, and Markdown link escaping (B2, B3, B5)", () => {
+    const md = [
+      "[[Re: budget]]",
+      "[[Meeting: Monday]]",
+      "[[mailto:hi@example.com]]",
+      "[[https://example.com/a]]",
+      "[[Plan\\|the plan]]",
+      "[Escaped](Notes\\(1\\).md)",
+      "[Backslash](a\\.b\\-c.md)",
+    ].join("\n");
+    expect(parseLinks(md)).toEqual([
+      { key: "re: budget", target: "Re: budget", isPath: false, kind: "wiki" },
+      { key: "meeting: monday", target: "Meeting: Monday", isPath: false, kind: "wiki" },
+      { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
+      { key: "notes(1).md", target: "Notes(1).md", isPath: false, kind: "markdown" },
+      { key: "a.b-c.md", target: "a.b-c.md", isPath: false, kind: "markdown" },
+    ]);
+  });
+
+  test("decodes full percent-encoding per segment and rejects decoded / or control chars (B4, C1)", () => {
+    const md = [
+      "[Ozet](%C3%96zet.md)",
+      "[CSharp](C%23%20notes.md)",
+      "[Pipe](A%7CB.md)",
+      "[BadPct](bad%ZZname.md)",
+      "[SlashInSeg](dir/a%2Fb.md)",
+      "[CtrlInSeg](dir/a%00b.md)",
+      "[CtrlTab](dir/a%09b.md)",
+      "[Rooted](/notes/Plan.md)",
+    ].join("\n");
+    expect(parseLinks(md)).toEqual([
+      { key: "özet.md", target: "Özet.md", isPath: false, kind: "markdown" },
+      { key: "c# notes.md", target: "C# notes.md", isPath: false, kind: "markdown" },
+      { key: "a|b.md", target: "A|B.md", isPath: false, kind: "markdown" },
+      { key: "bad%zzname.md", target: "bad%ZZname.md", isPath: false, kind: "markdown" },
+      { key: "/notes/plan.md", target: "/notes/Plan.md", isPath: true, kind: "markdown" },
     ]);
   });
 
@@ -39,6 +95,15 @@ describe("GR1–GR3: pure link parser", () => {
     ]);
   });
 
+  test("link inside a longer label keeps the inner link only (C3)", () => {
+    expect(parseLinks("[see [[Plan]] here](x.md)")).toEqual([
+      { key: "plan", target: "Plan", isPath: false, kind: "wiki" },
+    ]);
+    expect(parseLinks("[see [Inner](inner.md) here](outer.md)")).toEqual([
+      { key: "inner.md", target: "Inner.md".replace("I", "i"), isPath: false, kind: "markdown" },
+    ]);
+  });
+
   test("skips images, external schemes, protocol-relative URLs, fragments, and query-only links", () => {
     const md = [
       "![Diagram](diagram.png)",
@@ -58,7 +123,7 @@ describe("GR1–GR3: pure link parser", () => {
     expect(parseLinks(md)).toEqual([{ key: "real.md", target: "Real.md", isPath: false, kind: "markdown" }]);
   });
 
-  test("skips fenced code blocks (backtick and tilde), inline code spans, and escaped brackets", () => {
+  test("skips fenced code blocks and inline code spans without letting a lone backtick cross paragraphs (B1)", () => {
     const md = [
       "```md",
       "[[InsideFence]] [Nope](nope.md)",
@@ -68,9 +133,13 @@ describe("GR1–GR3: pure link parser", () => {
       "~~~",
       "Inline `[[InsideInline]]` and `[Code](code.md)` and ``[[Double]]``.",
       "Escaped \\[[EscapedWiki]] and \\[EscapedMd](esc.md).",
-      "Real [[After]].",
+      "Press the ` key.",
+      "",
+      "See [[Plan]].",
+      "",
+      "Another ` here.",
     ].join("\n");
-    expect(parseLinks(md)).toEqual([{ key: "after", target: "After", isPath: false, kind: "wiki" }]);
+    expect(parseLinks(md)).toEqual([{ key: "plan", target: "Plan", isPath: false, kind: "wiki" }]);
   });
 
   test("folds Unicode and Turkish I/ı/İ/i identically and deduplicates by key", () => {
@@ -115,25 +184,53 @@ describe("GR1–GR3: pure link parser", () => {
   });
 
   test("skips top-of-file YAML frontmatter (BOM, ---, ...) and keeps wiki %20 literal", () => {
-    const fmDash = "---\nqueries:\n  - \"[[InsideFm]]\"\n---\n\nSee [[Body]] and [Doc](My%20Note.md) and [[100%20Note]].\n";
+    const fmDash = '---\nqueries:\n  - "[[InsideFm]]"\n---\n\nSee [[Body]] and [Doc](My%20Note.md) and [[100%20Note]].\n';
     expect(parseLinks(fmDash)).toEqual([
       { key: "body", target: "Body", isPath: false, kind: "wiki" },
       { key: "my note.md", target: "My Note.md", isPath: false, kind: "markdown" },
       { key: "100%20note", target: "100%20Note", isPath: false, kind: "wiki" },
     ]);
 
-    const fmDots = "\uFEFF---\r\nrelated: \"[Ignored](ignored.md)\"\r\n...\r\n[[Real]].\r\n";
+    const fmDots = '\uFEFF---\r\nrelated: "[Ignored](ignored.md)"\r\n...\r\n[[Real]].\r\n';
     expect(parseLinks(fmDots)).toEqual([{ key: "real", target: "Real", isPath: false, kind: "wiki" }]);
     expect(parseLinks("---\n[[UnclosedFm]]\n")).toEqual([]);
   });
 
-  test("handles malformed and adversarial inputs quickly without throwing", () => {
+  test("strictly linear step count across all adversarial shapes and seeded fuzz (A)", () => {
+    const MAX_FACTOR = 16;
+    const checkLinear = (label: string, input: string) => {
+      const { steps } = parseLinksCounted(input);
+      expect([label, steps <= MAX_FACTOR * Math.max(1, input.length), steps, input.length]).toEqual([
+        label,
+        true,
+        steps,
+        input.length,
+      ]);
+    };
+
+    for (const n of [65_536, 131_072, 262_144]) {
+      checkLinear(`open-bracket-${n}`, "[a".repeat(n / 2) + "]");
+      checkLinear(`nested-paren-${n}`, "[a]((".repeat(n / 5) + ")");
+      checkLinear(`unclosed-angle-${n}`, "[a](<".repeat(n / 5) + ")");
+    }
+
+    // Growing runs of backticks on one paragraph (unmatched and mixed).
+    let backticks = "";
+    for (let k = 1; k <= 250; k++) backticks += "`".repeat(k) + "a";
+    checkLinear("growing-backticks", backticks);
+
+    // Seeded random mix of syntax-heavy characters and newlines.
+    const alphabet = "[]()<>\\`!|a \n";
+    const rng = mulberry32(0x13579bdf);
+    let fuzz = "";
+    for (let i = 0; i < 200_000; i++) fuzz += alphabet[Math.floor(rng() * alphabet.length)]!;
+    checkLinear("seeded-fuzz-200k", fuzz);
+
+    // Original unclosed mix still finds trailing [[Done]].
     const unclosed = "[[".repeat(20_000) + "[label](".repeat(20_000) + "`".repeat(5_000) + "[[Done]]";
-    const t0 = performance.now();
-    const out = parseLinks(unclosed);
-    const ms = performance.now() - t0;
-    expect(out).toEqual([{ key: "done", target: "Done", isPath: false, kind: "wiki" }]);
-    expect(ms).toBeLessThan(500);
+    const res = parseLinksCounted(unclosed);
+    expect(res.links).toEqual([{ key: "done", target: "Done", isPath: false, kind: "wiki" }]);
+    expect(res.steps).toBeLessThanOrEqual(MAX_FACTOR * unclosed.length);
   });
 
   test("handles a 1 MiB note with 500 links well under budget", () => {
