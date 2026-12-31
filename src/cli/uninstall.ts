@@ -20,6 +20,7 @@ import {
   feedFilePath,
   homeOf,
   keysDir,
+  nativeDir,
   profilesDir,
   runDir,
   updateCachePath,
@@ -146,6 +147,15 @@ export async function performUninstall(ctx: UninstallContext): Promise<Uninstall
     }
   }
 
+  // 1b. Always remove the extracted native vector-scan cache (`<dataDir>/native`), even without `--remove-data` (DI13).
+  if (safeDataRoot) {
+    const natDir = nativeDir(ctx.env, ctx.platform);
+    if (isRealOwnedDir(natDir)) {
+      removeDirNoFollow(natDir, baseData);
+      removed.push(natDir);
+    }
+  }
+
   // 2. Remove or keep profile folders, keys, and installation state.
   if (ctx.removeData) {
     for (const profile of profiles) {
@@ -203,7 +213,10 @@ export async function performUninstall(ctx: UninstallContext): Promise<Uninstall
         kept.push(profile.settings.key_file);
       }
     }
-    if (profiles.length === 0 && existsSync(baseData)) kept.push(baseData);
+    if (profiles.length === 0) {
+      if (safeDataRoot) removeDirIfEmptyNoFollow(baseData);
+      if (existsSync(baseData)) kept.push(baseData);
+    }
   }
 
   // 3. Remove `avioos` and its previous version (bundle on macOS, flat binary on Linux; unless Homebrew-installed).

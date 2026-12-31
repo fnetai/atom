@@ -57,24 +57,34 @@ jobs:
         include:
           - target: linux-x64
             bun_target: bun-linux-x64
+            vec_target: linux-x64
+            expect_backend: 3
             os: ubuntu-latest
             musl: false
           - target: linux-x64-musl
             bun_target: bun-linux-x64-musl
+            vec_target: linux-x64
+            expect_backend: 3
             os: ubuntu-latest
             musl: true
             alpine_platform: linux/amd64
           - target: linux-arm64
             bun_target: bun-linux-arm64
+            vec_target: linux-arm64
+            expect_backend: 2
             os: ubuntu-24.04-arm
             musl: false
           - target: linux-arm64-musl
             bun_target: bun-linux-arm64-musl
+            vec_target: linux-arm64
+            expect_backend: 2
             os: ubuntu-24.04-arm
             musl: true
             alpine_platform: linux/arm64
           - target: darwin-arm64
             bun_target: bun-darwin-arm64
+            vec_target: darwin-arm64
+            expect_backend: 2
             # RT3: fnetai's own macOS lane; without the variable, GitHub's. This job reads no secret.
             os: ${{ vars.RUNNER_MACOS || 'macos-26' }}
             musl: false
@@ -85,16 +95,36 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - name: Ensure pinned rustc toolchain (never installs on macOS)
+        run: ./scripts/native/ensure-ci-rustc.sh
+      - name: Build and verify native vector-scan library (${{ matrix.vec_target }})
+        env:
+          VEC_TARGET: ${{ matrix.vec_target }}
+          EXPECT_BACKEND: ${{ matrix.expect_backend }}
+        run: |
+          set -euo pipefail
+          bun scripts/native/build-vec.ts --target "${VEC_TARGET}" --strict-version
+          ATOM_REQUIRE_NATIVE_VEC=1 ATOM_EXPECT_VEC_BACKEND="${EXPECT_BACKEND}" \
+            bun test --timeout=15000 src/kernel/vec-scan.test.ts
       - name: Compile avioos (${{ matrix.target }})
         env:
           TARGET: ${{ matrix.target }}
           BUN_TARGET: ${{ matrix.bun_target }}
+          VEC_TARGET: ${{ matrix.vec_target }}
           AVIOOS_VERSION: ${{ needs.meta.outputs.version }}
           AVIOOS_CHANNEL: ${{ needs.meta.outputs.channel }}
           AVIOOS_COMMIT: ${{ needs.meta.outputs.commit }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          EXTRA_DEFINES=()
+          if [[ "${TARGET}" == linux-* ]]; then
+            VEC_B64="$(base64 < "native/vec/dist/${VEC_TARGET}/libavioos_vec.so" | tr -d '\r\n')"
+            EXTRA_DEFINES+=(--define "__AVIOOS_VEC_SO_B64__=\"${VEC_B64}\"")
+          else
+            cp "native/vec/dist/darwin-arm64/libavioos_vec.dylib" "dist/libavioos_vec.dylib"
+            chmod 0755 "dist/libavioos_vec.dylib"
+          fi
           bun build --compile --target="${BUN_TARGET}" \
             --splitting --minify-whitespace --minify-syntax --public-path / \
             --no-compile-autoload-dotenv \
@@ -104,6 +134,7 @@ jobs:
             --define "__AVIOOS_VERSION__=\"${AVIOOS_VERSION}\"" \
             --define "__AVIOOS_CHANNEL__=\"${AVIOOS_CHANNEL}\"" \
             --define "__AVIOOS_COMMIT__=\"${AVIOOS_COMMIT}\"" \
+            ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"} \
             src/cli/main.ts --outfile "dist/avioos-${TARGET}"
           chmod 0755 "dist/avioos-${TARGET}"
       - name: Smoke-test native binary
@@ -113,6 +144,15 @@ jobs:
         run: |
           set -euo pipefail
           "./dist/avioos-${TARGET}" --version --json
+          if [[ "${TARGET}" == linux-* ]]; then
+            SMOKE_HOME="$(mktemp -d)"
+            trap 'rm -rf "${SMOKE_HOME}"' EXIT
+            STATUS_RC=0
+            STATUS_JSON="$(HOME="${SMOKE_HOME}" XDG_DATA_HOME="${SMOKE_HOME}/data" XDG_CONFIG_HOME="${SMOKE_HOME}/config" "./dist/avioos-${TARGET}" status --json)" || STATUS_RC=$?
+            printf 'status (rc=%s): %s\n' "${STATUS_RC}" "${STATUS_JSON}"
+            test "${STATUS_RC}" -eq 3
+            printf '%s\n' "${STATUS_JSON}" | grep -q '"vector_scan":"native"'
+          fi
       - name: Smoke-test musl binary in Alpine container
         if: ${{ matrix.musl }}
         env:
@@ -122,11 +162,32 @@ jobs:
           set -euo pipefail
           docker run --rm --platform "${ALPINE_PLATFORM}" \
             -v "${PWD}/dist:/dist:ro" \
-            alpine:3.21 sh -eu -c 'apk add --no-cache libgcc libstdc++ >/dev/null && "/dist/avioos-$1" --version --json' -- "${TARGET}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache libgcc libstdc++ >/dev/null
+              "/dist/avioos-$1" --version --json
+              SMOKE_HOME="$(mktemp -d)"
+              trap "rm -rf \"${SMOKE_HOME}\"" EXIT
+              STATUS_RC=0
+              STATUS_JSON="$(HOME="${SMOKE_HOME}" XDG_DATA_HOME="${SMOKE_HOME}/data" XDG_CONFIG_HOME="${SMOKE_HOME}/config" "/dist/avioos-$1" status --json)" || STATUS_RC=$?
+              printf "status (rc=%s): %s\n" "${STATUS_RC}" "${STATUS_JSON}"
+              test "${STATUS_RC}" -eq 3
+              printf "%s\n" "${STATUS_JSON}" | grep -q "\"vector_scan\":\"native\""
+            ' -- "${TARGET}"
+      - name: Upload Linux binary artifact
+        if: ${{ !startsWith(matrix.target, 'darwin-') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bin-${{ matrix.target }}
           path: dist/avioos-${{ matrix.target }}
+          retention-days: 1
+      - name: Upload macOS binary and native vector-scan dylib
+        if: ${{ startsWith(matrix.target, 'darwin-') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bin-${{ matrix.target }}
+          path: |
+            dist/avioos-${{ matrix.target }}
+            dist/libavioos_vec.dylib
           retention-days: 1
 
   sign-and-publish:
@@ -213,20 +274,51 @@ jobs:
           )
 
           umask 022
-          # DI15, AG15: assemble avioos.app with nested Contents/Helpers/avioos-notify.app, lint both Info.plists, and strip xattrs (`xattr -cr`).
+          # DI15, AG15, DI6: assemble avioos.app with Contents/Frameworks/libavioos_vec.dylib and nested Contents/Helpers/avioos-notify.app, lint both Info.plists, and strip xattrs (`xattr -cr`).
+          VEC_SRC="dist/libavioos_vec.dylib"
+          if [ ! -f "${VEC_SRC}" ]; then
+            echo "Missing native vector-scan dylib artifact: ${VEC_SRC}" >&2
+            exit 1
+          fi
           bun scripts/release/build-macos-bundle.ts \
             --binary "${BIN}" \
+            --vec-dylib "${VEC_SRC}" \
             --version "${VERSION}" \
             --out-app "${APP}"
 
+          VEC_DYLIB="${APP}/Contents/Frameworks/libavioos_vec.dylib"
+          if [ ! -f "${VEC_DYLIB}" ]; then
+            echo "Missing bundled native vector-scan dylib: ${VEC_DYLIB}" >&2
+            exit 1
+          fi
           HELPER_APP="${APP}/Contents/Helpers/avioos-notify.app"
           if [ ! -x "${HELPER_APP}/Contents/MacOS/avioos-notify" ]; then
             echo "Missing nested notification helper executable: ${HELPER_APP}/Contents/MacOS/avioos-notify" >&2
             exit 1
           fi
 
-          # AG15, DI6, DI15: inside-out signing — sign nested avioos-notify.app FIRST with Hardened Runtime,
-          # secure timestamp, com.avioos.avioos.notify (Info.plist), and ZERO entitlements.
+          # AG15, DI6, DI15: inside-out signing:
+          # 1. Contents/Frameworks/libavioos_vec.dylib FIRST (Hardened Runtime, timestamp, com.avioos.avioos.vec, ZERO entitlements).
+          /usr/bin/codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
+            --keychain "${KEYCHAIN}" \
+            --options runtime \
+            --timestamp \
+            --identifier "com.avioos.avioos.vec" \
+            "${VEC_DYLIB}"
+          /usr/bin/codesign --verify --strict --verbose=2 "${VEC_DYLIB}"
+          VEC_PINNED_REQ="$(bun -e 'import { designatedRequirementFor, MACOS_VEC_BUNDLE_ID } from "./src/cli/bundle.ts"; console.log(designatedRequirementFor("stable", undefined, MACOS_VEC_BUNDLE_ID))')"
+          /usr/bin/codesign --verify --strict -R "${VEC_PINNED_REQ}" "${VEC_DYLIB}"
+          VEC_CS_INFO="$(/usr/bin/codesign -dv "${VEC_DYLIB}" 2>&1)"
+          printf '%s\n' "${VEC_CS_INFO}" | grep -q '^Identifier=com\.avioos\.avioos\.vec$'
+          printf '%s\n' "${VEC_CS_INFO}" | grep -q 'flags=.*(runtime)'
+          VEC_ENT_XML="$(/usr/bin/codesign -d --entitlements :- "${VEC_DYLIB}" 2>/dev/null)"
+          VEC_KEY_COUNT="$(printf '%s\n' "${VEC_ENT_XML}" | { grep -o '<key>' || [ "$?" -eq 1 ]; } | wc -l | tr -d '[:space:]')"
+          if [ "${VEC_KEY_COUNT}" -ne 0 ]; then
+            echo "Unexpected entitlements on ${VEC_DYLIB} (${VEC_KEY_COUNT} keys): ${VEC_ENT_XML}" >&2
+            exit 1
+          fi
+
+          # 2. Nested avioos-notify.app SECOND with Hardened Runtime, secure timestamp, com.avioos.avioos.notify (Info.plist), and ZERO entitlements.
           /usr/bin/codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
             --keychain "${KEYCHAIN}" \
             --options runtime \
@@ -245,7 +337,7 @@ jobs:
             exit 1
           fi
 
-          # DI6, DI15: sign outer avioos.app SECOND with Hardened Runtime, secure timestamp, com.avioos.avioos (Info.plist), allow-jit ONLY.
+          # 3. Outer avioos.app THIRD with Hardened Runtime, secure timestamp, com.avioos.avioos (Info.plist), allow-jit ONLY.
           /usr/bin/codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
             --keychain "${KEYCHAIN}" \
             --options runtime \
@@ -253,11 +345,26 @@ jobs:
             --entitlements scripts/release/entitlements.plist \
             "${APP}"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "${APP}"
-          # DI15: both outer and nested signatures must satisfy the exact pinned requirements every install and update checks
+          # DI15: outer bundle, helper, and native dylib must satisfy the exact pinned requirements every install and update checks
           # (install.sh and BUILTIN_APPLE_TEAM_ID), so a certificate of another team never gets published.
           PINNED_REQ="$(bun -e 'import { designatedRequirementFor } from "./src/cli/bundle.ts"; console.log(designatedRequirementFor("stable"))')"
           /usr/bin/codesign --verify --deep --strict -R "${PINNED_REQ}" "${APP}"
           /usr/bin/codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"
+          /usr/bin/codesign --verify --strict -R "${VEC_PINNED_REQ}" "${VEC_DYLIB}"
+
+          # Smoke-test signed Hardened Runtime bundle loads Contents/Frameworks/libavioos_vec.dylib
+          # with zero signing secrets in environment and a short temp HOME outside SECRET_DIR.
+          (
+            SMOKE_HOME="$(mktemp -d /tmp/avioos-smoke.XXXXXX)"
+            chmod 0700 "${SMOKE_HOME}"
+            trap 'rm -rf "${SMOKE_HOME}"' EXIT
+            env -i HOME="${SMOKE_HOME}" PATH=/usr/bin:/bin "${APP}/Contents/MacOS/avioos" profile create vecsmoke --json >/dev/null
+            STATUS_RC=0
+            STATUS_JSON="$(env -i HOME="${SMOKE_HOME}" PATH=/usr/bin:/bin "${APP}/Contents/MacOS/avioos" --profile vecsmoke status --json)" || STATUS_RC=$?
+            printf 'signed status (rc=%s): %s\n' "${STATUS_RC}" "${STATUS_JSON}"
+            test "${STATUS_RC}" -eq 3
+            printf '%s\n' "${STATUS_JSON}" | grep -q '"vector_scan":"native"'
+          )
 
           # Verify identifier, hardened runtime flag, and allow-jit-only entitlements explicitly.
           CS_INFO="$(/usr/bin/codesign -dv "${APP}" 2>&1)"
@@ -299,6 +406,7 @@ jobs:
           /usr/sbin/spctl --assess --type execute --verbose=2 "${APP}"
           /usr/bin/codesign --verify --deep --strict -R "${PINNED_REQ}" "${APP}"
           /usr/bin/codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"
+          /usr/bin/codesign --verify --strict -R "${VEC_PINNED_REQ}" "${VEC_DYLIB}"
 
           bun scripts/release/build-macos-bundle.ts --zip-only "${APP}" --out-zip "${OUT_ZIP}"
       - name: Gather the signed macOS archive beside the four Linux targets

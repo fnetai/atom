@@ -641,12 +641,16 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(plistXml).not.toContain("AVIOOS_PORT");
     expect(macMock.calls.some(c => c.cmd === "/bin/launchctl" && c.args[0] === "bootstrap" && c.args[1] === "gui/501")).toBe(true);
 
-    // Status running -> exit 0 with pid.
-    const statusUp = await dispatch(["status", "--json"], macCtx);
+    // Status running -> exit 0 with pid and vector_scan.
+    const statusUp = await dispatch(["status", "--json"], { ...macCtx, probeVectorScan: () => "native" });
     expect(statusUp.exitCode).toBe(EXIT_OK);
     const statusUpBody = JSON.parse(statusUp.stdout) as Record<string, unknown>;
-    expect(statusUpBody).toMatchObject({ profile: "default", running: true, pid: 42424, port: 4280, version: "1.0.0" });
+    expect(statusUpBody).toMatchObject({ profile: "default", running: true, pid: 42424, port: 4280, version: "1.0.0", vector_scan: "native" });
     expect((statusUpBody.process_tracking as { platform?: string })?.platform).toBe("darwin");
+    const statusUpHuman = await dispatch(["status"], { ...macCtx, probeVectorScan: () => "native" });
+    expect(statusUpHuman.exitCode).toBe(EXIT_OK);
+    expect(statusUpHuman.stdout).toContain("default: running");
+    expect(statusUpHuman.stdout).toContain("vector scan: native");
 
     // Human-readable `profiles` includes version when running (DI3).
     const profilesHuman = await dispatch(["profiles"], macCtx);
@@ -679,11 +683,15 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     const stopped = await dispatch(["stop", "--json"], macCtx);
     expect(stopped.exitCode).toBe(EXIT_OK);
     expect(existsSync(plistFile)).toBe(false);
-    const statusDown = await dispatch(["status", "--json"], macCtx);
+    const statusDown = await dispatch(["status", "--json"], { ...macCtx, probeVectorScan: () => "TypeScript" });
     expect(statusDown.exitCode).toBe(EXIT_STOPPED);
     const statusDownBody = JSON.parse(statusDown.stdout) as Record<string, unknown>;
-    expect(statusDownBody).toMatchObject({ profile: "default", running: false, port: 4280 });
+    expect(statusDownBody).toMatchObject({ profile: "default", running: false, port: 4280, vector_scan: "TypeScript" });
     expect((statusDownBody.process_tracking as { platform?: string })?.platform).toBe("darwin");
+    const statusDownHuman = await dispatch(["status"], { ...macCtx, probeVectorScan: () => "TypeScript" });
+    expect(statusDownHuman.exitCode).toBe(EXIT_STOPPED);
+    expect(statusDownHuman.stdout).toContain("default: stopped");
+    expect(statusDownHuman.stdout).toContain("vector scan: TypeScript");
 
     // 2. Linux systemd + lingering warning
     const lin = freshHome("di5-linux");

@@ -11,6 +11,7 @@ import {
   VEC_BACKEND_TS,
   createVecScanner,
   materializeEmbeddedVecLib,
+  probeVecScanBackend,
   vecScanTs,
 } from "./vec-scan";
 
@@ -124,23 +125,36 @@ describe("vecScanTs reference behavior", () => {
 });
 
 describe("vec loader fallback, trust, and cache rules", () => {
-  test("missing, corrupt, and unreadable libraries warn once and latch to TypeScript fallback", () => {
-    const warnings: string[] = [];
-    const missing = createVecScanner({
-      isCompiled: false,
-      repoRoot: makeTmpDir("vec-missing-"),
-      warn: m => warnings.push(m),
-    });
+  test("source missing and non-shipping targets are quiet; corrupt, symlink, and world-writable libraries warn once and latch to TS", () => {
     const { rows, query, scales } = makeFixture(16, 8, 7);
     const sc = new Float32Array(4);
     const ix = new Uint32Array(4);
+
+    // Source checkout without built library: quiet (0 warnings).
+    const missingWarnings: string[] = [];
+    const missing = createVecScanner({
+      isCompiled: false,
+      repoRoot: makeTmpDir("vec-missing-"),
+      warn: m => missingWarnings.push(m),
+    });
     expect(missing.backend()).toBe(VEC_BACKEND_TS);
     expect(missing.loadedPath()).toBeNull();
     expect(missing.scan(rows, query, scales, new Uint8Array(0), sc, ix)).toBe(4);
     expect(missing.scan(rows, query, scales, new Uint8Array(0), sc, ix)).toBe(4);
-    expect(warnings.length).toBe(1);
+    expect(missingWarnings.length).toBe(0);
 
-    // Corrupt file
+    // Non-shipping targets (win32, darwin-x64): quiet (0 warnings).
+    for (const cfg of [
+      { platform: "win32" as const, arch: "x64" },
+      { platform: "darwin" as const, arch: "x64" },
+    ]) {
+      const targetWarns: string[] = [];
+      const nonShip = createVecScanner({ isCompiled: true, ...cfg, warn: m => targetWarns.push(m) });
+      expect(nonShip.backend()).toBe(VEC_BACKEND_TS);
+      expect(targetWarns.length).toBe(0);
+    }
+
+    // Corrupt file present: warns once and latches to TS.
     const corruptDir = makeTmpDir("vec-corrupt-");
     const corruptFile = join(corruptDir, process.platform === "darwin" ? "libavioos_vec.dylib" : "libavioos_vec.so");
     writeFileSync(corruptFile, "not a shared library", { mode: 0o644 });
@@ -154,7 +168,7 @@ describe("vec loader fallback, trust, and cache rules", () => {
     expect(corrupt.scan(rows, query, scales, new Uint8Array(0), sc, ix)).toBe(4);
     expect(corruptWarns.length).toBe(1);
 
-    // Group/world-writable file refused before dlopen
+    // World-writable file refused before dlopen.
     const writableDir = makeTmpDir("vec-writable-");
     const writableFile = join(writableDir, process.platform === "darwin" ? "libavioos_vec.dylib" : "libavioos_vec.so");
     writeFileSync(writableFile, "junk", { mode: 0o666 });
@@ -167,9 +181,9 @@ describe("vec loader fallback, trust, and cache rules", () => {
     });
     expect(writable.backend()).toBe(VEC_BACKEND_TS);
     expect(writableWarns.length).toBe(1);
-    expect(writableWarns[0]).toContain("unsafe ownership or permissions");
+    expect(writableWarns[0]).toContain("world-writable");
 
-    // Symlink refused before dlopen
+    // Symlink refused before dlopen.
     const symDir = makeTmpDir("vec-sym-");
     const symPath = join(symDir, process.platform === "darwin" ? "libavioos_vec.dylib" : "libavioos_vec.so");
     symlinkSync(corruptFile, symPath);
@@ -204,9 +218,21 @@ describe("vec loader fallback, trust, and cache rules", () => {
     expect(scanner.backend()).toBe(VEC_BACKEND_TS);
     expect(scanner.loadedPath()).toBeNull();
     expect(warns.length).toBe(1);
+    expect(probeVecScanBackend({ isCompiled: false, repoRoot: makeTmpDir("vec-probe-empty-") })).toBe("TypeScript");
   });
 
-  test("materializeEmbeddedVecLib uses 0700 dir, verifies sha256, and prunes older libraries", () => {
+  test("materializeEmbeddedVecLib creates missing dataDir, uses 0700 dir, verifies sha256, prunes older libraries, and refuses unsafe cache dirs", () => {
+    // Missing parent dataDir is created with 0700.
+    const parentRoot = makeTmpDir("vec-new-data-");
+    const freshDataDir = join(parentRoot, "avioos");
+    const payload = new TextEncoder().encode("fake-elf-payload");
+    const expectedHash = createHash("sha256").update(payload).digest("hex");
+    const createdPath = materializeEmbeddedVecLib(freshDataDir, payload);
+    expect(createdPath).toBe(join(freshDataDir, "native", `${expectedHash}.so`));
+    expect(lstatSync(freshDataDir).mode & 0o777).toBe(0o700);
+    expect(lstatSync(join(freshDataDir, "native")).mode & 0o777).toBe(0o700);
+    expect(lstatSync(createdPath).mode & 0o777).toBe(0o700);
+
     const dataDir = makeTmpDir("vec-data-");
     const nativeDir = join(dataDir, "native");
     mkdirSync(nativeDir, { mode: 0o700 });
@@ -220,8 +246,6 @@ describe("vec loader fallback, trust, and cache rules", () => {
     const oldDate = new Date(Date.now() - 120_000);
     utimesSync(staleTmp, oldDate, oldDate);
 
-    const payload = new TextEncoder().encode("fake-elf-payload");
-    const expectedHash = createHash("sha256").update(payload).digest("hex");
     const outPath = materializeEmbeddedVecLib(dataDir, payload);
     expect(outPath).toBe(join(nativeDir, `${expectedHash}.so`));
     expect(lstatSync(nativeDir).mode & 0o777).toBe(0o700);
@@ -234,20 +258,188 @@ describe("vec loader fallback, trust, and cache rules", () => {
     materializeEmbeddedVecLib(dataDir, payload);
     expect(Bun.file(outPath).size).toBe(payload.byteLength);
 
-    // Unsafe group-writable directory is refused.
+    // Unsafe group-writable or symlinked native cache directory is refused.
+    chmodSync(nativeDir, 0o775);
+    expect(() => materializeEmbeddedVecLib(dataDir, payload)).toThrow(/unsafe ownership or permissions/);
     chmodSync(nativeDir, 0o777);
     expect(() => materializeEmbeddedVecLib(dataDir, payload)).toThrow(/unsafe ownership or permissions/);
+
+    const symDataDir = makeTmpDir("vec-sym-cache-");
+    const symTarget = makeTmpDir("vec-sym-target-");
+    symlinkSync(symTarget, join(symDataDir, "native"));
+    expect(() => materializeEmbeddedVecLib(symDataDir, payload)).toThrow(/unsafe native cache directory/);
 
     // Unsafe parent data directory is refused.
     const unsafeDataDir = makeTmpDir("vec-unsafe-data-");
     chmodSync(unsafeDataDir, 0o777);
     expect(() => materializeEmbeddedVecLib(unsafeDataDir, payload)).toThrow(/unsafe ownership or permissions/);
+
+    // Direct load of a group-writable cache file via compiled Linux embedded path is refused.
+    const warnCache: string[] = [];
+    const badCacheData = makeTmpDir("vec-bad-cache-load-");
+    const badCacheNative = join(badCacheData, "native");
+    mkdirSync(badCacheNative, { mode: 0o700 });
+    writeFileSync(join(badCacheNative, `${expectedHash}.so`), payload, { mode: 0o660 });
+    chmodSync(badCacheNative, 0o770);
+    const cacheScanner = createVecScanner({
+      isCompiled: true,
+      execPath: join(makeTmpDir("vec-no-sibling-"), "bin", "avioos"),
+      platform: "linux",
+      arch: "x64",
+      dataDirPath: badCacheData,
+      embeddedBytes: payload,
+      warn: m => warnCache.push(m),
+    });
+    expect(cacheScanner.backend()).toBe(VEC_BACKEND_TS);
+    expect(warnCache.length).toBe(1);
+    expect(warnCache[0]).toContain("unsafe ownership or permissions");
+
+    // Compiled Linux with embeddedBytes and no caller-provided dataDirPath falls back quietly to TS.
+    const noDirWarns: string[] = [];
+    const noDirScanner = createVecScanner({
+      isCompiled: true,
+      execPath: join(makeTmpDir("vec-no-dir-"), "bin", "avioos"),
+      platform: "linux",
+      arch: "x64",
+      embeddedBytes: payload,
+      warn: m => noDirWarns.push(m),
+    });
+    expect(noDirScanner.backend()).toBe(VEC_BACKEND_TS);
+    expect(noDirWarns.length).toBe(0);
   });
 });
 
 const libPath = hostLibPath();
+const requireNativeVec = process.env.ATOM_REQUIRE_NATIVE_VEC === "1";
+const expectBackendEnv = process.env.ATOM_EXPECT_VEC_BACKEND;
 
 describe("native vector-scan parity and hostile inputs", () => {
+  test("ATOM_REQUIRE_NATIVE_VEC enforces built native library", () => {
+    if (requireNativeVec && libPath === null) {
+      throw new Error("ATOM_REQUIRE_NATIVE_VEC=1 is set, but no built native vector-scan library was found under native/vec/dist/");
+    }
+    expect(true).toBe(true);
+  });
+
+  test.skipIf(libPath === null)("trust layouts: Homebrew 0775 Frameworks, Debian /usr/local/lib 2775, and non-world-writable program libs load cleanly", () => {
+    const fileBytes = Bun.file(libPath!);
+    const name = process.platform === "darwin" ? "libavioos_vec.dylib" : "libavioos_vec.so";
+
+    // Layout 1: Homebrew macOS `Frameworks/` group-writable (0775) + 0755 dylib.
+    const brewRoot = makeTmpDir("vec-brew-");
+    const brewFrameworks = join(brewRoot, "avioos.app", "Contents", "Frameworks");
+    const brewMacOS = join(brewRoot, "avioos.app", "Contents", "MacOS");
+    mkdirSync(brewFrameworks, { recursive: true, mode: 0o775 });
+    mkdirSync(brewMacOS, { recursive: true, mode: 0o755 });
+    chmodSync(brewFrameworks, 0o775);
+    const brewLib = join(brewFrameworks, name);
+    return fileBytes.arrayBuffer().then(buf => {
+      writeFileSync(brewLib, new Uint8Array(buf), { mode: 0o755 });
+      chmodSync(brewLib, 0o755);
+
+      const brewWarns: string[] = [];
+      const brewScanner = createVecScanner({
+        isCompiled: true,
+        execPath: join(brewMacOS, "avioos"),
+        platform: "darwin",
+        arch: "arm64",
+        warn: m => brewWarns.push(m),
+      });
+      try {
+        if (process.platform === "darwin") {
+          expect(brewScanner.backend()).not.toBe(VEC_BACKEND_TS);
+          expect(brewScanner.loadedPath()).toBe(brewLib);
+          expect(brewWarns.length).toBe(0);
+          expect(
+            probeVecScanBackend({
+              isCompiled: true,
+              execPath: join(brewMacOS, "avioos"),
+              platform: "darwin",
+              arch: "arm64",
+            }),
+          ).toBe("native");
+        }
+      } finally {
+        brewScanner.close();
+      }
+
+      // Layout 2: Debian `/usr/local/lib/avioos` setgid + group-writable (2775) + 0755 .so.
+      const debRoot = makeTmpDir("vec-debian-");
+      const debBin = join(debRoot, "bin");
+      const debLibParent = join(debRoot, "lib");
+      const debLibDir = join(debLibParent, "avioos");
+      mkdirSync(debBin, { recursive: true, mode: 0o755 });
+      mkdirSync(debLibDir, { recursive: true, mode: 0o775 });
+      chmodSync(debLibParent, 0o2775);
+      chmodSync(debLibDir, 0o2775);
+      const debLib = join(debLibDir, "libavioos_vec.so");
+      writeFileSync(debLib, new Uint8Array(buf), { mode: 0o755 });
+      chmodSync(debLib, 0o755);
+
+      const debWarns: string[] = [];
+      const debScanner = createVecScanner({
+        isCompiled: true,
+        execPath: join(debBin, "avioos"),
+        platform: "linux",
+        arch: process.arch,
+        warn: m => debWarns.push(m),
+      });
+      try {
+        if (process.platform === "linux") {
+          expect(debScanner.backend()).not.toBe(VEC_BACKEND_TS);
+          expect(debScanner.loadedPath()).toBe(debLib);
+          expect(debWarns.length).toBe(0);
+        }
+      } finally {
+        debScanner.close();
+      }
+
+      // Layout 3: program library inside non-user-owned semantics (group-readable, not world-writable) is accepted
+      // when using `verifyProgramLibraryFile`; a symlink inside `Frameworks/` or world-writable file is rejected.
+      const badProgDir = makeTmpDir("vec-bad-prog-");
+      const badProgFrameworks = join(badProgDir, "avioos.app", "Contents", "Frameworks");
+      const badProgMacOS = join(badProgDir, "avioos.app", "Contents", "MacOS");
+      mkdirSync(badProgFrameworks, { recursive: true, mode: 0o755 });
+      mkdirSync(badProgMacOS, { recursive: true, mode: 0o755 });
+      const badProgLib = join(badProgFrameworks, "libavioos_vec.dylib");
+      writeFileSync(badProgLib, new Uint8Array(buf), { mode: 0o777 });
+      chmodSync(badProgLib, 0o777);
+      const wwWarns: string[] = [];
+      const wwScanner = createVecScanner({
+        isCompiled: true,
+        execPath: join(badProgMacOS, "avioos"),
+        platform: "darwin",
+        arch: "arm64",
+        warn: m => wwWarns.push(m),
+      });
+      expect(wwScanner.backend()).toBe(VEC_BACKEND_TS);
+      expect(wwWarns.length).toBe(1);
+      expect(wwWarns[0]).toContain("world-writable");
+
+      // Layout 4: world-writable directory (e.g. /tmp with a 0755 lib) is strictly refused before dlopen.
+      const wwDirRoot = makeTmpDir("vec-ww-dir-");
+      const wwDirFrameworks = join(wwDirRoot, "avioos.app", "Contents", "Frameworks");
+      const wwDirMacOS = join(wwDirRoot, "avioos.app", "Contents", "MacOS");
+      mkdirSync(wwDirFrameworks, { recursive: true, mode: 0o777 });
+      mkdirSync(wwDirMacOS, { recursive: true, mode: 0o755 });
+      chmodSync(wwDirFrameworks, 0o777);
+      const wwDirLib = join(wwDirFrameworks, "libavioos_vec.dylib");
+      writeFileSync(wwDirLib, new Uint8Array(buf), { mode: 0o755 });
+      chmodSync(wwDirLib, 0o755);
+      const wwDirWarns: string[] = [];
+      const wwDirScanner = createVecScanner({
+        isCompiled: true,
+        execPath: join(wwDirMacOS, "avioos"),
+        platform: "darwin",
+        arch: "arm64",
+        warn: m => wwDirWarns.push(m),
+      });
+      expect(wwDirScanner.backend()).toBe(VEC_BACKEND_TS);
+      expect(wwDirWarns.length).toBe(1);
+      expect(wwDirWarns[0]).toContain("world-writable directory");
+    });
+  });
+
   test.skipIf(libPath === null)("matches pure TS across dims, masks, ties, extremes, and hostile lengths", () => {
     const warnings: string[] = [];
     const scanner = createVecScanner({
@@ -258,6 +450,9 @@ describe("native vector-scan parity and hostile inputs", () => {
     try {
       const backend = scanner.backend();
       expect([VEC_BACKEND_SCALAR, VEC_BACKEND_NEON, VEC_BACKEND_AVX2]).toContain(backend);
+      if (expectBackendEnv !== undefined && expectBackendEnv !== "") {
+        expect(backend).toBe(Number(expectBackendEnv));
+      }
       expect(scanner.loadedPath()).toBe(libPath);
 
       const dims = [1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 768, 1024];

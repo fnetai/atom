@@ -29,11 +29,14 @@ import type { ReleaseChannel } from "./version";
 
 export const MACOS_BUNDLE_ID = "com.avioos.avioos";
 export const MACOS_NOTIFY_BUNDLE_ID = "com.avioos.avioos.notify";
-export type MacBundleId = typeof MACOS_BUNDLE_ID | typeof MACOS_NOTIFY_BUNDLE_ID;
+export const MACOS_VEC_BUNDLE_ID = "com.avioos.avioos.vec";
+export type MacBundleId = typeof MACOS_BUNDLE_ID | typeof MACOS_NOTIFY_BUNDLE_ID | typeof MACOS_VEC_BUNDLE_ID;
 export const MACOS_BUNDLE_NAME = "avioos.app";
 /** AG15, DI15: nested macOS notification helper bundle inside `avioos.app`. */
 export const MACOS_NOTIFY_HELPER_REL = join("Contents", "Helpers", "avioos-notify.app");
 export const MACOS_NOTIFY_EXEC_REL = join(MACOS_NOTIFY_HELPER_REL, "Contents", "MacOS", "avioos-notify");
+/** DI6, DI15: signed native vector-scan dylib sibling inside `avioos.app`. */
+export const MACOS_VEC_DYLIB_REL = join("Contents", "Frameworks", "libavioos_vec.dylib");
 /** DI15: hidden non-`.app` sibling backup directory so Finder/Spotlight/LaunchServices never see duplicates. */
 export const MACOS_PREVIOUS_BUNDLE_NAME = ".avioos.previous";
 
@@ -151,7 +154,7 @@ export function designatedRequirementFor(
   teamId: string = BUILTIN_APPLE_TEAM_ID,
   bundleId: MacBundleId = MACOS_BUNDLE_ID,
 ): string {
-  if (bundleId !== MACOS_BUNDLE_ID && bundleId !== MACOS_NOTIFY_BUNDLE_ID) {
+  if (bundleId !== MACOS_BUNDLE_ID && bundleId !== MACOS_NOTIFY_BUNDLE_ID && bundleId !== MACOS_VEC_BUNDLE_ID) {
     throw new CliError(
       "release.unsigned",
       `Unsupported macOS bundle identifier: ${String(bundleId)}`,

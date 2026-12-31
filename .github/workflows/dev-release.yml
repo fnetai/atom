@@ -72,24 +72,34 @@ jobs:
         include:
           - target: linux-x64
             bun_target: bun-linux-x64
+            vec_target: linux-x64
+            expect_backend: 3
             os: ubuntu-latest
             musl: false
           - target: linux-x64-musl
             bun_target: bun-linux-x64-musl
+            vec_target: linux-x64
+            expect_backend: 3
             os: ubuntu-latest
             musl: true
             alpine_platform: linux/amd64
           - target: linux-arm64
             bun_target: bun-linux-arm64
+            vec_target: linux-arm64
+            expect_backend: 2
             os: ubuntu-24.04-arm
             musl: false
           - target: linux-arm64-musl
             bun_target: bun-linux-arm64-musl
+            vec_target: linux-arm64
+            expect_backend: 2
             os: ubuntu-24.04-arm
             musl: true
             alpine_platform: linux/arm64
           - target: darwin-arm64
             bun_target: bun-darwin-arm64
+            vec_target: darwin-arm64
+            expect_backend: 2
             # RT3: fnetai's own macOS lane; without the variable, GitHub's. This job reads no secret.
             os: ${{ vars.RUNNER_MACOS || 'macos-26' }}
             musl: false
@@ -102,15 +112,32 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - name: Ensure pinned rustc toolchain (never installs on macOS)
+        run: ./scripts/native/ensure-ci-rustc.sh
+      - name: Build and verify native vector-scan library (${{ matrix.vec_target }})
+        env:
+          VEC_TARGET: ${{ matrix.vec_target }}
+          EXPECT_BACKEND: ${{ matrix.expect_backend }}
+        run: |
+          set -euo pipefail
+          bun scripts/native/build-vec.ts --target "${VEC_TARGET}" --strict-version
+          ATOM_REQUIRE_NATIVE_VEC=1 ATOM_EXPECT_VEC_BACKEND="${EXPECT_BACKEND}" \
+            bun test --timeout=15000 src/kernel/vec-scan.test.ts
       - name: Compile dev avioos (${{ matrix.target }})
         env:
           TARGET: ${{ matrix.target }}
           BUN_TARGET: ${{ matrix.bun_target }}
+          VEC_TARGET: ${{ matrix.vec_target }}
           AVIOOS_VERSION: ${{ needs.meta.outputs.version }}
           AVIOOS_COMMIT: ${{ needs.meta.outputs.commit }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          EXTRA_DEFINES=()
+          if [[ "${TARGET}" == linux-* ]]; then
+            VEC_B64="$(base64 < "native/vec/dist/${VEC_TARGET}/libavioos_vec.so" | tr -d '\r\n')"
+            EXTRA_DEFINES+=(--define "__AVIOOS_VEC_SO_B64__=\"${VEC_B64}\"")
+          fi
           bun build --compile --target="${BUN_TARGET}" \
             --splitting --minify-whitespace --minify-syntax --public-path / \
             --no-compile-autoload-dotenv \
@@ -120,6 +147,7 @@ jobs:
             --define "__AVIOOS_VERSION__=\"${AVIOOS_VERSION}\"" \
             --define "__AVIOOS_CHANNEL__=\"dev\"" \
             --define "__AVIOOS_COMMIT__=\"${AVIOOS_COMMIT}\"" \
+            ${EXTRA_DEFINES[@]+"${EXTRA_DEFINES[@]}"} \
             src/cli/main.ts --outfile "dist/avioos-${TARGET}"
           chmod 0755 "dist/avioos-${TARGET}"
       - name: Assemble, ad-hoc sign, and zip macOS dev avioos.app (DI6, DI15, AG15)
@@ -131,19 +159,28 @@ jobs:
           set -euo pipefail
           bun scripts/release/build-macos-bundle.ts \
             --binary "dist/avioos-${TARGET}" \
+            --vec-dylib "native/vec/dist/darwin-arm64/libavioos_vec.dylib" \
             --version "${AVIOOS_VERSION}" \
             --out-app "dist/avioos.app"
+          VEC_DYLIB="dist/avioos.app/Contents/Frameworks/libavioos_vec.dylib"
+          if [ ! -f "${VEC_DYLIB}" ]; then
+            echo "Missing bundled native vector-scan dylib: ${VEC_DYLIB}" >&2
+            exit 1
+          fi
           HELPER_APP="dist/avioos.app/Contents/Helpers/avioos-notify.app"
           if [ ! -x "${HELPER_APP}/Contents/MacOS/avioos-notify" ]; then
             echo "Missing nested notification helper executable: ${HELPER_APP}/Contents/MacOS/avioos-notify" >&2
             exit 1
           fi
-          # Inside-out ad-hoc signing: nested avioos-notify.app FIRST, outer avioos.app SECOND.
+          # Inside-out ad-hoc signing: libavioos_vec.dylib FIRST, avioos-notify.app SECOND, outer avioos.app THIRD.
+          /usr/bin/codesign --force --sign - --identifier "com.avioos.avioos.vec" "${VEC_DYLIB}"
+          /usr/bin/codesign --verify --strict -R '=identifier "com.avioos.avioos.vec"' "${VEC_DYLIB}"
           /usr/bin/codesign --force --sign - "${HELPER_APP}"
           /usr/bin/codesign --verify --strict -R '=identifier "com.avioos.avioos.notify"' "${HELPER_APP}"
           /usr/bin/codesign --force --sign - "dist/avioos.app"
           /usr/bin/codesign --verify --deep --strict -R '=identifier "com.avioos.avioos"' "dist/avioos.app"
           /usr/bin/codesign --verify --strict -R '=identifier "com.avioos.avioos.notify"' "${HELPER_APP}"
+          /usr/bin/codesign --verify --strict -R '=identifier "com.avioos.avioos.vec"' "${VEC_DYLIB}"
           bun scripts/release/build-macos-bundle.ts \
             --zip-only "dist/avioos.app" \
             --out-zip "dist/avioos-${TARGET}.zip"
@@ -153,8 +190,17 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          SMOKE_HOME="$(mktemp -d /tmp/avioos-smoke.XXXXXX)"
+          chmod 0700 "${SMOKE_HOME}"
+          trap 'rm -rf "${SMOKE_HOME}"' EXIT
           if [[ "${TARGET}" == darwin-* ]]; then
             "./dist/avioos.app/Contents/MacOS/avioos" --version --json
+            HOME="${SMOKE_HOME}" "./dist/avioos.app/Contents/MacOS/avioos" profile create vecsmoke --json >/dev/null
+            STATUS_RC=0
+            STATUS_JSON="$(HOME="${SMOKE_HOME}" "./dist/avioos.app/Contents/MacOS/avioos" --profile vecsmoke status --json)" || STATUS_RC=$?
+            printf 'status (rc=%s): %s\n' "${STATUS_RC}" "${STATUS_JSON}"
+            test "${STATUS_RC}" -eq 3
+            printf '%s\n' "${STATUS_JSON}" | grep -q '"vector_scan":"native"'
             HELPER_RC=0
             HELPER_OUT="$(printf '{"op":"unknown"}\n' | "./dist/avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify" --stdin)" || HELPER_RC=$?
             if [ "${HELPER_RC}" -ne 1 ]; then
@@ -164,6 +210,11 @@ jobs:
             printf '%s\n' "${HELPER_OUT}" | grep -q '"unknown_op"'
           else
             "./dist/avioos-${TARGET}" --version --json
+            STATUS_RC=0
+            STATUS_JSON="$(HOME="${SMOKE_HOME}" XDG_DATA_HOME="${SMOKE_HOME}/data" XDG_CONFIG_HOME="${SMOKE_HOME}/config" "./dist/avioos-${TARGET}" status --json)" || STATUS_RC=$?
+            printf 'status (rc=%s): %s\n' "${STATUS_RC}" "${STATUS_JSON}"
+            test "${STATUS_RC}" -eq 3
+            printf '%s\n' "${STATUS_JSON}" | grep -q '"vector_scan":"native"'
           fi
       - name: Smoke-test musl binary in Alpine container
         if: ${{ matrix.musl }}
@@ -174,7 +225,17 @@ jobs:
           set -euo pipefail
           docker run --rm --platform "${ALPINE_PLATFORM}" \
             -v "${PWD}/dist:/dist:ro" \
-            alpine:3.21 sh -eu -c 'apk add --no-cache libgcc libstdc++ >/dev/null && "/dist/avioos-$1" --version --json' -- "${TARGET}"
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache libgcc libstdc++ >/dev/null
+              "/dist/avioos-$1" --version --json
+              SMOKE_HOME="$(mktemp -d)"
+              trap "rm -rf \"${SMOKE_HOME}\"" EXIT
+              STATUS_RC=0
+              STATUS_JSON="$(HOME="${SMOKE_HOME}" XDG_DATA_HOME="${SMOKE_HOME}/data" XDG_CONFIG_HOME="${SMOKE_HOME}/config" "/dist/avioos-$1" status --json)" || STATUS_RC=$?
+              printf "status (rc=%s): %s\n" "${STATUS_RC}" "${STATUS_JSON}"
+              test "${STATUS_RC}" -eq 3
+              printf "%s\n" "${STATUS_JSON}" | grep -q "\"vector_scan\":\"native\""
+            ' -- "${TARGET}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dev-${{ matrix.target }}
