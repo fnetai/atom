@@ -47,12 +47,12 @@ function findDocReadingTests(root: string, extraSkip: ReadonlySet<string> = new 
   return found.sort();
 }
 
-const FORMATS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+const FORMATS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
 
 describe("RT2, RT12: scripts/ci/tier.ts", () => {
   test("discovers existing store format fixtures in ascending order", () => {
     const found = discoverFormats();
-    expect(found).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+    expect(found).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
   });
 
   test("docs-only changes (.justai/**, **/*.md other than CHANGELOG.md and changes/*.md, changes/README.md, LICENSE) skip all test legs", () => {

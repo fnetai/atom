@@ -12,7 +12,7 @@ summary: |
   every rule and the store may help to keep it, what is stored is small and stays, what can
   be computed is rebuilt and not migrated, an upgrade is automatic, forward only and whole, a
   copy is made first, and every format that was on main stays openable. A store and its copies
-  are for their owner alone. Rules ST1 to ST19. The store is at format 18: format 3 added the
+  are for their owner alone. Rules ST1 to ST19. The store is at format 19: format 3 added the
   record of what changed (`the-record-of-changes.md`), format 4 the index of names (SC12 in
   `the-shell-screens.md`), format 5 its full-text table without a copy of the names, format 6
   the folding of names that composes first and knows Turkish's i, format 7 the vault secret
@@ -41,7 +41,9 @@ summary: |
   and `bin_link` with their four indexes (`the-meaning-and-relations.md`, `GR1` to `GR3`), and
   format 18 write-time `'link'`, `'ref'`, and `'trigger'` edge sync, Bin link anchors (with
   waiting links kept as `to_id = ''`), and delete/kept-out incoming `'link'` demotion to
-  `atom_link_pending` (empty SQL step on SQLite and PostgreSQL so Format-17 Atoms stop, `ST12`).
+  `atom_link_pending` (empty SQL step on SQLite and PostgreSQL so Format-17 Atoms stop, `ST12`),
+  and format 19 derived vector storage (`atom_vec`, `vec_state`, `vec_queue` with their four
+  indexes, excluded from `ST8` exports; `the-meaning-and-relations.md`, `SM6`–`SM10`, `SM12`).
 
 queries:
   # Questions
@@ -72,6 +74,7 @@ queries:
   - "What did format 16 of the store add?"
   - "What did format 17 of the store add?"
   - "What did format 18 of the store add?"
+  - "What did format 19 of the store add?"
   - "Can a write be lost when the power goes?"
   - "How long does Atom wait for a store that is locked?"
   - "What happens to an Atom that is running when the store is upgraded?"
@@ -106,6 +109,7 @@ queries:
   - "src/kernel/fixtures"
   - "format of the store"
   - "format 18"
+  - "format 19"
   - "durability"
   - "SQLite and PostgreSQL"
   - "two requests at once"

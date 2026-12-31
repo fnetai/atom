@@ -12,8 +12,9 @@ tags:
 summary: |
   Contract rules for optional meaning search, relations (`atom_edge`, `atom_link_pending`,
   `link_wake`, backlinks, related atoms), and the `ask` tool (rules SM1 to SM12 and GR1 to GR7 —
-  **partially built**: Format 18 write-time edges and `ST8` link lines built; waking, sweep,
-  backlinks, related, Info sections, meaning search, and `ask` designed, not built). Written in a person's words first, with storage, privacy, fairness,
+  **partially built**: Format 18 write-time edges and `ST8` link lines, and Format 19 vector storage/`VectorIndex`/`vec-scan`/
+  `embedder`/`passages` built; background filler, waking, sweep, backlinks, related, Info sections,
+  Settings screen, and `ask` designed, not built). Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
   bounded steps, live passage-only `content_hash` freshness, `probe_vec` cosine weight checks,
@@ -61,9 +62,12 @@ queries:
 > **Status: Partially built.** Format **18** stores `'link'`, `'ref'`, and `'trigger'` edges (with
 > write-time sync, Bin link anchors including waiting links as `to_id = ''`, delete and kept-out
 > demotion, Copy carry-over, and `ST8` link export/import lines) alongside internal
-> `text_by`/`text_via` columns on `atom` and `bin_atom`. Background waking (`link_wake` runtime,
-> step `d3b`), the background sweep (`d4`), backlinks and related endpoints (`d5`), Info sections
-> (`d6`), meaning search, and `ask` remain designed, not built. Rules `SM1`–`SM12`
+> `text_by`/`text_via` columns on `atom` and `bin_atom`. Format **19** adds derived vector storage
+> (`atom_vec`, `vec_state`, `vec_queue` and their four indexes, write-tx queue hooks, subtree
+> delete/kept-out cleanup, and `ST8` exclusion) alongside the `VectorIndex`, `vec-scan`, `embedder`,
+> and `passages` kernel modules. The background filler (`e5`), `ask`, Settings screen, background
+> waking (`link_wake` runtime, step `d3b`), background sweep (`d4`), backlinks and related endpoints
+> (`d5`), and Info sections (`d6`) remain designed, not built. Rules `SM1`–`SM12`
 > and `GR1`–`GR7` fix the promised behaviour before code begins. They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),
@@ -130,7 +134,7 @@ Nothing in Atom requires an embedding model:
 
 ---
 
-## Meaning and `ask` rules (`SM1`–`SM12`, designed, not built)
+## Meaning and `ask` rules (`SM1`–`SM12`, storage and kernel building blocks built; filler, `ask`, and Settings designed)
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |

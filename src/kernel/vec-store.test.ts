@@ -127,7 +127,7 @@ describe("Format 19 vec store helpers and RAM budget", () => {
 });
 
 describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, prune, and ST8", () => {
-  test("FORMAT is 19, STEPS[18] is placeholder, and atom_vec is normal ROWID STRICT with unique (atom_id, kind, input_hash)", async () => {
+  test("FORMAT is 19, STEPS[18] is empty Format 18 step, and atom_vec is normal ROWID STRICT with unique (atom_id, kind, input_hash)", async () => {
     expect(FORMAT).toBe(19);
     expect(STEPS[18]).toEqual([]);
     const t = await openTempSqlite();

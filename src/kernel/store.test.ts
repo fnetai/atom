@@ -527,6 +527,7 @@ describe("kernel: store", () => {
       "atom_text_docsize",
       "atom_text_idx",
       "atom_text_row",
+      "atom_vec",
       "bin",
       "bin_atom",
       "bin_grant",
@@ -546,6 +547,8 @@ describe("kernel: store", () => {
       "sqlite_sequence",
       "store",
       "type_search",
+      "vec_queue",
+      "vec_state",
     ]);
     expect(columns).toEqual(
       ["config", "created_at", "created_by", "created_via", "doc", "id", "name", "parent_id", "path", "revision", "sort_key", "system", "text_by", "text_via", "type", "updated_at", "updated_by", "updated_via", "urn"].sort(),
@@ -1825,6 +1828,7 @@ describe("kernel: store", () => {
       16: "289a8021eab9de4ca661a89be9e7e6a6166c86601f9ba8aae359d5683b0bf3b1",
       17: "47de2dfa2a7628ee8373862c1950658bc277d819eae7aa8d767b63d245394bb1",
       18: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      19: "39c921a6adba4c0f5ad763c66a85281c0557a5b885eb56e84c7e965c6583500f",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -3509,7 +3513,7 @@ describe("kernel: store", () => {
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-16.sqlite", import.meta.url)), upFile);
     expect(formatOf(upFile)).toBe(16);
     const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
-    expect(upKernel.pragma("user_version")).toBe(18);
+    expect(upKernel.pragma("user_version")).toBe(FORMAT);
     const beforeUpRows = await upKernel.children(null, { limit: 50 });
     expect(beforeUpRows.atoms.length).toBeGreaterThan(0);
     for (const a of beforeUpRows.atoms) {
@@ -3761,7 +3765,7 @@ describe("kernel: store", () => {
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-17.sqlite", import.meta.url)), upFile);
     expect(formatOf(upFile)).toBe(17);
     const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
-    expect(upKernel.pragma("user_version")).toBe(18);
+    expect(upKernel.pragma("user_version")).toBe(FORMAT);
     expect((await upKernel.children(null, { limit: 50 })).atoms.length).toBeGreaterThan(0);
     await upKernel.close();
 
@@ -3895,5 +3899,34 @@ describe("kernel: store", () => {
     } finally {
       await k.close();
     }
+  });
+
+  test("SM6–SM12 Format 19 upgrade from format-18.sqlite and ST12 refusal for Format-18 Atom", async () => {
+    const upFile = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-18.sqlite", import.meta.url)), upFile);
+    expect(formatOf(upFile)).toBe(18);
+    const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upKernel.pragma("user_version")).toBe(19);
+    expect((await upKernel.children(null, { limit: 50 })).atoms.length).toBeGreaterThan(0);
+    await upKernel.close();
+
+    const db = new Database(upFile, { readonly: true });
+    try {
+      const names = (db.query("select name from sqlite_master where type in ('table','index') and name like '%vec%' and name not like 'sqlite_%' order by name").all() as { name: string }[]).map(r => r.name);
+      expect(names).toEqual([
+        "atom_vec",
+        "atom_vec_ix_gen",
+        "atom_vec_ix_input",
+        "vec_queue",
+        "vec_queue_ix_order",
+        "vec_state",
+        "vec_state_ix_seq",
+      ]);
+    } finally {
+      db.close();
+    }
+
+    const f18Plan: Plan = { format: 18, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 18)) };
+    expect(() => openStore(upFile, { plan: f18Plan })).toThrow("store.too_new");
   });
 });
