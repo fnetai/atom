@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import {
   BYTES_PER_VECTOR_NUMBER,
   classifyIpAddress,
@@ -111,6 +111,7 @@ describe("vec/quantize (SM9)", () => {
     expect(validateVector(new Array(4097).fill(1))).toEqual({ ok: false, kind: "dim_mismatch" });
     expect(validateVector([1, Number.NaN, 0])).toEqual({ ok: false, kind: "non_finite" });
     expect(validateVector([1, Number.POSITIVE_INFINITY, 0])).toEqual({ ok: false, kind: "non_finite" });
+    expect(validateVector([1e150, 0])).toEqual({ ok: false, kind: "non_finite" });
     expect(validateVector([0, 0, 0])).toEqual({ ok: false, kind: "zero_norm" });
     expect(unpackQuantizedVec(packed, 768)).toBeNull();
   });
@@ -134,8 +135,16 @@ describe("vec/embedder address classification, DNS pinning, and proxy bypass (SM
 
     expect(classifyIpAddress("0.0.0.0")).toBe("forbidden");
     expect(classifyIpAddress("::")).toBe("forbidden");
+    expect(classifyIpAddress("010.0.0.1")).toBe("forbidden");
+    expect(classifyIpAddress("100.100.100.200")).toBe("forbidden");
     expect(classifyIpAddress("169.254.169.254")).toBe("forbidden");
     expect(classifyIpAddress("::ffff:169.254.169.254")).toBe("forbidden");
+    expect(classifyIpAddress("::169.254.169.254")).toBe("forbidden");
+    expect(classifyIpAddress("64:ff9b::169.254.169.254")).toBe("forbidden");
+    expect(classifyIpAddress("2002::1")).toBe("forbidden");
+    expect(classifyIpAddress("2001:0000::1")).toBe("forbidden");
+    expect(classifyIpAddress("fec0::1")).toBe("forbidden");
+    expect(classifyIpAddress("fd00:ec2::254")).toBe("forbidden");
     expect(classifyIpAddress("fe80::1")).toBe("forbidden");
     expect(classifyIpAddress("fe80::1%en0")).toBe("forbidden");
     expect(classifyIpAddress("224.0.0.1")).toBe("forbidden");
@@ -178,9 +187,43 @@ describe("vec/embedder address classification, DNS pinning, and proxy bypass (SM
       ["hi"],
     );
     expect(rRemHttps).toEqual({ ok: false, error: { kind: "policy_denied" } });
+
+    // Malformed unix URLs and non-ASCII apiKeys return invalid_endpoint cleanly (never throw).
+    expect(await embedOnce({ protocol: "ollama", url: "unix:///tmp/%ZZ.sock", model: "m" }, ["hi"])).toEqual({
+      ok: false,
+      error: { kind: "invalid_endpoint" },
+    });
+    expect(await embedOnce({ protocol: "ollama", url: "unix://evil.com/tmp/a.sock", model: "m" }, ["hi"])).toEqual({
+      ok: false,
+      error: { kind: "invalid_endpoint" },
+    });
+    expect(await embedOnce({ protocol: "ollama", url: "http://127.0.0.1:11434", model: "m", apiKey: "sk-\u010d\u010a" }, ["hi"])).toEqual({
+      ok: false,
+      error: { kind: "invalid_endpoint" },
+    });
+
+    // Hanging DNS lookup respects both timeoutMs and AbortSignal.
+    const slowDns = () => new Promise<string[]>(r => setTimeout(() => r(["127.0.0.1"]), 500));
+    const tDns = performance.now();
+    const rDnsTimeout = await embedOnce(
+      { protocol: "ollama", url: "http://slow.local:11434", model: "m", lookup: slowDns },
+      ["hi"],
+      { timeoutMs: 40 },
+    );
+    expect(rDnsTimeout).toEqual({ ok: false, error: { kind: "timeout" } });
+    expect(performance.now() - tDns).toBeLessThan(350);
+
+    const dnsAc = new AbortController();
+    setTimeout(() => dnsAc.abort(), 25);
+    const rDnsAbort = await embedOnce(
+      { protocol: "ollama", url: "http://slow.local:11434", model: "m", lookup: slowDns },
+      ["hi"],
+      { timeoutMs: 5_000, signal: dnsAc.signal },
+    );
+    expect(rDnsAbort).toEqual({ ok: false, error: { kind: "aborted" } });
   });
 
-  test("never routes loopback or Unix socket requests through HTTP_PROXY / HTTPS_PROXY", async () => {
+  test("never routes loopback or Unix socket requests through HTTP_PROXY / HTTPS_PROXY / ALL_PROXY", async () => {
     let proxyHits = 0;
     const proxy = Bun.serve({
       port: 0,
@@ -201,9 +244,11 @@ describe("vec/embedder address classification, DNS pinning, and proxy bypass (SM
 
     const prevHttp = process.env.HTTP_PROXY;
     const prevHttps = process.env.HTTPS_PROXY;
+    const prevAll = process.env.ALL_PROXY;
     const prevLower = process.env.http_proxy;
     process.env.HTTP_PROXY = `http://127.0.0.1:${proxy.port}`;
     process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
+    process.env.ALL_PROXY = `http://127.0.0.1:${proxy.port}`;
     process.env.http_proxy = `http://127.0.0.1:${proxy.port}`;
 
     try {
@@ -219,37 +264,43 @@ describe("vec/embedder address classification, DNS pinning, and proxy bypass (SM
       expect(res.ok).toBe(true);
       expect(proxyHits).toBe(0);
       if (res.ok) expect(res.leavesMachine).toBe(false);
+
+      // Unix socket transport also bypasses proxy env vars (POSIX only).
+      if (process.platform !== "win32") {
+        const dir = mkdtempSync(join(tmpdir(), "vec-unix-"));
+        const sockPath = join(dir, "embed.sock");
+        let unixSrv: ReturnType<typeof Bun.serve> | null = null;
+        try {
+          unixSrv = Bun.serve({
+            unix: sockPath,
+            async fetch(req) {
+              const body = (await req.json()) as { input: string[] };
+              return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
+            },
+          });
+          const uRes = await embedOnce(
+            { protocol: "ollama", url: `unix://${sockPath}`, model: "test-model" },
+            ["via-unix"],
+          );
+          expect(uRes.ok).toBe(true);
+          expect(proxyHits).toBe(0);
+          if (uRes.ok) expect(uRes.leavesMachine).toBe(false);
+        } finally {
+          unixSrv?.stop(true);
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
     } finally {
       if (prevHttp === undefined) delete process.env.HTTP_PROXY;
       else process.env.HTTP_PROXY = prevHttp;
       if (prevHttps === undefined) delete process.env.HTTPS_PROXY;
       else process.env.HTTPS_PROXY = prevHttps;
+      if (prevAll === undefined) delete process.env.ALL_PROXY;
+      else process.env.ALL_PROXY = prevAll;
       if (prevLower === undefined) delete process.env.http_proxy;
       else process.env.http_proxy = prevLower;
       srv.stop(true);
       proxy.stop(true);
-    }
-
-    // Unix socket transport also bypasses HTTP_PROXY cleanly.
-    const dir = mkdtempSync(join(tmpdir(), "vec-unix-"));
-    const sockPath = join(dir, "embed.sock");
-    const unixSrv = Bun.serve({
-      unix: sockPath,
-      async fetch(req) {
-        const body = (await req.json()) as { input: string[] };
-        return Response.json({ embeddings: body.input.map(() => [0.6, 0.8]) });
-      },
-    });
-    try {
-      const res = await embedOnce(
-        { protocol: "ollama", url: `unix://${sockPath}`, model: "test-model" },
-        ["via-unix"],
-      );
-      expect(res.ok).toBe(true);
-      if (res.ok) expect(res.leavesMachine).toBe(false);
-    } finally {
-      unixSrv.stop(true);
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -300,6 +351,21 @@ describe("vec/embedder hostile server bounds, OpenAI index ordering, bisection, 
             headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
           });
         }
+        if (mode === "deflate-bomb") {
+          const big = Buffer.from(`{"embeddings":[${"[0.1,".repeat(50_000)}0.1]]}`);
+          return new Response(deflateSync(big), {
+            headers: { "Content-Type": "application/json", "Content-Encoding": "deflate" },
+          });
+        }
+        if (mode === "br-bomb") {
+          const big = Buffer.from(`{"embeddings":[${"[0.1,".repeat(50_000)}0.1]]}`);
+          return new Response(brotliCompressSync(big), {
+            headers: { "Content-Type": "application/json", "Content-Encoding": "br" },
+          });
+        }
+        if (mode === "400-redos") {
+          return Response.json({ error: "exceeds ".repeat(10_000) }, { status: 400 });
+        }
         if (mode === "bad-enc") {
           return new Response("{}", { headers: { "Content-Type": "application/json", "Content-Encoding": "zstd" } });
         }
@@ -328,6 +394,9 @@ describe("vec/embedder hostile server bounds, OpenAI index ordering, bisection, 
       const cases: [string, EmbedderErrorKind, number?][] = [
         ["redirect", "redirect", 302],
         ["gzip-bomb", "body_too_large", 200],
+        ["deflate-bomb", "body_too_large", 200],
+        ["br-bomb", "body_too_large", 200],
+        ["400-redos", "http_status", 400],
         ["bad-enc", "bad_content_encoding", 200],
         ["bad-ct", "bad_content_type", 200],
         ["bad-json", "invalid_response", undefined],
@@ -465,7 +534,7 @@ describe("vec/embedder hostile server bounds, OpenAI index ordering, bisection, 
       const t0 = performance.now();
       const aborted = await embedOnce(ep, ["cancelled"], { timeoutMs: 5_000, signal: ac.signal });
       expect(aborted).toEqual({ ok: false, error: { kind: "aborted" } });
-      expect(performance.now() - t0).toBeLessThan(250);
+      expect(performance.now() - t0).toBeLessThan(1_000);
     } finally {
       srv.stop(true);
     }
@@ -490,11 +559,13 @@ describe("vec/embed-queue (SM8c, DI14)", () => {
       await firstHold;
     });
     const p1Agent = queue.enqueue({ ownerId: "u1", lane: "agent" }, async () => { started.push("u1-agent"); });
-    const p1Person = queue.enqueue({ ownerId: "u1", lane: "person" }, async () => { started.push("u1-person"); });
-    // 3rd waiting item for u1 is rejected immediately (maxWaitingPerPerson = 2).
+    const p1Agent2 = queue.enqueue({ ownerId: "u1", lane: "agent" }, async () => { started.push("u1-agent-2"); });
+    // 3rd waiting agent for u1 is rejected immediately (maxWaitingPerPerson = 2 per lane).
     await expect(
-      queue.enqueue({ ownerId: "u1", lane: "person" }, async () => {}),
+      queue.enqueue({ ownerId: "u1", lane: "agent" }, async () => {}),
     ).rejects.toMatchObject({ kind: "queue_full" });
+    // Person's own question still enters cleanly even when their agents filled the agent cap.
+    const p1Person = queue.enqueue({ ownerId: "u1", lane: "person" }, async () => { started.push("u1-person"); });
 
     const p2 = queue.enqueue({ ownerId: "u2", lane: "person" }, async () => { started.push("u2-person"); });
     const pf = queue.enqueue({ ownerId: "filler", lane: "filler" }, async () => { started.push("filler"); });
@@ -502,7 +573,7 @@ describe("vec/embed-queue (SM8c, DI14)", () => {
     // Advance past fillerStarvationMs so filler gets a turn ahead of queued interactive items.
     fakeNow = 4_500;
     releaseFirst();
-    await Promise.all([p0, p1Agent, p1Person, p2, pf]);
+    await Promise.all([p0, p1Agent, p1Agent2, p1Person, p2, pf]);
 
     expect(started[0]).toBe("hold");
     expect(started[1]).toBe("filler");

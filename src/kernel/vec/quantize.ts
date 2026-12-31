@@ -34,7 +34,7 @@ export function validateVector(vec: ArrayLike<number>, expectedDim?: number | nu
   let sumSq = 0;
   for (let i = 0; i < dim; i++) {
     const v = vec[i]!;
-    if (typeof v !== "number" || !Number.isFinite(v)) {
+    if (typeof v !== "number" || !Number.isFinite(v) || !Number.isFinite(Math.fround(v))) {
       return { ok: false, kind: "non_finite" };
     }
     sumSq += v * v;

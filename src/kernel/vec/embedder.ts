@@ -128,9 +128,15 @@ export const DEFAULT_MAX_INPUT_CHARS = 12_000;
 /** Maximum `Retry-After` hint accepted from a server (60 s). */
 export const MAX_RETRY_AFTER_MS = 60_000;
 
+/** Maximum bytes buffered from an HTTP 400 error body solely to detect context-length truncation. */
+const ERROR_BODY_CAP = 16 * 1024;
+
+/** Printable ASCII without whitespace/CTL allowed in bearer API keys. */
+const INVALID_API_KEY_CHAR = /[^\x21-\x7e]/;
+
 /** Computes the decoded response byte ceiling for a batch and expected dimension. */
 export function maxResponseBytesFor(batchSize: number, expectedDim?: number | null): number {
-  const safeBatch = Math.max(1, batchSize);
+  const safeBatch = Number.isFinite(batchSize) ? Math.max(1, Math.floor(batchSize)) : 1;
   const dim = expectedDim !== undefined && expectedDim !== null && expectedDim >= 1 && expectedDim <= MAX_EMBED_DIM
     ? expectedDim
     : MAX_EMBED_DIM;
@@ -143,6 +149,7 @@ function parseIpv4(addr: string): [number, number, number, number] | null {
   const nums: number[] = [];
   for (const part of parts) {
     if (!/^\d{1,3}$/.test(part)) return null;
+    if (part.length > 1 && part.startsWith("0")) return null;
     const n = Number(part);
     if (n < 0 || n > 255) return null;
     nums.push(n);
@@ -153,6 +160,7 @@ function parseIpv4(addr: string): [number, number, number, number] | null {
 function classifyIpv4(octets: readonly [number, number, number, number]): AddressClass {
   const [a, b] = octets;
   if (a === 0) return "forbidden"; // 0.0.0.0/8 unspecified ("this network")
+  if (a === 100 && b >= 64 && b <= 127) return "forbidden"; // 100.64.0.0/10 CGNAT (incl. Alibaba IMDS 100.100.100.200)
   if (a === 169 && b === 254) return "forbidden"; // 169.254.0.0/16 link-local / cloud metadata
   if (a >= 224) return "forbidden"; // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved & broadcast
   if (a === 127) return "loopback"; // 127.0.0.0/8 loopback
@@ -233,15 +241,60 @@ export function classifyIpAddress(rawIp: string): AddressClass {
   if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0 && groups[6] === 0 && groups[7] === 1) {
     return "loopback";
   }
+  // IPv4-compatible IPv6 (::a.b.c.d) — deprecated transition prefix
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+    return "forbidden";
+  }
+  // IPv4-translated (::ffff:0:0:0/96)
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) {
+    return "forbidden";
+  }
   const g0 = groups[0]!;
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (g0 === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+    return "forbidden";
+  }
+  // 6to4 (2002::/16) and Teredo (2001:0000::/32)
+  if (g0 === 0x2002 || (g0 === 0x2001 && groups[1] === 0x0000)) return "forbidden";
   // Multicast (ff00::/8)
   if ((g0 & 0xff00) === 0xff00) return "forbidden";
-  // Link-local (fe80::/10)
-  if ((g0 & 0xffc0) === 0xfe80) return "forbidden";
+  // Link-local (fe80::/10) and deprecated site-local (fec0::/10)
+  if ((g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0) return "forbidden";
+  // AWS IPv6 instance metadata (fd00:ec2::254)
+  if (
+    g0 === 0xfd00 &&
+    groups[1] === 0x0ec2 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0 &&
+    groups[6] === 0 &&
+    groups[7] === 0x0254
+  ) {
+    return "forbidden";
+  }
   // Unique local private (fc00::/7)
   if ((g0 & 0xfe00) === 0xfc00) return "private";
 
   return "public";
+}
+
+function unwrapIpv4Mapped(ip: string): string {
+  const bare = ip.startsWith("[") && ip.endsWith("]") ? ip.slice(1, -1) : ip;
+  if (parseIpv4(bare) !== null) return bare;
+  const groups = expandIpv6(bare);
+  if (
+    groups !== null &&
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  ) {
+    return `${groups[6]! >>> 8}.${groups[6]! & 0xff}.${groups[7]! >>> 8}.${groups[7]! & 0xff}`;
+  }
+  return bare;
 }
 
 interface ResolvedTarget {
@@ -258,10 +311,6 @@ interface ResolvedTarget {
   readonly leavesMachine: boolean;
 }
 
-function hasHeaderCtl(value: string): boolean {
-  return /[\r\n\0-\x1f\x7f]/.test(value);
-}
-
 function endpointPathFor(protocol: EmbedderProtocol, basePathname: string): string {
   const base = basePathname.replace(/\/+$/, "");
   const suffix = protocol === "ollama" ? "/api/embed" : "/v1/embeddings";
@@ -275,11 +324,60 @@ async function defaultLookup(hostname: string): Promise<readonly string[]> {
   return entries.map(e => e.address);
 }
 
+function lookupWithBudget(
+  lookupFn: (hostname: string) => Promise<readonly string[]>,
+  hostname: string,
+  remainingMs: number,
+  callerSignal?: AbortSignal,
+): Promise<{ ok: true; ips: readonly string[] } | { ok: false; error: EmbedderError }> {
+  return new Promise(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (callerSignal !== undefined) callerSignal.removeEventListener("abort", onAbort);
+    };
+    const finish = (res: { ok: true; ips: readonly string[] } | { ok: false; error: EmbedderError }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const onAbort = () => finish({ ok: false, error: { kind: "aborted" } });
+
+    if (callerSignal?.aborted) {
+      finish({ ok: false, error: { kind: "aborted" } });
+      return;
+    }
+    if (remainingMs <= 0) {
+      finish({ ok: false, error: { kind: "timeout" } });
+      return;
+    }
+
+    if (callerSignal !== undefined) callerSignal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => finish({ ok: false, error: { kind: "timeout" } }), remainingMs);
+    if (typeof timer.unref === "function") timer.unref();
+
+    lookupFn(hostname).then(
+      ips => finish({ ok: true, ips }),
+      () => finish({ ok: false, error: { kind: "unreachable" } }),
+    );
+  });
+}
+
 /**
- * Validates URL, resolves DNS once, checks EVERY returned IP against `forbidden` and `SM11`
- * policy, and returns a pinned literal IP target so the socket never re-resolves DNS.
+ * Validates URL, resolves DNS once within the remaining deadline/AbortSignal, checks EVERY
+ * returned IP against `forbidden` and `SM11` policy, and returns a pinned literal IP target so
+ * the socket never re-resolves DNS.
  */
-async function resolveTarget(endpoint: EmbedderEndpoint): Promise<{ ok: true; target: ResolvedTarget } | { ok: false; error: EmbedderError }> {
+async function resolveTarget(
+  endpoint: EmbedderEndpoint,
+  deadlineAt: number,
+  callerSignal?: AbortSignal,
+): Promise<{ ok: true; target: ResolvedTarget } | { ok: false; error: EmbedderError }> {
   let parsed: URL;
   try {
     parsed = new URL(endpoint.url);
@@ -291,7 +389,15 @@ async function resolveTarget(endpoint: EmbedderEndpoint): Promise<{ ok: true; ta
   }
 
   if (parsed.protocol === "unix:") {
-    const socketPath = decodeURIComponent(parsed.pathname);
+    if (process.platform === "win32" || parsed.hostname !== "") {
+      return { ok: false, error: { kind: "invalid_endpoint" } };
+    }
+    let socketPath: string;
+    try {
+      socketPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      return { ok: false, error: { kind: "invalid_endpoint" } };
+    }
     if (!socketPath.startsWith("/") || socketPath.includes("\0")) {
       return { ok: false, error: { kind: "invalid_endpoint" } };
     }
@@ -321,20 +427,18 @@ async function resolveTarget(endpoint: EmbedderEndpoint): Promise<{ ok: true; ta
     return { ok: false, error: { kind: "invalid_endpoint" } };
   }
 
-  // Resolve literal IP directly or via single DNS lookup.
+  // Resolve literal IP directly or via single bounded DNS lookup.
   const literalVersion = isIP(bareHostname);
   let resolvedIps: readonly string[];
   if (literalVersion !== 0) {
     resolvedIps = [bareHostname];
   } else {
-    try {
-      resolvedIps = await (endpoint.lookup ?? defaultLookup)(bareHostname);
-    } catch {
+    const dnsRes = await lookupWithBudget(endpoint.lookup ?? defaultLookup, bareHostname, deadlineAt - Date.now(), callerSignal);
+    if (!dnsRes.ok) return dnsRes;
+    if (dnsRes.ips.length === 0) {
       return { ok: false, error: { kind: "unreachable" } };
     }
-    if (resolvedIps.length === 0) {
-      return { ok: false, error: { kind: "unreachable" } };
-    }
+    resolvedIps = dnsRes.ips;
   }
 
   // Validate EVERY returned address; reject whole endpoint if any address is forbidden or denied.
@@ -367,7 +471,7 @@ async function resolveTarget(endpoint: EmbedderEndpoint): Promise<{ ok: true; ta
 
   // Classify "leavesMachine" on the actual connected class (private or public).
   const leavesMachine = chosenClass !== "loopback";
-  const connectHost = chosenIp.startsWith("[") && chosenIp.endsWith("]") ? chosenIp.slice(1, -1) : chosenIp;
+  const connectHost = unwrapIpv4Mapped(chosenIp);
   const connectFamily: 4 | 6 = isIP(connectHost) === 6 ? 6 : 4;
   const defaultPort = isHttps ? 443 : 80;
   const hostHeader = port === defaultPort ? rawHostname : `${rawHostname}:${port}`;
@@ -413,6 +517,8 @@ function isJsonContentType(raw: string | undefined): boolean {
 }
 
 function makeDecompressor(encoding: string, maxDecodedBytes: number): Transform | null | "identity" {
+  // Note: Bun 1.5.0 ignores `maxOutputLength` on streaming zlib decompressors, so `sendHttpRequest`
+  // strictly enforces both wire bytes (`res.on("data")`) and decoded bytes (`stream.on("data")`).
   const norm = encoding.trim().toLowerCase();
   if (norm === "" || norm === "identity") return "identity";
   if (norm === "gzip" || norm === "x-gzip") return createGunzip({ maxOutputLength: maxDecodedBytes });
@@ -436,8 +542,10 @@ function sendHttpRequest(
     let settled = false;
     let timedOut = false;
     let aborted = false;
+    let destroyedByUs = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let activeReq: http.ClientRequest | null = null;
+    let activeRes: http.IncomingMessage | null = null;
     let activeDecomp: Transform | null = null;
 
     const cleanup = () => {
@@ -462,7 +570,9 @@ function sendHttpRequest(
     };
 
     const destroyAll = () => {
+      destroyedByUs = true;
       if (activeDecomp !== null) activeDecomp.destroy();
+      if (activeRes !== null) activeRes.destroy();
       if (activeReq !== null) activeReq.destroy();
     };
 
@@ -488,7 +598,8 @@ function sendHttpRequest(
       timedOut = true;
       destroyAll();
       finish({ ok: false, error: { kind: "timeout" } });
-    }, timeoutMs);
+    }, Math.min(2_147_483_647, Math.max(1, timeoutMs)));
+    if (typeof timer.unref === "function") timer.unref();
 
     const commonOpts: http.RequestOptions =
       target.transport === "unix"
@@ -510,26 +621,69 @@ function sendHttpRequest(
           };
 
     const onResponse = (res: http.IncomingMessage) => {
+      activeRes = res;
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400) {
-        res.destroy();
+        destroyAll();
         finish({ ok: false, error: { kind: "redirect", status } });
         return;
       }
 
+      const failStream = (fallbackKind: EmbedderErrorKind) => {
+        destroyAll();
+        if (aborted) return finish({ ok: false, error: { kind: "aborted" } });
+        if (timedOut) return finish({ ok: false, error: { kind: "timeout" } });
+        finish({ ok: false, error: { kind: fallbackKind, status } });
+      };
+
+      // Buffer at most 16 KiB for HTTP 400 (truncation check) and 0 bytes for all other non-2xx.
+      const isNon2xx = status < 200 || status >= 300;
+      const bodyCap = !isNon2xx ? maxBytes : status === 400 ? Math.min(maxBytes, ERROR_BODY_CAP) : 0;
+
+      if (bodyCap === 0) {
+        destroyAll();
+        finish({ ok: true, status, headers: res.headers, body: "" });
+        return;
+      }
+
       const rawEncoding = typeof res.headers["content-encoding"] === "string" ? res.headers["content-encoding"] : "";
-      const decomp = makeDecompressor(rawEncoding, maxBytes);
+      const decomp = makeDecompressor(rawEncoding, bodyCap);
       if (decomp === null) {
-        res.destroy();
+        destroyAll();
         finish({ ok: false, error: { kind: "bad_content_encoding", status } });
         return;
       }
+
+      // Wire byte counter stops empty-gzip-member streams even when decoded output stays 0 bytes.
+      let wireBytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        if (settled || destroyedByUs) return;
+        wireBytes += chunk.byteLength;
+        if (wireBytes > bodyCap && isNon2xx) {
+          finish({ ok: true, status, headers: res.headers, body: "" });
+          destroyAll();
+          return;
+        }
+        if (wireBytes > maxBytes) {
+          finish({ ok: false, error: { kind: "body_too_large", status } });
+          destroyAll();
+        }
+      });
+      res.on("error", () => {
+        if (!destroyedByUs) failStream("unreachable");
+      });
+      res.on("aborted", () => {
+        if (!destroyedByUs) failStream("unreachable");
+      });
+      res.on("close", () => {
+        if (!settled && !destroyedByUs && !res.complete) failStream("unreachable");
+      });
 
       const stream: NodeJS.ReadableStream = decomp === "identity" ? res : res.pipe(decomp);
       if (decomp !== "identity") {
         activeDecomp = decomp;
         decomp.on("error", (err: NodeJS.ErrnoException) => {
-          res.destroy();
+          destroyAll();
           if (aborted) return finish({ ok: false, error: { kind: "aborted" } });
           if (timedOut) return finish({ ok: false, error: { kind: "timeout" } });
           if (err.code === "ERR_BUFFER_TOO_LARGE") {
@@ -543,20 +697,20 @@ function sendHttpRequest(
       let totalBytes = 0;
 
       stream.on("data", (chunk: Buffer) => {
+        if (settled || destroyedByUs) return;
         totalBytes += chunk.byteLength;
-        if (totalBytes > maxBytes) {
-          res.destroy();
-          destroyAll();
+        if (totalBytes > bodyCap) {
+          if (isNon2xx) {
+            // For HTTP 400 error bodies, stop reading cleanly at ERROR_BODY_CAP without throwing body_too_large.
+            finish({ ok: true, status, headers: res.headers, body: "" });
+            destroyAll();
+            return;
+          }
           finish({ ok: false, error: { kind: "body_too_large", status } });
+          destroyAll();
           return;
         }
         chunks.push(chunk);
-      });
-
-      stream.on("error", () => {
-        if (aborted) return finish({ ok: false, error: { kind: "aborted" } });
-        if (timedOut) return finish({ ok: false, error: { kind: "timeout" } });
-        finish({ ok: false, error: { kind: "unreachable", status } });
       });
 
       stream.on("end", () => {
@@ -569,27 +723,32 @@ function sendHttpRequest(
       });
     };
 
-    const req =
-      target.transport === "https"
-        ? https.request(
-            {
-              ...commonOpts,
-              servername: target.sniServername,
-              rejectUnauthorized: true,
-              minVersion: "TLSv1.2",
-            },
-            onResponse,
-          )
-        : http.request(commonOpts, onResponse);
-    activeReq = req;
+    try {
+      const req =
+        target.transport === "https"
+          ? https.request(
+              {
+                ...commonOpts,
+                servername: target.sniServername,
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2",
+              },
+              onResponse,
+            )
+          : http.request(commonOpts, onResponse);
+      activeReq = req;
 
-    req.on("error", () => {
-      if (aborted) return finish({ ok: false, error: { kind: "aborted" } });
-      if (timedOut) return finish({ ok: false, error: { kind: "timeout" } });
-      finish({ ok: false, error: { kind: "unreachable" } });
-    });
+      req.on("error", () => {
+        if (aborted) return finish({ ok: false, error: { kind: "aborted" } });
+        if (timedOut) return finish({ ok: false, error: { kind: "timeout" } });
+        finish({ ok: false, error: { kind: "unreachable" } });
+      });
 
-    req.end(body);
+      req.end(body);
+    } catch {
+      destroyAll();
+      finish({ ok: false, error: { kind: "invalid_endpoint" } });
+    }
   });
 }
 
@@ -597,18 +756,19 @@ function classifyHttpError(status: number, body: string, headers: http.IncomingH
   const retryAfterRaw = typeof headers["retry-after"] === "string" ? headers["retry-after"] : undefined;
   const retryAfterMs = status === 429 || status === 503 ? parseRetryAfterMs(retryAfterRaw) : undefined;
 
-  if (status === 400 && isJsonContentType(contentType)) {
+  if (status === 400 && body.length > 0 && isJsonContentType(contentType)) {
     try {
       const parsed: unknown = JSON.parse(body);
       if (typeof parsed === "object" && parsed !== null) {
         const rawErr = (parsed as Record<string, unknown>).error;
-        const msg =
+        const rawMsg =
           typeof rawErr === "string"
             ? rawErr
             : typeof rawErr === "object" && rawErr !== null && typeof (rawErr as Record<string, unknown>).message === "string"
               ? ((rawErr as Record<string, unknown>).message as string)
               : "";
-        if (/context length|exceeds.*length|too long|token limit|input length/i.test(msg)) {
+        const msg = rawMsg.slice(0, 1024);
+        if (/context length|exceeds.{0,64}length|too long|token limit|input length/i.test(msg)) {
           return { kind: "truncated", status };
         }
       }
@@ -732,7 +892,8 @@ export async function embedOnce(
     return { ok: false, error: { kind: "aborted" } };
   }
 
-  const resolved = await resolveTarget(endpoint);
+  const deadlineAt = Date.now() + (options.timeoutMs ?? ASK_TIMEOUT_MS);
+  const resolved = await resolveTarget(endpoint, deadlineAt, options.signal);
   if (!resolved.ok) return resolved;
   const target = resolved.target;
 
@@ -751,7 +912,7 @@ export async function embedOnce(
   };
 
   if (endpoint.apiKey !== undefined && endpoint.apiKey !== "") {
-    if (hasHeaderCtl(endpoint.apiKey)) {
+    if (INVALID_API_KEY_CHAR.test(endpoint.apiKey)) {
       return { ok: false, error: { kind: "invalid_endpoint" } };
     }
     const allowedOrigin = endpoint.apiKeyOrigin ?? target.origin;
@@ -761,8 +922,7 @@ export async function embedOnce(
   }
 
   const maxBytes = maxResponseBytesFor(inputs.length, endpoint.expectedDim);
-  const timeoutMs = options.timeoutMs ?? ASK_TIMEOUT_MS;
-  const res = await sendHttpRequest(target, headers, payload, maxBytes, timeoutMs, options.signal);
+  const res = await sendHttpRequest(target, headers, payload, maxBytes, deadlineAt - Date.now(), options.signal);
   if (!res.ok) return res;
 
   const contentType = typeof res.headers["content-type"] === "string" ? res.headers["content-type"] : undefined;
@@ -829,14 +989,21 @@ export async function embedBatchBisected(
   const isBisectable = (err: EmbedderError): boolean =>
     err.kind === "truncated" || (err.kind === "http_status" && (err.status === 400 || err.status === 413));
 
+  const deadlineAt = Date.now() + (options.timeoutMs ?? FILLER_TIMEOUT_MS);
   const runRange = async (start: number, end: number): Promise<boolean> => {
     if (abortedEarly || requestsMade >= maxRequests) {
       abortedEarly = true;
       return false;
     }
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      lastError = { kind: "timeout" };
+      abortedEarly = true;
+      return false;
+    }
     const slice = inputs.slice(start, end);
     requestsMade++;
-    const res = await embedOnce(endpoint, slice, options);
+    const res = await embedOnce(endpoint, slice, { timeoutMs: remainingMs, signal: options.signal });
     if (res.ok) {
       if (dim === null) dim = res.dim;
       else if (res.dim !== dim) {
@@ -847,6 +1014,10 @@ export async function embedBatchBisected(
       if (digest === null && res.digest !== null) digest = res.digest;
       for (let i = 0; i < res.vectors.length; i++) {
         vectors[start + i] = res.vectors[i]!;
+      }
+      if (slice.length === 1) {
+        singleFailCount = 0;
+        firstSingleFailKey = null;
       }
       return true;
     }
@@ -862,15 +1033,16 @@ export async function embedBatchBisected(
     }
 
     if (slice.length === 1) {
-      refusedIndices.push(start);
       const key = `${res.error.kind}:${res.error.status ?? ""}`;
+      if (singleFailCount === 1 && key === firstSingleFailKey) {
+        // First two consecutive single items failed with the exact same error/status: stop early as server/config fault.
+        abortedEarly = true;
+        return false;
+      }
+      refusedIndices.push(start);
       if (singleFailCount === 0) {
         firstSingleFailKey = key;
         singleFailCount = 1;
-      } else if (singleFailCount === 1 && key === firstSingleFailKey) {
-        // First two single items failed with the exact same error/status: stop early as server/config fault.
-        abortedEarly = true;
-        return false;
       } else {
         singleFailCount++;
       }

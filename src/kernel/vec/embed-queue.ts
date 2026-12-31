@@ -94,13 +94,19 @@ export class FairEmbedQueue {
 
     if (opts.lane !== "filler") {
       const existing = this.#byPerson.get(opts.ownerId);
-      if (existing !== undefined && existing.length >= this.maxWaitingPerPerson) {
-        return Promise.reject(new EmbedQueueError("queue_full"));
+      if (existing !== undefined) {
+        const laneWaiting = existing.filter(w => w.lane === opts.lane).length;
+        if (laneWaiting >= this.maxWaitingPerPerson) {
+          return Promise.reject(new EmbedQueueError("queue_full"));
+        }
       }
     }
 
     const timeoutMs = opts.timeoutMs ?? (opts.lane === "filler" ? this.fillerTimeoutMs : this.askTimeoutMs);
-    const deadlineAt = now + Math.max(1, timeoutMs);
+    if (timeoutMs <= 0) {
+      return Promise.reject(new EmbedQueueError("timeout"));
+    }
+    const deadlineAt = now + timeoutMs;
 
     return new Promise<T>((resolve, reject) => {
       const waiter: Waiter<unknown> = {
@@ -143,7 +149,7 @@ export class FairEmbedQueue {
 
       // Only arm a deadline timer if the waiter is still queued (zero timers when idle or immediately started, DI14).
       if (!waiter.cancelled && this.#isQueued(waiter)) {
-        const ms = Math.max(1, waiter.deadlineAt - this.#now());
+        const ms = Math.min(2_147_483_647, Math.max(1, waiter.deadlineAt - this.#now()));
         waiter.timer = setTimeout(() => {
           if (waiter.cancelled) return;
           waiter.cancelled = true;
