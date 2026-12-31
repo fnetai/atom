@@ -4,9 +4,10 @@
 // Goal: the merge queue confirms; it never discovers.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { changedFilesLocally, isTestOnlyPath } from "../ci/tier";
 import {
   ALL_OSES,
   DEFAULT_OSES,
@@ -53,6 +54,7 @@ Options:
   --vm <name>           Parallels Windows VM name for the windows seam (default: Windows 11)
   --pg                  Also run gated PostgreSQL tests (postgres.test.ts + bin-copy.test.ts)
   --cluster             Also run full gated PostgreSQL + multi-replica cluster suite
+  --full                Force the full suite even when only *.test.ts(x) files changed
   --no-changelog        Opt out of RT10 changelog check for internal-only PRs ('Changelog: none' / 'no-changelog' label)
   --json                Print the full JSON report after the summary
   -h, --help            Show this help
@@ -178,7 +180,7 @@ async function runPrlctlWithRetry(args: string[], attempts = 3): Promise<{ code:
   return last;
 }
 
-async function runMacOsLeg(opts: PreflightOptions): Promise<OsPreflightResult> {
+async function runMacOsLeg(opts: PreflightOptions, onlyFiles?: readonly string[]): Promise<OsPreflightResult> {
   const t0 = performance.now();
   if (process.platform !== "darwin") {
     return {
@@ -189,8 +191,10 @@ async function runMacOsLeg(opts: PreflightOptions): Promise<OsPreflightResult> {
       error: `macos leg requires darwin host (running on ${process.platform})`,
     };
   }
+  const innerArgs = ["bun", "scripts/preflight/inner.ts", "--os", "macos", "--suite-jobs", String(opts.suiteJobs), "--format-jobs", String(opts.formatJobs)];
+  if (onlyFiles && onlyFiles.length > 0) innerArgs.push("--only-files", onlyFiles.join(","));
   const res = await runSimple(
-    ["bun", "scripts/preflight/inner.ts", "--os", "macos", "--suite-jobs", String(opts.suiteJobs), "--format-jobs", String(opts.formatJobs)],
+    innerArgs,
     { streamStderr: true, trackChild: true },
   );
   const parsed = extractPreflightJson(res.stdout);
@@ -216,10 +220,11 @@ async function runMacOsLeg(opts: PreflightOptions): Promise<OsPreflightResult> {
   };
 }
 
-async function runLinuxLeg(opts: PreflightOptions, activeContainers: Set<string>): Promise<OsPreflightResult> {
+async function runLinuxLeg(opts: PreflightOptions, activeContainers: Set<string>, onlyFiles?: readonly string[]): Promise<OsPreflightResult> {
   const name = `atom-preflight-${randomBytes(5).toString("hex")}`;
   activeContainers.add(name);
   try {
+    const onlyCsv = onlyFiles && onlyFiles.length > 0 ? onlyFiles.join(",") : "";
     const res = await runSimple(
       [
         "docker",
@@ -238,10 +243,11 @@ async function runLinuxLeg(opts: PreflightOptions, activeContainers: Set<string>
         "-euo",
         "pipefail",
         "-c",
-        'mkdir -p /work && tar -C /src --exclude=.git --exclude=./avioos -cf - . | tar -C /work -xf - && cd /work && bun scripts/preflight/inner.ts --os linux --suite-jobs "$1" --format-jobs "$2"',
+        'mkdir -p /work && tar -C /src --exclude=.git --exclude=./avioos -cf - . | tar -C /work -xf - && cd /work && if [ -n "$3" ]; then bun scripts/preflight/inner.ts --os linux --suite-jobs "$1" --format-jobs "$2" --only-files "$3"; else bun scripts/preflight/inner.ts --os linux --suite-jobs "$1" --format-jobs "$2"; fi',
         "_",
         String(opts.suiteJobs),
         String(opts.formatJobs),
+        onlyCsv,
       ],
       { streamStderr: true, trackChild: true },
     );
@@ -500,9 +506,32 @@ async function main(): Promise<void> {
     }
   }
 
+  let shortFiles: string[] | undefined;
+  const hasTestOs = opts.oses.some(os => os !== "windows");
+  if (!opts.full && !opts.pg && !opts.cluster && hasTestOs && pinBaseRef !== null) {
+    const changed = changedFilesLocally(REPO_ROOT, pinBaseRef);
+    const realRoot = realpathSync(REPO_ROOT);
+    const isSafeExistingTest = (f: string): boolean => {
+      if (!isTestOnlyPath(f) || f.includes(",")) return false;
+      const full = join(REPO_ROOT, f);
+      if (!existsSync(full)) return false;
+      try {
+        if (!statSync(full).isFile()) return false;
+        const relReal = relative(realRoot, realpathSync(full)).replaceAll("\\", "/");
+        return relReal !== "" && !relReal.startsWith("../") && relReal !== "..";
+      } catch {
+        return false;
+      }
+    };
+    if (changed.length > 0 && changed.every(isSafeExistingTest)) {
+      shortFiles = [...new Set(changed)].sort();
+      process.stderr.write(`[preflight] short form (test-only): ${shortFiles.join(", ")} (+ scripts/ci/hygiene.test.ts, typecheck; pass --full for full suite)\n`);
+    }
+  }
+
   const legRunners: Record<PreflightOs, () => Promise<OsPreflightResult>> = {
-    macos: () => runMacOsLeg(opts),
-    linux: () => runLinuxLeg(opts, activeContainers),
+    macos: () => runMacOsLeg(opts, shortFiles),
+    linux: () => runLinuxLeg(opts, activeContainers, shortFiles),
     windows: () => runWindowsSeam(opts, cleanupHooks),
   };
 
@@ -532,6 +561,7 @@ async function main(): Promise<void> {
     ...(gated ? { gated } : {}),
     dockerHygieneOk,
     dockerLeftovers,
+    ...(shortFiles ? { shortFiles } : {}),
     ...(lsCheck ? { launchServicesHygieneOk: lsCheck.ok, launchServicesStale: lsCheck.stale } : {}),
   };
 

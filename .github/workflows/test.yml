@@ -3,12 +3,14 @@ name: test
 # RT1 to RT4, RT7: tiered CI and nightly dev release.
 # - `pull_request` runs the fast tier on Ubuntu (under 5 minutes; widened with per-format kernel legs
 #   when kernel/store/contract/runtime files change; skipped for docs-only changes).
-# - `merge_group`, `schedule`, and `workflow_dispatch` run the full tier on Ubuntu and macOS
-#   (typecheck, full test suite with all store formats and Chrome, bench, and DI14 idle bound).
+# - `merge_group` runs doc/hygiene tests on Ubuntu for docs-only entries, or the full tier on Ubuntu
+#   and macOS otherwise (retrying at most 3 failed test files/legs once, alone, reporting recovered
+#   ones via `unsteady-test`). `schedule` and `workflow_dispatch` always run the full tier with no retry.
 # - One required check, `ci`, reports the combined result of `plan` and every planned leg.
-# - No secret is available to `plan`, `fast`, `formats`, `full`, `ci`, or `main-red`; only the
-#   nightly/manual `dev-release` caller job on `refs/heads/main` after `ci` passes forwards the two
-#   dev signing secrets to `dev-release.yml`.
+# - No secret is available to `plan`, `docs`, `fast`, `formats`, `full`, or `ci`; `main-red` and
+#   `unsteady-test` only hold `issues: write` and check out nothing; only the nightly/manual
+#   `dev-release` caller job on `refs/heads/main` after `ci` passes forwards the two dev signing
+#   secrets to `dev-release.yml`.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
@@ -31,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tier: ${{ steps.plan.outputs.tier }}
+      run_docs: ${{ steps.plan.outputs.run_docs }}
       run_fast: ${{ steps.plan.outputs.run_fast }}
       run_formats: ${{ steps.plan.outputs.run_formats }}
       formats: ${{ steps.plan.outputs.formats }}
@@ -51,6 +54,20 @@ jobs:
       - name: Check built-in app pins append-only (FL13, FL14)
         if: ${{ github.event_name == 'pull_request' }}
         run: bun scripts/ci/builtin-pins.ts
+
+  docs:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_docs == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - env:
+          ATOM_TEST_TIER: fast
+        run: bun scripts/ci/tier.ts --run-docs
 
   fast:
     needs: plan
@@ -112,9 +129,37 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - env:
+      - id: suite
+        env:
           ATOM_TEST_TIER: full
-        run: bun scripts/preflight/inner.ts --tests-only --no-typecheck --suite-jobs 2 --format-jobs 4
+          MATRIX_OS: ${{ matrix.os }}
+          IS_MERGE_GROUP: ${{ github.event_name == 'merge_group' }}
+        run: |
+          set -euo pipefail
+          UNSTEADY_FILE="${RUNNER_TEMP}/unsteady-${MATRIX_OS}.json"
+          rm -f "${UNSTEADY_FILE}"
+          set +e
+          if [ "${IS_MERGE_GROUP}" = "true" ]; then
+            bun scripts/preflight/inner.ts --tests-only --no-typecheck --suite-jobs 2 --format-jobs 4 --retry-unsteady --unsteady-out "${UNSTEADY_FILE}"
+          else
+            bun scripts/preflight/inner.ts --tests-only --no-typecheck --suite-jobs 2 --format-jobs 4
+          fi
+          STATUS=$?
+          set -e
+          if [ "${IS_MERGE_GROUP}" = "true" ] && [ -f "${UNSTEADY_FILE}" ] && [ ! -L "${UNSTEADY_FILE}" ] && [ -s "${UNSTEADY_FILE}" ]; then
+            echo "has_unsteady=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_unsteady=false" >> "$GITHUB_OUTPUT"
+          fi
+          exit "${STATUS}"
+      - name: Upload unsteady test report (RT3)
+        if: ${{ always() && github.event_name == 'merge_group' && steps.suite.outputs.has_unsteady == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsteady-tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/unsteady-${{ matrix.os }}.json
+          if-no-files-found: ignore
+          retention-days: 7
       # The measurement, small: 30,000 atoms. It shows the numbers of this system in the log.
       - run: bun bench/targets.ts 3
       # DI14, RT3: measure idle CPU time and child-process count on the compiled program.
@@ -122,7 +167,7 @@ jobs:
       - run: bun scripts/check-idle.ts --bin ./avioos
 
   ci:
-    needs: [plan, fast, formats, full]
+    needs: [plan, docs, fast, formats, full]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -131,9 +176,11 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           PLAN_TIER: ${{ needs.plan.outputs.tier }}
           PLAN_REASON: ${{ needs.plan.outputs.reason }}
+          RUN_DOCS: ${{ needs.plan.outputs.run_docs }}
           RUN_FAST: ${{ needs.plan.outputs.run_fast }}
           RUN_FORMATS: ${{ needs.plan.outputs.run_formats }}
           RUN_FULL: ${{ needs.plan.outputs.run_full }}
+          DOCS_RESULT: ${{ needs.docs.result }}
           FAST_RESULT: ${{ needs.fast.result }}
           FAST_ELAPSED: ${{ needs.fast.outputs.elapsed_seconds }}
           FORMATS_RESULT: ${{ needs.formats.result }}
@@ -145,6 +192,7 @@ jobs:
             echo ""
             echo "- **Reason:** ${PLAN_REASON:-none}"
             echo "- **plan:** ${PLAN_RESULT}"
+            echo "- **docs:** ${DOCS_RESULT}"
             echo "- **fast:** ${FAST_RESULT}${FAST_ELAPSED:+ (${FAST_ELAPSED}s, budget 300s)}"
             echo "- **formats:** ${FORMATS_RESULT}"
             echo "- **full:** ${FULL_RESULT}"
@@ -153,6 +201,11 @@ jobs:
           if [ "${PLAN_RESULT}" != "success" ]; then
             echo "plan job did not succeed (${PLAN_RESULT})" >&2
             exit 1
+          fi
+          if [ "${RUN_DOCS}" = "true" ]; then
+            [ "${DOCS_RESULT}" = "success" ] || { echo "docs leg did not succeed (${DOCS_RESULT})" >&2; exit 1; }
+          else
+            [ "${DOCS_RESULT}" = "skipped" ] || { echo "docs leg ran unexpectedly (${DOCS_RESULT})" >&2; exit 1; }
           fi
           if [ "${RUN_FAST}" = "true" ]; then
             [ "${FAST_RESULT}" = "success" ] || { echo "fast leg did not succeed (${FAST_RESULT})" >&2; exit 1; }
@@ -193,6 +246,106 @@ jobs:
             gh issue comment "${EXISTING}" --body "${BODY}"
           else
             gh issue create --title "main is red (${SHA:0:12})" --label main-red --body "${BODY}"
+          fi
+
+  unsteady-test:
+    needs: [plan, full, ci]
+    if: ${{ always() && !cancelled() && github.event_name == 'merge_group' && needs.full.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Download unsteady test reports (RT3)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: unsteady-tests-*
+          path: ${{ runner.temp }}/unsteady
+      - name: Open or update unsteady-test issue (RT3)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          UNSTEADY_DIR: ${{ runner.temp }}/unsteady
+          BODY_FILE: ${{ runner.temp }}/unsteady-body.md
+        run: |
+          set -euo pipefail
+          HAS_ITEMS="$(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = process.env.UNSTEADY_DIR || "";
+            const runUrl = process.env.RUN_URL || "";
+            const sha = (process.env.SHA || "").slice(0, 12);
+            const bodyFile = process.env.BODY_FILE || "";
+            const ALLOWED_OS = new Set(["ubuntu-latest", "macos-26", "linux", "macos"]);
+            const MAX_FILES = 20;
+            const MAX_BYTES = 65536;
+            const MAX_LINES = 30;
+            const MAX_BODY = 60000;
+            const clean = (v, max) => String(v).replace(/[\x00-\x1f\x7f`@<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+            const safeRel = v => {
+              if (typeof v !== "string") return null;
+              const s = v.replace(/\\/g, "/");
+              if (!s || s.startsWith("/") || s.startsWith("-") || /^[A-Za-z]:/.test(s) || s.split("/").includes("..")) return null;
+              return clean(s, 200);
+            };
+            const files = [];
+            const walk = d => {
+              if (!d || !fs.existsSync(d) || files.length >= MAX_FILES) return;
+              for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+                if (files.length >= MAX_FILES) break;
+                const full = path.join(d, ent.name);
+                if (ent.isDirectory()) walk(full);
+                else if (ent.isFile() && ent.name.endsWith(".json")) files.push(full);
+              }
+            };
+            walk(dir);
+            const lines = [];
+            for (const f of files.sort()) {
+              if (lines.length >= MAX_LINES) break;
+              let st;
+              try { st = fs.statSync(f); } catch { continue; }
+              if (!st.isFile() || st.size <= 0 || st.size > MAX_BYTES) continue;
+              let data;
+              try { data = JSON.parse(fs.readFileSync(f, "utf8")); } catch { continue; }
+              if (!data || typeof data !== "object" || typeof data.os !== "string" || !ALLOWED_OS.has(data.os) || !Array.isArray(data.entries)) continue;
+              const os = data.os;
+              for (const entry of data.entries.slice(0, 3)) {
+                if (lines.length >= MAX_LINES) break;
+                if (!entry || typeof entry !== "object" || !Array.isArray(entry.tests)) continue;
+                const file = safeRel(entry.file);
+                if (!file) continue;
+                const fmt = Number.isInteger(entry.format) && entry.format >= 0 && entry.format <= 10000 ? ` (format ${entry.format})` : "";
+                const tests = entry.tests.filter(t => typeof t === "string").slice(0, 20).map(t => clean(t, 200)).filter(Boolean).join("; ") || "(unknown test)";
+                lines.push(`- ${os} — ${file}${fmt}: ${tests}`);
+              }
+            }
+            if (lines.length === 0 || !bodyFile) {
+              process.stdout.write("no");
+            } else {
+              const rawBody = [
+                `Unsteady test(s) failed once and passed on isolated retry in the merge queue (${clean(sha, 40)}): ${runUrl}`,
+                "",
+                "```text",
+                ...lines,
+                "```",
+              ].join("\n");
+              const body = rawBody.length > MAX_BODY ? rawBody.slice(0, MAX_BODY - 4) + "\n```" : rawBody;
+              fs.writeFileSync(bodyFile, body + "\n", "utf8");
+              process.stdout.write("yes");
+            }
+          ')"
+          if [ "${HAS_ITEMS}" != "yes" ]; then
+            echo "No unsteady tests reported."
+            exit 0
+          fi
+          gh label create unsteady-test --color D93F0B --description "Test failed once and passed on isolated retry in the merge queue" --force || true
+          EXISTING="$(gh issue list --label unsteady-test --state open --json number --jq '.[0].number // empty')"
+          if [ -n "${EXISTING}" ]; then
+            gh issue comment "${EXISTING}" --body-file "${BODY_FILE}"
+          else
+            gh issue create --title "Unsteady test(s) in merge queue (${SHA:0:12})" --label unsteady-test --body-file "${BODY_FILE}"
           fi
 
   dev-release:
