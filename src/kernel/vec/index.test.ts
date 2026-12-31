@@ -267,7 +267,7 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(idx.stats().byteSize).toBe(0);
     expect(idx.stats().oomWantedBytes).toBeGreaterThan(1_500);
     expect(idx.search(makeQuery(16, 1).values, 1, 5)).toEqual({ ok: false, state: "oom" });
-    expect(() => idx.beginLoad(0)).toThrow(/OOM/);
+    expect(() => idx.beginLoad(0)).toThrow(/oom/i);
 
     idx.clear();
     expect(idx.state).toBe("off");
@@ -767,5 +767,117 @@ describe("VectorIndex (e2: SM6, SM7, SM10, SM12, DI14)", () => {
     expect(tiny.stats().internedAtoms).toBe(0);
     expect(tiny.lastSeq).toBe(0);
     expect(tiny.stats().oomWantedBytes).toBeGreaterThan(79);
+  });
+
+  test("beginLoad refuses off; concurrent catchUp prevents resurrection (A), avoids false reload_required (B), and shares runs", async () => {
+    // C: beginLoad refuses "off" (SM12 raises vec_gen).
+    const offIdx = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    offIdx.clear();
+    expect(offIdx.state).toBe("off");
+    expect(() => offIdx.beginLoad(0)).toThrow(/off/);
+
+    // A: held promise in readAtomRows while a second catchUp carrying delete seq 9 arrives -> X@5 must never resurrect.
+    const idxA = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
+    let releaseReadA!: () => void;
+    const holdReadA = new Promise<void>(r => (releaseReadA = r));
+    let markEnteredReadA!: () => void;
+    const enteredReadA = new Promise<void>(r => (markEnteredReadA = r));
+    let stateCallA = 0;
+    const srcA = {
+      currentSeq: () => 9,
+      floor: () => 0,
+      readStateSince: (after: number) => {
+        stateCallA++;
+        if (after === 0) return [{ atomId: "X", seq: 5, gen: 1, rows: 1 }];
+        return [{ atomId: "X", seq: 9, gen: 1, rows: 0 }];
+      },
+      readAtomRows: async (ids: readonly string[]) => {
+        if (ids.includes("X") && stateCallA === 1) {
+          markEnteredReadA();
+          await holdReadA;
+        }
+        return new Map<string, readonly VectorEntryInput[]>([["X", [makeEntry(4, 5)]]]);
+      },
+    };
+    const sPromise = idxA.catchUp(srcA);
+    await enteredReadA;
+    // Second catchUp arrives while first is paused inside readAtomRows (already read currentSeq).
+    const fPromise = idxA.catchUp(srcA);
+    releaseReadA();
+    const [rS, rF] = await Promise.all([sPromise, fPromise]);
+    expect(rS).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 5, hasMore: true });
+    expect(rF).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 9, hasMore: false });
+    expect(idxA.stats().liveSlots).toBe(0);
+
+    // B: behind -> ready state flip during catchUp must NOT cause false reload_required.
+    const idxB = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8 });
+    idxB.beginLoad(1);
+    expect(idxB.finishLoad()).toBe(true);
+    let releaseReadB!: () => void;
+    const holdReadB = new Promise<void>(r => (releaseReadB = r));
+    let markEnteredReadB!: () => void;
+    const enteredReadB = new Promise<void>(r => (markEnteredReadB = r));
+    const srcB = {
+      currentSeq: () => 2,
+      floor: () => 0,
+      readStateSince: (after: number) => (after < 2 ? [{ atomId: "b1", seq: 2, gen: 1, rows: 1 }] : []),
+      readAtomRows: async () => {
+        markEnteredReadB();
+        await holdReadB;
+        // Simulate another transition flipping behind -> ready while readAtomRows was in flight.
+        idxB.setState("ready");
+        return new Map<string, readonly VectorEntryInput[]>([["b1", [makeEntry(4, 2)]]]);
+      },
+    };
+    const b1 = idxB.catchUp(srcB);
+    await enteredReadB;
+    const b2 = idxB.catchUp(srcB);
+    releaseReadB();
+    const [rb1, rb2] = await Promise.all([b1, b2]);
+    expect(rb1).toEqual({ ok: true, applied: 1, skipped: 0, lastSeq: 2, hasMore: false });
+    expect(rb2).toEqual({ ok: true, applied: 0, skipped: 0, lastSeq: 2, hasMore: false });
+    expect(idxB.state).toBe("ready");
+
+    // Single-flight sharing: 10 concurrent questions arriving before currentSeq share 1 readStateSince;
+    // 10 more arriving after currentSeq wait and share 1 more (2 total, never 20).
+    const idxShare = new VectorIndex({ gen: 1, dim: 4, segmentRows: 8, initialState: "ready" });
+    let releaseFloor!: () => void;
+    const holdFloor = new Promise<void>(r => (releaseFloor = r));
+    let releaseRows!: () => void;
+    const holdRows = new Promise<void>(r => (releaseRows = r));
+    let markEnteredRows!: () => void;
+    const enteredRows = new Promise<void>(r => (markEnteredRows = r));
+    let floorCalls = 0;
+    let readStateSinceCalls = 0;
+    const shareSrc = {
+      currentSeq: () => (readStateSinceCalls === 0 ? 1 : 2),
+      floor: async () => {
+        if (floorCalls++ === 0) await holdFloor;
+        return 0;
+      },
+      readStateSince: (after: number) => {
+        readStateSinceCalls++;
+        if (after === 0) return [{ atomId: "s1", seq: 1, gen: 1, rows: 1 }];
+        return [{ atomId: "s2", seq: 2, gen: 1, rows: 1 }];
+      },
+      readAtomRows: async (ids: readonly string[]) => {
+        if (ids.includes("s1")) {
+          markEnteredRows();
+          await holdRows;
+        }
+        const m = new Map<string, readonly VectorEntryInput[]>();
+        for (const id of ids) m.set(id, [makeEntry(4, id === "s1" ? 1 : 2)]);
+        return m;
+      },
+    };
+    const wave1 = Array.from({ length: 10 }, () => idxShare.catchUp(shareSrc));
+    releaseFloor();
+    await enteredRows;
+    const wave2 = Array.from({ length: 10 }, () => idxShare.catchUp(shareSrc));
+    releaseRows();
+    const [res1, res2] = await Promise.all([Promise.all(wave1), Promise.all(wave2)]);
+    expect(readStateSinceCalls).toBe(2);
+    expect(res1.every(r => r.ok && r.lastSeq === 1)).toBe(true);
+    expect(res2.every(r => r.ok && r.lastSeq === 2)).toBe(true);
   });
 });

@@ -204,8 +204,13 @@ export class VectorIndex {
   // Per-atom last seen seq (retained after removal until pruned past `floor` so overlapping catch-ups never resurrect deleted rows).
   #atomSeq = new Map<string, number>();
 
-  // Monotonic lifecycle epoch bumped on `clear()` and `setState()` so yielded scans never return stale hits.
+  // `#epoch` bumps on any lifecycle transition (aborts yielded scans).
+  // `#storageEpoch` bumps ONLY when storage is reset (`beginLoad`, `clear`, OOM) so state flips
+  // like `"behind" -> "ready"` never cause a false `reload_required` in `catchUp`.
   #epoch = 0;
+  #storageEpoch = 0;
+  // Single-flight `catchUp` sharing: callers arriving before `currentSeq` is read share the run.
+  #activeCatchUp: { promise: Promise<CatchUpResult>; readCurrentSeq: boolean } | null = null;
 
   // Writer-preferring cooperative scan mutation gate: overlapping scans cannot starve writers,
   // and queued writers run exclusively with zero wakeup race.
@@ -256,11 +261,11 @@ export class VectorIndex {
   /**
    * Starts a first load anchored at `startSeq` (`vec_seq` read BEFORE the first slice).
    * Resets all stored rows and moves state to `"loading"` so slices can be written via `upsertAtom`.
-   * Recover from `"oom"` by creating a new `VectorIndex` (this index stays latched in `"oom"`).
+   * Refuses on `"oom"` and `"off"` (SM12 raises `vec_gen`); recovery is creating a new `VectorIndex`.
    */
   beginLoad(startSeq: number): void {
-    if (this.#state === "oom") {
-      throw new Error("Cannot beginLoad on an OOM VectorIndex; create a new VectorIndex");
+    if (this.#state === "oom" || this.#state === "off") {
+      throw new Error(`Cannot beginLoad on an ${this.#state} VectorIndex; create a new VectorIndex`);
     }
     if (!Number.isInteger(startSeq) || startSeq < 0) {
       throw new Error("VectorIndex beginLoad startSeq must be a non-negative integer");
@@ -405,6 +410,7 @@ export class VectorIndex {
 
   #resetStorage(): void {
     this.#epoch++;
+    this.#storageEpoch++;
     this.#segments = [];
     this.#idTable = [];
     this.#freeAtomNums = [];
@@ -857,17 +863,24 @@ export class VectorIndex {
     }
   }
 
-  #checkCatchUpState(startEpoch: number, floor: number): Extract<CatchUpResult, { ok: false }> | null {
+  #checkCatchUpState(startStorageEpoch: number, floor: number): Extract<CatchUpResult, { ok: false }> | null {
     const state = this.#state;
     if (state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor };
     if (state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor };
     if (state === "loading") return { ok: false, reason: "loading", lastSeq: this.#lastSeq, floor };
-    if (this.#epoch !== startEpoch) return { ok: false, reason: "reload_required", lastSeq: this.#lastSeq, floor };
+    if (this.#storageEpoch !== startStorageEpoch) return { ok: false, reason: "reload_required", lastSeq: this.#lastSeq, floor };
     return null;
   }
 
   /**
    * SM10: bounded replica catch-up against `vec_state` (no timers, `DI14`).
+   * - Single-flight sharing: callers arriving before the active run reads `currentSeq` share it;
+   *   callers arriving after `currentSeq` is read wait for the active run and then start (or join)
+   *   the next so a question started after a save always sees that save.
+   * - Uses `#storageEpoch` (bumped only on `beginLoad`, `clear`, OOM) so a `"behind" -> "ready"`
+   *   transition never causes a false `reload_required`.
+   * - Inside `runMutation`, skips any row with `c.seq <= this.#lastSeq` before checking `rows` or
+   *   `missing_rows`, preventing resurrected deletes or false `missing_rows`.
    * - Refuses while `"loading"`, `"off"`, or `"oom"` (call `finishLoad()` before `catchUp()`).
    * - If `lastSeq < floor`, flips state to `"behind"` and returns `reload_required`.
    * - Idle catch-up (no rows to apply, `floor <= prunedFloor`, and not `"behind"`) never takes
@@ -878,13 +891,35 @@ export class VectorIndex {
    *   state (`e5`'s caller must bound retries on persistent `missing_rows`).
    */
   async catchUp(source: VecCatchUpSource, limit: number = DEFAULT_CATCHUP_LIMIT): Promise<CatchUpResult> {
+    while (this.#activeCatchUp !== null) {
+      const active = this.#activeCatchUp;
+      if (!active.readCurrentSeq) {
+        return active.promise;
+      }
+      await active.promise;
+    }
     if (this.#state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor: 0 };
     if (this.#state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor: 0 };
     if (this.#state === "loading") return { ok: false, reason: "loading", lastSeq: this.#lastSeq, floor: 0 };
-    const startEpoch = this.#epoch;
+
+    const entry = { promise: null as unknown as Promise<CatchUpResult>, readCurrentSeq: false };
+    this.#activeCatchUp = entry;
+    const promise = this.#runCatchUp(source, limit, entry).finally(() => {
+      if (this.#activeCatchUp === entry) this.#activeCatchUp = null;
+    });
+    entry.promise = promise;
+    return promise;
+  }
+
+  async #runCatchUp(
+    source: VecCatchUpSource,
+    limit: number,
+    entry: { readCurrentSeq: boolean },
+  ): Promise<CatchUpResult> {
+    const startStorageEpoch = this.#storageEpoch;
 
     const floor = await source.floor();
-    const afterFloor = this.#checkCatchUpState(startEpoch, floor);
+    const afterFloor = this.#checkCatchUpState(startStorageEpoch, floor);
     if (afterFloor !== null) return afterFloor;
     if (this.#lastSeq < floor) {
       this.#epoch++;
@@ -892,8 +927,9 @@ export class VectorIndex {
       return { ok: false, reason: "reload_required", lastSeq: this.#lastSeq, floor };
     }
 
+    entry.readCurrentSeq = true;
     const currentSeq = await source.currentSeq();
-    const afterCur = this.#checkCatchUpState(startEpoch, floor);
+    const afterCur = this.#checkCatchUpState(startStorageEpoch, floor);
     if (afterCur !== null) return afterCur;
     if (this.#lastSeq >= currentSeq) {
       // Idle fast path: skip the writer gate when there is nothing to prune and no "behind" to clear.
@@ -901,7 +937,7 @@ export class VectorIndex {
         return { ok: true, applied: 0, skipped: 0, lastSeq: this.#lastSeq, hasMore: false };
       }
       return this.runMutation(() => {
-        const inside = this.#checkCatchUpState(startEpoch, floor);
+        const inside = this.#checkCatchUpState(startStorageEpoch, floor);
         if (inside !== null) return inside;
         this.#pruneRemovedSeqs(floor);
         if (this.#state === "behind") {
@@ -913,7 +949,7 @@ export class VectorIndex {
     }
 
     const changes = await source.readStateSince(this.#lastSeq, Math.max(1, limit));
-    const afterChanges = this.#checkCatchUpState(startEpoch, floor);
+    const afterChanges = this.#checkCatchUpState(startStorageEpoch, floor);
     if (afterChanges !== null) return afterChanges;
     if (changes.length === 0) {
       return { ok: true, applied: 0, skipped: 0, lastSeq: this.#lastSeq, hasMore: false };
@@ -939,12 +975,16 @@ export class VectorIndex {
     const fetched = toFetch.length > 0 ? await source.readAtomRows(toFetch, this.gen) : new Map<string, readonly VectorEntryInput[]>();
 
     return this.runMutation(() => {
-      const inside = this.#checkCatchUpState(startEpoch, floor);
+      const inside = this.#checkCatchUpState(startStorageEpoch, floor);
       if (inside !== null) return inside;
 
       let applied = 0;
       let skipped = 0;
       for (const c of ordered) {
+        // Skip anything already superseded by `#lastSeq` before checking `rows`/`missing_rows`,
+        // so a stale read can never resurrect an atom deleted and pruned at a higher seq.
+        if (c.seq <= this.#lastSeq) continue;
+
         if (c.rows === 0 || c.gen !== this.gen) {
           if (this.removeAtom(c.atomId, c.seq)) applied++;
           if (c.seq > this.#lastSeq) this.#lastSeq = c.seq;
