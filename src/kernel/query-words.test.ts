@@ -1,4 +1,4 @@
-// SM1, SM2c, SM3, SM4, SM5a, SR14, SR16, SR17: unit and integration tests for `ask` any-of
+// SM1, SM2c, SM3, SM4, SM5a, SR14, SR16, SR17: unit and integration tests for `query` any-of
 // content-word passage planning, local BM25 ranking, `SM3` words certainty, and SQLite/PG parity.
 
 import { describe, expect, test } from "bun:test";

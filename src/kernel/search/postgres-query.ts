@@ -1,4 +1,4 @@
-// SM1, SM2c, SM3, SM5a, SR11, SR12, SR16, SR17, CL4: PostgreSQL any-of content-word passage search for `ask`.
+// SM1, SM2c, SM3, SM5a, SR11, SR12, SR16, SR17, CL4: PostgreSQL any-of content-word passage search for `query`.
 // Takes what it needs of the kernel via `PgSearchHost`; imports only types from ../kernel.
 
 import type { TransactionSQL } from "bun";
@@ -961,7 +961,7 @@ export async function queryWordSearchAsPg<R extends PgPartialRow, Who>(
 
 /**
  * Resolves the caller's readable `spans`, `outRange`, and narrow-road `narrowIds` (`<= PLACES_MOST`)
- * for `ask` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
+ * for `query` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
  */
 export async function queryScopeOfPg<R extends PgPartialRow, Who>(
   host: PgSearchHost<R, Who>,

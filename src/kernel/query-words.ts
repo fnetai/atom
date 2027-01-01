@@ -1,5 +1,5 @@
 // SM1, SM2c, SM3, SM4, SM5a, SR16, SR17: pure any-of word-passage planning and caller-safe
-// local BM25 ranking over heading passages for `ask`.
+// local BM25 ranking over heading passages for `query`.
 //
 // - One rule for every question length (`<= 1,000` cp): exact name check (up to `100` cp) plus
 //   any-of content-word passage ranking (`atom_search` stays unchanged).
@@ -18,10 +18,10 @@ import { fold, strip, wordsOf } from "./fold";
 import { cutPassages, formatBodyMetaValues, PASSAGE_TEXT_BYTES_MAX, projectFallbackFieldsText } from "./passages";
 import { cutUtf8, isMarkdownAtomType, type SearchPath } from "./text";
 
-/** SM2a: maximum code points accepted for an `ask` question. */
+/** SM2a: maximum code points accepted for a `query` input. */
 export const QUERY_INPUT_MAX_CP = 1_000;
 
-/** SM5a: maximum content words kept per `ask` words query (longest kept when more remain). */
+/** SM5a: maximum content words kept per `query` words search (longest kept when more remain). */
 export const QUERY_CONTENT_WORDS_MAX = 12;
 
 /** SM5a: per-word posting cap on the wide road (`> 20,000` places). */
@@ -31,7 +31,7 @@ export const QUERY_PER_WORD_LIMIT = 2_000;
 export const QUERY_PASSAGES_PER_ATOM_MAX = 1;
 
 /**
- * Internal kernel result cap for `queryWordSearchAs` so `ask` RRF fusion can pull more than `10`
+ * Internal kernel result cap for `queryWordSearchAs` so `query` combining can pull more than `10`
  * word candidates. HTTP/MCP callers are capped at `1..10` (default `5`) per `SM2a`.
  */
 export const QUERY_LIMIT_DEFAULT = 5;
@@ -44,7 +44,7 @@ const BM25_NAME_WEIGHT = 3;
 const BM25_HEADING_WEIGHT = 3;
 const BM25_BODY_WEIGHT = 1;
 
-/** Common English function words excluded from `ask` any-of word-passage queries. */
+/** Common English function words excluded from `query` any-of word-passage queries. */
 export const QUERY_STOPWORDS: ReadonlySet<string> = new Set([
   "a", "an", "the", "i", "me", "my", "we", "our", "you", "your", "it", "its",
   "they", "them", "their", "he", "she", "him", "her", "his", "this", "that",
@@ -118,7 +118,7 @@ export interface QueryWordSearchResult {
   readonly ancestorNames?: ReadonlyMap<Id, string>;
 }
 
-/** Caller-visible path scope for `ask` meaning scan (`SM7`) and `catching_up` (`SM8a`). */
+/** Caller-visible path scope for `query` meaning scan (`SM7`) and `catching_up` (`SM8a`). */
 export interface QueryScope {
   readonly everywhere: boolean;
   readonly spans: readonly [string, string][] | null;

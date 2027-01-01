@@ -909,7 +909,7 @@ export async function vecDropSubtreeByPathPg(
   if (rows.length > 0) await vecDropSubtreeByIdsPg(pg, rows.map(r => r.id), gen);
 }
 
-/** SM10: reads current `vec_state` rows for specific atoms so `ask` verifies `st.seq <= hit.seq` (drop stale slots where `vec_state` moved past `hit.seq`). */
+/** SM10: reads current `vec_state` rows for specific atoms so `query` verifies `st.seq <= hit.seq` (drop stale slots where `vec_state` moved past `hit.seq`). */
 export async function vecStateByAtomIdsPg(
   pg: TransactionSQL,
   atomIds: readonly Id[],

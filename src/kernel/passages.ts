@@ -1,7 +1,7 @@
 // SM1, SM2c, SM4, SM6, SM7: linear-time Markdown/text passage cutter, frontmatter `queries:`
 // extractor, bullet link-list filter, and passage-only `content_hash` verifier.
 //
-// Shared by both lexical `ask` (no model required, SM1/SM2c) and the optional embedder (`atom_vec`,
+// Shared by both lexical `query` (no model required, SM1/SM2c) and the optional embedder (`atom_vec`,
 // SM6/SM7). Model-specific `input_hash` and query/document prefixes live under `src/kernel/vec/`.
 // Every scan advances monotonically in guaranteed O(N) time with explicit step accounting.
 

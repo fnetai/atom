@@ -1,6 +1,6 @@
 // SM1, SM3, SM6, SM8b, SM8c, SM9, SM10, SM11, SM12, DI14: server runtime wiring
 // `VecFiller`, `VecSync`, lazy native `vec-scan` (`bun:ffi` + TS fallback), and the interactive
-// question path into the running server. No HTTP/MCP `ask` routes or Settings UI live here yet.
+// question path into the running server. No HTTP/MCP `query` routes or Settings UI live here yet.
 
 import type { Kernel } from "../../kernel/kernel";
 import {

@@ -1,4 +1,4 @@
-// SM1, SM2c, SM3, SM5a, SR11, SR12, SR16, SR17: SQLite any-of content-word passage search for `ask`.
+// SM1, SM2c, SM3, SM5a, SR11, SR12, SR16, SR17: SQLite any-of content-word passage search for `query`.
 // Takes what it needs of the kernel via `SqliteSearchHost`; imports only types from ../kernel.
 
 import { AtomError, PAGE_LIMIT, type Id, type JsonObject } from "../../../contract/model";
@@ -735,7 +735,7 @@ export async function queryWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
 
 /**
  * Resolves the caller's readable `spans`, `outRange`, and narrow-road `narrowIds` (`<= PLACES_MOST`)
- * for `ask` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
+ * for `query` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
  */
 export async function queryScopeOfSqlite<R extends SqlitePartialRow, Who>(
   host: SqliteSearchHost<R, Who>,
