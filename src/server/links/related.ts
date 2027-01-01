@@ -377,12 +377,13 @@ export async function readRelated(
   tx: KernelReader,
   asker: Asker,
   targetId: Id,
-  opts: { excludeSignIn: boolean; limit?: number },
+  opts: { excludeSignIn: boolean; limit?: number; beyond?: boolean },
 ): Promise<RelatedOutcome> {
   const ctx = await openVisibilityContext(tx, asker, targetId, "related", opts.excludeSignIn);
   const catchingUp = await isLinkSweepCatchingUp(tx);
   const limit = opts.limit ?? RELATED_LIMIT_DEFAULT;
   const near = await readNearest(tx, ctx, targetId);
   const second = await rankSecondStep(tx, ctx, targetId, near.hop1Map, near.hop1Sorted);
-  return await shapeRelated(ctx, near.hop1Sorted, second.hop2Sorted, limit, near.hitBound || second.hitBound, catchingUp);
+  const shownHop1 = opts.beyond === true ? [] : near.hop1Sorted;
+  return await shapeRelated(ctx, shownHop1, second.hop2Sorted, limit, near.hitBound || second.hitBound, catchingUp);
 }

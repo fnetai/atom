@@ -22,6 +22,7 @@ export const RELATED_HOP1_SEEDS_MAX = 50;
 export const RELATED_SEED_EDGES_MAX = 100;
 export const RELATED_BRIDGE_RAW_MAX = 300;
 export const LINK_KEYSET_PAGE = 100;
+export const LINK_KEYSET_GROW_PAGE = 500;
 
 export const ALL_KINDS: readonly EdgeKind[] = ["link", "ref", "trigger"];
 export const KIND_RANK: Record<EdgeKind, number> = { link: 0, ref: 1, trigger: 2 };
@@ -34,6 +35,8 @@ export const linkBounds: {
   hop1SeedsMax: number;
   seedEdgesMax: number;
   bridgeRawMax: number;
+  streamFirstPage: number;
+  streamNextPage: number;
 } = {
   closedCap: LIST_LOOK_AT_MOST,
   closedFixed: null,
@@ -41,6 +44,8 @@ export const linkBounds: {
   hop1SeedsMax: RELATED_HOP1_SEEDS_MAX,
   seedEdgesMax: RELATED_SEED_EDGES_MAX,
   bridgeRawMax: RELATED_BRIDGE_RAW_MAX,
+  streamFirstPage: LINK_KEYSET_PAGE,
+  streamNextPage: LINK_KEYSET_GROW_PAGE,
 };
 
 /** Temporarily overrides `linkBounds` for deterministic boundary tests, restoring in `finally`. */

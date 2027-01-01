@@ -345,12 +345,13 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_related",
-    description: "List readable atoms related to a given Atom by 1–2 hops over visible link and ref edges, including outgoing links as why: \"links to\". Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
+    description: "List readable atoms related to a given Atom by 1–2 hops over visible link and ref edges, including outgoing links as why: \"links to\" unless beyond is true (2-step only). Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", minLength: 1, maxLength: 255, description: "Target Atom ID." },
         limit: { type: "integer", minimum: 1, maximum: RELATED_LIMIT_MAX, description: `Maximum related atoms to return (1 to ${RELATED_LIMIT_MAX}, default ${RELATED_LIMIT_DEFAULT}).` },
+        beyond: { type: "boolean", description: "When true, omit 1-step neighbours and return only 2-step related atoms." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -885,12 +886,15 @@ export async function callTool(
     }
 
     if (name === "atom_related") {
-      assertOnlyKeys(args, ["id", "limit"]);
+      assertOnlyKeys(args, ["id", "limit", "beyond"]);
       if (!validAtomId(args.id) || /[\u0000-\u001f\u007f]/.test(args.id)) {
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
       if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > RELATED_LIMIT_MAX)) {
         throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${RELATED_LIMIT_MAX}`);
+      }
+      if (args.beyond !== undefined && typeof args.beyond !== "boolean") {
+        throw new JsonRpcError(-32602, "beyond must be a boolean");
       }
       if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
         return toolDomainError("permission.denied", { permission: "atom.get" });
@@ -906,6 +910,7 @@ export async function callTool(
             readRelated(tx, asker, args.id as Id, {
               excludeSignIn: true,
               limit: (args.limit as number | undefined) ?? RELATED_LIMIT_DEFAULT,
+              beyond: args.beyond === true,
             }),
           ),
         { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },

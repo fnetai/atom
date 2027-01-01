@@ -37,6 +37,13 @@ function parseKind(raw: string | null): EdgeKind | undefined {
   throw new AtomError("input.invalid", "kind must be link, ref, or trigger");
 }
 
+function parseBool(raw: string | null, name: string): boolean | undefined {
+  if (raw === null) return undefined;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw new AtomError("input.invalid", `${name} must be true or false`);
+}
+
 function parseAllowedQuery(url: URL, allowed: readonly string[]): URLSearchParams {
   for (const key of url.searchParams.keys()) {
     if (!allowed.includes(key)) throw new AtomError("input.invalid", `unknown query parameter: ${key}`);
@@ -87,10 +94,11 @@ export function linkRoutes(
     },
     "/api/v1/atoms/:id/related": {
       GET: wrap(async (req, { id }, asker) => {
-        const sp = parseAllowedQuery(new URL(req.url), ["limit"]);
+        const sp = parseAllowedQuery(new URL(req.url), ["limit", "beyond"]);
         const limit = parseLimit(sp.get("limit"), RELATED_LIMIT_DEFAULT, RELATED_LIMIT_MAX);
+        const beyond = parseBool(sp.get("beyond"), "beyond");
         const result = await kernel.reading(tx =>
-          readRelated(tx, asker, id!, { excludeSignIn: asker.agent !== undefined, limit }),
+          readRelated(tx, asker, id!, { excludeSignIn: asker.agent !== undefined, limit, beyond }),
         );
         agentReads?.record(asker);
         return answer(result);

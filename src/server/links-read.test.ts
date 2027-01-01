@@ -486,6 +486,47 @@ describe("GR4, GR5, GR6, GR7 (d5): outgoing links, backlinks, and related", () =
         expect(res.related.length).toBe(1);
         expect(res.more).toBe(true);
       });
+
+      // 5. `?beyond=true` (HTTP + MCP): omits step-1 even with 25 1-step links, returns [] for 1-step-only, rejects invalid values.
+      const beyondT = (await mkNote(space.id, "BeyondT")).id;
+      for (let i = 0; i < 25; i++) await mkEdge((await mkNote(space.id, `OneStep${i}`)).id, beyondT);
+      const bBridge = (await mkNote(space.id, "BeyondBridge")).id;
+      const bTwo = (await mkNote(space.id, "BeyondTwoStep")).id;
+      await mkEdge(bBridge, beyondT);
+      await mkEdge(bBridge, bTwo);
+      const beyondHttp = await rig.ask("GET", `/api/v1/atoms/${beyondT}/related?beyond=true&limit=20`, { session: rig.alice });
+      expect(beyondHttp.status).toBe(200);
+      expect((beyondHttp.body.related as any[]).map(x => x.id)).toEqual([bTwo]);
+      expect(beyondHttp.body.related[0].via).toEqual({ id: bBridge, name: "BeyondBridge", why: "links to" });
+      expect((await rig.ask("GET", `/api/v1/atoms/${beyondT}/related?beyond=yes`, { session: rig.alice })).status).toBe(400);
+
+      const onlyOneT = (await mkNote(space.id, "OnlyOneT")).id;
+      const onlyOneA = (await mkNote(space.id, "OnlyOneA")).id;
+      await mkEdge(onlyOneA, onlyOneT);
+      const onlyOneRes = await rig.ask("GET", `/api/v1/atoms/${onlyOneT}/related?beyond=true`, { session: rig.alice });
+      expect(onlyOneRes.status).toBe(200);
+      expect(onlyOneRes.body.related).toEqual([]);
+      expect(onlyOneRes.body.more).toBe(false);
+
+      const beyondMcp = await rig.mcpCall(tok, sid, "atom_related", { id: beyondT, beyond: true });
+      expect(beyondMcp.body.result.isError).toBe(false);
+      expect((beyondMcp.body.result.structuredContent.untrusted_data.related as any[]).map(x => x.id)).toEqual([bTwo]);
+      const badMcp = await rig.mcpCall(tok, sid, "atom_related", { id: beyondT, beyond: "true" });
+      expect(badMcp.body.error?.code).toBe(-32602);
+
+      // 6. Stream page-size parity: page sizes 1, 7, 100, and 500 produce identical backlinks & related answers.
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      const results: { b: any; r: any }[] = [];
+      for (const page of [1, 7, 100, 500]) {
+        await withLinkBounds({ streamFirstPage: page, streamNextPage: page }, async () => {
+          const b = await rig.kernel.reading(tx => readBacklinks(tx, alice, newestTarget, { excludeSignIn: false, limit: 50 }));
+          const r = await rig.kernel.reading(tx => readRelated(tx, alice, newestTarget, { excludeSignIn: false, limit: 50 }));
+          results.push({ b, r });
+        });
+      }
+      for (let i = 1; i < results.length; i++) {
+        expect(results[i]).toEqual(results[0]!);
+      }
     } finally {
       await rig.close();
     }
