@@ -654,7 +654,7 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
     }
   });
 
-  test("SM13 MUST 1: vecPatchDoorCalibration CAS + recheck: multi-page backfill", async () => {
+  test("SM13: a running store upgrades its door calibration once via vecPatchDoorCalibration CAS and runs multi-page recheck: backfill", async () => {
     const t = await openTempSqlite();
     try {
       await registerNoteType(t.kernel);

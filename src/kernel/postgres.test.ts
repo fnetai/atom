@@ -4570,7 +4570,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         ).rejects.toMatchObject({ name: "AtomError", code: "meaning.busy" });
         expect((await kA.vecMeta()).model).toBeNull();
 
-        // 4. SM13 MUST 1 PG parity: vecPatchDoorCalibration CAS (no vec_gen bump) + recheck: backfill.
+        // 4. SM13 PG parity: a running store upgrades its door calibration once (no vec_gen bump) and runs recheck: backfill.
         await rtB.stop();
         const typesFolder = await kA.create({ parent_id: null, urn: "types", doc: { name: "types", type: "atom.folder" } });
         await kA.create({

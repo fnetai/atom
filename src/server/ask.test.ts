@@ -1730,7 +1730,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(doorHit3.score).toBeCloseTo(0.98, 2);
   });
 
-  test("SM13 MUST 2: properties-only Markdown note works in both words and meaning arms while excluding tags and queries", async () => {
+  test("SM13: a note with only properties falls back to them in both words and meaning arms while excluding tags and queries", async () => {
     const { app, rootId, userdirs } = await setupServerWithTestAskers();
     const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Cards", type: "atom.folder" } }, rootId);
     const md = [
@@ -1858,7 +1858,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(mStale.passages).toEqual([]);
   });
 
-  test("SM13 MUST 1: end-to-end beta.14 store upgrades door calibration, drops legacy fields row, and ranks with door count", async () => {
+  test("SM13: a running store upgrades its door calibration once, drops legacy fields rows, and ranks with door count", async () => {
     const calDim = 24;
     const basis = (idx: number): number[] => {
       const v = new Array<number>(calDim).fill(0);

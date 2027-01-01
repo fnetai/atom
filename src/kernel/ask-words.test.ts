@@ -210,7 +210,7 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
     expect(keyLabelHits).toEqual([]);
   });
 
-  test("SM13 MUST 2: properties-only Markdown note falls back to doc.fields excluding tags and queries only", () => {
+  test("SM13: a note with only properties falls back to doc.fields excluding tags and queries only", () => {
     const paths = [
       { name: "fields", parts: ["fields"], kind: "fields" as const },
       { name: "text", parts: ["text"], kind: "string" as const },

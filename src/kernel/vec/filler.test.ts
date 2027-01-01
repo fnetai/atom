@@ -1614,7 +1614,7 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect(doorChunk.embeddedInput).not.toContain("date: 2027-03-14");
   });
 
-  test("SM13 MUST 2: extractAtomChunks falls back to doc.fields excluding tags/queries on properties-only Markdown notes", () => {
+  test("SM13: a note with only properties falls back to doc.fields excluding tags and queries in extractAtomChunks", () => {
     const md = "---\ntags:\n  - secret-tag\nqueries:\n  - When does contract renew?\nsummary: Annual logistics contract\nowner: Elena\n---\n";
     const chunks = extractAtomChunks(
       {
@@ -1653,7 +1653,7 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect(fallbackPassages[0]!.embeddedInput).not.toContain("When does contract renew?");
   });
 
-  test("SM13 MUST 1: beta.14 store upgrades door calibration once without bumping vec_gen, drops legacy fields rows, reuses unchanged rows, and honors null/outage/consent", async () => {
+  test("SM13: a running store upgrades its door calibration once without bumping vec_gen, drops legacy fields rows, reuses unchanged rows, and honors null/outage/consent", async () => {
     const calDim = 24;
     const basis = (idx: number): number[] => {
       const v = new Array<number>(calDim).fill(0);
