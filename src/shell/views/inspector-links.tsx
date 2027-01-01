@@ -1,16 +1,16 @@
 // GR4, GR5, GR6 (d6): lazily loaded relations panel mounted below "More" in the Inspector.
 // Mount position guarantees zero vertical shift for controls above when answers arrive.
 
-import type { ComponentChildren } from "preact";
+import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { addressOf, go } from "../address";
-
-type EdgeKind = "link" | "ref" | "trigger";
 import { api, isRetryableStatus } from "../api";
 import { plainShown } from "../changing";
 import { onLiveNotice, scheduleRefresh } from "../live";
 import { Button, Section } from "../ui/components";
 import { saidWhen } from "../when";
+
+type EdgeKind = "link" | "ref" | "trigger";
 
 export interface InspectorLinksProps {
   atomId: string;
@@ -76,7 +76,6 @@ interface SlotState<T> {
 interface LinksBatchState {
   atomId: string;
   committed: boolean;
-  timedOut: boolean;
   links: SlotState<OutgoingLinkRow>;
   backlinks: SlotState<BacklinkRow>;
   related: SlotState<RelatedRow>;
@@ -119,7 +118,6 @@ function emptyBatch(atomId: string): LinksBatchState {
   return {
     atomId,
     committed: false,
-    timedOut: false,
     links: emptySlot<OutgoingLinkRow>(),
     backlinks: emptySlot<BacklinkRow>(),
     related: emptySlot<RelatedRow>(),
@@ -130,7 +128,6 @@ function cloneBatch(b: LinksBatchState): LinksBatchState {
   return {
     atomId: b.atomId,
     committed: b.committed,
-    timedOut: b.timedOut,
     links: { ...b.links },
     backlinks: { ...b.backlinks },
     related: { ...b.related },
@@ -167,10 +164,10 @@ function joinDetail(parts: readonly ComponentChildren[]): ComponentChildren | nu
   const kept = parts.filter(part => part !== null && part !== undefined && part !== false && part !== "");
   if (kept.length === 0) return null;
   return kept.map((part, idx) => (
-    <>
+    <Fragment key={idx}>
       {idx > 0 ? " · " : null}
       {part}
-    </>
+    </Fragment>
   ));
 }
 
@@ -281,10 +278,18 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
       settleTimerRef.current = null;
       const b = batchRef.current;
       if (b === null || b.atomId !== targetId || genRef.current !== gen) return;
-      const anyPending = b.links.status === "pending" || b.backlinks.status === "pending" || b.related.status === "pending";
-      if (!b.committed || anyPending) {
+      const pendingKeys: SlotKey[] = [];
+      for (const key of ["links", "backlinks", "related"] as const) {
+        if (b[key].status === "pending") {
+          pendingKeys.push(key);
+          b[key].status = "failed";
+        }
+      }
+      if (pendingKeys.length > 0) {
+        abortSlots(pendingKeys);
+      }
+      if (!b.committed || pendingKeys.length > 0) {
         b.committed = true;
-        b.timedOut = anyPending || b.timedOut;
         commitBatch(b);
       }
     }, SETTLE_WAIT_MS);
@@ -306,9 +311,6 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
 
     if (opts.fresh) {
       b.committed = false;
-      b.timedOut = false;
-    } else {
-      b.timedOut = false;
     }
 
     const useExpanded = opts.preserveExpanded === true && expandedRef.current.atomId === targetId;
@@ -336,13 +338,11 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
           if (!stillPending) {
             clearSettle();
             cur.committed = true;
-            cur.timedOut = false;
             commitBatch(cur);
           }
         } else {
           if (!stillPending) {
             clearSettle();
-            cur.timedOut = false;
           }
           commitBatch(cur);
         }
@@ -611,11 +611,7 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
     active.links.status === "failed" ||
     active.backlinks.status === "failed" ||
     active.related.status === "failed";
-  const anyPending =
-    active.links.status === "pending" ||
-    active.backlinks.status === "pending" ||
-    active.related.status === "pending";
-  const showMissing = anyFailed || (active.timedOut && anyPending);
+  const showMissing = anyFailed;
 
   if (!hasAnySection && !catchingUp && !showMissing) return null;
 

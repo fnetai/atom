@@ -29,7 +29,7 @@ requireChromeInCi(chrome, "Inspector links Chrome test: CI has no Chrome");
 const log: Log = { info: () => {}, error: () => {} };
 
 const ADA = { name: "Ada", password: "ada-inspector-links-password-123" };
-const SHOTS_DIR = "/Users/gboyraz/.gemini/antigravity/brain/887dadd3-080d-4c7e-a995-34b3c35be05b/scratch/d6-shots";
+const SHOTS_DIR = process.env.SAVE_LINKS_PICS_DIR ?? join(process.cwd(), "..", "shell-pictures", "links");
 
 let atom: Started;
 let page: Page | null = null;
@@ -373,8 +373,12 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row button")?.textContent?.trim() === "Try again"`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector .banner.failure") === null`)).toBe(true);
 
-    // Release /related and verify it fills in and clears the status line.
+    // Release /related: because the 1 s timeout aborted it, zero unrequested shift/insert occurs
+    // until the user explicitly presses "Try again".
     await p.evaluate(`window.__linksMode.releaseRelated = true`);
+    await Bun.sleep(150);
+    expect(await readHeadings(p)).toEqual(["Links to", "Linked from"]);
+    expect(await clickWhen(p, `document.querySelector(".inspector-links .links-status-row button")`)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 3`, 3000)).toBe(true);
     expect(await readHeadings(p)).toEqual(["Links to", "Linked from", "Related"]);
     expect(await p.evaluate<boolean>(`document.querySelector(".inspector-links .links-status-row") === null`)).toBe(true);
@@ -458,6 +462,22 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     const rel6 = await readSectionNames(p, "Related");
     expect(rel6.every(r => r.name.startsWith("Second Hop "))).toBe(true);
     expect(rel6.every(r => r.detail.includes("Via Bridge.md"))).toBe(true);
+
+    // Capture scrolled desktop view showing "Linked from" (disambiguated Notes.md) and "Related" (Via Bridge.md).
+    expect(await clickWhen(p, `(() => {
+      const sec = [...document.querySelectorAll(".inspector-links section")].find(s => s.querySelector(".section-heading")?.textContent?.trim() === "Linked from");
+      return sec?.querySelector(".links-more button") ?? null;
+    })()`)).toBe(true);
+    expect(await p.until(`(() => {
+      const sec = [...document.querySelectorAll(".inspector-links section")].find(s => s.querySelector(".section-heading")?.textContent?.trim() === "Linked from");
+      return sec?.querySelectorAll(".links-row").length === 7;
+    })()`, 5000)).toBe(true);
+    await p.evaluate(`(() => {
+      const pane = document.querySelector(".atoms-info-pane");
+      if (pane) pane.scrollTop = pane.scrollHeight;
+    })()`);
+    await nextFrames(p, 2);
+    await saveShot(p, "desktop-light-many-scrolled.png");
 
     // Check deduplication (link > ref > trigger) and trigger labels ("Triggers", "Triggered by").
     await p.evaluate(`window.__linksMode = {
