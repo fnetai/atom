@@ -425,10 +425,16 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     await setScheme(p, "light");
     await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientWidth === 1280`);
     await p.go(`${origin}/atoms/${ids.hub}`);
-    await ensureInfoOpen(p);
     await installFetchPatch(p);
     await resetFetchMode(p);
+    const infoOpen = await p.evaluate<boolean>(`document.querySelector(".inspector .fields.info") !== null`);
+    if (infoOpen) {
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
+      expect(await p.until(`document.querySelector(".inspector") === null`, 5000)).toBe(true);
+    }
+    await ensureInfoOpen(p);
 
+    expect(await p.until(`window.__linksMode.reqs.some(r => r.op === "related")`, 5000)).toBe(true);
     expect(await p.until(`document.querySelectorAll(".inspector-links section").length === 3`, 5000)).toBe(true);
     expect(await readHeadings(p)).toEqual(["Links to", "Linked from", "Related"]);
 
