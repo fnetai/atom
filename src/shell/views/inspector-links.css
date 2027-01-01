@@ -1,0 +1,50 @@
+/* Lazily loaded styles for Links in the Inspector (UX7: tokens only). */
+
+.inspector-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.links-more {
+  padding: 0 var(--space-4);
+}
+
+.links-more-note,
+.links-status {
+  margin: 0;
+  padding: 0 var(--space-4);
+  color: var(--soft);
+  font-size: var(--text-small);
+  line-height: var(--line-height);
+}
+
+.links-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+  color: var(--soft);
+  font-size: var(--text-small);
+  line-height: var(--line-height);
+}
+
+.links-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.links-more .button,
+.links-status-row .button {
+  min-height: var(--touch);
+  padding: 0;
+  font-size: var(--text-small);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .links-more .button,
+  .links-status-row .button {
+    min-height: auto;
+  }
+}

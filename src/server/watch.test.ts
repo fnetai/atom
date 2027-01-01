@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { KEEPALIVE_MS } from "./mcp/server";
 import type { Log } from "./serve";
+import { StreamReader } from "./testing/stream";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { AGENT, ownerFolderOf } from "./agents/kept";
@@ -1262,27 +1263,19 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
         },
       });
       expect(sseRes.status).toBe(200);
-      const reader = sseRes.body!.getReader();
-      const decoder = new TextDecoder();
-      let sseText = "";
+      const sse = new StreamReader(sseRes.body!);
       try {
-        const sseDeadline = Date.now() + 3_000;
-        while ((sseText.match(/: keepalive\n\n/g)?.length ?? 0) < 2) {
-          const remaining = sseDeadline - Date.now();
-          if (remaining <= 0) break;
-          const next = await Promise.race([
-            reader.read(),
-            new Promise<{ done: true; value: undefined }>(resolve => setTimeout(() => resolve({ done: true, value: undefined }), remaining)),
-          ]);
-          if (next.done || !next.value) break;
-          sseText += decoder.decode(next.value, { stream: true });
-        }
+        const sseText =
+          (await sse.readUntil(
+            text => ((text.match(/: keepalive\n\n/g)?.length ?? 0) >= 2 ? text : null),
+            3_000,
+          )) ?? sse.text;
         expect(sseText).toContain(": ok\n\n");
         expect(sseText.match(/: keepalive\n\n/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
         expect(hb.mcp.timerCount).toBeGreaterThan(0);
       } finally {
         abort.abort();
-        await reader.cancel().catch(() => {});
+        await sse.close();
       }
 
       const mcpDeadline = Date.now() + 2_000;

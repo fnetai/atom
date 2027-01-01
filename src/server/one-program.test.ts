@@ -11,6 +11,7 @@ import { Kernel } from "../kernel/kernel";
 import { packQuantizedVec, quantizeInt8 } from "../kernel/vec/quantize";
 import { archive } from "./registry/files/testing";
 import { buildProgram } from "./testing/build-program";
+import { StreamReader } from "./testing/stream";
 
 const ROOT = join(import.meta.dir, "..", "..");
 let folder: string;
@@ -422,7 +423,6 @@ describe("SH21 Atom as one program", () => {
 
       const cacheDir = join(sub, "cache");
       mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-      const vecLines: string[] = [];
       vecAtom = Bun.spawn([binToRun, "serve"], {
         cwd: sub,
         env: { AVIOOS_STORE: seededDb, AVIOOS_KEY_FILE: seededKey, AVIOOS_PORT: "0", AVIOOS_UPDATES: "no", AVIOOS_CACHE: cacheDir },
@@ -431,36 +431,19 @@ describe("SH21 Atom as one program", () => {
       });
       const vecErrors: string[] = [];
       void drain(vecAtom.stderr as ReadableStream<Uint8Array>, vecErrors);
-      const scanLine = await (async () => {
-        const decoder = new TextDecoder();
-        let buf = "";
-        const reader = (vecAtom!.stdout as ReadableStream<Uint8Array>).getReader();
-        const deadline = Date.now() + 8_000;
-        try {
-          while (Date.now() < deadline) {
-            const next = await Promise.race([
-              reader.read(),
-              Bun.sleep(50).then(() => null),
-            ]);
-            if (next === null) continue;
-            if (next.done) break;
-            buf += decoder.decode(next.value, { stream: true });
-            const parts = buf.split("\n");
-            buf = parts.pop() ?? "";
-            for (const line of parts) {
-              vecLines.push(line);
-              if (line.includes("vector scan:")) return line;
-            }
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
-        return null;
-      })();
+      const out = new StreamReader(vecAtom.stdout as ReadableStream<Uint8Array>);
+      let scanLine: string | null = null;
+      try {
+        scanLine = await out.readUntil(
+          text => text.split("\n").find(line => line.includes("vector scan:")) ?? null,
+          8_000,
+        );
+      } finally {
+        await out.close();
+      }
 
       if (scanLine === null) {
-        throw new Error(`vector scan line missing; stdout=${vecLines.join("\n")} stderr=${vecErrors.join("\n")}`);
+        throw new Error(`vector scan line missing; stdout=${out.text} stderr=${vecErrors.join("\n")}`);
       }
       if (hasNative || process.env.ATOM_REQUIRE_NATIVE_VEC === "1") {
         expect(scanLine).toContain("vector scan: native (");

@@ -5,6 +5,7 @@ export interface Answer<T = any> {
   ok: boolean;
   status: number;
   data: T | null;
+  retryAfter?: string | null;
   aborted?: boolean;
 }
 
@@ -53,5 +54,6 @@ export async function api<T = any>(
   } catch {
     data = null;
   }
-  return { ok: answer.ok, status: answer.status, data };
+  const retryAfter = answer.headers.get("retry-after");
+  return { ok: answer.ok, status: answer.status, data, ...(retryAfter !== null ? { retryAfter } : {}) };
 }

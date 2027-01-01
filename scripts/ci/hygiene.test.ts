@@ -776,6 +776,33 @@ describe("P3 determinism and hygiene guards", () => {
     expect(checkLaunchServices({ keepApp: "/Users/alice/Applications/avioos.app", dumpText: cleanOnlyDump }).stale).toEqual([]);
   });
 
+  test("raced stream read guard catches Promise.race([reader.read(), ...]) and allows cached pending reads", () => {
+    const sample = [
+      `// Promise.race([reader.read(), Bun.sleep(50)])`,
+      `const next = await Promise.race([`,
+      `  reader.read(),`,
+      `  Bun.sleep(50).then(() => null),`,
+      `]);`,
+      `this.#pending ??= this.#reader.read();`,
+      `const ok = await Promise.race([this.#pending, Bun.sleep(50)]);`,
+    ].join("\n");
+    const found = findRacedStreamReads("sample.test.ts", sample);
+    expect(found.length).toBe(1);
+    expect(found[0]).toContain("StreamReader");
+  });
+
+  test("test files never pass a fresh .read() call directly inside Promise.race", () => {
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findRacedStreamReads(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
+
   test("direct globalThis DOM writes guard catches assignments, casts, bracket writes, aliases, and defineProperty", () => {
     const sample = [
       `// globalThis.window = {};`,
@@ -1247,6 +1274,26 @@ function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): str
     depth += opens - closes;
     if (blockKind !== null && depth < blockDepth) {
       blockKind = null;
+    }
+  }
+  return out;
+}
+
+function findRacedStreamReads(rel: string, rawText: string): string[] {
+  const lines = rawText.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
+    if (!/Promise\.race\s*\(\s*\[/.test(lines[i]!)) continue;
+    const block = lines
+      .slice(i, Math.min(lines.length, i + 6))
+      .filter(l => !l.trim().startsWith("//"))
+      .join(" ");
+    const raceEnd = block.indexOf("])");
+    const inner = raceEnd >= 0 ? block.slice(0, raceEnd) : block;
+    if (/\.\s*read\s*\(\s*\)/.test(inner)) {
+      out.push(`${rel}:${i + 1}: direct .read() inside Promise.race drops chunks on timeout — use StreamReader or cache pending promise`);
     }
   }
   return out;
