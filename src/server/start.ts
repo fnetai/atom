@@ -530,6 +530,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       dataDirPath: settings.cache ?? settings.profileDir ?? dataDir(process.env, process.platform),
       ...options.vec,
       endpoint: options.vec?.endpoint ?? (() => meaningRef?.resolveEndpoint() ?? null),
+      ensureEndpointForGen:
+        options.vec?.endpoint !== undefined
+          ? undefined
+          : gen => meaningRef?.ensureEndpointForGen(gen) ?? Promise.resolve(null),
       maxBytes: options.vec?.maxBytes ?? settings.meaningRamBytes,
     });
     const meaning = createMeaningController({

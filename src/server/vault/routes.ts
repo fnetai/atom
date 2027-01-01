@@ -27,6 +27,7 @@ import { sessionStandsByDigest } from "../store/sessions";
 import { allBindings, shownRunSecrets, versionsOfSecret } from "./bindings";
 import {
   DECLARED_NAME,
+  isReservedSecretName,
   requireVault,
   SECRET_NAME,
   VAULT_KIND,
@@ -178,7 +179,7 @@ function putSecret(at: VaultRoutesAt): Handler {
       await requireVault(tx);
     });
     const name = params.name ?? "";
-    if (!SECRET_NAME.test(name)) {
+    if (!SECRET_NAME.test(name) || isReservedSecretName(name)) {
       throw new AtomError("input.invalid", "invalid secret name");
     }
     const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
@@ -304,7 +305,7 @@ function deleteSecret(at: VaultRoutesAt): Handler {
       await requireVault(tx);
     });
     const name = params.name ?? "";
-    if (!SECRET_NAME.test(name)) {
+    if (!SECRET_NAME.test(name) || isReservedSecretName(name)) {
       throw new AtomError("input.invalid", "invalid secret name");
     }
     const body = await deleteBodyOf(req);
@@ -341,7 +342,7 @@ function deleteSecretVersion(at: VaultRoutesAt): Handler {
     });
     const name = params.name ?? "";
     const n = params.n ?? "";
-    if (!SECRET_NAME.test(name) || !VERSION_PARAM.test(n)) {
+    if (!SECRET_NAME.test(name) || isReservedSecretName(name) || !VERSION_PARAM.test(n)) {
       throw new AtomError("input.invalid", "invalid secret name or version");
     }
     const versionNum = Number(n);
@@ -416,7 +417,7 @@ function revealSecret(at: VaultRoutesAt, rate: RevealRate): Handler {
     // VT14 (6) Validate :name, :n, Content-Type: application/json, W9 64 KiB body limit, and proof keys only.
     const name = params.name ?? "";
     const n = params.n ?? "";
-    if (!SECRET_NAME.test(name) || !VERSION_PARAM.test(n)) {
+    if (!SECRET_NAME.test(name) || isReservedSecretName(name) || !VERSION_PARAM.test(n)) {
       throw new AtomError("input.invalid", "invalid secret name or version");
     }
     const versionNum = Number(n);

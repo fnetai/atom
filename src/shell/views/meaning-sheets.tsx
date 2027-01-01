@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { announce } from "../announce";
 import { api } from "../api";
-import type { MeaningResponse } from "../meaning-data";
+import { loadMeaningStatus, type MeaningResponse } from "../meaning-data";
 import { Banner, Button } from "../ui/components";
 import { Field } from "../ui/field";
 import { Sheet } from "../ui/sheet";
@@ -24,7 +24,7 @@ export type ProbeResult =
   | { status: "not_found" };
 
 export type MeaningSheetState =
-  | { kind: "probe"; result: ProbeResult }
+  | { kind: "probe"; result: ProbeResult; initialModel?: string }
   | { kind: "outside"; initialProtocol?: "ollama" | "openai"; initialUrl?: string; initialModel?: string; hasExistingKey?: boolean }
   | { kind: "stopped_consent"; model: string }
   | { kind: "turn_off_outside" };
@@ -65,9 +65,10 @@ export function MeaningSheetHost({
     return (
       <ProbeSheet
         result={sheet.result}
+        initialModel={sheet.initialModel}
         onClose={onClose}
         onOpenOther={() => onSwitchSheet({ kind: "outside" })}
-        onUpdateProbe={result => onSwitchSheet({ kind: "probe", result })}
+        onUpdateProbe={result => onSwitchSheet({ kind: "probe", result, initialModel: sheet.initialModel })}
         onOpenStopped={model => onSwitchSheet({ kind: "stopped_consent", model })}
         onDone={onDone}
       />
@@ -80,6 +81,7 @@ export function MeaningSheetHost({
         initialUrl={sheet.initialUrl}
         initialModel={sheet.initialModel}
         hasExistingKey={sheet.hasExistingKey}
+        onOpenProbe={result => onSwitchSheet({ kind: "probe", result })}
         onClose={onClose}
         onDone={onDone}
       />
@@ -93,6 +95,7 @@ export function MeaningSheetHost({
 
 function ProbeSheet({
   result,
+  initialModel,
   onClose,
   onOpenOther,
   onUpdateProbe,
@@ -100,6 +103,7 @@ function ProbeSheet({
   onDone,
 }: {
   result: ProbeResult;
+  initialModel?: string;
   onClose: () => void;
   onOpenOther: () => void;
   onUpdateProbe: (next: ProbeResult) => void;
@@ -109,9 +113,12 @@ function ProbeSheet({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [copied, setCopied] = useState(false);
-  const [selectedModel, setSelectedModel] = useState(() =>
-    result.status === "ready" ? (result.models[0]?.name ?? result.recommended) : "qwen3-embedding:0.6b",
-  );
+  const pickModel = (res: ProbeResult, preferred?: string) => {
+    if (res.status !== "ready") return "qwen3-embedding:0.6b";
+    if (preferred && res.models.some(m => m.name === preferred)) return preferred;
+    return res.models[0]?.name ?? res.recommended;
+  };
+  const [selectedModel, setSelectedModel] = useState(() => pickModel(result, initialModel));
   const abortRef = useRef<AbortController | null>(null);
   const mounted = useRef(true);
 
@@ -125,9 +132,9 @@ function ProbeSheet({
 
   useEffect(() => {
     if (result.status === "ready") {
-      setSelectedModel(result.models[0]?.name ?? result.recommended);
+      setSelectedModel(pickModel(result, initialModel));
     }
-  }, [result]);
+  }, [result, initialModel]);
 
   const checkAgain = async () => {
     if (busy) return;
@@ -180,8 +187,10 @@ function ProbeSheet({
   };
 
   const closeAndAbort = () => {
+    const wasBusy = busy || abortRef.current !== null;
     abortRef.current?.abort();
     onClose();
+    if (wasBusy) void loadMeaningStatus(true);
   };
 
   if (result.status === "ready") {
@@ -304,6 +313,7 @@ function OutsideSheet({
   initialUrl,
   initialModel,
   hasExistingKey,
+  onOpenProbe,
   onClose,
   onDone,
 }: {
@@ -311,6 +321,7 @@ function OutsideSheet({
   initialUrl?: string;
   initialModel?: string;
   hasExistingKey?: boolean;
+  onOpenProbe: (result: ProbeResult) => void;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -389,11 +400,35 @@ function OutsideSheet({
     else setFormErr(text);
   };
 
+  const openLocalOllama = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFormErr("");
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const res = await api<ProbeResult & { error?: string }>("/api/v1/system/meaning/probe", {
+      method: "POST",
+      body: {},
+      signal: ac.signal,
+    });
+    if (!mounted.current || ac.signal.aborted) return;
+    setBusy(false);
+    if (!res.ok || !res.data) {
+      setFormErr(parseMeaningError(res.status, res.data));
+      return;
+    }
+    setApiKey("");
+    proof.clear();
+    onOpenProbe(res.data);
+  };
+
   const closeAndAbort = () => {
+    const wasBusy = busy || abortRef.current !== null;
     abortRef.current?.abort();
     setApiKey("");
     proof.clear();
     onClose();
+    if (wasBusy) void loadMeaningStatus(true);
   };
 
   return (
@@ -471,6 +506,11 @@ function OutsideSheet({
             setFormErr("");
           }}
         />
+        <div>
+          <Button kind="quiet" disabled={busy} onClick={() => void openLocalOllama()}>
+            Use Ollama on this computer…
+          </Button>
+        </div>
       </div>
     </Sheet>
   );
@@ -549,9 +589,11 @@ function StoppedConsentSheet({
       cancel="Cancel"
       primary={{ label: busy ? "Connecting…" : "Send and turn on", onClick: () => void submit(), busy, closable: true }}
       onClose={() => {
+        const wasBusy = busy || abortRef.current !== null;
         abortRef.current?.abort();
         proof.clear();
         onClose();
+        if (wasBusy) void loadMeaningStatus(true);
       }}
     >
       <Banner tone="info">

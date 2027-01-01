@@ -4467,4 +4467,113 @@ describe("search counts only asker's places (PostgreSQL)", () => {
       }
     });
   }, 120_000);
+
+  pgTest("Settings › Search by meaning multi-replica PG parity: gen-pinned endpoint reload and expectedGen CAS guard", async () => {
+    await withFreshDb(async url => {
+      const kA = await Kernel.open(url, { unindexed: SECRET_FOLDERS });
+      const kB = await Kernel.open(url, { unindexed: SECRET_FOLDERS });
+      const dim = 4;
+      let calls1 = 0;
+      let calls2 = 0;
+      const makeSrv = (onCall: () => void) =>
+        Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(req) {
+            if (req.url.endsWith("/api/show")) return Response.json({ capabilities: ["embedding"] });
+            if (req.url.endsWith("/api/tags")) return Response.json({ models: [{ name: "shared-model", capabilities: ["embedding"] }] });
+            if (req.url.endsWith("/api/embed")) {
+              onCall();
+              const body = (await req.json()) as { input: string | string[] };
+              const items = Array.isArray(body.input) ? body.input : [body.input];
+              return Response.json({ embeddings: items.map(() => [1, 0, 0, 0]) });
+            }
+            return new Response(null, { status: 404 });
+          },
+        });
+      const srv1 = makeSrv(() => calls1++);
+      const srv2 = makeSrv(() => calls2++);
+      const key = Buffer.alloc(32, 0x42);
+      const { createMeaningController } = await import("../server/vec/meaning");
+      const { openVecRuntime } = await import("../server/vec/runtime");
+      const { fingerprintOf } = await import("../server/key");
+      const fp = fingerprintOf(key);
+      const noopLog = { info: () => {}, error: () => {} };
+      const tmpDir = mkdtempSync(join(tmpdir(), "pg-meaning-rep-"));
+
+      let mcB: ReturnType<typeof createMeaningController> | null = null;
+      const rtB = openVecRuntime({
+        kernel: kB,
+        log: noopLog,
+        dataDirPath: tmpDir,
+        endpoint: () => mcB?.resolveEndpoint() ?? null,
+        ensureEndpointForGen: gen => mcB?.ensureEndpointForGen(gen) ?? Promise.resolve(null),
+        filler: { probeOnStart: false, quietMs: 0 },
+      });
+      mcB = createMeaningController({ kernel: kB, key, startSetting: null, vec: rtB, log: noopLog });
+
+      try {
+        await mcB.start();
+        rtB.start();
+        expect(mcB.resolveEndpoint()).toBeNull();
+
+        const model = {
+          model_id: "shared-model",
+          dim,
+          quant: "int8" as const,
+          prefix_id: "none",
+          digest: null,
+          probe_vec: [1, 0, 0, 0],
+          sure_high: 0.7,
+          sure_mid: 0.4,
+          calibrated: true,
+        };
+        const ep = (port: number) =>
+          JSON.stringify({
+            kind: "typed",
+            protocol: "ollama",
+            url: `http://127.0.0.1:${port}`,
+            model: "shared-model",
+            leaves_machine: false,
+            is_local_other: false,
+            outside_notice_epoch: 0,
+            vault_secret_name: null,
+            api_key_origin: null,
+            key_fingerprint: fp,
+            updated_by: "admin",
+            updated_at: new Date().toISOString(),
+          });
+
+        // 1. Replica A turns ON endpoint 1 (off -> on). Replica B answers via endpoint 1 without GET /system/meaning!
+        const c1 = await kA.vecSetModel(model, { endpoint: ep(srv1.port!) });
+        const q1 = await rtB.embedQuestion({ question: "hello", ownerId: "u1", lane: "person" });
+        expect(q1.ok).toBe(true);
+        expect(calls1).toBeGreaterThan(0);
+        expect(calls2).toBe(0);
+
+        // 2. Replica A switches SAME model name to endpoint 2. Replica B immediately reloads and sends ZERO calls to srv1!
+        const before1 = calls1;
+        await kA.vecSetModel(model, { endpoint: ep(srv2.port!) });
+        const q2 = await rtB.embedQuestion({ question: "world", ownerId: "u1", lane: "person" });
+        expect(q2.ok).toBe(true);
+        expect(calls1).toBe(before1);
+        expect(calls2).toBeGreaterThan(0);
+
+        // 3. Replica A turns OFF; late expectedGen commit using c1.gen MUST fail with meaning.busy!
+        await kA.vecSetModel(null, { endpoint: null });
+        await expect(
+          kA.vecSetModel(model, { endpoint: ep(srv1.port!), expectedGen: c1.gen }),
+        ).rejects.toMatchObject({ name: "AtomError", code: "meaning.busy" });
+        expect((await kA.vecMeta()).model).toBeNull();
+      } finally {
+        mcB.stop();
+        await rtB.stop();
+        srv1.stop(true);
+        srv2.stop(true);
+        rmSync(tmpDir, { recursive: true, force: true });
+        await kB.close().catch(() => {});
+        await kA.close().catch(() => {});
+      }
+    });
+  }, 120_000);
 });

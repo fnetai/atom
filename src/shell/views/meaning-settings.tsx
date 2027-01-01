@@ -87,7 +87,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
     return mod;
   };
 
-  const openProbeSheet = async () => {
+  const openProbeSheet = async (initialModel?: string) => {
     if (busy) return;
     setBusy(true);
     setErr("");
@@ -102,7 +102,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
         setErr(said(res.status === 0 ? "network.failed" : res.data?.error));
         return;
       }
-      setActiveSheet({ kind: "probe", result: res.data });
+      setActiveSheet({ kind: "probe", result: res.data, initialModel });
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -110,11 +110,15 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
 
   const openChangeSheet = async (data: MeaningResponse) => {
     if (busy) return;
+    const s = data.status;
+    if (s?.endpointKind === "ollama_local") {
+      await openProbeSheet(s.modelId ?? undefined);
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
       await ensureSheets();
-      const s = data.status;
       if (!mounted.current) return;
       setActiveSheet({
         kind: "outside",

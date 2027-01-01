@@ -708,6 +708,232 @@ describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A4
     expect((await restarted.kernel.vecMeaningConfig()).endpoint).toBeNull();
     expect(restarted.meaning.resolveEndpoint()).toBeNull();
   });
+
+  test("cures: disable wins over in-flight enable, expectedGen rejects late commit, abort skips Vault write, capabilities filter, notice != comparison, retry under start setting, and start-setting auto-rebuild + retry", async () => {
+    const fake = createFakeEmbedServer(8);
+    // 1. Capabilities filter: chat-only models yield no_model; embedding + legacy (no capabilities) kept.
+    fake.models = [
+      { name: "chat-only:latest", size: 100, capabilities: ["completion", "tools"] } as any,
+    ];
+    const rig = await setupRig({ fake });
+    const chatOnlyProbe = await rig.req("POST", "/api/v1/system/meaning/probe", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {},
+    });
+    expect(chatOnlyProbe.status).toBe(200);
+    expect(chatOnlyProbe.body.status).toBe("no_model");
+
+    const chatRefused = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "chat-only:latest" },
+    });
+    expect(chatRefused.status).toBe(400);
+
+    fake.models = [
+      { name: "chat-only:latest", size: 100, capabilities: ["completion"] } as any,
+      { name: "qwen3-embedding:0.6b", size: 640_000_000, capabilities: ["embedding"] } as any,
+      { name: "legacy-no-caps:latest", size: 200 } as any,
+    ];
+    const mixedProbe = await rig.req("POST", "/api/v1/system/meaning/probe", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {},
+    });
+    expect(mixedProbe.status).toBe(200);
+    expect(mixedProbe.body.status).toBe("ready");
+    const names = (mixedProbe.body.models as Array<{ name: string }>).map(m => m.name);
+    expect(names).toEqual(["qwen3-embedding:0.6b", "legacy-no-caps:latest"]);
+
+    // 2. Disable always wins while a slow enable is in flight; late expectedGen commit is rejected.
+    fake.embedDelayMs = 400;
+    const slowEnable = rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" },
+    });
+    await Bun.sleep(60);
+    const dis = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "disable" },
+    });
+    expect(dis.status).toBe(200);
+    const enAfterDis = await slowEnable;
+    expect(enAfterDis.status).not.toBe(200);
+    expect((await rig.app.kernel.vecMeta()).model).toBeNull();
+    expect((await rig.app.kernel.vecMeaningConfig()).endpoint).toBeNull();
+
+    // Direct CAS guard check on SQLite vecSetModel.
+    const currentGen = (await rig.app.kernel.vecMeta()).gen;
+    await expect(
+      rig.app.kernel.vecSetModel(
+        { model_id: "stale", dim: 8, quant: "int8", prefix_id: "none", digest: null, probe_vec: [1, 0, 0, 0, 0, 0, 0, 0], sure_high: null, sure_mid: null, calibrated: false },
+        { expectedGen: currentGen - 1 },
+      ),
+    ).rejects.toMatchObject({ name: "AtomError", code: "meaning.busy" });
+
+    // 3. Cancel before commit skips Vault secret creation and config commit.
+    const vaultBefore = (await rig.app.kernel.reading(async tx => {
+      const v = await tx.byUrn("vault");
+      return v ? (await tx.children(v.id)).atoms.filter(a => a.doc.name && String(a.doc.name).startsWith("meaning.embed_key.")).length : 0;
+    }));
+    const abortCtrl = new AbortController();
+    const abortedEnable = rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_typed", protocol: "ollama", url: fake.url, model: "qwen3-embedding:0.6b", api_key: "sk-aborted-secret", current: ADMIN_PW },
+      signal: abortCtrl.signal,
+    }).catch(() => null);
+    await Bun.sleep(60);
+    abortCtrl.abort();
+    await abortedEnable;
+    await Bun.sleep(450);
+    const vaultAfter = (await rig.app.kernel.reading(async tx => {
+      const v = await tx.byUrn("vault");
+      return v ? (await tx.children(v.id)).atoms.filter(a => a.doc.name && String(a.doc.name).startsWith("meaning.embed_key.")).length : 0;
+    }));
+    expect(vaultAfter).toBe(vaultBefore);
+    expect((await rig.app.kernel.vecMeta()).model).toBeNull();
+    fake.embedDelayMs = 0;
+
+    // 4. Notice epoch uses inequality (!==), so a smaller epoch after a larger start-setting hash still notifies.
+    const { writeMeaningNoticeEpoch } = await import("../yours/prefs");
+    const bigHashEpoch = 4_000_000_000_000_000;
+    await rig.app.kernel.transaction(tx => writeMeaningNoticeEpoch(tx, rig.adminId, bigHashEpoch));
+    const atIso = new Date().toISOString();
+    const smallerEpoch = 1_700_000_000_000;
+    const outsideModel = {
+      model_id: "outside-m",
+      dim: 8,
+      quant: "int8" as const,
+      prefix_id: "none",
+      digest: null,
+      probe_vec: [1, 0, 0, 0, 0, 0, 0, 0],
+      sure_high: 0.7,
+      sure_mid: 0.4,
+      calibrated: true,
+    };
+    await rig.app.kernel.vecSetModel(outsideModel, {
+      endpoint: JSON.stringify({
+        kind: "typed",
+        protocol: "openai",
+        url: "https://notice-test.example/v1",
+        model: "outside-m",
+        leaves_machine: true,
+        is_local_other: false,
+        outside_notice_epoch: smallerEpoch,
+        vault_secret_name: null,
+        api_key_origin: null,
+        key_fingerprint: fingerprintOf(Buffer.from(rig.keyHex, "hex")),
+        updated_by: rig.adminId,
+        updated_at: atIso,
+      }),
+    });
+    rig.app.vec.notifyModelChanged(outsideModel);
+    const noticeStatus = await rig.req("GET", "/api/v1/system/meaning", { cookie: rig.adminCookie });
+    expect(noticeStatus.status).toBe(200);
+    expect(noticeStatus.body.notice_pending).toBe(true);
+
+    // 5. Under A47 start settings: `retry` is allowed (200) while mutations stay 409 meaning.locked,
+    // and changing the start setting model auto-rebuilds on boot instead of trapping in model_changed.
+    const fakeStart = createFakeEmbedServer(8);
+    fakeStart.status = 503; // down at boot!
+    const startRig = await setupRig({
+      fake: fakeStart,
+      extraSettings: {
+        meaning: {
+          protocol: "ollama",
+          url: fakeStart.url,
+          model: "qwen3-embedding:0.6b",
+          apiKey: null,
+          allowRemoteHttps: false,
+        },
+      },
+    });
+    const retryRes = await startRig.req("POST", "/api/v1/system/meaning", {
+      cookie: startRig.adminCookie,
+      guard: startRig.adminGuard,
+      body: { action: "retry" },
+    });
+    expect(retryRes.status).toBe(200);
+
+    // Bring fakeStart up and trigger retry -> auto-enables start-setting model.
+    fakeStart.status = 200;
+    await startRig.req("POST", "/api/v1/system/meaning", {
+      cookie: startRig.adminCookie,
+      guard: startRig.adminGuard,
+      body: { action: "retry" },
+    });
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline && (await startRig.app.kernel.vecMeta()).model === null) {
+      await Bun.sleep(40);
+    }
+    expect((await startRig.app.kernel.vecMeta()).model?.model_id).toBe("qwen3-embedding:0.6b");
+
+    // Restart the same DB with a DIFFERENT start-setting model -> auto-rebuilds to the new model!
+    await startRig.app.stop();
+    const restartedStart = await start(
+      {
+        ...testSettings({ AVIOOS_STORE: startRig.dbPath, AVIOOS_PORT: "0" }),
+        key: startRig.keyHex,
+        meaning: {
+          protocol: "ollama",
+          url: fakeStart.url,
+          model: "nomic-embed-text:latest",
+          apiKey: null,
+          allowRemoteHttps: false,
+        },
+      },
+      { info: () => {}, error: () => {} },
+      { meaning: { localOllamaUrl: fakeStart.url } },
+    );
+    cleanups.push(() => restartedStart.stop());
+    const d2 = Date.now() + 3_000;
+    while (Date.now() < d2 && (await restartedStart.kernel.vecMeta()).model?.model_id !== "nomic-embed-text:latest") {
+      await Bun.sleep(40);
+    }
+    expect((await restartedStart.kernel.vecMeta()).model?.model_id).toBe("nomic-embed-text:latest");
+
+    // 6. Post-commit Vault sweep failure must NOT turn a committed disable into a 500 error.
+    const sweepRig = await setupRig({ fake });
+    await sweepRig.req("POST", "/api/v1/system/meaning", {
+      cookie: sweepRig.adminCookie,
+      guard: sweepRig.adminGuard,
+      body: {
+        action: "enable_typed",
+        protocol: "ollama",
+        url: fake.url,
+        model: "qwen3-embedding:0.6b",
+        api_key: "sk-sweep-fail-test",
+        current: ADMIN_PW,
+      },
+    });
+    const origTx = sweepRig.app.kernel.transaction.bind(sweepRig.app.kernel);
+    let sweepHit = false;
+    (sweepRig.app.kernel as unknown as { transaction: typeof origTx }).transaction = async fn => {
+      return await origTx(async tx => {
+        const origRemove = tx.remove.bind(tx);
+        tx.remove = async id => {
+          sweepHit = true;
+          throw new Error("simulated sweep failure");
+          return origRemove(id);
+        };
+        return await fn(tx);
+      });
+    };
+    const disSweepFail = await sweepRig.req("POST", "/api/v1/system/meaning", {
+      cookie: sweepRig.adminCookie,
+      guard: sweepRig.adminGuard,
+      body: { action: "disable" },
+    });
+    (sweepRig.app.kernel as unknown as { transaction: typeof origTx }).transaction = origTx;
+    expect(sweepHit).toBe(true);
+    expect(disSweepFail.status).toBe(200);
+    expect(disSweepFail.body.enabled).toBe(false);
+    expect((await sweepRig.app.kernel.vecMeta()).model).toBeNull();
+  });
 });
 
 // Touch unused import check cleanly

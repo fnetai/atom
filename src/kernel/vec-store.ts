@@ -69,6 +69,8 @@ export interface VecSetModelOptions {
   readonly endpoint?: string | null;
   /** Metadata-only audit entry appended to `store['vec_audit']` (never keys or text). */
   readonly auditEntry?: JsonObject | null;
+  /** Optional CAS guard: refuse commit (`409 meaning.busy`) if current `store['vec_gen']` differs. */
+  readonly expectedGen?: number;
 }
 
 /** Non-secret meaning configuration and durable audit log read from `store`. */

@@ -143,6 +143,8 @@ export interface VecRuntimeOptions {
   readonly dataDirPath: string;
   /** Optional endpoint resolver (`null` = unconfigured; updated dynamically on model change). */
   readonly endpoint?: VecEndpointConfig | (() => VecEndpointConfig | null) | null;
+  /** Optional gen-pinned endpoint resolver ensuring multi-replica reads/writes never reuse a stale address. */
+  readonly ensureEndpointForGen?: (gen: number) => Promise<VecEndpointConfig | null>;
   /** Optional override for `VectorIndex` RAM cap in bytes (default: `computeRamCapBytes()`). */
   readonly maxBytes?: number | null;
   /** Optional `createVecScanner` overrides (for tests). */
@@ -322,6 +324,12 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
   const getConfig = (): VecEndpointConfig | null => {
     if (options.endpoint === undefined || options.endpoint === null) return null;
     return typeof options.endpoint === "function" ? options.endpoint() : options.endpoint;
+  };
+  const resolveConfigForGen = async (gen: number): Promise<VecEndpointConfig | null> => {
+    if (options.ensureEndpointForGen !== undefined) {
+      return await options.ensureEndpointForGen(gen);
+    }
+    return getConfig();
   };
 
   let stopped = false;
@@ -510,16 +518,22 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     resolveScan,
     now,
   });
-  const checkConsentForFiller = (meta: VecConfigState, signal: AbortSignal) => {
-    const cfg = getConfig();
-    if (cfg === null || cfg.kind !== "ollama_local" || meta.model === null) {
-      return Promise.resolve({ ok: true as const });
+  const checkConsentForFiller = async (meta: VecConfigState, signal: AbortSignal) => {
+    const cfg = await resolveConfigForGen(meta.gen);
+    if (cfg === null) {
+      return { ok: false as const, reason: "unavailable" as const, error: { kind: "invalid_endpoint" as const } };
     }
-    return checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS);
+    if (cfg.kind !== "ollama_local" || meta.model === null) {
+      return { ok: true as const };
+    }
+    return await checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS);
   };
   const filler = new VecFiller({
     kernel,
     endpoint: () => getConfig()?.endpoint ?? null,
+    ensureEndpoint: options.ensureEndpointForGen !== undefined
+      ? async gen => (await options.ensureEndpointForGen!(gen))?.endpoint ?? null
+      : undefined,
     sync,
     queue,
     now,
@@ -664,7 +678,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     },
     async publicStatus(): Promise<VecPublicStatus> {
       const meta = await kernel.vecMeta();
-      const cfg = getConfig();
+      const cfg = await resolveConfigForGen(meta.gen);
       const disclosure = disclosureOf(meta, cfg);
       const enabled = meta.model !== null && disclosure !== "stopped_needs_consent";
       return { enabled, disclosure };
@@ -702,7 +716,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       ) {
         // SM11: opening Settings when stopped in `needs_consent` performs one bounded `/api/show`
         // check on 127.0.0.1 (at most once per 30 s) — zero text and zero probe unless local again.
-        const localCfg = getConfig();
+        const localCfg = await resolveConfigForGen(meta.gen);
         if (localCfg !== null && localCfg.kind === "ollama_local") {
           const startEpoch = configEpoch;
           lastAdminRetryAtMs = nowMs;
@@ -730,7 +744,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       }
       const fs = await filler.status(nowMs);
       const syncStatus = sync.status();
-      const cfg = getConfig();
+      const cfg = await resolveConfigForGen(meta.gen);
       if (meta.model === null) {
         cachedDiskBytes = 0;
         cachedDiskBytesAtMs = nowMs;
@@ -783,7 +797,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       const meta = await kernel.vecMeta();
       if (meta.model === null) return { ok: false, meaning: "off", gen: meta.gen };
       if (stopped) return { ok: false, meaning: "unavailable", gen: meta.gen };
-      const cfg = getConfig();
+      const cfg = await resolveConfigForGen(meta.gen);
       if (cfg === null) return { ok: false, meaning: "unavailable", gen: meta.gen };
 
       const t0 = now();

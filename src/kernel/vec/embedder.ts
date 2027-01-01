@@ -334,20 +334,29 @@ function hasOllamaRemoteFields(obj: Record<string, unknown>): boolean {
   return hasRemoteHost || hasRemoteModel;
 }
 
+function parseOllamaCapabilities(obj: Record<string, unknown>): readonly string[] | null {
+  if (!Array.isArray(obj.capabilities)) return null;
+  return obj.capabilities.filter((c): c is string => typeof c === "string");
+}
+
 const OLLAMA_TAGS_MAX_BYTES = 512 * 1024;
 
 /**
  * SM11: queries local Ollama `POST /api/show` (and falls through to `GET /api/tags` because
  * real Ollama Cloud models report `remote_host`/`remote_model` in `/api/tags`, not `/api/show`).
  * Literal loopback by default, no DNS, no proxy, no redirects. Fails closed (`remote: true`) if
- * either endpoint reports a non-null, non-empty, or non-string `remote_host` or `remote_model`.
+ * either endpoint reports a non-null, non-empty, or non-string `remote_host` or `remote_model`,
+ * or if the model is missing from a reachable `/api/tags` response.
  */
 export async function checkOllamaModelLocal(options: {
   readonly url?: string;
   readonly model: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
-}): Promise<{ readonly ok: true; readonly remote: boolean } | { readonly ok: false; readonly error: EmbedderError }> {
+}): Promise<
+  | { readonly ok: true; readonly remote: boolean; readonly capabilities: readonly string[] | null }
+  | { readonly ok: false; readonly error: EmbedderError }
+> {
   if (options.signal?.aborted) return { ok: false, error: { kind: "aborted" } };
   const baseUrl = (options.url ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
   const endpoint: EmbedderEndpoint = {
@@ -389,22 +398,28 @@ export async function checkOllamaModelLocal(options: {
     return { ok: false, error: { kind: "invalid_response", status: res.status } };
   }
   const obj = parsed as Record<string, unknown>;
+  const showCaps = parseOllamaCapabilities(obj);
   if (hasOllamaRemoteFields(obj)) {
-    return { ok: true, remote: true };
+    return { ok: true, remote: true, capabilities: showCaps };
   }
   // Real Ollama Cloud models report `remote_host`/`remote_model` in `GET /api/tags` only, not `POST /api/show`.
-  const remainingMs = Math.max(100, deadlineAt - Date.now());
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) {
+    return { ok: false, error: { kind: "timeout" } };
+  }
   const tags = await listOllamaLocalModels({ url: baseUrl, timeoutMs: remainingMs, signal: options.signal });
   if (!tags.ok) {
     if (tags.error.kind === "http_status" && tags.error.status === 404) {
-      return { ok: true, remote: false };
+      return { ok: true, remote: false, capabilities: showCaps };
     }
     return tags;
   }
   const match = tags.models.find(
     m => m.name === options.model || (!options.model.includes(":") && m.name === `${options.model}:latest`),
   );
-  return { ok: true, remote: match?.remote === true };
+  const capabilities = showCaps ?? match?.capabilities ?? null;
+  // Fail closed when the model is missing from a reachable `/api/tags` listing.
+  return { ok: true, remote: match === undefined ? true : match.remote, capabilities };
 }
 
 /** One installed model reported by local Ollama `GET /api/tags`. */
@@ -412,6 +427,7 @@ export interface OllamaTagModel {
   readonly name: string;
   readonly sizeBytes: number | null;
   readonly remote: boolean;
+  readonly capabilities: readonly string[] | null;
 }
 
 /**
@@ -477,7 +493,7 @@ export async function listOllamaLocalModels(options: {
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (name === "" || name.length > 200) continue;
     const sizeBytes = typeof obj.size === "number" && Number.isFinite(obj.size) && obj.size >= 0 ? Math.floor(obj.size) : null;
-    models.push({ name, sizeBytes, remote: hasOllamaRemoteFields(obj) });
+    models.push({ name, sizeBytes, remote: hasOllamaRemoteFields(obj), capabilities: parseOllamaCapabilities(obj) });
   }
   return { ok: true, models };
 }

@@ -9,6 +9,7 @@ import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { embedBatchBisected } from "./bisect";
 import {
   BYTES_PER_VECTOR_NUMBER,
+  checkOllamaModelLocal,
   classifyIpAddress,
   embedOnce,
   maxResponseBytesFor,
@@ -803,5 +804,35 @@ describe("vec/embed-queue (SM8c, DI14)", () => {
     await Promise.resolve();
     expect(queue.inFlight).toBe(0);
     expect(queue.waitingCount).toBe(0);
+  });
+});
+
+describe("checkOllamaModelLocal fail-closed bounds (SM11)", () => {
+  test("fails closed (remote: true) when model is missing from /api/tags, parses capabilities, and returns timeout past deadline", async () => {
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/api/show") {
+          return Response.json({ capabilities: ["embedding"] });
+        }
+        if (u.pathname === "/api/tags") {
+          return Response.json({ models: [{ name: "other-model:latest", size: 100, capabilities: ["completion"] }] });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      const missing = await checkOllamaModelLocal({ url: `http://127.0.0.1:${srv.port}`, model: "ghost-model:latest", timeoutMs: 2_000 });
+      expect(missing).toEqual({ ok: true, remote: true, capabilities: ["embedding"] });
+
+      // Very short expired deadline never gets padded to +100 ms past deadlineAt.
+      const timedOut = await checkOllamaModelLocal({ url: `http://127.0.0.1:${srv.port}`, model: "ghost-model:latest", timeoutMs: 0 });
+      expect(timedOut.ok).toBe(false);
+      if (!timedOut.ok) expect(timedOut.error.kind).toBe("timeout");
+    } finally {
+      srv.stop(true);
+    }
   });
 });

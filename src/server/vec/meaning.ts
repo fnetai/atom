@@ -29,7 +29,7 @@ import { onlyKeys } from "../registry/asked";
 import { answer, type Handler, type Log, type Routes } from "../serve";
 import type { MeaningStartSetting } from "../settings";
 import { stillStands } from "../store/standing";
-import { requireVault, VAULT_KIND, VAULT_SECRET, VAULT_VERSION } from "../vault/places";
+import { requireVault, RESERVED_SECRET_PREFIX, VAULT_KIND, VAULT_SECRET, VAULT_VERSION } from "../vault/places";
 import { sealVault, unsealVault } from "../vault/seal";
 import { readMeaningNoticeEpoch, writeMeaningNoticeEpoch } from "../yours/prefs";
 import type { VecEndpointConfig, VecRuntime } from "./runtime";
@@ -37,12 +37,16 @@ import type { VecEndpointConfig, VecRuntime } from "./runtime";
 export const LOCAL_OLLAMA_URL = "http://127.0.0.1:11434";
 export const RECOMMENDED_OLLAMA_MODEL = "qwen3-embedding:0.6b";
 export const RECOMMENDED_OLLAMA_APPROX_MB = 640;
-export const MEANING_KEY_PREFIX = "meaning.embed_key.";
+export const MEANING_KEY_PREFIX = RESERVED_SECRET_PREFIX;
 const MAX_API_KEY_BYTES = 32 * 1024;
 const MAX_MODEL_NAME_CHARS = 200;
 const PROBE_TIMEOUT_MS = 5_000;
 const CALIBRATE_TIMEOUT_MS = 30_000;
 const PROBE_SHOW_LIMIT = 16;
+const START_RETRY_BASE_MS = 2_000;
+const START_RETRY_MAX_MS = 60_000;
+const START_RETRY_LONG_AFTER_MS = 10 * 60_000;
+const START_RETRY_LONG_MS = 5 * 60_000;
 const INVALID_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
 /** Non-secret endpoint record stored in `store['vec_endpoint']` (never an atom, never exported). */
@@ -70,15 +74,19 @@ export interface MeaningControllerAt {
   readonly now?: () => number;
   /** Optional local Ollama base URL override strictly for tests (defaults to literal `http://127.0.0.1:11434`). */
   readonly localOllamaUrl?: string;
+  /** Optional base delay for start-setting retry backoff (tests only). */
+  readonly startRetryBaseMs?: number;
 }
 
 export interface MeaningController {
   /** Loads saved config (or `A47` start setting) before `vec.start()`. */
   start(): Promise<void>;
-  /** Stops background startup calibration, if any. */
+  /** Stops background startup calibration and retry timers, if any. */
   stop(): void;
   /** Dynamic resolver passed to `openVecRuntime({ endpoint })`. */
   resolveEndpoint(): VecEndpointConfig | null;
+  /** Gen-pinned resolver: reloads from store in one snapshot if `vec_gen` changed; returns `null` if mismatched. */
+  ensureEndpointForGen(gen: number): Promise<VecEndpointConfig | null>;
   /** Returns HTTP routes for `/api/v1/system/meaning*`. */
   routes(deps: {
     askerOf: AskerOf;
@@ -307,16 +315,47 @@ async function buildVecModelState(
   return { ok: true, modelState, leavesMachine: probeRes.leavesMachine };
 }
 
+function supportsEmbeddingCapability(capabilities: readonly string[] | null): boolean {
+  // Older Ollama versions omit `capabilities` entirely; keep them. When present, require `"embedding"`.
+  return capabilities === null || capabilities.includes("embedding");
+}
+
+function linkSignals(a: AbortSignal, b: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+  const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  if (a.aborted || b.aborted) {
+    ctrl.abort();
+    return { signal: ctrl.signal, dispose: () => {} };
+  }
+  a.addEventListener("abort", abort, { once: true });
+  b.addEventListener("abort", abort, { once: true });
+  return {
+    signal: ctrl.signal,
+    dispose: () => {
+      a.removeEventListener("abort", abort);
+      b.removeEventListener("abort", abort);
+    },
+  };
+}
+
 export function createMeaningController(at: MeaningControllerAt): MeaningController {
   const now = at.now ?? Date.now;
   const localUrl = (at.localOllamaUrl ?? LOCAL_OLLAMA_URL).replace(/\/+$/, "");
   const myKeyFp = fingerprintOf(at.key);
+  const startRetryBaseMs = Math.max(10, at.startRetryBaseMs ?? START_RETRY_BASE_MS);
 
   let activeConfig: VecEndpointConfig | null = null;
   let activeStored: StoredMeaningEndpoint | null = null;
   let lastLoadedGen: number | null = null;
+  let pendingRefresh: Promise<void> | null = null;
   let inFlight = false;
+  let activeOpCtrl: AbortController | null = null;
+  let disableEpoch = 0;
   let startupCtrl: AbortController | null = null;
+  let startupTimer: ReturnType<typeof setTimeout> | null = null;
+  let startupAttempts = 0;
+  let startupFirstFailAt: number | null = null;
+  let startupInFlight = false;
   let stopped = false;
 
   const buildStartSettingConfig = (s: MeaningStartSetting): VecEndpointConfig => {
@@ -343,50 +382,78 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
       activeStored = null;
       return;
     }
-    const meta = await at.kernel.vecMeta();
-    const loaded = await at.kernel.reading(async tx => {
-      const cfg = await tx.vecMeaningConfig();
-      const stored = parseStoredEndpoint(cfg.endpoint);
-      if (stored === null) return { stored: null, apiKey: null as string | null, valid: false };
-      if (stored.key_fingerprint !== myKeyFp) {
-        // Copied store opened with a different key: refuse to send anything.
-        return { stored: null, apiKey: null as string | null, valid: false };
-      }
-      if (stored.vault_secret_name !== null) {
-        const expectedOrigin = originOfUrl(stored.url);
-        if (expectedOrigin === null || stored.api_key_origin !== expectedOrigin) {
-          return { stored: null, apiKey: null as string | null, valid: false };
-        }
-        const apiKey = await readMeaningVaultKey(tx, at.key, stored.vault_secret_name);
-        if (apiKey === null) {
-          return { stored: null, apiKey: null as string | null, valid: false };
-        }
-        return { stored, apiKey, valid: true };
-      }
-      return { stored, apiKey: null as string | null, valid: true };
-    });
-    lastLoadedGen = meta.gen;
-    if (!loaded.valid || loaded.stored === null) {
-      activeConfig = null;
-      activeStored = null;
+    if (pendingRefresh !== null) {
+      await pendingRefresh;
       return;
     }
-    const s = loaded.stored;
-    activeStored = s;
-    activeConfig = {
-      kind: s.kind,
-      leavesMachine: s.leaves_machine,
-      isLocalOther: s.is_local_other,
-      lockedByStartSetting: false,
-      endpoint: {
-        protocol: s.protocol,
-        url: s.url,
-        model: s.model,
-        ...(loaded.apiKey !== null ? { apiKey: loaded.apiKey, apiKeyOrigin: s.api_key_origin ?? undefined } : {}),
-        allowPrivateHttp: false,
-        allowRemoteHttps: s.leaves_machine,
-      },
-    };
+    const run = (async () => {
+      const loaded = await at.kernel.reading(async tx => {
+        const meta = await tx.vecMeta();
+        const cfg = await tx.vecMeaningConfig();
+        const stored = parseStoredEndpoint(cfg.endpoint);
+        if (stored === null) return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
+        if (stored.key_fingerprint !== myKeyFp) {
+          // Copied store opened with a different key: refuse to send anything.
+          return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
+        }
+        if (stored.vault_secret_name !== null) {
+          const expectedOrigin = originOfUrl(stored.url);
+          if (expectedOrigin === null || stored.api_key_origin !== expectedOrigin) {
+            return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
+          }
+          const apiKey = await readMeaningVaultKey(tx, at.key, stored.vault_secret_name);
+          if (apiKey === null) {
+            return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
+          }
+          return { gen: meta.gen, stored, apiKey, valid: true };
+        }
+        return { gen: meta.gen, stored, apiKey: null as string | null, valid: true };
+      });
+      lastLoadedGen = loaded.gen;
+      if (!loaded.valid || loaded.stored === null) {
+        activeConfig = null;
+        activeStored = null;
+        return;
+      }
+      const s = loaded.stored;
+      activeStored = s;
+      activeConfig = {
+        kind: s.kind,
+        leavesMachine: s.leaves_machine,
+        isLocalOther: s.is_local_other,
+        lockedByStartSetting: false,
+        endpoint: {
+          protocol: s.protocol,
+          url: s.url,
+          model: s.model,
+          ...(loaded.apiKey !== null ? { apiKey: loaded.apiKey, apiKeyOrigin: s.api_key_origin ?? undefined } : {}),
+          allowPrivateHttp: false,
+          allowRemoteHttps: s.leaves_machine,
+        },
+      };
+    })().finally(() => {
+      pendingRefresh = null;
+    });
+    pendingRefresh = run;
+    await run;
+  };
+
+  const ensureEndpointForGen = async (gen: number): Promise<VecEndpointConfig | null> => {
+    if (at.startSetting !== null) {
+      if (activeConfig === null) activeConfig = buildStartSettingConfig(at.startSetting);
+      return activeConfig;
+    }
+    if (lastLoadedGen === gen) return activeConfig;
+    await refreshFromStore();
+    return lastLoadedGen === gen ? activeConfig : null;
+  };
+
+  const sweepVaultBestEffort = async (asker: Asker, keepSecretName: string | null): Promise<void> => {
+    try {
+      await writingAs(at.kernel, asker, tx => sweepMeaningVaultKeys(tx, keepSecretName));
+    } catch (err) {
+      at.log.error(`meaning: post-commit vault sweep failed (${err instanceof Error ? err.name : "error"})`);
+    }
   };
 
   const requireAdminSession = async (req: Request, askerOf: AskerOf, guard: Guard): Promise<Asker> => {
@@ -406,44 +473,135 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     return pub.disclosure === "outside";
   };
 
-  const runExclusive = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const runExclusive = async <T>(reqSignal: AbortSignal, fn: (opSignal: AbortSignal, myDisableEpoch: number) => Promise<T>): Promise<T> => {
     if (inFlight) throw new AtomError("meaning.busy");
     inFlight = true;
+    const opCtrl = new AbortController();
+    activeOpCtrl = opCtrl;
+    const myDisableEpoch = disableEpoch;
+    const linked = linkSignals(reqSignal, opCtrl.signal);
     try {
-      return await fn();
+      return await fn(linked.signal, myDisableEpoch);
     } finally {
+      linked.dispose();
+      if (activeOpCtrl === opCtrl) activeOpCtrl = null;
       inFlight = false;
     }
   };
 
+  const assertStillAllowed = (opSignal: AbortSignal, myDisableEpoch: number): void => {
+    if (opSignal.aborted || disableEpoch !== myDisableEpoch) {
+      throw new AtomError("meaning.busy", "operation cancelled or disabled");
+    }
+  };
+
+  const clearStartupTimer = () => {
+    if (startupTimer !== null) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
+  };
+
+  const scheduleStartupRetry = () => {
+    if (stopped || at.startSetting === null || startupTimer !== null) return;
+    const t = now();
+    if (startupFirstFailAt === null) startupFirstFailAt = t;
+    const elapsed = t - startupFirstFailAt;
+    const delay =
+      elapsed >= START_RETRY_LONG_AFTER_MS && at.startRetryBaseMs === undefined
+        ? START_RETRY_LONG_MS
+        : Math.min(START_RETRY_MAX_MS, startRetryBaseMs * Math.pow(2, Math.min(startupAttempts, 6)));
+    startupAttempts++;
+    const timer = setTimeout(() => {
+      startupTimer = null;
+      void ensureStartSettingModel().catch(() => {});
+    }, delay);
+    if (typeof timer.unref === "function") timer.unref();
+    startupTimer = timer;
+  };
+
+  const startSettingMatchesStored = (s: MeaningStartSetting, stored: StoredMeaningEndpoint | null): boolean => {
+    if (stored === null) return false;
+    const leavesMachine = startSettingLeavesMachine(s.url);
+    return (
+      stored.kind === "typed" &&
+      stored.protocol === s.protocol &&
+      stored.url === s.url &&
+      stored.model === s.model &&
+      stored.leaves_machine === leavesMachine
+    );
+  };
+
   const ensureStartSettingModel = async (): Promise<void> => {
-    if (at.startSetting === null || stopped) return;
-    const meta = await at.kernel.vecMeta();
-    if (meta.model !== null) return;
+    if (at.startSetting === null || stopped || startupInFlight) return;
+    startupInFlight = true;
+    clearStartupTimer();
+    const s = at.startSetting;
+    const leavesMachine = startSettingLeavesMachine(s.url);
     const ctrl = new AbortController();
     startupCtrl = ctrl;
     try {
-      const cfg = buildStartSettingConfig(at.startSetting);
+      const snap = await at.kernel.reading(async tx => ({
+        meta: await tx.vecMeta(),
+        cfg: await tx.vecMeaningConfig(),
+      }));
+      const stored = parseStoredEndpoint(snap.cfg.endpoint);
+      if (snap.meta.model !== null && startSettingMatchesStored(s, stored)) {
+        startupAttempts = 0;
+        startupFirstFailAt = null;
+        return;
+      }
+      const cfg = buildStartSettingConfig(s);
       const built = await buildVecModelState(cfg.endpoint, ctrl.signal);
-      if (!built.ok || stopped || ctrl.signal.aborted) {
-        if (!built.ok && built.error.kind !== "aborted") {
+      if (stopped || ctrl.signal.aborted) return;
+      if (!built.ok) {
+        if (built.error.kind !== "aborted") {
           at.log.info(`meaning start setting probe failed (${built.error.kind}${built.error.status ? ` ${built.error.status}` : ""})`);
+          scheduleStartupRetry();
         }
         return;
       }
-      await at.kernel.vecSetModel(built.modelState, {
+      const atIso = new Date(now()).toISOString();
+      const startStored: StoredMeaningEndpoint = {
+        kind: "typed",
+        protocol: s.protocol,
+        url: s.url,
+        model: s.model,
+        leaves_machine: built.leavesMachine || leavesMachine,
+        is_local_other: !built.leavesMachine && !leavesMachine && s.protocol !== "ollama",
+        outside_notice_epoch: startSettingNoticeEpoch(s),
+        vault_secret_name: null,
+        api_key_origin: null,
+        key_fingerprint: myKeyFp,
+        updated_by: "start_settings",
+        updated_at: atIso,
+      };
+      const committed = await at.kernel.vecSetModel(built.modelState, {
+        endpoint: JSON.stringify(startStored),
+        expectedGen: snap.meta.gen,
         auditEntry: {
-          at: new Date(now()).toISOString(),
+          at: atIso,
           by: "start_settings",
           action: "start_setting_enable",
+          protocol: s.protocol,
+          display_url: sanitizeDisplayUrl(s.url),
           model: built.modelState.model_id,
-          leaves_machine: built.leavesMachine,
+          leaves_machine: startStored.leaves_machine,
         },
       });
-      activeConfig = { ...cfg, leavesMachine: built.leavesMachine };
+      activeConfig = { ...cfg, leavesMachine: startStored.leaves_machine };
+      lastLoadedGen = committed.gen;
+      startupAttempts = 0;
+      startupFirstFailAt = null;
       at.vec.notifyModelChanged(built.modelState);
+    } catch (err) {
+      if (!stopped && !ctrl.signal.aborted) {
+        at.log.info(`meaning start setting retry scheduled (${err instanceof Error ? err.name : "error"})`);
+        scheduleStartupRetry();
+      }
     } finally {
       if (startupCtrl === ctrl) startupCtrl = null;
+      startupInFlight = false;
     }
   };
 
@@ -462,7 +620,7 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     }));
     const pub = await at.vec.publicStatus();
     const epoch = currentNoticeEpoch();
-    const noticePending = pub.disclosure === "outside" && epoch > 0 && seenEpoch < epoch;
+    const noticePending = pub.disclosure === "outside" && epoch > 0 && seenEpoch !== epoch;
     if (!isAdmin) {
       return answer({
         enabled: pub.enabled,
@@ -510,17 +668,23 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     const checked: Array<{ name: string; size_bytes: number | null; remote: boolean; known_embedding: boolean }> = [];
     for (const m of sorted.slice(0, PROBE_SHOW_LIMIT)) {
       if (req.signal.aborted) break;
-      const remote = m.remote
-        ? true
-        : await checkOllamaModelLocal({ url: localUrl, model: m.name, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal }).then(
-            show => !show.ok || show.remote,
-          );
+      // Filter out models that explicitly advertise capabilities without `"embedding"` (chat/vision/etc.).
+      if (!supportsEmbeddingCapability(m.capabilities)) continue;
+      let remote = m.remote;
+      if (!remote) {
+        const show = await checkOllamaModelLocal({ url: localUrl, model: m.name, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
+        if (show.ok && !supportsEmbeddingCapability(show.capabilities)) continue;
+        remote = !show.ok || show.remote;
+      }
       checked.push({
         name: m.name,
         size_bytes: m.sizeBytes,
         remote,
         known_embedding: m.name === RECOMMENDED_OLLAMA_MODEL || isKnownEmbeddingModel(m.name),
       });
+    }
+    if (checked.length === 0) {
+      return answer({ status: "no_model", recommended: RECOMMENDED_OLLAMA_MODEL, approx_mb: RECOMMENDED_OLLAMA_APPROX_MB });
     }
     return answer({
       status: "ready",
@@ -536,54 +700,68 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     proof: (req: Request, user: Id, body: JsonObject) => Promise<void>,
   ) => Handler = (askerOf, guard, proof) => async req => {
     const asker = await requireAdminSession(req, askerOf, guard);
-    if (at.startSetting !== null) throw new AtomError("meaning.locked");
     const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     const action = body.action;
 
+    // SM11: Check again (retry) is allowed even under start settings — it changes no config.
     if (action === "retry") {
       onlyKeys(body, ["action"]);
       at.vec.retryNow();
+      if (at.startSetting !== null) {
+        clearStartupTimer();
+        void ensureStartSettingModel().catch(() => {});
+      }
       return answer({ ok: true, status: await at.vec.adminStatus(now()) });
     }
 
+    if (at.startSetting !== null) throw new AtomError("meaning.locked");
+
+    // SM11, SM12: Turning off always wins — abort any in-flight enable/rebuild immediately.
     if (action === "disable") {
       onlyKeys(body, ["action"]);
-      return await runExclusive(async () => {
-        const atIso = new Date(now()).toISOString();
-        const prevOutside = await isOutsideActive();
-        const committed = await writingAs(at.kernel, asker, async tx => {
-          await stillStands(tx, asker);
-          if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
-          return await tx.vecSetModel(null, {
-            endpoint: null,
-            auditEntry: { at: atIso, by: asker.user, action: "disable", leaves_machine: prevOutside },
-          });
+      disableEpoch++;
+      activeOpCtrl?.abort();
+      const atIso = new Date(now()).toISOString();
+      const prevOutside = await isOutsideActive();
+      const committed = await writingAs(at.kernel, asker, async tx => {
+        await stillStands(tx, asker);
+        if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
+        return await tx.vecSetModel(null, {
+          endpoint: null,
+          auditEntry: { at: atIso, by: asker.user, action: "disable", leaves_machine: prevOutside },
         });
-        activeConfig = null;
-        activeStored = null;
-        lastLoadedGen = committed.gen;
-        at.vec.notifyModelChanged(null);
-        // SM12: remove all sealed meaning API keys from Vault after the atomic commit.
-        await writingAs(at.kernel, asker, tx => sweepMeaningVaultKeys(tx, null));
-        at.log.info(`meaning: disabled by=${asker.user}`);
-        return answer({ ok: true, enabled: false, disclosure: "off", status: await at.vec.adminStatus(now()) });
       });
+      activeConfig = null;
+      activeStored = null;
+      lastLoadedGen = committed.gen;
+      at.vec.notifyModelChanged(null);
+      // SM12: sweep all sealed meaning API keys from Vault after commit (non-fatal if sweep fails).
+      await sweepVaultBestEffort(asker, null);
+      at.log.info(`meaning: disabled by=${asker.user}`);
+      return answer({ ok: true, enabled: false, disclosure: "off", status: await at.vec.adminStatus(now()) });
     }
 
     if (action === "enable_local_ollama") {
       onlyKeys(body, ["action", "model"]);
       const model = validateModelName(body.model);
-      return await runExclusive(async () => {
+      return await runExclusive(req.signal, async (opSignal, myDisableEpoch) => {
+        const startGen = (await at.kernel.vecMeta()).gen;
         // SM11: validate live against literal 127.0.0.1 /api/tags and /api/show (fail closed!).
-        const tags = await listOllamaLocalModels({ url: localUrl, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
+        const tags = await listOllamaLocalModels({ url: localUrl, timeoutMs: PROBE_TIMEOUT_MS, signal: opSignal });
         if (!tags.ok) failUnavailable(tags.error);
         const tag = tags.models.find(m => m.name === model);
         if (!tag) {
           throw new AtomError("input.invalid", "model: not installed in local Ollama");
         }
+        if (!supportsEmbeddingCapability(tag.capabilities)) {
+          throw new AtomError("input.invalid", "model: does not support embeddings");
+        }
         if (tag.remote) throw new AtomError("meaning.needs_consent");
-        const show = await checkOllamaModelLocal({ url: localUrl, model, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
+        const show = await checkOllamaModelLocal({ url: localUrl, model, timeoutMs: PROBE_TIMEOUT_MS, signal: opSignal });
         if (!show.ok) failUnavailable(show.error);
+        if (!supportsEmbeddingCapability(show.capabilities)) {
+          throw new AtomError("input.invalid", "model: does not support embeddings");
+        }
         if (show.remote) throw new AtomError("meaning.needs_consent");
 
         const endpoint: EmbedderEndpoint = {
@@ -593,8 +771,9 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           allowPrivateHttp: false,
           allowRemoteHttps: false,
         };
-        const built = await buildVecModelState(endpoint, req.signal);
+        const built = await buildVecModelState(endpoint, opSignal);
         if (!built.ok) throw safeModelErrorMessage("meaning.unavailable", built.error);
+        assertStillAllowed(opSignal, myDisableEpoch);
 
         const atIso = new Date(now()).toISOString();
         const stored: StoredMeaningEndpoint = {
@@ -615,8 +794,10 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         const committed = await writingAs(at.kernel, asker, async tx => {
           await stillStands(tx, asker);
           if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
+          assertStillAllowed(opSignal, myDisableEpoch);
           return await tx.vecSetModel(built.modelState, {
             endpoint: JSON.stringify(stored),
+            expectedGen: startGen,
             auditEntry: {
               at: atIso,
               by: asker.user,
@@ -638,8 +819,8 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           endpoint,
         };
         at.vec.notifyModelChanged(built.modelState);
-        // Clean up any prior outside Vault key after atomic commit.
-        await writingAs(at.kernel, asker, tx => sweepMeaningVaultKeys(tx, null));
+        // Clean up any prior outside Vault key after atomic commit (non-fatal).
+        await sweepVaultBestEffort(asker, null);
         at.log.info(`meaning: enabled local_ollama model=${model} calibrated=${built.modelState.calibrated} by=${asker.user}`);
         return answer({ ok: true, enabled: true, disclosure: "local_ollama", calibrated: built.modelState.calibrated, status: await at.vec.adminStatus(now()) });
       });
@@ -669,12 +850,13 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
       if (!stillAdmin) throw new AtomError("permission.denied", "system.edit");
       if (at.startSetting !== null) throw new AtomError("meaning.locked");
 
-      return await runExclusive(async () => {
+      return await runExclusive(req.signal, async (opSignal, myDisableEpoch) => {
+        const startGen = (await at.kernel.vecMeta()).gen;
         // Resolve & validate target BEFORE sending any key or calibration text (refuses private plain HTTP & metadata!).
         const preTarget = await resolveTargets(
           { protocol, url, model, allowPrivateHttp: false, allowRemoteHttps: true },
           Date.now() + PROBE_TIMEOUT_MS,
-          req.signal,
+          opSignal,
         );
         if (!preTarget.ok) throw safeModelErrorMessage("meaning.unavailable", preTarget.error);
         const target = preTarget.targets[0]!;
@@ -682,7 +864,7 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         let leavesMachine = target.leavesMachine;
         if (!target.leavesMachine && target.addressClass === "loopback") {
           if (protocol === "ollama") {
-            const show = await checkOllamaModelLocal({ url, model, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
+            const show = await checkOllamaModelLocal({ url, model, timeoutMs: PROBE_TIMEOUT_MS, signal: opSignal });
             if (!show.ok) failUnavailable(show.error);
             if (show.remote) leavesMachine = true;
           } else {
@@ -706,9 +888,11 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           allowPrivateHttp: false,
           allowRemoteHttps: leavesMachine,
         };
-        const built = await buildVecModelState(endpoint, req.signal);
+        const built = await buildVecModelState(endpoint, opSignal);
         if (!built.ok) throw safeModelErrorMessage("meaning.unavailable", built.error);
         if (built.leavesMachine) leavesMachine = true;
+        // Abort check right BEFORE any Vault write or commit so Cancel/disable never writes secrets or state.
+        assertStillAllowed(opSignal, myDisableEpoch);
 
         // Write any new Vault secret BEFORE the atomic config tx; a crash before commit leaves at most
         // one unused sealed secret that the next change or disable sweeps automatically.
@@ -724,10 +908,13 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           activeStored.protocol === protocol &&
           activeStored.url === url &&
           activeStored.model === model;
+        const tsEpoch = Math.floor(now());
         const nextEpoch = leavesMachine
           ? sameOutsideTarget
             ? prevEpoch
-            : Math.max(prevEpoch + 1, Math.floor(now()))
+            : tsEpoch !== prevEpoch
+              ? tsEpoch
+              : prevEpoch + 1
           : prevEpoch;
         const atIso = new Date(now()).toISOString();
         const stored: StoredMeaningEndpoint = {
@@ -745,11 +932,14 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           updated_at: atIso,
         };
 
+        assertStillAllowed(opSignal, myDisableEpoch);
         const committed = await writingAs(at.kernel, asker, async tx => {
           await stillStands(tx, asker);
           if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
+          assertStillAllowed(opSignal, myDisableEpoch);
           return await tx.vecSetModel(built.modelState, {
             endpoint: JSON.stringify(stored),
+            expectedGen: startGen,
             auditEntry: {
               at: atIso,
               by: asker.user,
@@ -774,8 +964,8 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           endpoint,
         };
         at.vec.notifyModelChanged(built.modelState);
-        // Sweep any previous/orphan Vault secrets (never keeping a key from an old origin or replaced write).
-        await writingAs(at.kernel, asker, tx => sweepMeaningVaultKeys(tx, vaultSecretName));
+        // Sweep any previous/orphan Vault secrets (non-fatal if sweep fails).
+        await sweepVaultBestEffort(asker, vaultSecretName);
         const disclosure = leavesMachine ? "outside" : stored.is_local_other ? "local_other" : "local_ollama";
         at.log.info(
           `meaning: enabled typed protocol=${protocol} model=${model} leaves_machine=${leavesMachine} calibrated=${built.modelState.calibrated} by=${asker.user}`,
@@ -792,7 +982,9 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
 
     if (action === "rebuild") {
       onlyKeys(body, ["action"]);
-      return await runExclusive(async () => {
+      return await runExclusive(req.signal, async (opSignal, myDisableEpoch) => {
+        const startGen = (await at.kernel.vecMeta()).gen;
+        if (lastLoadedGen !== startGen) await refreshFromStore();
         if (activeConfig === null || activeStored === null) {
           throw new AtomError("input.invalid", "no model is configured");
         }
@@ -804,18 +996,21 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
             url: activeConfig.endpoint.url,
             model: activeConfig.endpoint.model,
             timeoutMs: PROBE_TIMEOUT_MS,
-            signal: req.signal,
+            signal: opSignal,
           });
           if (!show.ok) failUnavailable(show.error);
           if (show.remote) throw new AtomError("meaning.needs_consent");
         }
-        const built = await buildVecModelState(activeConfig.endpoint, req.signal);
+        const built = await buildVecModelState(activeConfig.endpoint, opSignal);
         if (!built.ok) throw safeModelErrorMessage("meaning.unavailable", built.error);
+        assertStillAllowed(opSignal, myDisableEpoch);
         const atIso = new Date(now()).toISOString();
         const committed = await writingAs(at.kernel, asker, async tx => {
           await stillStands(tx, asker);
           if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
+          assertStillAllowed(opSignal, myDisableEpoch);
           return await tx.vecSetModel(built.modelState, {
+            expectedGen: startGen,
             auditEntry: {
               at: atIso,
               by: asker.user,
@@ -859,12 +1054,16 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     },
     stop() {
       stopped = true;
+      clearStartupTimer();
       startupCtrl?.abort();
       startupCtrl = null;
+      activeOpCtrl?.abort();
+      activeOpCtrl = null;
     },
     resolveEndpoint() {
       return activeConfig;
     },
+    ensureEndpointForGen,
     routes(deps) {
       return {
         "/api/v1/system/meaning": {

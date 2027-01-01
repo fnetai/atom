@@ -95,6 +95,8 @@ export type ProbeCheckResult =
 export interface VecFillerOptions {
   readonly kernel: Kernel;
   readonly endpoint: EmbedderEndpoint | (() => EmbedderEndpoint | null);
+  /** Optional gen-pinned endpoint resolver used before probing/sending so replicas never keep an old address. */
+  readonly ensureEndpoint?: (gen: number) => Promise<EmbedderEndpoint | null>;
   readonly sync?: VecSync;
   readonly queue?: FairEmbedQueue;
   readonly quietMs?: number;
@@ -424,6 +426,7 @@ export class VecFiller {
 
   readonly #noteRestMsOverride: number | undefined;
   readonly #endpoint: () => EmbedderEndpoint | null;
+  readonly #ensureEndpoint: ((gen: number) => Promise<EmbedderEndpoint | null>) | undefined;
   readonly #now: () => number;
   readonly #random: () => number;
   readonly #onStatusChange?: (status: VecFillerStatus) => void;
@@ -492,6 +495,7 @@ export class VecFiller {
     this.kernel = options.kernel;
     const ep = options.endpoint;
     this.#endpoint = typeof ep === "function" ? ep : () => ep;
+    this.#ensureEndpoint = options.ensureEndpoint;
     this.sync = options.sync ?? new VecSync({ kernel: options.kernel, now: options.now });
     this.queue = options.queue ?? new FairEmbedQueue({ now: options.now });
     this.quietMs = Math.max(0, Math.floor(options.quietMs ?? VEC_QUIET_MS));
@@ -1103,7 +1107,8 @@ export class VecFiller {
       return "stop";
     }
 
-    const baseEndpoint = this.#endpoint();
+    const baseEndpoint = this.#ensureEndpoint !== undefined ? await this.#ensureEndpoint(meta.gen) : this.#endpoint();
+    if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
     if (baseEndpoint === null) {
       this.#lastErrorKind = "invalid_endpoint";
       this.#lastErrorStatus = null;

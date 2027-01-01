@@ -260,6 +260,13 @@ describe.skipIf(chrome === null)("Settings › Search by meaning in Chrome (SM11
     await checkNoOverflow(p);
     await resize(p, 1280, 800, false, "light");
 
+    // Change… while on local Ollama opens ProbeSheet with current model selected and "Use another service…".
+    await clickButtonByText(p, "Change…", '[data-ld-detail="meaning"]');
+    expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Use Ollama on this computer") === true`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("Use another service…") === true`)).toBe(true);
+    await clickButtonByText(p, "Cancel", "dialog[open]");
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
     // Local Ollama Turn off is plain (no confirmation sheet).
     await clickButtonByText(p, "Turn off", '[data-ld-detail="meaning"]');
     expect(await p.until(`document.querySelector('[data-ld-detail="meaning"] .meaning-title')?.textContent?.includes("Search by meaning is off.") === true`)).toBe(true);
@@ -276,9 +283,10 @@ describe.skipIf(chrome === null)("Settings › Search by meaning in Chrome (SM11
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("No model found on this computer") === true`)).toBe(true);
     await clickButtonByText(p, "Use another service…", "dialog[open]");
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Use another service") === true`)).toBe(true);
-    // No consent checkbox (button itself is "Send and turn on").
+    // No consent checkbox (button itself is "Send and turn on") and includes way back to local Ollama.
     expect(await p.evaluate<number>(`document.querySelectorAll('dialog[open] input[type="checkbox"]').length`)).toBe(0);
     expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("Each signed-in person will be told once.") === true`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("Use Ollama on this computer…") === true`)).toBe(true);
 
     // 2. Test busy + Cancel abort with slow_embed mock on local Ollama protocol.
     let startedResolve!: () => void;

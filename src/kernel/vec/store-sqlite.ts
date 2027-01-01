@@ -2,7 +2,7 @@
 // extracted out of `src/kernel/kernel.ts` (matching `src/kernel/search/`).
 
 import type { Database } from "bun:sqlite";
-import type { Id, JsonObject } from "../../../contract/model";
+import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import { isAtOrUnder } from "../rules";
 import type { SearchPath } from "../text";
 import {
@@ -150,6 +150,9 @@ export function vecSetModelSqlite(
 ): { gen: number; seq: number } {
   const db = host.db;
   const prevGen = parseVecCounter(storeGet(db, VEC_STORE_KEYS.gen));
+  if (options?.expectedGen !== undefined && prevGen !== options.expectedGen) {
+    throw new AtomError("meaning.busy", "vec_gen changed during commit");
+  }
   const seq = parseVecCounter(storeGet(db, VEC_STORE_KEYS.seq));
   const nextGen = prevGen + 1;
   storeSet(db, VEC_STORE_KEYS.gen, String(nextGen));

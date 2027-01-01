@@ -12,6 +12,9 @@ export const VAULT_KIND = "text";
 
 /** VT1: a secret's name under `vault`. */
 export const SECRET_NAME = /^[a-z][a-z0-9_.-]{0,63}$/;
+/** VT1, SM11: prefix reserved for internal Search by meaning embedding keys (cannot be created, updated, bound, deleted, or revealed via Vault routes). */
+export const RESERVED_SECRET_PREFIX = "meaning.embed_key.";
+export const isReservedSecretName = (name: string): boolean => name.startsWith(RESERVED_SECRET_PREFIX);
 /** VT5, VT6: a secret name declared by a flow (`doc.secrets`, Flownet's form). */
 export const DECLARED_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 

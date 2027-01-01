@@ -2,7 +2,7 @@
 // extracted out of `src/kernel/postgres.ts` (matching `src/kernel/search/`).
 
 import type { TransactionSQL } from "bun";
-import type { Id, JsonObject } from "../../../contract/model";
+import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import { isAtOrUnder } from "../rules";
 import type { SearchPath } from "../text";
 import {
@@ -163,6 +163,9 @@ export async function vecSetModelPg(
   options?: VecSetModelOptions,
 ): Promise<{ gen: number; seq: number }> {
   const prevGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  if (options?.expectedGen !== undefined && prevGen !== options.expectedGen) {
+    throw new AtomError("meaning.busy", "vec_gen changed during commit");
+  }
   const seq = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.seq));
   const nextGen = prevGen + 1;
   await storeSet(pg, VEC_STORE_KEYS.gen, String(nextGen));
