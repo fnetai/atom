@@ -220,6 +220,7 @@ export async function runLinkDailySlice(
       const authors = await tx.textAuthorsByIds(distinctIds);
       const existingEdges = await tx.edgesFrom(distinctIds);
       const baseCtx = await loadEligibility(tx);
+      const mdTypes = new Set(await tx.markdownTypeNames());
 
       const atomById = new Map<Id, Atom>();
       for (const a of atoms) atomById.set(a.id, a);
@@ -279,8 +280,10 @@ export async function runLinkDailySlice(
         let sMap = parsedSupByFrom.get(atom.id);
         if (sMap === undefined) {
           sMap = new Map();
-          for (const s of extractSupersedesTargets(atom.doc)) {
-            sMap.set(s.key, { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" });
+          if (text !== null && mdTypes.has(atom.type)) {
+            for (const s of extractSupersedesTargets(atom.doc)) {
+              sMap.set(s.key, { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" });
+            }
           }
           parsedSupByFrom.set(atom.id, sMap);
         }
@@ -384,6 +387,7 @@ export async function runLinkDailySlice(
           return true;
         };
 
+        const resolvedPendingKeys = new Set<string>();
         if (nameEntries.length > 0) {
           const resolved = await resolveNameLinksBatch(tx, nameEntries);
           for (let i = 0; i < nameEntries.length; i++) {
@@ -399,7 +403,10 @@ export async function runLinkDailySlice(
               insertEdges.push({ from_id: meta.atom.id, kind: "supersedes", anchor_key: meta.link.key, to_id: toId });
               added = true;
             }
-            if (added) deletePending.push({ from_id: meta.atom.id, key: meta.link.key });
+            if (added) {
+              deletePending.push({ from_id: meta.atom.id, key: meta.link.key });
+              resolvedPendingKeys.add(`${meta.atom.id}\0${meta.link.key}`);
+            }
           }
         }
 
@@ -418,13 +425,30 @@ export async function runLinkDailySlice(
               insertEdges.push({ from_id: job.atom.id, kind: "supersedes", anchor_key: k, to_id: toId });
               added = true;
             }
-            if (added) deletePending.push({ from_id: job.atom.id, key: k });
+            if (added) {
+              deletePending.push({ from_id: job.atom.id, key: k });
+              resolvedPendingKeys.add(`${job.atom.id}\0${k}`);
+            }
           }
         }
+        const dropped = Math.max(0, deletePending.length - resolvedPendingKeys.size);
+        await tx.applyBulkEdgeOps({ insertEdges, deletePending });
+        if (opts.onlyRow === undefined) {
+          await tx.setLinkSweepState({ dailyCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey) });
+        }
+        return {
+          status: done ? ("done" as const) : ("slice" as const),
+          scanned,
+          skippedUnmatched,
+          examined: allSelected.length,
+          resolved: insertEdges.length,
+          dropped,
+          elapsedMs: performance.now() - t0,
+        };
       }
     }
 
-    const dropped = deletePending.length - insertEdges.length;
+    const dropped = deletePending.length;
     await tx.applyBulkEdgeOps({ insertEdges, deletePending });
     if (opts.onlyRow === undefined) {
       await tx.setLinkSweepState({ dailyCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey) });

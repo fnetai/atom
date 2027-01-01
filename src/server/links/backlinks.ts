@@ -31,8 +31,8 @@ export interface BacklinksOutcome {
 }
 
 /**
- * GR4: reads incoming edges of `targetId` via `openIncomingStreams`, deduplicating `from_id`
- * (`'link'` > `'ref'` > `'trigger'`), collecting up to `linkBounds.visibleMax` visible distinct
+ * GR4, GR9, GR10: reads incoming edges of `targetId` via `openIncomingStreams`, deduplicating `from_id`
+ * (`'link'` > `'quote'` > `'supersedes'` > `'ref'` > `'trigger'`), collecting up to `linkBounds.visibleMax` visible distinct
  * `from_id`s doc-free, sorting newest-first (`updated_at DESC, id ASC`), and slicing to `limit`.
  */
 export async function readBacklinks(

@@ -134,6 +134,7 @@ export async function runLinkSweepSlice(
     const existingAllEdges = await tx.edgesFrom(batchIds);
     const existingAllPending = await tx.pendingLinksFrom(batchIds);
     const baseCtx = await loadEligibility(tx);
+    const mdTypes = new Set(await tx.markdownTypeNames());
 
     const edgesByFrom = new Map<Id, EdgeRow[]>();
     const pendingByFrom = new Map<Id, Set<string>>();
@@ -203,11 +204,12 @@ export async function runLinkSweepSlice(
       const text = typeof atom.doc.text === "string" ? atom.doc.text : null;
       const auth = authors.get(atom.id);
       // Security invariant #1: strict SQL/JS `=== null` (NEVER falsy `!text_by`, so system `""` cannot be laundered).
+      // Textless notes never fall back to `updated_by` for link/supersedes resolution.
       const isNullAuthor = auth !== undefined && auth.text_by === null;
       const needsBackfill = text !== null && isNullAuthor;
       let effectiveBy: string | null = null;
       let effectiveVia: string | null = null;
-      if (auth !== undefined) {
+      if (auth !== undefined && text !== null) {
         if (isNullAuthor) {
           // Security invariants #2 & #3: copy `updated_via` verbatim with `updated_by`; null/empty becomes `("", null)`.
           effectiveBy = auth.updated_by !== null && auth.updated_by !== "" ? auth.updated_by : "";
@@ -249,12 +251,13 @@ export async function runLinkSweepSlice(
         }
       }
 
+      const isMd = mdTypes.has(atom.type);
       eligibleNotes.push({
         atom,
         text,
         parsed: text !== null ? extractLinks(text) : null,
-        parsedQuotes: text !== null && isMarkdownAtomType(atom.type) ? extractQuotedTitles(text) : null,
-        parsedSupersedes: extractSupersedesTargets(atom.doc),
+        parsedQuotes: text !== null && isMd ? extractQuotedTitles(text) : null,
+        parsedSupersedes: text !== null && isMd ? extractSupersedesTargets(atom.doc) : [],
         effectiveBy,
         effectiveVia,
         needsBackfill,
@@ -478,7 +481,9 @@ export async function runLinkSweepSlice(
             desiredPending.add(key);
           }
         } else if (kind === "supersedes") {
-          if (toId !== null && toId !== note.atom.id && desiredSup.size < SUPERSEDES_MAX_PER_ATOM) {
+          if (toId === note.atom.id) {
+            // GR10: self-naming is ignored and must not be queued as pending.
+          } else if (toId !== null && desiredSup.size < SUPERSEDES_MAX_PER_ATOM) {
             desiredSup.set(key, toId);
           } else {
             desiredPending.add(key);

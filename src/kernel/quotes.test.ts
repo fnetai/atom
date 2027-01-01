@@ -40,17 +40,21 @@ describe("GR9 extractQuotedTitles", () => {
     ]);
   });
 
-  test("rejects multiline spans, slashes, <3 code points, and duplicates (Turkish folding)", () => {
+  test("rejects multiline spans, slashes, <3 code points, duplicates, and keeps paired quotes past unmatched other style", () => {
     const md = [
       '"Line one',
       'line two"',
       'Short "ab" and "  x  " and slash "dir/Note" are dropped.',
       'Same "İstanbul Planı" and "istanbul plani" deduplicate.',
       'Kept "  İzmir  " (5 cp after trim).',
+      'A 5" bolt and \u201cTarget Plan\u201d.',
+      '\u201cUnclosed and "Other Plan".',
     ].join("\n");
     expect(extractQuotedTitles(md)).toEqual([
       { key: "istanbul plani", target: "İstanbul Planı" },
       { key: "izmir", target: "İzmir" },
+      { key: "target plan", target: "Target Plan" },
+      { key: "other plan", target: "Other Plan" },
     ]);
   });
 

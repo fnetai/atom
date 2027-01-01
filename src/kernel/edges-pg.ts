@@ -2,65 +2,119 @@
 
 import type { TransactionSQL } from "bun";
 import type { Id } from "../../contract/model";
-import { isUniqueAnchorEdgeKind, type EdgeKind, type SupersedesGraph } from "./edges";
+import {
+  dedupeUniqueAnchorInsertRows,
+  isUniqueAnchorEdgeKind,
+  type EdgeKind,
+  type SupersedesIncomingBatch,
+} from "./edges";
 
 /**
- * GR10/SM16: reads bounded incoming `'supersedes'` edges (via `atom_edge_ix_to`, capped per target
- * and total) and outgoing `'supersedes'` edges (for mutual 2-cycle detection) for one page of targets.
+ * GR10/SM16: reads deduplicated incoming `'supersedes'` candidates round-robin across `targetIds`
+ * over `atom_edge_ix_to` (`GROUP BY to_id, from_id`), returning any target whose rows hit
+ * `capPerTarget` or the `capTotal` cutoff in `truncatedTargets` so callers continue paging cleanly.
  */
-export async function supersedesGraphForPg(
+export async function supersedesIncomingBatchPg(
   pg: TransactionSQL,
   targetIds: readonly Id[],
-  capPerTarget = 200,
+  capPerTarget = 64,
   capTotal = 2_000,
-): Promise<SupersedesGraph> {
-  const incoming = new Map<Id, Id[]>();
-  const outgoing = new Map<Id, Set<Id>>();
-  if (targetIds.length === 0 || capPerTarget <= 0 || capTotal <= 0) {
-    return { incoming, outgoing };
+): Promise<SupersedesIncomingBatch> {
+  const byTarget = new Map<Id, Id[]>();
+  const truncatedTargets = new Set<Id>();
+  if (
+    targetIds.length === 0 ||
+    !Number.isFinite(capPerTarget) ||
+    !Number.isFinite(capTotal) ||
+    capPerTarget <= 0 ||
+    capTotal <= 0
+  ) {
+    return { byTarget, truncatedTargets };
   }
   const unique = [...new Set(targetIds)];
   const arr = pg.array(unique, "TEXT");
   const safePerTarget = Math.floor(capPerTarget);
   const safeTotal = Math.floor(capTotal);
 
-  const inRows = await pg<{ to_id: Id; from_id: Id }[]>`
-    SELECT to_id, from_id FROM (
+  const rows = await pg<{ to_id: Id; from_id: Id; rn: number }[]>`
+    SELECT to_id, from_id, rn::int AS rn FROM (
       SELECT to_id, from_id,
              row_number() OVER (PARTITION BY to_id ORDER BY from_id COLLATE "C" ASC) AS rn
-      FROM atom_edge
-      WHERE kind = 'supersedes' AND to_id = ANY(${arr})
-    ) s
-    WHERE rn <= ${safePerTarget}
-    ORDER BY to_id COLLATE "C" ASC, from_id COLLATE "C" ASC
-    LIMIT ${safeTotal}
+      FROM (
+        SELECT to_id, from_id
+        FROM atom_edge
+        WHERE kind = 'supersedes' AND to_id = ANY(${arr})
+        GROUP BY to_id, from_id
+      ) dedup
+    ) ranked
+    WHERE rn <= ${safePerTarget + 1}
+    ORDER BY rn ASC, to_id COLLATE "C" ASC, from_id COLLATE "C" ASC
+    LIMIT ${safeTotal + 1}
   `;
-  for (const r of inRows) {
-    let list = incoming.get(r.to_id);
+
+  const hitGlobal = rows.length > safeTotal;
+  const slice = hitGlobal ? rows.slice(0, safeTotal) : rows;
+  const cutoffRn = hitGlobal ? rows[safeTotal]!.rn : Infinity;
+
+  for (const r of slice) {
+    if (r.rn > safePerTarget) {
+      truncatedTargets.add(r.to_id);
+      continue;
+    }
+    let list = byTarget.get(r.to_id);
     if (list === undefined) {
       list = [];
-      incoming.set(r.to_id, list);
+      byTarget.set(r.to_id, list);
     }
     list.push(r.from_id);
-  }
-
-  if (incoming.size > 0) {
-    const outRows = await pg<{ from_id: Id; to_id: Id }[]>`
-      SELECT from_id, to_id FROM atom_edge
-      WHERE kind = 'supersedes' AND from_id = ANY(${arr})
-      LIMIT ${safeTotal}
-    `;
-    for (const r of outRows) {
-      let set = outgoing.get(r.from_id);
-      if (set === undefined) {
-        set = new Set();
-        outgoing.set(r.from_id, set);
-      }
-      set.add(r.to_id);
+    if (hitGlobal && r.rn >= cutoffRn - 1) {
+      truncatedTargets.add(r.to_id);
     }
   }
+  if (hitGlobal && rows[safeTotal]!.rn <= safePerTarget) {
+    truncatedTargets.add(rows[safeTotal]!.to_id);
+  }
+  return { byTarget, truncatedTargets };
+}
 
-  return { incoming, outgoing };
+/**
+ * GR10/SM16: exact outgoing `'supersedes'` pairs restricted strictly to `(fromIds x toIds)` with no
+ * arbitrary `LIMIT`, used to detect mutual 2-cycles (`A <-> B`) deterministically.
+ */
+export async function supersedesOutgoingPairsPg(
+  pg: TransactionSQL,
+  fromIds: readonly Id[],
+  toIds: readonly Id[],
+): Promise<Set<string>> {
+  const pairs = new Set<string>();
+  if (fromIds.length === 0 || toIds.length === 0) return pairs;
+  const rows = await pg<{ from_id: Id; to_id: Id }[]>`
+    SELECT DISTINCT from_id, to_id
+    FROM atom_edge
+    WHERE kind = 'supersedes'
+      AND from_id = ANY(${pg.array([...new Set(fromIds)], "TEXT")})
+      AND to_id = ANY(${pg.array([...new Set(toIds)], "TEXT")})
+    ORDER BY from_id COLLATE "C" ASC, to_id COLLATE "C" ASC
+  `;
+  for (const r of rows) pairs.add(`${r.from_id}\0${r.to_id}`);
+  return pairs;
+}
+
+/** Keeps the last row per unique-anchor `(from_id, kind, anchor_key)` before PG `UNNEST` insert. */
+export function prepareEdgeInsertsForAtomPg<T extends { kind: EdgeKind; anchor_key: string }>(
+  fromId: Id,
+  edges: readonly T[],
+): T[] {
+  if (edges.length <= 1) return [...edges];
+  const tagged = edges.map(e => ({ ...e, from_id: fromId }));
+  return dedupeUniqueAnchorInsertRows(tagged).map(({ from_id: _drop, ...rest }) => rest as unknown as T);
+}
+
+/** Keeps the last row per unique-anchor `(from_id, kind, anchor_key)` before bulk PG `UNNEST` insert. */
+export function prepareEdgeInsertsBulkPg<T extends { from_id: Id; kind: EdgeKind; anchor_key: string }>(
+  edges: readonly T[],
+): T[] {
+  return dedupeUniqueAnchorInsertRows(edges);
 }
 
 /** Drops existing rows colliding on `(from_id, kind, anchor_key)` for unique-anchor kinds before insert. */
@@ -77,7 +131,9 @@ export async function dropUniqueAnchorEdgesForAtomPg(
       ${pg.array(uniqueRows.map(x => x.kind), "TEXT")}::text[],
       ${pg.array(uniqueRows.map(x => x.anchor_key), "TEXT")}::text[]
     ) AS d(kind, anchor_key)
-    WHERE e.from_id = ${fromId} AND e.kind = d.kind AND e.anchor_key = d.anchor_key
+    WHERE e.from_id = ${fromId}
+      AND e.kind = (d.kind COLLATE "C")
+      AND e.anchor_key = (d.anchor_key COLLATE "C")
   `;
 }
 
@@ -95,6 +151,8 @@ export async function dropUniqueAnchorEdgesBulkPg(
       ${pg.array(uniqueRows.map(x => x.kind), "TEXT")}::text[],
       ${pg.array(uniqueRows.map(x => x.anchor_key), "TEXT")}::text[]
     ) AS d(from_id, kind, anchor_key)
-    WHERE e.from_id = d.from_id AND e.kind = d.kind AND e.anchor_key = d.anchor_key
+    WHERE e.from_id = (d.from_id COLLATE "C")
+      AND e.kind = (d.kind COLLATE "C")
+      AND e.anchor_key = (d.anchor_key COLLATE "C")
   `;
 }

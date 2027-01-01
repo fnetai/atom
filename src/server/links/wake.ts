@@ -95,6 +95,7 @@ export async function runLinkWakeSlice(
     const authors = await tx.textAuthorsByIds(batchIds);
     const existingEdges = await tx.edgesFrom(batchIds);
     const baseCtx = await loadEligibility(tx);
+    const mdTypes = new Set(await tx.markdownTypeNames());
 
     const atomById = new Map<Id, Atom>();
     for (const a of atoms) atomById.set(a.id, a);
@@ -129,7 +130,10 @@ export async function runLinkWakeSlice(
       }
       const text = typeof atom.doc.text === "string" ? atom.doc.text : null;
       const bodyLink = text !== null ? extractLinks(text).find(l => !l.isPath && l.key === cur.key) : undefined;
-      const supTarget = extractSupersedesTargets(atom.doc).find(s => !s.isPath && s.key === cur.key);
+      const supTarget =
+        text !== null && mdTypes.has(atom.type)
+          ? extractSupersedesTargets(atom.doc).find(s => !s.isPath && s.key === cur.key)
+          : undefined;
       const hasBodyLink = bodyLink !== undefined;
       const hasSup = supTarget !== undefined;
       if (!hasBodyLink && !hasSup) {
@@ -207,6 +211,7 @@ export async function runLinkWakeSlice(
         }
       }
 
+      let resolvedPendingCount = 0;
       if (entries.length > 0) {
         const resolved = await resolveNameLinksBatch(tx, entries);
         for (let i = 0; i < entries.length; i++) {
@@ -221,12 +226,26 @@ export async function runLinkWakeSlice(
             insertEdges.push({ from_id: fromId, kind: "supersedes", anchor_key: cur.key, to_id: toId });
           }
           deletePending.push({ from_id: fromId, key: cur.key });
+          resolvedPendingCount++;
         }
       }
+      const done = !hasMore;
+      const droppedCount = Math.max(0, deletePending.length - resolvedPendingCount);
+      await tx.applyBulkEdgeOps({ insertEdges, deletePending });
+      await tx.finishLinkWake(cur.key, lastExaminedId, done);
+
+      return {
+        key: cur.key,
+        examined: batchIds.length,
+        resolved: insertEdges.length,
+        dropped: droppedCount,
+        done,
+        elapsedMs: performance.now() - t0,
+      };
     }
 
     const done = !hasMore;
-    const droppedCount = deletePending.length - insertEdges.length;
+    const droppedCount = deletePending.length;
     await tx.applyBulkEdgeOps({ insertEdges, deletePending });
     await tx.finishLinkWake(cur.key, lastExaminedId, done);
 

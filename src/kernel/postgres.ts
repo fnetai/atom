@@ -51,12 +51,15 @@ import {
   type LinkCandidate,
   type LinkSweepState,
   type PendingLinkRow,
-  type SupersedesGraph,
+  type SupersedesIncomingBatch,
 } from "./edges";
 import {
   dropUniqueAnchorEdgesBulkPg,
   dropUniqueAnchorEdgesForAtomPg,
-  supersedesGraphForPg,
+  prepareEdgeInsertsBulkPg,
+  prepareEdgeInsertsForAtomPg,
+  supersedesIncomingBatchPg,
+  supersedesOutgoingPairsPg,
 } from "./edges-pg";
 import {
   delKeysOfName,
@@ -1768,8 +1771,12 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit));
   }
 
-  supersedesGraphFor(targetIds: readonly Id[], capPerTarget = 200, capTotal = 2_000): Promise<SupersedesGraph> {
-    return this.#readOp(undefined, pg => supersedesGraphForPg(pg, targetIds, capPerTarget, capTotal));
+  supersedesIncomingBatch(targetIds: readonly Id[], capPerTarget = 64, capTotal = 2_000): Promise<SupersedesIncomingBatch> {
+    return this.#readOp(undefined, pg => supersedesIncomingBatchPg(pg, targetIds, capPerTarget, capTotal));
+  }
+
+  supersedesOutgoingPairs(fromIds: readonly Id[], toIds: readonly Id[]): Promise<Set<string>> {
+    return this.#readOp(undefined, pg => supersedesOutgoingPairsPg(pg, fromIds, toIds));
   }
 
   tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>> {
@@ -3306,7 +3313,8 @@ export class PostgresKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
-      supersedesGraphFor: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, pg => supersedesGraphForPg(pg, targetIds, capPerTarget, capTotal)),
+      supersedesIncomingBatch: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, pg => supersedesIncomingBatchPg(pg, targetIds, capPerTarget, capTotal)),
+      supersedesOutgoingPairs: (fromIds, toIds) => this.#readOp(ctx, pg => supersedesOutgoingPairsPg(pg, fromIds, toIds)),
       tagsOfAtom: atomId => this.#readOp(ctx, pg => this.#tagsOfAtomPg(pg, atomId)),
       tagsOfAtoms: atomIds => this.#readOp(ctx, pg => this.#tagsOfAtomsPg(pg, atomIds)),
       tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, pg => this.#tagAtomIdsPagePg(pg, tagKey, afterAtomId, limit, afterSource)),
@@ -3420,7 +3428,8 @@ export class PostgresKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
-      supersedesGraphFor: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, pg => supersedesGraphForPg(pg, targetIds, capPerTarget, capTotal)),
+      supersedesIncomingBatch: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, pg => supersedesIncomingBatchPg(pg, targetIds, capPerTarget, capTotal)),
+      supersedesOutgoingPairs: (fromIds, toIds) => this.#readOp(ctx, pg => supersedesOutgoingPairsPg(pg, fromIds, toIds)),
       tagsOfAtom: atomId => this.#readOp(ctx, pg => this.#tagsOfAtomPg(pg, atomId)),
       tagsOfAtoms: atomIds => this.#readOp(ctx, pg => this.#tagsOfAtomsPg(pg, atomIds)),
       tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, pg => this.#tagAtomIdsPagePg(pg, tagKey, afterAtomId, limit, afterSource)),
@@ -3832,6 +3841,18 @@ export class PostgresKernel implements Kernel {
     };
     const renamed = updated.name !== row.name;
     const typeChanged = updated.type !== row.type;
+    if (
+      typeChanged &&
+      said !== null &&
+      said.text !== null &&
+      (await this.#isMarkdownTypePg(pg, updated.type)) &&
+      !(await this.#isMarkdownTypePg(pg, row.type))
+    ) {
+      // GR10: retyping into Markdown re-attributes `text_by`/`text_via` to the retyper so
+      // frontmatter `supersedes:` can never resolve under a previous non-Markdown author's rights.
+      updated.text_by = maker?.user ?? "";
+      updated.text_via = maker?.via ?? null;
+    }
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
@@ -5777,15 +5798,16 @@ export class PostgresKernel implements Kernel {
       `;
     }
     if (insE && insE.length > 0) {
-      await dropUniqueAnchorEdgesForAtomPg(pg, diff.fromId, insE);
+      const prepared = prepareEdgeInsertsForAtomPg(diff.fromId, insE);
+      await dropUniqueAnchorEdgesForAtomPg(pg, diff.fromId, prepared);
       await pg`
         INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight)
         SELECT ${diff.fromId}, kind, anchor_key, to_id, weight
         FROM UNNEST(
-          ${pg.array(insE.map(x => x.kind), "TEXT")}::text[],
-          ${pg.array(insE.map(x => x.anchor_key), "TEXT")}::text[],
-          ${pg.array(insE.map(x => x.to_id), "TEXT")}::text[],
-          ${pg.array(insE.map(x => x.weight ?? 1.0), "FLOAT8")}::double precision[]
+          ${pg.array(prepared.map(x => x.kind), "TEXT")}::text[],
+          ${pg.array(prepared.map(x => x.anchor_key), "TEXT")}::text[],
+          ${pg.array(prepared.map(x => x.to_id), "TEXT")}::text[],
+          ${pg.array(prepared.map(x => x.weight ?? 1.0), "FLOAT8")}::double precision[]
         ) AS t(kind, anchor_key, to_id, weight)
         ON CONFLICT DO NOTHING
       `;
@@ -5988,8 +6010,9 @@ export class PostgresKernel implements Kernel {
       }
     }
     if (insE && insE.length > 0) {
-      for (let i = 0; i < insE.length; i += 1000) {
-        const s = insE.slice(i, i + 1000);
+      const preparedAll = prepareEdgeInsertsBulkPg(insE);
+      for (let i = 0; i < preparedAll.length; i += 1000) {
+        const s = preparedAll.slice(i, i + 1000);
         await dropUniqueAnchorEdgesBulkPg(pg, s);
         await pg`
           INSERT INTO atom_edge (from_id, kind, anchor_key, to_id, weight)

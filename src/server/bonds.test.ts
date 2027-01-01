@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Atom, Id } from "../../contract/model";
 import { parsePostgresUrl } from "../kernel/pg-url";
+import { runLinkDailySlice } from "./links/daily";
 import { applySupersedesRanking } from "./links/superseded";
 import { runLinkSweepSlice } from "./links/sweep";
 import { start, type Started } from "./start";
@@ -351,6 +352,32 @@ async function runGr9QuotesSuite(storeUrl: string) {
     const delQuote = await rig.ask("DELETE", `/api/v1/atoms/${futureNote.id}`, { session: rig.alice });
     expect(delQuote.status).toBe(200);
     expect((await rig.kernel.pendingLinksFrom([mentions.id])).map(p => p.key)).not.toContain("future note");
+
+    // Non-Markdown atom ignores GR9 quoted titles.
+    const plainAtom = await rig.ask("POST", "/api/v1/atoms", {
+      session: rig.alice,
+      body: { parent_id: folder.id, doc: { name: "Plain.txt", type: "atom.file.text", text: '"Heating v1 Renamed"' } },
+    });
+    expect(plainAtom.status).toBe(201);
+    expect(await rig.kernel.edgesFrom([plainAtom.body.id], "quote")).toEqual([]);
+
+    // Edit-removal removes the quote edge cleanly.
+    const edited = await rig.ask("PATCH", `/api/v1/atoms/${mentions.id}`, {
+      session: rig.alice,
+      body: {
+        revision: mentions.revision,
+        doc: { name: mentions.doc.name, type: mentions.doc.type, text: "No quoted titles anymore." },
+      },
+    });
+    expect(edited.status).toBe(200);
+    expect(await rig.kernel.edgesFrom([mentions.id], "quote")).toEqual([]);
+
+    // `/related` exposes `"mentions"` / `"mentioned by"` for quote edges.
+    const freshMention = await rig.makeMd(rig.alice, folder.id, "Fresh Mention.md", 'Sees "Heating v1 Renamed".');
+    const relOut = await rig.ask("GET", `/api/v1/atoms/${freshMention.id}/related`, { session: rig.alice });
+    expect(relOut.body.related.some((r: any) => r.id === oldIdea.id && r.why === "mentions")).toBe(true);
+    const relIn = await rig.ask("GET", `/api/v1/atoms/${oldIdea.id}/related`, { session: rig.alice });
+    expect(relIn.body.related.some((r: any) => r.id === freshMention.id && r.why === "mentioned by")).toBe(true);
   } finally {
     await rig.close();
   }
@@ -479,13 +506,86 @@ async function runGr10Sm16Suite(storeUrl: string) {
     expect(oldPassage.superseded).toBe(true);
     expect(oldPassage.superseded_by).toEqual({ id: newSpec.id, name: "Modern Valve Guide.md" });
 
-    // `/search` and `/tags/notes` carry `superseded: true` sign only.
+    // `/search` and `/tags/notes` carry `superseded: true` sign only (no reorder).
     const sRes = await rig.ask("POST", "/api/v1/search", { session: rig.alice, body: { q: "Zircon Spec" } });
+    expect(sRes.body.atoms[0]?.id).toBe(oldSpec.id);
     expect(sRes.body.atoms.find((a: any) => a.id === oldSpec.id)?.superseded).toBe(true);
     const tRes = await rig.ask("GET", "/api/v1/tags/notes?tag=zircon", { session: rig.alice });
     expect(tRes.body.notes.find((n: any) => n.id === oldSpec.id)?.superseded).toBe(true);
 
-    // MCP `query` carries framed `superseded` + `superseded_by` and `atom_backlinks` accepts `kind=supersedes`.
+    // `/related` exposes `"takes the place of"` / `"replaced by"` and `beyond=true` excludes step-1 supersedes.
+    const relSupOut = await rig.ask("GET", `/api/v1/atoms/${newSpec.id}/related`, { session: rig.alice });
+    expect(relSupOut.body.related.some((r: any) => r.id === oldSpec.id && r.why === "takes the place of")).toBe(true);
+    const relSupIn = await rig.ask("GET", `/api/v1/atoms/${oldSpec.id}/related`, { session: rig.alice });
+    expect(relSupIn.body.related.some((r: any) => r.id === newSpec.id && r.why === "replaced by")).toBe(true);
+    const relSupBeyond = await rig.ask("GET", `/api/v1/atoms/${oldSpec.id}/related?beyond=true`, { session: rig.alice });
+    expect(relSupBeyond.body.related.some((r: any) => r.id === newSpec.id)).toBe(false);
+
+    // `GR10` target rename preserves the `supersedes` edge.
+    const renamedTarget = await rig.ask("PATCH", `/api/v1/atoms/${targetB.id}`, {
+      session: rig.alice,
+      body: { revision: targetB.revision, doc: { ...targetB.doc, name: "Pump draft renamed.md" } },
+    });
+    expect(renamedTarget.status).toBe(200);
+    expect((await rig.kernel.edgesFrom([newer.id], "supersedes")).some(e => e.to_id === targetB.id)).toBe(true);
+
+    // Leading `/` stays unresolved (`GR2`).
+    const absNote = await rig.makeMd(rig.alice, folder.id, "AbsRef.md", "Body.", { supersedes: "/Heating/Pump draft renamed.md" });
+    expect(await rig.kernel.edgesFrom([absNote.id], "supersedes")).toEqual([]);
+
+    // Copy carries over `supersedes` and `quote`, omitting unreadable external `quote` without pending.
+    const quoteTarget = await rig.makeMd(rig.alice, folder.id, "Copy Target.md", "Copy target.");
+    const copySrc = await rig.makeMd(rig.alice, folder.id, "Copy Src.md", 'Mentions "Copy Target".', {
+      supersedes: "[[Copy Target]]",
+    });
+    const copiedRes = await rig.ask("POST", `/api/v1/atoms/${copySrc.id}/copy`, {
+      session: rig.alice,
+      body: { parent_id: folder.id, name: "Copy Dst.md" },
+    });
+    expect(copiedRes.status).toBe(201);
+    const copiedEdges = await rig.kernel.edgesFrom([copiedRes.body.id]);
+    expect(copiedEdges.some(e => e.kind === "supersedes" && e.to_id === quoteTarget.id)).toBe(true);
+    expect(copiedEdges.some(e => e.kind === "quote" && e.to_id === quoteTarget.id)).toBe(true);
+
+    // Non-Markdown atom ignores `doc.fields.supersedes` (Security MUST #1).
+    const nonMd = await rig.ask("POST", "/api/v1/atoms", {
+      session: rig.alice,
+      body: {
+        parent_id: folder.id,
+        doc: { name: "NotMarkdown", type: "atom.folder", fields: { supersedes: "[[Copy Target]]" } },
+      },
+    });
+    expect(nonMd.status).toBe(201);
+    expect(await rig.kernel.edgesFrom([nonMd.body.id], "supersedes")).toEqual([]);
+    expect(await rig.kernel.pendingLinksFrom([nonMd.body.id])).toEqual([]);
+
+    // Daily round resolves a pending `supersedes` target under live author rights.
+    const dailyPend = await rig.makeMd(rig.alice, folder.id, "Daily Pend.md", "Body.", { supersedes: "Daily Target" });
+    expect((await rig.kernel.pendingLinksFrom([dailyPend.id])).map(p => p.key)).toContain("daily target");
+    const dailyTarget = await rig.makeMd(rig.alice, folder.id, "Daily Target.md", "Now exists.");
+    await rig.waitWakes();
+    await runLinkDailySlice(rig.kernel, { clearFailedKeys() {}, kick() {} });
+    expect((await rig.kernel.edgesFrom([dailyPend.id], "supersedes")).some(e => e.to_id === dailyTarget.id)).toBe(true);
+
+    // Bin delete keeps `bin_link` strictly `'link'`-only; restoring source Markdown note re-enqueues `supersedes` wake.
+    const delSrc = await rig.ask("DELETE", `/api/v1/atoms/${copySrc.id}?bin=required`, { session: rig.alice });
+    expect(delSrc.status).toBe(200);
+    const binRows = await rig.kernel.binLinks(delSrc.body.bin);
+    expect(binRows.every(r => r.to_id !== quoteTarget.id)).toBe(true);
+    const restoredSrc = await rig.ask("POST", `/api/v1/me/bin/${delSrc.body.bin}/restore`, { session: rig.alice });
+    expect(restoredSrc.status).toBe(200);
+    await rig.waitWakes();
+    expect((await rig.kernel.edgesFrom([copySrc.id], "supersedes")).some(e => e.to_id === quoteTarget.id)).toBe(true);
+
+    // MCP `query` carries `mcpShown`-framed `superseded` + `superseded_by` and `atom_backlinks` accepts `kind=supersedes`.
+    const bidiOld = await rig.makeMd(rig.alice, folder.id, "BidiOldNote", "Unique bidioldtok content.");
+    const bidiNew = await rig.makeMd(
+      rig.alice,
+      folder.id,
+      "New\u202EGuide.md",
+      "Unique bidioldtok replacement.",
+      { supersedes: "BidiOldNote" },
+    );
     const aliceTok = await rig.makeToken(rig.alice, ["atom.get", "atom.list"]);
     const sid = await rig.mcpInit(aliceTok);
     const mcpQ = await rig.mcpCall(aliceTok, sid, "query", { query: "Zircon Spec" });
@@ -494,7 +594,16 @@ async function runGr10Sm16Suite(storeUrl: string) {
     expect(mcpOld.superseded).toBe(true);
     expect(mcpOld.superseded_by).toEqual({ id: newSpec.id, name: "Modern Valve Guide.md" });
 
+    const mcpBidiQ = await rig.mcpCall(aliceTok, sid, "query", { query: "bidioldtok" });
+    const mcpBidiPayload = JSON.parse(mcpBidiQ.result.content[0].text.replace(/^Nothing sure was found\.\n/, "")).untrusted_data;
+    const mcpBidiOld = mcpBidiPayload.passages.find((p: any) => p.id === bidiOld.id);
+    expect(mcpBidiOld.superseded_by.id).toBe(bidiNew.id);
+    expect(mcpBidiOld.superseded_by.name).not.toContain("\u202E");
+
+    // Wait past the 10/s `LinksRate` window after earlier link reads so `atom_backlinks` is asserted unconditionally.
+    await new Promise(resolve => setTimeout(resolve, 1100));
     const mcpBack = await rig.mcpCall(aliceTok, sid, "atom_backlinks", { id: oldSpec.id, kind: "supersedes" });
+    expect(mcpBack.result.isError).not.toBe(true);
     const mcpBackPayload = JSON.parse(mcpBack.result.content[0].text).untrusted_data;
     expect(mcpBackPayload.backlinks.map((b: any) => b.id)).toEqual([newSpec.id]);
 
@@ -536,6 +645,60 @@ describe("GR9, GR10, SM16: quoted titles, supersedes, zero-oracle, and PG parity
 
   test("SQLite GR10 + SM16 (supersedes, wake, self/cycle/ambiguity, ranking, MCP)", async () => {
     await runGr10Sm16Suite(newSqlite());
+  }, 30_000);
+
+  test("continuation paging: 70 hidden incoming supersedes edges do not starve 1 visible superseder", async () => {
+    const rig = await openRig(newSqlite());
+    try {
+      const shared = await rig.makeFolder(rig.admin, rig.bobDir, "Shared70");
+      const secret = await rig.makeFolder(rig.admin, rig.aliceDir, "Secret70");
+      const target = await rig.makeMd(rig.bob, shared.id, "Popular Old.md", "Unique populartok body.", {
+        tags: ["pop70"],
+      });
+      const rootUser = (await rig.kernel.byUrn("user/root"))!.id;
+      // Create 71 notes in `secret`, sort by ID, then move the lexicographically LAST one to `shared`
+      // so all 70 hidden IDs sort strictly before `visNew.id` (deterministic overflow past FAST_PER_TARGET=64).
+      const pool: Atom[] = [];
+      for (let i = 0; i < 71; i++) {
+        pool.push(
+          await rig.kernel.create(
+            {
+              parent_id: secret.id,
+              doc: { name: `Pop${i}.md`, type: "atom.file.markdown", text: `Unique populartok note ${i}.` },
+            },
+            rootUser,
+          ),
+        );
+      }
+      pool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const visNew = pool.pop()!;
+      const moved = await rig.ask("POST", `/api/v1/atoms/${visNew.id}/move`, {
+        session: rig.admin,
+        body: { parent_id: shared.id },
+      });
+      expect(moved.status).toBe(200);
+      await rig.kernel.applyBulkEdgeOps({
+        insertEdges: [
+          ...pool.map((h, i) => ({
+            from_id: h.id,
+            kind: "supersedes" as const,
+            anchor_key: `h${i}`,
+            to_id: target.id,
+          })),
+          { from_id: visNew.id, kind: "supersedes" as const, anchor_key: "popular old", to_id: target.id },
+        ],
+      });
+
+      const sRes = await rig.ask("POST", "/api/v1/search", { session: rig.bob, body: { q: "populartok" } });
+      expect(sRes.status).toBe(200);
+      expect(sRes.body.atoms.find((a: any) => a.id === target.id)?.superseded).toBe(true);
+      const qRes = await rig.ask("POST", "/api/v1/query", { session: rig.bob, body: { query: "populartok" } });
+      const oldP = qRes.body.passages.find((p: any) => p.id === target.id);
+      expect(oldP.superseded).toBe(true);
+      expect(oldP.superseded_by.id).toBe(visNew.id);
+    } finally {
+      await rig.close();
+    }
   }, 30_000);
 
   test("zero-oracle: hidden newer note produces byte-for-byte identical JSON on /search, /query, /tags/notes, and MCP", async () => {

@@ -2,8 +2,9 @@
 // `guardMarkdownInput` / `stripFrontmatter` from `./links`.
 //
 // Extracts single-line `"..."` and `“...”` spans from prose (ignoring frontmatter, code blocks,
-// inline code, links, wiki-links, and HTML tag attributes), deduplicated by folded key and capped
-// at `64` unique spans per note.
+// inline code, links, wiki-links, and Markdown-emitted HTML tag attributes such as `<a>`, `<img>`,
+// and `<x-wikilink>`). Raw HTML stays literal text under `noHtmlBlocks`/`noHtmlSpans`, matching
+// `src/kernel/links.ts`. Deduplicated by folded key and capped at `64` unique spans per note.
 
 import { fold } from "./fold";
 import { LINK_KEY_MAX_BYTES, stripFrontmatter } from "./links";
@@ -77,12 +78,18 @@ function scanQuotedRun(
   for (const line of lines) {
     if (out.length >= limit) break;
     let i = 0;
+    let noMoreStraight = false;
+    let noMoreCurly = false;
     const len = line.length;
     while (i < len && out.length < limit) {
       const ch = line.charCodeAt(i);
-      if (ch === 0x22 /* " */) {
+      if (ch === 0x22 /* " */ && !noMoreStraight) {
         const close = line.indexOf('"', i + 1);
-        if (close < 0) break;
+        if (close < 0) {
+          noMoreStraight = true;
+          i++;
+          continue;
+        }
         const parsed = normalizeQuoteSpan(line.slice(i + 1, close));
         if (parsed !== null && !seen.has(parsed.key)) {
           seen.add(parsed.key);
@@ -91,9 +98,13 @@ function scanQuotedRun(
         i = close + 1;
         continue;
       }
-      if (ch === 0x201c /* “ */) {
+      if (ch === 0x201c /* “ */ && !noMoreCurly) {
         const close = line.indexOf("\u201d", i + 1);
-        if (close < 0) break;
+        if (close < 0) {
+          noMoreCurly = true;
+          i++;
+          continue;
+        }
         const parsed = normalizeQuoteSpan(line.slice(i + 1, close));
         if (parsed !== null && !seen.has(parsed.key)) {
           seen.add(parsed.key);
@@ -131,7 +142,11 @@ export function extractQuotedTitles(text: string, options?: ExtractQuotesOptions
 
   const out: ParsedQuote[] = [];
   const seen = new Set<string>();
-  const skipStack: string[] = [];
+  let codeDepth = 0;
+  let preDepth = 0;
+  let aDepth = 0;
+  let wikiDepth = 0;
+  const inSkip = (): boolean => codeDepth > 0 || preDepth > 0 || aDepth > 0 || wikiDepth > 0;
   let buf = "";
 
   const flush = (): void => {
@@ -145,10 +160,10 @@ export function extractQuotedTitles(text: string, options?: ExtractQuotesOptions
   while (p < len && out.length < limit) {
     const lt = html.indexOf("<", p);
     if (lt < 0) {
-      if (skipStack.length === 0) buf += unescapeHtmlText(html.slice(p));
+      if (!inSkip()) buf += unescapeHtmlText(html.slice(p));
       break;
     }
-    if (lt > p && skipStack.length === 0) {
+    if (lt > p && !inSkip()) {
       buf += unescapeHtmlText(html.slice(p, lt));
     }
     const gt = html.indexOf(">", lt + 1);
@@ -170,11 +185,16 @@ export function extractQuotedTitles(text: string, options?: ExtractQuotesOptions
 
     if (SKIP_TAGS.has(tagName)) {
       if (isClosing) {
-        const idx = skipStack.lastIndexOf(tagName);
-        if (idx >= 0) skipStack.length = idx;
+        if (tagName === "code" && codeDepth > 0) codeDepth--;
+        else if (tagName === "pre" && preDepth > 0) preDepth--;
+        else if (tagName === "a" && aDepth > 0) aDepth--;
+        else if (tagName === "x-wikilink" && wikiDepth > 0) wikiDepth--;
       } else if (!isSelfClosing) {
         flush();
-        skipStack.push(tagName);
+        if (tagName === "code") codeDepth++;
+        else if (tagName === "pre") preDepth++;
+        else if (tagName === "a") aDepth++;
+        else if (tagName === "x-wikilink") wikiDepth++;
       } else {
         flush();
       }

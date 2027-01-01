@@ -73,10 +73,13 @@ describe("GR10 shared supersedes target normalizer", () => {
       "",
       "   ",
       "[[ ]]",
+      "[[]]",
       "[[#heading]]",
       "[[//example.com]]",
       "[[https://example.com]]",
       "[[mailto:a@b.c]]",
+      "https://example.com",
+      "mailto:a@b.c",
       "[[#frag|shown]]",
       "a//b",
       "plans/",
@@ -118,6 +121,10 @@ describe("GR10 shared supersedes target normalizer", () => {
     expect(capped.length).toBe(SUPERSEDES_MAX_PER_ATOM);
     expect(capped[0]?.key).toBe("note 0");
     expect(capped[31]?.key).toBe("note 31");
+
+    // Explicit array scan cap (`256` entries) stops before scanning huge invalid tails.
+    const invalidHead = Array.from({ length: 256 }, () => "");
+    expect(extractSupersedesTargets({ fields: { supersedes: [...invalidHead, "Past Scan Cap"] } })).toEqual([]);
   });
 
   test("sameSupersedesTargets compares keys independent of order", () => {

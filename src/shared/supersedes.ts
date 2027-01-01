@@ -11,6 +11,9 @@ import { fold } from "./fold";
 /** GR10: maximum unique `supersedes` entries kept per note. */
 export const SUPERSEDES_MAX_PER_ATOM = 32;
 
+/** GR10: maximum raw array entries scanned from `doc.fields.supersedes` before stopping. */
+export const SUPERSEDES_SCAN_MAX = 256;
+
 /** GR10: maximum UTF-8 byte length of a folded `supersedes` `anchor_key` (matches `LINK_KEY_MAX_BYTES`). */
 export const SUPERSEDES_KEY_MAX_BYTES = 255;
 
@@ -60,14 +63,14 @@ export function parseSupersedesTarget(raw: unknown): ParsedSupersedesTarget | nu
   let target = raw.trim();
   if (target.length === 0) return null;
 
-  // Obsidian-style wholly wrapped `[[...]]` target: apply the exact wiki-link stripping rule.
+  // Reject bare empty wiki wrapper `"[[]]"` and unwrap wholly wrapped `[[...]]` targets.
+  if (target === "[[]]") return null;
   if (target.startsWith("[[") && target.endsWith("]]") && target.length > 4) {
     const inner = target.slice(2, -2);
     if (!inner.includes("[[") && !inner.includes("]]")) {
       target = splitWikiAlias(inner).trim();
       if (target.endsWith("\\")) target = target.slice(0, -1).trim();
       if (target.length === 0 || target.startsWith("#") || target.startsWith("//")) return null;
-      if (WIKI_SCHEME_RE.test(target)) return null;
       const hash = target.indexOf("#");
       if (hash >= 0) target = target.slice(0, hash).trim();
     }
@@ -75,6 +78,7 @@ export function parseSupersedesTarget(raw: unknown): ParsedSupersedesTarget | nu
 
   if (target.length === 0 || target.length > TARGET_PREFOLD_MAX) return null;
   if (!target.isWellFormed() || CONTROL_CHAR_RE.test(target)) return null;
+  if (WIKI_SCHEME_RE.test(target)) return null;
   if (target.includes("/") && hasEmptyPathStep(target)) return null;
 
   const isPath = target.includes("/") || target === "." || target === "..";
@@ -107,9 +111,10 @@ export function extractSupersedesTargets(doc: unknown): ParsedSupersedesTarget[]
 
   const out: ParsedSupersedesTarget[] = [];
   const seen = new Set<string>();
-  for (const item of items) {
+  const scanLimit = Math.min(items.length, SUPERSEDES_SCAN_MAX);
+  for (let i = 0; i < scanLimit; i++) {
     if (out.length >= SUPERSEDES_MAX_PER_ATOM) break;
-    const parsed = parseSupersedesTarget(item);
+    const parsed = parseSupersedesTarget(items[i]);
     if (parsed === null || seen.has(parsed.key)) continue;
     seen.add(parsed.key);
     out.push(parsed);

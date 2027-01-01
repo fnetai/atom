@@ -9,7 +9,6 @@ import type { KernelWriter, Place } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
 import { extractQuotedTitles } from "../../kernel/quotes";
 import { SEPARATOR } from "../../kernel/rules";
-import { isMarkdownAtomType } from "../../kernel/text";
 import {
   extractSupersedesTargets,
   sameSupersedesTargets,
@@ -65,36 +64,46 @@ export async function syncAtomEdgesOnSave(
     forceLinkSync?: boolean;
   },
 ): Promise<void> {
-  // Check change flags purely in memory BEFORE touching the store (0 SQL on unchanged saves).
   const nextText = typeof atom.doc.text === "string" ? atom.doc.text : null;
   const prevText = opts.prevDoc !== null && typeof opts.prevDoc.text === "string" ? opts.prevDoc.text : null;
-  const needLinkSync = opts.prevDoc === null || opts.forceLinkSync === true || nextText !== prevText;
+  const typeChanged = opts.prevType !== null && atom.type !== opts.prevType;
+  const textChanged = opts.prevDoc === null || opts.forceLinkSync === true || nextText !== prevText;
   const nextSupersedes = extractSupersedesTargets(atom.doc);
   const prevSupersedes = opts.prevDoc !== null ? extractSupersedesTargets(opts.prevDoc) : [];
   const supersedesChanged =
     opts.prevDoc === null ||
     opts.forceLinkSync === true ||
+    typeChanged ||
     !sameSupersedesTargets(nextSupersedes, prevSupersedes);
   const docOrTypeChanged =
     opts.prevDoc === null ||
     opts.forceLinkSync === true ||
-    atom.type !== opts.prevType ||
+    typeChanged ||
     opts.prevConfig !== undefined ||
     docNonTextChanged(atom.doc, opts.prevDoc);
 
-  if (!needLinkSync && !supersedesChanged && !docOrTypeChanged) return;
+  if (!textChanged && !supersedesChanged && !docOrTypeChanged) return;
 
   const ctx = await loadEligibility(tx, asker);
   if (!(await canWriteLinksForAtom(tx, asker, atom, ctx))) {
     return;
   }
 
+  const mdTypes =
+    textChanged || supersedesChanged || typeChanged
+      ? new Set(await tx.markdownTypeNames())
+      : null;
+  const isMd = mdTypes !== null && mdTypes.has(atom.type);
+  const wasMd = mdTypes !== null && opts.prevType !== null && mdTypes.has(opts.prevType);
+  const needLinkSync = textChanged || (typeChanged && (isMd || wasMd));
+  const needSupSync = isMd || wasMd ? supersedesChanged : false;
+
   const deleteEdges: { kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
   const insertEdges: { kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
   const deletePending: string[] = [];
   const insertPending: string[] = [];
 
-  if (needLinkSync || supersedesChanged) {
+  if (needLinkSync || needSupSync) {
     const allExisting = await tx.edgesFrom([atom.id]);
     const existingLinks = allExisting.filter(e => e.kind === "link");
     const existingQuotes = allExisting.filter(e => e.kind === "quote");
@@ -145,7 +154,6 @@ export async function syncAtomEdgesOnSave(
       }
     } else {
       for (const e of existingLinks) desiredLinks.set(e.anchor_key, e.to_id);
-      // Preserve pending keys that belong to links when only supersedes changed.
       if (nextText !== null) {
         for (const link of extractLinks(nextText)) {
           if (existingPendingSet.has(link.key)) desiredPending.add(link.key);
@@ -153,31 +161,33 @@ export async function syncAtomEdgesOnSave(
       }
     }
 
-    if (supersedesChanged) {
-      const supNameLinks: ParsedLink[] = [];
-      const supPathLinks: ParsedLink[] = [];
-      for (const s of nextSupersedes) {
-        if (desiredSupersedes.size >= SUPERSEDES_MAX_PER_ATOM) break;
-        if (existingSupByKey.has(s.key)) {
-          desiredSupersedes.set(s.key, existingSupByKey.get(s.key)!);
-        } else {
-          const asLink: ParsedLink = { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" };
-          if (s.isPath) supPathLinks.push(asLink);
-          else supNameLinks.push(asLink);
+    if (needSupSync) {
+      if (isMd && nextText !== null) {
+        const supNameLinks: ParsedLink[] = [];
+        const supPathLinks: ParsedLink[] = [];
+        for (const s of nextSupersedes) {
+          if (desiredSupersedes.size >= SUPERSEDES_MAX_PER_ATOM) break;
+          if (existingSupByKey.has(s.key)) {
+            desiredSupersedes.set(s.key, existingSupByKey.get(s.key)!);
+          } else {
+            const asLink: ParsedLink = { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" };
+            if (s.isPath) supPathLinks.push(asLink);
+            else supNameLinks.push(asLink);
+          }
         }
-      }
-      const supNameRes = await resolveNameLinks(tx, asker, ctx, atom, supNameLinks, budget);
-      for (const [k, id] of supNameRes.resolved) {
-        if (id !== atom.id) desiredSupersedes.set(k, id);
-      }
-      for (const k of supNameRes.pending) desiredPending.add(k);
+        const supNameRes = await resolveNameLinks(tx, asker, ctx, atom, supNameLinks, budget);
+        for (const [k, id] of supNameRes.resolved) {
+          if (id !== atom.id) desiredSupersedes.set(k, id);
+        }
+        for (const k of supNameRes.pending) desiredPending.add(k);
 
-      const supPathRes = await resolvePathLinks(tx, asker, ctx, atom, supPathLinks, budget);
-      for (const [k, id] of supPathRes.resolved) {
-        if (id !== atom.id) desiredSupersedes.set(k, id);
+        const supPathRes = await resolvePathLinks(tx, asker, ctx, atom, supPathLinks, budget);
+        for (const [k, id] of supPathRes.resolved) {
+          if (id !== atom.id) desiredSupersedes.set(k, id);
+        }
+        for (const k of supPathRes.pending) desiredPending.add(k);
       }
-      for (const k of supPathRes.pending) desiredPending.add(k);
-    } else {
+    } else if (isMd && nextText !== null) {
       for (const e of existingSupersedes) desiredSupersedes.set(e.anchor_key, e.to_id);
       for (const s of nextSupersedes) {
         if (existingPendingSet.has(s.key)) desiredPending.add(s.key);
@@ -185,7 +195,7 @@ export async function syncAtomEdgesOnSave(
     }
 
     if (needLinkSync) {
-      if (nextText !== null && isMarkdownAtomType(atom.type)) {
+      if (nextText !== null && isMd) {
         const parsedQuotes = extractQuotedTitles(nextText);
         const quoteLinks: ParsedLink[] = [];
         for (const q of parsedQuotes) {
@@ -201,7 +211,7 @@ export async function syncAtomEdgesOnSave(
           if (id !== atom.id) desiredQuotes.set(k, id);
         }
       }
-    } else {
+    } else if (isMd) {
       for (const e of existingQuotes) desiredQuotes.set(e.anchor_key, e.to_id);
     }
 
@@ -356,6 +366,8 @@ export async function restoreBinLinks(
     }
   }
 
+  const mdTypes = new Set(await tx.markdownTypeNames());
+  const wakeKeys = new Set<string>();
   await remembering(tx, async () => {
     const refCache: RefRuleCache = new Map();
     const trigCtx = makeTriggerLookupCtx();
@@ -366,13 +378,20 @@ export async function restoreBinLinks(
       for (const toId of await collectTriggerTargets(tx, ctx, a, trigCtx)) {
         insertEdges.push({ from_id: a.id, kind: "trigger", anchor_key: "", to_id: toId });
       }
+      // GR10: `bin_link` stays `'link'`-only, so enqueue restored Markdown notes' `supersedes:`
+      // keys into `atom_link_pending` + `link_wake` (resolved under live `text_by`/`text_via`).
+      if (mdTypes.has(a.type) && typeof a.doc.text === "string") {
+        for (const s of extractSupersedesTargets(a.doc)) {
+          insertPending.push({ from_id: a.id, key: s.key });
+          if (!s.isPath) wakeKeys.add(s.key);
+        }
+      }
     }
   });
 
   await tx.applyBulkEdgeOps({ insertEdges, deletePending, insertPending });
 
   if (restoredById.size > 0) {
-    const wakeKeys = new Set<string>();
     for (const a of restoredById.values()) {
       for (const k of wakeKeysOfName(a.name)) wakeKeys.add(k);
     }

@@ -2,16 +2,19 @@
 // and `superseded_by` target for one page of atoms across `/search`, `/query`, `/tags/notes`, and MCP.
 //
 // Zero-oracle guarantee: a hidden newer note changes NOTHING in presence, flag, ordering, certainty,
-// or `more` flags of any answer. Mutual 2-cycles (`A <-> B`) leave both bonds intact and mark/rank
-// neither atom as old.
+// or `more` flags of any answer. Fast-path batching distributes candidates round-robin; any target
+// hitting its fast-path cap continues paging via `backlinkFromIdsPage` up to a Laplace-drawn
+// closed budget (`drawLinkBudget`), and mutual 2-cycles (`A <-> B`) are checked strictly over
+// `(targets x visibleSuperseders)` with no arbitrary `LIMIT`.
 
 import type { Id } from "../../../contract/model";
 import type { KernelReader, PlaceMeta } from "../../kernel/kernel";
 import { SEPARATOR } from "../../kernel/rules";
+import { drawLinkBudget } from "../../kernel/search-rank";
 import { within, type Asker } from "../asker";
 import { SIGN_IN_SETTINGS_URN } from "../mcp/bans";
 import { searchAlso } from "../search/predicate";
-import { compareNewestThenId } from "./visible";
+import { compareNewestThenId, LINK_KEYSET_PAGE, linkBounds } from "./visible";
 
 export interface SupersededByRef {
   readonly id: Id;
@@ -32,9 +35,13 @@ export interface ReadSupersededOptions {
   readonly exact?: boolean;
 }
 
+const FAST_PER_TARGET = 64;
+const FAST_TOTAL = 2_000;
+const VISIBLE_PER_TARGET_MAX = 100;
+
 /**
  * GR10/SM16: computes visible non-mutual `superseded` state for one page of `targetIds` inside the
- * caller's active `kernel.reading` snapshot using one bounded `supersedesGraphFor` query.
+ * caller's active `kernel.reading` snapshot.
  */
 export async function readSupersededForPage(
   tx: KernelReader,
@@ -47,33 +54,17 @@ export async function readSupersededForPage(
   if (targetIds.length === 0) return { byTarget, visibleSupersedersByTarget };
 
   const uniqueTargets = [...new Set(targetIds)];
-  const graph = await tx.supersedesGraphFor(uniqueTargets);
-  if (graph.incoming.size === 0) return { byTarget, visibleSupersedersByTarget };
-
-  // Collect candidate non-self, non-mutual-cycle superseder IDs.
-  const candByTarget = new Map<Id, Id[]>();
-  const allCandIds = new Set<Id>();
-  for (const [targetId, fromIds] of graph.incoming) {
-    const outSet = graph.outgoing.get(targetId);
-    const filtered: Id[] = [];
-    for (const fromId of fromIds) {
-      if (fromId === targetId) continue;
-      if (outSet?.has(fromId)) continue;
-      filtered.push(fromId);
-      allCandIds.add(fromId);
-    }
-    if (filtered.length > 0) candByTarget.set(targetId, filtered);
+  const batch = await tx.supersedesIncomingBatch(uniqueTargets, FAST_PER_TARGET, FAST_TOTAL);
+  if (batch.byTarget.size === 0 && batch.truncatedTargets.size === 0) {
+    return { byTarget, visibleSupersedersByTarget };
   }
-  if (allCandIds.size === 0) return { byTarget, visibleSupersedersByTarget };
 
-  // Batch-filter candidate superseders using the caller's exact live visibility rules.
   const also = await searchAlso(tx, { scope: asker.scope, excludeSignIn: opts.excludeSignIn });
   const signInId = opts.excludeSignIn ? ((await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null) : null;
-  const candIdsList = [...allCandIds];
-  const metas = await tx.atomPlacesMeta(candIdsList);
-  const perms = await tx.canMany(asker.user, ["atom.get"], candIdsList);
   const scopeCache = new Map<Id, boolean>();
   const ancestorCache = new Map<Id, boolean>();
+  const metaCache = new Map<Id, PlaceMeta | null>();
+  const visCache = new Map<Id, boolean>();
 
   const canSeeAncestor = async (id: Id): Promise<boolean> => {
     const cached = ancestorCache.get(id);
@@ -82,56 +73,162 @@ export async function readSupersededForPage(
     let ok = false;
     if (p !== null && (signInId === null || !p.path.split(SEPARATOR).includes(signInId))) {
       ok = (await tx.can(asker.user, "atom.get", p.id)) && (await also(p));
+      if (ok && asker.scope !== undefined) {
+        ok = await within(
+          tx,
+          asker.scope,
+          "atom.get",
+          { id: p.id, parent_id: p.parent_id, system: p.system === 1 },
+          scopeCache,
+        );
+      }
     }
     ancestorCache.set(id, ok);
     return ok;
   };
 
-  const visibleMetas = new Map<Id, PlaceMeta>();
-  for (const id of candIdsList) {
-    const meta = metas.get(id);
-    if (meta === undefined) continue;
-    if (!(perms.get(id)?.has("atom.get"))) continue;
-    const pathIds = meta.path.split(SEPARATOR);
-    if (signInId !== null && pathIds.includes(signInId)) continue;
-    if (!(await also({ id: meta.id, parent_id: meta.parent_id, path: meta.path, name: meta.name, type: meta.type, system: meta.system }))) {
-      continue;
-    }
-    let start = 0;
-    if (opts.placeIds !== undefined) {
-      const idx = pathIds.findIndex(pid => opts.placeIds!.has(pid));
-      if (idx === -1 || (opts.exact === true && meta.id !== pathIds[idx])) continue;
-      start = idx;
-    } else if (opts.own !== undefined) {
-      const ownIdx = pathIds.indexOf(opts.own);
-      if (ownIdx >= 0) start = ownIdx;
-    }
-    if (asker.scope !== undefined) {
-      const okScope = await within(
-        tx,
-        asker.scope,
-        "atom.get",
-        { id: meta.id, parent_id: meta.parent_id, system: meta.system === 1 },
-        scopeCache,
-      );
-      if (!okScope) continue;
-    }
-    let ancestorsOk = true;
-    for (let i = start; i < pathIds.length - 1; i++) {
-      if (!(await canSeeAncestor(pathIds[i]!))) {
-        ancestorsOk = false;
-        break;
+  const checkCandidates = async (ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> => {
+    const out = new Map<Id, PlaceMeta>();
+    const need = [...new Set(ids)].filter(id => !visCache.has(id));
+    if (need.length > 0) {
+      const metas = await tx.atomPlacesMeta(need);
+      const perms = await tx.canMany(asker.user, ["atom.get"], need);
+      for (const id of need) {
+        const meta = metas.get(id) ?? null;
+        metaCache.set(id, meta);
+        let ok = false;
+        if (meta !== null && perms.get(id)?.has("atom.get")) {
+          const pathIds = meta.path.split(SEPARATOR);
+          if (signInId === null || !pathIds.includes(signInId)) {
+            if (
+              await also({
+                id: meta.id,
+                parent_id: meta.parent_id,
+                path: meta.path,
+                name: meta.name,
+                type: meta.type,
+                system: meta.system,
+              })
+            ) {
+              let start = 0;
+              let scopePlaceOk = true;
+              if (opts.placeIds !== undefined) {
+                if (opts.exact === true) {
+                  if (!opts.placeIds.has(meta.id)) scopePlaceOk = false;
+                  else start = pathIds.length - 1;
+                } else {
+                  const idx = pathIds.findIndex(pid => opts.placeIds!.has(pid));
+                  if (idx === -1) scopePlaceOk = false;
+                  else start = idx;
+                }
+              } else if (opts.own !== undefined) {
+                const ownIdx = pathIds.indexOf(opts.own);
+                if (ownIdx >= 0) start = ownIdx;
+              }
+              if (scopePlaceOk && asker.scope !== undefined) {
+                scopePlaceOk = await within(
+                  tx,
+                  asker.scope,
+                  "atom.get",
+                  { id: meta.id, parent_id: meta.parent_id, system: meta.system === 1 },
+                  scopeCache,
+                );
+              }
+              if (scopePlaceOk) {
+                let ancestorsOk = true;
+                for (let i = start; i < pathIds.length - 1; i++) {
+                  if (!(await canSeeAncestor(pathIds[i]!))) {
+                    ancestorsOk = false;
+                    break;
+                  }
+                }
+                ok = ancestorsOk;
+              }
+            }
+          }
+        }
+        visCache.set(id, ok);
       }
     }
-    if (!ancestorsOk) continue;
-    visibleMetas.set(id, meta);
+    for (const id of ids) {
+      if (visCache.get(id) === true) {
+        const meta = metaCache.get(id);
+        if (meta !== null && meta !== undefined) out.set(id, meta);
+      }
+    }
+    return out;
+  };
+
+  // Batch-check fast-path candidates in one call.
+  const allFast = new Set<Id>();
+  for (const [targetId, fromIds] of batch.byTarget) {
+    for (const fromId of fromIds) {
+      if (fromId !== targetId) allFast.add(fromId);
+    }
+  }
+  const fastVisible = allFast.size > 0 ? await checkCandidates([...allFast]) : new Map<Id, PlaceMeta>();
+
+  const visMetasByTarget = new Map<Id, Map<Id, PlaceMeta>>();
+  for (const [targetId, fromIds] of batch.byTarget) {
+    const map = new Map<Id, PlaceMeta>();
+    for (const fromId of fromIds) {
+      if (fromId === targetId) continue;
+      const meta = fastVisible.get(fromId);
+      if (meta !== undefined && map.size < VISIBLE_PER_TARGET_MAX) map.set(fromId, meta);
+    }
+    if (map.size > 0) visMetasByTarget.set(targetId, map);
   }
 
-  for (const [targetId, candIds] of candByTarget) {
+  // Continuation paging for any target whose fast-path slice hit `capPerTarget` or `capTotal`
+  // so hidden incoming `supersedes` edges cannot starve a visible superseder.
+  for (const targetId of batch.truncatedTargets) {
+    const curVis = visMetasByTarget.get(targetId) ?? new Map<Id, PlaceMeta>();
+    const fastList = batch.byTarget.get(targetId) ?? [];
+    let afterFromId = fastList.length > 0 ? fastList[fastList.length - 1]! : "";
+    const closedSeen = new Set<Id>();
+    for (const fid of fastList) {
+      if (fid !== targetId && visCache.get(fid) === false) closedSeen.add(fid);
+    }
+    const closedBudget = drawLinkBudget(
+      linkBounds.closedCap,
+      linkBounds.closedFixed,
+      asker.user,
+      "superseded",
+      targetId,
+    );
+    while (curVis.size < VISIBLE_PER_TARGET_MAX && closedSeen.size < closedBudget) {
+      const page = await tx.backlinkFromIdsPage(targetId, "supersedes", afterFromId, LINK_KEYSET_PAGE);
+      if (page.length === 0) break;
+      afterFromId = page[page.length - 1]!;
+      const nonSelf = page.filter(id => id !== targetId);
+      const vis = nonSelf.length > 0 ? await checkCandidates(nonSelf) : new Map<Id, PlaceMeta>();
+      for (const id of nonSelf) {
+        const meta = vis.get(id);
+        if (meta !== undefined) {
+          if (curVis.size < VISIBLE_PER_TARGET_MAX) curVis.set(id, meta);
+        } else {
+          closedSeen.add(id);
+        }
+      }
+      if (page.length < LINK_KEYSET_PAGE) break;
+    }
+    if (curVis.size > 0) visMetasByTarget.set(targetId, curVis);
+  }
+
+  if (visMetasByTarget.size === 0) return { byTarget, visibleSupersedersByTarget };
+
+  // Exact mutual 2-cycle check strictly over `(targets with visible superseders x their visible superseders)`.
+  const allSupIds = new Set<Id>();
+  for (const map of visMetasByTarget.values()) {
+    for (const id of map.keys()) allSupIds.add(id);
+  }
+  const reversePairs = await tx.supersedesOutgoingPairs([...visMetasByTarget.keys()], [...allSupIds]);
+
+  for (const [targetId, map] of visMetasByTarget) {
     const visList: PlaceMeta[] = [];
-    for (const cid of candIds) {
-      const meta = visibleMetas.get(cid);
-      if (meta !== undefined) visList.push(meta);
+    for (const [supId, meta] of map) {
+      if (reversePairs.has(`${targetId}\0${supId}`)) continue;
+      visList.push(meta);
     }
     if (visList.length === 0) continue;
     visList.sort(compareNewestThenId);
@@ -150,6 +247,7 @@ export async function readSupersededForPage(
  * - propagates priority backwards so the newer note rises into the old note's slot;
  * - emits a deterministic topological ordering (`newer` before `old`), breaking ties by
  *   `(effectivePriority, originalIndex)` and breaking any 3+ cycle safely by lowest index.
+ * Note: worst-case O(n^3) priority propagation is bounded by `query`'s `limit <= 10`.
  */
 export function applySupersedesRanking<T extends { id: Id; sure: "high" | "middling" | "low" }>(
   items: readonly T[],

@@ -48,6 +48,7 @@ const PARSER_FINGERPRINT_SAMPLES = [
 const QUOTE_FINGERPRINT_SAMPLES = [
   'See "First Idea" and \u201cSecond Idea\u201d and `"Code"` and ["Link"](Other.md).',
   'Say "R&D Plan" and "İstanbul Planı" and "ab" and "a/b".',
+  '| Col |\n| --- |\n| "Table Plan" |\n\nA 5" bolt and \u201cCurly After\u201d.\n\n"Ent&#38;Plan"',
 ];
 
 const SUPERSEDES_FINGERPRINT_SAMPLES = [
@@ -155,15 +156,40 @@ export function wakeKeysOfName(name: string): string[] {
 
 export type EdgeKind = "link" | "quote" | "supersedes" | "ref" | "trigger";
 
-/** GR10/SM16: bounded incoming and outgoing `'supersedes'` edge sets for a page of target atoms. */
-export interface SupersedesGraph {
-  incoming: Map<Id, Id[]>;
-  outgoing: Map<Id, Set<Id>>;
+/** GR10/SM16: bounded incoming `'supersedes'` candidates per target (round-robin across page targets). */
+export interface SupersedesIncomingBatch {
+  byTarget: Map<Id, Id[]>;
+  truncatedTargets: Set<Id>;
 }
 
 /** Unique-anchor edge kinds enforced by partial unique indexes (`atom_edge_ix_{link,quote,supersedes}_one`). */
 export function isUniqueAnchorEdgeKind(kind: EdgeKind): boolean {
   return kind === "link" || kind === "quote" || kind === "supersedes";
+}
+
+/**
+ * Keeps the last row per `(from_id, kind, anchor_key)` for unique-anchor edge kinds while
+ * preserving all non-unique rows, matching SQLite's sequential delete+insert semantics on PG `UNNEST`.
+ */
+export function dedupeUniqueAnchorInsertRows<T extends { from_id: Id; kind: EdgeKind; anchor_key: string }>(
+  rows: readonly T[],
+): T[] {
+  if (rows.length <= 1) return [...rows];
+  const lastIdx = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (!isUniqueAnchorEdgeKind(r.kind)) continue;
+    lastIdx.set(`${r.from_id}\0${r.kind}\0${r.anchor_key}`, i);
+  }
+  if (lastIdx.size === 0) return [...rows];
+  const out: T[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (!isUniqueAnchorEdgeKind(r.kind) || lastIdx.get(`${r.from_id}\0${r.kind}\0${r.anchor_key}`) === i) {
+      out.push(r);
+    }
+  }
+  return out;
 }
 
 /** GR1 (ST8): one `'link'` edge row as streamed by `ST8` export and accepted by `ST8` import. */

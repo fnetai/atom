@@ -350,7 +350,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_related",
-    description: "List readable atoms related to a given Atom by 1–2 hops over visible link and ref edges, including outgoing links as why: \"links to\" unless beyond is true (2-step only). Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
+    description: "List readable atoms related to a given Atom by 1–2 hops over visible link, quote, supersedes, ref, and shared-tag relations (GR5, GR8, GR9, GR10), including outgoing links as why: \"links to\" unless beyond is true (2-step and shared-tag only). Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
     inputSchema: {
       type: "object",
       properties: {
