@@ -3,8 +3,9 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { totalmem } from "node:os";
-import type { Id } from "../../contract/model";
+import type { Id, JsonObject } from "../../contract/model";
 import type { PassageKind } from "./passages";
+import type { SearchPath } from "./text";
 
 /** SM10: maximum rows read per keyset first-load slice on SQLite (`< 10 ms` target). */
 export const VEC_SQLITE_SLICE_LIMIT = 2_000;
@@ -23,6 +24,12 @@ export const VEC_QUIET_MS = 5_000;
 
 /** SM8b: claim lease pushed ahead on `vec_queue.retry_at` so dead replicas release work automatically. */
 export const VEC_CLAIM_LEASE_MS = 60_000;
+
+/** SM9: parked unreadable notes stay in `vec_queue` with `retry_at` pushed 24 h ahead (reset on next save). */
+export const VEC_PARK_MS = 24 * 60 * 60 * 1_000;
+
+/** Threshold separating parked notes (`24 h`) from normal claim leases / backoff (`<= 60 s`). */
+export const VEC_PARK_THRESHOLD_MS = 60 * 60 * 1_000;
 
 /** SM10: default RAM cap floor (`64 MiB`), ceiling (`2 GiB`), fraction (`25%`), and warning threshold (`80%`). */
 export const VEC_RAM_CAP_MIN_BYTES = 64 * 1024 * 1024;
@@ -115,6 +122,33 @@ export interface VecQueueItem {
   readonly token: string;
   readonly attempts: number;
   readonly retryAt: number;
+}
+
+/** Queue counts returned by `vecQueueCounts` (read only when Settings looks, rate-limited). */
+export interface VecQueueCounts {
+  /** Active non-parked rows waiting to be embedded (retry_at <= nowMs + parkThresholdMs). */
+  readonly pending: number;
+  /** Notes parked after repeated refusals (retry_at > nowMs + parkThresholdMs). */
+  readonly parked: number;
+  /** Active non-parked queued atoms not yet indexed in `vec_state` for the current `gen` (`rows > 0`). */
+  readonly unindexed: number;
+}
+
+/** Eligible atom snapshot returned by `vecReadEligible` before any text leaves the kernel. */
+export interface VecEligibleAtom {
+  readonly id: Id;
+  readonly name: string;
+  readonly type: string;
+  readonly urn: string | null;
+  readonly doc: JsonObject;
+  readonly paths: readonly SearchPath[];
+}
+
+/** Result of `vecReadEligible`: carries live `gen` and `enabled` from the same read so off on another replica stops sends. */
+export interface VecEligibleResult {
+  readonly gen: number;
+  readonly enabled: boolean;
+  readonly atoms: Map<Id, VecEligibleAtom>;
 }
 
 export interface VecWriteAtomInput {

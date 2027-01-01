@@ -408,9 +408,9 @@ export async function sweepBatchSqlite(
   cursor: { get: () => SqliteSweepCursor | null; set: (next: SqliteSweepCursor | null) => void },
   ops: {
     readOp: <T>(fn: () => T) => Promise<T>;
-    writeOp: <T>(fn: () => T) => Promise<T>;
+    writeOp: <T>(fn: (ws: unknown) => T) => Promise<T>;
     sweepPending: () => Promise<string[]>;
-    onSwept?: (items: readonly { id: Id; updatedAt: number }[]) => void;
+    onSwept?: (items: readonly { id: Id; updatedAt: number }[], ws?: unknown) => void;
   },
   options?: { beforeWrite?: () => void | Promise<void> },
 ): Promise<{ type: string | null; swept: number; more: boolean }> {
@@ -493,7 +493,7 @@ export async function sweepBatchSqlite(
 
   // Phase 2: short immediate write transaction applying only unchanged, still-indexed atoms.
   let swept = 0;
-  await ops.writeOp(() => {
+  await ops.writeOp(ws => {
     const accepted: { id: Id; updatedAt: number }[] = [];
     for (const item of plan.prepared) {
       const now = host.q.sweepCheck.get(item.id);
@@ -510,7 +510,7 @@ export async function sweepBatchSqlite(
       accepted.push({ id: item.id, updatedAt: item.updatedAt });
       swept++;
     }
-    if (accepted.length > 0 && ops.onSwept) ops.onSwept(accepted);
+    if (accepted.length > 0 && ops.onSwept) ops.onSwept(accepted, ws);
     if (plan.reachedEnd) {
       // Record the exact fingerprint the swept text was read with: if the type changed again
       // while this sweep ran, the stored fingerprint will differ from the new one and trigger another sweep.

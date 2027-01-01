@@ -607,6 +607,19 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       expect(claim2?.atomId).toBe(switched.id);
       expect(await t.kernel.vecWriteAtom({ atomId: switched.id, gen, token: claim2!.token, rows: [makeRow(0, "sw2")] })).toEqual({ ok: false, reason: "ineligible" });
       expect((await t.kernel.vecReadAtomRows([switched.id], gen)).size).toBe(0);
+
+      // vecQueueCounts distinguishes unindexed queued atoms from already-indexed current-gen re-enqueues.
+      const indexed = await t.kernel.create({ parent_id: null, doc: { name: "Indexed", type: "note", text: "already in vec_state" } });
+      const fresh = await t.kernel.create({ parent_id: null, doc: { name: "Fresh", type: "note", text: "not yet indexed" } });
+      expect(await t.kernel.vecQueueCounts(Date.now())).toEqual({ pending: 2, parked: 0, unindexed: 2 });
+      const claims = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 180_000, quietMs: 0, limit: 10 });
+      const indexedClaim = claims.find(c => c.atomId === indexed.id)!;
+      expect((await t.kernel.vecWriteAtom({ atomId: indexed.id, gen, token: indexedClaim.token, rows: [makeRow(0, "idx1")] })).ok).toBe(true);
+      expect(await t.kernel.vecQueueCounts(Date.now())).toEqual({ pending: 1, parked: 0, unindexed: 1 });
+      // Re-enqueue the already-indexed atom (as a mid-fill edit or sweep does): pending rises to 2, unindexed stays 1.
+      await t.kernel.update(indexed.id, { doc: { name: "Indexed", type: "note", text: "edited mid-fill" } });
+      expect(await t.kernel.vecQueueCounts(Date.now())).toEqual({ pending: 2, parked: 0, unindexed: 1 });
+      expect(fresh.id.length).toBeGreaterThan(0);
     } finally {
       await t.cleanup();
     }

@@ -9,7 +9,7 @@ import { englishFormQueryPlan, reduceSearchWords, type EnglishFormPlan } from ".
 import { strip, wordsOf } from "../../kernel/fold";
 import type { FindFilters, FindRankBudget, Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { parseStrictIsoTimestamp, partialNeedOf, searchBounds } from "../../kernel/search-rank";
-import { buildPassage, matchPartialNameIn, SEARCH_WORDS_MAX, type SearchPath } from "../../kernel/text";
+import { buildPassage, isMarkdownAtomType, matchPartialNameIn, SEARCH_WORDS_MAX, type SearchPath } from "../../kernel/text";
 import type { AgentReads } from "../agents/reads";
 import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
@@ -216,7 +216,7 @@ async function seenOf(
     }
     if (atom.found === "text") {
       const { passage, matched, heading, heading_matched } = buildPassage(atom.doc, await pathsFor(atom.type), qWords, {
-        isMarkdown: atom.type === "atom.file.markdown",
+        isMarkdown: isMarkdownAtomType(atom.type),
         formPlan,
         partial,
       });

@@ -299,6 +299,10 @@ export class VectorIndex {
     return true;
   }
 
+  hasAtom(atomId: string): boolean {
+    return this.#atomToNum.has(atomId);
+  }
+
   stats(): VectorIndexStats {
     let totalSlots = 0;
     for (const s of this.#segments) totalSlots += s.used;

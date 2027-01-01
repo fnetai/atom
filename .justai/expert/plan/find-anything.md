@@ -57,10 +57,15 @@ queries:
 # Find anything: plan and design (Epic #233)
 
 > **Status:** Lexical search evaluation (`bench/find-eval/`, `#235`) and lexical improvements
-> (`#236`: word forms, local band ordering, and partial word matching) are built or in review.
-> Relations (`#237`) are built on the server, as are the store for vectors and the native scan
-> library; search by meaning in the server (`#238`) and `ask` are designed (see
-> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`).
+> (`#236`: word forms, local band ordering, and partial word matching) are built. Relations
+> (`#237`: Format **18** write-time links, background waking, sweep, daily round, outgoing `links`,
+> `backlinks`, and `related` endpoints + MCP tools) are built on the server. Format **19** derived
+> vector storage, `VectorIndex`, `vec-scan`, `embedder`, `passages`, background `VecFiller` /
+> `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
+> `needs_consent` fail-closed `/api/show` guard, and question path) are built (see
+> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`). `ask` (step `f`),
+> the Settings screen (no UI to turn a model on yet), the `⌘K` "Close in meaning" box (step `g`),
+> and Info sections (`d6`) remain designed, not built.
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -253,8 +258,7 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
     `[[Name|Display]]`, Markdown links; `ref` = `ref: true` paths; `trigger` = trigger target/type;
     `parent` read straight from `atom.parent_id`).
 - **`atom_link_pending`:** `(from_id, key)` PK, index `(key, from_id)`.
-- **`link_wake`:** `(key, atom_id, by, by_via, by_token, after_from_id)` durable cursor for pending
-  link wakes beyond the 200 examined per write (keeping maker's agent/token; gone = no rights).
+- **`link_wake`:** `(key, atom_id, by, by_via, by_token, after_from_id)` durable key-based wake queue using `"/running"` / `"/again"` sentinels in `atom_id` (`by`, `by_via`, `by_token` are unused; wakes resolve strictly under `atom.text_by`/`atom.text_via`, `GR1`/`GR2`).
 - **Format 17 `atom.text_by`:** nullable column updated only when `doc` text changes (never on
   moves); the initial sweep takes `updated_by` as the nearest known for existing notes.
 - **Bin anchors:** keeps **both outgoing and incoming anchors** `(bin_id, from_id, key, to_id)` and
@@ -265,9 +269,9 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   (`GR2`).
 - **Snapshot export/import (`ST8`):** atoms first, then `links` (only when both ends are in the
     stream, hash-covered; import validates and never fails on a bad link; sweep keeps them).
-- **Existing notes:** Format 17 creates empty tables; resumable `SR5`-style sweep (`1,000`
-    atoms/tx, bounded by link count too, parser fingerprint in `store`, using who last wrote the
-    note's text) fills them.
+- **Existing notes:** Format 17 creates empty tables; resumable `SR5`-style sweep (`50` atoms,
+    `256 KiB` of docs, and `2,000` resolved links per tx, parser fingerprint in `store`, using who
+    last wrote the note's text) fills them.
 - **Delete / kept-out:** outgoing edges deleted first, then incoming `'link'` rows demoted to
     `atom_link_pending` in-tx (measured on SQLite: `141 ms` for 100k incoming, `602 ms` for a 100k
     subtree).
@@ -355,18 +359,18 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | Step | Scope | Note |
 | --- | --- | --- |
 | **a** | Pure code-move split of search code out of `src/kernel/kernel.ts` and `src/kernel/postgres.ts` into `src/kernel/search/` (`sqlite*.ts` / `postgres*.ts`), zero behaviour change | Implemented in `src/kernel/search/` (5 SQLite + 5 PostgreSQL modules) |
-| **b** | Design & rules: this updated `plan/find-anything.md`, new `contract/the-meaning-and-relations.md` (designed, not built), and aligned cross-references in sibling docs | Docs only; reviewed by roles before code |
-| **c** | `#![no_std]` zero-dependency Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), Linux/musl proof, CI builds, macOS signed sibling, TS parity tests | Packaging & signing in a follow-up PR |
-| **d1** | Pure link parser (`src/kernel/links.ts`, path-link rules) + remove `doc.links[].target_id` rewriting in `src/server/types/fields.ts` | First graph PR; works without a model |
-| **d2** | Format 17 schema (final once on `main`): internal nullable `atom.text_by`, `atom.text_via`, `bin_atom.text_by`, `bin_atom.text_via`, empty `atom_edge` (`(from_id, kind, anchor_key, to_id)`), `atom_link_pending`, `link_wake`, and `bin_link` tables with indexes (`atom_edge_ix_to`, `atom_edge_ix_link_one`, `atom_link_pending_ix_key`, `link_wake_ix_atom`), and `ST8` atom lines carrying `text_by`/`text_via` | No link is written, found, or shown yet |
-| **d3a** | Write-time edges (`'link'`, `'ref'`, `'trigger'`), resolution, copy, Bin/kept-out demotion, and `ST8` link lines — as format 18, so that an Atom of format 17 stops (`ST12`) rather than writing notes without their links; with the fixture of format 17 (1 MiB / 500-link save bench) | |
+| **b** | Design & rules: this updated `plan/find-anything.md`, new `contract/the-meaning-and-relations.md` (originally designed, not built), and aligned cross-references in sibling docs | Docs only; reviewed by roles before code |
+| **c** | `#![no_std]` zero-dependency Rust native scan library (`bun:ffi`, arm64 + x86_64 AVX2 runtime dispatch + scalar fallback), Linux/musl proof, CI builds, macOS signed sibling, TS parity tests | Implemented (packaged and signed, `DI6`/`DI12`/`DI15`) |
+| **d1** | Pure link parser (`src/kernel/links.ts`, path-link rules) + remove `doc.links[].target_id` rewriting in `src/server/types/fields.ts` | Implemented (first graph PR; works without a model) |
+| **d2** | Format 17 schema (final once on `main`): internal nullable `atom.text_by`, `atom.text_via`, `bin_atom.text_by`, `bin_atom.text_via`, empty `atom_edge` (`(from_id, kind, anchor_key, to_id)`), `atom_link_pending`, `link_wake`, and `bin_link` tables with indexes (`atom_edge_ix_to`, `atom_edge_ix_link_one`, `atom_link_pending_ix_key`, `link_wake_ix_atom`), and `ST8` atom lines carrying `text_by`/`text_via` | Implemented (empty tables superseded by `d3a`–`d5`) |
+| **d3a** | Write-time edges (`'link'`, `'ref'`, `'trigger'`), resolution, copy, Bin/kept-out demotion, and `ST8` link lines — as format 18, so that an Atom of format 17 stops (`ST12`) rather than writing notes without their links; with the fixture of format 17 (1 MiB / 500-link save bench) | Implemented |
 | **d3b** | Bounded waking with `link_wake` (own security read) | Implemented |
 | **d4** | `SR5`-style sweep | Implemented |
 | **d5** | `links`, `backlinks` & `related` HTTP; `backlinks` & `related` MCP | Implemented |
-| **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **d7** (clickable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is tracked below |
-| **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash` | Off by default (`DI14`); bounded batch drain; no extra `CL` lease lock |
-| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model; future door open for agents/flows to propose `queries:` |
-| **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |
+| **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | Designed, not built; **d7** (clickable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is tracked below |
+| **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings UI pending owner approval) |
+| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Designed, not built — works with or without a model; future door open for agents/flows to propose `queries:` |
+| **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Designed, not built — only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |
 
 ## Open questions for the owner
 

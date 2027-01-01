@@ -2,7 +2,9 @@
 // extracted out of `src/kernel/postgres.ts` (matching `src/kernel/search/`).
 
 import type { TransactionSQL } from "bun";
-import type { Id } from "../../../contract/model";
+import type { Id, JsonObject } from "../../../contract/model";
+import { isAtOrUnder } from "../rules";
+import type { SearchPath } from "../text";
 import {
   bytesToHex,
   diffVecAtomRows,
@@ -14,6 +16,7 @@ import {
   VEC_BACKFILL_BATCH,
   VEC_CLAIM_LEASE_MS,
   VEC_DRAIN_LIMIT,
+  VEC_PARK_THRESHOLD_MS,
   VEC_PG_SLICE_LIMIT,
   VEC_QUIET_MS,
   VEC_STORE_KEYS,
@@ -21,8 +24,11 @@ import {
   type VecBackfillResult,
   type VecConfigState,
   type VecDiffRow,
+  type VecEligibleAtom,
+  type VecEligibleResult,
   type VecLoadRow,
   type VecModelState,
+  type VecQueueCounts,
   type VecQueueItem,
   type VecRowRecord,
   type VecSliceCursor,
@@ -45,7 +51,7 @@ export interface PgUnindexedPaths {
 
 export interface PgVecHost {
   readonly loadUnindexedPaths: (pg: TransactionSQL) => Promise<PgUnindexedPaths>;
-  readonly searchPathsOf: (pg: TransactionSQL, typeName: string) => Promise<readonly unknown[]>;
+  readonly searchPathsOf: (pg: TransactionSQL, typeName: string) => Promise<readonly SearchPath[]>;
   readonly newId: () => Id;
 }
 
@@ -410,6 +416,109 @@ export async function vecReadAtomRowsPg(pg: TransactionSQL, atomIds: readonly Id
     list.push(mapFullRow(r));
   }
   return out;
+}
+
+export async function vecReadEligiblePg(
+  host: PgVecHost,
+  pg: TransactionSQL,
+  atomIds: readonly Id[],
+): Promise<VecEligibleResult> {
+  const metaRows = await pg<{ name: string; value: string }[]>`
+    SELECT name, value FROM store WHERE name IN (${VEC_STORE_KEYS.gen}, ${VEC_STORE_KEYS.model})
+  `;
+  let gen = 0;
+  let modelRaw: string | null = null;
+  for (const m of metaRows) {
+    if (m.name === VEC_STORE_KEYS.gen) gen = parseVecCounter(m.value);
+    else if (m.name === VEC_STORE_KEYS.model) modelRaw = m.value;
+  }
+  const enabled = parseVecModelState(modelRaw) !== null;
+  const out = new Map<Id, VecEligibleAtom>();
+  if (!enabled || atomIds.length === 0) return { gen, enabled, atoms: out };
+  const clean = [...new Set(atomIds)];
+  const [unindexed, rbacRows, rows] = await Promise.all([
+    host.loadUnindexedPaths(pg),
+    pg<{ path: string }[]>`SELECT path FROM atom WHERE urn = 'rbac' LIMIT 1`,
+    pg<{ id: string; name: string; path: string; type: string; urn: string | null; doc: unknown }[]>`
+      SELECT id, name, path, type, urn, doc
+      FROM atom
+      WHERE id = ANY(${pg.array(clean, "TEXT")})
+    `,
+  ]);
+  const rbacPath = rbacRows[0]?.path ?? null;
+  const pathsByType = new Map<string, readonly SearchPath[]>();
+  for (const r of rows) {
+    if (!isIndexedFromPaths(unindexed, r.path, r.urn)) continue;
+    if (r.urn === "rbac" || (rbacPath !== null && isAtOrUnder(r.path, rbacPath))) continue;
+    let paths = pathsByType.get(r.type);
+    if (paths === undefined) {
+      paths = await host.searchPathsOf(pg, r.type);
+      pathsByType.set(r.type, paths);
+    }
+    if (paths.length === 0) continue;
+    let parsed: unknown = r.doc;
+    if (typeof parsed === "string") {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        continue;
+      }
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    out.set(r.id, { id: r.id, name: r.name, type: r.type, urn: r.urn, doc: parsed as JsonObject, paths });
+  }
+  return { gen, enabled, atoms: out };
+}
+
+export async function vecNextWakeAtPg(
+  pg: TransactionSQL,
+  nowMs: number,
+  quietMs = VEC_QUIET_MS,
+  parkThresholdMs = VEC_PARK_THRESHOLD_MS,
+): Promise<number | null> {
+  const now = Math.floor(nowMs);
+  const quiet = Math.max(0, Math.floor(quietMs));
+  const parkCutoff = now + Math.max(0, Math.floor(parkThresholdMs));
+  const [row] = await pg<{ next_at: string | number | null }[]>`
+    SELECT min(GREATEST(updated_at + ${quiet}, retry_at)) AS next_at
+    FROM vec_queue
+    WHERE retry_at <= ${parkCutoff}
+  `;
+  return row?.next_at === null || row?.next_at === undefined ? null : Number(row.next_at);
+}
+
+export async function vecQueueCountsPg(
+  pg: TransactionSQL,
+  nowMs: number,
+  parkThresholdMs = VEC_PARK_THRESHOLD_MS,
+): Promise<VecQueueCounts> {
+  const parkCutoff = Math.floor(nowMs) + Math.max(0, Math.floor(parkThresholdMs));
+  const currentGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  const [row] = await pg<{ pending: string | number; parked: string | number; unindexed: string | number }[]>`
+    SELECT
+      COALESCE(sum(CASE WHEN q.retry_at <= ${parkCutoff} THEN 1 ELSE 0 END), 0) AS pending,
+      COALESCE(sum(CASE WHEN q.retry_at > ${parkCutoff} THEN 1 ELSE 0 END), 0) AS parked,
+      COALESCE(sum(CASE WHEN q.retry_at <= ${parkCutoff} AND s.atom_id IS NULL THEN 1 ELSE 0 END), 0) AS unindexed
+    FROM vec_queue q
+    LEFT JOIN vec_state s ON s.atom_id = q.atom_id AND s.gen = ${currentGen} AND s.rows > 0
+  `;
+  return {
+    pending: Number(row?.pending ?? 0),
+    parked: Number(row?.parked ?? 0),
+    unindexed: Number(row?.unindexed ?? 0),
+  };
+}
+
+/** Exact allocated bytes for Format 19 vector tables and indexes from PostgreSQL. */
+export async function vecDiskBytesPg(pg: TransactionSQL): Promise<number> {
+  const [row] = await pg<{ bytes: string | number }[]>`
+    SELECT (
+      COALESCE(pg_total_relation_size('atom_vec'), 0) +
+      COALESCE(pg_total_relation_size('vec_state'), 0) +
+      COALESCE(pg_total_relation_size('vec_queue'), 0)
+    )::text AS bytes
+  `;
+  return Number(row?.bytes ?? 0);
 }
 
 /** SM9, SM12: deletes up to `limit` rows strictly older than `currentGen` using `atom_vec_ix_gen`. */
