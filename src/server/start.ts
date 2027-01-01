@@ -517,6 +517,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const copyGuard = openCopyGuard();
     // Per-person listing fairness gate shared by HTTP listings, search, and MCP.
     const listGate = options.listGate ?? new ListingGate({ concurrency: listingGateConcurrency(pgStore) });
+    // SM6–SM12, DI14: construct meaning-search runtime lazily (started after listen below; 0 timers/RAM/dlopen when off).
+    const vec = openVecRuntime({
+      kernel,
+      log,
+      dataDirPath: settings.cache ?? settings.profileDir ?? dataDir(process.env, process.platform),
+      ...options.vec,
+    });
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const baseShell = await shellOf();
     const shell =
@@ -589,7 +596,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock, opened: openedTracker }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
-      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads, listGate),
+      searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads, listGate, vec),
       linkRoutes(kernel, asking, linksRate, agentReads, listGate),
       options.routes ?? {},
     );
@@ -638,6 +645,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       copyGuard,
       listGate,
       binLimits: options.binLimits,
+      vec,
       ...options.mcp,
     });
     cleanup.push(() => mcp.stop());
@@ -689,12 +697,6 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty).
     const linkDaily = openLinkDaily(kernel, linkWaker, log, { now: clock });
     // SM6–SM12, DI14: start meaning-search runtime lazily (0 timers, 0 RAM, 0 dlopen, 0 HTTP when off).
-    const vec = openVecRuntime({
-      kernel,
-      log,
-      dataDirPath: settings.cache ?? settings.profileDir ?? dataDir(process.env, process.platform),
-      ...options.vec,
-    });
     cleanup.push(() => vec.stop());
     vec.start();
     await Promise.all([runs.ready, fires.ready, following.ready, heldCalls.ready]);

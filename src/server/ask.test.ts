@@ -1,0 +1,1085 @@
+// SM1 to SM10, GR6, SR14, SR15, SR16, MC8, MC9, W11: end-to-end tests for `POST /api/v1/ask`,
+// MCP `ask`, certainty-first combining, caller-scoped `catching_up`, `SM4` `queries:`, `SM6`/`SM10`
+// live verification, `GR6` `related`, auth/bans/rate-limits/framing, and SQLite/PostgreSQL parity.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Id } from "../../contract/model";
+import { snapshotOf } from "../../contract/snapshot";
+import seedText from "../../seed/system.yaml" with { type: "text" };
+import { Kernel } from "../kernel/kernel";
+import { cutPassages } from "../kernel/passages";
+import { PostgresKernel } from "../kernel/postgres";
+import { PROBE_SENTENCE } from "../kernel/vec/models";
+import { packQuantizedVec, quantizeInt8 } from "../kernel/vec/quantize";
+import type { VecModelState, VecRowInput } from "../kernel/vec-store";
+import { SECRET_FOLDERS } from "./atoms";
+import type { Asker, Scope } from "./asker";
+import { SIGN_IN_SETTINGS_URN } from "./mcp/bans";
+import { frameAskPayload, LIST_LIMIT_BYTES } from "./mcp/frame";
+import { ALL_TOOLS } from "./mcp/tools";
+import { guardOf } from "./secrets";
+import { runAsk, type AskOutcome } from "./search/ask";
+import { loadSeedFresh } from "./seed/upgrade";
+import { makeToken } from "./store/tokens";
+import { standingAskers } from "./testing/askers";
+import { testSettings } from "./testing/settings";
+import { start, type Started } from "./start";
+import { openVecRuntime, type VecEndpointConfig, type VecRuntime } from "./vec/runtime";
+
+const SEED = snapshotOf(seedText as unknown as string, "seed/system.yaml");
+const silentLog = { info() {}, error() {} };
+const PG_URL = process.env.AVIOOS_TEST_POSTGRES;
+const pgTest = PG_URL ? test : test.skip;
+const DIM = 8;
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!();
+  }
+});
+
+function sha256(text: string): Uint8Array {
+  return new Uint8Array(new Bun.CryptoHasher("sha256").update(text).digest());
+}
+
+function normVec(raw: number[]): number[] {
+  let sum = 0;
+  for (const x of raw) sum += x * x;
+  const norm = Math.sqrt(sum) || 1;
+  return raw.map(x => x / norm);
+}
+
+function vecForEmbed(text: string): number[] {
+  const lower = text.toLowerCase();
+  if (lower.includes(PROBE_SENTENCE.toLowerCase()) || lower.includes("private search")) {
+    return normVec([0, 0, 0, 1, 0, 0, 0, 0]);
+  }
+  if (lower.includes("vec_high")) return normVec([1.0, 0, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("vec_mid")) return normVec([0.72, 0.694, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("vec_low_a")) return normVec([0.45, 0.893, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("vec_low_b")) return normVec([0.32, 0.947, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("vec_qmatch")) return normVec([0.78, 0.625, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("vec_best_p")) return normVec([0.74, 0.672, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("vec_other_p")) return normVec([0.1, 0.995, 0, 0, 0, 0, 0, 0]);
+  if (lower.includes("target_q")) return normVec([1.0, 0, 0, 0, 0, 0, 0, 0]);
+  return normVec([0, 0, 0, 0, 0.5, 0.5, 0.5, 0.5]);
+}
+
+function makeModel(opts: { calibrated?: boolean; sureHigh?: number | null; sureMid?: number | null; modelId?: string } = {}): VecModelState {
+  const calibrated = opts.calibrated ?? true;
+  return {
+    model_id: opts.modelId ?? "fake-embed",
+    dim: DIM,
+    quant: "int8",
+    prefix_id: "qwen3",
+    digest: null,
+    probe_vec: vecForEmbed(PROBE_SENTENCE),
+    sure_high: calibrated ? (opts.sureHigh ?? 0.85) : null,
+    sure_mid: calibrated ? (opts.sureMid ?? 0.60) : null,
+    calibrated,
+  };
+}
+
+interface FakeOllama {
+  url: string;
+  remoteHost: string | null;
+  status: number;
+  delayMs: number;
+  errorBody: string | null;
+  close(): Promise<void>;
+}
+
+async function createFakeOllama(): Promise<FakeOllama> {
+  const state: FakeOllama = {
+    url: "",
+    remoteHost: null,
+    status: 200,
+    delayMs: 0,
+    errorBody: null,
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", c => chunks.push(c as Buffer));
+    req.on("end", async () => {
+      if (state.delayMs > 0) await Bun.sleep(state.delayMs);
+      if (state.status !== 200) {
+        res.writeHead(state.status, { "content-type": "application/json" });
+        res.end(state.errorBody ?? JSON.stringify({ error: "secret-upstream-detail" }));
+        return;
+      }
+      if (req.url === "/api/show") {
+        const body: Record<string, unknown> = { details: { family: "qwen3" } };
+        if (state.remoteHost !== null) body.remote_host = state.remoteHost;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+        return;
+      }
+      if (req.url === "/api/embed") {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { input?: string[]; model?: string };
+        const inputs = Array.isArray(parsed.input) ? parsed.input : [];
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ model: parsed.model ?? "fake-embed", embeddings: inputs.map(vecForEmbed) }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as { port: number };
+  state.url = `http://127.0.0.1:${addr.port}`;
+  return state;
+}
+
+function fakeEmbed(vec: number[]): Uint8Array {
+  return packQuantizedVec(quantizeInt8(normVec(vec)));
+}
+
+async function finishBackfill(kernel: Kernel): Promise<void> {
+  while (!(await kernel.vecAdvanceBackfill()).done) {}
+}
+
+let seedClaimClockMs = Date.now() + 60_000;
+
+/** Writes exact deterministic `atom_vec` rows for `atomId` via `vecClaimQueue` + `vecWriteAtom`. */
+async function seedExactAtomVec(
+  kernel: Kernel,
+  atomId: Id,
+  gen: number,
+  text: string,
+  opts: {
+    readonly vecOfPassage?: (heading: string, body: string, index: number) => number[];
+    readonly vecOfQuestion?: (qText: string, index: number) => number[];
+    readonly skipPassages?: boolean;
+    readonly markdown?: boolean;
+    readonly pathKey?: string;
+    readonly corruptPassageHash?: boolean;
+  } = {},
+): Promise<void> {
+  seedClaimClockMs += 100;
+  const claimed = await kernel.vecClaimQueue({
+    nowMs: seedClaimClockMs,
+    quietMs: 0,
+    leaseMs: 1,
+    limit: 500,
+  });
+  const item = claimed.find(c => c.atomId === atomId);
+  if (!item) {
+    throw new Error(`atom ${atomId} not in vec_queue; claimed=${claimed.map(c => c.atomId).join(",")}`);
+  }
+  const token = item.token;
+  const cut = cutPassages(text, { markdown: opts.markdown ?? true });
+  const rows: VecRowInput[] = [];
+  let chunkNo = 0;
+  const pathKey = opts.pathKey ?? "text";
+
+  if (!opts.skipPassages) {
+    cut.passages.forEach((p, idx) => {
+      const vec = opts.vecOfPassage ? opts.vecOfPassage(p.heading, p.text, idx) : vecForEmbed(`${p.heading}\n${p.text}`);
+      const cHash = new Uint8Array(p.contentHash);
+      if (opts.corruptPassageHash) cHash[0] = (cHash[0]! ^ 0xff) & 0xff;
+      rows.push({
+        chunkNo: chunkNo++,
+        kind: "passage",
+        pathKey,
+        startU16: p.startU16,
+        endU16: p.endU16,
+        headingU16: p.headingU16,
+        vec: fakeEmbed(vec),
+        contentHash: cHash,
+        inputHash: sha256(`p:${pathKey}:${p.text}`),
+      });
+    });
+  }
+  cut.questions.forEach((q, idx) => {
+    const vec = opts.vecOfQuestion ? opts.vecOfQuestion(q.text, idx) : vecForEmbed(q.text);
+    rows.push({
+      chunkNo: chunkNo++,
+      kind: "question",
+      pathKey,
+      startU16: q.startU16,
+      endU16: q.endU16,
+      headingU16: 0,
+      vec: fakeEmbed(vec),
+      contentHash: new Uint8Array(q.contentHash),
+      inputHash: sha256(`q:${pathKey}:${q.text}`),
+    });
+  });
+
+  const wr = await kernel.vecWriteAtom({ atomId, gen, token, rows });
+  if (!wr.ok) throw new Error(`vecWriteAtom failed for ${atomId}: ${wr.reason}`);
+}
+
+async function createNoteType(kernel: Kernel, by?: Id): Promise<void> {
+  const types = (await kernel.byUrn("types"))!;
+  await kernel.create(
+    {
+      parent_id: types.id,
+      doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] },
+    },
+    by,
+  );
+}
+
+async function setupServerWithTestAskers(options: {
+  endpoint?: () => VecEndpointConfig | null;
+  quietMs?: number;
+  now?: () => number;
+} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "atom-ask-srv-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  let guestId = "";
+  const askedBy = (req: Request): Asker => {
+    const as = req.headers.get("x-test-as");
+    if (as === null) return { user: guestId, how: "guest" };
+    const session = req.headers.get("x-test-session");
+    if (session !== null) return { user: as, how: "session", session };
+    const said = JSON.parse(req.headers.get("x-test-token") ?? "{}") as Partial<Scope>;
+    return {
+      user: as,
+      how: "token",
+      scope: {
+        token: "tok-test",
+        permissions: said.permissions ?? [],
+        atoms: said.atoms ?? null,
+        ...(said.exact !== undefined ? { exact: said.exact } : {}),
+        ...(said.app !== undefined ? { app: said.app } : {}),
+      },
+    };
+  };
+
+  const app: Started = await start(
+    testSettings({ AVIOOS_STORE: join(dir, "atom.db"), AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(dir, "atom.key") }),
+    silentLog,
+    {
+      askedBy: standingAskers(() => app.kernel, askedBy),
+      flows: options.now ? { now: options.now } : undefined,
+      vec: {
+        dataDirPath: join(dir, "data"),
+        endpoint: options.endpoint ?? (() => null),
+        outageAskCooldownMs: 0,
+        filler: {
+          quietMs: options.quietMs ?? 60 * 60 * 1_000,
+          noteRestMs: 60 * 60 * 1_000,
+          backfillRestMs: 60 * 60 * 1_000,
+          syncDuringFillIntervalMs: 0,
+          statsCacheMs: 0,
+        },
+      },
+    },
+  );
+  cleanups.push(() => app.stop());
+  guestId = (await app.kernel.byUrn("user/guest"))!.id;
+  const rootId = (await app.kernel.byUrn("user/root"))!.id;
+  const userdirs = (await app.kernel.byUrn("userdirs"))!;
+  await createNoteType(app.kernel, rootId);
+
+  const callAsk = async (
+    body: unknown,
+    opts: { as?: Id; session?: string; guard?: boolean; token?: Partial<Scope> } = {},
+  ) => {
+    const headers: Record<string, string> = { host: `localhost:${app.port}`, "content-type": "application/json" };
+    if (opts.as !== undefined) headers["x-test-as"] = opts.as;
+    if (opts.session !== undefined) {
+      headers["x-test-session"] = opts.session;
+      if (opts.guard !== false) headers["x-atom-guard"] = guardOf(app.gate.key, opts.session);
+    }
+    if (opts.token !== undefined) headers["x-test-token"] = JSON.stringify(opts.token);
+    const res = await fetch(`http://127.0.0.1:${app.port}/api/v1/ask`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    let json: any = text;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {}
+    return { status: res.status, body: json };
+  };
+
+  const callSearch = async (body: unknown, opts: { as: Id; session: string }) => {
+    const res = await fetch(`http://127.0.0.1:${app.port}/api/v1/search`, {
+      method: "POST",
+      headers: {
+        host: `localhost:${app.port}`,
+        "content-type": "application/json",
+        "x-test-as": opts.as,
+        "x-test-session": opts.session,
+        "x-atom-guard": guardOf(app.gate.key, opts.session),
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status };
+  };
+
+  return { app, dir, guestId, rootId, userdirs, callAsk, callSearch };
+}
+
+async function issueRealToken(
+  app: Started,
+  ownerId: Id,
+  opts: { permissions: string[]; atoms?: Id[] | null; exact?: boolean; app?: string },
+): Promise<string> {
+  const made = await app.kernel.transaction(tx =>
+    makeToken(tx, ownerId, {
+      label: `ask-tok-${Math.random().toString(36).slice(2, 8)}`,
+      permissions: opts.permissions,
+      atoms: opts.atoms ?? null,
+      ...(opts.exact !== undefined ? { exact: opts.exact } : {}),
+      days: 1,
+    }),
+  );
+  return made.token;
+}
+
+async function mcpCall(
+  app: Started,
+  token: string,
+  method: string,
+  params?: Record<string, unknown>,
+  sessionId?: string,
+) {
+  const headers: Record<string, string> = {
+    host: `localhost:${app.port}`,
+    authorization: `Bearer ${token}`,
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    "mcp-protocol-version": "2025-11-25",
+  };
+  if (sessionId) headers["mcp-session-id"] = sessionId;
+  const res = await fetch(`http://127.0.0.1:${app.port}/mcp`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) }),
+  });
+  const body = await res.json();
+  return { status: res.status, headers: res.headers, body: body as any };
+}
+
+async function runCoreAskParitySuite(
+  kernel: Kernel,
+  rootId: Id,
+  userdirsId: Id,
+  dataDir: string,
+) {
+  const ollama = await createFakeOllama();
+  cleanups.push(() => ollama.close());
+  const endpoint: VecEndpointConfig = {
+    kind: "ollama_local",
+    endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+  };
+  const vec = openVecRuntime({
+    kernel,
+    log: silentLog,
+    dataDirPath: dataDir,
+    endpoint: () => endpoint,
+    outageAskCooldownMs: 0,
+    filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+  });
+  cleanups.push(() => vec.stop());
+
+  const folder = await kernel.create({ parent_id: userdirsId, doc: { name: "ParityAsk", type: "atom.folder" } }, rootId);
+  const subHidden = await kernel.create({ parent_id: userdirsId, doc: { name: "HiddenParity", type: "atom.folder" } }, rootId);
+  const roles = (await kernel.byUrn("roles"))!;
+  const rbac = (await kernel.byUrn("rbac"))!;
+  const users = (await kernel.byUrn("users"))!;
+  const readerRole = await kernel.create({ parent_id: roles.id, doc: { name: `p-reader-${Math.random().toString(36).slice(2, 6)}`, type: "atom.role" } }, rootId);
+  for (const perm of ["atom.get", "atom.list"]) {
+    await kernel.create(
+      { parent_id: readerRole.id, doc: { name: (await kernel.byUrn(`permission/${perm}`))!.id, type: "atom.role.permission" } },
+      rootId,
+    );
+  }
+  const alice = await kernel.create({ parent_id: users.id, doc: { name: `alice-${Math.random().toString(36).slice(2, 6)}`, type: "atom.user" } }, rootId);
+  const pubRbac = await kernel.create({ parent_id: rbac.id, doc: { name: folder.id, type: "atom.rbac" } }, rootId);
+  await kernel.create({ parent_id: pubRbac.id, doc: { name: alice.id, type: "atom.rbac.user", role_id: readerRole.id } }, rootId);
+  const aliceAsker: Asker = {
+    user: alice.id,
+    how: "token",
+    scope: { token: "parity-tok", permissions: ["atom.get", "atom.list"], atoms: [folder.id] },
+  };
+
+  // 1. Words-only mode (before model is turned on): score null, type set, `under` excludes folder itself.
+  const n1 = await kernel.create(
+    {
+      parent_id: folder.id,
+      doc: {
+        name: "Alpha Rotation",
+        type: "atom.file.markdown",
+        text: "# Rotation\n\nRotate cluster certificates every ninety days. See [[TopSecretNeighbor]] and [[VisibleLinked]].",
+      },
+    },
+    rootId,
+  );
+  const offOut = await runAsk(kernel, vec, aliceAsker, {
+    question: "certificates rotation schedule",
+    under: folder.id,
+    excludeSignIn: true,
+  });
+  expect(offOut.meaning).toBe("off");
+  expect(offOut.calibrated).toBe(false);
+  expect(offOut.passages[0]?.id).toBe(n1.id);
+  expect(offOut.passages[0]?.type).toBe("atom.file.markdown");
+  expect(offOut.passages[0]?.score).toBeNull();
+
+  // 2. Model enabled & calibrated, 10 old weak-meaning notes + 1 brand-new unembedded note (3 of 4 words).
+  await kernel.vecSetModel(makeModel({ calibrated: true }));
+  const meta = await kernel.vecMeta();
+  const gen = meta.gen;
+  await finishBackfill(kernel);
+
+  const weakIds: Id[] = [];
+  for (let i = 0; i < 10; i++) {
+    const w = await kernel.create(
+      {
+        parent_id: folder.id,
+        doc: { name: `OldWeak${i}`, type: "atom.file.markdown", text: `Unrelated archival record number ${i} about weather.` },
+      },
+      rootId,
+    );
+    weakIds.push(w.id);
+    await seedExactAtomVec(kernel, w.id, gen, `Unrelated archival record number ${i} about weather.`, {
+      vecOfPassage: () => [0.40, 0.916, 0, 0, 0, 0, 0, 0],
+    });
+  }
+  const freshNote = await kernel.create(
+    {
+      parent_id: folder.id,
+      doc: {
+        name: "Disaster Recovery",
+        type: "atom.file.markdown",
+        text: "Our postgresql replica failover procedure runs automatically during regional outages.",
+      },
+    },
+    rootId,
+  );
+  // Keep `freshNote` unembedded (in vec_queue).
+  const catchOut = await runAsk(kernel, vec, aliceAsker, {
+    question: "target_q postgresql replica failover runbook",
+    limit: 5,
+    under: folder.id,
+    excludeSignIn: true,
+  });
+  expect(catchOut.meaning).toBe("catching_up");
+  expect(catchOut.passages[0]?.id).toBe(freshNote.id);
+  expect(catchOut.passages[0]?.found_by).toBe("words");
+  expect(catchOut.passages[0]?.sure).toBe("low");
+
+  // 3. SM4 `queries:` returns highest-scoring live passage (never leaks queries text).
+  const qText =
+    "---\nqueries:\n  - secret frontmatter trigger question\n---\n\n# First\n\nOpening intro text.\n\n# Second\n\nDeep explanation of the failover timer.";
+  const qNote = await kernel.create(
+    { parent_id: folder.id, doc: { name: "Failover Guide", type: "atom.file.markdown", text: qText } },
+    rootId,
+  );
+  await seedExactAtomVec(kernel, qNote.id, gen, qText, {
+    vecOfPassage: (_h, _b, idx) => (idx === 0 ? [0.1, 0.995, 0, 0, 0, 0, 0, 0] : [0.76, 0.65, 0, 0, 0, 0, 0, 0]),
+    vecOfQuestion: () => [0.92, 0.39, 0, 0, 0, 0, 0, 0],
+  });
+  const qRow = (await kernel.vecReadAtomRows([qNote.id], gen)).get(qNote.id)!.find(r => r.kind === "question")!;
+  const qState = (await kernel.vecStateByAtomIds([qNote.id])).get(qNote.id)!;
+  const qOnlyVec: VecRuntime = {
+    ...vec,
+    embedQuestion: req => vec.embedQuestion(req),
+    syncAndScan: async () => ({
+      ok: true,
+      gen,
+      lastSeq: qState.seq,
+      hits: [{ atomId: qNote.id, chunkIdx: qRow.chunkNo, kind: "question", seq: qState.seq, score: 0.92, gen, segmentIndex: 0, slotIndex: 0 }],
+    }),
+  };
+  const qOut = await runAsk(kernel, qOnlyVec, aliceAsker, {
+    question: "target_q unrelated phrasing",
+    limit: 5,
+    under: folder.id,
+    excludeSignIn: true,
+  });
+  const qHit = qOut.passages.find(p => p.id === qNote.id);
+  expect(qHit).toBeDefined();
+  expect(qHit!.found_by).toBe("question");
+  expect(qHit!.heading).toBe("Second");
+  expect(qHit!.text).not.toContain("secret frontmatter trigger");
+  expect(["low", "middling"]).toContain(qHit!.sure);
+
+  // 4. SM6 stale content_hash dropped.
+  const staleNote = await kernel.create(
+    { parent_id: folder.id, doc: { name: "StaleNote", type: "atom.file.markdown", text: "Original body for stale hash." } },
+    rootId,
+  );
+  await seedExactAtomVec(kernel, staleNote.id, gen, "Original body for stale hash.", {
+    vecOfPassage: () => [1, 0, 0, 0, 0, 0, 0, 0],
+    corruptPassageHash: true,
+  });
+  const staleOut = await runAsk(kernel, vec, aliceAsker, {
+    question: "target_q xyzzy",
+    limit: 10,
+    under: folder.id,
+    excludeSignIn: true,
+  });
+  expect(staleOut.passages.some(p => p.id === staleNote.id)).toBe(false);
+
+  // 5. Hidden note excluded from both results and `GR6` related.
+  const secretNeighbor = await kernel.create(
+    { parent_id: subHidden.id, doc: { name: "TopSecretNeighbor", type: "atom.file.markdown", text: "Secret doc." } },
+    rootId,
+  );
+  const visNeighbor = await kernel.create(
+    { parent_id: folder.id, doc: { name: "VisibleLinked", type: "atom.file.markdown", text: "Visible doc." } },
+    rootId,
+  );
+  await kernel.applyEdgeDiff({
+    fromId: n1.id,
+    insertEdges: [
+      { kind: "link", anchor_key: "topsecretneighbor", to_id: secretNeighbor.id },
+      { kind: "link", anchor_key: "visiblelinked", to_id: visNeighbor.id },
+    ],
+  });
+  const relOut = await runAsk(kernel, vec, aliceAsker, {
+    question: "certificates rotation",
+    limit: 5,
+    under: folder.id,
+    excludeSignIn: true,
+  });
+  const n1Hit = relOut.passages.find(p => p.id === n1.id)!;
+  expect(n1Hit.related[0]).toEqual({ id: visNeighbor.id, name: "VisibleLinked", why: "links to" });
+  expect(n1Hit.related.some(r => r.id === secretNeighbor.id)).toBe(false);
+}
+
+describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
+  test("words-only mode (meaning: off), <= 2 passages per atom, type present, nothing_sure and MCP prefix", async () => {
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers();
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Docs", type: "atom.folder" } }, rootId);
+    const md = [
+      "# One",
+      "Kubernetes ingress controller notes.",
+      "",
+      "# Two",
+      "Kubernetes ingress routing rules.",
+      "",
+      "# Three",
+      "Kubernetes ingress TLS termination.",
+    ].join("\n");
+    await app.kernel.create({ parent_id: folder.id, doc: { name: "Ingress", type: "atom.file.markdown", text: md } }, rootId);
+
+    const res = await callAsk({ question: "kubernetes ingress", limit: 5 }, { as: rootId, session: "s-root" });
+    expect(res.status).toBe(200);
+    expect(res.body.meaning).toBe("off");
+    expect(res.body.calibrated).toBe(false);
+    expect(res.body.nothing_sure).toBe(false);
+    expect(res.body.passages.length).toBe(2); // capped at <= 2 passages per atom
+    for (const p of res.body.passages) {
+      expect(p.type).toBe("atom.file.markdown");
+      expect(p.score).toBeNull();
+      expect(p.found_by).toBe("words");
+    }
+
+    // Empty question match sets nothing_sure: true.
+    const miss = await callAsk({ question: "unobtainium xylophone zzz" }, { as: rootId, session: "s-root" });
+    expect(miss.status).toBe(200);
+    expect(miss.body.passages).toEqual([]);
+    expect(miss.body.nothing_sure).toBe(true);
+
+    // MCP `ask` description and "Nothing sure was found." prefix on `nothing_sure`.
+    const askDef = ALL_TOOLS.find(t => t.name === "ask")!;
+    expect(askDef.description).toMatch(/sure.*closeness|closely.*never truth/i);
+    expect(askDef.description).toMatch(/cannot be compared across different Atom stores/i);
+
+    const tok = await issueRealToken(app, rootId, { permissions: ["atom.get", "atom.list"] });
+    const init = await mcpCall(app, tok, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "ask-test", version: "1.0" },
+    });
+    const sid = init.headers.get("mcp-session-id")!;
+    const mcpMiss = await mcpCall(app, tok, "tools/call", { name: "ask", arguments: { question: "unobtainium xylophone zzz" } }, sid);
+    expect(mcpMiss.status).toBe(200);
+    expect(mcpMiss.body.result.isError).toBe(false);
+    expect(mcpMiss.body.result.content[0].text.startsWith("Nothing sure was found.")).toBe(true);
+    expect(mcpMiss.body.result.structuredContent.trusted.nothing_sure).toBe(true);
+  });
+
+  test("unembedded new note (3 of 4 words) beats 10 weak-meaning older notes and reports catching_up; stale edited note gets same boost", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Catch", type: "atom.folder" } }, rootId);
+
+    await app.kernel.vecSetModel(makeModel({ calibrated: true }));
+    app.vec.notifyModelChanged(makeModel({ calibrated: true }));
+    await finishBackfill(app.kernel);
+    const { gen } = await app.kernel.vecMeta();
+
+    // 10 embedded older notes with weak (low) meaning similarity (< 0.60).
+    for (let i = 0; i < 10; i++) {
+      const oldNote = await app.kernel.create(
+        {
+          parent_id: folder.id,
+          doc: { name: `WeakOld${i}`, type: "atom.file.markdown", text: `Generic memo number ${i} about cafeteria menus.` },
+        },
+        rootId,
+      );
+      await seedExactAtomVec(app.kernel, oldNote.id, gen, `Generic memo number ${i} about cafeteria menus.`, {
+        vecOfPassage: () => [0.42, 0.907, 0, 0, 0, 0, 0, 0],
+      });
+    }
+
+    // 1 brand-new unembedded note holding 3 of 4 content words (stays in vec_queue because filler quietMs is 1 h).
+    const freshNote = await app.kernel.create(
+      {
+        parent_id: folder.id,
+        doc: {
+          name: "Nightly Job",
+          type: "atom.file.markdown",
+          text: "Configure automatic backup rotation for primary storage volumes.",
+        },
+      },
+      rootId,
+    );
+
+    const res = await callAsk(
+      { question: "target_q automatic backup rotation schedule", limit: 5, under: folder.id },
+      { as: rootId, session: "s-root" },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.meaning).toBe("catching_up");
+    expect(res.body.passages[0]?.id).toBe(freshNote.id);
+    expect(res.body.passages[0]?.found_by).toBe("words");
+    expect(res.body.passages[0]?.sure).toBe("low");
+    expect(res.body.passages[1]?.found_by).toBe("meaning");
+
+    // Edited note with stale content_hash also receives the unembedded low boost.
+    const editedNote = await app.kernel.create(
+      {
+        parent_id: folder.id,
+        doc: { name: "EditedNote", type: "atom.file.markdown", text: "Old placeholder before edit." },
+      },
+      rootId,
+    );
+    await seedExactAtomVec(app.kernel, editedNote.id, gen, "Old placeholder before edit.", {
+      vecOfPassage: () => [0.1, 0.995, 0, 0, 0, 0, 0, 0],
+    });
+    await app.kernel.update(
+      editedNote.id,
+      { doc: { name: "EditedNote", type: "atom.file.markdown", text: "Freshly added ledger reconciliation steps after audit." } },
+      rootId,
+    );
+    const resEdited = await callAsk(
+      { question: "target_q ledger reconciliation audit", limit: 5, under: folder.id },
+      { as: rootId, session: "s-root" },
+    );
+    expect(resEdited.status).toBe(200);
+    expect(resEdited.body.passages[0]?.id).toBe(editedNote.id);
+    expect(resEdited.body.passages[0]?.found_by).toBe("words");
+  });
+
+  test("certainty-first combining order and uncalibrated fail-closed mode", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Order", type: "atom.folder" } }, rootId);
+
+    const model = makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.60 });
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await finishBackfill(app.kernel);
+    const { gen } = await app.kernel.vecMeta();
+
+    // Exact name (high, words) -> tier 0
+    const exactName = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "target_q cobalt turbine", type: "atom.file.markdown", text: "Overview." } },
+      rootId,
+    );
+    // High meaning -> high tier 1 (must beat middling nameHoldsAllWords)
+    const highMean = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "HighMean", type: "atom.file.markdown", text: "Deep turbine physics." } },
+      rootId,
+    );
+    // Middling name holds all words -> middling tier 0
+    const midName = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "Extra target_q cobalt turbine guide", type: "atom.file.markdown", text: "Notes." } },
+      rootId,
+    );
+    // Middling all words in one passage -> middling tier 1
+    const midAllInP = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "BodyAll", type: "atom.file.markdown", text: "All terms target_q cobalt turbine here." } },
+      rootId,
+    );
+    // Middling meaning -> middling tier 2
+    const midMean = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "MidMean", type: "atom.file.markdown", text: "Somewhat close note." } },
+      rootId,
+    );
+    // Low unembedded (1 word in heading -> lowUnembeddedBoost) -> low tier 0
+    const lowUnemb = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "UnembHead", type: "atom.file.markdown", text: "# Cobalt\n\nBrief mention." } },
+      rootId,
+    );
+    // Low meaning -> low tier 1
+    const lowMean = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "LowMean", type: "atom.file.markdown", text: "Distant similarity note." } },
+      rootId,
+    );
+    // Low embedded single body word -> low tier 2
+    const lowEmbWord = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "EmbWord", type: "atom.file.markdown", text: "One mention of turbine in body." } },
+      rootId,
+    );
+
+    await seedExactAtomVec(app.kernel, highMean.id, gen, "Deep turbine physics.", { vecOfPassage: () => [0.95, 0.312, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(app.kernel, midMean.id, gen, "Somewhat close note.", { vecOfPassage: () => [0.72, 0.694, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(app.kernel, lowMean.id, gen, "Distant similarity note.", { vecOfPassage: () => [0.40, 0.916, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(app.kernel, lowEmbWord.id, gen, "One mention of turbine in body.", { vecOfPassage: () => [0.0, 0.0, 0.0, 0.0, 1, 0, 0, 0] });
+
+    const ordered = await callAsk(
+      { question: "target_q cobalt turbine", limit: 10, under: folder.id },
+      { as: rootId, session: "s-root" },
+    );
+    expect(ordered.status).toBe(200);
+    expect(ordered.body.calibrated).toBe(true);
+    expect(ordered.body.passages.map((p: any) => p.id)).toEqual([
+      exactName.id,
+      highMean.id,
+      midName.id,
+      midAllInP.id,
+      midMean.id,
+      lowUnemb.id,
+      lowMean.id,
+      lowEmbWord.id,
+    ]);
+
+    // Uncalibrated model: raw score still returned, calibrated: false, meaning-only hits are low, exact name stays high.
+    const uncal = makeModel({ calibrated: false });
+    await app.kernel.vecSetModel(uncal);
+    app.vec.notifyModelChanged(uncal);
+    await finishBackfill(app.kernel);
+    const { gen: gen2 } = await app.kernel.vecMeta();
+    await seedExactAtomVec(app.kernel, highMean.id, gen2, "Deep turbine physics.", { vecOfPassage: () => [0.95, 0.312, 0, 0, 0, 0, 0, 0] });
+
+    const uncalRes = await callAsk(
+      { question: "target_q cobalt turbine", limit: 5, under: folder.id },
+      { as: rootId, session: "s-root" },
+    );
+    expect(uncalRes.body.calibrated).toBe(false);
+    expect(uncalRes.body.passages[0]?.id).toBe(exactName.id);
+    expect(uncalRes.body.passages[0]?.sure).toBe("high");
+    const hm = uncalRes.body.passages.find((p: any) => p.id === highMean.id);
+    expect(hm.sure).toBe("low");
+    expect(typeof hm.score).toBe("number");
+  });
+
+  test("SM4 frontmatter queries: returns best live passage, never leaks queries text, and falls back to opening passage (low)", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "QFolder", type: "atom.folder" } }, rootId);
+    await app.kernel.vecSetModel(makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.60 }));
+    app.vec.notifyModelChanged(makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.60 }));
+    await finishBackfill(app.kernel);
+    const { gen } = await app.kernel.vecMeta();
+
+    const docWithP = "---\nqueries:\n  - hidden query phrase alpha\n---\n\n# Intro\n\nFirst block.\n\n# Answer\n\nDetailed failover explanation.";
+    const nWithP = await app.kernel.create({ parent_id: folder.id, doc: { name: "WithP", type: "atom.file.markdown", text: docWithP } }, rootId);
+    await seedExactAtomVec(app.kernel, nWithP.id, gen, docWithP, {
+      vecOfPassage: (_h, _b, idx) => (idx === 0 ? [0.1, 0.995, 0, 0, 0, 0, 0, 0] : [0.95, 0.31, 0, 0, 0, 0, 0, 0]),
+      vecOfQuestion: () => [0.96, 0.28, 0, 0, 0, 0, 0, 0],
+    });
+
+    const docNoP = "---\nqueries:\n  - hidden query phrase beta\n---\n\n# Opening\n\nOpening fallback paragraph.";
+    const nNoP = await app.kernel.create({ parent_id: folder.id, doc: { name: "NoP", type: "atom.file.markdown", text: docNoP } }, rootId);
+    await seedExactAtomVec(app.kernel, nNoP.id, gen, docNoP, {
+      skipPassages: true,
+      vecOfQuestion: () => [0.96, 0.28, 0, 0, 0, 0, 0, 0],
+    });
+
+    const res = await callAsk({ question: "target_q zephyr xylophone", limit: 5, under: folder.id }, { as: rootId, session: "s-root" });
+    expect(res.status).toBe(200);
+    const hitP = res.body.passages.find((p: any) => p.id === nWithP.id);
+    expect(hitP.heading).toBe("Answer");
+    expect(hitP.text).not.toContain("hidden query phrase");
+    // When both direct passage and question hit the same passage, direct passage `meaning` wins.
+    expect(hitP.found_by).toBe("meaning");
+    expect(hitP.sure).toBe("high");
+
+    const hitFallback = res.body.passages.find((p: any) => p.id === nNoP.id);
+    expect(hitFallback.found_by).toBe("question");
+    expect(hitFallback.heading).toBe("Opening");
+    expect(hitFallback.sure).toBe("low");
+    expect(hitFallback.text).not.toContain("hidden query phrase");
+
+    // Wide-road case where ONLY the `kind = 'question'` slot made top-K:
+    // returns highest-scoring live passage, `found_by: "question"`, capped at `"middling"` even if passage score >= sureHigh.
+    const qRow = (await app.kernel.vecReadAtomRows([nWithP.id], gen)).get(nWithP.id)!.find(r => r.kind === "question")!;
+    const qState = (await app.kernel.vecStateByAtomIds([nWithP.id])).get(nWithP.id)!;
+    const qOnlyVec: VecRuntime = {
+      ...app.vec,
+      async embedQuestion(req) {
+        return app.vec.embedQuestion(req);
+      },
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: qState.seq,
+          hits: [{ atomId: nWithP.id, chunkIdx: qRow.chunkNo, kind: "question", seq: qState.seq, score: 0.96, gen, segmentIndex: 0, slotIndex: 0 }],
+        };
+      },
+    };
+    const qOnlyOut = await runAsk(app.kernel, qOnlyVec, { user: rootId, how: "session", session: "s" }, {
+      question: "target_q zephyr xylophone",
+      limit: 5,
+      under: folder.id,
+      excludeSignIn: true,
+    });
+    const qOnlyHit = qOnlyOut.passages.find(p => p.id === nWithP.id)!;
+    expect(qOnlyHit.found_by).toBe("question");
+    expect(qOnlyHit.heading).toBe("Answer");
+    expect(qOnlyHit.sure).toBe("middling");
+    expect(qOnlyHit.text).not.toContain("hidden query phrase");
+  });
+
+  test("SM6/SM10 stale drops and unavailable status (strictly 'unavailable', still answers by words)", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Verify", type: "atom.folder" } }, rootId);
+    const model = makeModel({ calibrated: true });
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await finishBackfill(app.kernel);
+    const { gen } = await app.kernel.vecMeta();
+
+    const goodNote = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "GoodNote", type: "atom.file.markdown", text: "Zeppelin anchor instructions." } },
+      rootId,
+    );
+    await seedExactAtomVec(app.kernel, goodNote.id, gen, "Zeppelin anchor instructions.", {
+      vecOfPassage: () => [0.95, 0.31, 0, 0, 0, 0, 0, 0],
+    });
+
+    // SM10: fake VecRuntime returning a stale `seq` slot for `goodNote` must be dropped.
+    const staleVec: VecRuntime = {
+      ...app.vec,
+      async embedQuestion(req) {
+        return app.vec.embedQuestion(req);
+      },
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: 999,
+          hits: [{ atomId: goodNote.id, chunkIdx: 0, kind: "passage", seq: 999_999, score: 0.99, gen, segmentIndex: 0, slotIndex: 0 }],
+        };
+      },
+    };
+    const staleSeqOut: AskOutcome = await runAsk(app.kernel, staleVec, { user: rootId, how: "session", session: "s" }, {
+      question: "target_q unmatchable",
+      under: folder.id,
+      excludeSignIn: true,
+    });
+    expect(staleSeqOut.passages.some(p => p.id === goodNote.id)).toBe(false);
+
+    // Embedder HTTP error -> strictly `meaning: "unavailable"` (no upstream detail leaked), words still work.
+    ollama.status = 500;
+    ollama.errorBody = JSON.stringify({ error: "secret-upstream-detail" });
+    const errRes = await callAsk({ question: "zeppelin anchor", under: folder.id }, { as: rootId, session: "s-root" });
+    expect(errRes.status).toBe(200);
+    expect(errRes.body.meaning).toBe("unavailable");
+    expect(JSON.stringify(errRes.body)).not.toContain("secret-upstream-detail");
+    expect(errRes.body.passages[0]?.id).toBe(goodNote.id);
+    expect(errRes.body.passages[0]?.found_by).toBe("words");
+
+    // Stopped (`needs_consent` via remote_host on /api/show) -> `unavailable` and words still work.
+    ollama.status = 200;
+    ollama.remoteHost = "https://remote.example";
+    app.vec.retryNow();
+    await app.vec.adminStatus(Date.now() + 60_000);
+    const consentRes = await callAsk({ question: "zeppelin anchor", under: folder.id }, { as: rootId, session: "s-root" });
+    expect(consentRes.status).toBe(200);
+    expect(consentRes.body.meaning).toBe("unavailable");
+    expect(consentRes.body.passages[0]?.id).toBe(goodNote.id);
+  });
+
+  test("SM2b/SR14/MC8/MC9/W11: auth, guard, scope clipping, exact, sign-in ban, shared SearchRate, and 64 KiB truncation", async () => {
+    let clockMs = 1_700_000_000_000;
+    const { app, rootId, userdirs, callAsk, callSearch } = await setupServerWithTestAskers({ now: () => clockMs });
+    const users = (await app.kernel.byUrn("users"))!;
+    const roles = (await app.kernel.byUrn("roles"))!;
+    const rbac = (await app.kernel.byUrn("rbac"))!;
+    const alice = await app.kernel.create({ parent_id: users.id, doc: { name: "alice-ask", type: "atom.user" } }, rootId);
+    const role = await app.kernel.create({ parent_id: roles.id, doc: { name: "ask-role", type: "atom.role" } }, rootId);
+    for (const p of ["atom.get", "atom.list"]) {
+      await app.kernel.create({ parent_id: role.id, doc: { name: (await app.kernel.byUrn(`permission/${p}`))!.id, type: "atom.role.permission" } }, rootId);
+    }
+    const pub = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "PubScope", type: "atom.folder" } }, rootId);
+    const priv = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "PrivScope", type: "atom.folder" } }, rootId);
+    const pubRbac = await app.kernel.create({ parent_id: rbac.id, doc: { name: pub.id, type: "atom.rbac" } }, rootId);
+    await kernelAddUser(app.kernel, pubRbac.id, alice.id, role.id, rootId);
+    const note = await app.kernel.create(
+      { parent_id: pub.id, doc: { name: "ScopedNote", type: "atom.file.markdown", text: "Quasar calibration details." } },
+      rootId,
+    );
+
+    // Guest refused (403)
+    expect((await callAsk({ question: "quasar" })).status).toBe(403);
+    // App-frame token refused (403)
+    expect(
+      (await callAsk({ question: "quasar" }, { as: alice.id, token: { permissions: ["atom.get"], app: { id: "some-app", place: pub.id } } })).status,
+    ).toBe(403);
+    // W11 guard refused when missing on session cookie auth (403)
+    expect((await callAsk({ question: "quasar" }, { as: alice.id, session: "s-alice", guard: false })).status).toBe(403);
+
+    // Place-scoped token clips path; exact: true only returns the exact atom.
+    const scopedRes = await callAsk(
+      { question: "quasar" },
+      { as: alice.id, token: { permissions: ["atom.get"], atoms: [pub.id] } },
+    );
+    expect(scopedRes.status).toBe(200);
+    expect(scopedRes.body.passages[0]?.id).toBe(note.id);
+    expect(scopedRes.body.passages[0]?.path[0]).toBe(pub.id);
+
+    const exactRes = await callAsk(
+      { question: "quasar" },
+      { as: alice.id, token: { permissions: ["atom.get"], atoms: [pub.id], exact: true } },
+    );
+    expect(exactRes.status).toBe(200);
+    expect(exactRes.body.passages).toEqual([]);
+
+    // Non-oracle 404 on `under` outside caller scope
+    expect((await callAsk({ question: "quasar", under: priv.id }, { as: alice.id, session: "s-alice" })).status).toBe(404);
+
+    // `under` excludes the folder atom itself (alice with place-scoped token on `pub` holds `atom.get` on `pub`).
+    const selfUnder = await callAsk(
+      { question: "PubScope", under: pub.id },
+      { as: alice.id, token: { permissions: ["atom.get"], atoms: [pub.id] } },
+    );
+    expect(selfUnder.status).toBe(200);
+    expect(selfUnder.body.passages.some((p: any) => p.id === pub.id)).toBe(false);
+
+    // MC8: settings/sign-in excluded on MCP `ask`
+    const signIn = await app.kernel.byUrn(SIGN_IN_SETTINGS_URN);
+    if (signIn) {
+      const rootTok = await issueRealToken(app, rootId, { permissions: ["atom.get", "atom.list", "system.get", "system.list"] });
+      const init = await mcpCall(app, rootTok, "initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "mc8-test", version: "1.0" },
+      });
+      const sid = init.headers.get("mcp-session-id")!;
+      const mcpSignIn = await mcpCall(app, rootTok, "tools/call", { name: "ask", arguments: { question: "sign-in" } }, sid);
+      expect(mcpSignIn.body.result.structuredContent.untrusted_data.passages.some((p: any) => p.id === signIn.id)).toBe(false);
+    }
+
+    // Shared SearchRate (10/s) across search and ask -> 429 on 11th call.
+    clockMs += 10_000;
+    for (let i = 0; i < 6; i++) {
+      expect((await callSearch({ q: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(200);
+    }
+    for (let i = 0; i < 4; i++) {
+      expect((await callAsk({ question: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(200);
+    }
+    expect((await callAsk({ question: "quasar" }, { as: alice.id, session: "s-alice" })).status).toBe(429);
+
+    // MC9: `frameAskPayload` 64 KiB structural truncation sets `more: true` and `truncated: true`.
+    const bigPassages = Array.from({ length: 10 }, (_, i) => ({
+      id: `p-${i}`,
+      path: [`p-${i}`],
+      name: `Big ${i}`,
+      type: "atom.file.markdown",
+      heading: "Body",
+      text: "A".repeat(12_000),
+      updated_at: "2026-01-01T00:00:00.000Z",
+      score: null,
+      sure: "low",
+      found_by: "words",
+      related: [],
+    }));
+    const framed = frameAskPayload(
+      { passages: bigPassages, meaning: "off", calibrated: false, more: false, nothing_sure: true },
+      LIST_LIMIT_BYTES,
+    );
+    expect(framed.truncated).toBe(true);
+    expect(framed.more).toBe(true);
+    expect(framed.passages.length).toBeLessThan(10);
+  });
+
+  test("GR6 related: <= 3 visible items, explicit edges before siblings, hidden excluded, max 20 siblings inspected", async () => {
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers();
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "RelFolder", type: "atom.folder" } }, rootId);
+    const target = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "HubDoc", type: "atom.file.markdown", text: "Unique magnetosphere telemetry hub. See [[LinkOne]]." } },
+      rootId,
+    );
+    const link1 = await app.kernel.create({ parent_id: folder.id, doc: { name: "LinkOne", type: "atom.file.markdown", text: "A" } }, rootId);
+    const ref1 = await app.kernel.create({ parent_id: folder.id, doc: { name: "RefOne", type: "atom.file.markdown", text: "B" } }, rootId);
+    await app.kernel.applyEdgeDiff({
+      fromId: target.id,
+      insertEdges: [
+        { kind: "link", anchor_key: "linkone", to_id: link1.id },
+        { kind: "ref", anchor_key: "k2", to_id: ref1.id },
+      ],
+    });
+    for (let i = 0; i < 25; i++) {
+      await app.kernel.create({ parent_id: folder.id, doc: { name: `Sib${i}`, type: "atom.file.markdown", text: "S" } }, rootId);
+    }
+
+    const res = await callAsk({ question: "magnetosphere telemetry", under: folder.id }, { as: rootId, session: "s-root" });
+    expect(res.status).toBe(200);
+    const rel = res.body.passages[0].related;
+    expect(rel.length).toBe(3);
+    expect(rel[0]).toEqual({ id: link1.id, name: "LinkOne", why: "links to" });
+    expect(rel[1]).toEqual({ id: ref1.id, name: "RefOne", why: "references" });
+    expect(rel[2].why).toBe("in the same folder");
+  });
+
+  pgTest("PostgreSQL parity: words-only, catching_up, SM4 queries:, SM6 stale drop, visibility and GR6 related", async () => {
+    const dbName = `atom_ask_srv_${Date.now()}_${Math.floor(Math.random() * 10_000)}`;
+    const admin = new Bun.SQL(PG_URL!);
+    await admin.unsafe(`CREATE DATABASE "${dbName}"`);
+    const u = new URL(PG_URL!);
+    u.pathname = `/${dbName}`;
+    const kernel = await PostgresKernel.open(u.toString(), { unindexed: SECRET_FOLDERS });
+    const dir = mkdtempSync(join(tmpdir(), "atom-ask-pg-"));
+    cleanups.push(async () => {
+      await kernel.close();
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
+      await admin.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    await loadSeedFresh(kernel, SEED, silentLog);
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const userdirs = (await kernel.byUrn("userdirs"))!;
+    await createNoteType(kernel, rootId);
+    await runCoreAskParitySuite(kernel, rootId, userdirs.id, dir);
+  });
+});
+
+async function kernelAddUser(kernel: Kernel, rbacId: Id, userId: Id, roleId: Id, by: Id): Promise<void> {
+  await kernel.create({ parent_id: rbacId, doc: { name: userId, type: "atom.rbac.user", role_id: roleId } }, by);
+}

@@ -97,11 +97,13 @@ import {
   vecNextWakeAtSqlite,
   vecPruneFloorSqlite,
   vecQueueCountsSqlite,
+  vecQueueIdsInPathsSqlite,
   vecReadAtomRowsSqlite,
   vecReadEligibleSqlite,
   vecReadSliceSqlite,
   vecReadStateSinceSqlite,
   vecSetModelSqlite,
+  vecStateByAtomIdsSqlite,
   vecWriteAtomSqlite,
   type SqliteVecHost,
 } from "./vec/store-sqlite";
@@ -156,8 +158,8 @@ import {
   textOrNull,
 } from "./rules";
 
-import type { AskWordSearchResult } from "./ask-words";
-import { askWordSearchAsSqlite } from "./search/sqlite-ask";
+import type { AskScope, AskWordSearchResult } from "./ask-words";
+import { askScopeOfSqlite, askWordSearchAsSqlite } from "./search/sqlite-ask";
 import { findAsSqlite, type SqliteSearchHost } from "./search/sqlite";
 import {
   allTypeSearchPathsSqlite,
@@ -460,6 +462,28 @@ export interface KernelReader {
       readonly filters?: FindFilters;
     },
   ): Promise<AskWordSearchResult>;
+  /** SM7, SM8a: resolves caller-readable path spans and narrow-road atom IDs (`<= PLACES_MOST`). */
+  askScopeOf(
+    user_id: Id,
+    permission: string,
+    options?: {
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+    },
+  ): Promise<AskScope>;
+  /** SM6, SM8b, SM9, SM10, SM12 (Format 19): reads `store['vec_*']` metadata. */
+  vecMeta(): Promise<VecConfigState>;
+  /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen`. */
+  vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>>;
+  /** SM10 (Format 19): reads `vec_state` rows for specific atoms to verify `hit.seq === state.seq`. */
+  vecStateByAtomIds(atomIds: readonly Id[]): Promise<Map<Id, { seq: number; gen: number; rows: number }>>;
+  /** SM8a (Format 19): bounded caller-scoped `vec_queue` lookup for `catching_up`. */
+  vecQueueIdsInPaths(
+    spans: readonly [string, string][] | null,
+    outRange: readonly [string, string] | null,
+    limit: number,
+  ): Promise<Id[]>;
   place(id: Id): Promise<Place | null>;
   /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
   places(ids: readonly Id[]): Promise<Map<Id, Place>>;
@@ -1806,6 +1830,21 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => vecReadAtomRowsSqlite(this.#vecHost(), clean, gen));
   }
 
+  vecStateByAtomIds(atomIds: readonly Id[]): Promise<Map<Id, { seq: number; gen: number; rows: number }>> {
+    if (atomIds.length === 0) return Promise.resolve(new Map());
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, () => vecStateByAtomIdsSqlite(this.#vecHost(), clean));
+  }
+
+  vecQueueIdsInPaths(
+    spans: readonly [string, string][] | null,
+    outRange: readonly [string, string] | null,
+    limit: number,
+  ): Promise<Id[]> {
+    const cap = whole(limit, 65, 1, 200, "limit");
+    return this.#readOp(undefined, () => vecQueueIdsInPathsSqlite(this.#vecHost(), spans, outRange, cap));
+  }
+
   vecReadEligible(atomIds: readonly Id[]): Promise<VecEligibleResult> {
     const clean = atomIds.map(id => text(id, "atom_id"));
     return this.#readOp(undefined, () => vecReadEligibleSqlite(this.#vecHost(), clean));
@@ -2001,6 +2040,49 @@ export class SqliteKernel implements Kernel {
     },
   ): Promise<AskWordSearchResult> {
     return this.#askWordSearchAsOp(undefined, user_id, permission, question, options);
+  }
+
+  askScopeOf(
+    user_id: Id,
+    permission: string,
+    options?: {
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+    },
+  ): Promise<AskScope> {
+    return this.#askScopeOfOp(undefined, user_id, permission, options);
+  }
+
+  async #askScopeOfOp(
+    explicit: TxContext | undefined,
+    user_id: Id,
+    permission: string,
+    options?: {
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+    },
+  ): Promise<AskScope> {
+    if (this.#closed) throw new AtomError("store.closed");
+    const ctx = this.#resolveCtx(explicit);
+    if (ctx !== null) {
+      try {
+        return await askScopeOfSqlite(this.#searchHost(ctx.writeState), user_id, permission, options);
+      } catch (error) {
+        throw nameOf(error);
+      }
+    }
+    return await this.#runReading(
+      async () => {
+        try {
+          return await askScopeOfSqlite(this.#searchHost(null), user_id, permission, options);
+        } catch (error) {
+          throw nameOf(error);
+        }
+      },
+      undefined,
+    );
   }
 
   /**
@@ -5891,6 +5973,23 @@ export class SqliteKernel implements Kernel {
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       askWordSearchAs: (user_id, permission, question, options) =>
         this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
+      askScopeOf: (user_id, permission, options) => this.#askScopeOfOp(ctx, user_id, permission, options),
+      vecMeta: () => this.#readOp(ctx, () => vecMetaSqlite(this.#vecHost())),
+      vecReadAtomRows: (atomIds, gen) => {
+        if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, () => vecReadAtomRowsSqlite(this.#vecHost(), clean, gen));
+      },
+      vecStateByAtomIds: atomIds => {
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, () => vecStateByAtomIdsSqlite(this.#vecHost(), clean));
+      },
+      vecQueueIdsInPaths: (spans, outRange, limit) => {
+        const cap = whole(limit, 65, 1, 200, "limit");
+        return this.#readOp(ctx, () => vecQueueIdsInPathsSqlite(this.#vecHost(), spans, outRange, cap));
+      },
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
@@ -5979,6 +6078,23 @@ export class SqliteKernel implements Kernel {
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       askWordSearchAs: (user_id, permission, question, options) =>
         this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
+      askScopeOf: (user_id, permission, options) => this.#askScopeOfOp(ctx, user_id, permission, options),
+      vecMeta: () => this.#readOp(ctx, () => vecMetaSqlite(this.#vecHost())),
+      vecReadAtomRows: (atomIds, gen) => {
+        if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, () => vecReadAtomRowsSqlite(this.#vecHost(), clean, gen));
+      },
+      vecStateByAtomIds: atomIds => {
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, () => vecStateByAtomIdsSqlite(this.#vecHost(), clean));
+      },
+      vecQueueIdsInPaths: (spans, outRange, limit) => {
+        const cap = whole(limit, 65, 1, 200, "limit");
+        return this.#readOp(ctx, () => vecQueueIdsInPathsSqlite(this.#vecHost(), spans, outRange, cap));
+      },
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),

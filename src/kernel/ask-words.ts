@@ -106,11 +106,22 @@ export interface AskWordPassageHit {
   readonly allWordsInPassage: boolean;
   readonly nameEqualsQuestion: boolean;
   readonly nameHoldsAllWords: boolean;
+  readonly inNameOrHeading: boolean;
+  readonly contentHash: Uint8Array | null;
 }
 
 export interface AskWordSearchResult {
   readonly hits: readonly AskWordPassageHit[];
   readonly more: boolean;
+}
+
+/** Caller-visible path scope for `ask` meaning scan (`SM7`) and `catching_up` (`SM8a`). */
+export interface AskScope {
+  readonly everywhere: boolean;
+  readonly spans: readonly [string, string][] | null;
+  readonly outRange: readonly [string, string] | null;
+  /** Non-null only on the narrow road (`!everywhere && size <= PLACES_MOST = 20,000`). */
+  readonly narrowIds: readonly Id[] | null;
 }
 
 function isKeepableToken(token: string): boolean {
@@ -212,8 +223,8 @@ function countSlotMatches(tokens: readonly string[], slots: readonly AskWordSlot
   return counts;
 }
 
-function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: string; text: string; startU16: number; endU16: number }> {
-  const out: Array<{ heading: string; text: string; startU16: number; endU16: number }> = [];
+function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }> {
+  const out: Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }> = [];
   const isMarkdown = isMarkdownAtomType(atom.type);
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
 
@@ -251,6 +262,7 @@ function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: s
         text: p.text,
         startU16: p.startU16,
         endU16: p.endU16,
+        contentHash: p.contentHash,
       });
     }
   }
@@ -286,6 +298,8 @@ export function rankAskWordPassages(
     readonly matchedWords: number;
     readonly headingHasSingleWord: boolean;
     readonly nameHasSingleWord: boolean;
+    readonly inNameOrHeading: boolean;
+    readonly contentHash: Uint8Array | null;
   }
 
   const entries: PassageEntry[] = [];
@@ -321,6 +335,8 @@ export function rankAskWordPassages(
           matchedWords: nameHits.filter(c => c > 0).length,
           headingHasSingleWord: false,
           nameHasSingleWord,
+          inNameOrHeading: nameHits.some(c => c > 0),
+          contentHash: null,
         });
       }
       continue;
@@ -363,6 +379,8 @@ export function rankAskWordPassages(
         matchedWords: matchedAny,
         headingHasSingleWord: plan.slots.length === 1 && headingHits[0]! > 0,
         nameHasSingleWord,
+        inNameOrHeading: nameHits.some(c => c > 0) || headingHits.some(c => c > 0),
+        contentHash: p.contentHash,
       });
     }
   }
@@ -418,6 +436,8 @@ export function rankAskWordPassages(
       allWordsInPassage: e.allWordsInPassage,
       nameEqualsQuestion: e.nameEquals,
       nameHoldsAllWords: e.nameHoldsAllWords,
+      inNameOrHeading: e.inNameOrHeading,
+      contentHash: e.contentHash,
     };
   });
 

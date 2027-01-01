@@ -128,12 +128,14 @@ import {
   vecNextWakeAtPg,
   vecPruneFloorPg,
   vecQueueCountsPg,
+  vecQueueIdsInPathsPg,
   vecDiskBytesPg,
   vecReadAtomRowsPg,
   vecReadEligiblePg,
   vecReadSlicePg,
   vecReadStateSincePg,
   vecSetModelPg,
+  vecStateByAtomIdsPg,
   vecWriteAtomPg,
   type PgVecHost,
 } from "./vec/store-postgres";
@@ -186,8 +188,8 @@ import {
   levelOf,
 } from "./rules";
 import { nameIndexKeysOf } from "./search-rank";
-import type { AskWordSearchResult } from "./ask-words";
-import { askWordSearchAsPg } from "./search/postgres-ask";
+import type { AskScope, AskWordSearchResult } from "./ask-words";
+import { askScopeOfPg, askWordSearchAsPg } from "./search/postgres-ask";
 import { findAsPg, type PgSearchHost } from "./search/postgres";
 import {
   allTypeSearchPathsPg,
@@ -2006,6 +2008,21 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => vecReadAtomRowsPg(pg, clean, gen));
   }
 
+  vecStateByAtomIds(atomIds: readonly Id[]): Promise<Map<Id, { seq: number; gen: number; rows: number }>> {
+    if (atomIds.length === 0) return Promise.resolve(new Map());
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, pg => vecStateByAtomIdsPg(pg, clean));
+  }
+
+  vecQueueIdsInPaths(
+    spans: readonly [string, string][] | null,
+    outRange: readonly [string, string] | null,
+    limit: number,
+  ): Promise<Id[]> {
+    const cap = whole(limit, 65, 1, 200, "limit");
+    return this.#readOp(undefined, pg => vecQueueIdsInPathsPg(pg, spans, outRange, cap));
+  }
+
   vecReadEligible(atomIds: readonly Id[]): Promise<VecEligibleResult> {
     const clean = atomIds.map(id => text(id, "atom_id"));
     return this.#readOp(undefined, pg => vecReadEligiblePg(this.#vecHost(), pg, clean));
@@ -2160,6 +2177,18 @@ export class PostgresKernel implements Kernel {
     },
   ): Promise<AskWordSearchResult> {
     return this.#askWordSearchAsOp(undefined, user_id, permission, question, options);
+  }
+
+  askScopeOf(
+    user_id: Id,
+    permission: string,
+    options?: {
+      readonly also?: (place: Place) => boolean | Promise<boolean>;
+      readonly from?: Id;
+      readonly place?: FindPlace;
+    },
+  ): Promise<AskScope> {
+    return this.#readOp(undefined, pg => askScopeOfPg(this.#searchHost(null), pg, user_id, permission, options));
   }
 
   async sweepPending(): Promise<string[]> {
@@ -3044,6 +3073,24 @@ export class PostgresKernel implements Kernel {
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       askWordSearchAs: (user_id, permission, question, options) =>
         this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
+      askScopeOf: (user_id, permission, options) =>
+        this.#readOp(ctx, pg => askScopeOfPg(this.#searchHost(ctx.writeState), pg, user_id, permission, options)),
+      vecMeta: () => this.#readOp(ctx, pg => vecMetaPg(pg)),
+      vecReadAtomRows: (atomIds, gen) => {
+        if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, pg => vecReadAtomRowsPg(pg, clean, gen));
+      },
+      vecStateByAtomIds: atomIds => {
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, pg => vecStateByAtomIdsPg(pg, clean));
+      },
+      vecQueueIdsInPaths: (spans, outRange, limit) => {
+        const cap = whole(limit, 65, 1, 200, "limit");
+        return this.#readOp(ctx, pg => vecQueueIdsInPathsPg(pg, spans, outRange, cap));
+      },
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
@@ -3132,6 +3179,24 @@ export class PostgresKernel implements Kernel {
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
       askWordSearchAs: (user_id, permission, question, options) =>
         this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
+      askScopeOf: (user_id, permission, options) =>
+        this.#readOp(ctx, pg => askScopeOfPg(this.#searchHost(ctx.writeState), pg, user_id, permission, options)),
+      vecMeta: () => this.#readOp(ctx, pg => vecMetaPg(pg)),
+      vecReadAtomRows: (atomIds, gen) => {
+        if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, pg => vecReadAtomRowsPg(pg, clean, gen));
+      },
+      vecStateByAtomIds: atomIds => {
+        if (atomIds.length === 0) return Promise.resolve(new Map());
+        const clean = atomIds.map(id => text(id, "atom_id"));
+        return this.#readOp(ctx, pg => vecStateByAtomIdsPg(pg, clean));
+      },
+      vecQueueIdsInPaths: (spans, outRange, limit) => {
+        const cap = whole(limit, 65, 1, 200, "limit");
+        return this.#readOp(ctx, pg => vecQueueIdsInPathsPg(pg, spans, outRange, cap));
+      },
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),

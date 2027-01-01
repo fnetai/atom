@@ -10,6 +10,7 @@ import {
   ASK_QUESTION_MAX_CP,
   extractAskWordPlan,
   rankAskWordPassages,
+  type AskScope,
   type AskWordCandidateDoc,
   type AskWordSearchResult,
 } from "../ask-words";
@@ -728,4 +729,237 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   }
 
   return await finalizeMetas(metas, truncated);
+}
+
+/**
+ * Resolves the caller's readable `spans`, `outRange`, and narrow-road `narrowIds` (`<= PLACES_MOST`)
+ * for `ask` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
+ */
+export async function askScopeOfSqlite<R extends SqlitePartialRow, Who>(
+  host: SqliteSearchHost<R, Who>,
+  user_id: Id,
+  permission: string,
+  options?: {
+    readonly also?: (place: Place) => boolean | Promise<boolean>;
+    readonly from?: Id;
+    readonly place?: FindPlace;
+  },
+): Promise<AskScope> {
+  const user = text(user_id, "user_id");
+  const who = host.who();
+  if (!who) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
+  const ask = host.asker(permission);
+  const also = options?.also;
+  const own = options?.from === undefined ? undefined : text(options.from, "from");
+  const place = options?.place;
+
+  const listed = host.listed();
+  const secretIds: Id[] = [];
+  const secretCuts: [string, string][] = [];
+  for (const folder of listed) {
+    const sp = host.placeByUrn(folder);
+    if (sp) {
+      secretIds.push(sp.id);
+      const sub = below(sp.path);
+      secretCuts.push([sp.path, sp.path + "\u0001"], [sub.lower, sub.upper]);
+    }
+  }
+  const secretIdSet = new Set(secretIds);
+  const inSecretCut = (path: string): boolean => secretCuts.some(([lo, hi]) => path >= lo && path < hi);
+
+  let boundPlaces: Place[] | null = null;
+  let boundPlaceIds: ReadonlySet<Id> | null = null;
+  const exactPlaces = place !== undefined && "places" in place && place.places !== undefined && place.exact === true;
+  if (place !== undefined && "places" in place && place.places !== undefined) {
+    const fetched: Place[] = [];
+    const seenReq = new Set<Id>();
+    for (const rawId of place.places) {
+      const cleanId = text(rawId, "places");
+      if (seenReq.has(cleanId)) continue;
+      seenReq.add(cleanId);
+      const fp = host.place(cleanId);
+      if (fp && !secretIdSet.has(fp.id) && !inSecretCut(fp.path)) fetched.push(fp);
+    }
+    if (exactPlaces) {
+      boundPlaces = fetched;
+    } else {
+      fetched.sort((a, b) => a.path.length - b.path.length);
+      const kept: Place[] = [];
+      for (const p of fetched) {
+        if (!kept.some(k => p.path === k.path || p.path.startsWith(k.path + SEPARATOR))) kept.push(p);
+      }
+      boundPlaces = kept;
+    }
+    if (boundPlaces.length === 0) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
+    boundPlaceIds = new Set(boundPlaces.map(p => p.id));
+  }
+
+  let scopeRange: { lower: string; upper: string; mode: "under" | "outside" } | null = null;
+  if (place !== undefined) {
+    if ("under" in place) {
+      if (exactPlaces) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
+      const sp = host.place(text(place.under, "under"));
+      if (!sp) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
+      if (boundPlaces !== null && !boundPlaces.some(t => sp.path === t.path || sp.path.startsWith(t.path + SEPARATOR))) {
+        return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
+      }
+      const { lower, upper } = below(sp.path);
+      scopeRange = { lower, upper, mode: "under" };
+    } else if ("outside" in place) {
+      const sp = host.place(text(place.outside, "outside"));
+      if (sp) {
+        const { lower, upper } = below(sp.path);
+        scopeRange = { lower, upper, mode: "outside" };
+      }
+    }
+  }
+
+  const may = new Map<Id, boolean>();
+  const rootListCache = new Map<Id, Id | null>();
+  const visible = async (p: Place): Promise<boolean> => {
+    if (secretIdSet.has(p.id) || inSecretCut(p.path)) return false;
+    const known = may.get(p.id);
+    if (known !== undefined) return known;
+    const ids = p.path.split(SEPARATOR);
+    const start =
+      boundPlaceIds !== null
+        ? exactPlaces
+          ? boundPlaceIds.has(p.id)
+            ? ids.length - 1
+            : -1
+          : ids.findIndex(id => boundPlaceIds.has(id))
+        : own === undefined
+          ? 0
+          : Math.max(0, ids.indexOf(own));
+    if (boundPlaceIds !== null && start === -1) {
+      may.set(p.id, false);
+      return false;
+    }
+    let holds = true;
+    for (const id of ids.slice(start)) {
+      let ok = may.get(id);
+      if (ok === undefined) {
+        const at = id === p.id ? p : host.place(id);
+        const list = at
+          ? !at.path.includes(SEPARATOR) && rootListCache.has(at.id)
+            ? rootListCache.get(at.id)!
+            : host.governing(who, at.path)
+          : null;
+        const permId = at ? ask(at) : null;
+        ok =
+          at !== null &&
+          at !== undefined &&
+          list !== null &&
+          permId !== null &&
+          host.holds(who, list, user, permId) === true;
+        if (ok && also !== undefined) {
+          const extra = also(at!);
+          ok = extra instanceof Promise ? await extra : extra;
+        }
+        may.set(id, ok);
+      }
+      if (!ok) {
+        holds = false;
+        break;
+      }
+    }
+    may.set(p.id, holds);
+    return holds;
+  };
+
+  let readableTops: Place[] | null = null;
+  if (boundPlaces !== null) {
+    readableTops = boundPlaces;
+  } else if (scopeRange === null || scopeRange.mode === "outside") {
+    readableTops = [];
+    let rCursor = "";
+    let rKey: string | null = "";
+    let rootsChecked = 0;
+    let rootsOverflow = false;
+    for (;;) {
+      const batch: (Place & { sort_key: string })[] =
+        rKey === null
+          ? host.lookByOrderFrom(host.roots, rCursor, sortKey(rCursor), PAGE_LIMIT)
+          : host.lookByOrder(host.roots, rKey, rCursor, PAGE_LIMIT);
+      const checkable: Place[] = [];
+      for (const raw of batch) {
+        const { sort_key: rowKey, ...rp } = raw;
+        rCursor = rp.name;
+        rKey = rowKey;
+        if (secretIdSet.has(rp.id)) continue;
+        rootsChecked++;
+        if (rootsChecked > host.listLookAtMost) {
+          rootsOverflow = true;
+          break;
+        }
+        checkable.push(rp);
+      }
+      if (checkable.length > 0) {
+        const batchIds = checkable.map(p => p.id);
+        const ownLists = new Map(host.listsFor(host.listsOfWho(who), JSON.stringify(batchIds)).map(f => [f.name, f.id]));
+        for (const id of batchIds) rootListCache.set(id, ownLists.get(id) ?? null);
+        for (const rp of checkable) {
+          if (await visible(rp)) readableTops.push(rp);
+        }
+      }
+      if (rootsOverflow || batch.length < PAGE_LIMIT) break;
+    }
+    if (rootsOverflow) {
+      readableTops = null;
+    } else {
+      if (own !== undefined) {
+        const ownPlace = host.place(own);
+        if (
+          ownPlace &&
+          !secretIdSet.has(ownPlace.id) &&
+          !readableTops.some(rt => ownPlace.id === rt.id || ownPlace.path.startsWith(`${rt.path}${SEPARATOR}`)) &&
+          (await visible(ownPlace))
+        ) {
+          readableTops.push(ownPlace);
+        }
+      }
+      if (readableTops.length === 0) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
+    }
+  }
+
+  const everywhere = boundPlaces === null && scopeRange?.mode !== "under" && readableTops === null;
+  const outRange: readonly [string, string] | null =
+    scopeRange?.mode === "outside" ? [scopeRange.lower, scopeRange.upper] : null;
+  if (everywhere) return { everywhere: true, spans: null, outRange, narrowIds: null };
+
+  const rawSpans: [string, string][] =
+    scopeRange !== null && scopeRange.mode === "under"
+      ? [[scopeRange.lower, scopeRange.upper]]
+      : exactPlaces
+        ? (readableTops ?? []).map(t => [t.path, t.path + "\u0001"] as [string, string])
+        : (readableTops ?? []).flatMap(t => {
+            const sub = below(t.path);
+            return [
+              [t.path, t.path + "\u0001"],
+              [sub.lower, sub.upper],
+            ] as [string, string][];
+          });
+  const cuts =
+    boundPlaces !== null && scopeRange?.mode === "outside"
+      ? [...secretCuts, [scopeRange.lower, scopeRange.upper] as [string, string]]
+      : secretCuts;
+  const spans = subtractPathSpans(rawSpans, cuts);
+  if (spans.length === 0) return { everywhere: false, spans: [], outRange, narrowIds: [] };
+
+  const spansJson = JSON.stringify(spans);
+  const placesCap = searchBounds.placesMost;
+  const size =
+    (host.db
+      .query<{ n: number }, { $spans: string; $n: number }>(sqlitePlacesSql.countPlaces())
+      .get({ $spans: spansJson, $n: placesCap + 1 })?.n ?? 0);
+  if (size === 0) return { everywhere: false, spans, outRange, narrowIds: [] };
+  if (size > placesCap) return { everywhere: false, spans, outRange, narrowIds: null };
+
+  const rows = host.db
+    .query<{ id: string }, { $spans: string; $outLo: string; $outHi: string }>(
+      `select a.id from json_each($spans) p cross join atom a on a.path >= p.value->>0 and a.path < p.value->>1
+       where ${SQLITE_ASK_NOT_ID_NAMED} and not (a.path >= $outLo and a.path < $outHi)`,
+    )
+    .all({ $spans: spansJson, $outLo: outRange?.[0] ?? "", $outHi: outRange?.[1] ?? "" });
+  return { everywhere: false, spans, outRange, narrowIds: rows.map(r => r.id) };
 }

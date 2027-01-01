@@ -15,6 +15,7 @@ import type { AgentTrailLimits, Kernel, KernelReader } from "../../kernel/kernel
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp";
 import type { Asker, Scope } from "../asker";
 import { ATOM_BODY_LIMIT, OTHER_BODY_LIMIT } from "../changes";
+import type { VecRuntime } from "../vec/runtime";
 import type { CopyGuard } from "../copy";
 import { ListAborted, ListingGate, listingGateParams } from "../list-gate";
 import type { Flows } from "../flows/pool";
@@ -127,6 +128,8 @@ export interface McpOptions {
   copyGuard?: CopyGuard;
   listGate?: ListingGate;
   binLimits?: BinLimits;
+  /** SM1–SM12: optional meaning-search runtime backing MCP `ask`. */
+  vec?: VecRuntime | null;
   /** CL5, CL14: notified when `/mcp` observes `store.too_new` so `/health/ready` flips to 503 immediately. */
   onTooNew?: () => void;
   /** Test overrides (deterministic clocks and bounds). */
@@ -354,6 +357,7 @@ export function openMcp(options: McpOptions): McpHub {
     copyGuard: options.copyGuard,
     listGate,
     binLimits: options.binLimits,
+    vec: options.vec,
   };
   const rate = new McpRate({ limit: options.rateLimit, windowMs: options.rateWindowMs, now });
   const maxSessionsPerUser = options.maxSessionsPerUser ?? MAX_SESSIONS_PER_USER;
