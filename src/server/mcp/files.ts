@@ -98,7 +98,8 @@ export const FILE_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "file_write",
-    description: "Create or update an atom.file (or subtype) by path or ID with UTF-8 text and optional optimistic revision check.",
+    description:
+      "Create or update an atom.file (or subtype) by path or ID with UTF-8 text and optional optimistic revision check. For a new Markdown note (atom.file.markdown), include YAML frontmatter with tags (prefer tags already used in the target folder) and queries (5–15 varied search phrases or questions); when updating an existing note, keep its frontmatter as it is unless asked, and omit for non-Markdown files.",
     inputSchema: {
       type: "object",
       properties: {

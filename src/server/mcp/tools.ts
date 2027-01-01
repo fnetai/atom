@@ -195,7 +195,8 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_create",
-    description: "Create a new Atom record under an existing non-system parent Atom.",
+    description:
+      "Create a new Atom record under an existing non-system parent Atom. When creating an atom.file.markdown note, include YAML frontmatter with tags (prefer tags already used under that parent) and queries (varied search phrases or questions).",
     inputSchema: {
       type: "object",
       properties: {
