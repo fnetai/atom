@@ -8,7 +8,7 @@ Deterministic, model-free CI exam guarding search, ranking, calibration, and gra
 - `queries.json` — **56 balanced queries**: `49` answerable (`7` per register: `question`, `statement`, `task`, `symptom`, `fragment`, `keyword_trail`, `verbatim_error`) + `7` unanswerable (`1` per register). Zero private notes or credentials.
 - `vectors.bin` — compact `AVQE\x01` binary storing precomputed `Int8 + float32 scale` vectors (`772 B/row` at `768d` with `embeddinggemma-2:latest`) for:
   - `615` body passages,
-  - `57` synthetic `fields` passages (so the pre-fix `main` baseline reproduces faithfully),
+  - `57` synthetic `fields` passages (so that the baseline of the commit above is reproduced),
   - `809` frontmatter `queries:` door rows (up to `256` per document so future query-cap increases can reuse the same fixture without regeneration),
   - `56` exam queries, and `1` probe vector.
   - Total raw size: **`1,599,127` bytes** (`~1.53 MiB` / `1.60 MB`, binary manifest + `1,538 × 772 B` vectors).

@@ -263,6 +263,9 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
       const p1 = passages[0];
       const p1Expected = p1 ? expectSet.has(relById.get(p1.id) ?? "") : false;
       const distinctNotes = new Set(passages.map(p => p.id)).size;
+      // Note: `p.heading === ""` currently counts both synthetic frontmatter `fields` passages
+      // and any body passage standing before the first Markdown heading. The ranking change will
+      // switch this check to distinguish real frontmatter heads from untitled opening body text.
       const headSlots = passages.filter(p => p.heading === "").length;
       results.push({
         id: q.id,
