@@ -56,6 +56,8 @@ export interface UninstallOutcome {
   homebrewProgram?: string;
 }
 
+const LEGACY_NATIVE_SO_RE = /^[0-9a-f]{64}\.so$/;
+
 function isInside(child: string, parent: string): boolean {
   const relParent = resolve(parent);
   const relChild = resolve(child);
@@ -153,6 +155,27 @@ export async function performUninstall(ctx: UninstallContext): Promise<Uninstall
     if (isRealOwnedDir(natDir)) {
       removeDirNoFollow(natDir, baseData);
       removed.push(natDir);
+    }
+  }
+  // Also remove any `<sha256>.so` copy an earlier beta unpacked inside a local profile's `native/`
+  // folder, and drop that `native/` folder only if it is then empty (never touching anything else).
+  if (safeProfilesRoot) {
+    for (const profile of profiles) {
+      if (profile.kind !== "local" || !isInside(profile.dir, baseProfiles) || !isRealOwnedDir(profile.dir)) continue;
+      const legacyNatDir = join(profile.dir, "native");
+      if (!isRealOwnedDir(legacyNatDir)) continue;
+      let entries: string[];
+      try {
+        entries = readdirSync(legacyNatDir);
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!LEGACY_NATIVE_SO_RE.test(entry)) continue;
+        const filePath = join(legacyNatDir, entry);
+        if (removeRegularFileNoFollow(filePath)) removed.push(filePath);
+      }
+      if (removeDirIfEmptyNoFollow(legacyNatDir)) removed.push(legacyNatDir);
     }
   }
 
