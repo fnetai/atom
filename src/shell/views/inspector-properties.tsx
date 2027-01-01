@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   extractFrontmatterBlock,
   extractProperties,
+  isQueriesListEntry,
   plainPropertyMultiline,
   plainPropertyText,
   PROPERTIES_PREVIEW_COUNT,
@@ -228,7 +229,103 @@ function ListChips({ items }: { items: readonly PropertyScalarItem[] }) {
   );
 }
 
-function renderPropertyValue(entry: PropertyEntry) {
+function QueriesList({ atomId, items }: { atomId: string; items: readonly PropertyScalarItem[] }) {
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const [shownCount, setShownCount] = useState(() => Math.min(items.length, PROPERTY_LIST_CHIP_CAP));
+  const [expandedChars, setExpandedChars] = useState(false);
+  const showBtnRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const pendingFocusRef = useRef<"first" | "show" | number | null>(null);
+  const open = openFor === atomId;
+
+  useEffect(() => {
+    setShownCount(Math.min(items.length, PROPERTY_LIST_CHIP_CAP));
+    setExpandedChars(false);
+  }, [atomId, items.length]);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (pending === null) return;
+    if (pending === "show") {
+      if (open) return;
+      pendingFocusRef.current = null;
+      showBtnRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!open) return;
+    const rows = listRef.current?.querySelectorAll<HTMLElement>("li");
+    const idx = pending === "first" ? 0 : pending;
+    const target = rows?.[idx];
+    if (target === undefined) return;
+    pendingFocusRef.current = null;
+    const link = target.querySelector<HTMLElement>("a.prop-link");
+    (link ?? target).focus({ preventScroll: true });
+  }, [open, shownCount]);
+
+  if (!open) {
+    return (
+      <div class="prop-queries-summary" data-role="queries-summary">
+        <span class="prop-queries-count">{items.length}</span>
+        <Button
+          kind="quiet"
+          expanded={false}
+          buttonRef={showBtnRef}
+          onClick={() => {
+            pendingFocusRef.current = "first";
+            setOpenFor(atomId);
+          }}
+        >
+          Show
+        </Button>
+      </div>
+    );
+  }
+
+  const visible = items.slice(0, shownCount);
+  const remaining = items.length - visible.length;
+  const hasTruncated =
+    !expandedChars &&
+    visible.some(it => it.kind !== "none" && it.kind !== "tick" && it.text.length > PROPERTY_CHIP_CHAR_CAP);
+
+  return (
+    <div class="prop-value-wrap prop-queries-expanded" data-role="queries-expanded">
+      <ul ref={listRef} class="prop-queries-list">
+        {visible.map((item, i) => (
+          <li key={i} class="prop-queries-item" tabIndex={-1}>
+            <ScalarChip item={item} capChars={!expandedChars} />
+          </li>
+        ))}
+      </ul>
+      <div class="prop-queries-actions">
+        {remaining > 0 || hasTruncated ? (
+          <Button
+            kind="quiet"
+            onClick={() => {
+              pendingFocusRef.current = remaining > 0 ? shownCount : "first";
+              setExpandedChars(true);
+              setShownCount(n => Math.min(items.length, n + PROPERTY_LIST_CHIP_STEP));
+            }}
+          >
+            {remaining > 0 ? `${remaining} more` : "Show more"}
+          </Button>
+        ) : null}
+        <Button
+          kind="quiet"
+          expanded={true}
+          onClick={() => {
+            pendingFocusRef.current = "show";
+            setOpenFor(null);
+          }}
+        >
+          Show fewer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function renderPropertyValue(entry: PropertyEntry, atomId: string) {
+  if (isQueriesListEntry(entry)) return <QueriesList atomId={atomId} items={entry.value.items} />;
   const val = entry.value;
   if (val.kind === "none") return <span class="kv-quiet"><bdi dir="auto">—</bdi></span>;
   if (val.kind === "tick") return <TickOrNo checked={val.checked} />;
@@ -352,7 +449,7 @@ export function InspectorProperties({ atomId, rawText, fields, frontmatterError,
                 <bdi dir="auto">{sliceChars(entry.label, PROPERTY_NAME_CHAR_CAP).text}</bdi>
               </span>
             ),
-            value: renderPropertyValue(entry),
+            value: renderPropertyValue(entry, atomId),
           }))}
         />
       </div>

@@ -926,6 +926,11 @@ export function classifyPropertyValue(
   return classifyScalarItem(value as string | number | boolean | null | undefined, raw?.scalar, opts);
 }
 
+/** True when a property entry is a non-empty `queries` list rendered as a single collapsed line. */
+export function isQueriesListEntry(entry: PropertyEntry): entry is PropertyEntry & { value: { kind: "list"; items: PropertyScalarItem[] } } {
+  return entry.key === "queries" && entry.value.kind === "list" && entry.value.items.length > 0;
+}
+
 /**
  * Combines the server's parsed `doc.fields` with a pure line-order & unambiguous scalar/list
  * numeric-spelling scan of `doc.text`'s raw frontmatter block. Nested values always render from
@@ -990,6 +995,11 @@ export function extractProperties(
     if (Object.prototype.hasOwnProperty.call(fields, key)) {
       pushEntry(key, key, key);
     }
+  }
+  const queriesIdx = out.findIndex(entry => entry.key === "queries");
+  if (queriesIdx >= 0 && queriesIdx < out.length - 1) {
+    const [queriesEntry] = out.splice(queriesIdx, 1);
+    out.push(queriesEntry!);
   }
   return out;
 }

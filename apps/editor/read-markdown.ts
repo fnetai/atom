@@ -7,6 +7,7 @@ import type { AtomRecord } from "./io";
 import {
   extractFrontmatterBlock,
   extractProperties,
+  isQueriesListEntry,
   plainPropertyMultiline,
   plainPropertyText,
   PROPERTIES_PREVIEW_COUNT,
@@ -231,6 +232,103 @@ export function mountReadMarkdown(
         });
         dd.append(moreBtn);
       }
+    } else if (isQueriesListEntry(entry)) {
+      const items = entry.value.items;
+      const summary = doc.createElement("div");
+      summary.className = "md-prop-queries-summary";
+      summary.dataset.role = "queries-summary";
+      const countEl = doc.createElement("span");
+      countEl.className = "md-prop-queries-count";
+      countEl.textContent = String(items.length);
+      const showBtn = makeMoreButton("Show");
+      showBtn.classList.add("md-prop-queries-toggle");
+      showBtn.setAttribute("aria-expanded", "false");
+      summary.append(countEl, showBtn);
+
+      const expandedWrap = doc.createElement("div");
+      expandedWrap.className = "md-prop-queries-expanded";
+      expandedWrap.dataset.role = "queries-expanded";
+      expandedWrap.hidden = true;
+
+      const list = doc.createElement("ul");
+      list.className = "md-prop-queries-list";
+      const itemNodes: Array<{ item: PropertyScalarItem; el: HTMLElement }> = [];
+      let shownCount = 0;
+      let expandedChars = false;
+
+      const appendItem = (item: PropertyScalarItem) => {
+        const li = doc.createElement("li");
+        li.className = "md-prop-queries-item";
+        li.tabIndex = -1;
+        li.append(renderScalarNode(item, !expandedChars));
+        list.append(li);
+        itemNodes.push({ item, el: li });
+      };
+
+      const initial = Math.min(items.length, PROPERTY_LIST_CHIP_CAP);
+      for (let i = 0; i < initial; i++) appendItem(items[i]!);
+      shownCount = initial;
+
+      const actions = doc.createElement("div");
+      actions.className = "md-prop-queries-actions";
+      const hasTruncatedItem = items
+        .slice(0, shownCount)
+        .some(it => it.kind !== "none" && it.kind !== "tick" && it.text.length > PROPERTY_CHIP_CHAR_CAP);
+      let moreBtn: HTMLButtonElement | null = null;
+      if (items.length > shownCount || hasTruncatedItem) {
+        const remaining = items.length - shownCount;
+        moreBtn = makeMoreButton(remaining > 0 ? `${remaining} more` : "Show more");
+        moreBtn.classList.add("md-prop-queries-toggle");
+        moreBtn.addEventListener("click", () => {
+          if (!expandedChars) {
+            expandedChars = true;
+            for (const entryNode of itemNodes) {
+              if (entryNode.item.kind !== "none" && entryNode.item.kind !== "tick" && entryNode.item.text.length > PROPERTY_CHIP_CHAR_CAP) {
+                entryNode.el.textContent = "";
+                entryNode.el.append(renderScalarNode(entryNode.item, false));
+              }
+            }
+          }
+          const firstNewIdx = shownCount;
+          const nextEnd = Math.min(items.length, shownCount + PROPERTY_LIST_CHIP_STEP);
+          for (let i = shownCount; i < nextEnd; i++) appendItem(items[i]!);
+          shownCount = nextEnd;
+          const left = items.length - shownCount;
+          if (left <= 0) {
+            moreBtn!.hidden = true;
+          } else {
+            moreBtn!.textContent = `${left} more`;
+          }
+          const targetLi = itemNodes[firstNewIdx]?.el ?? itemNodes[0]?.el;
+          const focusTarget = targetLi?.querySelector<HTMLElement>("a.md-prop-link") ?? targetLi;
+          focusTarget?.focus?.({ preventScroll: true });
+        });
+        actions.append(moreBtn);
+      }
+
+      const fewerBtn = makeMoreButton("Show fewer");
+      fewerBtn.classList.add("md-prop-queries-toggle");
+      fewerBtn.setAttribute("aria-expanded", "true");
+      actions.append(fewerBtn);
+      expandedWrap.append(list, actions);
+
+      showBtn.addEventListener("click", () => {
+        summary.hidden = true;
+        expandedWrap.hidden = false;
+        showBtn.setAttribute("aria-expanded", "true");
+        const firstLi = itemNodes[0]?.el;
+        const focusTarget = firstLi?.querySelector<HTMLElement>("a.md-prop-link") ?? firstLi;
+        focusTarget?.focus?.({ preventScroll: true });
+      });
+
+      fewerBtn.addEventListener("click", () => {
+        expandedWrap.hidden = true;
+        summary.hidden = false;
+        showBtn.setAttribute("aria-expanded", "false");
+        showBtn.focus?.({ preventScroll: true });
+      });
+
+      dd.append(summary, expandedWrap);
     } else if (val.kind === "list") {
       const chips = doc.createElement("div");
       chips.className = "md-prop-chips";

@@ -449,6 +449,66 @@ const MARKDOWN_CSS = `
   display: none;
 }
 
+.md-prop-queries-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.md-prop-queries-summary[hidden],
+.md-prop-queries-expanded[hidden] {
+  display: none;
+}
+
+.md-prop-queries-count {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-prop-queries-toggle {
+  margin-top: 0;
+  min-width: 2.75rem;
+  padding: 0;
+  text-align: start;
+}
+
+.md-prop-queries-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.md-prop-queries-item {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-small);
+}
+
+.md-prop-queries-item:focus-visible,
+.md-prop-queries-item:focus {
+  outline-offset: 0.125rem;
+}
+
+.md-prop-queries-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .md-prop-queries-toggle {
+    min-height: auto;
+    min-width: auto;
+  }
+}
+
 .md-props-fault {
   background: var(--warn-bg);
   color: var(--ink);

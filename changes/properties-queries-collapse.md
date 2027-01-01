@@ -1,0 +1,1 @@
+- Show Markdown `queries` frontmatter as a single last line with its count and a `Show` toggle in both the note reader and the Info panel.

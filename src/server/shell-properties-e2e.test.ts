@@ -1072,4 +1072,104 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     expect(infoGuidance).toBe("There is a mistake in the lines at the top of this note.");
     expect(infoGuidance).not.toContain("Edit the note to correct it.");
   }, 45_000);
+
+  test("FL19: queries always stands last as one collapsed line (count + Show) with focus restore in reader and Info", async () => {
+    const p = page!;
+    const queries = Array.from({ length: 22 }, (_, i) => `  - "query item ${i + 1} for testing"`).join("\n");
+    const md = [
+      "---",
+      "queries:",
+      queries,
+      "tags:",
+      "  - heating",
+      "  - house",
+      "  - decision",
+      "supersedes: First idea for heating",
+      "---",
+      "",
+      "# What we decided about heating",
+      "",
+      "We take a heat pump and keep the radiators we have.",
+      "",
+    ].join("\n");
+    const qNoteId = await createFile("Queries note.md", "atom.file.markdown", md);
+    const saveQueryShot = async (filename: string) => {
+      if (process.env.SAVE_QUERIES_PICS !== "1") return;
+      const outDir = process.env.QUERIES_PICS_DIR ?? join(PICS_DIR, "..", "queries");
+      mkdirSync(outDir, { recursive: true });
+      const shot = await p.send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(outDir, filename), Buffer.from(String((shot as { data?: string }).data ?? ""), "base64"));
+    };
+
+    // Sign back in as Ada (editor) after the previous read-only Bea test.
+    expect(await signOut(p)).toBe(true);
+    expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+    await showPasswordSignIn(p);
+    await setInput(p, '.sign-in input[name="name"]', ADA.name);
+    await setInput(p, '.sign-in input[name="password"]', ADA.password);
+    expect(await clickWhen(p, `document.querySelector('.sign-in button[type="submit"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+    // Desktop light: reader + Info order and collapsed state.
+    await resize(p, { width: 1280, height: 800, mobile: false }, `document.documentElement.clientWidth === 1280`);
+    await setScheme(p, "light");
+    await openAndWaitFrame(p, qNoteId, `document.querySelector('[data-role="queries-summary"]') !== null`);
+    const readerOrder = await frameEval<string[]>(p, `[...document.querySelectorAll(".md-prop-row dt")].map(dt => dt.textContent.trim())`);
+    expect(readerOrder).toEqual(["tags", "supersedes", "queries"]);
+    expect(await frameEval<string>(p, `document.querySelector('[data-role="queries-summary"] .md-prop-queries-count')?.textContent?.trim() ?? ""`)).toBe("22");
+    expect(await frameEval<boolean>(p, `document.querySelector('[data-role="queries-expanded"]')?.hidden === true`)).toBe(true);
+    expect(await frameEval<string>(p, `document.querySelector('[data-role="queries-summary"] button')?.getAttribute("aria-expanded") ?? ""`)).toBe("false");
+
+    await ensureInfoOpen(p);
+    expect(await p.until(`document.querySelector('.inspector [data-role="queries-summary"]') !== null`)).toBe(true);
+    const infoOrder = await p.evaluate<string[]>(`[...document.querySelectorAll(".inspector .fields.properties .field-row dt")].map(dt => dt.textContent.trim())`);
+    expect(infoOrder).toEqual(["tags", "supersedes", "queries"]);
+    expect(await p.evaluate<string>(`document.querySelector('.inspector [data-role="queries-summary"] .prop-queries-count')?.textContent?.trim() ?? ""`)).toBe("22");
+    expect(await p.evaluate<boolean>(`document.querySelector('.inspector [data-role="queries-expanded"]') === null`)).toBe(true);
+    await saveQueryShot("desktop-light-collapsed.png");
+
+    // Expand in Info -> focuses first query, shows 20 + "2 more" + "Show fewer", then collapse returns focus to Show.
+    expect(await clickWhen(p, `document.querySelector('.inspector [data-role="queries-summary"] button')`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector .prop-queries-item").length === 20`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "query item 1 for testing"`, { label: "Info first query focused" });
+    await saveQueryShot("desktop-light-expanded.png");
+    expect(await clickWhen(p, `[...document.querySelectorAll(".inspector .prop-queries-actions button")].find(b => b.textContent.trim() === "2 more")`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector .prop-queries-item").length === 22`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "query item 21 for testing"`, { label: "Info first newly revealed query focused" });
+    expect(await clickWhen(p, `[...document.querySelectorAll(".inspector .prop-queries-actions button")].find(b => b.textContent.trim() === "Show fewer")`)).toBe(true);
+    expect(await p.until(`document.querySelector('.inspector [data-role="queries-summary"] button') !== null`)).toBe(true);
+    await expectFocus(p, `document.activeElement?.textContent?.trim() === "Show" && document.activeElement?.closest('.inspector [data-role="queries-summary"]') !== null`, { label: "Info Show button focused after Show fewer" });
+
+    // Expand in reader iframe -> focuses first query, "2 more" reveals 22, "Show fewer" returns focus to Show.
+    await p.evaluate(`document.querySelector(".frame-host iframe[data-frame-state='shown']")?.focus()`);
+    expect(await frameEval<boolean>(p, `(() => { const b = document.querySelector('[data-role="queries-summary"] button'); b?.click(); return !!b; })()`)).toBe(true);
+    expect(await frameEval<number>(p, `document.querySelectorAll(".md-prop-queries-item").length`)).toBe(20);
+    expect(await frameEval<string>(p, `document.activeElement?.textContent?.trim() ?? ""`)).toBe("query item 1 for testing");
+    expect(await frameEval<boolean>(p, `(() => { const b = [...document.querySelectorAll(".md-prop-queries-actions button")].find(x => x.textContent.trim() === "2 more"); b?.click(); return !!b; })()`)).toBe(true);
+    expect(await frameEval<number>(p, `document.querySelectorAll(".md-prop-queries-item").length`)).toBe(22);
+    expect(await frameEval<string>(p, `document.activeElement?.textContent?.trim() ?? ""`)).toBe("query item 21 for testing");
+    expect(await frameEval<boolean>(p, `(() => { const b = [...document.querySelectorAll(".md-prop-queries-actions button")].find(x => x.textContent.trim() === "Show fewer"); b?.click(); return !!b; })()`)).toBe(true);
+    expect(await frameEval<string>(p, `document.activeElement?.textContent?.trim() ?? ""`)).toBe("Show");
+    expect(await frameEval<boolean>(p, `document.querySelector('[data-role="queries-expanded"]')?.hidden === true`)).toBe(true);
+
+    // Desktop dark screenshot (collapsed + expanded).
+    await setScheme(p, "dark");
+    await saveQueryShot("desktop-dark-collapsed.png");
+    expect(await clickWhen(p, `document.querySelector('.inspector [data-role="queries-summary"] button')`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector .prop-queries-item").length === 22`)).toBe(true);
+    await saveQueryShot("desktop-dark-expanded.png");
+    expect(await clickWhen(p, `[...document.querySelectorAll(".inspector .prop-queries-actions button")].find(b => b.textContent.trim() === "Show fewer")`)).toBe(true);
+
+    // Phone light + dark screenshots (390x844, reader collapsed + expanded).
+    await resize(p, { width: 390, height: 844, mobile: true }, `document.documentElement.clientWidth === 390`);
+    await setScheme(p, "light");
+    await saveQueryShot("phone-light-collapsed.png");
+    expect(await frameEval<boolean>(p, `(() => { const b = document.querySelector('[data-role="queries-summary"] button'); b?.click(); return !!b; })()`)).toBe(true);
+    expect(await frameEval<boolean>(p, `document.querySelector('[data-role="queries-expanded"]')?.hidden === false`)).toBe(true);
+    await saveQueryShot("phone-light-expanded.png");
+    await setScheme(p, "dark");
+    await saveQueryShot("phone-dark-expanded.png");
+    expect(await frameEval<boolean>(p, `(() => { const b = [...document.querySelectorAll(".md-prop-queries-actions button")].find(x => x.textContent.trim() === "Show fewer"); b?.click(); return !!b; })()`)).toBe(true);
+    await saveQueryShot("phone-dark-collapsed.png");
+  }, 60_000);
 });
