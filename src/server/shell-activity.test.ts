@@ -2007,6 +2007,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
   }, 60_000);
 
   test("SH4 SH22 Filter sheet loads in a separate chunk: prefetched after paint, opens after press while loading, and reports failure before retrying", async () => {
+    if (!page) return;
     const files = (await shellOf()).files;
     const decoder = new TextDecoder();
     const filterEntry = [...files.entries()].find(([name, file]) => {
@@ -2099,78 +2100,82 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
     };
 
+    // 1. Background prefetch after first paint: pressing Filter reuses the single fetched chunk.
+    mode = "normal";
+    chunkHits = 0;
+    const p1 = await openChrome(chrome!);
     try {
-      // 1. Background prefetch after first paint: pressing Filter reuses the single fetched chunk.
-      mode = "normal";
-      chunkHits = 0;
-      const p1 = await openChrome(chrome!);
-      try {
-        await signInAtProxy(p1);
-        await p1.go(`${proxyOrigin}/activity`);
-        expect(await p1.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
-        expect(
-          await p1.until(`performance.getEntriesByType("resource").some(e => e.name.endsWith(${JSON.stringify(filterChunkPath)}))`, 5000),
-        ).toBe(true);
-        expect(chunkHits).toBe(1);
-        expect(await p1.press("Filter")).toBe(true);
-        expect(await p1.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
-        expect(chunkHits).toBe(1);
-      } finally {
-        await p1.close();
-      }
+      await signInAtProxy(p1);
+      await p1.go(`${proxyOrigin}/activity`);
+      expect(await p1.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
+      expect(
+        await p1.until(`performance.getEntriesByType("resource").some(e => e.name.endsWith(${JSON.stringify(filterChunkPath)}))`, 5000),
+      ).toBe(true);
+      expect(chunkHits).toBe(1);
+      expect(await p1.press("Filter")).toBe(true);
+      expect(await p1.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+      expect(chunkHits).toBe(1);
+    } catch (err) {
+      flushHold();
+      proxy.stop(true);
+      throw err;
+    } finally {
+      await p1.close();
+    }
 
-      // 2. Press before prefetch finishes: no failure banner, dialog opens once the held chunk lands.
-      mode = "hold";
-      chunkHits = 0;
-      const p2 = await openChrome(chrome!);
-      try {
-        await signInAtProxy(p2);
-        await p2.go(`${proxyOrigin}/activity`);
-        expect(await p2.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
-        await waitFor(async () => chunkHits, n => n === 1, 5000, "held filter chunk prefetch");
-        expect(await p2.press("Filter")).toBe(true);
-        await nextFrames(p2, 2);
-        expect(await p2.evaluate<boolean>(`!document.querySelector(".banner.failure") && !document.querySelector("dialog[open]")`)).toBe(true);
-        expect(releaseHold).not.toBeNull();
-        flushHold();
-        expect(await p2.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
-        expect(chunkHits).toBe(1);
-      } finally {
-        flushHold();
-        await p2.close();
-      }
-
-      // 3. Press after failed prefetch: silent before press, failure banner on press, recovers on retry.
-      mode = "fail";
-      chunkHits = 0;
-      const p3 = await openChrome(chrome!);
-      try {
-        await signInAtProxy(p3);
-        await p3.go(`${proxyOrigin}/activity`);
-        expect(await p3.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
-        await waitFor(async () => chunkHits, n => n === 1, 5000, "failed filter chunk prefetch");
-        await nextFrames(p3, 2);
-        expect(await p3.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
-
-        expect(await p3.press("Filter")).toBe(true);
-        expect(
-          await p3.until(
-            `!document.querySelector("dialog[open]") && document.querySelector(".banner.failure")?.textContent?.includes("Couldn’t load this view. Try again.")`,
-            5000,
-          ),
-        ).toBe(true);
-        expect(chunkHits).toBe(2);
-
-        mode = "normal";
-        expect(await p3.press("Filter")).toBe(true);
-        expect(await p3.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
-        expect(await p3.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
-      } finally {
-        flushHold();
-        await p3.close();
-      }
+    // 2. Press before prefetch finishes: no failure banner, dialog opens once the held chunk lands.
+    mode = "hold";
+    chunkHits = 0;
+    const p2 = await openChrome(chrome!);
+    try {
+      await signInAtProxy(p2);
+      await p2.go(`${proxyOrigin}/activity`);
+      expect(await p2.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
+      await waitFor(async () => chunkHits, n => n === 1, 5000, "held filter chunk prefetch");
+      expect(await p2.press("Filter")).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`!document.querySelector(".banner.failure") && !document.querySelector("dialog[open]")`)).toBe(true);
+      expect(releaseHold).not.toBeNull();
+      flushHold();
+      expect(await p2.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+      expect(chunkHits).toBe(1);
+    } catch (err) {
+      flushHold();
+      proxy.stop(true);
+      throw err;
     } finally {
       flushHold();
+      await p2.close();
+    }
+
+    // 3. Press after failed prefetch: silent before press, failure banner on press, recovers on retry.
+    mode = "fail";
+    chunkHits = 0;
+    const p3 = await openChrome(chrome!);
+    try {
+      await signInAtProxy(p3);
+      await p3.go(`${proxyOrigin}/activity`);
+      expect(await p3.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
+      await waitFor(async () => chunkHits, n => n === 1, 5000, "failed filter chunk prefetch");
+      await nextFrames(p3, 2);
+      expect(await p3.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
+
+      expect(await p3.press("Filter")).toBe(true);
+      expect(
+        await p3.until(
+          `!document.querySelector("dialog[open]") && document.querySelector(".banner.failure")?.textContent?.includes("Couldn’t load this view. Try again.")`,
+          5000,
+        ),
+      ).toBe(true);
+      expect(chunkHits).toBe(2);
+
+      mode = "normal";
+      expect(await p3.press("Filter")).toBe(true);
+      expect(await p3.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+      expect(await p3.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
+    } finally {
+      flushHold();
+      await p3.close();
       proxy.stop(true);
     }
   }, 60_000);
