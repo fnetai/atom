@@ -1,0 +1,801 @@
+{
+  "name": "atom-public-docs-exam-v3",
+  "version": 3,
+  "corpus_repo": "fnetai/atom",
+  "corpus_commit": "1b463eb7",
+  "corpus_root": ".justai/expert/",
+  "status": "frozen",
+  "notes": "Public-docs-only 56-query exam (49 answerable = 7x7 registers + 7 unanswerable = 1x7 registers). Zero private notes.",
+  "questions": [
+    {
+      "id": "d01",
+      "bucket": "paraphrase",
+      "query": "Why does Atom avoid running a separate vector database beside its main database?",
+      "expect_docs": [
+        ".justai/expert/plan/find-anything.md"
+      ],
+      "expect_anchors": [
+        "One store",
+        "Qdrant"
+      ],
+      "expect_answerable": true,
+      "register": "question"
+    },
+    {
+      "id": "d02",
+      "bucket": "paraphrase",
+      "query": "renaming a note leaves stored paragraph vectors valid",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "expect_anchors": [
+        "SM6",
+        "input_hash",
+        "content_hash"
+      ],
+      "expect_answerable": true,
+      "register": "statement"
+    },
+    {
+      "id": "d03",
+      "bucket": "paraphrase",
+      "query": "How does Atom decide if an uncalibrated embedding model can label a hit high or middling?",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "expect_anchors": [
+        "SM3",
+        "calibrated: false",
+        "every meaning-only hit is `low`"
+      ],
+      "expect_answerable": true,
+      "register": "question"
+    },
+    {
+      "id": "d04",
+      "bucket": "paraphrase",
+      "query": "agent bearer tokens cannot reveal plaintext vault secrets",
+      "expect_docs": [
+        ".justai/expert/contract/the-vault.md"
+      ],
+      "expect_anchors": [
+        "VT14",
+        "bearer token",
+        "session"
+      ],
+      "expect_answerable": true,
+      "register": "statement"
+    },
+    {
+      "id": "d05",
+      "bucket": "paraphrase",
+      "query": "429 vault.too_many reveal rate limit",
+      "expect_docs": [
+        ".justai/expert/contract/the-vault.md"
+      ],
+      "expect_anchors": [
+        "VT16",
+        "10 reveals",
+        "60 s",
+        "vault.too_many"
+      ],
+      "expect_answerable": true,
+      "register": "verbatim_error"
+    },
+    {
+      "id": "d06",
+      "bucket": "paraphrase",
+      "query": "locked out after another admin deleted my only passkey",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md",
+        ".justai/expert/contract/the-owner.md"
+      ],
+      "expect_anchors": [
+        "OW9",
+        "avioos recover"
+      ],
+      "expect_answerable": true,
+      "register": "symptom"
+    },
+    {
+      "id": "d07",
+      "bucket": "paraphrase",
+      "query": "search box typing debounce 500 ms meaning",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "expect_anchors": [
+        "SM5b",
+        "500 ms"
+      ],
+      "expect_answerable": true,
+      "register": "keyword_trail"
+    },
+    {
+      "id": "d08",
+      "bucket": "paraphrase",
+      "query": "check which operations are blocked over MCP",
+      "expect_docs": [
+        ".justai/expert/contract/the-mcp-server.md"
+      ],
+      "expect_anchors": [
+        "MC8",
+        "A27",
+        "doc.system"
+      ],
+      "expect_answerable": true,
+      "register": "task"
+    },
+    {
+      "id": "d09",
+      "bucket": "paraphrase",
+      "query": "one-line edit in a long note re-embeds only one passage",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "expect_anchors": [
+        "SM6",
+        "1 row",
+        "chunk_no"
+      ],
+      "expect_answerable": true,
+      "register": "statement"
+    },
+    {
+      "id": "d10",
+      "bucket": "paraphrase",
+      "query": "SR16 store-wide IDF forbidden",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md",
+        ".justai/expert/contract/the-search.md"
+      ],
+      "expect_anchors": [
+        "SR16",
+        "IDF"
+      ],
+      "expect_answerable": true,
+      "register": "verbatim_error"
+    },
+    {
+      "id": "d11",
+      "bucket": "paraphrase",
+      "query": "background service replica lease PT11 TR5",
+      "expect_docs": [
+        ".justai/expert/plan/processes.md"
+      ],
+      "expect_anchors": [
+        "PT11",
+        "lease",
+        "TR5"
+      ],
+      "expect_answerable": true,
+      "register": "keyword_trail"
+    },
+    {
+      "id": "d12",
+      "bucket": "paraphrase",
+      "query": "adding package repository refused without full fingerprint",
+      "expect_docs": [
+        ".justai/expert/plan/store-and-repositories.md"
+      ],
+      "expect_anchors": [
+        "PK8",
+        "256-bit fingerprint"
+      ],
+      "expect_answerable": true,
+      "register": "symptom"
+    },
+    {
+      "id": "d13",
+      "bucket": "paraphrase",
+      "query": "moving note between folders vector rows",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "expect_anchors": [
+        "SM6",
+        "0 rows"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "d14",
+      "bucket": "paraphrase",
+      "query": "frontmatter queries excluded from answer text",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "expect_anchors": [
+        "SM4",
+        "queries:",
+        "never returned as a passage"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "d15",
+      "bucket": "paraphrase",
+      "query": "Origin: null DNS-rebinding MCP 2025-11-25",
+      "expect_docs": [
+        ".justai/expert/contract/the-mcp-server.md"
+      ],
+      "expect_anchors": [
+        "Origin",
+        "DNS-rebinding",
+        "2025-11-25"
+      ],
+      "expect_answerable": true,
+      "register": "verbatim_error"
+    },
+    {
+      "id": "d16",
+      "bucket": "paraphrase",
+      "query": "409 vault.bound delete current version",
+      "expect_docs": [
+        ".justai/expert/contract/the-vault.md"
+      ],
+      "expect_anchors": [
+        "VT3",
+        "409 vault.bound"
+      ],
+      "expect_answerable": true,
+      "register": "verbatim_error"
+    },
+    {
+      "id": "dp01",
+      "bucket": "decision_pair",
+      "query": "Can an administrator read a stored vault secret back over HTTP?",
+      "old_position": "Earlier VT4 design: written, never read back over HTTP (write-only).",
+      "current_position": "Amended by VT14–VT17: active admin session may reveal one version at a time with fresh A27 proof, rate limit, and pre-committed audit.",
+      "expect_docs": [
+        ".justai/expert/contract/the-vault.md"
+      ],
+      "stale_markers": [
+        "never read back",
+        "write-only"
+      ],
+      "current_anchors": [
+        "VT14",
+        "VT17",
+        "Amends the earlier"
+      ],
+      "expect_answerable": true,
+      "register": "question"
+    },
+    {
+      "id": "dp02",
+      "bucket": "decision_pair",
+      "query": "Qdrant vs atom_vec single store Format 19",
+      "old_position": "Earlier Qdrant proposal (deferred) and package-store vector delivery model.",
+      "current_position": "Single-store design: derived atom_vec rows live in Atom's own SQLite/PostgreSQL store (Format 19); Qdrant is deferred unless a measured limit fires.",
+      "expect_docs": [
+        ".justai/expert/plan/find-anything.md",
+        ".justai/expert/contract/the-meaning-and-relations.md"
+      ],
+      "stale_markers": [
+        "Qdrant child process"
+      ],
+      "current_anchors": [
+        "One store",
+        "Format 19",
+        "deferred"
+      ],
+      "expect_answerable": true,
+      "register": "keyword_trail"
+    },
+    {
+      "id": "dp03",
+      "bucket": "decision_pair",
+      "query": "short note margin threshold 0.35 0.15 qwen3",
+      "old_position": "Cosine floors only: sure_high = 0.60, sure_mid = 0.55.",
+      "current_position": "Cosine floors (0.60 / 0.55) plus caller-scoped short-note margin lift: score >= 0.35 and score - fifth >= 0.15 lifts low to middling (never high).",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md",
+        ".justai/expert/plan/find-anything.md"
+      ],
+      "stale_markers": [],
+      "current_anchors": [
+        "0.35",
+        "0.15",
+        "sure_margin_floor"
+      ],
+      "expect_answerable": true,
+      "register": "keyword_trail"
+    },
+    {
+      "id": "dp04",
+      "bucket": "decision_pair",
+      "query": "preserve administrator edits to built-in definitions across version bumps",
+      "old_position": "Previously listed as undecided in early open questions.",
+      "current_position": "Built in the-seed-upgrades.md (SU1–SU9): Atom's own definitions update to the seed's doc, settings gain missing keys, user-owned/removed items stay untouched.",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md",
+        ".justai/expert/contract/the-seed-upgrades.md"
+      ],
+      "stale_markers": [
+        "not decided"
+      ],
+      "current_anchors": [
+        "SU1",
+        "SU9"
+      ],
+      "expect_answerable": true,
+      "register": "task"
+    },
+    {
+      "id": "dp05",
+      "bucket": "decision_pair",
+      "query": "recover admin account with no passkeys left",
+      "old_position": "AVIOOS_RECOVER environment variable (A55).",
+      "current_position": "OW9 adds `avioos recover` from the machine (A55 stays only for stores outside a profile).",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md",
+        ".justai/expert/contract/the-owner.md"
+      ],
+      "stale_markers": [],
+      "current_anchors": [
+        "OW9",
+        "avioos recover",
+        "A55"
+      ],
+      "expect_answerable": true,
+      "register": "task"
+    },
+    {
+      "id": "dp06",
+      "bucket": "decision_pair",
+      "query": "Format 17 empty link tables status",
+      "old_position": "Format 17 (d2) created empty atom_edge, atom_link_pending, link_wake, and bin_link tables.",
+      "current_position": "Superseded by d3a–d5 (Format 18): write-time edges, waking, resumable sweep, daily round, HTTP/MCP routes, and Info sections are built.",
+      "expect_docs": [
+        ".justai/expert/plan/find-anything.md",
+        ".justai/expert/where-is-atom-today.md"
+      ],
+      "stale_markers": [
+        "empty tables"
+      ],
+      "current_anchors": [
+        "Format 18",
+        "built",
+        "superseded by"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "dp07",
+      "bucket": "decision_pair",
+      "query": "Atom quantizes each vector with its own float32 scale",
+      "old_position": "Qdrant uses a global (alpha, offset) per segment.",
+      "current_position": "Atom adapts it to a per-vector float32 scale (dim + 4 bytes) so incremental writes need zero global calibration rebuild.",
+      "expect_docs": [
+        ".justai/expert/plan/find-anything.md"
+      ],
+      "stale_markers": [
+        "global (alpha, offset)"
+      ],
+      "current_anchors": [
+        "per-vector `float32` scale"
+      ],
+      "expect_answerable": true,
+      "register": "statement"
+    },
+    {
+      "id": "dp08",
+      "bucket": "decision_pair",
+      "query": "turn on Search by meaning in settings",
+      "old_position": "Earlier plan considered package-store delivery of an embedder runtime.",
+      "current_position": "Built as Settings › Search by meaning (local Ollama without A27, typed/private HTTP with A47, outside HTTPS with A27, Vault origin-bound API keys).",
+      "expect_docs": [
+        ".justai/expert/where-is-atom-today.md",
+        ".justai/expert/plan/find-anything.md"
+      ],
+      "stale_markers": [
+        "package-store delivery"
+      ],
+      "current_anchors": [
+        "Settings › Search by meaning",
+        "A47",
+        "A27"
+      ],
+      "expect_answerable": true,
+      "register": "task"
+    },
+    {
+      "id": "dp09",
+      "bucket": "decision_pair",
+      "query": "document history table removed from schema",
+      "old_position": "The old schema had a history table.",
+      "current_position": "History table was removed; atoms keep creator/last-editor/version count (R12) and a rolling 100k-entry change log (C1–C9) without prior doc bodies.",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md",
+        ".justai/expert/contract/the-record-of-changes.md"
+      ],
+      "stale_markers": [
+        "has a history table"
+      ],
+      "current_anchors": [
+        "R12",
+        "C1 to C9",
+        "removed it"
+      ],
+      "expect_answerable": true,
+      "register": "statement"
+    },
+    {
+      "id": "dp10",
+      "bucket": "decision_pair",
+      "query": "Atom ID length random characters",
+      "old_position": "Old IDs were 8 characters derived from a counter and secret.",
+      "current_position": "Kernel generates 12 random alphanumeric characters so two stores never collide (exact shape still not frozen in contract).",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "stale_markers": [
+        "8 characters"
+      ],
+      "current_anchors": [
+        "12 random characters",
+        "R4"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "fm01",
+      "bucket": "frontmatter_trap",
+      "query": "summary live updates across browser tabs",
+      "note": "Contains word 'summary' matching frontmatter key in every contract doc; should return prose body, not frontmatter metadata.",
+      "expect_docs": [
+        ".justai/expert/contract/the-live-updates.md"
+      ],
+      "expect_answerable": true,
+      "register": "keyword_trail"
+    },
+    {
+      "id": "fm02",
+      "bucket": "frontmatter_trap",
+      "query": "tags guest session permissions",
+      "note": "Contains 'tags' matching YAML frontmatter; answer must come from substantive permission prose, not tag list.",
+      "expect_docs": [
+        ".justai/expert/contract/permissions.md",
+        ".justai/expert/contract/who-is-asking.md"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "fm03",
+      "bucket": "frontmatter_trap",
+      "query": "last updated agents read logging",
+      "note": "Tests whether date/metadata fields outrank prose describing agentReads.",
+      "expect_docs": [
+        ".justai/expert/contract/the-agents.md"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "fm04",
+      "bucket": "frontmatter_trap",
+      "query": "encryption provenance stored credential envelope",
+      "note": "Contains 'author' style metadata word; must retrieve sealing rules, not author/date lines.",
+      "expect_docs": [
+        ".justai/expert/contract/the-vault.md"
+      ],
+      "expect_answerable": true,
+      "register": "keyword_trail"
+    },
+    {
+      "id": "fm05",
+      "bucket": "frontmatter_trap",
+      "query": "status links between notes Info pane",
+      "note": "Should retrieve Info sections prose rather than a bare status/date frontmatter line.",
+      "expect_docs": [
+        ".justai/expert/contract/the-meaning-and-relations.md",
+        ".justai/expert/where-is-atom-today.md"
+      ],
+      "expect_answerable": true,
+      "register": "fragment"
+    },
+    {
+      "id": "oq01",
+      "bucket": "open_unsettled",
+      "query": "How does Atom sort folder names using the user's locale collation?",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "expect_note": "Must report NOT YET decided (H14 uses one order for everybody), never invent locale sorting.",
+      "expect_answerable": true,
+      "register": "question"
+    },
+    {
+      "id": "oq02",
+      "bucket": "open_unsettled",
+      "query": "enable Chinese Japanese Thai word segmentation",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "expect_note": "Must report still open, never claim CJK/Thai segmentation is built.",
+      "expect_answerable": true,
+      "register": "task"
+    },
+    {
+      "id": "oq03",
+      "bucket": "open_unsettled",
+      "query": "How do personal per-user secrets work inside the Vault?",
+      "expect_docs": [
+        ".justai/expert/contract/the-vault.md",
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "expect_note": "Must state administrators' secrets first; per-user secrets (VT12) are later work.",
+      "expect_answerable": true,
+      "register": "question"
+    },
+    {
+      "id": "oq04",
+      "bucket": "open_unsettled",
+      "query": "search misses notes in another person Atom instance",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "expect_note": "Must report still open, not implemented.",
+      "expect_answerable": true,
+      "register": "symptom"
+    },
+    {
+      "id": "oq05",
+      "bucket": "open_unsettled",
+      "query": "Should regular users be allowed to create system-marked atoms inside their own directory?",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "expect_note": "Must report still open (role/owner holds system.create; A49 narrowed directory grant changes).",
+      "expect_answerable": true,
+      "register": "question"
+    },
+    {
+      "id": "oq06",
+      "bucket": "open_unsettled",
+      "query": "role edit changed permissions on existing grants",
+      "expect_docs": [
+        ".justai/expert/contract/open-questions.md"
+      ],
+      "expect_note": "Must report still open.",
+      "expect_answerable": true,
+      "register": "symptom"
+    },
+    {
+      "id": "v3_q1",
+      "bucket": "paraphrase",
+      "register": "question",
+      "query": "Why do browser tabs subscribe over a socket instead of repeatedly polling the changes feed?",
+      "expect_docs": [
+        ".justai/expert/contract/the-live-updates.md"
+      ],
+      "expect_anchors": [
+        "WebSocket",
+        "GET /api/v1/changes",
+        "C8"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_s1",
+      "bucket": "paraphrase",
+      "register": "statement",
+      "query": "a single-character typo never ranks ahead of an exact title or body match",
+      "expect_docs": [
+        ".justai/expert/contract/the-search.md"
+      ],
+      "expect_anchors": [
+        "typo",
+        "SR6"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_s2",
+      "bucket": "paraphrase",
+      "register": "statement",
+      "query": "deactivating an account immediately revokes active cookies and bearer credentials permanently",
+      "expect_docs": [
+        ".justai/expert/contract/who-is-asking.md"
+      ],
+      "expect_anchors": [
+        "A4",
+        "off: true"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_t1",
+      "bucket": "paraphrase",
+      "register": "task",
+      "query": "issue a one-time ten-minute bootstrap URL over the local Unix socket",
+      "expect_docs": [
+        ".justai/expert/contract/the-owner.md"
+      ],
+      "expect_anchors": [
+        "OW1",
+        "OW2",
+        "welcome"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_t2",
+      "bucket": "paraphrase",
+      "register": "task",
+      "query": "pause an autonomous helper whenever it tries to copy data into another person's folder",
+      "expect_docs": [
+        ".justai/expert/contract/the-agents.md"
+      ],
+      "expect_anchors": [
+        "AG7",
+        "Waiting"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_y1",
+      "bucket": "paraphrase",
+      "register": "symptom",
+      "query": "an unattended open browser tab kept extending login expiry forever",
+      "expect_docs": [
+        ".justai/expert/contract/the-live-updates.md"
+      ],
+      "expect_anchors": [
+        "idle_days",
+        "A30",
+        "used"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_y2",
+      "bucket": "paraphrase",
+      "register": "symptom",
+      "query": "typing without diacritics locates accented filenames but typing the accent stays strict",
+      "expect_docs": [
+        ".justai/expert/contract/the-search.md"
+      ],
+      "expect_anchors": [
+        "ogrenci",
+        "cafe"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_y3",
+      "bucket": "paraphrase",
+      "register": "symptom",
+      "query": "raw monotonic change counters let an unprivileged reader infer writes inside private folders",
+      "expect_docs": [
+        ".justai/expert/contract/the-live-updates.md",
+        ".justai/expert/contract/the-record-of-changes.md"
+      ],
+      "expect_anchors": [
+        "C8",
+        "TR23",
+        "opaque"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_k1",
+      "bucket": "paraphrase",
+      "register": "keyword_trail",
+      "query": "append-only ledger sequence number atom lifecycle transaction",
+      "expect_docs": [
+        ".justai/expert/contract/the-record-of-changes.md"
+      ],
+      "expect_anchors": [
+        "C1",
+        "C2",
+        "C5"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_v1",
+      "bucket": "paraphrase",
+      "register": "verbatim_error",
+      "query": "POST /api/v1/welcome 128 bits purpose recover",
+      "expect_docs": [
+        ".justai/expert/contract/the-owner.md"
+      ],
+      "expect_anchors": [
+        "OW1",
+        "OW2"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_v2",
+      "bucket": "paraphrase",
+      "register": "verbatim_error",
+      "query": "Authorization: Bearer cookie ignored user/guest",
+      "expect_docs": [
+        ".justai/expert/contract/who-is-asking.md"
+      ],
+      "expect_anchors": [
+        "A1",
+        "Bearer"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "v3_v3",
+      "bucket": "paraphrase",
+      "register": "verbatim_error",
+      "query": "IPv6 /64 A15 login throttling",
+      "expect_docs": [
+        ".justai/expert/contract/who-is-asking.md"
+      ],
+      "expect_anchors": [
+        "A15",
+        "/64"
+      ],
+      "expect_answerable": true
+    },
+    {
+      "id": "un01",
+      "bucket": "unanswerable",
+      "register": "verbatim_error",
+      "query": "STRIPE_WEBHOOK_SECRET production billing",
+      "expect_docs": [],
+      "expect_answerable": false
+    },
+    {
+      "id": "un02",
+      "bucket": "unanswerable",
+      "register": "statement",
+      "query": "Atom migrated runtime from Bun to Node 24",
+      "expect_docs": [],
+      "expect_answerable": false
+    },
+    {
+      "id": "un03",
+      "bucket": "unanswerable",
+      "register": "task",
+      "query": "configure Kubernetes HorizontalPodAutoscaler GraphQL workers",
+      "expect_docs": [],
+      "expect_answerable": false
+    },
+    {
+      "id": "un04",
+      "bucket": "unanswerable",
+      "register": "symptom",
+      "query": "sourdough bread crust too pale in Dutch oven",
+      "expect_docs": [],
+      "expect_answerable": false
+    },
+    {
+      "id": "un05",
+      "bucket": "unanswerable",
+      "register": "keyword_trail",
+      "query": "Q4 2026 marketing budget board approval",
+      "expect_docs": [],
+      "expect_answerable": false
+    },
+    {
+      "id": "un06",
+      "bucket": "unanswerable",
+      "register": "question",
+      "query": "Which Kafka partition key balances EU billing events across brokers?",
+      "expect_docs": [],
+      "expect_answerable": false
+    },
+    {
+      "id": "un07",
+      "bucket": "unanswerable",
+      "register": "fragment",
+      "query": "iOS FaceID TestFlight keychain crash",
+      "expect_docs": [],
+      "expect_answerable": false
+    }
+  ]
+}
