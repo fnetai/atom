@@ -142,6 +142,8 @@ function makeModel(modelId = "fake-embed"): VecModelState {
     probe_vec: vecFor(PROBE_SENTENCE),
     sure_high: 0.6,
     sure_mid: 0.45,
+    door_mid: null,
+    door_spread: null,
     calibrated: true,
   };
 }

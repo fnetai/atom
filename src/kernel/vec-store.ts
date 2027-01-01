@@ -49,6 +49,9 @@ export const VEC_MIN_BYTES = 5;
 /** Required SHA-256 byte length for `content_hash` and `input_hash`. */
 export const VEC_HASH_BYTES = 32;
 
+/** SM13: prefix on `store['vec_fill_after']` signaling a same-`gen` recheck backfill (drops legacy `fields` rows and updates changed inputs via `input_hash` reuse). */
+export const VEC_FILL_RECHECK_PREFIX = "recheck:";
+
 /** `store` table keys owned by Format 19 (`SM8b`, `SM9`, `SM10`, `SM11`, `SM12`). */
 export const VEC_STORE_KEYS = {
   gen: "vec_gen",
@@ -91,10 +94,12 @@ export interface VecModelState {
   readonly sure_mid: number | null;
   readonly sure_margin_floor?: number | null;
   readonly sure_margin_gap?: number | null;
+  readonly door_mid?: number | null;
+  readonly door_spread?: number | null;
   readonly calibrated: boolean;
 }
 
-/** Snapshot of Format 19 `store['vec_*']` metadata (`fillAfter === null` means finished; `""` means start from beginning). */
+/** Snapshot of Format 19 `store['vec_*']` metadata (`fillAfter === null` means finished; `""` means normal start; `"recheck:"` means same-`gen` recheck start). */
 export interface VecConfigState {
   readonly gen: number;
   readonly seq: number;
@@ -301,6 +306,12 @@ export function parseVecModelState(json: string | null | undefined): VecModelSta
   if (rawMarginGap !== undefined && rawMarginGap !== null && (typeof rawMarginGap !== "number" || !Number.isFinite(rawMarginGap) || rawMarginGap < 0 || rawMarginGap > 2)) return null;
   if ((rawMarginFloor === undefined) !== (rawMarginGap === undefined)) return null;
   if (rawMarginFloor !== undefined && (rawMarginFloor === null) !== (rawMarginGap === null)) return null;
+  const rawDoorMid = o.door_mid;
+  const rawDoorSpread = o.door_spread;
+  if (rawDoorMid !== undefined && rawDoorMid !== null && (typeof rawDoorMid !== "number" || !Number.isFinite(rawDoorMid) || rawDoorMid < -1 || rawDoorMid > 1)) return null;
+  if (rawDoorSpread !== undefined && rawDoorSpread !== null && (typeof rawDoorSpread !== "number" || !Number.isFinite(rawDoorSpread) || rawDoorSpread < 0 || rawDoorSpread > 1)) return null;
+  if ((rawDoorMid === undefined) !== (rawDoorSpread === undefined)) return null;
+  if (rawDoorMid !== undefined && (rawDoorMid === null) !== (rawDoorSpread === null)) return null;
   if (typeof o.calibrated !== "boolean") return null;
   return {
     model_id: o.model_id,
@@ -315,6 +326,12 @@ export function parseVecModelState(json: string | null | undefined): VecModelSta
       ? {
           sure_margin_floor: rawMarginFloor as number | null,
           sure_margin_gap: rawMarginGap as number | null,
+        }
+      : {}),
+    ...(rawDoorMid !== undefined
+      ? {
+          door_mid: rawDoorMid as number | null,
+          door_spread: rawDoorSpread as number | null,
         }
       : {}),
     calibrated: o.calibrated,
@@ -334,6 +351,8 @@ export function serializeVecModelState(model: VecModelState): string {
     sure_mid: model.sure_mid,
     ...(model.sure_margin_floor !== undefined ? { sure_margin_floor: model.sure_margin_floor } : {}),
     ...(model.sure_margin_gap !== undefined ? { sure_margin_gap: model.sure_margin_gap } : {}),
+    ...(model.door_mid !== undefined ? { door_mid: model.door_mid } : {}),
+    ...(model.door_spread !== undefined ? { door_spread: model.door_spread } : {}),
     calibrated: model.calibrated,
   };
   const json = JSON.stringify(clean);

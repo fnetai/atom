@@ -36,6 +36,8 @@ export interface ExamCalibrationStats {
   readonly calibrated: boolean;
   readonly sureHigh: number;
   readonly sureMid: number;
+  readonly doorMid?: number | null;
+  readonly doorSpread?: number | null;
   readonly matchMedian: number;
   readonly wrongMedian: number;
   readonly wrongP99: number;

@@ -5,7 +5,8 @@
 // SM6/SM7). Model-specific `input_hash` and query/document prefixes live under `src/kernel/vec/`.
 // Every scan advances monotonically in guaranteed O(N) time with explicit step accounting.
 
-import { HEADING_LIMIT, TEXT_LIMIT } from "./text";
+import type { JsonObject } from "../../contract/model";
+import { HEADING_LIMIT, projectFieldsText, TEXT_LIMIT } from "./text";
 
 /** SM2c: maximum code points in a returned/embedded passage. */
 export const PASSAGE_MAX_CP = 1_500;
@@ -1077,4 +1078,81 @@ export function verifyPassageAtOffset(
   options?: CutPassagesOptions,
 ): CutPassage | null {
   return verifyPassageInCut(cutPassages(docText, options), startU16, endU16, expectedHash);
+}
+
+const BODY_META_KEYS = ["date", "from", "state"] as const;
+const BODY_META_VALUE_MAX_CP = 120;
+const BODY_META_STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\s]+/g;
+
+function truncateCodePoints(text: string, maxCp: number): string {
+  let count = 0;
+  let end = 0;
+  while (end < text.length && count < maxCp) {
+    const cp = text.codePointAt(end)!;
+    end += cp > 0xffff ? 2 : 1;
+    count++;
+  }
+  return end < text.length ? text.slice(0, end).trimEnd() : text;
+}
+
+function collectBodyMetaEntries(doc: JsonObject): Array<{ key: (typeof BODY_META_KEYS)[number]; value: string }> {
+  const fields = (doc as Record<string, unknown>).fields;
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) return [];
+  const rec = fields as Record<string, unknown>;
+  const out: Array<{ key: (typeof BODY_META_KEYS)[number]; value: string }> = [];
+  for (const key of BODY_META_KEYS) {
+    if (!Object.hasOwn(rec, key)) continue;
+    const raw = rec[key];
+    let text = "";
+    if (typeof raw === "string") {
+      text = truncateCodePoints(raw.replace(BODY_META_STRIP_RE, " ").trim(), BODY_META_VALUE_MAX_CP);
+    } else if (typeof raw === "number" && Number.isFinite(raw)) {
+      text = String(raw);
+    }
+    if (text.length > 0) out.push({ key, value: text });
+  }
+  return out;
+}
+
+/**
+ * SM13: extracts the compact metadata line (`date: <v> · from: <v> · state: <v>`) from
+ * `doc.fields` so body passages stay embeddable by date/from/state without ever emitting raw
+ * `fields` (`tags`, `queries`, `summary`, etc.) as a returned passage.
+ */
+export function formatBodyMetaLine(doc: JsonObject): string {
+  return collectBodyMetaEntries(doc)
+    .map(e => `${e.key}: ${e.value}`)
+    .join(" · ");
+}
+
+/**
+ * SM13: extracts only the sanitized metadata *values* from `doc.fields` (`date`, `from`, `state`)
+ * for BM25 matching so literal key labels like `"date"` or `"state"` never trigger false hits.
+ */
+export function formatBodyMetaValues(doc: JsonObject): string {
+  return collectBodyMetaEntries(doc)
+    .map(e => e.value)
+    .join(" ");
+}
+
+const FALLBACK_EXCLUDED_FIELDS = new Set(["tags", "queries"]);
+
+/**
+ * SM13: bounded plain-text projection of `doc.fields` excluding `tags` and `queries` only
+ * (keeping `summary` and other properties as real text) for properties-only Markdown notes that
+ * have no body passage.
+ */
+export function projectFallbackFieldsText(doc: JsonObject): string {
+  const fields = (doc as Record<string, unknown>).fields;
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) return "";
+  const rec = fields as Record<string, unknown>;
+  const filtered: Record<string, unknown> = {};
+  let hasAny = false;
+  for (const key of Object.keys(rec)) {
+    if (!Object.hasOwn(rec, key) || FALLBACK_EXCLUDED_FIELDS.has(key)) continue;
+    filtered[key] = rec[key];
+    hasAny = true;
+  }
+  if (!hasAny) return "";
+  return projectFieldsText(filtered);
 }

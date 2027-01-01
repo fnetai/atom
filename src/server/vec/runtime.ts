@@ -99,6 +99,8 @@ export type VecEmbedQuestionResult =
       readonly sureMid: number | null;
       readonly sureMarginFloor: number | null;
       readonly sureMarginGap: number | null;
+      readonly doorMid: number | null;
+      readonly doorSpread: number | null;
       readonly qVec: { readonly values: Int8Array; readonly scale: number };
       readonly vectorScan: VecBackendName;
     }
@@ -945,6 +947,14 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
           meta.model.sure_margin_gap !== undefined
             ? meta.model.sure_margin_gap
             : (marginFallback?.sureMarginGap ?? null);
+        const doorMid =
+          meta.model.door_mid !== undefined
+            ? meta.model.door_mid
+            : (marginFallback?.doorMid ?? null);
+        const doorSpread =
+          meta.model.door_spread !== undefined
+            ? meta.model.door_spread
+            : (marginFallback?.doorSpread ?? null);
 
         return {
           ok: true,
@@ -955,6 +965,8 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
           sureMid: meta.model.sure_mid,
           sureMarginFloor,
           sureMarginGap,
+          doorMid,
+          doorSpread,
           qVec: quantizeInt8(embedRes.vectors[0]!),
           vectorScan: activeScannerInfo?.backend ?? "TypeScript",
         };

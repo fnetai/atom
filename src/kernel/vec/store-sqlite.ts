@@ -16,6 +16,7 @@ import {
   VEC_BACKFILL_BATCH,
   VEC_CLAIM_LEASE_MS,
   VEC_DRAIN_LIMIT,
+  VEC_FILL_RECHECK_PREFIX,
   VEC_PARK_THRESHOLD_MS,
   VEC_QUIET_MS,
   VEC_SQLITE_SLICE_LIMIT,
@@ -174,6 +175,34 @@ export function vecSetModelSqlite(
     storeSet(db, VEC_STORE_KEYS.audit, JSON.stringify(next));
   }
   return { gen: nextGen, seq };
+}
+
+/**
+ * SM13: single-winner CAS patch adding `door_mid`/`door_spread` to a calibrated legacy beta.14
+ * `store['vec_model']` (where `door_mid === undefined`) WITHOUT changing `vec_gen`, and starting
+ * a same-`gen` recheck backfill (`recheck:` cursor) so `input_hash` reuse drops legacy `fields`
+ * rows and refreshes changed body rows.
+ */
+export function vecPatchDoorCalibrationSqlite(
+  host: SqliteVecHost,
+  expectedGen: number,
+  doorMid: number | null,
+  doorSpread: number | null,
+): boolean {
+  const db = host.db;
+  const currentGen = parseVecCounter(storeGet(db, VEC_STORE_KEYS.gen));
+  const model = parseVecModelState(storeGet(db, VEC_STORE_KEYS.model));
+  if (currentGen !== expectedGen || model === null || !model.calibrated || model.door_mid !== undefined) {
+    return false;
+  }
+  const serialized = serializeVecModelState({
+    ...model,
+    door_mid: doorMid,
+    door_spread: doorSpread,
+  });
+  storeSet(db, VEC_STORE_KEYS.model, serialized);
+  storeSet(db, VEC_STORE_KEYS.fillAfter, VEC_FILL_RECHECK_PREFIX);
+  return true;
 }
 
 export function vecWriteAtomSqlite(host: SqliteVecHost, input: VecWriteAtomInput, atomId: Id): VecWriteAtomResult {
@@ -538,8 +567,10 @@ export function vecAdvanceBackfillSqlite(host: SqliteVecHost, limit = VEC_BACKFI
   const db = host.db;
   const model = parseVecModelState(storeGet(db, VEC_STORE_KEYS.model));
   if (model === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
-  const cursor = storeGet(db, VEC_STORE_KEYS.fillAfter);
-  if (cursor === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
+  const rawCursor = storeGet(db, VEC_STORE_KEYS.fillAfter);
+  if (rawCursor === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
+  const recheck = rawCursor.startsWith(VEC_FILL_RECHECK_PREFIX);
+  const cursor = recheck ? rawCursor.slice(VEC_FILL_RECHECK_PREFIX.length) : rawCursor;
 
   const currentGen = parseVecCounter(storeGet(db, VEC_STORE_KEYS.gen));
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_BACKFILL_BATCH);
@@ -551,18 +582,33 @@ export function vecAdvanceBackfillSqlite(host: SqliteVecHost, limit = VEC_BACKFI
 
   let enqueued = 0;
   if (rows.length > 0) {
-    const ins = db.query<unknown, [string, number, string, number]>(
-      `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
-       select ?1, ?2, ?3, 0, 0
-       where not exists (select 1 from atom_vec where atom_id = ?1 and gen = ?4)
-       on conflict (atom_id) do nothing`,
-    );
-    for (const r of rows) {
-      if (!host.indexed(r.path, r.urn) || host.searchPathsOf(r.type).length === 0) continue;
-      const ms = Date.parse(r.updated_at);
-      const updatedAt = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0;
-      const res = ins.run(r.id, updatedAt, host.newId(), currentGen);
-      if (res.changes > 0) enqueued++;
+    if (recheck) {
+      const insRecheck = db.query<unknown, [string, number, string]>(
+        `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
+         values (?1, ?2, ?3, 0, 0)
+         on conflict (atom_id) do nothing`,
+      );
+      for (const r of rows) {
+        if (!host.indexed(r.path, r.urn) || host.searchPathsOf(r.type).length === 0) continue;
+        const ms = Date.parse(r.updated_at);
+        const updatedAt = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0;
+        const res = insRecheck.run(r.id, updatedAt, host.newId());
+        if (res.changes > 0) enqueued++;
+      }
+    } else {
+      const ins = db.query<unknown, [string, number, string, number]>(
+        `insert into vec_queue (atom_id, updated_at, token, attempts, retry_at)
+         select ?1, ?2, ?3, 0, 0
+         where not exists (select 1 from atom_vec where atom_id = ?1 and gen = ?4)
+         on conflict (atom_id) do nothing`,
+      );
+      for (const r of rows) {
+        if (!host.indexed(r.path, r.urn) || host.searchPathsOf(r.type).length === 0) continue;
+        const ms = Date.parse(r.updated_at);
+        const updatedAt = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0;
+        const res = ins.run(r.id, updatedAt, host.newId(), currentGen);
+        if (res.changes > 0) enqueued++;
+      }
     }
   }
 
@@ -570,7 +616,7 @@ export function vecAdvanceBackfillSqlite(host: SqliteVecHost, limit = VEC_BACKFI
     storeDel(db, VEC_STORE_KEYS.fillAfter);
     return { enqueued, scanned: rows.length, done: true, cursor: null };
   }
-  const nextCursor = rows.at(-1)!.id;
+  const nextCursor = (recheck ? VEC_FILL_RECHECK_PREFIX : "") + rows.at(-1)!.id;
   storeSet(db, VEC_STORE_KEYS.fillAfter, nextCursor);
   return { enqueued, scanned: rows.length, done: false, cursor: nextCursor };
 }

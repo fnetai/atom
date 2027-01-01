@@ -98,6 +98,7 @@ import {
   vecMeaningConfigSqlite,
   vecMetaSqlite,
   vecNextWakeAtSqlite,
+  vecPatchDoorCalibrationSqlite,
   vecPruneFloorSqlite,
   vecQueueCountsSqlite,
   vecQueueIdsInPathsSqlite,
@@ -685,6 +686,8 @@ export interface Kernel extends ReadTx, WriteTx {
   vecMeta(): Promise<VecConfigState>;
   /** SM9, SM12 (Format 19): sets or clears `store['vec_model']`, advancing monotonic `vec_gen` and resetting backfill cursor. */
   vecSetModel(model: VecModelState | null, options?: VecSetModelOptions): Promise<{ gen: number; seq: number }>;
+  /** SM13: single-winner CAS patch adding `door_mid`/`door_spread` without bumping `vec_gen` and starting a `recheck:` backfill. */
+  vecPatchDoorCalibration(expectedGen: number, doorMid: number | null, doorSpread: number | null): Promise<boolean>;
   /** SM6 (Format 19): diffs and replaces one atom's `atom_vec` rows inside one tx (deletes stale rows before inserts). */
   vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult>;
   /** SM10 (Format 19): keyset-paginated first-load slice over `atom_vec_ix_gen` (<= 2,000 SQLite / <= 5,000 PG). */
@@ -1812,6 +1815,17 @@ export class SqliteKernel implements Kernel {
       const res = vecSetModelSqlite(this.#vecHost(), model, options);
       if (model !== null) ws.vecQueued = true;
       return res;
+    });
+  }
+
+  vecPatchDoorCalibration(expectedGen: number, doorMid: number | null, doorSpread: number | null): Promise<boolean> {
+    if (!Number.isInteger(expectedGen) || expectedGen < 0) {
+      throw new AtomError("input.invalid", "expectedGen must be a non-negative integer");
+    }
+    return this.#writeOp(undefined, ws => {
+      const patched = vecPatchDoorCalibrationSqlite(this.#vecHost(), expectedGen, doorMid, doorSpread);
+      if (patched) ws.vecQueued = true;
+      return patched;
     });
   }
 

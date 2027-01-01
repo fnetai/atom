@@ -1,4 +1,4 @@
-// SM1 to SM10, GR6, SR14, SR15, SR16, MC8, MC9, W11: end-to-end tests for `POST /api/v1/ask`,
+// SM1 to SM13, GR6, SR14, SR15, SR16, MC8, MC9, W11: end-to-end tests for `POST /api/v1/ask`,
 // MCP `ask`, certainty-first combining, caller-scoped `catching_up`, `SM4` `queries:`, `SM6`/`SM10`
 // live verification, `GR6` `related`, auth/bans/rate-limits/framing, and SQLite/PostgreSQL parity.
 
@@ -11,13 +11,17 @@ import type { Id } from "../../contract/model";
 import { snapshotOf } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel } from "../kernel/kernel";
-import { cutPassages } from "../kernel/passages";
+import { cutPassages, PASSAGE_TEXT_BYTES_MAX, projectFallbackFieldsText } from "../kernel/passages";
 import { PostgresKernel } from "../kernel/postgres";
+import { projectFieldsText } from "../kernel/text";
+import { CALIBRATION_DOORS, CALIBRATION_PAIRS } from "../kernel/vec/calibration";
+import { sha256Bytes, VecFiller } from "../kernel/vec/filler";
 import { PROBE_SENTENCE } from "../kernel/vec/models";
 import { packQuantizedVec, quantizeInt8 } from "../kernel/vec/quantize";
 import type { VecModelState, VecRowInput } from "../kernel/vec-store";
 import { SECRET_FOLDERS } from "./atoms";
 import type { Asker, Scope } from "./asker";
+import { prepareFileDoc } from "./files/prepare";
 import { SIGN_IN_SETTINGS_URN } from "./mcp/bans";
 import { frameAskPayload, LIST_LIMIT_BYTES } from "./mcp/frame";
 import { ALL_TOOLS } from "./mcp/tools";
@@ -77,6 +81,8 @@ function makeModel(opts: {
   sureMid?: number | null;
   sureMarginFloor?: number | null;
   sureMarginGap?: number | null;
+  doorMid?: number | null;
+  doorSpread?: number | null;
   modelId?: string;
 } = {}): VecModelState {
   const calibrated = opts.calibrated ?? true;
@@ -91,6 +97,8 @@ function makeModel(opts: {
     sure_mid: calibrated ? (opts.sureMid ?? 0.60) : null,
     ...(opts.sureMarginFloor !== undefined ? { sure_margin_floor: opts.sureMarginFloor } : {}),
     ...(opts.sureMarginGap !== undefined ? { sure_margin_gap: opts.sureMarginGap } : {}),
+    door_mid: opts.doorMid !== undefined ? opts.doorMid : null,
+    door_spread: opts.doorSpread !== undefined ? opts.doorSpread : null,
     calibrated,
   };
 }
@@ -667,8 +675,8 @@ async function runCoreAskParitySuite(
   }
 }
 
-describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
-  test("words-only mode (meaning: off), <= 2 passages per atom, type present, nothing_sure and MCP prefix", async () => {
+describe("POST /api/v1/ask and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
+  test("words-only mode (meaning: off), <= 1 passage per atom, type present, nothing_sure and MCP prefix", async () => {
     const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers();
     const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Docs", type: "atom.folder" } }, rootId);
     const md = [
@@ -688,7 +696,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     expect(res.body.meaning).toBe("off");
     expect(res.body.calibrated).toBe(false);
     expect(res.body.nothing_sure).toBe(false);
-    expect(res.body.passages.length).toBe(2); // capped at <= 2 passages per atom
+    expect(res.body.passages.length).toBe(1); // SM13: capped at <= 1 passage per atom
     for (const p of res.body.passages) {
       expect(p.type).toBe("atom.file.markdown");
       expect(p.score).toBeNull();
@@ -1579,6 +1587,429 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     const uncalRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
     expect(uncalRes.passages.length).toBe(2);
     expect(uncalRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("low");
+  });
+
+  test("SM13: legacy fields rows dropped on read, rankScore aligns door scores, door-only never high, and K-door scaling", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "SM13", type: "atom.folder" } }, rootId);
+    const model = makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.60, doorMid: 0.70, doorSpread: 0.05 });
+    const { gen } = await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await finishBackfill(app.kernel);
+
+    const cosVec = (c: number) => [c, Math.sqrt(Math.max(0, 1 - c * c)), 0, 0, 0, 0, 0, 0];
+    const docBody = "Body paragraph explaining quarterly planning.";
+    const doorLines = Array.from({ length: 24 }, (_, i) => `  - door question number ${i + 1}`);
+    const noteText = `---\ntags:\n  - legacy-only-tag\nqueries:\n${doorLines.join("\n")}\n---\n\n# Plan\n${docBody}`;
+    const noteDoc = prepareFileDoc("markdown", { name: "DoorNote.md", type: "atom.file.markdown", text: noteText }, null);
+    const note = await app.kernel.create({ parent_id: folder.id, doc: noteDoc }, rootId);
+
+    const plainBody = "Plain rival paragraph with solid body match.";
+    const rival = await app.kernel.create({ parent_id: folder.id, doc: { name: "Rival.md", type: "atom.file.markdown", text: `# Rival\n${plainBody}` } }, rootId);
+
+    const bodyCut = cutPassages(noteText, { markdown: true, maxBytes: PASSAGE_TEXT_BYTES_MAX, maxQueries: 24 });
+    const rivalCut = cutPassages(`# Rival\n${plainBody}`, { markdown: true, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+    const fieldsText = projectFieldsText(noteDoc.fields);
+    const fieldsCut = cutPassages(fieldsText, { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+    const makeRow = (chunkNo: number, kind: "passage" | "question", pathKey: string, startU16: number, endU16: number, headingU16: number, contentHash: Uint8Array, tag: string, v: number[]) => ({
+      chunkNo,
+      kind,
+      pathKey,
+      startU16,
+      endU16,
+      headingU16,
+      vec: packQuantizedVec(quantizeInt8(Float32Array.from(v))),
+      contentHash,
+      inputHash: sha256Bytes(tag),
+    });
+
+    // Seed DoorNote with: legacy `fields` row (score 0.99!), body passage (0.50), and 24 doors (first at 0.75).
+    const noteRows = [
+      makeRow(0, "passage", "fields", fieldsCut.passages[0]!.startU16, fieldsCut.passages[0]!.endU16, -1, fieldsCut.passages[0]!.contentHash, "legacy-fields", cosVec(0.99)),
+      makeRow(1, "passage", "text", bodyCut.passages[0]!.startU16, bodyCut.passages[0]!.endU16, bodyCut.passages[0]!.headingU16, bodyCut.passages[0]!.contentHash, "door-body", cosVec(0.50)),
+      ...bodyCut.questions.map((q, i) =>
+        makeRow(2 + i, "question", "text", q.startU16, q.endU16, -1, q.contentHash, `door-q-${i}`, cosVec(i === 0 ? 0.75 : 0.20)),
+      ),
+    ];
+    await finishBackfill(app.kernel);
+    const allClaims = await app.kernel.vecClaimQueue({ nowMs: Date.now() + 120_000, quietMs: 0, leaseMs: 60_000, limit: 10 });
+    const noteClaimMap = new Map(allClaims.map(c => [c.atomId, c.token]));
+    expect((await app.kernel.vecWriteAtom({ atomId: note.id, gen, token: noteClaimMap.get(note.id)!, rows: noteRows })).ok).toBe(true);
+    expect((await app.kernel.vecWriteAtom({ atomId: rival.id, gen, token: noteClaimMap.get(rival.id)!, rows: [
+      makeRow(0, "passage", "text", rivalCut.passages[0]!.startU16, rivalCut.passages[0]!.endU16, rivalCut.passages[0]!.headingU16, rivalCut.passages[0]!.contentHash, "rival-body", cosVec(0.68)),
+    ] })).ok).toBe(true);
+
+    const noteState = (await app.kernel.vecStateByAtomIds([note.id])).get(note.id)!;
+    const rivalState = (await app.kernel.vecStateByAtomIds([rival.id])).get(rival.id)!;
+    const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
+
+    // Case 1: Door score 0.75 clears K=1 (0.70) but stays BELOW K=24 (0.70 + 0.05 * (3.3417 - 2.3268) = ~0.7507).
+    // Legacy `fields` row (0.99) MUST be dropped on read.
+    // Adjusted door rankScore = 0.75 - (0.7507 - 0.60) = 0.5993 < Rival body 0.68 -> Rival ranks ahead!
+    const runtime1: VecRuntime = {
+      ...app.vec,
+      async embedQuestion() {
+        return {
+          ok: true,
+          gen,
+          modelId: "fake-embed",
+          calibrated: true,
+          sureHigh: 0.85,
+          sureMid: 0.60,
+          sureMarginFloor: null,
+          sureMarginGap: null,
+          doorMid: 0.70,
+          doorSpread: 0.05,
+          qVec: quantizeInt8(Float32Array.from(cosVec(1.0))),
+          vectorScan: "TypeScript",
+        };
+      },
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: Math.max(noteState.seq, rivalState.seq),
+          hits: [
+            { atomId: note.id, chunkIdx: 0, kind: "passage", seq: noteState.seq, score: 0.99, gen, segmentIndex: 0, slotIndex: 0 },
+            { atomId: note.id, chunkIdx: 2, kind: "question", seq: noteState.seq, score: 0.75, gen, segmentIndex: 0, slotIndex: 1 },
+            { atomId: rival.id, chunkIdx: 0, kind: "passage", seq: rivalState.seq, score: 0.68, gen, segmentIndex: 0, slotIndex: 2 },
+            { atomId: note.id, chunkIdx: 1, kind: "passage", seq: noteState.seq, score: 0.50, gen, segmentIndex: 0, slotIndex: 3 },
+          ],
+        };
+      },
+    };
+    const res1 = await runAsk(app.kernel, runtime1, rootAsker, { question: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(res1.passages.every(p => !p.text.includes("legacy-only-tag"))).toBe(true);
+    expect(res1.passages.every(p => p.heading !== "")).toBe(true);
+    expect(res1.passages[0]?.name).toBe("Rival.md");
+    const doorHit1 = res1.passages.find(p => p.name === "DoorNote.md")!;
+    expect(doorHit1.sure).toBe("low"); // K=24 threshold > 0.75
+
+    // Case 2: Stronger door score (0.98) clears K=24 -> DoorNote rises to `middling` (NEVER `high`) and beats Rival (0.68).
+    const runtime2: VecRuntime = {
+      ...runtime1,
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: Math.max(noteState.seq, rivalState.seq),
+          hits: [
+            { atomId: note.id, chunkIdx: 2, kind: "question", seq: noteState.seq, score: 0.98, gen, segmentIndex: 0, slotIndex: 0 },
+            { atomId: rival.id, chunkIdx: 0, kind: "passage", seq: rivalState.seq, score: 0.68, gen, segmentIndex: 0, slotIndex: 1 },
+            { atomId: note.id, chunkIdx: 1, kind: "passage", seq: noteState.seq, score: 0.50, gen, segmentIndex: 0, slotIndex: 2 },
+          ],
+        };
+      },
+    };
+    const res2 = await runAsk(app.kernel, runtime2, rootAsker, { question: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(res2.passages[0]?.name).toBe("DoorNote.md");
+    expect(res2.passages[0]?.sure).toBe("middling"); // door-only NEVER reaches high
+    expect(res2.passages[0]?.text).toContain(docBody);
+    expect(res2.passages[0]?.text).not.toContain("door question number");
+
+    // Case 3: Calibrated body model with failed-closed door calibration (`doorMid: null`).
+    // Unshifted raw door score (0.98) stays honest in `score`, but does NOT enter `rankScore`
+    // (falls back to live body 0.50 < Rival body 0.68) and `sure` fails closed to `low`.
+    const runtime3: VecRuntime = {
+      ...runtime2,
+      async embedQuestion(req) {
+        const base = await runtime1.embedQuestion(req);
+        return base.ok ? { ...base, doorMid: null, doorSpread: null } : base;
+      },
+    };
+    const res3 = await runAsk(app.kernel, runtime3, rootAsker, { question: "target_q zephyr", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(res3.passages[0]?.name).toBe("Rival.md");
+    const doorHit3 = res3.passages.find(p => p.name === "DoorNote.md")!;
+    expect(doorHit3.sure).toBe("low");
+    expect(doorHit3.score).toBeCloseTo(0.98, 2);
+  });
+
+  test("SM13: a note with only properties falls back to them in both words and meaning arms while excluding tags and queries", async () => {
+    const { app, rootId, userdirs } = await setupServerWithTestAskers();
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Cards", type: "atom.folder" } }, rootId);
+    const md = [
+      "---",
+      "tags:",
+      "  - excluded-card-tag",
+      "queries:",
+      "  - excluded card door prompt",
+      "summary: Primary logistics vendor contact in Rotterdam",
+      "email: vendor@example.test",
+      "---",
+      "",
+    ].join("\n");
+    const doc = prepareFileDoc("markdown", { name: "VendorCard.md", type: "atom.file.markdown", text: md }, null);
+    const card = await app.kernel.create({ parent_id: folder.id, doc }, rootId);
+    const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
+
+    // Words arm: matches `summary` / `email`, never `tags` / `queries`.
+    const wordsHit = await runAsk(app.kernel, null, rootAsker, { question: "logistics vendor Rotterdam", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(wordsHit.passages.length).toBe(1);
+    expect(wordsHit.passages[0]!.name).toBe("VendorCard.md");
+    expect(wordsHit.passages[0]!.text).toContain("Primary logistics vendor contact in Rotterdam");
+    expect(wordsHit.passages[0]!.text).not.toContain("excluded-card-tag");
+    expect(wordsHit.passages[0]!.text).not.toContain("excluded card door prompt");
+
+    expect((await runAsk(app.kernel, null, rootAsker, { question: "excluded-card-tag", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
+    expect((await runAsk(app.kernel, null, rootAsker, { question: "excluded card door prompt", limit: 5, under: folder.id, excludeSignIn: true })).passages).toEqual([]);
+
+    // Meaning arm: live-verifies the fallback `pathKey: "fields"` row hashed without tags/queries,
+    // and drops a stale legacy row hashed with tags/queries.
+    const model = makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.6 });
+    const { gen } = await app.kernel.vecSetModel(model);
+    while (!(await app.kernel.vecAdvanceBackfill()).done) {}
+    const [claim] = await app.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0, limit: 1 });
+    const fallbackCut = cutPassages(projectFallbackFieldsText(doc), { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX }).passages[0]!;
+    const vBytes = packQuantizedVec(quantizeInt8(Float32Array.from(vecForEmbed("card"))));
+    await app.kernel.vecWriteAtom({
+      atomId: card.id,
+      gen,
+      token: claim!.token,
+      rows: [
+        {
+          chunkNo: 0,
+          kind: "passage",
+          pathKey: "fields",
+          startU16: fallbackCut.startU16,
+          endU16: fallbackCut.endU16,
+          headingU16: fallbackCut.headingU16,
+          vec: vBytes,
+          contentHash: fallbackCut.contentHash,
+          inputHash: sha256Bytes("fallback-card"),
+        },
+      ],
+    });
+    const st = (await app.kernel.vecStateByAtomIds([card.id])).get(card.id)!;
+    const fakeRuntime: VecRuntime = {
+      ...app.vec,
+      async embedQuestion() {
+        return {
+          ok: true,
+          gen,
+          modelId: model.model_id,
+          calibrated: true,
+          sureHigh: 0.85,
+          sureMid: 0.6,
+          sureMarginFloor: null,
+          sureMarginGap: null,
+          doorMid: null,
+          doorSpread: null,
+          qVec: quantizeInt8(Float32Array.from(vecForEmbed("card"))),
+          vectorScan: "TypeScript",
+        };
+      },
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: st.seq,
+          hits: [{ atomId: card.id, chunkIdx: 0, kind: "passage", seq: st.seq, score: 0.72, gen, segmentIndex: 0, slotIndex: 0 }],
+        };
+      },
+    };
+    const mHit = await runAsk(app.kernel, fakeRuntime, rootAsker, { question: "logistics", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(mHit.passages.length).toBe(1);
+    expect(mHit.passages[0]!.name).toBe("VendorCard.md");
+    expect(mHit.passages[0]!.found_by).toBe("both");
+    expect(mHit.passages[0]!.text).toContain("Primary logistics vendor contact in Rotterdam");
+    expect(mHit.passages[0]!.text).not.toContain("excluded-card-tag");
+
+    // Stale legacy fields row (hashed with full projectFieldsText including tags/queries) is dropped on read.
+    await app.kernel.update(card.id, { doc: { ...doc, text: md + "\n" } });
+    const [claim2] = await app.kernel.vecClaimQueue({ nowMs: Date.now() + 120_000, quietMs: 0, limit: 1 });
+    const legacyCut = cutPassages(projectFieldsText(doc.fields), { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX }).passages[0]!;
+    await app.kernel.vecWriteAtom({
+      atomId: card.id,
+      gen,
+      token: claim2!.token,
+      rows: [
+        {
+          chunkNo: 0,
+          kind: "passage",
+          pathKey: "fields",
+          startU16: legacyCut.startU16,
+          endU16: legacyCut.endU16,
+          headingU16: legacyCut.headingU16,
+          vec: vBytes,
+          contentHash: legacyCut.contentHash,
+          inputHash: sha256Bytes("legacy-card"),
+        },
+      ],
+    });
+    const st2 = (await app.kernel.vecStateByAtomIds([card.id])).get(card.id)!;
+    const staleRuntime: VecRuntime = {
+      ...fakeRuntime,
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: st2.seq,
+          hits: [{ atomId: card.id, chunkIdx: 0, kind: "passage", seq: st2.seq, score: 0.99, gen, segmentIndex: 0, slotIndex: 0 }],
+        };
+      },
+    };
+    const mStale = await runAsk(app.kernel, staleRuntime, rootAsker, { question: "unrelated zzz", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(mStale.passages).toEqual([]);
+  });
+
+  test("SM13: a running store upgrades its door calibration once, drops legacy fields rows, and ranks with door count", async () => {
+    const calDim = 24;
+    const basis = (idx: number): number[] => {
+      const v = new Array<number>(calDim).fill(0);
+      v[idx % calDim] = 1;
+      return v;
+    };
+    const vecFor = (text: string): number[] => {
+      if (text === PROBE_SENTENCE) return basis(0);
+      const qi = CALIBRATION_PAIRS.findIndex(([q]) => q === text);
+      if (qi >= 0) return basis(qi);
+      const pi = CALIBRATION_PAIRS.findIndex(([, p]) => p === text);
+      if (pi >= 0) return basis(pi);
+      const di = CALIBRATION_DOORS.indexOf(text);
+      if (di >= 0) return basis(di);
+      if (text.includes("TargetDoor")) return basis(2);
+      if (text.includes("RivalBody")) return basis(3);
+      return basis(1);
+    };
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { input?: string[] };
+        const inputs = Array.isArray(body.input) ? body.input : [];
+        return new Response(
+          JSON.stringify({ data: inputs.map((t, index) => ({ index, embedding: vecFor(t) })), model: "beta14-e2e-model" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    cleanups.push(async () => srv.stop(true));
+
+    const { app, rootId, userdirs } = await setupServerWithTestAskers();
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "Upgrade", type: "atom.folder" } }, rootId);
+    const doorBody = "Body passage explaining backup restoration.";
+    const doorMd = ["---", "tags:", "  - legacy-only-upgrade-tag", "queries:", "  - TargetDoor restore question", "---", "# Backup", doorBody].join("\n");
+    const doorNote = await app.kernel.create(
+      { parent_id: folder.id, doc: prepareFileDoc("markdown", { name: "TargetDoor.md", type: "atom.file.markdown", text: doorMd }, null) },
+      rootId,
+    );
+    const rivalMd = "# Rival\nRivalBody discussion.";
+    const rivalNote = await app.kernel.create(
+      { parent_id: folder.id, doc: prepareFileDoc("markdown", { name: "RivalBody.md", type: "atom.file.markdown", text: rivalMd }, null) },
+      rootId,
+    );
+
+    // Seed beta.14 vec_model WITHOUT `door_mid` / `door_spread`.
+    const beta14: VecModelState = {
+      model_id: "beta14-e2e-model",
+      dim: calDim,
+      quant: "int8",
+      prefix_id: "none",
+      digest: null,
+      probe_vec: basis(0),
+      sure_high: 0.85,
+      sure_mid: 0.6,
+      calibrated: true,
+    };
+    const { gen } = await app.kernel.vecSetModel(beta14);
+    while (!(await app.kernel.vecAdvanceBackfill()).done) {}
+    const claims = await app.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0, limit: 10 });
+    const dClaim = claims.find(c => c.atomId === doorNote.id)!;
+    const rClaim = claims.find(c => c.atomId === rivalNote.id)!;
+    const dCut = cutPassages(doorMd, { markdown: true, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+    const rCut = cutPassages(rivalMd, { markdown: true, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+    const dVec = packQuantizedVec(quantizeInt8(Float32Array.from(basis(2))));
+    const legacyFieldVec = packQuantizedVec(quantizeInt8(Float32Array.from(basis(1))));
+    const rVec = packQuantizedVec(quantizeInt8(Float32Array.from(basis(3))));
+    await app.kernel.vecWriteAtom({
+      atomId: doorNote.id,
+      gen,
+      token: dClaim.token,
+      rows: [
+        { chunkNo: 0, kind: "passage", pathKey: "fields", startU16: 0, endU16: 10, headingU16: -1, vec: legacyFieldVec, contentHash: sha256Bytes("legacy-only-upgrade-tag"), inputHash: sha256Bytes("lf") },
+        { chunkNo: 1, kind: "passage", pathKey: "text", startU16: dCut.passages[0]!.startU16, endU16: dCut.passages[0]!.endU16, headingU16: dCut.passages[0]!.headingU16, vec: dVec, contentHash: dCut.passages[0]!.contentHash, inputHash: sha256Bytes("lb") },
+        { chunkNo: 2, kind: "question", pathKey: "text", startU16: dCut.questions[0]!.startU16, endU16: dCut.questions[0]!.endU16, headingU16: -1, vec: dVec, contentHash: dCut.questions[0]!.contentHash, inputHash: sha256Bytes("lq") },
+      ],
+    });
+    await app.kernel.vecWriteAtom({
+      atomId: rivalNote.id,
+      gen,
+      token: rClaim.token,
+      rows: [
+        { chunkNo: 0, kind: "passage", pathKey: "text", startU16: rCut.passages[0]!.startU16, endU16: rCut.passages[0]!.endU16, headingU16: rCut.passages[0]!.headingU16, vec: rVec, contentHash: rCut.passages[0]!.contentHash, inputHash: sha256Bytes("rb") },
+      ],
+    });
+
+    const filler = new VecFiller({
+      kernel: app.kernel,
+      endpoint: { url: `http://127.0.0.1:${srv.port}/v1/embeddings`, model: "beta14-e2e-model", kind: "local_http", protocol: "openai" } as any,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    filler.start();
+    await filler.idle();
+    await filler.close();
+
+    // 1. Keys appeared without bumping vec_gen, and legacy fields row is gone.
+    const metaAfter = await app.kernel.vecMeta();
+    expect(metaAfter.gen).toBe(gen);
+    expect(typeof metaAfter.model?.door_mid).toBe("number");
+    expect(typeof metaAfter.model?.door_spread).toBe("number");
+    const doorRowsAfter = (await app.kernel.vecReadAtomRows([doorNote.id], gen)).get(doorNote.id) ?? [];
+    expect(doorRowsAfter.some(r => r.pathKey === "fields")).toBe(false);
+    const doorQuestionRow = doorRowsAfter.find(r => r.kind === "question")!;
+    const doorBodyRow = doorRowsAfter.find(r => r.kind === "passage")!;
+    expect(doorQuestionRow).toBeDefined();
+    expect(doorBodyRow).toBeDefined();
+
+    // 2. Upgraded door calibration now governs ranking order (door 0.90 clears doorMid(K=1) -> middling, beats Rival body 0.65).
+    const doorSt = (await app.kernel.vecStateByAtomIds([doorNote.id])).get(doorNote.id)!;
+    const rivalSt = (await app.kernel.vecStateByAtomIds([rivalNote.id])).get(rivalNote.id)!;
+    const upgradedRuntime: VecRuntime = {
+      ...app.vec,
+      async embedQuestion() {
+        return {
+          ok: true,
+          gen,
+          modelId: "beta14-e2e-model",
+          calibrated: true,
+          sureHigh: metaAfter.model!.sure_high,
+          sureMid: metaAfter.model!.sure_mid,
+          sureMarginFloor: null,
+          sureMarginGap: null,
+          doorMid: metaAfter.model!.door_mid!,
+          doorSpread: metaAfter.model!.door_spread!,
+          qVec: quantizeInt8(Float32Array.from(basis(2))),
+          vectorScan: "TypeScript",
+        };
+      },
+      async syncAndScan() {
+        return {
+          ok: true,
+          gen,
+          lastSeq: Math.max(doorSt.seq, rivalSt.seq),
+          hits: [
+            { atomId: doorNote.id, chunkIdx: doorQuestionRow.chunkNo, kind: "question", seq: doorSt.seq, score: 0.9, gen, segmentIndex: 0, slotIndex: 0 },
+            { atomId: rivalNote.id, chunkIdx: 0, kind: "passage", seq: rivalSt.seq, score: 0.65, gen, segmentIndex: 0, slotIndex: 1 },
+            { atomId: doorNote.id, chunkIdx: doorBodyRow.chunkNo, kind: "passage", seq: doorSt.seq, score: 0.45, gen, segmentIndex: 0, slotIndex: 2 },
+          ],
+        };
+      },
+    };
+    const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
+    const out = await runAsk(app.kernel, upgradedRuntime, rootAsker, { question: "xyzzy restore", limit: 5, under: folder.id, excludeSignIn: true });
+    expect(out.passages[0]?.name).toBe("TargetDoor.md");
+    expect(out.passages[0]?.sure).toBe("middling");
+    expect(out.passages[0]?.text).toContain(doorBody);
+    expect(out.passages[0]?.text).not.toContain("legacy-only-upgrade-tag");
   });
 });
 

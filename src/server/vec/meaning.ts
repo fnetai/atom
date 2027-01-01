@@ -312,6 +312,8 @@ async function buildVecModelState(
     sure_mid: cal.levels.calibrated ? cal.levels.sureMid : null,
     sure_margin_floor: cal.levels.calibrated ? (cal.levels.sureMarginFloor ?? null) : null,
     sure_margin_gap: cal.levels.calibrated ? (cal.levels.sureMarginGap ?? null) : null,
+    door_mid: cal.levels.calibrated ? (cal.levels.doorMid ?? null) : null,
+    door_spread: cal.levels.calibrated ? (cal.levels.doorSpread ?? null) : null,
     calibrated: cal.levels.calibrated,
   };
   return { ok: true, modelState, leavesMachine: probeRes.leavesMachine };
