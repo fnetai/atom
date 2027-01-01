@@ -174,6 +174,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   host.flushPendingTexts();
 
   const may = new Map<Id, boolean>();
+  const ancestorNames = new Map<Id, string>();
   const rootListCache = new Map<Id, Id | null>();
   let hiddenAsked = 0;
   const visible = async (p: Place): Promise<boolean> => {
@@ -220,6 +221,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
           const extra = also(at!);
           ok = extra instanceof Promise ? await extra : extra;
         }
+        if (ok && at) ancestorNames.set(at.id, at.name);
         if (!ok) hiddenAsked++;
         may.set(id, ok);
       }
@@ -465,7 +467,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     }
 
     const hits = rankAskWordPassages(docs, plan, { limit });
-    return { hits, more: truncated };
+    return { hits, more: truncated, ancestorNames };
   };
 
   const runPlacesRows = async (rows: SqlitePlaceSeenRow[]): Promise<AskWordSearchResult> => {
@@ -815,6 +817,7 @@ export async function askScopeOfSqlite<R extends SqlitePartialRow, Who>(
   }
 
   const may = new Map<Id, boolean>();
+  const ancestorNames = new Map<Id, string>();
   const rootListCache = new Map<Id, Id | null>();
   const visible = async (p: Place): Promise<boolean> => {
     if (secretIdSet.has(p.id) || inSecretCut(p.path)) return false;

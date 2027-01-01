@@ -67,6 +67,7 @@ export interface AskRelatedItem {
 export interface AskPassage {
   readonly id: Id;
   readonly path: Id[];
+  readonly names: string[];
   readonly name: string;
   readonly type: string;
   readonly heading: string;
@@ -302,6 +303,7 @@ async function readAskRelated(
   own: Id | undefined,
   placeIds: ReadonlySet<Id> | undefined,
   exact: boolean,
+  placeCache?: Map<Id, Place | null>,
 ): Promise<AskRelatedItem[]> {
   const scope = asker.scope;
   const visCache = new Map<Id, boolean>();
@@ -336,7 +338,11 @@ async function readAskRelated(
           (scope === undefined || (await within(tx, scope, "atom.get", { id: p.id, parent_id: p.parent_id, system: p.system === 1 }))) &&
           (await also(p));
       } else {
-        const anc = await tx.place(seg);
+        let anc: Place | null | undefined = placeCache?.get(seg);
+        if (anc === undefined) {
+          anc = await tx.place(seg);
+          placeCache?.set(seg, anc);
+        }
         ok =
           anc !== null &&
           (await tx.can(asker.user, "atom.get", anc.id)) &&
@@ -511,8 +517,21 @@ export async function runAsk(
   // Phase 3: ONE `kernel.reading` snapshot for words, live verification, `catching_up`,
   // combining, permissions, and `GR6` `related`.
   return await kernel.reading(async tx => {
+    const placeCache = new Map<Id, Place | null>();
+    const knownNames = new Map<Id, string>();
     const also = await searchAlso(tx, { scope: asker.scope, excludeSignIn: opts.excludeSignIn });
-    const own = (await directoryOf(tx, asker.user))?.id;
+    const ownPlace = await directoryOf(tx, asker.user);
+    if (ownPlace) {
+      placeCache.set(ownPlace.id, {
+        id: ownPlace.id,
+        parent_id: ownPlace.parent_id,
+        path: ownPlace.path.join(SEPARATOR),
+        name: ownPlace.name,
+        type: ownPlace.type,
+        system: ownPlace.system ? 1 : 0,
+      });
+    }
+    const own = ownPlace?.id;
     let placeIds: ReadonlySet<Id> | undefined;
     let base: { places: readonly Id[]; exact: boolean } | undefined;
     let exact = false;
@@ -523,6 +542,16 @@ export async function runAsk(
         asker,
         signInId === null ? undefined : p => p.id === signInId || p.path.includes(signInId),
       );
+      for (const p of places) {
+        placeCache.set(p.id, {
+          id: p.id,
+          parent_id: p.parent_id,
+          path: p.path.join(SEPARATOR),
+          name: p.name,
+          type: p.type,
+          system: p.system ? 1 : 0,
+        });
+      }
       placeIds = new Set(places.map(p => p.id));
       exact = asker.scope?.exact === true;
       base = { places: places.map(p => p.id), exact };
@@ -531,6 +560,7 @@ export async function runAsk(
     let underTarget: Place | undefined;
     if (opts.under !== undefined) {
       underTarget = await validateFolderTarget(tx, asker, also, own, opts.under, placeIds, exact);
+      placeCache.set(underTarget.id, underTarget);
     }
 
     const place: FindPlace | undefined =
@@ -548,6 +578,10 @@ export async function runAsk(
       place,
       filters,
     });
+    if (wordRes.ancestorNames) {
+      for (const [id, name] of wordRes.ancestorNames) knownNames.set(id, name);
+    }
+    for (const h of wordRes.hits) knownNames.set(h.id, h.name);
     let more = wordRes.more;
 
     // Live visibility helper inside the snapshot (with ancestor cache).
@@ -586,13 +620,19 @@ export async function runAsk(
             (await tx.can(asker.user, "atom.get", m.id)) &&
             (asker.scope === undefined || (await within(tx, asker.scope, "atom.get", { id: m.id, parent_id: m.parent_id, system: m.system === 1 }))) &&
             (await also(m));
+          if (ok) knownNames.set(m.id, m.name);
         } else {
-          const anc = await tx.place(seg);
+          let anc: Place | null | undefined = placeCache.get(seg);
+          if (anc === undefined) {
+            anc = await tx.place(seg);
+            placeCache.set(seg, anc);
+          }
           ok =
             anc !== null &&
             (await tx.can(asker.user, "atom.get", anc.id)) &&
             (asker.scope === undefined || (await within(tx, asker.scope, "atom.get", { id: anc.id, parent_id: anc.parent_id, system: anc.system === 1 }))) &&
             (await also(anc));
+          if (ok && anc) knownNames.set(anc.id, anc.name);
         }
         if (!ok) break;
       }
@@ -979,12 +1019,22 @@ export async function runAsk(
         relatedCache.set(id, []);
         continue;
       }
-      relatedCache.set(id, await readAskRelated(tx, asker, pm, also, own, placeIds, exact));
+      relatedCache.set(id, await readAskRelated(tx, asker, pm, also, own, placeIds, exact, placeCache));
+    }
+
+    const missingNameIds = [...new Set(picked.flatMap(c => c.path))].filter(id => !knownNames.has(id));
+    if (missingNameIds.length > 0) {
+      const fetched = await tx.places(missingNameIds);
+      for (const [id, p] of fetched) {
+        placeCache.set(id, p);
+        knownNames.set(id, p.name);
+      }
     }
 
     const passages: AskPassage[] = picked.map(c => ({
       id: c.id,
       path: c.path,
+      names: c.path.map(id => knownNames.get(id) ?? ""),
       name: c.name,
       type: c.type,
       heading: c.heading,

@@ -113,6 +113,8 @@ export interface AskWordPassageHit {
 export interface AskWordSearchResult {
   readonly hits: readonly AskWordPassageHit[];
   readonly more: boolean;
+  /** Names of caller-visible ancestors already read while checking hit visibility (`SM2c`). */
+  readonly ancestorNames?: ReadonlyMap<Id, string>;
 }
 
 /** Caller-visible path scope for `ask` meaning scan (`SM7`) and `catching_up` (`SM8a`). */

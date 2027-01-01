@@ -358,6 +358,7 @@ export function frameAskPayload(
     passages: readonly {
       id: string;
       path: readonly string[];
+      names: readonly string[];
       name: string;
       type: string;
       heading: string;
@@ -386,6 +387,7 @@ export function frameAskPayload(
   const sanitized = outcome.passages.map(p => ({
     id: p.id,
     path: p.path.map(seg => mcpShown(seg)),
+    names: p.names.map(seg => mcpShown(seg)),
     name: mcpShown(p.name),
     type: mcpShown(p.type),
     heading: mcpShown(p.heading),

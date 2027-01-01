@@ -173,6 +173,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
   await host.flushPendingTexts(pg);
 
   const may = new Map<Id, boolean>();
+  const ancestorNames = new Map<Id, string>();
   const listByAtom = new Map<Id, Id | null>();
   const placeCache = new Map<Id, Place | null>();
   const holdsCache = new Map<string, boolean>();
@@ -288,6 +289,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
           const extra = also(at!);
           ok = extra instanceof Promise ? await extra : extra;
         }
+        if (ok && at) ancestorNames.set(at.id, at.name);
         if (!ok) hiddenAsked++;
         may.set(id, ok);
       }
@@ -460,7 +462,7 @@ export async function askWordSearchAsPg<R extends PgPartialRow, Who>(
     }
 
     const hits = rankAskWordPassages(docs, plan, { limit });
-    return { hits, more: truncated };
+    return { hits, more: truncated, ancestorNames };
   };
 
   const formToSlotMask = new Map<string, number>();
@@ -1047,6 +1049,7 @@ export async function askScopeOfPg<R extends PgPartialRow, Who>(
   }
 
   const may = new Map<Id, boolean>();
+  const ancestorNames = new Map<Id, string>();
   const listByAtom = new Map<Id, Id | null>();
   const placeCache = new Map<Id, Place | null>();
   const holdsCache = new Map<string, boolean>();

@@ -432,6 +432,8 @@ async function runCoreAskParitySuite(
   expect(offOut.passages[0]?.id).toBe(n1.id);
   expect(offOut.passages[0]?.type).toBe("atom.file.markdown");
   expect(offOut.passages[0]?.score).toBeNull();
+  expect(offOut.passages[0]?.names.length).toBe(offOut.passages[0]?.path.length);
+  expect(offOut.passages[0]?.names.slice(-2)).toEqual(["ParityAsk", offOut.passages[0]!.name]);
 
   // 2. Model enabled & calibrated, 10 old weak-meaning notes + 1 brand-new unembedded note (3 of 4 words).
   await kernel.vecSetModel(makeModel({ calibrated: true }));
@@ -507,6 +509,8 @@ async function runCoreAskParitySuite(
   });
   const qHit = qOut.passages.find(p => p.id === qNote.id);
   expect(qHit).toBeDefined();
+  expect(qHit!.names.length).toBe(qHit!.path.length);
+  expect(qHit!.names.slice(-2)).toEqual(["ParityAsk", "Failover Guide"]);
   expect(qHit!.found_by).toBe("question");
   expect(qHit!.heading).toBe("Second");
   expect(qHit!.text).not.toContain("secret frontmatter trigger");
@@ -1063,6 +1067,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     expect(scopedRes.status).toBe(200);
     expect(scopedRes.body.passages[0]?.id).toBe(note.id);
     expect(scopedRes.body.passages[0]?.path[0]).toBe(pub.id);
+    expect(scopedRes.body.passages[0]?.names).toEqual(["PubScope", "ScopedNote"]);
 
     const exactRes = await callAsk(
       { question: "quasar" },
@@ -1110,6 +1115,7 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     const bigPassages = Array.from({ length: 10 }, (_, i) => ({
       id: `p-${i}`,
       path: [`p-${i}`],
+      names: [`Big ${i}`],
       name: `Big ${i}`,
       type: "atom.file.markdown",
       heading: "Body",
@@ -1200,6 +1206,100 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     expect(res.body.passages[0]?.sure).toBe("high");
     expect(res.body.passages[1]?.sure).toBe("high");
     expect(res.body.passages[2]?.sure).toBe("middling");
+  });
+
+  test("SM2c names: matches path with clipping, hides parent names, exact: true, and MCP mcpShown framing", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const users = (await app.kernel.byUrn("users"))!;
+    const roles = (await app.kernel.byUrn("roles"))!;
+    const rbac = (await app.kernel.byUrn("rbac"))!;
+    const alice = await app.kernel.create({ parent_id: users.id, doc: { name: "alice-names", type: "atom.user" } }, rootId);
+    const role = await app.kernel.create({ parent_id: roles.id, doc: { name: "names-role", type: "atom.role" } }, rootId);
+    for (const p of ["atom.get", "atom.list"]) {
+      await app.kernel.create({ parent_id: role.id, doc: { name: (await app.kernel.byUrn(`permission/${p}`))!.id, type: "atom.role.permission" } }, rootId);
+    }
+    const parentFolder = await app.kernel.create(
+      { parent_id: userdirs.id, doc: { name: "SecretParentName", type: "atom.folder" } },
+      rootId,
+    );
+    const nestedSub = await app.kernel.create(
+      { parent_id: parentFolder.id, doc: { name: "NestedSub\u202eBidi\u0007", type: "atom.folder" } },
+      rootId,
+    );
+    const subRbac = await app.kernel.create({ parent_id: rbac.id, doc: { name: nestedSub.id, type: "atom.rbac" } }, rootId);
+    await kernelAddUser(app.kernel, subRbac.id, alice.id, role.id, rootId);
+    const deepNote = await app.kernel.create(
+      {
+        parent_id: nestedSub.id,
+        doc: { name: "DeepNote", type: "atom.file.markdown", text: "Unicorn nebula observation log." },
+      },
+      rootId,
+    );
+    const userdirsName = (await app.kernel.place(userdirs.id))!.name;
+
+    // 1. Words-only: place-scoped caller at `nestedSub` sees clipped path & names (no parentFolder or userdirs name).
+    const wordsScoped = await callAsk(
+      { question: "unicorn nebula" },
+      { as: alice.id, token: { permissions: ["atom.get"], atoms: [nestedSub.id] } },
+    );
+    expect(wordsScoped.status).toBe(200);
+    const wp = wordsScoped.body.passages[0];
+    expect(wp.path).toEqual([nestedSub.id, deepNote.id]);
+    expect(wp.names).toEqual(["NestedSub\u202eBidi\u0007", "DeepNote"]);
+    expect(wp.names).not.toContain("SecretParentName");
+    expect(wp.names).not.toContain(userdirsName);
+
+    // 2. `exact: true` on `deepNote` returns `[deepNote.id]` and `["DeepNote"]`.
+    const exactScoped = await callAsk(
+      { question: "unicorn nebula" },
+      { as: alice.id, token: { permissions: ["atom.get"], atoms: [deepNote.id], exact: true } },
+    );
+    expect(exactScoped.status).toBe(200);
+    expect(exactScoped.body.passages[0].path).toEqual([deepNote.id]);
+    expect(exactScoped.body.passages[0].names).toEqual(["DeepNote"]);
+
+    // 3. Meaning-on: place-scoped caller at `nestedSub` still gets clipped names with zero parent leaks.
+    const model = makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.60 });
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await finishBackfill(app.kernel);
+    const { gen } = await app.kernel.vecMeta();
+    await seedExactAtomVec(app.kernel, deepNote.id, gen, "Unicorn nebula observation log.", {
+      vecOfPassage: () => [0.99, 0.141, 0, 0, 0, 0, 0, 0],
+    });
+    const meaningScoped = await callAsk(
+      { question: "target_q completely unrelated query" },
+      { as: alice.id, token: { permissions: ["atom.get"], atoms: [nestedSub.id] } },
+    );
+    expect(meaningScoped.status).toBe(200);
+    const mp = meaningScoped.body.passages[0];
+    expect(mp.found_by).toBe("meaning");
+    expect(mp.path).toEqual([nestedSub.id, deepNote.id]);
+    expect(mp.names).toEqual(["NestedSub\u202eBidi\u0007", "DeepNote"]);
+    expect(mp.names).not.toContain("SecretParentName");
+    expect(mp.names).not.toContain(userdirsName);
+
+    // 4. MCP `ask` frames `names` with `mcpShown` (strips BiDi override and control chars).
+    const tok = await issueRealToken(app, alice.id, { permissions: ["atom.get"], atoms: [nestedSub.id] });
+    const init = await mcpCall(app, tok, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "names-test", version: "1.0" },
+    });
+    const sid = init.headers.get("mcp-session-id")!;
+    const mcpRes = await mcpCall(app, tok, "tools/call", { name: "ask", arguments: { question: "unicorn nebula" } }, sid);
+    const mcpPassage = mcpRes.body.result.structuredContent.untrusted_data.passages[0];
+    expect(mcpPassage.path).toEqual([nestedSub.id, deepNote.id]);
+    expect(mcpPassage.names.length).toBe(2);
+    expect(mcpPassage.names[0]).not.toContain("\u202e");
+    expect(mcpPassage.names[0]).not.toContain("\u0007");
+    expect(mcpPassage.names[1]).toBe("DeepNote");
   });
 
   test("SM10 pre-restart vectors and mid-reload re-save (SQLite full restart)", async () => {
