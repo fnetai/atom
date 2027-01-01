@@ -29,8 +29,8 @@
 
 import type { Id } from "../../../contract/model";
 import type { Kernel } from "../kernel";
-import { cutPassages, formatBodyMetaLine, PASSAGE_TEXT_BYTES_MAX, type PassageKind } from "../passages";
-import { cutUtf8, isMarkdownAtomType } from "../text";
+import { cutPassages, formatBodyMetaLine, PASSAGE_TEXT_BYTES_MAX, projectFallbackFieldsText, type PassageKind } from "../passages";
+import { cutUtf8, isMarkdownAtomType, type SearchPath } from "../text";
 import {
   bytesToHex,
   VEC_BACKFILL_BATCH,
@@ -47,6 +47,7 @@ import {
   type VecRowRecord,
 } from "../vec-store";
 import { embedBatchBisected } from "./bisect";
+import { calibrateEndpointModel } from "./calibration";
 import { embedOnce, FILLER_TIMEOUT_MS, type EmbedderEndpoint, type EmbedderError } from "./embedder";
 import { EmbedQueueError, FairEmbedQueue } from "./embed-queue";
 import { PROBE_SENTENCE, resolveModelSpec, type ResolvedModel } from "./models";
@@ -219,11 +220,17 @@ export function extractAtomChunks(atom: VecEligibleAtom, resolved: Pick<Resolved
   const isMarkdown = isMarkdownAtomType(atom.type);
   const metaLine = isMarkdown ? formatBodyMetaLine(atom.doc) : "";
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
+  let hasBodyPassage = false;
+  let fieldsPath: SearchPath | null = null;
 
   for (const path of atom.paths) {
     if (remainingBytes <= 0 || out.length > VEC_CHUNK_NO_MAX) break;
-    // SM13: never emit raw frontmatter `fields` passages; date/from/state attach to body passages only.
-    if (path.kind === "fields") continue;
+    // SM13: never emit raw frontmatter `fields` passages on notes with body text; remember path
+    // in case a properties-only Markdown note has zero body passages and needs the fallback.
+    if (path.kind === "fields") {
+      fieldsPath ??= path;
+      continue;
+    }
     const rawValue = readFieldValue(atom.doc as Record<string, unknown>, path.parts);
     if (rawValue === undefined) continue;
 
@@ -287,6 +294,7 @@ export function extractAtomChunks(atom: VecEligibleAtom, resolved: Pick<Resolved
       const inputKey = `passage:${bytesToHex(inputHash)}`;
       if (seenKeys.has(inputKey)) continue;
       seenKeys.add(inputKey);
+      hasBodyPassage = true;
       out.push({
         kind: "passage",
         pathKey: path.name,
@@ -298,6 +306,42 @@ export function extractAtomChunks(atom: VecEligibleAtom, resolved: Pick<Resolved
         inputHash,
         inputKey,
       });
+    }
+  }
+
+  // SM13: properties-only Markdown notes (no body passage) fall back to `doc.fields` excluding
+  // `tags` and `queries` only (keeping `summary` and other properties as real text).
+  if (isMarkdown && !hasBodyPassage && fieldsPath !== null && out.length <= VEC_CHUNK_NO_MAX) {
+    const fallbackText = projectFallbackFieldsText(atom.doc);
+    if (fallbackText.length > 0) {
+      const bounded = cutUtf8(fallbackText, PASSAGE_TEXT_BYTES_MAX);
+      if (bounded.length > 0) {
+        const cut = cutPassages(bounded, { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+        for (const p of cut.passages) {
+          if (out.length > VEC_CHUNK_NO_MAX) break;
+          const embeddedInput = buildEmbeddedInput({
+            atomName: atom.name,
+            heading: p.heading,
+            text: p.text,
+            docPrefix: resolved.docPrefix,
+          });
+          const inputHash = sha256Bytes(embeddedInput);
+          const inputKey = `passage:${bytesToHex(inputHash)}`;
+          if (seenKeys.has(inputKey)) continue;
+          seenKeys.add(inputKey);
+          out.push({
+            kind: "passage",
+            pathKey: fieldsPath.name,
+            startU16: p.startU16,
+            endU16: p.endU16,
+            headingU16: p.headingU16,
+            embeddedInput,
+            contentHash: new Uint8Array(p.contentHash),
+            inputHash,
+            inputKey,
+          });
+        }
+      }
     }
   }
 
@@ -1105,9 +1149,10 @@ export class VecFiller {
       }
     }
 
+    const needsDoorUpgrade = meta.model.calibrated && meta.model.door_mid === undefined;
     const now = this.#now();
     if (now < this.#breakerUntilMs) {
-      await this.#scheduleOutageWake(now, meta.gen, meta.fillAfter !== null, this.#breakerUntilMs);
+      await this.#scheduleOutageWake(now, meta.gen, meta.fillAfter !== null || needsDoorUpgrade, this.#breakerUntilMs);
       return "stop";
     }
 
@@ -1143,7 +1188,7 @@ export class VecFiller {
           }
           if (pre.error.kind === "aborted") return "stop";
           const waitMs = this.#tripBreaker(pre.error, this.#now());
-          await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#now() + waitMs);
+          await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null || needsDoorUpgrade, this.#now() + waitMs);
           return "stop";
         }
       }
@@ -1158,7 +1203,7 @@ export class VecFiller {
       }
       if (probe.status === "unreachable") {
         const waitMs = this.#tripBreaker(probe.error, this.#now());
-        await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#now() + waitMs);
+        await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null || needsDoorUpgrade, this.#now() + waitMs);
         return "stop";
       }
       const wasUnavailable = this.#state === "unavailable";
@@ -1174,6 +1219,54 @@ export class VecFiller {
         this.#fillStartedAtMs = null;
         this.#fillCompletedNotes = 0;
       }
+    }
+
+    // SM13: upgrade already-running calibrated beta.14 stores (missing `door_mid` key, NOT `null`)
+    // once without changing `vec_gen`, then trigger a same-`gen` `recheck:` backfill so `fields`
+    // rows vanish and body rows gain `date`/`from`/`state` (`input_hash` reuses unchanged rows).
+    if (needsDoorUpgrade) {
+      const resolved = resolveModelSpec(meta.model.model_id);
+      if (resolved.calibrated && resolved.doorMid !== null && resolved.doorSpread !== null) {
+        await this.kernel.vecPatchDoorCalibration(meta.gen, resolved.doorMid, resolved.doorSpread);
+        return "continue";
+      }
+      if (this.#onBeforeBatch !== undefined) {
+        const pre = await this.#onBeforeBatch(meta, signal);
+        if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+        if (!pre.ok) {
+          if (pre.reason === "needs_consent") {
+            this.#enterNeedsConsent(meta.gen);
+            return "stop";
+          }
+          if (pre.error.kind === "aborted") return "stop";
+          const waitMs = this.#tripBreaker(pre.error, this.#now());
+          await this.#scheduleOutageWake(this.#now(), meta.gen, true, this.#now() + waitMs);
+          return "stop";
+        }
+      }
+      const latest = await this.kernel.vecMeta();
+      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      if (latest.gen !== meta.gen || latest.model === null || !latest.model.calibrated || latest.model.door_mid !== undefined) {
+        return "continue";
+      }
+      const cal = await calibrateEndpointModel(baseEndpoint, meta.model.model_id, {
+        timeoutMs: this.embedTimeoutMs,
+        signal,
+        expectedDim: meta.model.dim,
+      });
+      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      if (!cal.ok) {
+        if (cal.error.kind === "dim_mismatch") {
+          this.#enterModelChanged(meta.gen, "dim_mismatch");
+          return "stop";
+        }
+        if (cal.error.kind === "aborted") return "stop";
+        const waitMs = this.#tripBreaker(cal.error, this.#now());
+        await this.#scheduleOutageWake(this.#now(), meta.gen, true, this.#now() + waitMs);
+        return "stop";
+      }
+      await this.kernel.vecPatchDoorCalibration(meta.gen, cal.levels.doorMid ?? null, cal.levels.doorSpread ?? null);
+      return "continue";
     }
 
     // Drain any old-generation rows (bounded <= 2,000 rows/tx).

@@ -240,7 +240,7 @@ export function computeDoorCalibrationFromVectors(
 export async function calibrateEndpointModel(
   endpoint: EmbedderEndpoint,
   modelId: string,
-  options?: { timeoutMs?: number; signal?: AbortSignal },
+  options?: { timeoutMs?: number; signal?: AbortSignal; expectedDim?: number },
 ): Promise<CalibrateModelResult> {
   const resolved = resolveModelSpec(modelId);
   if (resolved.calibrated && resolved.sureHigh !== null && resolved.sureMid !== null) {
@@ -265,10 +265,14 @@ export async function calibrateEndpointModel(
   const passages = CALIBRATION_PAIRS.map(([, p]) => applyModelPrefix(resolved, "document", p));
   const doors = CALIBRATION_DOORS.map(d => applyModelPrefix(resolved, "document", d));
   const timeoutMs = options?.timeoutMs ?? FILLER_TIMEOUT_MS;
-  const qRes = await embedOnce({ ...endpoint, model: modelId }, questions, {
-    timeoutMs,
-    signal: options?.signal,
-  });
+  const qRes = await embedOnce(
+    { ...endpoint, model: modelId, ...(options?.expectedDim !== undefined ? { expectedDim: options.expectedDim } : {}) },
+    questions,
+    {
+      timeoutMs,
+      signal: options?.signal,
+    },
+  );
   if (!qRes.ok) return { ok: false, error: qRes.error };
   if (qRes.vectors.length !== questions.length) {
     return { ok: false, error: { kind: "invalid_response" } };

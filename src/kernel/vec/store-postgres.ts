@@ -17,6 +17,7 @@ import {
   VEC_BACKFILL_BATCH,
   VEC_CLAIM_LEASE_MS,
   VEC_DRAIN_LIMIT,
+  VEC_FILL_RECHECK_PREFIX,
   VEC_PARK_THRESHOLD_MS,
   VEC_PG_SLICE_LIMIT,
   VEC_QUIET_MS,
@@ -187,6 +188,33 @@ export async function vecSetModelPg(
     await storeSet(pg, VEC_STORE_KEYS.audit, JSON.stringify(next));
   }
   return { gen: nextGen, seq };
+}
+
+/**
+ * SM13: single-winner CAS patch adding `door_mid`/`door_spread` to a calibrated legacy beta.14
+ * `store['vec_model']` (where `door_mid === undefined`) WITHOUT changing `vec_gen`, and starting
+ * a same-`gen` recheck backfill (`recheck:` cursor) so `input_hash` reuse drops legacy `fields`
+ * rows and refreshes changed body rows.
+ */
+export async function vecPatchDoorCalibrationPg(
+  pg: TransactionSQL,
+  expectedGen: number,
+  doorMid: number | null,
+  doorSpread: number | null,
+): Promise<boolean> {
+  const currentGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  const model = parseVecModelState(await storeGet(pg, VEC_STORE_KEYS.model));
+  if (currentGen !== expectedGen || model === null || !model.calibrated || model.door_mid !== undefined) {
+    return false;
+  }
+  const serialized = serializeVecModelState({
+    ...model,
+    door_mid: doorMid,
+    door_spread: doorSpread,
+  });
+  await storeSet(pg, VEC_STORE_KEYS.model, serialized);
+  await storeSet(pg, VEC_STORE_KEYS.fillAfter, VEC_FILL_RECHECK_PREFIX);
+  return true;
 }
 
 /**
@@ -680,8 +708,10 @@ export async function vecAdvanceBackfillPg(
   limit = VEC_BACKFILL_BATCH,
 ): Promise<VecBackfillResult> {
   if (preload.vecDim === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
-  const cursor = await storeGet(pg, VEC_STORE_KEYS.fillAfter);
-  if (cursor === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
+  const rawCursor = await storeGet(pg, VEC_STORE_KEYS.fillAfter);
+  if (rawCursor === null) return { enqueued: 0, scanned: 0, done: true, cursor: null };
+  const recheck = rawCursor.startsWith(VEC_FILL_RECHECK_PREFIX);
+  const cursor = recheck ? rawCursor.slice(VEC_FILL_RECHECK_PREFIX.length) : rawCursor;
 
   const currentGen = preload.vecGen ?? 0;
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_BACKFILL_BATCH);
@@ -710,18 +740,30 @@ export async function vecAdvanceBackfillPg(
 
   let enqueued = 0;
   if (eligibleIds.length > 0) {
-    const inserted = await pg<{ atom_id: string }[]>`
-      INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
-      SELECT u.id, u.at, u.tok, 0, 0
-      FROM UNNEST(
-        ${pg.array(eligibleIds, "TEXT")}::text[],
-        ${pg.array(eligibleAts, "INT8")}::bigint[],
-        ${pg.array(eligibleTokens, "TEXT")}::text[]
-      ) AS u(id, at, tok)
-      WHERE NOT EXISTS (SELECT 1 FROM atom_vec v WHERE v.atom_id = u.id AND v.gen = ${currentGen})
-      ON CONFLICT (atom_id) DO NOTHING
-      RETURNING atom_id
-    `;
+    const inserted = recheck
+      ? await pg<{ atom_id: string }[]>`
+          INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
+          SELECT u.id, u.at, u.tok, 0, 0
+          FROM UNNEST(
+            ${pg.array(eligibleIds, "TEXT")}::text[],
+            ${pg.array(eligibleAts, "INT8")}::bigint[],
+            ${pg.array(eligibleTokens, "TEXT")}::text[]
+          ) AS u(id, at, tok)
+          ON CONFLICT (atom_id) DO NOTHING
+          RETURNING atom_id
+        `
+      : await pg<{ atom_id: string }[]>`
+          INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
+          SELECT u.id, u.at, u.tok, 0, 0
+          FROM UNNEST(
+            ${pg.array(eligibleIds, "TEXT")}::text[],
+            ${pg.array(eligibleAts, "INT8")}::bigint[],
+            ${pg.array(eligibleTokens, "TEXT")}::text[]
+          ) AS u(id, at, tok)
+          WHERE NOT EXISTS (SELECT 1 FROM atom_vec v WHERE v.atom_id = u.id AND v.gen = ${currentGen})
+          ON CONFLICT (atom_id) DO NOTHING
+          RETURNING atom_id
+        `;
     enqueued = inserted.length;
   }
 
@@ -729,7 +771,7 @@ export async function vecAdvanceBackfillPg(
     await storeDel(pg, VEC_STORE_KEYS.fillAfter);
     return { enqueued, scanned: rows.length, done: true, cursor: null };
   }
-  const nextCursor = rows.at(-1)!.id;
+  const nextCursor = (recheck ? VEC_FILL_RECHECK_PREFIX : "") + rows.at(-1)!.id;
   await storeSet(pg, VEC_STORE_KEYS.fillAfter, nextCursor);
   return { enqueued, scanned: rows.length, done: false, cursor: nextCursor };
 }

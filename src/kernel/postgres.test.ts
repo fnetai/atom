@@ -4387,6 +4387,8 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           probe_vec: Array.from({ length: dim }, (_, i) => (i === 0 ? 1 : 0)),
           sure_high: 0.65,
           sure_mid: 0.45,
+          door_mid: null,
+          door_spread: null,
           calibrated: true,
         };
         await kA.vecSetModel(model);
@@ -4526,6 +4528,8 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           probe_vec: [1, 0, 0, 0],
           sure_high: 0.7,
           sure_mid: 0.4,
+          door_mid: null,
+          door_spread: null,
           calibrated: true,
         };
         const ep = (port: number) =>
@@ -4565,6 +4569,65 @@ describe("search counts only asker's places (PostgreSQL)", () => {
           kA.vecSetModel(model, { endpoint: ep(srv1.port!), expectedGen: c1.gen }),
         ).rejects.toMatchObject({ name: "AtomError", code: "meaning.busy" });
         expect((await kA.vecMeta()).model).toBeNull();
+
+        // 4. SM13 MUST 1 PG parity: vecPatchDoorCalibration CAS (no vec_gen bump) + recheck: backfill.
+        await rtB.stop();
+        const typesFolder = await kA.create({ parent_id: null, urn: "types", doc: { name: "types", type: "atom.folder" } });
+        await kA.create({
+          parent_id: typesFolder.id,
+          urn: "type/atom.file.markdown",
+          doc: { name: "atom.file.markdown", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] },
+        });
+        const beta14Model: VecModelState = {
+          model_id: "shared-model",
+          dim,
+          quant: "int8",
+          prefix_id: "none",
+          digest: null,
+          probe_vec: [1, 0, 0, 0],
+          sure_high: 0.7,
+          sure_mid: 0.4,
+          calibrated: true,
+        };
+        const cDoor = await kA.vecSetModel(beta14Model, { endpoint: ep(srv1.port!) });
+        while (!(await kA.vecAdvanceBackfill(500)).done) {}
+        const n1 = await kA.create({ parent_id: null, doc: { name: "PgDoor1", type: "atom.file.markdown", text: "# H\nhello pg door" } });
+        const n2 = await kA.create({ parent_id: null, doc: { name: "PgDoor2", type: "atom.file.markdown", text: "# H\nhello pg door two" } });
+        const vecBytes = packQuantizedVec({ values: new Int8Array(dim).fill(10), scale: 0.01 });
+        const hashBytes = new Uint8Array(new Bun.CryptoHasher("sha256").update("pg").digest());
+        const dClaims = await kA.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0, limit: 10 });
+        expect(dClaims.length).toBeGreaterThanOrEqual(2);
+        for (const c of dClaims) {
+          const wr = await kA.vecWriteAtom({
+            atomId: c.atomId,
+            gen: cDoor.gen,
+            token: c.token,
+            rows: [{ chunkNo: 0, kind: "passage", pathKey: "text", startU16: 0, endU16: 4, headingU16: -1, vec: vecBytes, contentHash: hashBytes, inputHash: hashBytes }],
+          });
+          expect(wr.ok).toBe(true);
+        }
+        expect(await kA.vecPatchDoorCalibration(cDoor.gen + 1, 0.7, 0.05)).toBe(false);
+        expect(await kA.vecPatchDoorCalibration(cDoor.gen, 0.71, 0.04)).toBe(true);
+        const patchedMeta = await kA.vecMeta();
+        expect(patchedMeta.gen).toBe(cDoor.gen);
+        expect(patchedMeta.model?.door_mid).toBe(0.71);
+        expect(patchedMeta.model?.door_spread).toBe(0.04);
+        expect(patchedMeta.fillAfter).toBe("recheck:");
+        // Single-winner CAS refuses second patch.
+        expect(await kA.vecPatchDoorCalibration(cDoor.gen, 0.8, 0.06)).toBe(false);
+        // Multi-page recheck: re-enqueues already-indexed atoms and deletes vec_fill_after when done.
+        let sawRecheck = false;
+        let reEnqueued = 0;
+        while (true) {
+          const bf = await kA.vecAdvanceBackfill(1);
+          reEnqueued += bf.enqueued;
+          if (!bf.done && bf.cursor?.startsWith("recheck:")) sawRecheck = true;
+          if (bf.done) break;
+        }
+        expect(sawRecheck).toBe(true);
+        expect(reEnqueued).toBeGreaterThanOrEqual(2);
+        expect((await kA.vecMeta()).fillAfter).toBeNull();
+        expect(n1.id.length + n2.id.length).toBeGreaterThan(0);
       } finally {
         mcB.stop();
         await rtB.stop();

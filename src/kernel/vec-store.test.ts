@@ -653,4 +653,81 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       await t.cleanup();
     }
   });
+
+  test("SM13 MUST 1: vecPatchDoorCalibration CAS + recheck: multi-page backfill", async () => {
+    const t = await openTempSqlite();
+    try {
+      await registerNoteType(t.kernel);
+      const n1 = await t.kernel.create({ parent_id: null, doc: { name: "One", type: "note", text: "one" } });
+      const n2 = await t.kernel.create({ parent_id: null, doc: { name: "Two", type: "note", text: "two" } });
+      const { gen } = await t.kernel.vecSetModel(makeModel());
+      while (!(await t.kernel.vecAdvanceBackfill(500)).done) {}
+      const claims = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0, limit: 10 });
+      for (const c of claims) {
+        const w = await t.kernel.vecWriteAtom({ atomId: c.atomId, gen, token: c.token, rows: [makeRow(0, c.atomId)] });
+        expect(w.ok).toBe(true);
+      }
+
+      // Fresh save before recheck must not be clobbered.
+      await t.kernel.update(n2.id, { doc: { name: "Two", type: "note", text: "two-fresh" } });
+      const [freshQ] = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 120_000, quietMs: 0, limit: 1 });
+      expect(freshQ?.atomId).toBe(n2.id);
+
+      // Mismatched expectedGen returns false.
+      expect(await t.kernel.vecPatchDoorCalibration(gen + 1, 0.7, 0.05)).toBe(false);
+      // First patch succeeds without changing vec_gen and starts `recheck:`.
+      expect(await t.kernel.vecPatchDoorCalibration(gen, 0.72, 0.04)).toBe(true);
+      const afterPatch = await t.kernel.vecMeta();
+      expect(afterPatch.gen).toBe(gen);
+      expect(afterPatch.model?.door_mid).toBe(0.72);
+      expect(afterPatch.model?.door_spread).toBe(0.04);
+      expect(afterPatch.fillAfter).toBe("recheck:");
+      const dbFirst = new Database(t.file, { readonly: true });
+      const firstFresh = dbFirst.query<{ token: string }, [string]>(`select token from vec_queue where atom_id = ?`).get(n2.id);
+      dbFirst.close(true);
+      expect(firstFresh?.token).toBe(freshQ!.token);
+
+      // Second patch (single-winner CAS) returns false once door_mid is set (even if set to null).
+      expect(await t.kernel.vecPatchDoorCalibration(gen, 0.8, 0.06)).toBe(false);
+      const { gen: genNull } = await t.kernel.vecSetModel({ ...makeModel(), door_mid: null, door_spread: null });
+      expect(await t.kernel.vecPatchDoorCalibration(genNull, 0.7, 0.05)).toBe(false);
+
+      // Advance to a fresh gen for multi-page recheck test (limit = 1 forces recheck: prefix to persist across pages).
+      const { gen: genRecheck } = await t.kernel.vecSetModel(makeModel());
+      while (!(await t.kernel.vecAdvanceBackfill(500)).done) {}
+      const rcClaims = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 180_000, quietMs: 0, limit: 10 });
+      for (const c of rcClaims) {
+        await t.kernel.vecWriteAtom({ atomId: c.atomId, gen: genRecheck, token: c.token, rows: [makeRow(0, c.atomId)] });
+      }
+      await t.kernel.update(n2.id, { doc: { name: "Two", type: "note", text: "two-keep-token" } });
+      const [keepQ] = await t.kernel.vecClaimQueue({ nowMs: Date.now() + 240_000, quietMs: 0, limit: 1 });
+      expect(await t.kernel.vecPatchDoorCalibration(genRecheck, null, null)).toBe(true);
+      expect((await t.kernel.vecMeta()).model?.door_mid).toBeNull();
+      expect((await t.kernel.vecMeta()).fillAfter).toBe("recheck:");
+
+      let pages = 0;
+      let sawRecheckCursor = false;
+      let totalEnqueued = 0;
+      while (true) {
+        const bf = await t.kernel.vecAdvanceBackfill(1);
+        pages++;
+        totalEnqueued += bf.enqueued;
+        if (!bf.done && bf.cursor?.startsWith("recheck:")) sawRecheckCursor = true;
+        if (bf.done) break;
+      }
+      expect(pages).toBeGreaterThanOrEqual(2);
+      expect(sawRecheckCursor).toBe(true);
+      expect(totalEnqueued).toBeGreaterThanOrEqual(1); // n1 re-enqueued even though already indexed
+      expect((await t.kernel.vecMeta()).fillAfter).toBeNull();
+
+      // Fresh save's queue token was preserved by ON CONFLICT DO NOTHING.
+      const db = new Database(t.file, { readonly: true });
+      const kept = db.query<{ token: string }, [string]>(`select token from vec_queue where atom_id = ?`).get(keepQ!.atomId);
+      db.close(true);
+      expect(kept?.token).toBe(keepQ!.token);
+      expect(n1.id.length).toBeGreaterThan(0);
+    } finally {
+      await t.cleanup();
+    }
+  });
 });

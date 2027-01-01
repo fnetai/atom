@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { Kernel } from "../kernel";
 import { VEC_PARK_MS, VEC_STORE_KEYS, type VecModelState } from "../vec-store";
 import type { EmbedderEndpoint } from "./address";
+import { CALIBRATION_DOORS, CALIBRATION_PAIRS } from "./calibration";
 import {
   assignChunkNosAndReuse,
   computePrefixId,
@@ -19,6 +20,7 @@ import {
 } from "./filler";
 import { PROBE_SENTENCE, resolveModelSpec } from "./models";
 import { VectorIndex } from "./index";
+import { packQuantizedVec, quantizeInt8 } from "./quantize";
 import { VecSync } from "./sync";
 
 const DIM = 8;
@@ -47,6 +49,8 @@ function makeModel(probeVec = deterministicVec(PROBE_SENTENCE), modelId = "test-
     probe_vec: probeVec,
     sure_high: 0.65,
     sure_mid: 0.45,
+    door_mid: null,
+    door_spread: null,
     calibrated: true,
   };
 }
@@ -1608,5 +1612,239 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect(bodyChunk.embeddedInput).not.toContain("hidden summary");
     expect(bodyChunk.contentHash).toEqual(sha256Bytes(bodyText));
     expect(doorChunk.embeddedInput).not.toContain("date: 2027-03-14");
+  });
+
+  test("SM13 MUST 2: extractAtomChunks falls back to doc.fields excluding tags/queries on properties-only Markdown notes", () => {
+    const md = "---\ntags:\n  - secret-tag\nqueries:\n  - When does contract renew?\nsummary: Annual logistics contract\nowner: Elena\n---\n";
+    const chunks = extractAtomChunks(
+      {
+        id: "p1",
+        name: "Contract.md",
+        type: "atom.file.markdown",
+        urn: null,
+        doc: {
+          name: "Contract.md",
+          type: "atom.file.markdown",
+          text: md,
+          fields: {
+            tags: ["secret-tag"],
+            queries: ["When does contract renew?"],
+            summary: "Annual logistics contract",
+            owner: "Elena",
+          },
+        },
+        paths: [
+          { name: "fields", parts: ["fields"], kind: "fields" },
+          { name: "text", parts: ["text"], kind: "string" },
+        ],
+      },
+      { docPrefix: "" },
+    );
+
+    const doorChunks = chunks.filter(c => c.kind === "question");
+    const fallbackPassages = chunks.filter(c => c.kind === "passage");
+    expect(doorChunks.length).toBe(1);
+    expect(doorChunks[0]!.embeddedInput).toContain("When does contract renew?");
+    expect(fallbackPassages.length).toBe(1);
+    expect(fallbackPassages[0]!.pathKey).toBe("fields");
+    expect(fallbackPassages[0]!.embeddedInput).toContain("Annual logistics contract");
+    expect(fallbackPassages[0]!.embeddedInput).toContain("Elena");
+    expect(fallbackPassages[0]!.embeddedInput).not.toContain("secret-tag");
+    expect(fallbackPassages[0]!.embeddedInput).not.toContain("When does contract renew?");
+  });
+
+  test("SM13 MUST 1: beta.14 store upgrades door calibration once without bumping vec_gen, drops legacy fields rows, reuses unchanged rows, and honors null/outage/consent", async () => {
+    const calDim = 24;
+    const basis = (idx: number): number[] => {
+      const v = new Array<number>(calDim).fill(0);
+      v[idx % calDim] = 1;
+      return v;
+    };
+    const calVecFor = (text: string): number[] => {
+      if (text === PROBE_SENTENCE) return basis(0);
+      const qIdx = CALIBRATION_PAIRS.findIndex(([q]) => q === text);
+      if (qIdx >= 0) return basis(qIdx);
+      const pIdx = CALIBRATION_PAIRS.findIndex(([, p]) => p === text);
+      if (pIdx >= 0) return basis(pIdx);
+      const dIdx = CALIBRATION_DOORS.indexOf(text);
+      if (dIdx >= 0) return basis(dIdx);
+      return basis(0);
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), "atom-filler-upgrade-"));
+    const file = join(dir, "store.db");
+    const srv = startFakeEmbedder(calDim);
+    const embedInputs: string[] = [];
+    srv.onRequest = inputs => {
+      embedInputs.push(...inputs);
+      return new Response(
+        JSON.stringify({
+          embeddings: inputs.map(calVecFor),
+          model: "legacy-beta14-model",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    const kernel = await Kernel.open(file);
+    try {
+      const typesRow = await kernel.create({ parent_id: null, urn: "types", doc: { name: "types", type: "atom.folder" } });
+      await kernel.create({
+        parent_id: typesRow.id,
+        urn: "type/atom.file.markdown",
+        doc: {
+          name: "atom.file.markdown",
+          type: "atom.type",
+          paths: [{ name: "text", type: "string", search: true }],
+        },
+      });
+      const bodyText = "Quarterly launch checklist for the mobile client.";
+      const md = `---\ntags:\n  - legacy-tag\n---\n\n# Plan\n${bodyText}`;
+      const note = await kernel.create({
+        parent_id: null,
+        doc: {
+          name: "Launch.md",
+          type: "atom.file.markdown",
+          text: md,
+          fields: { tags: ["legacy-tag"] },
+        },
+      });
+      // Seed beta.14 vec_model WITHOUT `door_mid` / `door_spread` keys (undefined, not null).
+      const beta14Model: VecModelState = {
+        model_id: "legacy-beta14-model",
+        dim: calDim,
+        quant: "int8",
+        prefix_id: "none",
+        digest: "sha256:beta14",
+        probe_vec: basis(0),
+        sure_high: 0.85,
+        sure_mid: 0.6,
+        calibrated: true,
+      };
+      const { gen } = await kernel.vecSetModel(beta14Model);
+      while (!(await kernel.vecAdvanceBackfill(500)).done) {}
+      const [claim] = await kernel.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0, limit: 1 });
+      const resolved = resolveModelSpec("legacy-beta14-model");
+      const currentChunks = extractAtomChunks(
+        {
+          id: note.id,
+          name: "Launch.md",
+          type: "atom.file.markdown",
+          urn: null,
+          doc: { name: "Launch.md", type: "atom.file.markdown", text: md, fields: { tags: ["legacy-tag"] } },
+          paths: [
+            { name: "fields", parts: ["fields"], kind: "fields" },
+            { name: "text", parts: ["text"], kind: "string" },
+          ],
+        },
+        resolved,
+      );
+      const bodyChunk = currentChunks.find(c => c.kind === "passage")!;
+      const bodyVec = packQuantizedVec(quantizeInt8(Float32Array.from(calVecFor(bodyChunk.embeddedInput))));
+      const legacyFieldVec = packQuantizedVec(quantizeInt8(Float32Array.from(basis(1))));
+      await kernel.vecWriteAtom({
+        atomId: note.id,
+        gen,
+        token: claim!.token,
+        rows: [
+          {
+            chunkNo: 0,
+            kind: "passage",
+            pathKey: "fields",
+            startU16: 0,
+            endU16: 10,
+            headingU16: -1,
+            vec: legacyFieldVec,
+            contentHash: sha256Bytes("legacy-tag"),
+            inputHash: sha256Bytes("legacy-fields-input"),
+          },
+          {
+            chunkNo: 1,
+            kind: "passage",
+            pathKey: "text",
+            startU16: bodyChunk.startU16,
+            endU16: bodyChunk.endU16,
+            headingU16: bodyChunk.headingU16,
+            vec: bodyVec,
+            contentHash: bodyChunk.contentHash,
+            inputHash: bodyChunk.inputHash,
+          },
+        ],
+      });
+
+      // 1. Outage during door calibration trips backoff and keeps `door_mid` undefined for retry.
+      srv.mode = "down_503";
+      const origOnReq = srv.onRequest;
+      srv.onRequest = null;
+      const fDown = new VecFiller({ kernel, endpoint: srv.endpoint, quietMs: 0, noteRestMs: 0, backfillRestMs: 0, probeOnStart: false });
+      fDown.start();
+      await fDown.idle();
+      expect(fDown.state).toBe("unavailable");
+      expect((await kernel.vecMeta()).model?.door_mid).toBeUndefined();
+      expect(fDown.hasTimer).toBe(true); // scheduled retry despite empty queue + null fillAfter
+      await fDown.close();
+      srv.mode = "ok";
+      srv.onRequest = origOnReq;
+
+      // 2. needs_consent halts cleanly with zero calibration batches sent.
+      let consentCalls = 0;
+      const fConsent = new VecFiller({
+        kernel,
+        endpoint: srv.endpoint,
+        quietMs: 0,
+        noteRestMs: 0,
+        backfillRestMs: 0,
+        probeOnStart: false,
+        onBeforeBatch: async () => {
+          consentCalls++;
+          return { ok: false, reason: "needs_consent" };
+        },
+      });
+      fConsent.start();
+      await fConsent.idle();
+      expect(fConsent.state).toBe("needs_consent");
+      expect(consentCalls).toBe(1);
+      expect(embedInputs.length).toBe(0);
+      expect((await kernel.vecMeta()).model?.door_mid).toBeUndefined();
+      await fConsent.close();
+
+      // 3. Normal start calibrates doors once without bumping vec_gen, drops legacy `fields` row,
+      //    and reuses unchanged body chunk (zero body re-embed!).
+      const f = new VecFiller({
+        kernel,
+        endpoint: srv.endpoint,
+        quietMs: 0,
+        noteRestMs: 0,
+        backfillRestMs: 0,
+        probeOnStart: false,
+      });
+      f.start();
+      await f.idle();
+      const upgraded = await kernel.vecMeta();
+      expect(upgraded.gen).toBe(gen);
+      expect(typeof upgraded.model?.door_mid).toBe("number");
+      expect(typeof upgraded.model?.door_spread).toBe("number");
+      expect(upgraded.fillAfter).toBeNull();
+      const afterRows = (await kernel.vecReadAtomRows([note.id], gen)).get(note.id) ?? [];
+      expect(afterRows.some(r => r.pathKey === "fields")).toBe(false);
+      expect(afterRows.length).toBe(1);
+      expect(afterRows[0]!.pathKey).toBe("text");
+      // Body chunk was reused via input_hash — never sent to embedder!
+      expect(embedInputs.some(t => t.includes(bodyText))).toBe(false);
+      await f.close();
+
+      // 4. `door_mid: null` is never retried on subsequent filler start.
+      await kernel.vecSetModel({ ...beta14Model, door_mid: null, door_spread: null });
+      while (!(await kernel.vecAdvanceBackfill(500)).done) {}
+      const callsBeforeNull = embedInputs.length;
+      const fNull = new VecFiller({ kernel, endpoint: srv.endpoint, quietMs: 0, noteRestMs: 0, backfillRestMs: 0, probeOnStart: false });
+      fNull.start();
+      await fNull.idle();
+      expect(embedInputs.slice(callsBeforeNull).some(t => t === CALIBRATION_DOORS[0])).toBe(false);
+      await fNull.close();
+    } finally {
+      srv.stop();
+      await kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,3 +1,4 @@
-- `ask` answers now always show body text instead of raw frontmatter (`tags`, `queries`, or `summary`), while still matching notes by `date`, `from`, and `state`.
+- `ask` answers now show body text instead of raw frontmatter (`tags`, `queries`, or `summary`), while still matching notes by `date`, `from`, and `state`. Properties-only Markdown notes with no body text fall back to their properties excluding `tags` and `queries`.
 - Each note appears at most once in an `ask` answer, leaving room for more distinct notes in the top results.
 - Frontmatter `queries:` doors now count toward ranking using a threshold-aligned max-of-K door calibration, while never marking a door-only match as `high`.
+- Existing calibrated stores with search by meaning already turned on upgrade in place in the background (measuring door thresholds once and re-checking notes without re-embedding unchanged text).

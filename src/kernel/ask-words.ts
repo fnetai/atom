@@ -15,7 +15,7 @@
 import type { Id, JsonObject } from "../../contract/model";
 import { englishFormsOf, ftsSlotQueryOf, pgTsSlotQueryOf, type EnglishFormSlot } from "./english";
 import { fold, strip, wordsOf } from "./fold";
-import { cutPassages, formatBodyMetaValues, PASSAGE_TEXT_BYTES_MAX } from "./passages";
+import { cutPassages, formatBodyMetaValues, PASSAGE_TEXT_BYTES_MAX, projectFallbackFieldsText } from "./passages";
 import { cutUtf8, isMarkdownAtomType, type SearchPath } from "./text";
 
 /** SM2a: maximum code points accepted for an `ask` question. */
@@ -108,6 +108,7 @@ export interface AskWordPassageHit {
   readonly nameHoldsAllWords: boolean;
   readonly inNameOrHeading: boolean;
   readonly contentHash: Uint8Array | null;
+  readonly isFieldsFallback?: boolean;
 }
 
 export interface AskWordSearchResult {
@@ -225,15 +226,22 @@ function countSlotMatches(tokens: readonly string[], slots: readonly AskWordSlot
   return counts;
 }
 
-function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }> {
+function extractCandidatePassages(atom: AskWordCandidateDoc): {
+  passages: Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }>;
+  usedFieldsFallback: boolean;
+} {
   const out: Array<{ heading: string; text: string; startU16: number; endU16: number; contentHash: Uint8Array }> = [];
   const isMarkdown = isMarkdownAtomType(atom.type);
   let remainingBytes = PASSAGE_TEXT_BYTES_MAX;
+  let fieldsPath: SearchPath | null = null;
 
   for (const path of atom.paths) {
     if (remainingBytes <= 0) break;
-    // SM13: never emit raw frontmatter `fields` passages; date/from/state match beside body passages only.
-    if (path.kind === "fields") continue;
+    // SM13: skip raw frontmatter `fields` passages on body-bearing notes; remember path for fallback.
+    if (path.kind === "fields") {
+      fieldsPath ??= path;
+      continue;
+    }
     const rawValue = readFieldValue(atom.doc as Record<string, unknown>, path.parts);
     if (rawValue === undefined) continue;
 
@@ -268,7 +276,29 @@ function extractCandidatePassages(atom: AskWordCandidateDoc): Array<{ heading: s
       });
     }
   }
-  return out;
+
+  // SM13: properties-only Markdown notes (no body passage) fall back to `doc.fields` excluding
+  // `tags` and `queries` only (keeping `summary` and other properties as real text).
+  if (out.length === 0 && isMarkdown && fieldsPath !== null) {
+    const fallbackText = projectFallbackFieldsText(atom.doc);
+    if (fallbackText.length > 0) {
+      const bounded = cutUtf8(fallbackText, PASSAGE_TEXT_BYTES_MAX);
+      if (bounded.length > 0) {
+        const cut = cutPassages(bounded, { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX });
+        for (const p of cut.passages) {
+          out.push({
+            heading: p.heading,
+            text: p.text,
+            startU16: p.startU16,
+            endU16: p.endU16,
+            contentHash: p.contentHash,
+          });
+        }
+        if (out.length > 0) return { passages: out, usedFieldsFallback: true };
+      }
+    }
+  }
+  return { passages: out, usedFieldsFallback: false };
 }
 
 /**
@@ -302,6 +332,7 @@ export function rankAskWordPassages(
     readonly nameHasSingleWord: boolean;
     readonly inNameOrHeading: boolean;
     readonly contentHash: Uint8Array | null;
+    readonly isFieldsFallback: boolean;
   }
 
   const entries: PassageEntry[] = [];
@@ -313,10 +344,11 @@ export function rankAskWordPassages(
     const nameHits = countSlotMatches(nameTokens, plan.slots);
     const nameHoldsAllWords = nameHits.every(c => c > 0);
     const nameHasSingleWord = plan.slots.length === 1 && nameHits[0]! > 0;
-    const metaValues = isMarkdownAtomType(atom.type) ? formatBodyMetaValues(atom.doc) : "";
+    const { passages: rawPassages, usedFieldsFallback } = extractCandidatePassages(atom);
+    // Avoid double-counting date/from/state when properties-only fallback already carries them in `p.text`.
+    const metaValues = isMarkdownAtomType(atom.type) && !usedFieldsFallback ? formatBodyMetaValues(atom.doc) : "";
     const metaTokens = metaValues.length > 0 ? wordsOf(strip(metaValues)) : [];
     const metaHits = metaTokens.length > 0 ? countSlotMatches(metaTokens, plan.slots) : null;
-    const rawPassages = extractCandidatePassages(atom);
 
     if (rawPassages.length === 0) {
       if (nameEquals || nameHits.some(c => c > 0)) {
@@ -342,6 +374,7 @@ export function rankAskWordPassages(
           nameHasSingleWord,
           inNameOrHeading: nameHits.some(c => c > 0),
           contentHash: null,
+          isFieldsFallback: false,
         });
       }
       continue;
@@ -387,6 +420,7 @@ export function rankAskWordPassages(
         nameHasSingleWord,
         inNameOrHeading: nameHits.some(c => c > 0) || headingHits.some(c => c > 0),
         contentHash: p.contentHash,
+        isFieldsFallback: usedFieldsFallback,
       });
     }
   }
@@ -444,6 +478,7 @@ export function rankAskWordPassages(
       nameHoldsAllWords: e.nameHoldsAllWords,
       inNameOrHeading: e.inNameOrHeading,
       contentHash: e.contentHash,
+      isFieldsFallback: e.isFieldsFallback,
     };
   });
 

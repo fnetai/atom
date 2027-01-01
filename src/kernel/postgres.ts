@@ -129,6 +129,7 @@ import {
   vecMeaningConfigPg,
   vecMetaPg,
   vecNextWakeAtPg,
+  vecPatchDoorCalibrationPg,
   vecPruneFloorPg,
   vecQueueCountsPg,
   vecQueueIdsInPathsPg,
@@ -1980,6 +1981,17 @@ export class PostgresKernel implements Kernel {
       ws.vecGen = res.gen;
       if (model !== null) ws.vecQueued = true;
       return res;
+    });
+  }
+
+  vecPatchDoorCalibration(expectedGen: number, doorMid: number | null, doorSpread: number | null): Promise<boolean> {
+    if (!Number.isInteger(expectedGen) || expectedGen < 0) {
+      throw new AtomError("input.invalid", "expectedGen must be a non-negative integer");
+    }
+    return this.#writeOp(undefined, async (pg, ws) => {
+      const patched = await vecPatchDoorCalibrationPg(pg, expectedGen, doorMid, doorSpread);
+      if (patched) ws.vecQueued = true;
+      return patched;
     });
   }
 

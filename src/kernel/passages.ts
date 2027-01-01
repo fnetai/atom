@@ -6,7 +6,7 @@
 // Every scan advances monotonically in guaranteed O(N) time with explicit step accounting.
 
 import type { JsonObject } from "../../contract/model";
-import { HEADING_LIMIT, TEXT_LIMIT } from "./text";
+import { HEADING_LIMIT, projectFieldsText, TEXT_LIMIT } from "./text";
 
 /** SM2c: maximum code points in a returned/embedded passage. */
 export const PASSAGE_MAX_CP = 1_500;
@@ -1133,4 +1133,26 @@ export function formatBodyMetaValues(doc: JsonObject): string {
   return collectBodyMetaEntries(doc)
     .map(e => e.value)
     .join(" ");
+}
+
+const FALLBACK_EXCLUDED_FIELDS = new Set(["tags", "queries"]);
+
+/**
+ * SM13: bounded plain-text projection of `doc.fields` excluding `tags` and `queries` only
+ * (keeping `summary` and other properties as real text) for properties-only Markdown notes that
+ * have no body passage.
+ */
+export function projectFallbackFieldsText(doc: JsonObject): string {
+  const fields = (doc as Record<string, unknown>).fields;
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) return "";
+  const rec = fields as Record<string, unknown>;
+  const filtered: Record<string, unknown> = {};
+  let hasAny = false;
+  for (const key of Object.keys(rec)) {
+    if (!Object.hasOwn(rec, key) || FALLBACK_EXCLUDED_FIELDS.has(key)) continue;
+    filtered[key] = rec[key];
+    hasAny = true;
+  }
+  if (!hasAny) return "";
+  return projectFieldsText(filtered);
 }

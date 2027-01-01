@@ -49,6 +49,9 @@ export const VEC_MIN_BYTES = 5;
 /** Required SHA-256 byte length for `content_hash` and `input_hash`. */
 export const VEC_HASH_BYTES = 32;
 
+/** SM13: prefix on `store['vec_fill_after']` signaling a same-`gen` recheck backfill (drops legacy `fields` rows and updates changed inputs via `input_hash` reuse). */
+export const VEC_FILL_RECHECK_PREFIX = "recheck:";
+
 /** `store` table keys owned by Format 19 (`SM8b`, `SM9`, `SM10`, `SM11`, `SM12`). */
 export const VEC_STORE_KEYS = {
   gen: "vec_gen",
@@ -96,7 +99,7 @@ export interface VecModelState {
   readonly calibrated: boolean;
 }
 
-/** Snapshot of Format 19 `store['vec_*']` metadata (`fillAfter === null` means finished; `""` means start from beginning). */
+/** Snapshot of Format 19 `store['vec_*']` metadata (`fillAfter === null` means finished; `""` means normal start; `"recheck:"` means same-`gen` recheck start). */
 export interface VecConfigState {
   readonly gen: number;
   readonly seq: number;

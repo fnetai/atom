@@ -210,6 +210,47 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
     expect(keyLabelHits).toEqual([]);
   });
 
+  test("SM13 MUST 2: properties-only Markdown note falls back to doc.fields excluding tags and queries only", () => {
+    const paths = [
+      { name: "fields", parts: ["fields"], kind: "fields" as const },
+      { name: "text", parts: ["text"], kind: "string" as const },
+    ];
+    const doc = {
+      name: "ContactCard.md",
+      type: "atom.file.markdown",
+      text: "---\ntags:\n  - secret-tag\nqueries:\n  - hidden door prompt\nsummary: Primary vendor contact for EU logistics\nemail: elena@example.test\n---\n",
+      fields: {
+        tags: ["secret-tag"],
+        queries: ["hidden door prompt"],
+        summary: "Primary vendor contact for EU logistics",
+        email: "elena@example.test",
+        state: "active",
+      },
+    };
+    const cand = { id: "c1", path: ["u", "c1"], name: doc.name, type: doc.type, updated_at: "2027-01-01T00:00:00.000Z", doc, paths, nameEqualsQuestion: false };
+
+    // Matches `summary` and other properties as real passage text.
+    const summaryHits = rankAskWordPassages([cand], extractAskWordPlan("EU logistics vendor"), { limit: 5 });
+    expect(summaryHits.length).toBe(1);
+    expect(summaryHits[0]!.isFieldsFallback).toBe(true);
+    expect(summaryHits[0]!.text).toContain("Primary vendor contact for EU logistics");
+    expect(summaryHits[0]!.text).toContain("elena@example.test");
+    expect(summaryHits[0]!.text).not.toContain("secret-tag");
+    expect(summaryHits[0]!.text).not.toContain("hidden door prompt");
+
+    // `tags` and `queries` are excluded from the fallback passage.
+    expect(rankAskWordPassages([cand], extractAskWordPlan("secret-tag"), { limit: 5 })).toEqual([]);
+    expect(rankAskWordPassages([cand], extractAskWordPlan("hidden door prompt"), { limit: 5 })).toEqual([]);
+
+    // Does not double-count `state` when already present in the fallback passage:
+    // its BM25 score matches a single-occurrence non-metadata token (`Rotterdam` / `logistics`).
+    const stateHits = rankAskWordPassages([cand], extractAskWordPlan("active"), { limit: 5 });
+    const nonMetaHits = rankAskWordPassages([cand], extractAskWordPlan("logistics"), { limit: 5 });
+    expect(stateHits.length).toBe(1);
+    expect(stateHits[0]!.text).toContain("active");
+    expect(stateHits[0]!.bm25).toBeCloseTo(nonMetaHits[0]!.bm25, 10);
+  });
+
   test("keeps content-like words (two, work, find, keep) so short questions keep >=2 words for middling", () => {
     expect(extractAskWordPlan("two jobs").contentWords).toEqual(["two", "jobs"]);
     expect(extractAskWordPlan("how we work").contentWords).toEqual(["work"]);

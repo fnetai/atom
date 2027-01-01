@@ -20,7 +20,7 @@ import {
   type Place,
   type PlaceMeta,
 } from "../../kernel/kernel";
-import { cutPassages, PASSAGE_MAX_CP, PASSAGE_TEXT_BYTES_MAX, verifyPassageInCut, type CutDocumentResult, type CutPassage } from "../../kernel/passages";
+import { cutPassages, PASSAGE_MAX_CP, PASSAGE_TEXT_BYTES_MAX, projectFallbackFieldsText, verifyPassageInCut, type CutDocumentResult, type CutPassage } from "../../kernel/passages";
 import { SEPARATOR } from "../../kernel/rules";
 import { drawSearchBudget, parseStrictIsoTimestamp, searchBounds } from "../../kernel/search-rank";
 import { cutUtf8, isMarkdownAtomType, type SearchPath } from "../../kernel/text";
@@ -141,6 +141,14 @@ function cutAtomField(doc: JsonObject, atomType: string, path: SearchPath): CutD
     markdown: isMarkdownAtomType(atomType) && path.name === "text",
     maxBytes: PASSAGE_TEXT_BYTES_MAX,
   });
+}
+
+function cutFallbackFields(doc: JsonObject): CutDocumentResult | null {
+  const projected = projectFallbackFieldsText(doc);
+  if (projected.length === 0) return null;
+  const bounded = cutUtf8(projected, PASSAGE_TEXT_BYTES_MAX);
+  if (bounded.length === 0) return null;
+  return cutPassages(bounded, { markdown: false, maxBytes: PASSAGE_TEXT_BYTES_MAX });
 }
 
 function dotQuantized(a: QuantizedVec, b: QuantizedVec): number {
@@ -667,7 +675,7 @@ export async function runAsk(
         atomVecRows.some(
           r =>
             r.kind === "passage" &&
-            r.pathKey !== "fields" &&
+            (r.pathKey !== "fields" || h.isFieldsFallback === true) &&
             r.gen === emb.gen &&
             bytesEqual(r.contentHash, h.contentHash!),
         );
@@ -748,8 +756,22 @@ export async function runAsk(
         bytesLeft -= docBytes;
         const paths = await tx.searchPathsOf(m.type);
         const byKey = new Map<string, CutDocumentResult | null>();
+        let fieldsPath: SearchPath | null = null;
+        let hasBodyPassage = false;
         for (const p of paths) {
-          byKey.set(p.name, cutAtomField(atom.doc, m.type, p));
+          if (p.kind === "fields") {
+            fieldsPath ??= p;
+            continue;
+          }
+          const c = cutAtomField(atom.doc, m.type, p);
+          byKey.set(p.name, c);
+          if (c !== null && c.passages.length > 0) hasBodyPassage = true;
+        }
+        // SM13: properties-only Markdown notes (no body passage) fall back to `doc.fields`
+        // excluding `tags` and `queries` only. Body-bearing notes omit `fields` completely so
+        // legacy Format 19 `fields` rows continue to drop on read.
+        if (!hasBodyPassage && fieldsPath !== null && isMarkdownAtomType(m.type)) {
+          byKey.set(fieldsPath.name, cutFallbackFields(atom.doc));
         }
         atomCutCache.set(m.id, byKey);
         return byKey;
@@ -876,7 +898,7 @@ export async function runAsk(
               mSure = maxSure(bodySure, doorSure);
               if (mSure === "high") mSure = "middling";
             } else {
-              chosenPassage = cut.passages[0] ?? null;
+              chosenPassage = cut.passages[0] ?? cuts.get("fields")?.passages[0] ?? null;
               finalScore = hit.score;
               rankScore = !emb.calibrated || doorCalibrated ? adjustedDoorScore : null;
               bodyScoreForMargin = null;
