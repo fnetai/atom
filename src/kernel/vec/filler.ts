@@ -1110,6 +1110,16 @@ export class VecFiller {
     const baseEndpoint = this.#ensureEndpoint !== undefined ? await this.#ensureEndpoint(meta.gen) : this.#endpoint();
     if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
     if (baseEndpoint === null) {
+      // If another replica bumped vec_gen or turned meaning off while refreshing, take another turn instead of sticking in unavailable.
+      const nowMeta = await this.kernel.vecMeta();
+      if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      if (nowMeta.model === null) {
+        this.#setState("off");
+        return "stop";
+      }
+      if (nowMeta.gen !== meta.gen) {
+        return "continue";
+      }
       this.#lastErrorKind = "invalid_endpoint";
       this.#lastErrorStatus = null;
       this.#setState("unavailable");

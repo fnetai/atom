@@ -149,7 +149,7 @@ beforeAll(async () => {
       AVIOOS_PORT: "0",
     }),
     log,
-    { terminal: true, meaning: { localOllamaUrl: mockUrl } },
+    { terminal: true, meaning: { localOllamaUrl: mockUrl }, vec: { showMaxAgeMs: 0 } },
   );
   origin = `http://localhost:${atom.port}`;
 
@@ -267,7 +267,19 @@ describe.skipIf(chrome === null)("Settings › Search by meaning in Chrome (SM11
     await clickButtonByText(p, "Cancel", "dialog[open]");
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // Local Ollama Turn off is plain (no confirmation sheet).
+    // When local Ollama begins forwarding remotely, stopped (needs_consent) shows plain "Turn off" (no sheet) and disables immediately.
+    mockMode = "ready_remote";
+    const stoppedQ = await atom.vec.embedQuestion({ question: "sourdough", ownerId: adaId, lane: "person", timeoutMs: 2_000 });
+    expect(stoppedQ.ok).toBe(false);
+    await p.go(`${origin}/settings/meaning`);
+    expect(
+      await p.until(
+        `document.querySelector('[data-ld-detail="meaning"] .meaning-title')?.textContent?.includes("Search by meaning has stopped.") === true`,
+      ),
+    ).toBe(true);
+    expect(
+      await p.evaluate<boolean>(`[...document.querySelectorAll('[data-ld-detail="meaning"] button')].some(b => b.textContent.trim() === "Turn off…")`),
+    ).toBe(false);
     await clickButtonByText(p, "Turn off", '[data-ld-detail="meaning"]');
     expect(await p.until(`document.querySelector('[data-ld-detail="meaning"] .meaning-title')?.textContent?.includes("Search by meaning is off.") === true`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]") === null`)).toBe(true);

@@ -231,8 +231,8 @@ function startSettingLeavesMachine(rawUrl: string): boolean {
   }
 }
 
-function startSettingNoticeEpoch(s: MeaningStartSetting): number {
-  if (!startSettingLeavesMachine(s.url)) return 0;
+function startSettingNoticeEpoch(s: MeaningStartSetting, leavesMachine: boolean): number {
+  if (!leavesMachine) return 0;
   const h = createHash("sha256").update(`${s.protocol}\0${s.url}\0${s.model}`).digest();
   // Positive 52-bit integer derived deterministically from the start setting.
   return (h.readUInt32BE(0) * 0x100000 + (h.readUInt32BE(4) & 0xfffff)) || 1;
@@ -356,10 +356,11 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
   let startupAttempts = 0;
   let startupFirstFailAt: number | null = null;
   let startupInFlight = false;
+  let startSettingRemoteResolved: boolean | null = null;
   let stopped = false;
 
-  const buildStartSettingConfig = (s: MeaningStartSetting): VecEndpointConfig => {
-    const leavesMachine = startSettingLeavesMachine(s.url);
+  const buildStartSettingConfig = (s: MeaningStartSetting, leavesOverride?: boolean): VecEndpointConfig => {
+    const leavesMachine = leavesOverride ?? startSettingRemoteResolved ?? startSettingLeavesMachine(s.url);
     return {
       kind: "typed",
       lockedByStartSetting: true,
@@ -378,8 +379,17 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
 
   const refreshFromStore = async (): Promise<void> => {
     if (at.startSetting !== null) {
+      const snap = await at.kernel.reading(async tx => ({
+        meta: await tx.vecMeta(),
+        cfg: await tx.vecMeaningConfig(),
+      }));
+      const stored = parseStoredEndpoint(snap.cfg.endpoint);
+      if (stored !== null && startSettingMatchesConfig(at.startSetting, stored)) {
+        startSettingRemoteResolved = stored.leaves_machine;
+        activeStored = stored;
+      }
       activeConfig = buildStartSettingConfig(at.startSetting);
-      activeStored = null;
+      lastLoadedGen = snap.meta.gen;
       return;
     }
     if (pendingRefresh !== null) {
@@ -392,6 +402,10 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         const cfg = await tx.vecMeaningConfig();
         const stored = parseStoredEndpoint(cfg.endpoint);
         if (stored === null) return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
+        // SM11, A47: removing AVIOOS_MEANING_* must stop sending immediately; never load a start_settings record as manual config.
+        if (stored.updated_by === "start_settings") {
+          return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
+        }
         if (stored.key_fingerprint !== myKeyFp) {
           // Copied store opened with a different key: refuse to send anything.
           return { gen: meta.gen, stored: null, apiKey: null as string | null, valid: false };
@@ -444,6 +458,10 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
       return activeConfig;
     }
     if (lastLoadedGen === gen) return activeConfig;
+    if (pendingRefresh !== null) {
+      await pendingRefresh;
+      if (lastLoadedGen === gen) return activeConfig;
+    }
     await refreshFromStore();
     return lastLoadedGen === gen ? activeConfig : null;
   };
@@ -465,8 +483,13 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     return asker;
   };
 
-  const currentNoticeEpoch = (): number =>
-    at.startSetting !== null ? startSettingNoticeEpoch(at.startSetting) : (activeStored?.outside_notice_epoch ?? 0);
+  const currentNoticeEpoch = (): number => {
+    if (at.startSetting !== null) {
+      const leaves = startSettingRemoteResolved ?? startSettingLeavesMachine(at.startSetting.url);
+      return activeStored?.outside_notice_epoch ?? startSettingNoticeEpoch(at.startSetting, leaves);
+    }
+    return activeStored?.outside_notice_epoch ?? 0;
+  };
 
   const isOutsideActive = async (): Promise<boolean> => {
     const pub = await at.vec.publicStatus();
@@ -520,16 +543,28 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     startupTimer = timer;
   };
 
-  const startSettingMatchesStored = (s: MeaningStartSetting, stored: StoredMeaningEndpoint | null): boolean => {
+  const startSettingMatchesConfig = (s: MeaningStartSetting, stored: StoredMeaningEndpoint | null): boolean => {
     if (stored === null) return false;
-    const leavesMachine = startSettingLeavesMachine(s.url);
     return (
       stored.kind === "typed" &&
+      stored.updated_by === "start_settings" &&
       stored.protocol === s.protocol &&
       stored.url === s.url &&
-      stored.model === s.model &&
-      stored.leaves_machine === leavesMachine
+      stored.model === s.model
     );
+  };
+
+  const resolveStartSettingLeavesMachine = async (
+    s: MeaningStartSetting,
+    signal: AbortSignal,
+  ): Promise<{ readonly ok: true; readonly leavesMachine: boolean } | { readonly ok: false; readonly error: EmbedderError }> => {
+    if (startSettingLeavesMachine(s.url)) return { ok: true, leavesMachine: true };
+    if (s.protocol === "ollama") {
+      const show = await checkOllamaModelLocal({ url: s.url, model: s.model, timeoutMs: PROBE_TIMEOUT_MS, signal });
+      if (!show.ok) return show;
+      return { ok: true, leavesMachine: show.remote };
+    }
+    return { ok: true, leavesMachine: false };
   };
 
   const ensureStartSettingModel = async (): Promise<void> => {
@@ -537,7 +572,6 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     startupInFlight = true;
     clearStartupTimer();
     const s = at.startSetting;
-    const leavesMachine = startSettingLeavesMachine(s.url);
     const ctrl = new AbortController();
     startupCtrl = ctrl;
     try {
@@ -546,12 +580,30 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         cfg: await tx.vecMeaningConfig(),
       }));
       const stored = parseStoredEndpoint(snap.cfg.endpoint);
-      if (snap.meta.model !== null && startSettingMatchesStored(s, stored)) {
+      const urlLeaves = startSettingLeavesMachine(s.url);
+
+      // Check whether a loopback Ollama start setting forwards remotely (even when stored config matches).
+      const remoteCheck = await resolveStartSettingLeavesMachine(s, ctrl.signal);
+      if (stopped || ctrl.signal.aborted) return;
+      if (!remoteCheck.ok) {
+        if (remoteCheck.error.kind !== "aborted") {
+          at.log.info(`meaning start setting remote check failed (${remoteCheck.error.kind}${remoteCheck.error.status ? ` ${remoteCheck.error.status}` : ""})`);
+          scheduleStartupRetry();
+        }
+        return;
+      }
+      const leavesMachine = remoteCheck.leavesMachine || urlLeaves;
+      startSettingRemoteResolved = leavesMachine;
+
+      if (snap.meta.model !== null && startSettingMatchesConfig(s, stored) && stored!.leaves_machine === leavesMachine) {
+        activeStored = stored;
+        activeConfig = buildStartSettingConfig(s, leavesMachine);
+        lastLoadedGen = snap.meta.gen;
         startupAttempts = 0;
         startupFirstFailAt = null;
         return;
       }
-      const cfg = buildStartSettingConfig(s);
+      const cfg = buildStartSettingConfig(s, leavesMachine);
       const built = await buildVecModelState(cfg.endpoint, ctrl.signal);
       if (stopped || ctrl.signal.aborted) return;
       if (!built.ok) {
@@ -561,15 +613,17 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         }
         return;
       }
+      const finalLeaves = built.leavesMachine || leavesMachine;
+      startSettingRemoteResolved = finalLeaves;
       const atIso = new Date(now()).toISOString();
       const startStored: StoredMeaningEndpoint = {
         kind: "typed",
         protocol: s.protocol,
         url: s.url,
         model: s.model,
-        leaves_machine: built.leavesMachine || leavesMachine,
-        is_local_other: !built.leavesMachine && !leavesMachine && s.protocol !== "ollama",
-        outside_notice_epoch: startSettingNoticeEpoch(s),
+        leaves_machine: finalLeaves,
+        is_local_other: !finalLeaves && s.protocol !== "ollama",
+        outside_notice_epoch: startSettingNoticeEpoch(s, finalLeaves),
         vault_secret_name: null,
         api_key_origin: null,
         key_fingerprint: myKeyFp,
@@ -589,6 +643,7 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
           leaves_machine: startStored.leaves_machine,
         },
       });
+      activeStored = startStored;
       activeConfig = { ...cfg, leavesMachine: startStored.leaves_machine };
       lastLoadedGen = committed.gen;
       startupAttempts = 0;
@@ -608,11 +663,9 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
   const getStatus: (askerOf: AskerOf) => Handler = askerOf => async req => {
     const asker = await askerOf(req);
     if (asker.how !== "session") throw new AtomError("session.unknown");
-    if (at.startSetting === null) {
-      const meta = await at.kernel.vecMeta();
-      if (lastLoadedGen === null || meta.gen !== lastLoadedGen) {
-        await refreshFromStore();
-      }
+    const meta = await at.kernel.vecMeta();
+    if (lastLoadedGen === null || meta.gen !== lastLoadedGen) {
+      await refreshFromStore();
     }
     const { isAdmin, seenEpoch } = await at.kernel.reading(async tx => ({
       isAdmin: await isActiveAdministrator(tx, asker),
@@ -712,6 +765,110 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         void ensureStartSettingModel().catch(() => {});
       }
       return answer({ ok: true, status: await at.vec.adminStatus(now()) });
+    }
+
+    // SM11, A47: Rebuild is allowed under start settings (same address, same model, new gen after same-name replacement).
+    if (action === "rebuild") {
+      onlyKeys(body, ["action"]);
+      return await runExclusive(req.signal, async (opSignal, myDisableEpoch) => {
+        const startGen = (await at.kernel.vecMeta()).gen;
+        if (at.startSetting !== null) {
+          const s = at.startSetting;
+          const remoteCheck = await resolveStartSettingLeavesMachine(s, opSignal);
+          if (!remoteCheck.ok) failUnavailable(remoteCheck.error);
+          const leavesMachine = remoteCheck.leavesMachine || startSettingLeavesMachine(s.url);
+          startSettingRemoteResolved = leavesMachine;
+          const cfg = buildStartSettingConfig(s, leavesMachine);
+          const built = await buildVecModelState(cfg.endpoint, opSignal);
+          if (!built.ok) throw safeModelErrorMessage("meaning.unavailable", built.error);
+          assertStillAllowed(opSignal, myDisableEpoch);
+          const finalLeaves = built.leavesMachine || leavesMachine;
+          startSettingRemoteResolved = finalLeaves;
+          const atIso = new Date(now()).toISOString();
+          const startStored: StoredMeaningEndpoint = {
+            kind: "typed",
+            protocol: s.protocol,
+            url: s.url,
+            model: s.model,
+            leaves_machine: finalLeaves,
+            is_local_other: !finalLeaves && s.protocol !== "ollama",
+            outside_notice_epoch: startSettingNoticeEpoch(s, finalLeaves),
+            vault_secret_name: null,
+            api_key_origin: null,
+            key_fingerprint: myKeyFp,
+            updated_by: "start_settings",
+            updated_at: atIso,
+          };
+          const committed = await writingAs(at.kernel, asker, async tx => {
+            await stillStands(tx, asker);
+            if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
+            assertStillAllowed(opSignal, myDisableEpoch);
+            return await tx.vecSetModel(built.modelState, {
+              endpoint: JSON.stringify(startStored),
+              expectedGen: startGen,
+              auditEntry: {
+                at: atIso,
+                by: asker.user,
+                action: "rebuild",
+                model: built.modelState.model_id,
+                calibrated: built.modelState.calibrated,
+                leaves_machine: finalLeaves,
+              },
+            });
+          });
+          activeStored = startStored;
+          activeConfig = { ...cfg, leavesMachine: finalLeaves };
+          lastLoadedGen = committed.gen;
+          clearStartupTimer();
+          startupAttempts = 0;
+          startupFirstFailAt = null;
+          at.vec.notifyModelChanged(built.modelState);
+          at.log.info(`meaning: rebuilt (start settings) model=${built.modelState.model_id} calibrated=${built.modelState.calibrated} by=${asker.user}`);
+          return answer({ ok: true, calibrated: built.modelState.calibrated, status: await at.vec.adminStatus(now()) });
+        }
+
+        if (lastLoadedGen !== startGen) await refreshFromStore();
+        if (activeConfig === null || activeStored === null) {
+          throw new AtomError("input.invalid", "no model is configured");
+        }
+        if (
+          activeConfig.kind === "ollama_local" ||
+          (activeConfig.endpoint.protocol === "ollama" && !activeStored.leaves_machine && !startSettingLeavesMachine(activeConfig.endpoint.url))
+        ) {
+          const show = await checkOllamaModelLocal({
+            url: activeConfig.endpoint.url,
+            model: activeConfig.endpoint.model,
+            timeoutMs: PROBE_TIMEOUT_MS,
+            signal: opSignal,
+          });
+          if (!show.ok) failUnavailable(show.error);
+          if (show.remote) throw new AtomError("meaning.needs_consent");
+        }
+        const built = await buildVecModelState(activeConfig.endpoint, opSignal);
+        if (!built.ok) throw safeModelErrorMessage("meaning.unavailable", built.error);
+        assertStillAllowed(opSignal, myDisableEpoch);
+        const atIso = new Date(now()).toISOString();
+        const committed = await writingAs(at.kernel, asker, async tx => {
+          await stillStands(tx, asker);
+          if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
+          assertStillAllowed(opSignal, myDisableEpoch);
+          return await tx.vecSetModel(built.modelState, {
+            expectedGen: startGen,
+            auditEntry: {
+              at: atIso,
+              by: asker.user,
+              action: "rebuild",
+              model: built.modelState.model_id,
+              calibrated: built.modelState.calibrated,
+              leaves_machine: activeStored!.leaves_machine,
+            },
+          });
+        });
+        lastLoadedGen = committed.gen;
+        at.vec.notifyModelChanged(built.modelState);
+        at.log.info(`meaning: rebuilt model=${built.modelState.model_id} calibrated=${built.modelState.calibrated} by=${asker.user}`);
+        return answer({ ok: true, calibrated: built.modelState.calibrated, status: await at.vec.adminStatus(now()) });
+      });
     }
 
     if (at.startSetting !== null) throw new AtomError("meaning.locked");
@@ -980,54 +1137,6 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
       });
     }
 
-    if (action === "rebuild") {
-      onlyKeys(body, ["action"]);
-      return await runExclusive(req.signal, async (opSignal, myDisableEpoch) => {
-        const startGen = (await at.kernel.vecMeta()).gen;
-        if (lastLoadedGen !== startGen) await refreshFromStore();
-        if (activeConfig === null || activeStored === null) {
-          throw new AtomError("input.invalid", "no model is configured");
-        }
-        if (
-          activeConfig.kind === "ollama_local" ||
-          (activeConfig.endpoint.protocol === "ollama" && !activeStored.leaves_machine && !startSettingLeavesMachine(activeConfig.endpoint.url))
-        ) {
-          const show = await checkOllamaModelLocal({
-            url: activeConfig.endpoint.url,
-            model: activeConfig.endpoint.model,
-            timeoutMs: PROBE_TIMEOUT_MS,
-            signal: opSignal,
-          });
-          if (!show.ok) failUnavailable(show.error);
-          if (show.remote) throw new AtomError("meaning.needs_consent");
-        }
-        const built = await buildVecModelState(activeConfig.endpoint, opSignal);
-        if (!built.ok) throw safeModelErrorMessage("meaning.unavailable", built.error);
-        assertStillAllowed(opSignal, myDisableEpoch);
-        const atIso = new Date(now()).toISOString();
-        const committed = await writingAs(at.kernel, asker, async tx => {
-          await stillStands(tx, asker);
-          if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
-          assertStillAllowed(opSignal, myDisableEpoch);
-          return await tx.vecSetModel(built.modelState, {
-            expectedGen: startGen,
-            auditEntry: {
-              at: atIso,
-              by: asker.user,
-              action: "rebuild",
-              model: built.modelState.model_id,
-              calibrated: built.modelState.calibrated,
-              leaves_machine: activeStored!.leaves_machine,
-            },
-          });
-        });
-        lastLoadedGen = committed.gen;
-        at.vec.notifyModelChanged(built.modelState);
-        at.log.info(`meaning: rebuilt model=${built.modelState.model_id} calibrated=${built.modelState.calibrated} by=${asker.user}`);
-        return answer({ ok: true, calibrated: built.modelState.calibrated, status: await at.vec.adminStatus(now()) });
-      });
-    }
-
     throw new AtomError("input.invalid", "action: unknown action");
   };
 
@@ -1048,9 +1157,33 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
   return {
     async start() {
       await refreshFromStore();
-      if (at.startSetting !== null) {
-        void ensureStartSettingModel().catch(() => {});
+      if (at.startSetting === null) {
+        // SM11, A47: if AVIOOS_MEANING_* was removed since the previous start, clear the stored
+        // start_settings record so the store is cleanly off (0 sends, Turn on offered again).
+        const snap = await at.kernel.reading(async tx => ({
+          meta: await tx.vecMeta(),
+          cfg: await tx.vecMeaningConfig(),
+        }));
+        const stored = parseStoredEndpoint(snap.cfg.endpoint);
+        if (stored?.updated_by === "start_settings") {
+          await at.kernel.vecSetModel(null, {
+            endpoint: null,
+            expectedGen: snap.meta.gen,
+            auditEntry: {
+              at: new Date(now()).toISOString(),
+              by: "start_settings_removed",
+              action: "disable",
+              leaves_machine: stored.leaves_machine,
+            },
+          }).catch(() => {});
+          activeConfig = null;
+          activeStored = null;
+          lastLoadedGen = null;
+          at.vec.notifyModelChanged(null);
+        }
+        return;
       }
+      void ensureStartSettingModel().catch(() => {});
     },
     stop() {
       stopped = true;

@@ -303,8 +303,8 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
               <Button kind="primary" disabled={busy} onClick={() => void openStoppedSheet(s.modelId ?? "")}>
                 Send and turn on
               </Button>
-              <Button kind="plain" busy={busy} onClick={() => void turnOff(true)}>
-                Turn off…
+              <Button kind="plain" busy={busy} onClick={() => void turnOff(false)}>
+                Turn off
               </Button>
             </div>
           ) : null}
@@ -359,16 +359,16 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
           <p class="meaning-title">The model changed. Rebuild search by meaning to use the new model.</p>
           <p class="meaning-line">Search by words still works.</p>
           {renderConfigRow()}
-          {!locked ? (
-            <div class="meaning-actions">
-              <Button kind="primary" busy={busy} onClick={() => void rebuild()}>
-                Rebuild
-              </Button>
+          <div class="meaning-actions">
+            <Button kind="primary" busy={busy} onClick={() => void rebuild()}>
+              Rebuild
+            </Button>
+            {!locked ? (
               <Button kind="plain" busy={busy} onClick={() => void turnOff(isOutside)}>
                 {isOutside ? "Turn off…" : "Turn off"}
               </Button>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </div>
       );
     }

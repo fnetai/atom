@@ -752,13 +752,13 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         cachedDiskBytes = await kernel.vecDiskBytes();
         cachedDiskBytesAtMs = nowMs;
       }
-      const isOff = meta.model === null || fs.state === "off";
+      const isOff = meta.model === null || cfg === null || fs.state === "off";
       const pending = fs.ready !== null && fs.total !== null ? Math.max(0, fs.total - fs.ready) : null;
       const memoryCapBytes = syncStatus.maxBytes;
       const nearlyFull = memoryCapBytes !== null && memoryCapBytes > 0 && syncStatus.byteSize >= memoryCapBytes * NEARLY_FULL_RATIO;
       const disclosure = disclosureOf(meta, cfg);
       return {
-        state: fs.state,
+        state: isOff ? "off" : fs.state,
         disclosure,
         calibrated: meta.model?.calibrated === true,
         leavesMachine: disclosure === "outside",

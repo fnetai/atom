@@ -16,7 +16,7 @@ import { hashOf, keepPassword } from "../store/passwords";
 import { makeSession } from "../store/sessions";
 import { makeToken } from "../store/tokens";
 import { testSettings } from "../testing/settings";
-import { MEANING_KEY_PREFIX } from "./meaning";
+import { createMeaningController, MEANING_KEY_PREFIX } from "./meaning";
 
 const tmpDirs: string[] = [];
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -933,6 +933,264 @@ describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A4
     expect(disSweepFail.status).toBe(200);
     expect(disSweepFail.body.enabled).toBe(false);
     expect((await sweepRig.app.kernel.vecMeta()).model).toBeNull();
+  });
+
+  test("Start-setting cures: removal clears & sends nothing; loopback Ollama remote forwards as outside without restart loop; rebuild works while mutations stay locked", async () => {
+    // Cure #1: Removing AVIOOS_MEANING_* clears the stored start_settings record, sends 0 requests, and offers Turn on again.
+    const fakeRemoved = createFakeEmbedServer(8);
+    const rigRemoved = await setupRig({
+      fake: fakeRemoved,
+      extraSettings: {
+        meaning: {
+          protocol: "ollama",
+          url: fakeRemoved.url,
+          model: "qwen3-embedding:0.6b",
+          apiKey: null,
+          allowRemoteHttps: false,
+        },
+      },
+    });
+    const d1 = Date.now() + 3_000;
+    while (Date.now() < d1 && (await rigRemoved.app.kernel.vecMeta()).model === null) {
+      await Bun.sleep(30);
+    }
+    expect((await rigRemoved.app.kernel.vecMeta()).model?.model_id).toBe("qwen3-embedding:0.6b");
+    await rigRemoved.app.stop();
+
+    fakeRemoved.embedCalls = 0;
+    fakeRemoved.showCalls = 0;
+    fakeRemoved.tagsCalls = 0;
+    const reopenedNoStart = await start(
+      { ...testSettings({ AVIOOS_STORE: rigRemoved.dbPath, AVIOOS_PORT: "0" }), key: rigRemoved.keyHex },
+      { info: () => {}, error: () => {} },
+      { meaning: { localOllamaUrl: fakeRemoved.url } },
+    );
+    cleanups.push(() => reopenedNoStart.stop());
+
+    // Zero calls to the previously configured model server.
+    await Bun.sleep(100);
+    expect(fakeRemoved.embedCalls).toBe(0);
+    expect(fakeRemoved.showCalls).toBe(0);
+    expect(fakeRemoved.tagsCalls).toBe(0);
+    expect((await reopenedNoStart.kernel.vecMeta()).model).toBeNull();
+    expect((await reopenedNoStart.kernel.vecMeaningConfig()).endpoint).toBeNull();
+
+    const makeReq = async (app: Started, cookie: string, method: string, path: string, body?: unknown, guard?: string) => {
+      const headers: Record<string, string> = {
+        host: `localhost:${app.port}`,
+        origin: app.origin,
+        cookie: `${app.gate.cookie}=${cookie}`,
+      };
+      if (guard) headers["x-atom-guard"] = guard;
+      if (body !== undefined) headers["content-type"] = "application/json";
+      const res = await fetch(`http://127.0.0.1:${app.port}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const adminSess2 = await reopenedNoStart.kernel.transaction(tx => makeSession(tx, rigRemoved.adminId, "password"), rigRemoved.adminId);
+    const userSess2 = await reopenedNoStart.kernel.transaction(tx => makeSession(tx, rigRemoved.userId, "password"), rigRemoved.adminId);
+    const adminGuard2 = guardOf(reopenedNoStart.key, digestOf(adminSess2.token));
+    const adminAfterRemove = await makeReq(reopenedNoStart, adminSess2.token, "GET", "/api/v1/system/meaning");
+    expect(adminAfterRemove.status).toBe(200);
+    expect(adminAfterRemove.body.enabled).toBe(false);
+    expect(adminAfterRemove.body.disclosure).toBe("off");
+    expect(adminAfterRemove.body.status.state).toBe("off");
+    const userAfterRemove = await makeReq(reopenedNoStart, userSess2.token, "GET", "/api/v1/system/meaning");
+    expect(userAfterRemove.status).toBe(200);
+    expect(userAfterRemove.body.enabled).toBe(false);
+    expect(userAfterRemove.body.disclosure).toBe("off");
+
+    // Manual local Turn on now works cleanly.
+    const manualOn = await makeReq(
+      reopenedNoStart,
+      adminSess2.token,
+      "POST",
+      "/api/v1/system/meaning",
+      { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" },
+      adminGuard2,
+    );
+    expect(manualOn.status).toBe(200);
+    expect(manualOn.body.enabled).toBe(true);
+    await reopenedNoStart.stop();
+
+    // Cure #2: Loopback Ollama start setting that reports remote_host discloses as outside with notice,
+    // and restarting with the same setting does NOT bump vec_gen / re-embed.
+    const fakeRemoteOllama = createFakeEmbedServer(8);
+    fakeRemoteOllama.remoteHost = "https://ollama.com";
+    const rigRemote = await setupRig({
+      fake: fakeRemoteOllama,
+      extraSettings: {
+        meaning: {
+          protocol: "ollama",
+          url: fakeRemoteOllama.url,
+          model: "qwen3-embedding:0.6b",
+          apiKey: null,
+          allowRemoteHttps: false,
+        },
+      },
+    });
+    const d2 = Date.now() + 3_000;
+    while (Date.now() < d2 && (await rigRemote.app.kernel.vecMeta()).model === null) {
+      await Bun.sleep(30);
+    }
+    const remoteStatus = await rigRemote.req("GET", "/api/v1/system/meaning", { cookie: rigRemote.adminCookie });
+    expect(remoteStatus.status).toBe(200);
+    expect(remoteStatus.body.disclosure).toBe("outside");
+    expect(remoteStatus.body.leaves_machine).toBe(true);
+    expect(remoteStatus.body.notice_pending).toBe(true);
+    const storedRemote = JSON.parse((await rigRemote.app.kernel.vecMeaningConfig()).endpoint!);
+    expect(storedRemote.outside_notice_epoch).toBeGreaterThan(0);
+    expect(storedRemote.leaves_machine).toBe(true);
+    const gen1 = (await rigRemote.app.kernel.vecMeta()).gen;
+
+    // Cure #3: Under start settings, `rebuild` succeeds (200), bumps vec_gen, and keeps updated_by = "start_settings",
+    // while disable / enable_local_ollama stay 409 meaning.locked.
+    const lockedDisable = await rigRemote.req("POST", "/api/v1/system/meaning", {
+      cookie: rigRemote.adminCookie,
+      guard: rigRemote.adminGuard,
+      body: { action: "disable" },
+    });
+    expect(lockedDisable.status).toBe(409);
+    expect(lockedDisable.body.error).toBe("meaning.locked");
+    const lockedEnable = await rigRemote.req("POST", "/api/v1/system/meaning", {
+      cookie: rigRemote.adminCookie,
+      guard: rigRemote.adminGuard,
+      body: { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" },
+    });
+    expect(lockedEnable.status).toBe(409);
+    expect(lockedEnable.body.error).toBe("meaning.locked");
+
+    const rebuilt = await rigRemote.req("POST", "/api/v1/system/meaning", {
+      cookie: rigRemote.adminCookie,
+      guard: rigRemote.adminGuard,
+      body: { action: "rebuild" },
+    });
+    expect(rebuilt.status).toBe(200);
+    const genAfterRebuild = (await rigRemote.app.kernel.vecMeta()).gen;
+    expect(genAfterRebuild).toBe(gen1 + 1);
+    const storedAfterRebuild = JSON.parse((await rigRemote.app.kernel.vecMeaningConfig()).endpoint!);
+    expect(storedAfterRebuild.updated_by).toBe("start_settings");
+    expect(storedAfterRebuild.leaves_machine).toBe(true);
+    await rigRemote.app.stop();
+
+    // Restart with the exact same remote loopback Ollama start setting -> no vec_gen bump / re-embed loop.
+    const restartedRemote = await start(
+      {
+        ...testSettings({ AVIOOS_STORE: rigRemote.dbPath, AVIOOS_PORT: "0" }),
+        key: rigRemote.keyHex,
+        meaning: {
+          protocol: "ollama",
+          url: fakeRemoteOllama.url,
+          model: "qwen3-embedding:0.6b",
+          apiKey: null,
+          allowRemoteHttps: false,
+        },
+      },
+      { info: () => {}, error: () => {} },
+      { meaning: { localOllamaUrl: fakeRemoteOllama.url } },
+    );
+    cleanups.push(() => restartedRemote.stop());
+    await Bun.sleep(200);
+    expect((await restartedRemote.kernel.vecMeta()).gen).toBe(genAfterRebuild);
+  });
+
+  test("ensureEndpointForGen joining a stale pendingRefresh performs one fresh reload and returns the new gen endpoint", async () => {
+    const dir = makeTempDir("av-meaning-refresh-");
+    const dbPath = join(dir, "atom.db");
+    const key = Buffer.alloc(32, 7);
+    const keyFp = fingerprintOf(key);
+    const kernel = await Kernel.open(dbPath);
+    cleanups.push(() => kernel.close());
+
+    const makeModelState = (modelId: string) => ({
+      model_id: modelId,
+      dim: 8,
+      quant: "int8" as const,
+      prefix_id: "none",
+      digest: null,
+      probe_vec: [1, 0, 0, 0, 0, 0, 0, 0],
+      sure_high: null,
+      sure_mid: null,
+      calibrated: false,
+    });
+    const makeEndpointJson = (modelId: string) =>
+      JSON.stringify({
+        kind: "ollama_local",
+        protocol: "ollama",
+        url: "http://127.0.0.1:11434",
+        model: modelId,
+        leaves_machine: false,
+        is_local_other: false,
+        outside_notice_epoch: 0,
+        vault_secret_name: null,
+        api_key_origin: null,
+        key_fingerprint: keyFp,
+        updated_by: "admin",
+        updated_at: new Date().toISOString(),
+      });
+
+    const first = await kernel.vecSetModel(makeModelState("m-first"), { endpoint: makeEndpointJson("m-first") });
+    const fakeVec = {
+      start() {},
+      async stop() {},
+      notifyModelChanged() {},
+      retryNow() {},
+      async publicStatus() { return { enabled: true, disclosure: "local_ollama" as const }; },
+      async adminStatus() { throw new Error("unused"); },
+      async embedQuestion() { return { ok: false as const, meaning: "off" as const, gen: 0 }; },
+      noteExternalProbeUnavailable() {},
+      noteExternalNeedsConsent() {},
+      sync: null as any,
+    };
+
+    const origReading = kernel.reading.bind(kernel);
+    let readCount = 0;
+    let firstReadStarted!: () => void;
+    let releaseFirstRead!: () => void;
+    const firstReadEntered = new Promise<void>(r => { firstReadStarted = r; });
+    const firstReadGate = new Promise<void>(r => { releaseFirstRead = r; });
+
+    (kernel as unknown as { reading: typeof origReading }).reading = async fn => {
+      readCount++;
+      if (readCount === 1) {
+        const res = await origReading(fn);
+        firstReadStarted();
+        await firstReadGate;
+        return res;
+      }
+      return await origReading(fn);
+    };
+
+    const ctrl = createMeaningController({
+      kernel,
+      key,
+      startSetting: null,
+      vec: fakeVec as any,
+      log: { info: () => {}, error: () => {} },
+    });
+    cleanups.push(() => ctrl.stop());
+
+    // Refresh #1 starts reading gen = first.gen and pauses before completing.
+    const refresh1 = ctrl.ensureEndpointForGen(first.gen);
+    await firstReadEntered;
+
+    // Meanwhile another writer advances vec_gen to second.gen.
+    const second = await kernel.vecSetModel(makeModelState("m-second"), { endpoint: makeEndpointJson("m-second") });
+    expect(second.gen).toBeGreaterThan(first.gen);
+
+    // Caller for second.gen joins pendingRefresh, then must perform ONE fresh reload instead of returning null.
+    const refresh2 = ctrl.ensureEndpointForGen(second.gen);
+    releaseFirstRead();
+
+    const [ep1, ep2] = await Promise.all([refresh1, refresh2]);
+    expect(ep1?.endpoint.model).toBe("m-first");
+    expect(ep2).not.toBeNull();
+    expect(ep2!.endpoint.model).toBe("m-second");
+    expect(readCount).toBe(2);
+    (kernel as unknown as { reading: typeof origReading }).reading = origReading;
   });
 });
 
