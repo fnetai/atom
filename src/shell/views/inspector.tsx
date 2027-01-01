@@ -30,6 +30,8 @@ import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
+import type { InspectorLinksProps } from "./inspector-links";
+import inspectorLinksCss from "./inspector-links.css" with { type: "file" };
 import type { InspectorPropertiesProps } from "./inspector-properties";
 import inspectorPropertiesCss from "./inspector-properties.css" with { type: "file" };
 import vaultCss from "./vault.css" with { type: "file" };
@@ -97,6 +99,13 @@ function ownerOf(path: readonly AtomSeen[]): { isYou: boolean; name: string } | 
 const LazyInspectorProperties = lazyPart<InspectorPropertiesProps>({
   load: () => import("./inspector-properties").then(m => m.InspectorProperties),
   styles: [keyValueCss, inspectorPropertiesCss],
+  waiting: null,
+});
+
+/** Lazily loaded Relations section mounted below "More" so controls above stay still when answers arrive. */
+const LazyInspectorLinks = lazyPart<InspectorLinksProps>({
+  load: () => import("./inspector-links").then(m => m.InspectorLinks),
+  styles: [inspectorLinksCss],
   waiting: null,
 });
 
@@ -596,6 +605,7 @@ export function Inspector({
           </div>
         ) : null}
       </div>
+      {got && protectedUrn === null ? <LazyInspectorLinks atomId={shown.id} /> : null}
       {choosing ? (
         <Sheet title="Open with" cancel="Cancel" onClose={() => choose(false)}>
           <List label="Open with" inset>

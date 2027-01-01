@@ -14,9 +14,10 @@ summary: |
   `link_wake`, outgoing links, backlinks, related atoms), and the `ask` tool (rules SM1 to SM12 and
   GR1 to GR7 — **partially built**: Format 18 write-time edges, `ST8` link lines, background
   key-based waking, resumable sweep, daily round, outgoing `links`, `backlinks`, and `related`
-  endpoints + MCP `atom_backlinks`/`atom_related`, Format 19 vector storage/`VectorIndex`/
-  `vec-scan`/`embedder`/`passages`, background `VecFiller`/`VecSync`, and server `VecRuntime` are
-  built; Info sections, Settings screen, `⌘K` meaning, and `ask` remain designed, not built).
+  endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Links to"`, `"Linked from"`,
+  `"Related"`), Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`,
+  background `VecFiller`/`VecSync`, and server `VecRuntime` are built; Settings screen, `⌘K`
+  meaning, `ask`, and the pressable link in the reader remain designed, not built).
   Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
@@ -78,15 +79,16 @@ queries:
 > and the resumable sweep, one-time `(text_by, text_via)` backfill, and daily round in `d4`)
 > alongside internal `text_by`/`text_via` columns on `atom` and `bin_atom`, plus read-only outgoing
 > `links`, `backlinks`, and `related` HTTP routes and MCP `atom_backlinks`/`atom_related` tools
-> (`d5`, `GR4`, `GR5`, `GR7`). Format **19** adds derived vector storage (`atom_vec`, `vec_state`,
-> `vec_queue` and their four indexes, write-tx queue hooks, subtree delete/kept-out cleanup, and
-> `ST8` exclusion) alongside the `VectorIndex`, `vec-scan`, `embedder`, `passages`, background
-> `VecFiller` / `VecSync`, and server `VecRuntime` lifecycle (lazy native scanner with `vecScanTs`
-> fallback, interactive question path, outage backoff, `needs_consent` fail-closed local Ollama
-> `/api/show` stop with bounded 30 s Settings-open check, `vecDiskBytes`, and clean turn-off). `ask`,
-> the Settings screen (no UI to turn a model on yet), the `⌘K` "Close in meaning" box, and Info
-> sections (`d6`) remain designed, not built. Rules `SM1`–`SM12`
-> and `GR1`–`GR7` fix the promised behaviour (for both the built parts and the remaining screens/`ask`). They build on
+> (`d5`, `GR4`, `GR5`, `GR7`), plus the Inspector Info sections (`d6`). Format **19** adds derived
+> vector storage (`atom_vec`, `vec_state`, `vec_queue` and their four indexes, write-tx queue hooks,
+> subtree delete/kept-out cleanup, and `ST8` exclusion) alongside the `VectorIndex`, `vec-scan`,
+> `embedder`, `passages`, background `VecFiller` / `VecSync`, and server `VecRuntime` lifecycle
+> (lazy native scanner with `vecScanTs` fallback, interactive question path, outage backoff,
+> `needs_consent` fail-closed local Ollama `/api/show` stop with bounded 30 s Settings-open check,
+> `vecDiskBytes`, and clean turn-off). `ask`, the Settings screen (no UI to turn a model on yet),
+> the `⌘K` "Close in meaning" box, and the pressable link in the reader (`d7`) remain designed, not
+> built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised behaviour (for both the built parts
+> and the remaining screens/`ask`). They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),
 > `the-distribution.md` (`DI14`), and `who-is-asking.md` (`A27`, `A47`).
@@ -132,9 +134,12 @@ Nothing in Atom requires an embedding model:
   - Meaning brings nothing, fails, or times out after that message: `Nothing matches “<q>”.`
   - Word results already on screen: no waiting sign.
   - `unavailable` or `catching_up`: silent in the box.
-- **Links in Info (no new screen):** sections **"Links to"**, **"Linked from"**, and **"Related"**;
-  five rows shown, then **"Show all"**; empty sections omitted; no totals. `"Related"` leaves out
-  atoms that are only in the same folder.
+- **Links in Info (no new screen; built):** sections **"Links to"**, **"Linked from"**, and
+  **"Related"** sit below **"More"** so controls above stay still when answers arrive. Five rows
+  shown, then **"Show all"** / **"Show fewer"**; empty sections omitted; no totals. `"Related"`
+  uses `?beyond=true` (omitting atoms already shown in `"Links to"` or `"Linked from"`, and atoms
+  that are only in the same folder). Live updates refresh when the opened atom changes or on a live
+  reset; a link added or removed from another note appears on the next opening of Info.
 
 ## What turning it on costs (disk measured; RAM estimated)
 
