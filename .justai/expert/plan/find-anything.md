@@ -371,11 +371,32 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d7** | Pressable `[[Plan]]` note links in the sandboxed Markdown reader (blue resolved, dashed unresolved only when complete, `Create “<Name>”?` app `Sheet`, non-shifting bottom status, focus return on Cancel) | **Built** |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings › Search by meaning built) |
 | **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — works with or without a model; future door open for agents/flows to propose `queries:` |
-| **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | **Built** — only calibrated `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `off` (0 `/ask` calls via `meaningStatus`), `unavailable`/`catching_up` |
+| **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | **Built** — only calibrated `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `off` (0 `/ask` calls via `meaningStatus`), `unavailable` (no rows, no notice), `catching_up` (ready rows shown, no notice) |
 
 ## Open questions for the owner
 
-None blocking steps **a**–**g** or **d7**. One calibration check remains before fixing defaults:
-1. Run a **fresh blind question set over documents other than our own** to confirm `sure`
-   thresholds and the default recommended model (and measure how `probe_vec` cosine moves across
-   cold/warm and batch sizes).
+None blocking steps **a**–**g** or **d7**.
+
+### Short-note / short-query margin calibration (`qwen3-embedding:0.6b`)
+
+On short personal notes with 2–4 word queries, raw cosine scores sit lower than on long
+documents, so the `0.55` floor alone hid clearly top-ranked matches. Adding a caller-scoped
+relative lift (`score >= 0.35` and `score - fifth >= 0.15`, where `fifth` is the best score of
+the fifth best distinct live-verified, post-filter visible atom; `low -> middling`, never `high`)
+was measured first on the existing short/blind sets and then verified once on a fresh frozen
+blind set authored independently (40 short English notes across 8 shared subjects of 5 notes each;
+50 short 3–5 word queries: 22 EN answerable, 12 TR answerable, 11 EN unanswerable, 5 TR
+unanswerable):
+
+| Bucket | n | First right | `>= 0.55` shown | `>= 0.55` or `>= 0.35` & gap `>= 0.15` | Wrong shown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EN answerable | 22 | 22/22 | 15/22 (68%) | 22/22 (100%) | 0 → 0 |
+| TR answerable | 12 | 10/12 | 3/12 (25%) | 7/12 (58%) | 0 → 0 |
+| Absent (right doc removed) | 34 | — | 0/34 | 3/34 (8.8%, all sibling-subject notes) | — |
+| EN unanswerable | 11 | — | 0/11 | 1/11 (same-subject dough/starter) | — |
+| TR unanswerable | 5 | — | 0/5 | 1/5 (same-subject fermentation/starter) | — |
+
+One calibration check remains before fixing defaults for additional models:
+1. Run a **fresh blind question set over documents other than our own** when certifying any new
+   model's `(sure_high, sure_mid, sure_margin_floor, sure_margin_gap)` thresholds (and measure how
+   `probe_vec` cosine moves across cold/warm and batch sizes).

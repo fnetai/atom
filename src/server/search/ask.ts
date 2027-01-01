@@ -245,6 +245,7 @@ interface CombinedCandidate {
   fromWords: boolean;
   fromMeaning: boolean;
   isQuestionMatch: boolean;
+  marginScore: number | null;
 }
 
 /** True when `atomName` (without trailing file extension, folded) stands as whole words in `questionTokens`. */
@@ -692,6 +693,7 @@ export async function runAsk(
         fromWords: true,
         fromMeaning: false,
         isQuestionMatch: false,
+        marginScore: null,
       });
     };
     for (const h of wordRes.hits) addWordHit(h);
@@ -721,6 +723,7 @@ export async function runAsk(
       let bytesLeft = searchBounds.rankBytesMost;
       const atomCutCache = new Map<Id, Map<string, CutDocumentResult | null>>();
       const meaningPerAtom = new Map<Id, number>();
+      const bestMeaningScoreByAtom = new Map<Id, number>();
       const countedMeaningKeys = new Set<string>();
       let verifiedMeaningEligible = 0;
 
@@ -851,6 +854,12 @@ export async function runAsk(
 
           const k = passageKey(pm.id, chosenPassage.startU16, chosenPassage.endU16);
           const existing = candidates.get(k);
+          if (!usedOpeningFallback) {
+            const prevAtomScore = bestMeaningScoreByAtom.get(pm.id);
+            if (prevAtomScore === undefined || finalScore > prevAtomScore) {
+              bestMeaningScoreByAtom.set(pm.id, finalScore);
+            }
+          }
           if (existing !== undefined) {
             existing.fromMeaning = true;
             existing.hasLiveVec = true;
@@ -861,6 +870,10 @@ export async function runAsk(
                 ? "question"
                 : "meaning";
             existing.isQuestionMatch = existing.isQuestionMatch && isQuestionMatch;
+            if (!usedOpeningFallback) {
+              existing.marginScore =
+                existing.marginScore === null ? finalScore : Math.max(existing.marginScore, finalScore);
+            }
             existing.sure = maxSure(existing.sure, mSure);
           } else {
             candidates.set(k, {
@@ -886,6 +899,7 @@ export async function runAsk(
               fromWords: false,
               fromMeaning: true,
               isQuestionMatch,
+              marginScore: usedOpeningFallback ? null : finalScore,
             });
           }
 
@@ -901,6 +915,33 @@ export async function runAsk(
               }
             }
           }
+        }
+      }
+
+      // SM3: lift short-note / short-query verified meaning hits from `low` to `middling` when
+      // the model carries a measured margin pair and this caller saw at least 2 distinct atoms.
+      if (
+        emb.calibrated &&
+        emb.sureMarginFloor !== null &&
+        emb.sureMarginGap !== null &&
+        bestMeaningScoreByAtom.size >= 2
+      ) {
+        const topAtomScores = [...bestMeaningScoreByAtom.values()].sort((a, b) => b - a);
+        const fifthAtomScore = topAtomScores[Math.min(4, topAtomScores.length - 1)]!;
+        for (const c of candidates.values()) {
+          if (!c.fromMeaning || c.marginScore === null || c.sure !== "low") continue;
+          const lifted = classifySure(
+            c.marginScore,
+            {
+              calibrated: emb.calibrated,
+              sureHigh: emb.sureHigh,
+              sureMid: emb.sureMid,
+              sureMarginFloor: emb.sureMarginFloor,
+              sureMarginGap: emb.sureMarginGap,
+            },
+            fifthAtomScore,
+          );
+          if (lifted === "middling") c.sure = "middling";
         }
       }
     }

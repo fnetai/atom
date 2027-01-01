@@ -71,7 +71,14 @@ function vecForEmbed(text: string): number[] {
   return normVec([0, 0, 0, 0, 0.5, 0.5, 0.5, 0.5]);
 }
 
-function makeModel(opts: { calibrated?: boolean; sureHigh?: number | null; sureMid?: number | null; modelId?: string } = {}): VecModelState {
+function makeModel(opts: {
+  calibrated?: boolean;
+  sureHigh?: number | null;
+  sureMid?: number | null;
+  sureMarginFloor?: number | null;
+  sureMarginGap?: number | null;
+  modelId?: string;
+} = {}): VecModelState {
   const calibrated = opts.calibrated ?? true;
   return {
     model_id: opts.modelId ?? "fake-embed",
@@ -82,6 +89,8 @@ function makeModel(opts: { calibrated?: boolean; sureHigh?: number | null; sureM
     probe_vec: vecForEmbed(PROBE_SENTENCE),
     sure_high: calibrated ? (opts.sureHigh ?? 0.85) : null,
     sure_mid: calibrated ? (opts.sureMid ?? 0.60) : null,
+    ...(opts.sureMarginFloor !== undefined ? { sure_margin_floor: opts.sureMarginFloor } : {}),
+    ...(opts.sureMarginGap !== undefined ? { sure_margin_gap: opts.sureMarginGap } : {}),
     calibrated,
   };
 }
@@ -1424,6 +1433,152 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     const userdirs = (await kernel.byUrn("userdirs"))!;
     await createNoteType(kernel, rootId);
     await runCoreAskParitySuite(kernel, rootId, userdirs.id, dir);
+  });
+
+  test("SM3 margin lift: multiple good notes rise, same-atom passages use 1 slot, <5 uses last, 1 atom no lift, hidden/filtered never leak, upgrade inherits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-ask-margin-"));
+    const dbFile = join(dir, "store.sqlite");
+    const ollama = await createFakeOllama();
+    const kernel = await Kernel.open(dbFile, { unindexed: SECRET_FOLDERS });
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "qwen3-embedding:0.6b", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const vec = openVecRuntime({
+      kernel,
+      log: silentLog,
+      dataDirPath: dir,
+      endpoint: () => endpoint,
+      outageAskCooldownMs: 0,
+      filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+    });
+    cleanups.push(async () => {
+      await vec.stop();
+      await kernel.close();
+      await ollama.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    await loadSeedFresh(kernel, SEED, silentLog);
+    const rootId = (await kernel.byUrn("user/root"))!.id;
+    const rbacId = (await kernel.byUrn("rbac"))!.id;
+    const rolesId = (await kernel.byUrn("roles"))!.id;
+    const usersId = (await kernel.byUrn("users"))!.id;
+    const userdirs = (await kernel.byUrn("userdirs"))!;
+    const readerRole = await kernel.create({ parent_id: rolesId, doc: { name: "margin-reader-role", type: "atom.role" } }, rootId);
+    for (const perm of ["atom.get", "atom.list"]) {
+      await kernel.create(
+        { parent_id: readerRole.id, doc: { name: (await kernel.byUrn(`permission/${perm}`))!.id, type: "atom.role.permission" } },
+        rootId,
+      );
+    }
+    const readerUser = await kernel.create({ parent_id: usersId, doc: { name: "margin-reader", type: "atom.user" } }, rootId);
+    const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
+
+    // Upgrade case: store['vec_model'] lacks sure_margin_floor/sure_margin_gap (undefined) for qwen3-embedding:0.6b -> inherits 0.35 / 0.15.
+    const model = makeModel({ modelId: "qwen3-embedding:0.6b", calibrated: true, sureHigh: 0.60, sureMid: 0.55 });
+    const { gen } = await kernel.vecSetModel(model);
+    vec.notifyModelChanged(model);
+
+    const openFolder = await kernel.create({ parent_id: userdirs.id, doc: { name: "OpenMargin", type: "atom.folder" } }, rootId);
+    const closedFolder = await kernel.create({ parent_id: userdirs.id, doc: { name: "ClosedMargin", type: "atom.folder" } }, rootId);
+    const soloFolder = await kernel.create({ parent_id: userdirs.id, doc: { name: "SoloMargin", type: "atom.folder" } }, rootId);
+    const soloRbac = await kernel.create({ parent_id: rbacId, doc: { name: soloFolder.id, type: "atom.rbac" } }, rootId);
+    await kernelAddUser(kernel, soloRbac.id, readerUser.id, readerRole.id, rootId);
+    const readerAsker: Asker = {
+      user: readerUser.id,
+      how: "token",
+      scope: { token: "margin-tok", permissions: ["atom.get", "atom.list"], atoms: [soloFolder.id] },
+    };
+
+    const cosVec = (c: number) => [c, Math.sqrt(Math.max(0, 1 - c * c)), 0, 0, 0, 0, 0, 0];
+
+    // 1. Multiple good notes (0.48, 0.44, 0.40) + 4th (0.30) + 5th (0.20); two passages on note1 occupy ONE slot in fifth.
+    const p1a = "Alpha first paragraph about garden compost.";
+    const p1b = "Alpha second paragraph about mulch layers.";
+    const n1 = await kernel.create({ parent_id: openFolder.id, doc: { name: "GardenA.md", type: "atom.file.markdown", text: `${p1a}\n\n${p1b}` } }, rootId);
+    const n2 = await kernel.create({ parent_id: openFolder.id, doc: { name: "GardenB.md", type: "atom.file.markdown", text: "Beta paragraph about soil moisture." } }, rootId);
+    const n3 = await kernel.create({ parent_id: openFolder.id, doc: { name: "GardenC.md", type: "atom.file.markdown", text: "Gamma paragraph about raised beds." } }, rootId);
+    const n4 = await kernel.create({ parent_id: openFolder.id, doc: { name: "GardenD.md", type: "atom.file.markdown", text: "Delta paragraph about patio chairs." } }, rootId);
+    const n5 = await kernel.create({ parent_id: openFolder.id, doc: { name: "GardenE.md", type: "atom.file.markdown", text: "Epsilon paragraph about window blinds." } }, rootId);
+    await seedExactAtomVec(kernel, n1.id, gen, `${p1a}\n\n${p1b}`, { vecOfPassage: (_h, _b, i) => (i === 0 ? cosVec(0.48) : cosVec(0.44)) });
+    await seedExactAtomVec(kernel, n2.id, gen, "Beta paragraph about soil moisture.", { vecOfPassage: () => cosVec(0.44) });
+    await seedExactAtomVec(kernel, n3.id, gen, "Gamma paragraph about raised beds.", { vecOfPassage: () => cosVec(0.40) });
+    await seedExactAtomVec(kernel, n4.id, gen, "Delta paragraph about patio chairs.", { vecOfPassage: () => cosVec(0.30) });
+    await seedExactAtomVec(kernel, n5.id, gen, "Epsilon paragraph about window blinds.", { vecOfPassage: () => cosVec(0.20) });
+
+    const res1 = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 10, under: openFolder.id, excludeSignIn: true });
+    const byName = new Map(res1.passages.map(p => [p.name, p]));
+    expect(byName.get("GardenA.md")?.sure).toBe("middling"); // 0.48 - 0.20 = 0.28 >= 0.15
+    expect(byName.get("GardenB.md")?.sure).toBe("middling"); // 0.44 - 0.20 = 0.24 >= 0.15
+    expect(byName.get("GardenC.md")?.sure).toBe("middling"); // 0.40 - 0.20 = 0.20 >= 0.15
+    expect(byName.get("GardenD.md")?.sure).toBe("low"); // 0.30 < 0.35 floor
+    expect(byName.get("GardenE.md")?.sure).toBe("low");
+    expect(res1.passages.every(p => p.sure !== "high")).toBe(true); // never lifts to high
+    expect(res1.nothing_sure).toBe(false);
+
+    // 2. Hidden-atom non-leakage (no `under`!): reader sees ONLY Solo.md (0.46) while 4 hidden notes sit at 0.20 in closedFolder.
+    //    If hidden notes leaked into `fifth`, Solo.md would falsely lift to middling.
+    const solo = await kernel.create({ parent_id: soloFolder.id, doc: { name: "Solo.md", type: "atom.file.markdown", text: "Single visible note." } }, rootId);
+    await seedExactAtomVec(kernel, solo.id, gen, "Single visible note.", { vecOfPassage: () => cosVec(0.46) });
+    for (let i = 0; i < 4; i++) {
+      const h = await kernel.create({ parent_id: closedFolder.id, doc: { name: `Hidden${i}.md`, type: "atom.file.markdown", text: `Hidden decoy ${i}.` } }, rootId);
+      await seedExactAtomVec(kernel, h.id, gen, `Hidden decoy ${i}.`, { vecOfPassage: () => cosVec(0.20) });
+    }
+    const readerSoloRes = await runAsk(kernel, vec, readerAsker, { question: "target_q zephyr", limit: 5, excludeSignIn: true });
+    expect(readerSoloRes.passages.length).toBe(1);
+    expect(readerSoloRes.passages[0]?.name).toBe("Solo.md");
+    expect(readerSoloRes.passages[0]?.sure).toBe("low");
+    expect(readerSoloRes.nothing_sure).toBe(true);
+
+    // 3. 2 visible atoms (0.46 and 0.25) -> last seen (0.25) used as fifth -> 0.46 lifts to middling.
+    //    Post-filter check: filtering out PairB.txt via `type: "atom.file.markdown"` drops PairA back to `low` (1 visible atom left).
+    const pairFolder = await kernel.create({ parent_id: userdirs.id, doc: { name: "PairMargin", type: "atom.folder" } }, rootId);
+    const pairA = await kernel.create({ parent_id: pairFolder.id, doc: { name: "PairA.md", type: "atom.file.markdown", text: "Strong short note." } }, rootId);
+    const pairB = await kernel.create({ parent_id: pairFolder.id, doc: { name: "PairB.txt", type: "atom.file.text", text: "Unrelated short note." } }, rootId);
+    await seedExactAtomVec(kernel, pairA.id, gen, "Strong short note.", { vecOfPassage: () => cosVec(0.46) });
+    await seedExactAtomVec(kernel, pairB.id, gen, "Unrelated short note.", { vecOfPassage: () => cosVec(0.25) });
+    const pairRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
+    expect(pairRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("middling");
+    expect(pairRes.passages.find(p => p.name === "PairB.txt")?.sure).toBe("low");
+
+    const filteredRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, type: "atom.file.markdown", excludeSignIn: true });
+    expect(filteredRes.passages.length).toBe(1);
+    expect(filteredRes.passages[0]?.sure).toBe("low");
+
+    // 4. Explicit null margin pair disables lift even for qwen3-embedding:0.6b.
+    const noMarginModel = makeModel({
+      modelId: "qwen3-embedding:0.6b",
+      calibrated: true,
+      sureHigh: 0.60,
+      sureMid: 0.55,
+      sureMarginFloor: null,
+      sureMarginGap: null,
+    });
+    const { gen: gen2 } = await kernel.vecSetModel(noMarginModel);
+    vec.notifyModelChanged(noMarginModel);
+    const pair2TextA = "Strong short note second.";
+    const pair2TextB = "Unrelated short note second.";
+    await kernel.update(pairA.id, { doc: { name: "PairA.md", type: "atom.file.markdown", text: pair2TextA } }, rootId);
+    await kernel.update(pairB.id, { doc: { name: "PairB.txt", type: "atom.file.text", text: pair2TextB } }, rootId);
+    await seedExactAtomVec(kernel, pairA.id, gen2, pair2TextA, { vecOfPassage: () => cosVec(0.46) });
+    await seedExactAtomVec(kernel, pairB.id, gen2, pair2TextB, { vecOfPassage: () => cosVec(0.25) });
+    const noLiftRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
+    expect(noLiftRes.passages.length).toBe(2);
+    expect(noLiftRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("low");
+
+    // 5. Uncalibrated model never lifts.
+    const uncal = makeModel({ modelId: "qwen3-embedding:0.6b", calibrated: false });
+    const { gen: gen3 } = await kernel.vecSetModel(uncal);
+    vec.notifyModelChanged(uncal);
+    const pair3TextA = "Strong short note third.";
+    const pair3TextB = "Unrelated short note third.";
+    await kernel.update(pairA.id, { doc: { name: "PairA.md", type: "atom.file.markdown", text: pair3TextA } }, rootId);
+    await kernel.update(pairB.id, { doc: { name: "PairB.txt", type: "atom.file.text", text: pair3TextB } }, rootId);
+    await seedExactAtomVec(kernel, pairA.id, gen3, pair3TextA, { vecOfPassage: () => cosVec(0.46) });
+    await seedExactAtomVec(kernel, pairB.id, gen3, pair3TextB, { vecOfPassage: () => cosVec(0.25) });
+    const uncalRes = await runAsk(kernel, vec, rootAsker, { question: "target_q zephyr", limit: 5, under: pairFolder.id, excludeSignIn: true });
+    expect(uncalRes.passages.length).toBe(2);
+    expect(uncalRes.passages.find(p => p.name === "PairA.md")?.sure).toBe("low");
   });
 });
 

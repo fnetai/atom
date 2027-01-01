@@ -97,6 +97,8 @@ export type VecEmbedQuestionResult =
       readonly calibrated: boolean;
       readonly sureHigh: number | null;
       readonly sureMid: number | null;
+      readonly sureMarginFloor: number | null;
+      readonly sureMarginGap: number | null;
       readonly qVec: { readonly values: Int8Array; readonly scale: number };
       readonly vectorScan: VecBackendName;
     }
@@ -128,6 +130,8 @@ export type VecMeaningSearchResult =
       readonly calibrated: boolean;
       readonly sureHigh: number | null;
       readonly sureMid: number | null;
+      readonly sureMarginFloor: number | null;
+      readonly sureMarginGap: number | null;
       readonly hits: readonly VectorHit[];
       readonly vectorScan: VecBackendName;
     }
@@ -932,6 +936,15 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
 
         // Question succeeded — clear any stale failure cooldown.
         lastQuestionFailAtMs = -Infinity;
+        const marginFallback = meta.model.calibrated ? resolveModelSpec(meta.model.model_id) : null;
+        const sureMarginFloor =
+          meta.model.sure_margin_floor !== undefined
+            ? meta.model.sure_margin_floor
+            : (marginFallback?.sureMarginFloor ?? null);
+        const sureMarginGap =
+          meta.model.sure_margin_gap !== undefined
+            ? meta.model.sure_margin_gap
+            : (marginFallback?.sureMarginGap ?? null);
 
         return {
           ok: true,
@@ -940,6 +953,8 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
           calibrated: meta.model.calibrated,
           sureHigh: meta.model.sure_high,
           sureMid: meta.model.sure_mid,
+          sureMarginFloor,
+          sureMarginGap,
           qVec: quantizeInt8(embedRes.vectors[0]!),
           vectorScan: activeScannerInfo?.backend ?? "TypeScript",
         };
@@ -1006,6 +1021,8 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         calibrated: emb.calibrated,
         sureHigh: emb.sureHigh,
         sureMid: emb.sureMid,
+        sureMarginFloor: emb.sureMarginFloor,
+        sureMarginGap: emb.sureMarginGap,
         hits: scanRes.hits,
         vectorScan: emb.vectorScan,
       };

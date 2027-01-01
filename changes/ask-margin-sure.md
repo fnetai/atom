@@ -1,0 +1,1 @@
+- `ask` and **Close in meaning** recognize strong matches on short notes with short queries when the calibrated model's score is at least `0.35` and leads the fifth distinct visible atom by at least `0.15`, lifting them to `middling` without affecting permissions or high-certainty thresholds.

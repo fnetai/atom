@@ -139,10 +139,12 @@ describe("vec/calibration (SM3)", () => {
       expect(known.levels.calibrated).toBe(true);
       expect(known.levels.sureHigh).toBe(0.6);
       expect(known.levels.sureMid).toBe(0.55);
+      expect(known.levels.sureMarginFloor).toBe(0.35);
+      expect(known.levels.sureMarginGap).toBe(0.15);
     }
     expect(receivedInputs.length).toBe(0);
 
-    // Unknown nomic family model inherits query/doc prefixes and calibrates cleanly.
+    // Unknown nomic family model inherits query/doc prefixes and calibrates cleanly without margin lift.
     const measured = await calibrateEndpointModel(endpoint, "nomic-embed-custom:latest");
     expect(measured.ok).toBe(true);
     if (measured.ok) {
@@ -150,6 +152,8 @@ describe("vec/calibration (SM3)", () => {
       expect(measured.levels.calibrated).toBe(true);
       expect(measured.levels.sureHigh).toBeCloseTo(1, 5);
       expect(measured.levels.sureMid).toBeCloseTo(0.85, 5);
+      expect(measured.levels.sureMarginFloor).toBeNull();
+      expect(measured.levels.sureMarginGap).toBeNull();
     }
     expect(receivedInputs.length).toBe(2);
     expect(receivedInputs[0]![0]!.startsWith("search_query: ")).toBe(true);
