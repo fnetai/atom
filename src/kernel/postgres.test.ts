@@ -3792,7 +3792,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const checkUp = new SQL(parsePostgresUrl(upUrl));
         try {
           const [fmt] = await checkUp<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
-          expect(fmt?.value).toBe("18");
+          expect(fmt?.value).toBe(String(FORMAT));
           const idxs = (
             await checkUp<{ indexname: string }[]>`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`
           ).map(r => r.indexname);
