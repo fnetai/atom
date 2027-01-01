@@ -8,7 +8,7 @@ import type { KernelReader, Place } from "../../kernel/kernel";
 import { LINK_KEY_MAX_BYTES } from "../../kernel/links";
 import { SEPARATOR } from "../../kernel/rules";
 import { namedBy, stoppedAt } from "../agents/kept";
-import { recordAsker, within, type Asker } from "../asker";
+import { within, type Asker } from "../asker";
 import { out } from "../atoms";
 import { refuseUpdate } from "../mcp/bans";
 
@@ -102,7 +102,7 @@ export async function loadLiveAuthors(
     const authorKey = `${p.textBy}\0${p.textVia ?? ""}`;
     if (askerByAuthor.has(authorKey)) continue;
     if (p.textVia === null) {
-      askerByAuthor.set(authorKey, recordAsker({ user: p.textBy, how: "session" }));
+      askerByAuthor.set(authorKey, Object.freeze<Asker>({ user: p.textBy, how: "session" }));
       continue;
     }
     const ag = agentById.get(p.textVia);
@@ -121,7 +121,7 @@ export async function loadLiveAuthors(
     const named = namedBy(ag);
     askerByAuthor.set(
       authorKey,
-      recordAsker({
+      Object.freeze<Asker>({
         user: p.textBy,
         how: "token",
         scope: { token: "", permissions: named.permissions, atoms: named.atoms },
