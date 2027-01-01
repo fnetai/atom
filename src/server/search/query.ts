@@ -1,5 +1,5 @@
 // SM1 to SM13, GR6, SR11, SR12, SR14, SR15, SR16, W11, W14, AG2, AG3, MC8:
-// `POST /api/v1/query` and MCP `ask` shared execution.
+// `POST /api/v1/query` and MCP `query` shared execution.
 //
 // Two-phase design (SM6):
 // 1. Embed the question (and run `VecSync` catch-up) strictly OUTSIDE any DB snapshot/lock.
@@ -40,7 +40,7 @@ import type { VecMeaningState, VecRuntime } from "../vec/runtime";
 import { searchPrincipalOf, SearchRate, searching, validateFolderTarget } from "./find";
 import { searchAlso } from "./predicate";
 
-/** SM2a: default and maximum passages returned by HTTP/MCP `ask`. */
+/** SM2a: default and maximum passages returned by HTTP/MCP `query`. */
 export const QUERY_HTTP_LIMIT_DEFAULT = 5;
 export const QUERY_HTTP_LIMIT_MAX = 10;
 
@@ -55,7 +55,7 @@ const ASK_SIBLINGS_INSPECT_MAX = 20;
 /** SM8a: bounded caller-scoped dirty-queue probe limit. */
 const CATCHING_UP_PROBE_LIMIT = 65;
 
-export type QueryFoundBy = "words" | "meaning" | "both" | "question";
+export type QueryFoundBy = "words" | "meaning" | "both" | "queries";
 export type QueryRelatedWhy = "links to" | "linked from" | "references" | "referenced by" | "in the same folder";
 
 export interface QueryRelatedItem {
@@ -929,7 +929,7 @@ export async function runQuery(
             existing.found_by = existing.fromWords
               ? "both"
               : existing.isQuestionMatch && isQuestionMatch
-                ? "question"
+                ? "queries"
                 : "meaning";
             existing.isQuestionMatch = existing.isQuestionMatch && isQuestionMatch;
             if (!usedOpeningFallback && bodyScoreForMargin !== null) {
@@ -952,7 +952,7 @@ export async function runQuery(
               rankScore,
               bm25: 0,
               sure: mSure,
-              found_by: isQuestionMatch ? "question" : "meaning",
+              found_by: isQuestionMatch ? "queries" : "meaning",
               nameEqualsQuery: false,
               nameHoldsAllWords: false,
               allWordsInPassage: false,

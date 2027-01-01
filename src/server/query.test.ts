@@ -1,5 +1,5 @@
 // SM1 to SM13, GR6, SR14, SR15, SR16, MC8, MC9, W11: end-to-end tests for `POST /api/v1/query`,
-// MCP `ask`, certainty-first combining, caller-scoped `catching_up`, `SM4` `queries:`, `SM6`/`SM10`
+// MCP `query`, certainty-first combining, caller-scoped `catching_up`, `SM4` `queries:`, `SM6`/`SM10`
 // live verification, `GR6` `related`, auth/bans/rate-limits/framing, and SQLite/PostgreSQL parity.
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -528,7 +528,7 @@ async function runCoreAskParitySuite(
   expect(qHit).toBeDefined();
   expect(qHit!.names.length).toBe(qHit!.path.length);
   expect(qHit!.names.slice(-2)).toEqual(["ParityAsk", "Failover Guide"]);
-  expect(qHit!.found_by).toBe("question");
+  expect(qHit!.found_by).toBe("queries");
   expect(qHit!.heading).toBe("Second");
   expect(qHit!.text).not.toContain("secret frontmatter trigger");
   expect(["low", "middling"]).toContain(qHit!.sure);
@@ -959,13 +959,13 @@ describe("POST /api/v1/query and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
     expect(hitP.sure).toBe("high");
 
     const hitFallback = res.body.passages.find((p: any) => p.id === nNoP.id);
-    expect(hitFallback.found_by).toBe("question");
+    expect(hitFallback.found_by).toBe("queries");
     expect(hitFallback.heading).toBe("Opening");
     expect(hitFallback.sure).toBe("low");
     expect(hitFallback.text).not.toContain("hidden query phrase");
 
     // Wide-road case where ONLY the `kind = 'question'` slot made top-K:
-    // returns highest-scoring live passage, `found_by: "question"`, capped at `"middling"` even if passage score >= sureHigh.
+    // returns highest-scoring live passage, `found_by: "queries"`, capped at `"middling"` even if passage score >= sureHigh.
     const qRow = (await app.kernel.vecReadAtomRows([nWithP.id], gen)).get(nWithP.id)!.find(r => r.kind === "question")!;
     const qState = (await app.kernel.vecStateByAtomIds([nWithP.id])).get(nWithP.id)!;
     const qOnlyVec: VecRuntime = {
@@ -989,7 +989,7 @@ describe("POST /api/v1/query and MCP ask (SM1 to SM13, GR6, MC8, MC9)", () => {
       excludeSignIn: true,
     });
     const qOnlyHit = qOnlyOut.passages.find(p => p.id === nWithP.id)!;
-    expect(qOnlyHit.found_by).toBe("question");
+    expect(qOnlyHit.found_by).toBe("queries");
     expect(qOnlyHit.heading).toBe("Answer");
     expect(qOnlyHit.sure).toBe("middling");
     expect(qOnlyHit.text).not.toContain("hidden query phrase");

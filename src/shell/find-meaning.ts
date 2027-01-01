@@ -2,7 +2,7 @@
 // No DOM, Preact, or storage imports so unit tests can import directly.
 
 export type MeaningSure = "high" | "middling" | "low";
-export type MeaningFoundBy = "words" | "meaning" | "both" | "question";
+export type MeaningFoundBy = "words" | "meaning" | "both" | "queries";
 export type MeaningState = "on" | "off" | "catching_up" | "unavailable";
 
 export interface QueryPassageHit {
@@ -46,7 +46,7 @@ export function meaningAnnouncement(count: number): string {
 /**
  * Filter a `query` answer down to at most 5 unique atoms for "Close in meaning":
  * - Hidden (empty) when `meaning` is `"off"` or `"unavailable"`.
- * - `"on"` and `"catching_up"` keep only `high`/`middling` hits returned by meaning/both/question
+ * - `"on"` and `"catching_up"` keep only `high`/`middling` hits returned by meaning/both/queries
  *   (never `words`-only hits, never `low` hits).
  * - Atoms already listed above by word search are excluded.
  * - At most one row per atom (first qualifying passage in `query` order).
@@ -65,7 +65,7 @@ export function pickMeaningHits(
     if (picked.length >= maxRows) break;
     if (!hit || typeof hit.id !== "string" || seen.has(hit.id)) continue;
     if (hit.sure !== "high" && hit.sure !== "middling") continue;
-    if (hit.found_by !== "meaning" && hit.found_by !== "both" && hit.found_by !== "question") continue;
+    if (hit.found_by !== "meaning" && hit.found_by !== "both" && hit.found_by !== "queries") continue;
     seen.add(hit.id);
     picked.push(hit);
   }
