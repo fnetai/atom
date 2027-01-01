@@ -115,6 +115,18 @@ export interface StartSettings {
   workloadIdentity: { tokenUrl: string; tokenHeader: ParsedTokenHeader | null } | null;
   /** CL11, CL16: isolated `avioos runner` endpoint and 32-byte shared secret when `AVIOOS_FLOW_RUNNER` is set; null otherwise. */
   flowRunner: { url: string; secret: Buffer } | null;
+  /** SM11, A47: optional embedding model locked by start settings (no HTTP request may change or disable it). */
+  meaning: MeaningStartSetting | null;
+  /** SM10, A47: optional RAM cap override in bytes for `VectorIndex` (`AVIOOS_MEANING_RAM_MB`). */
+  meaningRamBytes: number | null;
+}
+
+export interface MeaningStartSetting {
+  readonly protocol: "ollama" | "openai";
+  readonly url: string;
+  readonly model: string;
+  readonly apiKey: string | null;
+  readonly allowRemoteHttps: boolean;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -183,6 +195,12 @@ const IN_FILE = [
   "s3_credentials_file",
   "flow_runner",
   "runner_secret_file",
+  "meaning_protocol",
+  "meaning_url",
+  "meaning_model",
+  "meaning_api_key_file",
+  "meaning_allow_remote_https",
+  "meaning_ram_mb",
 ] as const;
 type InFile = (typeof IN_FILE)[number];
 
@@ -227,6 +245,12 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   s3_credentials_file: "AVIOOS_S3_CREDENTIALS_FILE",
   flow_runner: "AVIOOS_FLOW_RUNNER",
   runner_secret_file: "AVIOOS_RUNNER_SECRET_FILE",
+  meaning_protocol: "AVIOOS_MEANING_PROTOCOL",
+  meaning_url: "AVIOOS_MEANING_URL",
+  meaning_model: "AVIOOS_MEANING_MODEL",
+  meaning_api_key_file: "AVIOOS_MEANING_API_KEY_FILE",
+  meaning_allow_remote_https: "AVIOOS_MEANING_ALLOW_REMOTE_HTTPS",
+  meaning_ram_mb: "AVIOOS_MEANING_RAM_MB",
 };
 
 /**
@@ -286,6 +310,8 @@ export function readSettings(env: Environment = process.env, options: { platform
   delete env.AVIOOS_S3_SECRET_ACCESS_KEY;
   const rawEnvRunnerSecret = env.AVIOOS_RUNNER_SECRET;
   delete env.AVIOOS_RUNNER_SECRET;
+  const rawEnvMeaningApiKey = env.AVIOOS_MEANING_API_KEY;
+  delete env.AVIOOS_MEANING_API_KEY;
 
   // DI2: refuse any old ATOM_ start setting by name alone, never its value.
   const oldFound: string[] = [];
@@ -312,6 +338,9 @@ export function readSettings(env: Environment = process.env, options: { platform
   }
   if (!keyInEnvironment && rawEnvRunnerSecret !== undefined && rawEnvRunnerSecret !== "") {
     throw invalid("AVIOOS_RUNNER_SECRET", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no; use runner_secret_file (AVIOOS_RUNNER_SECRET_FILE)");
+  }
+  if (!keyInEnvironment && rawEnvMeaningApiKey !== undefined && rawEnvMeaningApiKey !== "") {
+    throw invalid("AVIOOS_MEANING_API_KEY", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no; use meaning_api_key_file (AVIOOS_MEANING_API_KEY_FILE)");
   }
 
   // A47, CL16: raw credentials are never accepted in AVIOOS_SETTINGS JSON (even if overridden by env/store_file).
@@ -509,6 +538,65 @@ export function readSettings(env: Environment = process.env, options: { platform
     flowRunner = { url: runnerUrl, secret: runnerSecret };
   }
 
+  // SM10, SM11, A47: optional embedding model and RAM cap override (locked from HTTP changes when set).
+  const meaningProtoSaid = said("meaning_protocol");
+  const meaningUrlSaid = said("meaning_url");
+  const meaningModelSaid = said("meaning_model");
+  const meaningKeyFileSaid = said("meaning_api_key_file");
+  const meaningAllowRemote = yesOrNo(said("meaning_allow_remote_https") ?? false, "meaning_allow_remote_https");
+  const meaningRamMbSaid = said("meaning_ram_mb");
+  const meaningRamBytes =
+    meaningRamMbSaid === undefined ? null : whole(meaningRamMbSaid, "meaning_ram_mb", 64, 64, 8_192) * MIB;
+  let meaning: MeaningStartSetting | null = null;
+  if (meaningProtoSaid !== undefined || meaningUrlSaid !== undefined || meaningModelSaid !== undefined) {
+    if (meaningProtoSaid !== "ollama" && meaningProtoSaid !== "openai") {
+      throw invalid("meaning_protocol", "must be ollama or openai when meaning settings are set");
+    }
+    if (typeof meaningUrlSaid !== "string" || meaningUrlSaid.trim() === "") {
+      throw invalid("meaning_url", "is required when meaning settings are set");
+    }
+    if (typeof meaningModelSaid !== "string" || meaningModelSaid.trim() === "") {
+      throw invalid("meaning_model", "is required when meaning settings are set");
+    }
+    let parsedMeaningUrl: URL;
+    try {
+      parsedMeaningUrl = new URL(meaningUrlSaid.trim());
+    } catch {
+      throw invalid("meaning_url", "is not a valid URL");
+    }
+    if (parsedMeaningUrl.protocol !== "http:" && parsedMeaningUrl.protocol !== "https:" && parsedMeaningUrl.protocol !== "unix:") {
+      throw invalid("meaning_url", "must use http:, https:, or unix:");
+    }
+    if (parsedMeaningUrl.username !== "" || parsedMeaningUrl.password !== "") {
+      throw invalid("meaning_url", "must not contain userinfo credentials");
+    }
+    if (parsedMeaningUrl.protocol === "https:" && !meaningAllowRemote) {
+      throw invalid("meaning_allow_remote_https", "must be yes when meaning_url uses https:");
+    }
+    let meaningApiKey: string | null = null;
+    if (meaningKeyFileSaid !== undefined) {
+      const kp = readPath(meaningKeyFileSaid, "meaning_api_key_file");
+      const rawKey = readSecretFile(kp, "meaning_api_key_file").trim();
+      if (rawKey === "" || /[\u0000-\u001f\u007f]/.test(rawKey)) {
+        throw invalid("meaning_api_key_file", "must contain a valid single-line key");
+      }
+      meaningApiKey = rawKey;
+    } else if (rawEnvMeaningApiKey !== undefined && rawEnvMeaningApiKey.trim() !== "") {
+      const rawKey = rawEnvMeaningApiKey.trim();
+      if (/[\u0000-\u001f\u007f]/.test(rawKey)) {
+        throw invalid("AVIOOS_MEANING_API_KEY", "must contain a valid single-line key");
+      }
+      meaningApiKey = rawKey;
+    }
+    meaning = {
+      protocol: meaningProtoSaid,
+      url: meaningUrlSaid.trim().replace(/\/+$/, ""),
+      model: meaningModelSaid.trim(),
+      apiKey: meaningApiKey,
+      allowRemoteHttps: meaningAllowRemote,
+    };
+  }
+
   return {
     store,
     port,
@@ -549,6 +637,8 @@ export function readSettings(env: Environment = process.env, options: { platform
     s3,
     workloadIdentity,
     flowRunner,
+    meaning,
+    meaningRamBytes,
   };
 }
 

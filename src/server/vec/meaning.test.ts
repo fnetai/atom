@@ -1,0 +1,691 @@
+// SM3, SM9, SM10, SM11, SM12, A27, A45, A47, W2, W9, W11, W13:
+// Comprehensive server tests for Settings › Search by meaning (`/api/v1/system/meaning*`).
+
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { exportStore, importStore } from "../../cli/export";
+import { Kernel } from "../../kernel/kernel";
+import { SECRET_FOLDERS } from "../atoms";
+import { fingerprintOf } from "../key";
+import { SIGN_IN_SETTINGS_URN } from "../mcp/bans";
+import { digestOf, guardOf } from "../secrets";
+import { start, type Started } from "../start";
+import { hashOf, keepPassword } from "../store/passwords";
+import { makeSession } from "../store/sessions";
+import { makeToken } from "../store/tokens";
+import { testSettings } from "../testing/settings";
+import { MEANING_KEY_PREFIX } from "./meaning";
+
+const tmpDirs: string[] = [];
+const cleanups: Array<() => void | Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    await fn();
+  }
+});
+
+afterAll(() => {
+  for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+});
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+function makeVec(dim: number, seed: number): number[] {
+  const out = new Array<number>(dim).fill(0);
+  out[seed % dim] = 1;
+  if (seed >= dim) {
+    out[(seed * 7) % dim] = 0.7;
+    out[(seed * 3 + 1) % dim] = 0.7;
+  }
+  const norm = Math.hypot(...out) || 1;
+  return out.map(v => v / norm);
+}
+
+interface FakeServer {
+  url: string;
+  models: Array<{ name: string; size?: number }>;
+  status: number;
+  tagsStatus: number;
+  showStatus: number;
+  remoteHost: string | null | undefined;
+  remoteModel: string | null | undefined;
+  redirectTo: string | null;
+  separatedCalibration: boolean;
+  embedDelayMs: number;
+  embedCalls: number;
+  showCalls: number;
+  tagsCalls: number;
+  lastAuth: string | null;
+  lastErrorBody: string;
+  close(): void;
+}
+
+function createFakeEmbedServer(dim = 8): FakeServer {
+  const state: FakeServer = {
+    url: "",
+    models: [{ name: "qwen3-embedding:0.6b", size: 640_000_000 }],
+    status: 200,
+    tagsStatus: 200,
+    showStatus: 200,
+    remoteHost: undefined,
+    remoteModel: undefined,
+    redirectTo: null,
+    separatedCalibration: true,
+    embedDelayMs: 0,
+    embedCalls: 0,
+    showCalls: 0,
+    tagsCalls: 0,
+    lastAuth: null,
+    lastErrorBody: "secret-upstream-detail-should-never-leak",
+    close: () => srv.stop(true),
+  };
+
+  const srv = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const u = new URL(req.url);
+      if (state.redirectTo !== null) {
+        return new Response(null, { status: 302, headers: { location: state.redirectTo } });
+      }
+      if (u.pathname === "/api/tags") {
+        state.tagsCalls++;
+        if (state.tagsStatus !== 200) {
+          return Response.json({ error: state.lastErrorBody }, { status: state.tagsStatus });
+        }
+        return Response.json({ models: state.models });
+      }
+      if (u.pathname === "/api/show") {
+        state.showCalls++;
+        if (state.showStatus !== 200) {
+          return Response.json({ error: state.lastErrorBody }, { status: state.showStatus });
+        }
+        const payload: Record<string, unknown> = { details: {} };
+        if (state.remoteHost !== undefined) payload.remote_host = state.remoteHost;
+        if (state.remoteModel !== undefined) payload.remote_model = state.remoteModel;
+        return Response.json(payload);
+      }
+      if (u.pathname === "/api/embed" || u.pathname === "/v1/embeddings") {
+        state.embedCalls++;
+        state.lastAuth = req.headers.get("authorization");
+        if (state.embedDelayMs > 0) {
+          await Bun.sleep(state.embedDelayMs);
+        }
+        if (state.status !== 200) {
+          return Response.json({ error: state.lastErrorBody }, { status: state.status });
+        }
+        const body = (await req.json()) as { input: string | string[] };
+        const inputs = Array.isArray(body.input) ? body.input : [body.input];
+        const vecs = inputs.map((_text, idx) => {
+          if (inputs.length === 1) return makeVec(dim, 0);
+          if (!state.separatedCalibration) return makeVec(dim, 0);
+          // 24-pair calibration: align i === j along distinct orthogonal axes (cycle safely over dim).
+          const slot = idx % dim;
+          const v = new Array<number>(dim).fill(0);
+          v[slot] = 1;
+          return v;
+        });
+        if (u.pathname === "/api/embed") {
+          return Response.json({ embeddings: vecs });
+        }
+        return Response.json({
+          data: vecs.map((embedding, index) => ({ index, embedding })),
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  state.url = `http://127.0.0.1:${srv.port}`;
+  cleanups.push(() => state.close());
+  return state;
+}
+
+const ADMIN_PW = "correct-horse-battery-staple";
+
+interface Rig {
+  app: Started;
+  dir: string;
+  dbPath: string;
+  keyHex: string;
+  adminId: string;
+  adminCookie: string;
+  adminGuard: string;
+  userId: string;
+  userCookie: string;
+  userGuard: string;
+  agentToken: string;
+  logs: string[];
+  req(
+    method: string,
+    path: string,
+    opts?: {
+      cookie?: string;
+      guard?: string;
+      token?: string;
+      origin?: string | null;
+      contentType?: string | null;
+      body?: unknown;
+      signal?: AbortSignal;
+      passive?: boolean;
+    },
+  ): Promise<{ status: number; headers: Headers; body: any }>;
+}
+
+async function setupRig(opts?: {
+  fake?: FakeServer;
+  extraSettings?: Partial<ReturnType<typeof testSettings>>;
+}): Promise<Rig> {
+  const dir = makeTempDir("av-meaning-");
+  const dbPath = join(dir, "atom.db");
+  const logs: string[] = [];
+  const log = {
+    info: (line: string) => logs.push(line),
+    error: (line: string) => logs.push(line),
+  };
+  const settings = {
+    ...testSettings({ AVIOOS_STORE: dbPath, AVIOOS_PORT: "0" }),
+    ...(opts?.extraSettings ?? {}),
+  };
+  const app = await start(settings, log, {
+    ...(opts?.fake ? { meaning: { localOllamaUrl: opts.fake.url } } : {}),
+    vec: {
+      outageAskCooldownMs: 0,
+      filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+    },
+  });
+  cleanups.push(() => app.stop());
+
+  const adminId = (await app.kernel.byUrn("user/root"))!.id;
+  const users = (await app.kernel.byUrn("users"))!;
+  const roles = (await app.kernel.byUrn("roles"))!;
+  const rbac = (await app.kernel.byUrn("rbac"))!;
+  const userdirs = (await app.kernel.byUrn("userdirs"))!;
+  const user = await app.kernel.create({ parent_id: users.id, doc: { name: "alice", type: "atom.user" } }, adminId);
+  const viewerRole = await app.kernel.create({ parent_id: roles.id, doc: { name: "viewer-meaning", type: "atom.role" } }, adminId);
+  for (const p of ["atom.get", "atom.list"]) {
+    await app.kernel.create(
+      { parent_id: viewerRole.id, doc: { name: (await app.kernel.byUrn(`permission/${p}`))!.id, type: "atom.role.permission" } },
+      adminId,
+    );
+  }
+  const aliceDir = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "alice", type: "atom.user.directory" } }, adminId);
+  const aliceRbac = await app.kernel.create({ parent_id: rbac.id, doc: { name: aliceDir.id, type: "atom.rbac" } }, adminId);
+  await app.kernel.create({ parent_id: aliceRbac.id, doc: { name: user.id, type: "atom.rbac.user", role_id: viewerRole.id } }, adminId);
+
+  const adminPwHash = await hashOf(app.key, ADMIN_PW);
+  const adminSession = await app.kernel.transaction(async tx => {
+    await keepPassword(tx, adminId, adminPwHash);
+    return await makeSession(tx, adminId, "password");
+  }, adminId);
+  const userSession = await app.kernel.transaction(tx => makeSession(tx, user.id, "password"), adminId);
+  const agentToken = await app.kernel.transaction(
+    tx => makeToken(tx, adminId, { label: "admin-tok", permissions: ["atom.get", "atom.list", "system.get", "system.edit"], atoms: null, days: 7 }),
+    adminId,
+  );
+
+  const cookieName = app.gate.cookie;
+  const req: Rig["req"] = async (method, path, o = {}) => {
+    const headers: Record<string, string> = { host: `localhost:${app.port}` };
+    if (o.origin !== null) headers.origin = o.origin ?? app.origin;
+    if (o.cookie) headers.cookie = `${cookieName}=${o.cookie}`;
+    if (o.guard) headers["x-atom-guard"] = o.guard;
+    if (o.token) headers.authorization = `Bearer ${o.token}`;
+    if (o.passive) headers["x-atom-passive"] = "1";
+    const hasBody = o.body !== undefined;
+    if (hasBody && o.contentType !== null) headers["content-type"] = o.contentType ?? "application/json";
+    const res = await fetch(`http://127.0.0.1:${app.port}${path}`, {
+      method,
+      headers,
+      ...(hasBody ? { body: typeof o.body === "string" ? o.body : JSON.stringify(o.body) } : {}),
+      ...(o.signal ? { signal: o.signal } : {}),
+    });
+    const text = await res.text();
+    let parsed: any = text;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // Leave raw text when non-JSON
+    }
+    return { status: res.status, headers: res.headers, body: parsed };
+  };
+
+  return {
+    app,
+    dir,
+    dbPath,
+    keyHex: app.key.toString("hex"),
+    adminId,
+    adminCookie: adminSession.token,
+    adminGuard: guardOf(app.key, digestOf(adminSession.token)),
+    userId: user.id,
+    userCookie: userSession.token,
+    userGuard: guardOf(app.key, digestOf(userSession.token)),
+    agentToken: agentToken.token,
+    logs,
+    req,
+  };
+}
+
+describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A45, A47, W11, W13)", () => {
+  test("auth, Origin: null pre-auth refusal, non-admin privacy, and no second doors", async () => {
+    const fake = createFakeEmbedServer();
+    const rig = await setupRig({ fake });
+
+    // Pre-auth Origin: null refused with 403 request.forged and no ACAO on all meaning paths.
+    for (const [m, p] of [
+      ["GET", "/api/v1/system/meaning"],
+      ["POST", "/api/v1/system/meaning"],
+      ["POST", "/api/v1/system/meaning/probe"],
+      ["POST", "/api/v1/system/meaning/notice"],
+    ] as const) {
+      const res = await rig.req(m, p, { origin: "null" });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe("request.forged");
+      expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    }
+
+    // Guest and bearer token (even admin token) refused.
+    expect((await rig.req("GET", "/api/v1/system/meaning")).status).toBe(401);
+    expect((await rig.req("GET", "/api/v1/system/meaning", { token: rig.agentToken })).status).toBe(401);
+    expect((await rig.req("POST", "/api/v1/system/meaning", { token: rig.agentToken, body: { action: "disable" } })).status).toBe(401);
+
+    // Missing W11 guard refused on POST.
+    expect((await rig.req("POST", "/api/v1/system/meaning/probe", { cookie: rig.adminCookie, body: {} })).status).toBe(403);
+
+    // Non-admin cannot probe or mutate, and GET returns strictly { enabled, disclosure, notice_pending }.
+    expect(
+      (await rig.req("POST", "/api/v1/system/meaning/probe", { cookie: rig.userCookie, guard: rig.userGuard, body: {} })).status,
+    ).toBe(403);
+    expect(
+      (await rig.req("POST", "/api/v1/system/meaning", { cookie: rig.userCookie, guard: rig.userGuard, body: { action: "disable" } })).status,
+    ).toBe(403);
+    const nonAdminGet = await rig.req("GET", "/api/v1/system/meaning", { cookie: rig.userCookie });
+    expect(nonAdminGet.status).toBe(200);
+    expect(nonAdminGet.body).toEqual({ enabled: false, disclosure: "off", notice_pending: false });
+
+    // No second door: nothing named `meaning` exists under `settings/` atom tree.
+    const settingsFolder = await rig.app.kernel.byUrn("settings");
+    if (settingsFolder) {
+      const children = await rig.app.kernel.children(settingsFolder.id, { limit: 100 });
+      expect(children.atoms.some(a => a.name === "meaning")).toBe(false);
+    }
+    expect(await rig.app.kernel.byUrn("settings/meaning")).toBeNull();
+  });
+
+  test("local Ollama probe (not_found / no_model / ready), one-press enable (no A27), remote fails closed, and disable", async () => {
+    const fake = createFakeEmbedServer();
+    const rig = await setupRig({ fake });
+
+    // not_found
+    fake.tagsStatus = 500;
+    const pNotFound = await rig.req("POST", "/api/v1/system/meaning/probe", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {},
+    });
+    expect(pNotFound.status).toBe(200);
+    expect(pNotFound.body).toEqual({ status: "not_found" });
+
+    // no_model
+    fake.tagsStatus = 200;
+    fake.models = [];
+    const pNoModel = await rig.req("POST", "/api/v1/system/meaning/probe", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {},
+    });
+    expect(pNoModel.status).toBe(200);
+    expect(pNoModel.body).toEqual({ status: "no_model", recommended: "qwen3-embedding:0.6b", approx_mb: 640 });
+
+    // ready
+    fake.models = [{ name: "qwen3-embedding:0.6b", size: 640_000_000 }];
+    const pReady = await rig.req("POST", "/api/v1/system/meaning/probe", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {},
+    });
+    expect(pReady.status).toBe(200);
+    expect(pReady.body.status).toBe("ready");
+    expect(pReady.body.models[0]).toEqual({
+      name: "qwen3-embedding:0.6b",
+      size_bytes: 640_000_000,
+      remote: false,
+      known_embedding: true,
+    });
+
+    // Rejects extra caller-supplied URL/key on no-A27 local Ollama path.
+    expect(
+      (
+        await rig.req("POST", "/api/v1/system/meaning", {
+          cookie: rig.adminCookie,
+          guard: rig.adminGuard,
+          body: { action: "enable_local_ollama", model: "qwen3-embedding:0.6b", url: "https://evil.example" },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Rejects un-installed model name.
+    expect(
+      (
+        await rig.req("POST", "/api/v1/system/meaning", {
+          cookie: rig.adminCookie,
+          guard: rig.adminGuard,
+          body: { action: "enable_local_ollama", model: "not-installed:1b" },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Fails closed with 409 meaning.needs_consent when /api/show reports remote_host or remote_model.
+    fake.remoteHost = "https://remote.ollama.example";
+    const remoteRefused = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" },
+    });
+    expect(remoteRefused.status).toBe(409);
+    expect(remoteRefused.body.error).toBe("meaning.needs_consent");
+    fake.remoteHost = undefined;
+
+    // Enables local Ollama cleanly (no A27 proof, known qwen3 model => 0 calibration pair calls, only 1 probe_vec call).
+    const embedsBefore = fake.embedCalls;
+    const en = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" },
+    });
+    expect(en.status).toBe(200);
+    expect(en.body.enabled).toBe(true);
+    expect(en.body.disclosure).toBe("local_ollama");
+    expect(en.body.calibrated).toBe(true);
+    expect(fake.embedCalls - embedsBefore).toBe(1);
+
+    const meta = await rig.app.kernel.vecMeta();
+    expect(meta.model?.model_id).toBe("qwen3-embedding:0.6b");
+    expect(meta.model?.sure_high).toBe(0.6);
+    expect(meta.model?.sure_mid).toBe(0.55);
+    const cfg = await rig.app.kernel.vecMeaningConfig();
+    expect(cfg.endpoint).not.toBeNull();
+    expect(cfg.audit.length).toBe(1);
+    expect(cfg.audit[0]?.action).toBe("enable_local_ollama");
+
+    // Disable without A27 proof clears vec_model, vec_endpoint, advances gen, records audit.
+    const prevGen = meta.gen;
+    const dis = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "disable" },
+    });
+    expect(dis.status).toBe(200);
+    expect(dis.body.enabled).toBe(false);
+    expect(dis.body.disclosure).toBe("off");
+    const afterMeta = await rig.app.kernel.vecMeta();
+    expect(afterMeta.model).toBeNull();
+    expect(afterMeta.gen).toBeGreaterThan(prevGen);
+    const afterCfg = await rig.app.kernel.vecMeaningConfig();
+    expect(afterCfg.endpoint).toBeNull();
+    expect(afterCfg.audit.at(-1)?.action).toBe("disable");
+  });
+
+  test("typed service: A27 proof, SSRF refusals, Vault origin-bound key, orphan sweep, non-admin hiding, and one-time notice", async () => {
+    const fake = createFakeEmbedServer(24);
+    const rig = await setupRig({ fake });
+
+    // Rejects missing / wrong A27 proof.
+    const noProof = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_typed", protocol: "openai", url: fake.url, model: "custom-embed" },
+    });
+    expect(noProof.status).toBe(401);
+    expect(noProof.body.error).toBe("sign_in.again");
+
+    // Rejects private plain HTTP, metadata, and userinfo URLs.
+    for (const badUrl of [
+      "http://10.0.0.1:8080",
+      "http://192.168.1.5:8080",
+      "http://100.64.0.1:8080",
+      "http://169.254.169.254/latest",
+      "http://user:pass@127.0.0.1:11434",
+      "ftp://127.0.0.1:11434",
+    ]) {
+      const r = await rig.req("POST", "/api/v1/system/meaning", {
+        cookie: rig.adminCookie,
+        guard: rig.adminGuard,
+        body: { action: "enable_typed", protocol: "openai", url: badUrl, model: "custom-embed", current: ADMIN_PW },
+      });
+      expect([badUrl, r.status]).toEqual([badUrl, 400]);
+    }
+
+    // Rejects 3xx redirect without leaking API key or enabling model.
+    fake.redirectTo = "http://127.0.0.1:1/never";
+    const redir = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_typed", protocol: "openai", url: fake.url, model: "custom-embed", api_key: "sk-secret-key-123", current: ADMIN_PW },
+    });
+    expect(redir.status).toBe(502);
+    expect(redir.body.error).toBe("meaning.unavailable");
+    expect(JSON.stringify(redir.body)).not.toContain("sk-secret-key-123");
+    expect((await rig.app.kernel.vecMeta()).model).toBeNull();
+    fake.redirectTo = null;
+
+    // Seed a simulated orphan Vault key from a prior crashed write -> must be swept on commit.
+    const vault = (await rig.app.kernel.byUrn("vault"))!;
+    await rig.app.kernel.create(
+      { parent_id: vault.id, doc: { name: `${MEANING_KEY_PREFIX}orphan00`, type: "vault.secret", description: "orphan", kind: "text", next: 2 } },
+      rig.adminId,
+    );
+
+    // Enable typed remote-acting loopback Ollama with remote_host set (counts as outside!).
+    fake.remoteHost = "https://remote.ollama.example";
+    fake.models = [{ name: "unknown-embed" }];
+    const secretKey = "sk-meaning-very-secret-token";
+    const okTyped = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {
+        action: "enable_typed",
+        protocol: "ollama",
+        url: fake.url,
+        model: "unknown-embed",
+        api_key: secretKey,
+        current: ADMIN_PW,
+      },
+    });
+    expect(okTyped.status).toBe(200);
+    expect(okTyped.body.disclosure).toBe("outside");
+    expect(fake.lastAuth).toBe(`Bearer ${secretKey}`);
+    // Key never leaked in response, store['vec_model'], store['vec_endpoint'], store['vec_audit'], or logs.
+    expect(JSON.stringify(okTyped.body)).not.toContain(secretKey);
+    const meta = await rig.app.kernel.vecMeta();
+    expect(JSON.stringify(meta)).not.toContain(secretKey);
+    const cfg = await rig.app.kernel.vecMeaningConfig();
+    expect(cfg.endpoint).not.toContain(secretKey);
+    expect(JSON.stringify(cfg.audit)).not.toContain(secretKey);
+    expect(rig.logs.join("\n")).not.toContain(secretKey);
+    // Orphan vault secret was swept; exactly one meaning key remains.
+    const vKids = await rig.app.kernel.children(vault.id, { limit: 100 });
+    const meaningKeys = vKids.atoms.filter(a => a.name.startsWith(MEANING_KEY_PREFIX));
+    expect(meaningKeys.length).toBe(1);
+    expect(meaningKeys[0]!.name).not.toBe(`${MEANING_KEY_PREFIX}orphan00`);
+
+    // Non-admin sees outside disclosure + notice_pending: true, NEVER URL/model/key/numbers!
+    const userView = await rig.req("GET", "/api/v1/system/meaning", { cookie: rig.userCookie });
+    expect(userView.status).toBe(200);
+    expect(userView.body).toEqual({ enabled: true, disclosure: "outside", notice_pending: true });
+    expect(JSON.stringify(userView.body)).not.toContain(fake.url);
+    expect(JSON.stringify(userView.body)).not.toContain("unknown-embed");
+
+    // Non-admin search & ask never leak outside endpoint URL or model.
+    const askRes = await rig.req("POST", "/api/v1/ask", {
+      cookie: rig.userCookie,
+      guard: rig.userGuard,
+      body: { question: "hello" },
+    });
+    expect(JSON.stringify(askRes.body)).not.toContain(fake.url);
+    expect(JSON.stringify(askRes.body)).not.toContain("unknown-embed");
+
+    // Dismissing notice persists in sign-in/<user>/prefs and preserves other prefs.
+    await rig.req("PUT", "/api/v1/me/prefs", { cookie: rig.userCookie, guard: rig.userGuard, body: { show_properties: false } });
+    const disNotice = await rig.req("POST", "/api/v1/system/meaning/notice", {
+      cookie: rig.userCookie,
+      guard: rig.userGuard,
+      body: {},
+    });
+    expect(disNotice.status).toBe(200);
+    expect((await rig.req("GET", "/api/v1/system/meaning", { cookie: rig.userCookie })).body.notice_pending).toBe(false);
+    expect((await rig.req("GET", "/api/v1/me/prefs", { cookie: rig.userCookie })).body.show_properties).toBe(false);
+
+    // Changing origin with keep_api_key: true NEVER sends old origin's key to the new origin!
+    const fake2 = createFakeEmbedServer(24);
+    fake2.remoteHost = "https://remote.ollama.example";
+    const switchOrigin = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {
+        action: "enable_typed",
+        protocol: "ollama",
+        url: fake2.url,
+        model: "unknown-embed",
+        keep_api_key: true,
+        current: ADMIN_PW,
+      },
+    });
+    expect(switchOrigin.status).toBe(200);
+    expect(fake2.lastAuth).toBeNull();
+    // Old Vault key was removed after origin switch.
+    const vKidsAfter = await rig.app.kernel.children(vault.id, { limit: 100 });
+    expect(vKidsAfter.atoms.filter(a => a.name.startsWith(MEANING_KEY_PREFIX)).length).toBe(0);
+
+    // Disabling then re-enabling outside bumps monotonic epoch so user is told once again!
+    await rig.req("POST", "/api/v1/system/meaning", { cookie: rig.adminCookie, guard: rig.adminGuard, body: { action: "disable" } });
+    await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_typed", protocol: "ollama", url: fake2.url, model: "unknown-embed", current: ADMIN_PW },
+    });
+    expect((await rig.req("GET", "/api/v1/system/meaning", { cookie: rig.userCookie })).body.notice_pending).toBe(true);
+  });
+
+  test("unseparated unknown model saves calibrated: false (never a fake sure), busy lock & cancel abort cleanly", async () => {
+    const fake = createFakeEmbedServer(8);
+    fake.separatedCalibration = false;
+    fake.models = [{ name: "flat-embed" }];
+    const rig = await setupRig({ fake });
+
+    const en = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "flat-embed" },
+    });
+    expect(en.status).toBe(200);
+    expect(en.body.calibrated).toBe(false);
+    const meta = await rig.app.kernel.vecMeta();
+    expect(meta.model?.calibrated).toBe(false);
+    expect(meta.model?.sure_high).toBeNull();
+    expect(meta.model?.sure_mid).toBeNull();
+
+    // Concurrent enable hits 409 meaning.busy while the first one runs; aborting cancels cleanly.
+    fake.embedDelayMs = 250;
+    const ctrl = new AbortController();
+    const firstPromise = rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "rebuild" },
+      signal: ctrl.signal,
+    });
+    await Bun.sleep(40);
+    const second = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_typed", protocol: "openai", url: fake.url, model: "flat-embed", current: ADMIN_PW },
+    });
+    expect(second.status).toBe(409);
+    expect(second.body.error).toBe("meaning.busy");
+    ctrl.abort();
+    await firstPromise.catch(() => {});
+    // Lock released after abort; gen did NOT advance during aborted rebuild.
+    await Bun.sleep(300);
+    expect((await rig.app.kernel.vecMeta()).gen).toBe(meta.gen);
+  });
+
+  test("A47 start settings lock requests, ST8 export/import starts off, and AVIOOS_KEY_REPLACED clears config", async () => {
+    const fake = createFakeEmbedServer(8);
+    // 1. A47 lock
+    const lockedRig = await setupRig({
+      fake,
+      extraSettings: {
+        meaning: {
+          protocol: "ollama",
+          url: fake.url,
+          model: "qwen3-embedding:0.6b",
+          apiKey: null,
+          allowRemoteHttps: false,
+        },
+        meaningRamBytes: 128 * 1024 * 1024,
+      },
+    });
+    for (const [p, b] of [
+      ["/api/v1/system/meaning/probe", {}],
+      ["/api/v1/system/meaning", { action: "disable" }],
+      ["/api/v1/system/meaning", { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" }],
+    ] as const) {
+      const r = await lockedRig.req("POST", p, { cookie: lockedRig.adminCookie, guard: lockedRig.adminGuard, body: b });
+      expect(r.status).toBe(409);
+      expect(r.body.error).toBe("meaning.locked");
+    }
+    const lockedStatus = await lockedRig.req("GET", "/api/v1/system/meaning", { cookie: lockedRig.adminCookie });
+    expect(lockedStatus.body.locked_by_start_setting).toBe(true);
+    expect(lockedStatus.body.status.memoryCapBytes).toBe(128 * 1024 * 1024);
+
+    // 2. ST8 export/import omits vec_model / vec_endpoint (imported store starts off).
+    const rig = await setupRig({ fake });
+    await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "qwen3-embedding:0.6b" },
+    });
+    const dumpPath = join(makeTempDir("av-exp-"), "snap.ndjson");
+    const importedPath = join(makeTempDir("av-imp-"), "imported.db");
+    const expEnv = { HOME: makeTempDir("av-exp-home-") };
+    const profileEnv = { env: expEnv, platform: process.platform, channel: "dev" as const };
+    await exportStore({ store: rig.dbPath, out: dumpPath, env: expEnv, profileEnv });
+    await importStore({ store: importedPath, inPath: dumpPath, env: expEnv, profileEnv });
+    const impKernel = await Kernel.open(importedPath, { unindexed: SECRET_FOLDERS });
+    try {
+      expect((await impKernel.vecMeta()).model).toBeNull();
+      expect((await impKernel.vecMeaningConfig()).endpoint).toBeNull();
+    } finally {
+      await impKernel.close();
+    }
+
+    // 3. Copied store with AVIOOS_KEY_REPLACED clears vec_model and vec_endpoint on startup.
+    const oldFp16 = fingerprintOf(Buffer.from(rig.keyHex, "hex")).slice(0, 16);
+    await rig.app.stop();
+    const newKeyHex = "ab".repeat(32);
+    const restarted = await start(
+      {
+        ...testSettings({ AVIOOS_STORE: rig.dbPath, AVIOOS_PORT: "0" }),
+        key: newKeyHex,
+        keyReplaced: oldFp16,
+      },
+      { info: () => {}, error: () => {} },
+      { meaning: { localOllamaUrl: fake.url } },
+    );
+    cleanups.push(() => restarted.stop());
+    expect((await restarted.kernel.vecMeta()).model).toBeNull();
+    expect((await restarted.kernel.vecMeaningConfig()).endpoint).toBeNull();
+    expect(restarted.meaning.resolveEndpoint()).toBeNull();
+  });
+});
+
+// Touch unused import check cleanly
+void SIGN_IN_SETTINGS_URN;

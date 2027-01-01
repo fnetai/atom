@@ -380,3 +380,77 @@ export async function checkOllamaModelLocal(options: {
     (typeof obj.remote_model !== "string" || obj.remote_model.trim().length > 0);
   return { ok: true, remote: hasRemoteHost || hasRemoteModel };
 }
+
+/** One installed model reported by local Ollama `GET /api/tags`. */
+export interface OllamaTagModel {
+  readonly name: string;
+  readonly sizeBytes: number | null;
+}
+
+/**
+ * SM11: queries local Ollama `GET /api/tags` (literal loopback by default, no DNS, no proxy,
+ * no redirects, 64 KiB cap) to list installed models for the one-press Turn on probe.
+ */
+export async function listOllamaLocalModels(options: {
+  readonly url?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+} = {}): Promise<{ readonly ok: true; readonly models: readonly OllamaTagModel[] } | { readonly ok: false; readonly error: EmbedderError }> {
+  if (options.signal?.aborted) return { ok: false, error: { kind: "aborted" } };
+  const baseUrl = (options.url ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
+  const endpoint: EmbedderEndpoint = {
+    protocol: "ollama",
+    url: baseUrl,
+    model: "",
+    allowPrivateHttp: false,
+    allowRemoteHttps: false,
+  };
+  const deadlineAt = Date.now() + (options.timeoutMs ?? ASK_TIMEOUT_MS);
+  const resolved = await resolveTargets(endpoint, deadlineAt, options.signal);
+  if (!resolved.ok) return resolved;
+  const targets = resolved.targets.map(t => ({ ...t, path: "/api/tags" }));
+  const res = await sendHttpWithFallback(
+    targets,
+    {
+      Host: targets[0]!.hostHeader,
+      "Accept-Encoding": "identity",
+      Connection: "close",
+    },
+    "",
+    OLLAMA_SHOW_MAX_BYTES,
+    deadlineAt,
+    options.signal,
+    "GET",
+  );
+  if (!res.ok) return res;
+  const contentType = typeof res.headers["content-type"] === "string" ? res.headers["content-type"] : undefined;
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, error: { kind: "http_status", status: res.status } };
+  }
+  if (!isJsonContentType(contentType)) {
+    return { ok: false, error: { kind: "bad_content_type", status: res.status } };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.body);
+  } catch {
+    return { ok: false, error: { kind: "invalid_response", status: res.status } };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, error: { kind: "invalid_response", status: res.status } };
+  }
+  const rawModels = (parsed as Record<string, unknown>).models;
+  if (!Array.isArray(rawModels)) {
+    return { ok: false, error: { kind: "invalid_response", status: res.status } };
+  }
+  const models: OllamaTagModel[] = [];
+  for (const item of rawModels) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (name === "" || name.length > 200) continue;
+    const sizeBytes = typeof obj.size === "number" && Number.isFinite(obj.size) && obj.size >= 0 ? Math.floor(obj.size) : null;
+    models.push({ name, sizeBytes });
+  }
+  return { ok: true, models };
+}

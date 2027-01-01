@@ -55,6 +55,9 @@ export interface VecPublicStatus {
 
 export interface VecAdminStatus {
   readonly state: VecFillerState;
+  readonly disclosure: VecDisclosure;
+  readonly calibrated: boolean;
+  readonly leavesMachine: boolean;
   readonly gen: number;
   readonly ready: number | null;
   readonly total: number | null;
@@ -66,6 +69,7 @@ export interface VecAdminStatus {
   readonly diskBytes: number;
   readonly etaSeconds: number | null;
   readonly endpointKind: VecEndpointKind | null;
+  readonly endpointProtocol: "ollama" | "openai" | null;
   readonly modelId: string | null;
   /** Sanitized URL without userinfo/query/hash for `typed` endpoints only; `null` for local Ollama or off. */
   readonly displayUrl: string | null;
@@ -738,8 +742,12 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       const pending = fs.ready !== null && fs.total !== null ? Math.max(0, fs.total - fs.ready) : null;
       const memoryCapBytes = syncStatus.maxBytes;
       const nearlyFull = memoryCapBytes !== null && memoryCapBytes > 0 && syncStatus.byteSize >= memoryCapBytes * NEARLY_FULL_RATIO;
+      const disclosure = disclosureOf(meta, cfg);
       return {
         state: fs.state,
+        disclosure,
+        calibrated: meta.model?.calibrated === true,
+        leavesMachine: disclosure === "outside",
         gen: fs.gen,
         ready: fs.ready,
         total: fs.total,
@@ -751,6 +759,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         diskBytes: meta.model === null ? 0 : cachedDiskBytes,
         etaSeconds: fs.state === "preparing" ? filler.etaSeconds(pending, nowMs) : null,
         endpointKind: isOff || cfg === null ? null : cfg.kind,
+        endpointProtocol: isOff || cfg === null ? null : cfg.endpoint.protocol,
         modelId: meta.model?.model_id ?? null,
         displayUrl: !isOff && cfg?.kind === "typed" ? sanitizeDisplayUrl(cfg.endpoint.url) : null,
         lockedByStartSetting: cfg?.lockedByStartSetting === true,

@@ -42,6 +42,7 @@ function sendOneTarget(
   timeoutMs: number,
   connectTimeoutMs: number | null,
   callerSignal?: AbortSignal,
+  method: "POST" | "GET" = "POST",
 ): Promise<SingleHttpResult> {
   return new Promise(resolve => {
     let settled = false;
@@ -126,7 +127,7 @@ function sendOneTarget(
         ? {
             socketPath: target.socketPath,
             path: target.path,
-            method: "POST",
+            method,
             agent: false,
             headers,
           }
@@ -135,7 +136,7 @@ function sendOneTarget(
             family: target.connectFamily,
             port: target.port,
             path: target.path,
-            method: "POST",
+            method,
             agent: false,
             headers,
           };
@@ -277,7 +278,8 @@ function sendOneTarget(
         finish({ ok: false, error: { kind: "unreachable" }, connectFailed: !socketConnected });
       });
 
-      req.end(body);
+      if (body.length > 0) req.end(body);
+      else req.end();
     } catch {
       destroyAll();
       finish({ ok: false, error: { kind: "invalid_endpoint" }, connectFailed: false });
@@ -296,6 +298,7 @@ export async function sendHttpWithFallback(
   maxBytes: number,
   deadlineAt: number,
   callerSignal?: AbortSignal,
+  method: "POST" | "GET" = "POST",
 ): Promise<
   | { readonly ok: true; readonly status: number; readonly headers: http.IncomingHttpHeaders; readonly body: string; readonly target: ResolvedTarget }
   | { readonly ok: false; readonly error: EmbedderError }
@@ -307,7 +310,7 @@ export async function sendHttpWithFallback(
     if (remainingMs <= 0) return { ok: false, error: { kind: "timeout" } };
     const isLast = i === targets.length - 1;
     const connectTimeoutMs = isLast ? null : Math.min(CONNECT_FALLBACK_MS, remainingMs);
-    const res = await sendOneTarget(targets[i]!, headers, body, maxBytes, remainingMs, connectTimeoutMs, callerSignal);
+    const res = await sendOneTarget(targets[i]!, headers, body, maxBytes, remainingMs, connectTimeoutMs, callerSignal, method);
     if (res.ok) return res;
     lastError = res.error;
     // Only fall back to the next resolved address when the socket itself failed to connect.

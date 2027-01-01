@@ -253,6 +253,12 @@ async function forget(kernel: KernelWriter): Promise<number> {
     await kernel.update(id, { doc });
     forgotten++;
   }
+  // SM11, A45: clear stored meaning config & endpoint when the installation key is replaced so
+  // a copied store with a new key never silently sends to a previously configured outside service.
+  await kernel.vecSetModel(null, {
+    endpoint: null,
+    auditEntry: { at: new Date().toISOString(), by: "", action: "key_replaced" },
+  });
   return forgotten;
 }
 

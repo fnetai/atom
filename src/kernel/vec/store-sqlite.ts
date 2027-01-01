@@ -12,6 +12,7 @@ import {
   serializeVecModelState,
   toUint8Copy,
   validateVecRowBatch,
+  VEC_AUDIT_MAX,
   VEC_BACKFILL_BATCH,
   VEC_CLAIM_LEASE_MS,
   VEC_DRAIN_LIMIT,
@@ -26,10 +27,12 @@ import {
   type VecEligibleAtom,
   type VecEligibleResult,
   type VecLoadRow,
+  type VecMeaningConfig,
   type VecModelState,
   type VecQueueCounts,
   type VecQueueItem,
   type VecRowRecord,
+  type VecSetModelOptions,
   type VecSliceCursor,
   type VecSlicePage,
   type VecStateRow,
@@ -121,7 +124,30 @@ export function vecMetaSqlite(host: SqliteVecHost): VecConfigState {
   };
 }
 
-export function vecSetModelSqlite(host: SqliteVecHost, model: VecModelState | null): { gen: number; seq: number } {
+function parseVecAudit(raw: string | null): JsonObject[] {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is JsonObject => typeof x === "object" && x !== null && !Array.isArray(x));
+  } catch {
+    return [];
+  }
+}
+
+export function vecMeaningConfigSqlite(host: SqliteVecHost): VecMeaningConfig {
+  const db = host.db;
+  return {
+    endpoint: storeGet(db, VEC_STORE_KEYS.endpoint),
+    audit: parseVecAudit(storeGet(db, VEC_STORE_KEYS.audit)),
+  };
+}
+
+export function vecSetModelSqlite(
+  host: SqliteVecHost,
+  model: VecModelState | null,
+  options?: VecSetModelOptions,
+): { gen: number; seq: number } {
   const db = host.db;
   const prevGen = parseVecCounter(storeGet(db, VEC_STORE_KEYS.gen));
   const seq = parseVecCounter(storeGet(db, VEC_STORE_KEYS.seq));
@@ -134,6 +160,15 @@ export function vecSetModelSqlite(host: SqliteVecHost, model: VecModelState | nu
   } else {
     storeSet(db, VEC_STORE_KEYS.model, serializeVecModelState(model));
     storeSet(db, VEC_STORE_KEYS.fillAfter, "");
+  }
+  if (options?.endpoint !== undefined) {
+    if (options.endpoint === null) storeDel(db, VEC_STORE_KEYS.endpoint);
+    else storeSet(db, VEC_STORE_KEYS.endpoint, options.endpoint);
+  }
+  if (options?.auditEntry) {
+    const prev = parseVecAudit(storeGet(db, VEC_STORE_KEYS.audit));
+    const next = [...prev, options.auditEntry].slice(-VEC_AUDIT_MAX);
+    storeSet(db, VEC_STORE_KEYS.audit, JSON.stringify(next));
   }
   return { gen: nextGen, seq };
 }

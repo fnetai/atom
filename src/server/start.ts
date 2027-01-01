@@ -69,6 +69,7 @@ import { openLinkSweeper, type LinkSweeper } from "./links/sweep";
 import { openLinkWaker, type LinkWaker } from "./links/wake";
 import { dataDir } from "../cli/paths";
 import { openVecRuntime, type VecRuntime, type VecRuntimeOptions } from "./vec/runtime";
+import { createMeaningController, type MeaningController } from "./vec/meaning";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
 import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
 import { framed } from "./apps/frames";
@@ -135,6 +136,8 @@ export interface Started extends Serving {
   linkDaily: LinkDaily;
   /** SM6–SM12, DI14: optional meaning-search filler, lazy native scanner, and question path (0 timers/RAM/dlopen when off). */
   vec: VecRuntime;
+  /** SM11, SM12: Settings › Search by meaning controller and Vault-backed endpoint resolver. */
+  meaning: MeaningController;
   /** DI9: daily installation-wide update checker. */
   updates: UpdatesController;
   /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
@@ -202,6 +205,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   builtinApps?: readonly BuiltinAppSpec[];
   /** For tests: optional vector runtime overrides (endpoint, timing, scanner options). */
   vec?: Partial<Omit<VecRuntimeOptions, "kernel" | "log">>;
+  /** For tests: local Ollama base URL override for Settings › Search by meaning. */
+  meaning?: { localOllamaUrl?: string };
   /** For tests: callback fired right after binding starting-mode listener on PostgreSQL (CL5). */
   onStarting?: (serving: Pick<Serving, "port" | "origin" | "urls">) => void | Promise<void>;
 }
@@ -518,12 +523,25 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // Per-person listing fairness gate shared by HTTP listings, search, and MCP.
     const listGate = options.listGate ?? new ListingGate({ concurrency: listingGateConcurrency(pgStore) });
     // SM6–SM12, DI14: construct meaning-search runtime lazily (started after listen below; 0 timers/RAM/dlopen when off).
+    let meaningRef: MeaningController | null = null;
     const vec = openVecRuntime({
       kernel,
       log,
       dataDirPath: settings.cache ?? settings.profileDir ?? dataDir(process.env, process.platform),
       ...options.vec,
+      endpoint: options.vec?.endpoint ?? (() => meaningRef?.resolveEndpoint() ?? null),
+      maxBytes: options.vec?.maxBytes ?? settings.meaningRamBytes,
     });
+    const meaning = createMeaningController({
+      kernel,
+      key: key.key,
+      startSetting: settings.meaning,
+      vec,
+      log,
+      now: options.flows?.now,
+      localOllamaUrl: options.meaning?.localOllamaUrl,
+    });
+    meaningRef = meaning;
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const baseShell = await shellOf();
     const shell =
@@ -593,6 +611,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         askerOf: asking,
         passiveAskerOf: passiveAsking,
         guard: (req, asker) => guarded(gate, req, asker),
+      }),
+      meaning.routes({
+        askerOf: asking,
+        passiveAskerOf: passiveAsking,
+        guard: (req, asker) => guarded(gate, req, asker),
+        proof: (req, user, body) => proven(gate, req, user, body),
       }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock, opened: openedTracker }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
@@ -696,8 +720,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const linkSweeper = openLinkSweeper(kernel, log, { now: clock });
     // GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty).
     const linkDaily = openLinkDaily(kernel, linkWaker, log, { now: clock });
-    // SM6–SM12, DI14: start meaning-search runtime lazily (0 timers, 0 RAM, 0 dlopen, 0 HTTP when off).
-    cleanup.push(() => vec.stop());
+    // SM6–SM12, DI14: load saved meaning endpoint config (or A47 start setting) and start lazily.
+    cleanup.push(() => {
+      meaning.stop();
+      return vec.stop();
+    });
+    await meaning.start();
     vec.start();
     await Promise.all([runs.ready, fires.ready, following.ready, heldCalls.ready]);
     return {
@@ -719,6 +747,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       linkSweeper,
       linkDaily,
       vec,
+      meaning,
       updates,
       processStateSync,
       heldCalls,
