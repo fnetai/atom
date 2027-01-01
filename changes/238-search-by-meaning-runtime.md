@@ -1,3 +1,0 @@
-- Prepares notes in the background for search by meaning so finding atoms by idea stays up to date as you write, and keeps working cleanly across restarts and model outages.
-- Search by meaning stays off by default until an administrator turns it on, with no background timers or vector memory used while it is off.
-- Search by words keeps working normally without an embedding model, while notes are being prepared, or if the model stops answering.

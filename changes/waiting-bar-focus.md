@@ -1,1 +1,0 @@
-- Moving focus to a control in the Atoms bar while the view is still loading keeps focus on that control when the view appears.

@@ -1,1 +1,0 @@
-- Info shows what a note links to, which notes link to it, and what else is related.

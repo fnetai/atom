@@ -1,5 +1,0 @@
-- Search treats a space, `-`, `_` and `.` in a name as the same: `open questions` finds `open-questions.md`.
-- You can type the words of a name in any order: `record changes` finds `the-record-of-changes.md`.
-- When no text holds what you typed, a name one typo away comes before looser matches in text.
-- Small English words such as `a`, `the` or `of` need not be in the text, and a long question is searched by its first eight other words.
-- The first start after this update builds the search index again, which can take a minute or more with very many atoms. If several avioos share one database, restart one of them after the last old one has stopped.

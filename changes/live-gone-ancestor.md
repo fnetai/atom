@@ -1,1 +1,0 @@
-- When you open a file that was deleted together with its folder, Atoms takes you to the nearest folder that is left.

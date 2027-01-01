@@ -1,1 +1,0 @@
-- Search shows the heading of the section where a Markdown file matched, with the matched words marked, above a passage from that section (sections without body text show only the heading).

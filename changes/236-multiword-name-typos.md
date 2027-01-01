@@ -1,1 +1,0 @@
-- Search now forgives one typo in a multi-word name query.
