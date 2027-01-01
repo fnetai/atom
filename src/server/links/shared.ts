@@ -7,7 +7,8 @@ import { fold, normalizeNameSep } from "../../kernel/fold";
 import type { KernelReader, Place } from "../../kernel/kernel";
 import { LINK_KEY_MAX_BYTES } from "../../kernel/links";
 import { SEPARATOR } from "../../kernel/rules";
-import { within, type Asker } from "../asker";
+import { namedBy, stoppedAt } from "../agents/kept";
+import { recordAsker, within, type Asker } from "../asker";
 import { out } from "../atoms";
 import { refuseUpdate } from "../mcp/bans";
 
@@ -30,7 +31,113 @@ export const COPY_LINK_CHECK_MAX = 2_000;
 export { EDGE_CAP_PER_KIND };
 
 export const GRANT_TYPES = new Set(["atom.rbac", "atom.rbac.user", "atom.rbac.group"]);
+const USER_TYPE = "atom.user";
+const AGENT_TYPE = "atom.agent";
+const AGENT_FOLDER_TYPE = "agent.owner";
 const utf8 = new TextEncoder();
+
+export interface LiveAuthorSet {
+  /** Users that exist as live `atom.user` rows under `users` (even if `doc.off === true`). */
+  existingUsers: Set<Id>;
+  /** Users that exist under `users` AND are not disabled (`doc.off !== true`). */
+  liveUsers: Set<Id>;
+  /** Cached live `Asker` objects keyed by `${textBy}\0${textVia ?? ""}`. */
+  askerByAuthor: Map<string, Asker>;
+  userCtx: EligibilityCtx;
+  agentCtx: EligibilityCtx;
+}
+
+/**
+ * GR2 (d3b, d4): single author-verification helper shared by wake, sweep, and daily round.
+ * Rejects disabled users, missing/deleted/stopped/mismatched agents, and never upgrades an agent to its owner.
+ */
+export async function loadLiveAuthors(
+  tx: KernelReader,
+  baseCtx: EligibilityCtx,
+  pairs: readonly { textBy: Id; textVia: Id | null }[],
+  nowMs: number,
+): Promise<LiveAuthorSet> {
+  const distinctTextBy = new Set<Id>();
+  const distinctTextVia = new Set<Id>();
+  for (const p of pairs) {
+    distinctTextBy.add(p.textBy);
+    if (p.textVia !== null) distinctTextVia.add(p.textVia);
+  }
+  const existingUsers = new Set<Id>();
+  const liveUsers = new Set<Id>();
+  if (distinctTextBy.size > 0) {
+    const usersRoot = await tx.placeByUrn("users");
+    const userAtoms = await tx.getMany([...distinctTextBy]);
+    for (const u of userAtoms) {
+      if (u.type === USER_TYPE && usersRoot !== null && u.parent_id === usersRoot.id) {
+        existingUsers.add(u.id);
+        if (u.doc.off !== true) liveUsers.add(u.id);
+      }
+    }
+  }
+
+  const agentById = new Map<Id, Atom>();
+  const agentFolderById = new Map<Id, Atom>();
+  let agentsRootId: Id | null = null;
+  let signInId: Id | null = null;
+  if (distinctTextVia.size > 0) {
+    const agentsRoot = await tx.placeByUrn("agents");
+    const agentAtoms = await tx.getMany([...distinctTextVia]);
+    const signInPlace = await tx.placeByUrn("settings/sign-in");
+    agentsRootId = agentsRoot?.id ?? null;
+    signInId = signInPlace?.id ?? null;
+    const folderIds = new Set<Id>();
+    for (const ag of agentAtoms) {
+      agentById.set(ag.id, ag);
+      if (ag.parent_id !== null) folderIds.add(ag.parent_id);
+    }
+    if (folderIds.size > 0) {
+      for (const f of await tx.getMany([...folderIds])) agentFolderById.set(f.id, f);
+    }
+  }
+
+  const askerByAuthor = new Map<string, Asker>();
+  for (const p of pairs) {
+    if (!liveUsers.has(p.textBy)) continue;
+    const authorKey = `${p.textBy}\0${p.textVia ?? ""}`;
+    if (askerByAuthor.has(authorKey)) continue;
+    if (p.textVia === null) {
+      askerByAuthor.set(authorKey, recordAsker({ user: p.textBy, how: "session" }));
+      continue;
+    }
+    const ag = agentById.get(p.textVia);
+    if (ag === undefined || ag.type !== AGENT_TYPE || ag.name !== ag.id || ag.parent_id === null) continue;
+    const folder = agentFolderById.get(ag.parent_id);
+    if (
+      folder === undefined ||
+      folder.type !== AGENT_FOLDER_TYPE ||
+      agentsRootId === null ||
+      folder.parent_id !== agentsRootId ||
+      folder.name !== p.textBy
+    ) {
+      continue;
+    }
+    if (stoppedAt(ag, nowMs) !== null) continue;
+    const named = namedBy(ag);
+    askerByAuthor.set(
+      authorKey,
+      recordAsker({
+        user: p.textBy,
+        how: "token",
+        scope: { token: "", permissions: named.permissions, atoms: named.atoms },
+        agent: Object.freeze({ id: p.textVia, owner: p.textBy }),
+      }),
+    );
+  }
+
+  return {
+    existingUsers,
+    liveUsers,
+    askerByAuthor,
+    userCtx: baseCtx,
+    agentCtx: { ...baseCtx, signInId },
+  };
+}
 
 export interface EligibilityCtx {
   hidden: Awaited<ReturnType<typeof out>>;

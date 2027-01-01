@@ -1,0 +1,447 @@
+// GR1–GR3 (d4): resumable link sweep, one-time (text_by, text_via) backfill, multi-replica daily round,
+// derived partial index `atom_ix_bin_link_from_key`, failedKeys eviction, and `catching_up` tests.
+
+import { describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { snapshotOf } from "../../contract/snapshot";
+import seedText from "../../seed/system.yaml" with { type: "text" };
+import { FAILED_KEYS_MAX, LINK_DAILY_INTERVAL_MS, LINK_PARSER_FINGERPRINT } from "../kernel/edges";
+import { Kernel } from "../kernel/kernel";
+import { parsePostgresUrl } from "../kernel/pg-url";
+import { SECRET_FOLDERS } from "./atoms";
+import { recordAsker } from "./asker";
+import { createAtom, removeAtom } from "./changes";
+import { DIRECTORY } from "./directory";
+import { namesOf } from "./gateway/names";
+import { openLinkDaily, runLinkDailySlice } from "./links/daily";
+import { isLinkSweepCatchingUp, openLinkSweeper, runLinkSweepSlice } from "./links/sweep";
+import { openLinkWaker, runLinkWakeSlice } from "./links/wake";
+import { loadSeedFresh } from "./seed/upgrade";
+
+const SEED = snapshotOf(seedText as unknown as string, "seed/system.yaml");
+const silentLog = { info() {}, error() {} };
+const gateway = { names: namesOf([], []) };
+const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
+
+interface D4Rig {
+  kernel: Kernel;
+  rootUser: string;
+  aliceId: string;
+  bobId: string;
+  aliceDir: string;
+  bobDir: string;
+  sharedDir: string;
+  roleOwner: string;
+  roleEditor: string;
+  adminsGroup: string;
+  dbPath: string | null;
+  pgUrl: string | null;
+  cleanup: () => Promise<void>;
+}
+
+async function grantUser(kernel: Kernel, rootUser: string, adminsGroup: string, ownerRole: string, targetId: string, userId: string, roleId: string) {
+  const rbac = (await kernel.byUrn("rbac"))!.id;
+  let list = await kernel.child(rbac, targetId);
+  if (list === null) {
+    list = await kernel.create({ parent_id: rbac, doc: { name: targetId, type: "atom.rbac" } }, rootUser);
+    await kernel.create({ parent_id: list.id, doc: { name: adminsGroup, type: "atom.rbac.group", role_id: ownerRole } }, rootUser);
+  }
+  const existing = await kernel.child(list.id, userId);
+  if (existing !== null) await kernel.update(existing.id, { doc: { ...existing.doc, role_id: roleId } }, rootUser);
+  else await kernel.create({ parent_id: list.id, doc: { name: userId, type: "atom.rbac.user", role_id: roleId } }, rootUser);
+}
+
+async function openRig(kind: "sqlite" | "postgres"): Promise<D4Rig> {
+  const dir = mkdtempSync(join(tmpdir(), `atom-d4-${kind}-`));
+  let dbName: string | null = null;
+  let admin: SQL | null = null;
+  let dbPath: string | null = null;
+  let pgUrl: string | null = null;
+  let kernel: Kernel;
+
+  if (kind === "sqlite") {
+    dbPath = join(dir, "atom.sqlite");
+    kernel = await Kernel.open(dbPath, { unindexed: SECRET_FOLDERS });
+  } else {
+    dbName = `atom_d4_${randomBytes(6).toString("hex")}`;
+    admin = new SQL(parsePostgresUrl(PG_URL));
+    await admin.unsafe(`CREATE DATABASE "${dbName}"`);
+    const u = new URL(PG_URL);
+    u.pathname = `/${dbName}`;
+    pgUrl = u.toString();
+    kernel = await Kernel.open(pgUrl, { unindexed: SECRET_FOLDERS });
+  }
+
+  await loadSeedFresh(kernel, SEED, silentLog);
+  const usersDir = (await kernel.byUrn("users"))!;
+  const userdirs = (await kernel.byUrn("userdirs"))!;
+  const rootUser = (await kernel.byUrn("user/root"))!.id;
+  const roleOwner = (await kernel.byUrn("role/owner"))!.id;
+  const adminsGroup = (await kernel.byUrn("group/administrators"))!.id;
+  const makeRole = async (name: string, perms: string[]) => {
+    const r = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name, type: "atom.role" } }, rootUser);
+    for (const p of perms) {
+      await kernel.create({ parent_id: r.id, doc: { name: (await kernel.byUrn(`permission/${p}`))!.id, type: "atom.role.permission" } }, rootUser);
+    }
+    return r.id;
+  };
+  const roleEditor = await makeRole("d4-editor", ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"]);
+  const alice = await kernel.create({ parent_id: usersDir.id, doc: { name: "alice", type: "atom.user" } }, rootUser);
+  const bob = await kernel.create({ parent_id: usersDir.id, doc: { name: "bob", type: "atom.user" } }, rootUser);
+  const aliceDir = await kernel.create({ parent_id: userdirs.id, urn: `userdir/${alice.id}`, doc: { name: alice.id, type: DIRECTORY } }, rootUser);
+  const bobDir = await kernel.create({ parent_id: userdirs.id, urn: `userdir/${bob.id}`, doc: { name: bob.id, type: DIRECTORY } }, rootUser);
+  const sharedDir = await kernel.create({ parent_id: userdirs.id, doc: { name: "shared", type: "atom.folder" } }, rootUser);
+
+  await grantUser(kernel, rootUser, adminsGroup, roleOwner, aliceDir.id, alice.id, roleOwner);
+  await grantUser(kernel, rootUser, adminsGroup, roleOwner, bobDir.id, bob.id, roleOwner);
+  await grantUser(kernel, rootUser, adminsGroup, roleOwner, sharedDir.id, alice.id, roleEditor);
+  await grantUser(kernel, rootUser, adminsGroup, roleOwner, sharedDir.id, bob.id, roleEditor);
+
+  return {
+    kernel,
+    rootUser,
+    aliceId: alice.id,
+    bobId: bob.id,
+    aliceDir: aliceDir.id,
+    bobDir: bobDir.id,
+    sharedDir: sharedDir.id,
+    roleOwner,
+    roleEditor,
+    adminsGroup,
+    dbPath,
+    pgUrl,
+    cleanup: async () => {
+      await kernel.close().catch(() => {});
+      if (admin !== null && dbName !== null) {
+        await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`).catch(() => {});
+        await admin.close().catch(() => {});
+      }
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
+  test("backfill enforces all 3 security invariants, preserves revision/updated_at/change, and backfilled old notes wake later", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const { Database } = await import("bun:sqlite");
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+
+      // 1. Old pre-17 note written by Alice waiting on [[FuturePlan]] (text_by forced to NULL directly).
+      const oldNote = await kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "OldAlice", type: "atom", text: "See [[FuturePlan]]" } },
+        rig.aliceId,
+      );
+      // 2. System note (text_by = "") later renamed/touched by root (must NOT be laundered to root!).
+      const sysNote = await kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "SysOrig", type: "atom", text: "See [[FuturePlan]]" } },
+        undefined,
+      );
+      await kernel.update(sysNote.id, { doc: { ...sysNote.doc, name: "SysRenamed" } }, rig.rootUser);
+      // 3. Old note whose updated_by is a deleted/missing user -> permanently becomes ("", null).
+      const ghostNote = await kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "GhostNote", type: "atom", text: "See [[FuturePlan]]" } },
+        rig.aliceId,
+      );
+      // 4. Old note written by Alice's agent -> keeps updated_via verbatim (never upgrades to Alice).
+      const agentsRoot = (await kernel.byUrn("agents"))!;
+      const agFolder = await kernel.create({ parent_id: agentsRoot.id, doc: { name: rig.aliceId, type: "agent.owner" } }, rig.rootUser);
+      const agAtom = await kernel.create(
+        {
+          parent_id: agFolder.id,
+          doc: {
+            name: "tmp",
+            type: "atom.agent",
+            label: "bot",
+            permissions: ["atom.get", "atom.create", "atom.edit"],
+            atoms: [rig.aliceDir],
+            until: new Date(Date.now() + 86_400_000).toISOString(),
+          },
+        },
+        rig.rootUser,
+      );
+      await kernel.update(agAtom.id, { doc: { ...agAtom.doc, name: agAtom.id } }, rig.rootUser);
+      const agNote = await kernel.create(
+        { parent_id: rig.sharedDir, doc: { name: "AgentOld", type: "atom", text: "See [[FuturePlan]]" } },
+        { agent: agAtom.id, for: rig.aliceId },
+      );
+
+      // Force pre-format-17 NULL text_by on oldNote, ghostNote, and agNote (keeping sysNote as "").
+      const raw = new Database(rig.dbPath!);
+      raw.query("update atom set text_by = null, text_via = null where id in (?1, ?2, ?3)").run(oldNote.id, ghostNote.id, agNote.id);
+      raw.query("update atom set updated_by = 'deleted_user', updated_via = null where id = ?1").run(ghostNote.id);
+      raw.close();
+
+      const beforeOld = (await kernel.get(oldNote.id))!;
+      const beforeChanges = (await kernel.changes(0, 1000)).last;
+
+      // Initially catching_up is true (parser fingerprint not stamped yet).
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(true);
+
+      const sweeper = openLinkSweeper(kernel, silentLog, { atomLimit: 10 });
+      try {
+        await sweeper.drain();
+      } finally {
+        await sweeper.stop();
+      }
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(false);
+
+      // Zero revision bump, zero updated_at change, zero C1 change row!
+      const afterOld = (await kernel.get(oldNote.id))!;
+      expect(afterOld.revision).toBe(beforeOld.revision);
+      expect(afterOld.updated_at).toBe(beforeOld.updated_at);
+      expect((await kernel.changes(0, 1000)).last).toBe(beforeChanges);
+
+      const authors = await kernel.textAuthorsByIds([oldNote.id, sysNote.id, ghostNote.id, agNote.id]);
+      expect(authors.get(oldNote.id)?.text_by).toBe(rig.aliceId);
+      expect(authors.get(oldNote.id)?.text_via).toBeNull();
+      // Invariant #1: system "" was NOT laundered to root!
+      expect(authors.get(sysNote.id)?.text_by).toBe("");
+      expect(authors.get(sysNote.id)?.text_via).toBeNull();
+      // Invariant #3: missing/deleted updated_by -> permanently ("", null).
+      expect(authors.get(ghostNote.id)?.text_by).toBe("");
+      expect(authors.get(ghostNote.id)?.text_via).toBeNull();
+      // Invariant #2: agent's updated_via kept verbatim!
+      expect(authors.get(agNote.id)?.text_by).toBe(rig.aliceId);
+      expect(authors.get(agNote.id)?.text_via).toBe(agAtom.id);
+
+      // Now FuturePlan is created -> oldNote wakes and links, while sysNote, ghostNote, and agNote (out of scope) stay pending!
+      const target = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "FuturePlan", type: "atom", text: "" },
+      })) as any;
+      const waker = openLinkWaker(kernel, silentLog);
+      try {
+        await waker.drain();
+      } finally {
+        await waker.stop();
+      }
+      expect((await kernel.edgesFrom([oldNote.id], "link")).map(e => e.to_id)).toEqual([target.id]);
+      expect(await kernel.edgesFrom([sysNote.id, ghostNote.id, agNote.id], "link")).toEqual([]);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("sweep resumes after crash/cursor, re-sweeps on parser fingerprint change, and never sets catching_up during daily rounds", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      for (let i = 0; i < 8; i++) {
+        await createAtom(kernel, alice, gateway, { parent_id: rig.sharedDir, doc: { name: `N${i}`, type: "atom", text: "[[RefTarget]]" } });
+      }
+      const s1 = await runLinkSweepSlice(kernel, { atomLimit: 3 });
+      expect(s1?.done).toBe(false);
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(true);
+      const midState = await kernel.linkSweepState();
+      expect(midState.parser).toBe(`sweeping:${LINK_PARSER_FINGERPRINT}`);
+      expect(midState.cursor.length).toBeGreaterThan(0);
+
+      // Resume to completion.
+      while (await runLinkSweepSlice(kernel, { atomLimit: 3 })) {}
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(false);
+      expect(await runLinkSweepSlice(kernel)).toBeNull();
+
+      // Parser fingerprint mismatch triggers a fresh sweep.
+      await kernel.setLinkSweepState({ parser: "old-fingerprint", cursor: "" });
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(true);
+      while (await runLinkSweepSlice(kernel, { atomLimit: 4 })) {}
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(false);
+
+      // Daily round never sets catching_up!
+      const waker = openLinkWaker(kernel, silentLog);
+      try {
+        const res = await runLinkDailySlice(kernel, waker, { now: () => Date.now() + LINK_DAILY_INTERVAL_MS });
+        expect(res.status).toBe("done");
+        expect(await isLinkSweepCatchingUp(kernel)).toBe(false);
+      } finally {
+        await waker.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("daily round clears failedKeys, skips bin_link (to_id <> ''), resolves path links & moved subtrees, and runs once per day per DB", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      const bob = recordAsker({ user: rig.bobId, how: "session" });
+
+      // 1. Note with a path link waiting on Sub/Goal, plus a link to a binned atom (inside aliceDir so Bin applies).
+      const pathWait = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.aliceDir,
+        doc: { name: "PathWait", type: "atom", text: "[[Sub/Goal]] [[Binned]]" },
+      })) as any;
+      const binned = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.aliceDir,
+        doc: { name: "Binned", type: "atom", text: "" },
+      })) as any;
+      // Drain wake so [[Binned]] links before binning.
+      const pAtom = (await kernel.get(pathWait.id))!;
+      await runLinkWakeSlice(kernel);
+      expect((await kernel.edgesFrom([pathWait.id], "link")).map(e => e.to_id)).toEqual([binned.id]);
+      // Bin `binned` -> demotes (pathWait.id, "binned") to pending while keeping bin_link (to_id <> '').
+      await removeAtom(kernel, alice, binned.id, undefined, undefined, { binMode: "required" });
+      expect((await kernel.pendingLinksFrom([pathWait.id])).map(p => p.key).sort()).toEqual(["binned", "sub/goal"]);
+      // Create a decoy "Binned" in aliceDir (via kernel.create so no wake runs) -> daily round must SKIP (pathWait, "binned") while bin_link exists!
+      await kernel.create({ parent_id: rig.aliceDir, doc: { name: "Binned", type: "atom", text: "" } }, rig.bobId);
+      // Create Sub/Goal via kernel.create (no wake for path links anyway).
+      const sub = await kernel.create({ parent_id: rig.aliceDir, doc: { name: "Sub", type: "atom.folder" } }, rig.aliceId);
+      const goal = await kernel.create({ parent_id: sub.id, doc: { name: "Goal", type: "atom", text: "" } }, rig.aliceId);
+      await grantUser(kernel, rig.rootUser, rig.adminsGroup, rig.roleOwner, sub.id, rig.aliceId, rig.roleEditor);
+      await grantUser(kernel, rig.rootUser, rig.adminsGroup, rig.roleOwner, goal.id, rig.aliceId, rig.roleEditor);
+      expect(pAtom.id).toBe(pathWait.id);
+
+      // 2. Also enqueue a failing wake key "failk" to verify daily round clears failedKeys and retries it!
+      const failWait = (await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "FailWait", type: "atom", text: "[[FailK]]" },
+      })) as any;
+      const failTarget = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "FailK", type: "atom", text: "" } }, rig.aliceId);
+      await kernel.enqueueLinkWakes(["failk"]);
+      let shouldThrow = true;
+      let attempts = 0;
+      const waker = openLinkWaker(kernel, silentLog, {
+        failedKeysMax: 2,
+        runSlice: async (k, opts = {}) =>
+          await runLinkWakeSlice(k, {
+            ...opts,
+            onKey: key => {
+              opts.onKey?.(key);
+              if (key === "failk" && shouldThrow) {
+                attempts++;
+                throw new Error("transient");
+              }
+            },
+          }),
+      });
+      try {
+        await waker.drain();
+        expect(attempts).toBe(1);
+        shouldThrow = false;
+
+        const t0 = 1_700_000_000_000;
+        const r1 = await runLinkDailySlice(kernel, waker, { now: () => t0 });
+        expect(r1.status).toBe("done");
+        await waker.drain();
+
+        // Daily round cleared failedKeys and nudged linkWaker -> failk resolved!
+        expect((await kernel.edgesFrom([failWait.id], "link")).map(e => e.to_id)).toEqual([failTarget.id]);
+        // Path link Sub/Goal resolved!
+        const pwEdges = await kernel.edgesFrom([pathWait.id], "link");
+        expect(pwEdges.map(e => [e.anchor_key, e.to_id])).toEqual([["sub/goal", goal.id]]);
+        // (pathWait, "binned") was SKIPPED because bin_link holds it with to_id <> ''!
+        expect((await kernel.pendingLinksFrom([pathWait.id])).map(p => p.key)).toEqual(["binned"]);
+
+        // Second replica calling daily round inside the same 24 h window sees `not_due`!
+        const r2 = await runLinkDailySlice(kernel, waker, { now: () => t0 + 1000 });
+        expect(r2.status).toBe("not_due");
+        expect(bob.user).toBe(rig.bobId);
+      } finally {
+        await waker.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("failedKeys evicts the oldest key when full (never stops recording)", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+      await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "EvictNote", type: "atom", text: "[[K1]] [[K2]] [[K3]]" },
+      });
+      await kernel.enqueueLinkWakes(["k1", "k2", "k3"]);
+      const seen: string[] = [];
+      const waker = openLinkWaker(kernel, silentLog, {
+        failedKeysMax: 2,
+        runSlice: async (k, opts = {}) =>
+          await runLinkWakeSlice(k, {
+            ...opts,
+            onKey: key => {
+              opts.onKey?.(key);
+              seen.push(key);
+              throw new Error(`fail ${key}`);
+            },
+          }),
+      });
+      try {
+        await waker.drain();
+        // Drain 1 hits failedKeysMax (2): records k1, k2 and exits cleanly without spinning.
+        expect(seen).toEqual(["k1", "k2"]);
+        waker.kick();
+        await waker.drain();
+        // Drain 2 tries k3 (evicting oldest k1), then k1 is retried (never dropped/looped).
+        expect(seen).toEqual(["k1", "k2", "k3", "k1"]);
+        expect(FAILED_KEYS_MAX).toBe(1_000);
+      } finally {
+        await waker.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("openLinkDaily stops cleanly with zero timers when atom_link_pending is empty (DI14)", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const waker = openLinkWaker(rig.kernel, silentLog);
+      const daily = openLinkDaily(rig.kernel, waker, silentLog);
+      try {
+        await daily.drain();
+        expect(await rig.kernel.hasPendingLinks()).toBe(false);
+      } finally {
+        await daily.stop();
+        await waker.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  (PG_URL ? test : test.skip)("SQLite and PostgreSQL d4 parity (sweep, backfill, daily round, partial index)", async () => {
+    const sq = await openRig("sqlite");
+    const pg = await openRig("postgres");
+    try {
+      const runCase = async (rig: D4Rig) => {
+        const alice = recordAsker({ user: rig.aliceId, how: "session" });
+        const n1 = (await createAtom(rig.kernel, alice, gateway, {
+          parent_id: rig.sharedDir,
+          doc: { name: "D4Wait", type: "atom", text: "[[D4Target]] [[NoSuchName]]" },
+        })) as any;
+        const target = await rig.kernel.create({ parent_id: rig.sharedDir, doc: { name: "D4Target", type: "atom", text: "" } }, rig.aliceId);
+        expect(await isLinkSweepCatchingUp(rig.kernel)).toBe(true);
+        while (await runLinkSweepSlice(rig.kernel, { atomLimit: 10 })) {}
+        expect(await isLinkSweepCatchingUp(rig.kernel)).toBe(false);
+        const waker = openLinkWaker(rig.kernel, silentLog);
+        try {
+          const daily = await runLinkDailySlice(rig.kernel, waker, { now: () => 1_700_000_000_000 });
+          expect(daily.skippedUnmatched).toBeGreaterThanOrEqual(1);
+        } finally {
+          await waker.stop();
+        }
+        return {
+          edges: (await rig.kernel.edgesFrom([n1.id], "link")).map(e => [e.anchor_key, e.to_id === target.id]),
+          pending: (await rig.kernel.pendingLinksFrom([n1.id])).map(p => p.key),
+          catchingUp: await isLinkSweepCatchingUp(rig.kernel),
+        };
+      };
+      expect(await runCase(pg)).toEqual(await runCase(sq));
+    } finally {
+      await sq.cleanup();
+      await pg.cleanup();
+    }
+  });
+});

@@ -408,6 +408,8 @@ const DERIVED: Record<string, string> = {
   atom_ix_name_row: `create index atom_ix_name_row on name_row (row, id)`,
   // SR5, SR7: the atom of a row of the word table, read newest row first.
   atom_ix_text_row: `create index atom_ix_text_row on atom_text_row (row, id)`,
+  // GR2 (d4), ST3: partial index for daily round skipping Bin-reclaimable incoming anchors (`to_id <> ''`).
+  atom_ix_bin_link_from_key: `create index atom_ix_bin_link_from_key on bin_link (from_id, key) where to_id <> ''`,
 };
 
 /**
@@ -836,12 +838,18 @@ function withoutKey(copy: string): void {
  */
 function settle(db: Database): void {
   const hasSortKey = db.query("select 1 from pragma_table_info('atom') where name = 'sort_key'").get() !== null;
+  const hasBinLink = db.query("select 1 from sqlite_master where type = 'table' and name = 'bin_link'").get() !== null;
   const missing = () => {
     const present = (db.query("select name from sqlite_master where type = 'index' and name like 'atom_ix_%'").all() as { name: string }[]).map(
       row => row.name,
     );
     return {
-      make: Object.keys(DERIVED).filter(name => !present.includes(name) && (name !== "atom_ix_order" || hasSortKey)),
+      make: Object.keys(DERIVED).filter(
+        name =>
+          !present.includes(name) &&
+          (name !== "atom_ix_order" || hasSortKey) &&
+          (name !== "atom_ix_bin_link_from_key" || hasBinLink),
+      ),
       drop: RETIRED.filter(name => present.includes(name)),
       key: db.query("select 1 from store where name = 'mark_key'").get() === null,
       sorting: hasSortKey && db.query("select 1 from store where name = 'sorting'").get() === null,

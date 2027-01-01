@@ -2,18 +2,13 @@
 // "A wake does what the author's own next save would do, and nothing else."
 
 import { AtomError, type Atom, type Id } from "../../../contract/model";
-import { WAKE_SLICE_LIMIT, WAKE_TEXT_BYTES_MAX, type EdgeKind } from "../../kernel/edges";
+import { FAILED_KEYS_MAX, WAKE_SLICE_LIMIT, WAKE_TEXT_BYTES_MAX, type EdgeKind } from "../../kernel/edges";
 import type { Kernel } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
-import { namedBy, stoppedAt } from "../agents/kept";
-import { recordAsker, type Asker } from "../asker";
 import type { Log } from "../serve";
 import { resolveNameLinksBatch, type NameLinkEntry } from "./resolve-names";
-import { canWriteLinksForAtom, EDGE_CAP_PER_KIND, isEligiblePlace, loadEligibility, type EligibilityCtx } from "./shared";
+import { canWriteLinksForAtom, EDGE_CAP_PER_KIND, isEligiblePlace, loadEligibility, loadLiveAuthors } from "./shared";
 
-const USER_TYPE = "atom.user";
-const AGENT_TYPE = "atom.agent";
-const AGENT_FOLDER_TYPE = "agent.owner";
 const BUSY_WAIT_MS = 50;
 
 export interface WakeSliceResult {
@@ -28,6 +23,8 @@ export interface WakeSliceResult {
 export interface LinkWaker {
   /** Nudges the worker to drain every non-failed key in `link_wake`. */
   kick(): void;
+  /** Clears skipped failing keys so the next nudge/drain retries them (called at daily round start). */
+  clearFailedKeys(): void;
   /** Waits until no wake work is pending or in flight. */
   drain(): Promise<void>;
   /** Stops scheduling further wake slices before the kernel closes. */
@@ -109,8 +106,6 @@ export async function runLinkWakeSlice(
     const deletePending: { from_id: Id; key: string }[] = [];
     const insertEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
     const candidates: CandidateNote[] = [];
-    const distinctTextBy = new Set<Id>();
-    const distinctTextVia = new Set<Id>();
 
     for (const id of batchIds) {
       const atom = atomById.get(id);
@@ -146,8 +141,6 @@ export async function runLinkWakeSlice(
       }
       const textBy = auth.text_by;
       const textVia = auth.text_via;
-      distinctTextBy.add(textBy);
-      if (textVia !== null) distinctTextVia.add(textVia);
       candidates.push({
         atom,
         link,
@@ -158,72 +151,12 @@ export async function runLinkWakeSlice(
     }
 
     if (candidates.length > 0) {
-      // Batch-load live users and (only when present) live agents + sign-in ban ID.
-      const usersRoot = await tx.placeByUrn("users");
-      const userAtoms = await tx.getMany([...distinctTextBy]);
-      const liveUsers = new Set<Id>();
-      for (const u of userAtoms) {
-        if (u.type === USER_TYPE && usersRoot !== null && u.parent_id === usersRoot.id && u.doc.off !== true) {
-          liveUsers.add(u.id);
-        }
-      }
+      const { askerByAuthor, userCtx, agentCtx } = await loadLiveAuthors(tx, baseCtx, candidates, nowMs);
 
-      const agentById = new Map<Id, Atom>();
-      const agentFolderById = new Map<Id, Atom>();
-      let agentsRootId: Id | null = null;
-      let signInId: Id | null = null;
-      if (distinctTextVia.size > 0) {
-        const agentsRoot = await tx.placeByUrn("agents");
-        const agentAtoms = await tx.getMany([...distinctTextVia]);
-        const signInPlace = await tx.placeByUrn("settings/sign-in");
-        agentsRootId = agentsRoot?.id ?? null;
-        signInId = signInPlace?.id ?? null;
-        const folderIds = new Set<Id>();
-        for (const ag of agentAtoms) {
-          agentById.set(ag.id, ag);
-          if (ag.parent_id !== null) folderIds.add(ag.parent_id);
-        }
-        if (folderIds.size > 0) {
-          for (const f of await tx.getMany([...folderIds])) agentFolderById.set(f.id, f);
-        }
-      }
-
-      const userCtx: EligibilityCtx = baseCtx;
-      const agentCtx: EligibilityCtx = { ...baseCtx, signInId };
-
-      // Build cached Asker objects and group candidates per unique (text_by, text_via).
-      const askerByAuthor = new Map<string, Asker>();
+      // Group candidates per unique valid (text_by, text_via).
       const groupByAuthor = new Map<string, CandidateNote[]>();
       for (const c of candidates) {
-        if (!liveUsers.has(c.textBy)) continue;
-        let asker = askerByAuthor.get(c.authorKey);
-        if (asker === undefined) {
-          if (c.textVia === null) {
-            asker = recordAsker({ user: c.textBy, how: "session" });
-          } else {
-            const ag = agentById.get(c.textVia);
-            if (ag === undefined || ag.type !== AGENT_TYPE || ag.name !== ag.id || ag.parent_id === null) continue;
-            const folder = agentFolderById.get(ag.parent_id);
-            if (
-              folder === undefined ||
-              folder.type !== AGENT_FOLDER_TYPE ||
-              agentsRootId === null ||
-              folder.parent_id !== agentsRootId ||
-              folder.name !== c.textBy
-            ) {
-              continue;
-            }
-            if (stoppedAt(ag, nowMs) !== null) continue;
-            const named = namedBy(ag);
-            asker = recordAsker({
-              user: c.textBy,
-              how: "token",
-              scope: { token: "", permissions: named.permissions, atoms: named.atoms },
-              agent: Object.freeze({ id: c.textVia, owner: c.textBy }),
-            });
-          }
-          askerByAuthor.set(c.authorKey, asker);
-        }
+        if (!askerByAuthor.has(c.authorKey)) continue;
         let list = groupByAuthor.get(c.authorKey);
         if (list === undefined) {
           list = [];
@@ -291,12 +224,24 @@ export function openLinkWaker(
   opts: {
     limit?: number;
     maxTextBytes?: number;
+    failedKeysMax?: number;
     now?: () => number;
     runSlice?: typeof runLinkWakeSlice;
   } = {},
 ): LinkWaker {
   const execSlice = opts.runSlice ?? runLinkWakeSlice;
+  const maxFailedKeys = opts.failedKeysMax ?? FAILED_KEYS_MAX;
   const failedKeys = new Set<string>();
+  const recordFailedKey = (key: string) => {
+    // Re-insert so Set iteration order tracks oldest -> newest; evict oldest when full (never stop recording).
+    failedKeys.delete(key);
+    failedKeys.add(key);
+    while (failedKeys.size > maxFailedKeys) {
+      const oldest = failedKeys.values().next().value;
+      if (oldest === undefined) break;
+      failedKeys.delete(oldest);
+    }
+  };
   let stopped = false;
   let running = false;
   let again = false;
@@ -333,6 +278,7 @@ export function openLinkWaker(
     try {
       await pause(0);
       let checkedOnce = false;
+      let failedThisDrain = 0;
       while (!stopped) {
         again = false;
         const skipKeys = failedKeys.size > 0 ? failedKeys : undefined;
@@ -381,8 +327,11 @@ export function openLinkWaker(
           }
           log.error("link wake slice failed", error);
           if (attemptedKey !== null) {
-            failedKeys.add(attemptedKey);
+            recordFailedKey(attemptedKey);
             lastKey = attemptedKey;
+            failedThisDrain++;
+            // Stop this drain once `maxFailedKeys` failures occur so eviction can never spin infinitely.
+            if (failedThisDrain >= maxFailedKeys) break;
             continue;
           }
           break;
@@ -425,6 +374,9 @@ export function openLinkWaker(
 
   return {
     kick,
+    clearFailedKeys() {
+      failedKeys.clear();
+    },
     async drain() {
       if (stopped) return;
       if (!running) {

@@ -1,7 +1,8 @@
 // GR1–GR3 (Format 18): shared types for `atom_edge`, `atom_link_pending`, `bin_link`, and set-based link lookup.
 
+import { createHash } from "node:crypto";
 import type { Id } from "../../contract/model";
-import { fold } from "./fold";
+import { fold, FOLDING, normalizeNameSep } from "./fold";
 import { extractLinks, LINK_KEY_MAX_BYTES } from "./links";
 
 /** GR1: maximum edges stored per source atom per kind. */
@@ -17,6 +18,103 @@ export const WAKE_AGAIN_ID = "/again";
 export const WAKE_SLICE_LIMIT = 20;
 /** GR2 (d3b): maximum UTF-8 text size parsed per wake slice (always processes at least one note). */
 export const WAKE_TEXT_BYTES_MAX = 256 * 1024;
+/** GR2 (d4): maximum failing wake keys retained in memory (oldest key evicted when full). */
+export const FAILED_KEYS_MAX = 1_000;
+/** GR3 (d4): maximum atoms processed per sweep slice (always <= 1,000 and tuned for <= 10 ms SQLite). */
+export const LINK_SWEEP_ATOM_LIMIT = 50;
+/** GR3 (d4): maximum raw UTF-8 doc bytes loaded per sweep slice (always processes at least one atom). */
+export const LINK_SWEEP_DOC_BYTES_MAX = 256 * 1024;
+/** GR3 (d4): maximum candidate links resolved per sweep slice (overflow waits in `atom_link_pending`). */
+export const LINK_SWEEP_LINKS_MAX = 2_000;
+/** GR2 (d4): daily round interval (24 h, checked once per database via `store['link_daily_at']`). */
+export const LINK_DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** GR2 (d4): pending rows scanned per daily-round page before `name_key` pre-filtering. */
+export const LINK_DAILY_KEY_BATCH = 500;
+/** GR2 (d4): maximum path-link rows resolved per daily-round slice. */
+export const LINK_DAILY_PATH_BUDGET = 20;
+
+const PARSER_FINGERPRINT_SAMPLES = [
+  "[[Plan]] [[Plan|Show]] ![[Embed]] [[[Bracket]]]",
+  "[md](Note%23One.md?q=1#h) [amp](A&amp;B) [pipe](X%7CY)",
+  "[[a/b]] [[./here]] [[../up]] [[/abs]] [[a//b]] [[dir/]]",
+  "---\ntitle: [[Ignored]]\n---\n`[[Code]]`\n```\n[[Fence]]\n```\n[[Kept]]",
+  "[[İstanbul]] [[ısparta]] [[İzmir]] [[IĞDIR]]",
+  "[ref][r]\n\n[r]: Target.md\n\n[[ ]]",
+  "![img](pic.png) <a href=\"x\">t</a> [see [[Inner]] here](outer.md)",
+];
+
+/** GR3 (d4): hash of `FOLDING` and fixed parser outputs (independent of runtime version). */
+export const LINK_PARSER_FINGERPRINT = createHash("sha256")
+  .update(FOLDING)
+  .update("\0")
+  .update(JSON.stringify(PARSER_FINGERPRINT_SAMPLES.map(s => extractLinks(s))))
+  .digest("hex");
+
+/** GR1 (d4): internal author snapshot for `textAuthorsByIds` (includes `updated_by`/`updated_via` for one-time `d4` backfill). */
+export interface AtomTextAuthorRow {
+  text_by: string | null;
+  text_via: string | null;
+  updated_by: string | null;
+  updated_via: string | null;
+}
+
+/** GR2/GR3 (d4): durable sweep and daily-round state stored in `store`. */
+export interface LinkSweepState {
+  parser: string | null;
+  cursor: string;
+  dailyAt: number | null;
+  dailyCursorFrom: string;
+  dailyCursorKey: string;
+}
+
+/** GR2 (d4): validates `store['link_daily_at']` strictly as a finite positive integer (ms timestamp). */
+export function parseLinkDailyAt(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw.length === 0) return null;
+  if (!/^[0-9]+$/.test(raw)) return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return null;
+  return n;
+}
+
+/** GR2 (d4): encodes/decodes `store['link_daily_cursor']` (`from_id\0key`, empty string when idle). */
+export function encodeDailyCursor(fromId: string, key: string): string {
+  return fromId.length === 0 && key.length === 0 ? "" : `${fromId}\0${key}`;
+}
+
+export function decodeDailyCursor(raw: string | null | undefined): { from: string; key: string } {
+  if (raw === null || raw === undefined || raw.length === 0) return { from: "", key: "" };
+  const sep = raw.indexOf("\0");
+  if (sep < 0) return { from: "", key: "" };
+  return { from: raw.slice(0, sep), key: raw.slice(sep + 1) };
+}
+
+/** GR2 (d4): expands folded link keys to normalized `name_key` lookup keys (including `.md` when <= 255 UTF-8 bytes). */
+export function expandPendingLookupNorms(foldedKeys: readonly string[]): {
+  allNorms: string[];
+  originalsByNorm: Map<string, string[]>;
+} {
+  const originalsByNorm = new Map<string, string[]>();
+  const add = (norm: string, orig: string) => {
+    let list = originalsByNorm.get(norm);
+    if (list === undefined) {
+      list = [];
+      originalsByNorm.set(norm, list);
+    }
+    list.push(orig);
+  };
+  for (const k of new Set(foldedKeys)) {
+    if (k.length === 0) continue;
+    add(normalizeNameSep(k), k);
+    if (!k.endsWith(".md")) {
+      const ext = `${k}.md`;
+      if (ext.length <= LINK_KEY_MAX_BYTES && utf8Encoder.encode(ext).length <= LINK_KEY_MAX_BYTES) {
+        const normExt = normalizeNameSep(ext);
+        if (normExt !== normalizeNameSep(k)) add(normExt, k);
+      }
+    }
+  }
+  return { allNorms: [...originalsByNorm.keys()], originalsByNorm };
+}
 
 /**
  * GR2 (d3b): returns folded wake keys for an atom name (plus stripped `.md` base when applicable).

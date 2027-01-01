@@ -63,6 +63,8 @@ import { protectedRoutes } from "./protected";
 import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
+import { openLinkDaily, type LinkDaily } from "./links/daily";
+import { openLinkSweeper, type LinkSweeper } from "./links/sweep";
 import { openLinkWaker, type LinkWaker } from "./links/wake";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
 import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
@@ -124,6 +126,10 @@ export interface Started extends Serving {
   sweeper: Sweeper;
   /** GR2 (d3b), DI14: background key-based link waker (0 timers at idle). */
   linkWaker: LinkWaker;
+  /** GR3 (d4), DI14: resumable background link/ref/trigger sweeper (0 timers at idle). */
+  linkSweeper: LinkSweeper;
+  /** GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty). */
+  linkDaily: LinkDaily;
   /** DI9: daily installation-wide update checker. */
   updates: UpdatesController;
   /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
@@ -667,6 +673,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const following = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
     // SR5: finish any text-index sweep another Atom left, and sweep after future type search-path changes.
     const sweeper = openSweeper(kernel, log);
+    // GR3 (d4): finish any link sweep left unfinished or triggered by parser/ST8 change (0 timers at idle).
+    const linkSweeper = openLinkSweeper(kernel, log, { now: clock });
+    // GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty).
+    const linkDaily = openLinkDaily(kernel, linkWaker, log, { now: clock });
     await Promise.all([runs.ready, fires.ready, following.ready, heldCalls.ready]);
     return {
       ...serving,
@@ -684,6 +694,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       mcp,
       sweeper,
       linkWaker,
+      linkSweeper,
+      linkDaily,
       updates,
       processStateSync,
       heldCalls,
@@ -701,6 +713,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         updates.stop();
         await Promise.all([
           sweeper.stop(),
+          linkSweeper.stop(),
+          linkDaily.stop(),
           linkWaker.stop(),
           fires.stop(),
           following.stop(),
