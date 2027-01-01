@@ -58,17 +58,17 @@ import {
   scheduleSummary,
 } from "../activity-words";
 import { canGoBackTo, go, refocusPending, replacePath, replaceView, syncDocumentTitle, up } from "../address";
-import { plainShown } from "../announce";
+import { announce, plainShown } from "../announce";
 import { lazyPart } from "../lazy-part";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { putBack } from "../panes-back";
+import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { activity, activityTitle, me, notice, openFind, scrollTo, tries, type ActivityTab } from "../state";
 import {
   AlertIcon,
   Banner,
   Button,
   IconButton,
-  List,
   LiveBanner,
   Pane,
   Section,
@@ -78,9 +78,7 @@ import {
 import { Empty, EmptyView } from "../ui/empty-view";
 import { sideBar } from "../ui/layout";
 import { ListDetail, type ListDetailEntry, type ListDetailSection } from "../ui/list-detail";
-import { Row } from "../ui/row";
 import { SegmentedControl, type SegmentOption } from "../ui/segmented";
-import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { saidUntilFully, saidWhenInSentence } from "../when-fully";
 import { BoltIcon, ClockIcon, StatusIcon, triggerBackFromState } from "./activity-shared";
@@ -281,9 +279,40 @@ export default function ActivityView() {
           : [];
   useListFocus(listRef, listIds);
 
+  // Prefetch the Filter sheet chunk after first paint so pressing Filter finds it ready (SH4).
+  useEffect(() => {
+    const id = requestAnimationFrame(() => void LazyFilterSheet.preload());
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  // Wire Filter sheet chunk-failure reporting while Activity is mounted (SH22).
+  useEffect(() => {
+    let mounted = true;
+    failFilterSheet = () => {
+      if (!mounted) return;
+      setFilterOpen(false);
+      void classifyChunkFailure().then(kind => {
+        if (!mounted || kind === "signed_out" || kind === "updated") return;
+        const text = chunkFailureMessage(kind);
+        notice.value = { text, tone: "failure" };
+        announce(text);
+      });
+    };
+    return () => {
+      mounted = false;
+      failFilterSheet = null;
+    };
+  }, []);
+
   const selectSegment = (next: ActivityTab) => {
     if (next === tab) return;
+    setFilterOpen(false);
     go({ place: "activity", tab: next, id: null }, {}, false);
+  };
+
+  const openFilter = () => {
+    if (notice.value?.tone === "failure") notice.value = null;
+    setFilterOpen(true);
   };
 
   const applyFilter = (next: RunsFilter) => {
@@ -353,11 +382,11 @@ export default function ActivityView() {
 
   const filterControl = showFilterAction ? (
     wide ? (
-      <Button kind="quiet" label={fWords.aria} onClick={() => setFilterOpen(true)}>
+      <Button kind="quiet" label={fWords.aria} onClick={openFilter}>
         Filter
       </Button>
     ) : (
-      <IconButton label={fWords.aria} onClick={() => setFilterOpen(true)}>
+      <IconButton label={fWords.aria} onClick={openFilter}>
         <FilterIcon />
       </IconButton>
     )
@@ -856,18 +885,20 @@ export default function ActivityView() {
               ? renderProcessesContent()
               : renderRunsContent()}
       </div>
-      {filterOpen ? (
-        <Sheet title="Show runs" cancel="Cancel" onClose={() => setFilterOpen(false)}>
-          <List label="Show runs" inset>
-            <Row title="All runs" checked={filter === "all"} onClick={() => applyFilter("all")} />
-            <Row title="Active" checked={filter === "active"} onClick={() => applyFilter("active")} />
-            <Row title="Problems" checked={filter === "problems"} onClick={() => applyFilter("problems")} />
-          </List>
-        </Sheet>
+      {filterOpen && tab === "runs" ? (
+        <LazyFilterSheet filter={filter} onApply={applyFilter} onClose={() => setFilterOpen(false)} />
       ) : null}
     </div>
   );
 }
+
+type FilterSheetProps = { filter: RunsFilter; onApply: (next: RunsFilter) => void; onClose: () => void };
+let failFilterSheet: (() => void) | null = null;
+const LazyFilterSheet = lazyPart<FilterSheetProps>({
+  load: () => import("./activity-filter-sheet").then(m => m.ActivityFilterSheet),
+  mode: "quiet",
+  onFail: () => failFilterSheet?.(),
+});
 
 const agentsPanelLoaded = signal(false);
 type AgentsPanelProps = { split: boolean; openId: string | null; listRef: RefObject<HTMLDivElement | null> };

@@ -23,6 +23,7 @@ import { chance, runOf } from "./runs/places";
 import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
+import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { chromeOf, clickWhen, expectFocus, goOffline, goOnline, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, signOut, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
@@ -2002,6 +2003,180 @@ describe("Activity in the shell (AC8 to AC12)", () => {
       }
     } finally {
       await wide.close();
+    }
+  }, 60_000);
+
+  test("SH4 SH22 Filter sheet loads in a separate chunk: prefetched after paint, opens after press while loading, and reports failure before retrying", async () => {
+    if (!page) return;
+    const files = (await shellOf()).files;
+    const decoder = new TextDecoder();
+    const filterEntry = [...files.entries()].find(([name, file]) => {
+      if (!/^chunk-[a-z0-9]{8}\.js$/.test(name)) return false;
+      const code = decoder.decode(file.body);
+      return code.includes("Show runs") && !code.includes("activity-scope");
+    });
+    expect(filterEntry).toBeDefined();
+    const filterChunkName = filterEntry![0];
+    const filterChunkPath = `/${filterChunkName}`;
+    const activityEntry = [...files.entries()].find(([name, file]) => {
+      if (!/^chunk-[a-z0-9]{8}\.js$/.test(name)) return false;
+      return decoder.decode(file.body).includes("activity-scope");
+    });
+    expect(activityEntry).toBeDefined();
+    expect(filterChunkName).not.toBe(activityEntry![0]);
+    expect(decoder.decode(activityEntry![1].body)).not.toContain("Show runs");
+
+    let mode: "normal" | "hold" | "fail" = "normal";
+    let chunkHits = 0;
+    let releaseHold: (() => void) | null = null;
+    const flushHold = () => {
+      const fn = releaseHold;
+      releaseHold = null;
+      fn?.();
+    };
+    const upstream = `http://localhost:${atom!.port}`;
+    let proxyOrigin = "";
+    const proxy = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === filterChunkPath) {
+          chunkHits++;
+          if (mode === "fail") {
+            return new Response("forced chunk failure", {
+              status: 500,
+              headers: { "content-type": "text/plain", "cache-control": "no-store" },
+            });
+          }
+          if (mode === "hold") {
+            await new Promise<void>(resolve => {
+              releaseHold = resolve;
+            });
+            releaseHold = null;
+          }
+        }
+        const headers = new Headers(req.headers);
+        headers.set("host", `localhost:${atom!.port}`);
+        const originHeader = headers.get("origin");
+        if (originHeader !== null && originHeader.startsWith(proxyOrigin)) {
+          headers.set("origin", upstream);
+        }
+        const hasBody = req.method !== "GET" && req.method !== "HEAD";
+        const body = hasBody ? await req.arrayBuffer() : undefined;
+        const upRes = await fetch(`${upstream}${url.pathname}${url.search}`, {
+          method: req.method,
+          headers,
+          body,
+          redirect: "manual",
+        });
+        const resHeaders = new Headers(upRes.headers);
+        const csp = resHeaders.get("content-security-policy");
+        if (csp !== null) resHeaders.set("content-security-policy", csp.replaceAll(upstream, proxyOrigin));
+        const loc = resHeaders.get("location");
+        if (loc !== null && loc.startsWith(upstream)) {
+          resHeaders.set("location", `${proxyOrigin}${loc.slice(upstream.length)}`);
+        }
+        return new Response(upRes.body, { status: upRes.status, headers: resHeaders });
+      },
+    });
+    proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+
+    const signInAtProxy = async (p: Page) => {
+      await resize(p, 1280, 800, false, "light");
+      await p.go(`${proxyOrigin}/`);
+      expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+      await showPasswordSignIn(p);
+      await p.evaluate(`(() => {
+        const inputs = [...document.querySelectorAll(".sign-in input")];
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        set(inputs[0], ${JSON.stringify(ADMIN.name)});
+        set(inputs[1], ${JSON.stringify(ADMIN.password)});
+      })()`);
+      expect(await p.press("Sign in")).toBe(true);
+      expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+    };
+
+    // 1. Background prefetch after first paint: pressing Filter reuses the single fetched chunk.
+    mode = "normal";
+    chunkHits = 0;
+    const p1 = await openChrome(chrome!);
+    try {
+      await signInAtProxy(p1);
+      await p1.go(`${proxyOrigin}/activity`);
+      expect(await p1.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
+      expect(
+        await p1.until(`performance.getEntriesByType("resource").some(e => e.name.endsWith(${JSON.stringify(filterChunkPath)}))`, 5000),
+      ).toBe(true);
+      expect(chunkHits).toBe(1);
+      expect(await p1.press("Filter")).toBe(true);
+      expect(await p1.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+      expect(chunkHits).toBe(1);
+    } catch (err) {
+      flushHold();
+      proxy.stop(true);
+      throw err;
+    } finally {
+      await p1.close();
+    }
+
+    // 2. Press before prefetch finishes: no failure banner, dialog opens once the held chunk lands.
+    mode = "hold";
+    chunkHits = 0;
+    const p2 = await openChrome(chrome!);
+    try {
+      await signInAtProxy(p2);
+      await p2.go(`${proxyOrigin}/activity`);
+      expect(await p2.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
+      await waitFor(async () => chunkHits, n => n === 1, 5000, "held filter chunk prefetch");
+      expect(await p2.press("Filter")).toBe(true);
+      await nextFrames(p2, 2);
+      expect(await p2.evaluate<boolean>(`!document.querySelector(".banner.failure") && !document.querySelector("dialog[open]")`)).toBe(true);
+      expect(releaseHold).not.toBeNull();
+      flushHold();
+      expect(await p2.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+      expect(chunkHits).toBe(1);
+    } catch (err) {
+      flushHold();
+      proxy.stop(true);
+      throw err;
+    } finally {
+      flushHold();
+      await p2.close();
+    }
+
+    // 3. Press after failed prefetch: silent before press, failure banner on press, recovers on retry.
+    mode = "fail";
+    chunkHits = 0;
+    const p3 = await openChrome(chrome!);
+    try {
+      await signInAtProxy(p3);
+      await p3.go(`${proxyOrigin}/activity`);
+      expect(await p3.until(`document.querySelector('button[aria-label^="Filter"]') !== null`)).toBe(true);
+      await waitFor(async () => chunkHits, n => n === 1, 5000, "failed filter chunk prefetch");
+      await nextFrames(p3, 2);
+      expect(await p3.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
+
+      expect(await p3.press("Filter")).toBe(true);
+      expect(
+        await p3.until(
+          `!document.querySelector("dialog[open]") && document.querySelector(".banner.failure")?.textContent?.includes("Couldn’t load this view. Try again.")`,
+          5000,
+        ),
+      ).toBe(true);
+      expect(chunkHits).toBe(2);
+
+      mode = "normal";
+      expect(await p3.press("Filter")).toBe(true);
+      expect(await p3.until(`document.querySelector("dialog[open] .sheet-title")?.textContent === "Show runs"`)).toBe(true);
+      expect(await p3.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);
+    } finally {
+      flushHold();
+      await p3.close();
+      proxy.stop(true);
     }
   }, 60_000);
 });
