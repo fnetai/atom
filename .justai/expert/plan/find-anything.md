@@ -306,8 +306,8 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
   `(atom_id PK, seq, gen, rows)` with **`store['vec_seq']`** incremented under `STORE_WRITE_LOCK`,
   a **unique index on `seq`**, and pruning **only `rows = 0` entries** up to **`store['vec_floor']`**
   (replicas behind `vec_floor` reload). Subtree deletes bump `vec_seq` in **one statement**
-  (`row_number()`). Replicas catch up bounded before each scan (no timer); RAM slots carry `seq`,
-  dropping hits whose stored `seq` differs. First load uses keyset slices over `atom_vec_ix_gen`
+  (`row_number()`). Replicas catch up bounded before each scan (no timer); RAM slots carry `seq` (initial load uses `startSeq >= st.seq`),
+  dropping hits where `vec_state.seq` has moved past the slot's `seq` (`st.seq > hit.seq`). First load uses keyset slices over `atom_vec_ix_gen`
   (**`<= 2,000` rows on SQLite** — measured `0.77 ms` on M4 Max — and **`<= 5,000` rows on PG**
   outside `STORE_WRITE_LOCK`).
 - **`vec_queue` (`STRICT, WITHOUT ROWID` on SQLite; PG plain table):**
