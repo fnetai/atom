@@ -12,15 +12,15 @@ tags:
 summary: |
   Contract rules for optional meaning search, relations (`atom_edge`, `atom_link_pending`,
   `link_wake`, outgoing links, backlinks, related atoms), and the `ask` tool (rules SM1 to SM12 and
-  GR1 to GR7 — **partially built**: Format 18 write-time edges, `ST8` link lines, background
+  GR1 to GR7 — **built**: Format 18 write-time edges, `ST8` link lines, background
   key-based waking, resumable sweep, daily round, outgoing `links`, `backlinks`, and `related`
   endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Links to"`, `"Linked from"`,
   `"Related"`), pressable note links in the reader (`Create “<Name>”?` confirmation sheet and quiet
   non-shifting bottom status), Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`,
-  background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, MCP `ask`, and
+  background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, MCP `ask`,
   **Settings › Search by meaning** (with `/api/v1/system/meaning*`, Vault origin-bound API keys,
   atomic `store['vec_endpoint']`/`store['vec_audit']`, `AVIOOS_MEANING_*`, and the shell-wide
-  one-time outside-service notice banner) are built; `⌘K` meaning remains designed, not built).
+  one-time outside-service notice banner), and the `⌘K` **"Close in meaning"** section are all built).
   Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
@@ -74,9 +74,9 @@ queries:
   - "link_wake"
 ---
 
-# Meaning, relations, and `ask` (partially built)
+# Meaning, relations, and `ask` (built)
 
-> **Status: Partially built.** Format **18** stores `'link'`, `'ref'`, and `'trigger'` edges (with
+> **Status: Built (`SM1`–`SM12` and `GR1`–`GR7`).** Format **18** stores `'link'`, `'ref'`, and `'trigger'` edges (with
 > write-time sync, Bin link anchors including waiting links as `to_id = ''`, delete and kept-out
 > demotion, Copy carry-over, `ST8` link export/import lines, background key-based waking in `d3b`,
 > and the resumable sweep, one-time `(text_by, text_via)` backfill, and daily round in `d4`)
@@ -94,9 +94,10 @@ queries:
 > `POST /api/v1/system/meaning`, `POST /api/v1/system/meaning/notice`, atomic
 > `store['vec_endpoint']` + `store['vec_audit']`, `ST8` exclusion, `key_fingerprint` /
 > `AVIOOS_KEY_REPLACED` safety, origin-bound Vault keys `meaning.embed_key.<nonce>`,
-> `AVIOOS_MEANING_*` start settings, and the shell-wide one-time outside-service notice banner).
-> The `⌘K` "Close in meaning" box remains designed, not built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised
-> behaviour (for both the built parts and the remaining screens). They build on
+> `AVIOOS_MEANING_*` start settings, and the shell-wide one-time outside-service notice banner),
+> and the `⌘K` **"Close in meaning"** box (`src/shell/find-meaning.ts`, `src/shell/views/find.tsx`,
+> reading `meaningStatus` from `src/shell/meaning-data.ts` so off sends zero `/api/v1/ask` calls
+> and shows no waiting sentence). Rules `SM1`–`SM12` and `GR1`–`GR7` fix the behaviour. They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),
 > `the-distribution.md` (`DI14`), and `who-is-asking.md` (`A27`, `A47`).
@@ -117,7 +118,7 @@ Nothing in Atom requires an embedding model:
 - With no model configured (or with a model enabled and nothing waiting to be embedded), no
   background fill timers run (`DI14`).
 
-## What people see (Settings › Search by meaning built; `⌘K` box designed, not built)
+## What people see (built)
 
 - **Settings line (every signed-in person):**
   - Off: *"Search by meaning is off."*
@@ -134,7 +135,7 @@ Nothing in Atom requires an embedding model:
   - *Needs more memory:* plain needed vs set-aside MB sentence explaining how to raise the limit in start settings; search by words still works.
   - *Turn off:* plain **Turn off** (no password, safe direction). For an outside service, a plain confirmation sheet states: *"Search by words keeps working. What avioos prepared is deleted; turning it on again reads everything again. Anything already sent to an outside service stays with that service."*
 - **`⌘K` search box:** heading **"Close in meaning"**, shown below word hits (in Focus, one group
-  after `"Everywhere else"`). Only `high` and `middling` hits appear (at most five; all `low` = no
+  after `"Everywhere else"`). Only `high` and `middling` hits appear when calibrated (at most five; all `low` = no
   group). No scores, no badges, no yellow marks. Atoms already shown by words are never repeated.
   Typing `>` sends nothing. Where words found no row, the first meaning hit is chosen (`SC7`);
   otherwise a chosen row stays chosen and nothing scrolls when meaning arrives. A screen reader
@@ -179,7 +180,7 @@ Nothing in Atom requires an embedding model:
 
 ---
 
-## Meaning and `ask` rules (`SM1`–`SM12`, storage, filler, runtime, `ask`, and Settings screen built; `⌘K` box designed)
+## Meaning and `ask` rules (`SM1`–`SM12`, built)
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |
@@ -203,7 +204,7 @@ Nothing in Atom requires an embedding model:
 
 ---
 
-## Relations and link rules (`GR1`–`GR7`, partially built)
+## Relations and link rules (`GR1`–`GR7`, built)
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |

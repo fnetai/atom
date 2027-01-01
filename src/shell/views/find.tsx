@@ -17,8 +17,21 @@ import { createCommands } from "../commands/create";
 import { commandIcon } from "../commands/icons";
 import { viewCommands } from "../commands/view";
 import { selectionTargets, type AtomActionTarget } from "../changing";
+import {
+  ASK_LIMIT,
+  MEANING_DEBOUNCE_MS,
+  MEANING_HEADING,
+  MEANING_TIMEOUT_MS,
+  MEANING_WAITING_TEXT,
+  meaningAnnouncement,
+  pickMeaningHits,
+  singleLinePassage,
+  type AskAnswerShape,
+  type AskPassageHit,
+} from "../find-meaning";
 import { levels } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
+import { loadMeaningStatus, meaningStatus } from "../meaning-data";
 import { DIRECTORY, iconKindOf, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
@@ -57,6 +70,7 @@ type FindGroup =
   | "atoms"
   | "inside"
   | "everywhere"
+  | "meaning"
   | "cmd-atom"
   | "cmd-create"
   | "cmd-view"
@@ -129,13 +143,13 @@ function isMacNow(): boolean {
 }
 
 /** Display name of a search result atom via `nameOf` (UX9: never an id). */
-function atomTitle(atom: SearchAtom): string {
+function atomTitle(atom: { id: string; name: string; type: string; path: string[] }): string {
   const parent_id = atom.path.length >= 2 ? atom.path[atom.path.length - 2]! : null;
   return nameOf({ id: atom.id, name: atom.name, type: atom.type, parent_id });
 }
 
 /** Ancestor names above `atom`, each MK13-sanitized and isolated in `<bdi dir="auto">` (SC7, UX9, MK13). */
-function atomWay(atom: SearchAtom, userDirs: string | null): ComponentChildren | null {
+function atomWay(atom: { path: string[]; names: string[] }, userDirs: string | null): ComponentChildren | null {
   const parts: string[] = [];
   for (let i = 0; i < atom.path.length - 1; i++) {
     const id = atom.path[i]!;
@@ -251,6 +265,14 @@ export function Find() {
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
+  // SM5b: separate second request for "Close in meaning" (~500 ms pause, 5 s timeout, silent on off/unavailable/catching_up).
+  const [meaningAnswer, setMeaningAnswer] = useState<Pick<AskAnswerShape, "meaning" | "calibrated" | "passages"> | null>(null);
+  const [meaningFor, setMeaningFor] = useState("");
+  const [meaningPending, setMeaningPending] = useState(false);
+  const [announcedMeaning, setAnnouncedMeaning] = useState("");
+  // Session-local (never persisted): once this ⌘K opening sees `meaning: "off"`, skip further `/api/v1/ask` calls until reopened.
+  const [meaningOff, setMeaningOff] = useState(false);
+  const announcedMeaningForRef = useRef("");
   // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none chosen.
   const [chosen, setChosen] = useState<string | null>(null);
   // How it was chosen: with the arrow keys; as the first non-careful item; or as the first of older atoms still shown.
@@ -336,11 +358,13 @@ export function Find() {
     };
   }, []);
 
-  // AG11, FL4: check passively for active agents ("Stop all agents") and admin Vault access ("Vault" in Places).
+  // AG11, FL4, SM5b: check passively for active agents, admin Vault access, and current meaning-search status.
   useEffect(() => {
     const who = me.value?.id ?? null;
     if (!who) return;
     let gone = false;
+    const meaningCtrl = new AbortController();
+    void loadMeaningStatus(true, meaningCtrl.signal);
     void api<{ agents: Array<{ stopped: unknown }> }>("/api/v1/me/agents", { passive: true }).then(res => {
       if (gone || me.value === null || me.value.id !== who) return;
       if (res.ok && res.data !== null) {
@@ -357,6 +381,7 @@ export function Find() {
     }
     return () => {
       gone = true;
+      meaningCtrl.abort();
     };
   }, []);
 
@@ -477,6 +502,115 @@ export function Find() {
     return () => clearTimeout(t);
   }, [trimmed, commandOnly, foundPartial, busy, announcedPartial]);
 
+  const meaningSnap = meaningStatus.value;
+  const meaningKnownOff =
+    meaningOff ||
+    (meaningSnap.status === "loaded" &&
+      meaningSnap.data !== null &&
+      (!meaningSnap.data.enabled || meaningSnap.data.disclosure === "stopped_needs_consent"));
+  const meaningKnownOn =
+    !meaningOff &&
+    meaningSnap.status === "loaded" &&
+    meaningSnap.data !== null &&
+    meaningSnap.data.enabled &&
+    meaningSnap.data.disclosure !== "stopped_needs_consent";
+
+  // SM5b: fetch "Close in meaning" via POST /api/v1/ask after a 500 ms typing pause (never on `>`,
+  // empty, invalid, or when meaning is known off).
+  useEffect(() => {
+    announcedMeaningForRef.current = "";
+    setAnnouncedMeaning("");
+    if (
+      trimmed === "" ||
+      commandOnly ||
+      trimmed.length > 100 ||
+      /[\u0000-\u001f\u007f]/.test(trimmed) ||
+      meaningKnownOff
+    ) {
+      setMeaningAnswer(null);
+      setMeaningFor("");
+      setMeaningPending(false);
+      return;
+    }
+    let gone = false;
+    let timedOut = false;
+    let controller: AbortController | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    const who = me.value?.id ?? null;
+    setMeaningAnswer(null);
+    setMeaningFor("");
+    setMeaningPending(true);
+    const delay = attempt > 0 ? 0 : MEANING_DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      const activeController = new AbortController();
+      controller = activeController;
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        activeController.abort();
+        if (gone || me.value === null || me.value.id !== who) return;
+        setMeaningPending(false);
+        setMeaningAnswer(null);
+        setMeaningFor(trimmed);
+      }, MEANING_TIMEOUT_MS);
+      void api<AskAnswerShape>("/api/v1/ask", {
+        method: "POST",
+        body: { question: trimmed, limit: ASK_LIMIT },
+        signal: activeController.signal,
+      }).then(answer => {
+        if (timeoutTimer !== null) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        if (gone || timedOut || activeController.signal.aborted || answer.aborted || me.value === null || me.value.id !== who) return;
+        setMeaningPending(false);
+        setMeaningFor(trimmed);
+        if (answer.ok && answer.data !== null) {
+          if (answer.data.meaning === "off") {
+            setMeaningOff(true);
+            setMeaningAnswer(null);
+          } else if (answer.data.meaning === "unavailable") {
+            setMeaningAnswer(null);
+          } else {
+            setMeaningAnswer({
+              meaning: answer.data.meaning,
+              calibrated: answer.data.calibrated === true,
+              passages: answer.data.passages,
+            });
+          }
+        } else {
+          setMeaningAnswer(null);
+        }
+      });
+    }, delay);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+      controller?.abort();
+    };
+  }, [trimmed, commandOnly, attempt, meaningKnownOff]);
+
+  const wordIds = useMemo(
+    () => (foundFor === trimmed ? new Set(foundAtoms.map(atom => atom.id)) : new Set<string>()),
+    [foundAtoms, foundFor, trimmed],
+  );
+  const meaningHits: AskPassageHit[] = useMemo(() => {
+    if (trimmed === "" || commandOnly || foundFor !== trimmed || meaningFor !== trimmed) return [];
+    return pickMeaningHits(meaningAnswer, wordIds);
+  }, [trimmed, commandOnly, foundFor, meaningFor, meaningAnswer, wordIds]);
+
+  // SM5b: announce once per query when meaning hits are settled alongside (or after) word hits.
+  useEffect(() => {
+    if (trimmed === "" || commandOnly || busy || atomsHeld || foundFor !== trimmed || meaningFor !== trimmed) return;
+    if (meaningHits.length === 0) {
+      setAnnouncedMeaning("");
+      return;
+    }
+    if (announcedMeaningForRef.current === trimmed) return;
+    announcedMeaningForRef.current = trimmed;
+    setAnnouncedMeaning(meaningAnnouncement(meaningHits.length));
+  }, [trimmed, commandOnly, busy, atomsHeld, foundFor, meaningFor, meaningHits.length]);
+
   const viewCmds = useMemo(() => viewCommands({ ...snapshot, infoOpen: infoOpenNow }), [snapshot, infoOpenNow]);
   const avioosCmds = useMemo(() => avioosCommands({ ...snapshot, activeAgentCount }), [snapshot, activeAgentCount]);
   const allCommands = useMemo(() => [...atomCmds, ...createCmds, ...viewCmds, ...avioosCmds], [atomCmds, createCmds, viewCmds, avioosCmds]);
@@ -484,7 +618,10 @@ export function Find() {
   const folded = foldLocal(trimmed);
   const myDir = me.value?.directory ?? null;
   const knownApps = frozenApps ?? [];
-  const userDirs = foundAtoms.some(atom => atom.path.length > 1) ? userDirectoriesId() : null;
+  const userDirs =
+    foundAtoms.some(atom => atom.path.length > 1) || meaningHits.some(hit => hit.path.length > 1)
+      ? userDirectoriesId()
+      : null;
 
   const pushCommand = (cmd: Command, group: FindGroup) => {
     items.push({
@@ -644,6 +781,30 @@ export function Find() {
       } else {
         for (const atom of foundAtoms) pushAtom(atom, "atoms");
       }
+      for (const hit of meaningHits) {
+        const wayText = atomWay(hit, userDirs);
+        const kindWord = kindLabelOf({ id: hit.id, name: hit.name, type: hit.type });
+        const shownTitle = atomTitle(hit);
+        const line = singleLinePassage(hit.text);
+        items.push({
+          key: `atom:${hit.id}`,
+          group: "meaning",
+          title: <bdi dir="auto">{plainShown(shownTitle)}</bdi>,
+          detail: wayText ? (
+            <>
+              {kindWord}
+              {" · "}
+              {wayText}
+            </>
+          ) : (
+            kindWord
+          ),
+          below: line !== "" ? <span class="find-meaning-passage"><bdi dir="auto">{plainShown(line)}</bdi></span> : undefined,
+          icon: <AtomKindIcon kind={iconKindOf({ id: hit.id, name: hit.name, type: hit.type })} />,
+          focusMode: "own",
+          open: () => go({ place: "atoms", id: hit.id }),
+        });
+      }
     }
   }
 
@@ -666,11 +827,15 @@ export function Find() {
   const activeId = safeActive >= 0 ? optionId(items[safeActive]!) : undefined;
 
   // Keep the chosen option in view when another is chosen or arrow-chosen items shift.
+  // Appending "Close in meaning" rows below leaves both `activeId` and `safeActive` unchanged, so nothing scrolls.
   const shown = useRef<string | undefined>(undefined);
+  const shownIndex = useRef<number>(-1);
   useEffect(() => {
     const another = shown.current !== activeId;
+    const moved = shownIndex.current !== safeActive;
     shown.current = activeId;
-    if (activeId === undefined || (!another && how.current !== "keys")) return;
+    shownIndex.current = safeActive;
+    if (activeId === undefined || (!another && !(moved && how.current === "keys"))) return;
     document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId, safeActive]);
 
@@ -737,6 +902,7 @@ export function Find() {
           ["apps", "Apps"],
           ["inside", insideName !== null ? <>“<bdi dir="auto">{insideName}</bdi>”</> : "This folder"],
           ["everywhere", "Everywhere else"],
+          ["meaning", MEANING_HEADING],
         ]
       : [
           ["places", "Places"],
@@ -744,6 +910,7 @@ export function Find() {
           ["actions", "Actions"],
           ["apps", "Apps"],
           ["atoms", "In Atoms"],
+          ["meaning", MEANING_HEADING],
         ];
 
   const groups: Array<{ id: FindGroup; label: ComponentChildren; entries: Array<{ item: FindItem; index: number }> }> = [];
@@ -824,6 +991,7 @@ export function Find() {
           </Banner>
         ) : null}
         <p class="visually-hidden" role="status">{announcedPartial}</p>
+        <p class="visually-hidden" role="status">{announcedMeaning}</p>
         <div class="find-body">
           <div id={LISTBOX_ID} role="listbox" aria-label="Search results" class="find-results">
             {groups.map(group => (
@@ -855,7 +1023,9 @@ export function Find() {
           ) : null}
           {!busy && commandsLoaded && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
             <Empty>
-              Nothing matches “<bdi dir="auto">{plainShown(commandOnly ? commandQuery : trimmed)}</bdi>”.
+              {!commandOnly && meaningKnownOn && meaningPending
+                ? MEANING_WAITING_TEXT
+                : <>Nothing matches “<bdi dir="auto">{plainShown(commandOnly ? commandQuery : trimmed)}</bdi>”.</>}
             </Empty>
           ) : null}
         </div>
