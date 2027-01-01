@@ -1337,28 +1337,38 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
       ins.run(extra[i]!, past, `requeue-tok-${i}`);
     }
 
-    // Measure max timer lag of a 5 ms setInterval while the zero-embed reuse run drains.
-    let lastTick = performance.now();
-    let maxLagMs = 0;
+    // Verify the event loop gets at least one `setImmediate` turn between every two notes
+    // while the zero-embed reuse run drains (deterministic, independent of machine speed).
     let ticks = 0;
-    const timer = setInterval(() => {
-      const now = performance.now();
-      const lag = now - lastTick - 5;
-      if (lag > maxLagMs) maxLagMs = lag;
-      lastTick = now;
+    let pumping = true;
+    const pump = () => {
+      if (!pumping) return;
       ticks++;
-    }, 5);
+      setImmediate(pump);
+    };
+    setImmediate(pump);
+
+    const origWrite = kernel.vecWriteAtom.bind(kernel);
+    const writeTicks: number[] = [];
+    kernel.vecWriteAtom = async input => {
+      const res = await origWrite(input);
+      writeTicks.push(ticks);
+      return res;
+    };
 
     try {
       filler.wake();
       await filler.idle();
     } finally {
-      clearInterval(timer);
+      pumping = false;
+      kernel.vecWriteAtom = origWrite;
     }
 
     expect(server.calls.length).toBe(0);
-    expect(ticks).toBeGreaterThan(0);
-    expect(maxLagMs).toBeLessThan(50);
+    expect(writeTicks.length).toBe(80);
+    for (let i = 1; i < writeTicks.length; i++) {
+      expect(writeTicks[i]!).toBeGreaterThan(writeTicks[i - 1]!);
+    }
   });
 
   test("beforeSend halts bisection split requests immediately when note is deleted mid-batch", async () => {
