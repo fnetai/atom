@@ -3295,7 +3295,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
               `${mode.view} @ ${mode.vp.w} cleared stale rows on ${errStatus}`,
             ).toBe(true);
             const hasRetry = await page!.evaluate<boolean>(
-              `[...document.querySelectorAll(".main button")].some(b => !b.closest(".inspector-links") && b.textContent?.trim() === "Try again")`,
+              `[...document.querySelectorAll(".main button")].some(b => b.textContent?.trim() === "Try again")`,
             );
             expect([mode.view, mode.vp.w, errStatus, hasRetry]).toEqual([mode.view, mode.vp.w, errStatus, false]);
           } finally {

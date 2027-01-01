@@ -2,167 +2,30 @@
 // Mount position guarantees zero vertical shift for controls above when answers arrive.
 
 import { Fragment, type ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { addressOf, go } from "../address";
-import { api, isRetryableStatus } from "../api";
+import { useEffect, useMemo, useRef } from "preact/hooks";
+import { go } from "../address";
 import { plainShown } from "../changing";
-import { onLiveNotice, scheduleRefresh } from "../live";
-import { Button, Section } from "../ui/components";
+import { Button, List, Section } from "../ui/components";
+import { Row } from "../ui/row";
 import { saidWhen } from "../when";
-
-type EdgeKind = "link" | "ref" | "trigger";
+import {
+  duplicateNames,
+  parentNameOf,
+  PREVIEW_COUNT,
+  type BacklinkRow,
+  type OutgoingLinkRow,
+  type RelatedRow,
+  type SlotKey,
+} from "./inspector-links-data";
+import { useInspectorLinks } from "./inspector-links-load";
 
 export interface InspectorLinksProps {
   atomId: string;
 }
 
-interface OutgoingLinkRow {
-  key: string;
-  id: string;
-  name: string;
-  path: string[];
-  kind: EdgeKind;
-}
-
-interface BacklinkRow {
-  id: string;
-  name: string;
-  path: string[];
-  names: string[];
-  kind: EdgeKind;
-  updated_at: string;
-}
-
-interface RelatedRow {
-  id: string;
-  name: string;
-  path: string[];
-  names: string[];
-  why: string;
-  via?: { id: string; name: string; why: string };
-}
-
-interface OutgoingPayload {
-  links: OutgoingLinkRow[];
-  more: boolean;
-  catching_up?: true;
-}
-
-interface BacklinksPayload {
-  backlinks: BacklinkRow[];
-  more: boolean;
-  catching_up?: true;
-}
-
-interface RelatedPayload {
-  related: RelatedRow[];
-  more: boolean;
-  catching_up?: true;
-}
-
-type SlotKey = "links" | "backlinks" | "related";
-type SlotStatus = "idle" | "pending" | "ok" | "failed";
-
-interface SlotState<T> {
-  status: SlotStatus;
-  items: T[];
-  more: boolean;
-  catchingUp: boolean;
-  loadedAll: boolean;
-  expandFailed: boolean;
-  expandPending: boolean;
-}
-
-interface LinksBatchState {
-  atomId: string;
-  committed: boolean;
-  links: SlotState<OutgoingLinkRow>;
-  backlinks: SlotState<BacklinkRow>;
-  related: SlotState<RelatedRow>;
-}
-
-const PREVIEW_COUNT = 5;
-const SWITCH_DEBOUNCE_MS = 350;
-const REMOUNT_WINDOW_MS = 50;
-const SETTLE_WAIT_MS = 1000;
-const BACKLINKS_PREVIEW_LIMIT = 6;
-const BACKLINKS_ALL_LIMIT = 100;
-const RELATED_PREVIEW_LIMIT = 6;
-const RELATED_ALL_LIMIT = 50;
-
-// Inspector mounts with `key={atom.id}` in Explorer/List/Columns, so switching rows remounts
-// InspectorLinks in the same commit. Track the previous unmount timestamp to debounce switches
-// while keeping a fresh Info open immediate.
-let lastUnmountAt = 0;
-let lastUnmountedAtomId: string | null = null;
-
-const KIND_PRIORITY: Record<EdgeKind, number> = {
-  link: 0,
-  ref: 1,
-  trigger: 2,
-};
-
-function emptySlot<T>(): SlotState<T> {
-  return {
-    status: "idle",
-    items: [],
-    more: false,
-    catchingUp: false,
-    loadedAll: false,
-    expandFailed: false,
-    expandPending: false,
-  };
-}
-
-function emptyBatch(atomId: string): LinksBatchState {
-  return {
-    atomId,
-    committed: false,
-    links: emptySlot<OutgoingLinkRow>(),
-    backlinks: emptySlot<BacklinkRow>(),
-    related: emptySlot<RelatedRow>(),
-  };
-}
-
-function cloneBatch(b: LinksBatchState): LinksBatchState {
-  return {
-    atomId: b.atomId,
-    committed: b.committed,
-    links: { ...b.links },
-    backlinks: { ...b.backlinks },
-    related: { ...b.related },
-  };
-}
-
-function dedupeOutgoing(rows: readonly OutgoingLinkRow[]): OutgoingLinkRow[] {
-  const bestById = new Map<string, { row: OutgoingLinkRow; index: number }>();
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    const prev = bestById.get(row.id);
-    if (prev === undefined) {
-      bestById.set(row.id, { row, index: i });
-    } else if (KIND_PRIORITY[row.kind] < KIND_PRIORITY[prev.row.kind]) {
-      bestById.set(row.id, { row, index: prev.index });
-    }
-  }
-  return [...bestById.values()].sort((a, b) => a.index - b.index).map(entry => entry.row);
-}
-
-function duplicateNames(rows: readonly { name: string }[]): Set<string> {
-  const counts = new Map<string, number>();
-  for (const row of rows) {
-    counts.set(row.name, (counts.get(row.name) ?? 0) + 1);
-  }
-  const dupes = new Set<string>();
-  for (const [name, count] of counts) {
-    if (count > 1) dupes.add(name);
-  }
-  return dupes;
-}
-
-function joinDetail(parts: readonly ComponentChildren[]): ComponentChildren | null {
+function joinDetail(parts: readonly ComponentChildren[]): ComponentChildren | undefined {
   const kept = parts.filter(part => part !== null && part !== undefined && part !== false && part !== "");
-  if (kept.length === 0) return null;
+  if (kept.length === 0) return undefined;
   return kept.map((part, idx) => (
     <Fragment key={idx}>
       {idx > 0 ? " · " : null}
@@ -171,583 +34,221 @@ function joinDetail(parts: readonly ComponentChildren[]): ComponentChildren | nu
   ));
 }
 
-function parentNameOf(names: readonly string[]): string | null {
-  const parent = names.at(-2);
-  return typeof parent === "string" && parent !== "" ? parent : null;
-}
-
-function navigateToAtom(ev: MouseEvent, id: string): void {
-  if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-  ev.preventDefault();
-  go({ place: "atoms", id });
-}
-
-function LinksRowItem({
-  id,
-  name,
-  detail,
-  rowRef,
+function LinksSection({
+  headingId,
+  title,
+  expanded,
+  hasMoreControl,
+  showMoreNote,
+  expandFailed,
+  onToggle,
+  onRetryExpand,
+  sectionRef,
+  children,
 }: {
-  id: string;
-  name: string;
-  detail: ComponentChildren | null;
-  rowRef?: (el: HTMLAnchorElement | null) => void;
+  headingId: string;
+  title: string;
+  expanded: boolean;
+  hasMoreControl: boolean;
+  showMoreNote: boolean;
+  expandFailed: boolean;
+  onToggle: () => void;
+  onRetryExpand: () => void;
+  sectionRef: (el: HTMLDivElement | null) => void;
+  children: ComponentChildren;
 }) {
   return (
-    <li class="links-item">
-      <a
-        ref={rowRef}
-        class="links-row"
-        href={addressOf({ place: "atoms", id })}
-        onClick={ev => navigateToAtom(ev, id)}
-      >
-        <span class="links-row-name">
-          <bdi dir="auto">{plainShown(name)}</bdi>
-        </span>
-        {detail !== null ? <span class="links-row-detail">{detail}</span> : null}
-      </a>
-    </li>
+    <div ref={sectionRef}>
+      <Section id={headingId} title={title}>
+        <List labelledby={headingId}>{children}</List>
+        {expandFailed ? (
+          <div class="links-status-row" role="status">
+            <span class="links-status-text">Could not load links.</span>
+            <Button kind="quiet" onClick={onRetryExpand}>
+              Try again
+            </Button>
+          </div>
+        ) : hasMoreControl ? (
+          <div class="links-more">
+            <Button kind="quiet" expanded={expanded} onClick={onToggle}>
+              {expanded ? "Show fewer" : "Show all"}
+            </Button>
+          </div>
+        ) : null}
+        {showMoreNote ? <p class="links-more-note">More exist than are shown here.</p> : null}
+      </Section>
+    </div>
   );
 }
 
 export function InspectorLinks({ atomId }: InspectorLinksProps) {
-  const [view, setView] = useState<LinksBatchState | null>(null);
-  const [expanded, setExpanded] = useState<{ atomId: string; links: boolean; backlinks: boolean; related: boolean }>({
-    atomId,
-    links: false,
-    backlinks: false,
-    related: false,
-  });
-
-  const activeAtomRef = useRef(atomId);
-  const genRef = useRef(0);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const controllersRef = useRef<Partial<Record<SlotKey, AbortController>>>({});
-  const expandControllersRef = useRef<Partial<Record<"backlinks" | "related", AbortController>>>({});
-  const batchRef = useRef<LinksBatchState | null>(null);
-  const expandedRef = useRef(expanded);
-  const pendingFocusRef = useRef<{ atomId: string; section: SlotKey } | null>(null);
-  const rowRefs = useRef<Record<SlotKey, Array<HTMLAnchorElement | null>>>({
-    links: [],
-    backlinks: [],
-    related: [],
-  });
-
-  activeAtomRef.current = atomId;
-  const curExpanded =
-    expanded.atomId === atomId ? expanded : { atomId, links: false, backlinks: false, related: false };
-  expandedRef.current = curExpanded;
-
-  const clearDebounce = () => {
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-  };
-
-  const clearSettle = () => {
-    if (settleTimerRef.current !== null) {
-      clearTimeout(settleTimerRef.current);
-      settleTimerRef.current = null;
-    }
-  };
-
-  const abortSlots = (keys: readonly SlotKey[]) => {
-    for (const key of keys) {
-      controllersRef.current[key]?.abort();
-      delete controllersRef.current[key];
-    }
-  };
-
-  const abortExpands = () => {
-    for (const key of ["backlinks", "related"] as const) {
-      expandControllersRef.current[key]?.abort();
-      delete expandControllersRef.current[key];
-    }
-  };
-
-  const commitBatch = (b: LinksBatchState) => {
-    if (activeAtomRef.current !== b.atomId) return;
-    setView(cloneBatch(b));
-  };
-
-  const armSettleTimer = (targetId: string, gen: number) => {
-    clearSettle();
-    settleTimerRef.current = setTimeout(() => {
-      settleTimerRef.current = null;
-      const b = batchRef.current;
-      if (b === null || b.atomId !== targetId || genRef.current !== gen) return;
-      const pendingKeys: SlotKey[] = [];
-      for (const key of ["links", "backlinks", "related"] as const) {
-        if (b[key].status === "pending") {
-          pendingKeys.push(key);
-          b[key].status = "failed";
-        }
-      }
-      if (pendingKeys.length > 0) {
-        abortSlots(pendingKeys);
-      }
-      if (!b.committed || pendingKeys.length > 0) {
-        b.committed = true;
-        commitBatch(b);
-      }
-    }, SETTLE_WAIT_MS);
-  };
-
-  const fetchSlots = (
-    targetId: string,
-    keys: readonly SlotKey[],
-    opts: { fresh: boolean; preserveExpanded?: boolean },
-  ) => {
-    const gen = opts.fresh ? ++genRef.current : genRef.current;
-    if (opts.fresh) {
-      abortSlots(["links", "backlinks", "related"]);
-      abortExpands();
-      batchRef.current = emptyBatch(targetId);
-    }
-    const b = batchRef.current;
-    if (b === null || b.atomId !== targetId) return;
-
-    if (opts.fresh) {
-      b.committed = false;
-    }
-
-    const useExpanded = opts.preserveExpanded === true && expandedRef.current.atomId === targetId;
-    const encoded = encodeURIComponent(targetId);
-
-    for (const key of keys) {
-      controllersRef.current[key]?.abort();
-      const ctrl = new AbortController();
-      controllersRef.current[key] = ctrl;
-      b[key].status = "pending";
-      if (opts.fresh) {
-        b[key].expandFailed = false;
-        b[key].expandPending = false;
-      }
-
-      const finish = (apply: () => void) => {
-        if (ctrl.signal.aborted || activeAtomRef.current !== targetId || genRef.current !== gen) return;
-        const cur = batchRef.current;
-        if (cur === null || cur.atomId !== targetId) return;
-        delete controllersRef.current[key];
-        apply();
-        const stillPending =
-          cur.links.status === "pending" || cur.backlinks.status === "pending" || cur.related.status === "pending";
-        if (!cur.committed) {
-          if (!stillPending) {
-            clearSettle();
-            cur.committed = true;
-            commitBatch(cur);
-          }
-        } else {
-          if (!stillPending) {
-            clearSettle();
-          }
-          commitBatch(cur);
-        }
-      };
-
-      if (key === "links") {
-        void api<OutgoingPayload>(`/api/v1/atoms/${encoded}/links`, { passive: true, signal: ctrl.signal }).then(res => {
-          if (res.aborted) return;
-          finish(() => {
-            if (res.ok && res.data !== null) {
-              b.links.status = "ok";
-              b.links.items = dedupeOutgoing(res.data.links ?? []);
-              b.links.more = Boolean(res.data.more);
-              b.links.catchingUp = Boolean(res.data.catching_up);
-              b.links.loadedAll = true;
-            } else if (!res.ok && isRetryableStatus(res.status)) {
-              b.links.status = "failed";
-            } else {
-              b.links.status = "ok";
-              b.links.items = [];
-              b.links.more = false;
-              b.links.catchingUp = false;
-              b.links.loadedAll = true;
-            }
-          });
-        });
-      } else if (key === "backlinks") {
-        const wantAll = useExpanded && (expandedRef.current.backlinks || b.backlinks.loadedAll);
-        const limit = wantAll ? BACKLINKS_ALL_LIMIT : BACKLINKS_PREVIEW_LIMIT;
-        void api<BacklinksPayload>(`/api/v1/atoms/${encoded}/backlinks?limit=${limit}`, {
-          passive: true,
-          signal: ctrl.signal,
-        }).then(res => {
-          if (res.aborted) return;
-          finish(() => {
-            if (res.ok && res.data !== null) {
-              b.backlinks.status = "ok";
-              b.backlinks.items = res.data.backlinks ?? [];
-              b.backlinks.more = Boolean(res.data.more);
-              b.backlinks.catchingUp = Boolean(res.data.catching_up);
-              b.backlinks.loadedAll = wantAll || (!res.data.more && (res.data.backlinks?.length ?? 0) <= PREVIEW_COUNT);
-            } else if (!res.ok && isRetryableStatus(res.status)) {
-              b.backlinks.status = "failed";
-            } else {
-              b.backlinks.status = "ok";
-              b.backlinks.items = [];
-              b.backlinks.more = false;
-              b.backlinks.catchingUp = false;
-              b.backlinks.loadedAll = true;
-            }
-          });
-        });
-      } else {
-        const wantAll = useExpanded && (expandedRef.current.related || b.related.loadedAll);
-        const limit = wantAll ? RELATED_ALL_LIMIT : RELATED_PREVIEW_LIMIT;
-        void api<RelatedPayload>(`/api/v1/atoms/${encoded}/related?beyond=true&limit=${limit}`, {
-          passive: true,
-          signal: ctrl.signal,
-        }).then(res => {
-          if (res.aborted) return;
-          finish(() => {
-            if (res.ok && res.data !== null) {
-              b.related.status = "ok";
-              b.related.items = res.data.related ?? [];
-              b.related.more = Boolean(res.data.more);
-              b.related.catchingUp = Boolean(res.data.catching_up);
-              b.related.loadedAll = wantAll || (!res.data.more && (res.data.related?.length ?? 0) <= PREVIEW_COUNT);
-            } else if (!res.ok && isRetryableStatus(res.status)) {
-              b.related.status = "failed";
-            } else {
-              b.related.status = "ok";
-              b.related.items = [];
-              b.related.more = false;
-              b.related.catchingUp = false;
-              b.related.loadedAll = true;
-            }
-          });
-        });
-      }
-    }
-
-    if (opts.fresh || b.committed) {
-      armSettleTimer(targetId, gen);
-    }
-    if (!opts.fresh) {
-      commitBatch(b);
-    }
-  };
+  const {
+    view,
+    expanded,
+    pendingFocusSection,
+    clearPendingFocus,
+    retryMissing,
+    expandSection,
+    collapseSection,
+  } = useInspectorLinks(atomId);
+  const sectionRefs = useRef<Partial<Record<SlotKey, HTMLDivElement | null>>>({});
 
   useEffect(() => {
-    clearDebounce();
-    clearSettle();
-    abortSlots(["links", "backlinks", "related"]);
-    abortExpands();
-    genRef.current += 1;
-    batchRef.current = null;
-    pendingFocusRef.current = null;
-    rowRefs.current = { links: [], backlinks: [], related: [] };
-
-    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    const isSwitch =
-      lastUnmountedAtomId !== null && now - lastUnmountAt < REMOUNT_WINDOW_MS && atomId !== lastUnmountedAtomId;
-    const immediate = !isSwitch;
-
-    const start = () => {
-      if (activeAtomRef.current !== atomId) return;
-      fetchSlots(atomId, ["links", "backlinks", "related"], { fresh: true });
-    };
-
-    if (immediate) {
-      start();
-    } else {
-      debounceTimerRef.current = setTimeout(() => {
-        debounceTimerRef.current = null;
-        start();
-      }, SWITCH_DEBOUNCE_MS);
-    }
-
-    const unsub = onLiveNotice(ev => {
-      if (ev.kind !== "reset" && !(ev.atoms?.includes(atomId) ?? false)) return;
-      scheduleRefresh(`inspector-links:${atomId}`, async () => {
-        const cur = batchRef.current;
-        if (activeAtomRef.current !== atomId || cur === null || cur.atomId !== atomId) return;
-        fetchSlots(atomId, ["links", "backlinks", "related"], { fresh: false, preserveExpanded: true });
-      });
-    });
-
-    return () => {
-      lastUnmountAt = typeof performance !== "undefined" ? performance.now() : Date.now();
-      lastUnmountedAtomId = atomId;
-      clearDebounce();
-      clearSettle();
-      abortSlots(["links", "backlinks", "related"]);
-      abortExpands();
-      unsub();
-    };
-  }, [atomId]);
-
-  useEffect(() => {
-    const pending = pendingFocusRef.current;
-    if (pending === null || pending.atomId !== atomId) return;
-    const isNowOpen = curExpanded[pending.section];
-    if (!isNowOpen) return;
-    const target = rowRefs.current[pending.section][PREVIEW_COUNT];
+    if (pendingFocusSection === null || !expanded[pendingFocusSection]) return;
+    const rows = sectionRefs.current[pendingFocusSection]?.querySelectorAll<HTMLElement>("button.row");
+    const target = rows?.[PREVIEW_COUNT];
     if (target) {
-      pendingFocusRef.current = null;
+      clearPendingFocus();
       target.focus({ preventScroll: true });
     }
-  }, [atomId, curExpanded.links, curExpanded.backlinks, curExpanded.related, view]);
+  }, [atomId, pendingFocusSection, expanded.links, expanded.backlinks, expanded.related, view]);
 
-  const retryMissing = () => {
-    const b = batchRef.current;
-    if (b === null || b.atomId !== atomId) {
-      fetchSlots(atomId, ["links", "backlinks", "related"], { fresh: true });
-      return;
-    }
-    const missing: SlotKey[] = [];
-    if (b.links.status !== "ok") missing.push("links");
-    if (b.backlinks.status !== "ok") missing.push("backlinks");
-    if (b.related.status !== "ok") missing.push("related");
-    if (missing.length === 0) return;
-    fetchSlots(atomId, missing, { fresh: false, preserveExpanded: true });
-  };
+  const active = view !== null && view.committed ? view : null;
 
-  const expandSection = (section: SlotKey) => {
-    const b = batchRef.current;
-    if (b === null || b.atomId !== atomId) return;
-    if (section === "links") {
-      pendingFocusRef.current = { atomId, section: "links" };
-      setExpanded({ ...curExpanded, atomId, links: true });
-      return;
-    }
-    const slot = b[section];
-    if (slot.loadedAll || (!slot.more && slot.items.length <= PREVIEW_COUNT)) {
-      pendingFocusRef.current = { atomId, section };
-      setExpanded({ ...curExpanded, atomId, [section]: true });
-      return;
-    }
-    if (slot.expandPending) return;
-    expandControllersRef.current[section]?.abort();
-    const ctrl = new AbortController();
-    expandControllersRef.current[section] = ctrl;
-    slot.expandPending = true;
-    slot.expandFailed = false;
-    commitBatch(b);
-    const encoded = encodeURIComponent(atomId);
-    const url =
-      section === "backlinks"
-        ? `/api/v1/atoms/${encoded}/backlinks?limit=${BACKLINKS_ALL_LIMIT}`
-        : `/api/v1/atoms/${encoded}/related?beyond=true&limit=${RELATED_ALL_LIMIT}`;
-    void api<BacklinksPayload | RelatedPayload>(url, { passive: true, signal: ctrl.signal }).then(res => {
-      if (res.aborted || ctrl.signal.aborted || activeAtomRef.current !== atomId) return;
-      const cur = batchRef.current;
-      if (cur === null || cur.atomId !== atomId) return;
-      delete expandControllersRef.current[section];
-      cur[section].expandPending = false;
-      if (res.ok && res.data !== null) {
-        if (section === "backlinks") {
-          const data = res.data as BacklinksPayload;
-          cur.backlinks.items = data.backlinks ?? [];
-          cur.backlinks.more = Boolean(data.more);
-          cur.backlinks.catchingUp = Boolean(data.catching_up);
-        } else {
-          const data = res.data as RelatedPayload;
-          cur.related.items = data.related ?? [];
-          cur.related.more = Boolean(data.more);
-          cur.related.catchingUp = Boolean(data.catching_up);
-        }
-        cur[section].loadedAll = true;
-        cur[section].expandFailed = false;
-        pendingFocusRef.current = { atomId, section };
-        commitBatch(cur);
-        setExpanded(prev => {
-          const base = prev.atomId === atomId ? prev : { atomId, links: false, backlinks: false, related: false };
-          return { ...base, atomId, [section]: true };
-        });
-      } else if (!res.ok && isRetryableStatus(res.status)) {
-        cur[section].expandFailed = true;
-        commitBatch(cur);
-      } else {
-        cur[section].loadedAll = true;
-        cur[section].expandFailed = false;
-        commitBatch(cur);
-      }
-    });
-  };
-
-  const collapseSection = (section: SlotKey) => {
-    pendingFocusRef.current = null;
-    setExpanded({ ...curExpanded, atomId, [section]: false });
-  };
-
-  const active = view !== null && view.atomId === atomId && view.committed ? view : null;
-
-  const shownLinks = useMemo(() => {
-    if (active === null) return [];
-    return curExpanded.links ? active.links.items : active.links.items.slice(0, PREVIEW_COUNT);
-  }, [active, curExpanded.links]);
-
-  const shownBacklinks = useMemo(() => {
-    if (active === null) return [];
-    return curExpanded.backlinks ? active.backlinks.items : active.backlinks.items.slice(0, PREVIEW_COUNT);
-  }, [active, curExpanded.backlinks]);
-
-  const shownRelated = useMemo(() => {
-    if (active === null) return [];
-    return curExpanded.related ? active.related.items : active.related.items.slice(0, PREVIEW_COUNT);
-  }, [active, curExpanded.related]);
+  const shownLinks = useMemo<OutgoingLinkRow[]>(
+    () => (active === null ? [] : expanded.links ? active.links.items : active.links.items.slice(0, PREVIEW_COUNT)),
+    [active, expanded.links],
+  );
+  const shownBacklinks = useMemo<BacklinkRow[]>(
+    () =>
+      active === null
+        ? []
+        : expanded.backlinks
+          ? active.backlinks.items
+          : active.backlinks.items.slice(0, PREVIEW_COUNT),
+    [active, expanded.backlinks],
+  );
+  const shownRelated = useMemo<RelatedRow[]>(
+    () =>
+      active === null ? [] : expanded.related ? active.related.items : active.related.items.slice(0, PREVIEW_COUNT),
+    [active, expanded.related],
+  );
 
   const backlinkDupes = useMemo(() => duplicateNames(shownBacklinks), [shownBacklinks]);
   const relatedDupes = useMemo(() => duplicateNames(shownRelated), [shownRelated]);
 
-  if (active === null) return null;
+  if (view === null) return null;
+  if (!view.committed) {
+    if (!view.loadingHint) return null;
+    return (
+      <div class="inspector-links" data-links-for={atomId}>
+        <p class="links-status" role="status">
+          Loading links…
+        </p>
+      </div>
+    );
+  }
 
-  const hasLinksSection = active.links.status === "ok" && active.links.items.length > 0;
-  const hasBacklinksSection = active.backlinks.status === "ok" && active.backlinks.items.length > 0;
-  const hasRelatedSection = active.related.status === "ok" && active.related.items.length > 0;
-  const hasAnySection = hasLinksSection || hasBacklinksSection || hasRelatedSection;
-
+  const hasLinks = view.links.status === "ok" && view.links.items.length > 0;
+  const hasBacklinks = view.backlinks.status === "ok" && view.backlinks.items.length > 0;
+  const hasRelated = view.related.status === "ok" && view.related.items.length > 0;
+  const hasAny = hasLinks || hasBacklinks || hasRelated;
   const catchingUp =
-    (active.links.status === "ok" && active.links.catchingUp) ||
-    (active.backlinks.status === "ok" && active.backlinks.catchingUp) ||
-    (active.related.status === "ok" && active.related.catchingUp);
+    (view.links.status === "ok" && view.links.catchingUp) ||
+    (view.backlinks.status === "ok" && view.backlinks.catchingUp) ||
+    (view.related.status === "ok" && view.related.catchingUp);
+  const hasFailed =
+    view.links.status === "failed" ||
+    view.backlinks.status === "failed" ||
+    view.related.status === "failed";
 
-  const anyFailed =
-    active.links.status === "failed" ||
-    active.backlinks.status === "failed" ||
-    active.related.status === "failed";
-  const showMissing = anyFailed;
-
-  if (!hasAnySection && !catchingUp && !showMissing) return null;
-
-  const linksHeadingId = `inspector-links-to-${atomId}`;
-  const backlinksHeadingId = `inspector-linked-from-${atomId}`;
-  const relatedHeadingId = `inspector-related-${atomId}`;
+  if (!hasAny && !catchingUp && !hasFailed) return null;
 
   return (
     <div class="inspector-links" data-links-for={atomId}>
-      {hasLinksSection ? (
-        <Section id={linksHeadingId} title="Links to">
-          <ul class="links-list" aria-labelledby={linksHeadingId}>
-            {shownLinks.map((item, idx) => (
-              <LinksRowItem
+      {hasLinks ? (
+        <LinksSection
+          headingId={`inspector-links-to-${atomId}`}
+          title="Links to"
+          expanded={expanded.links}
+          hasMoreControl={view.links.items.length > PREVIEW_COUNT || view.links.more}
+          showMoreNote={expanded.links && view.links.more}
+          expandFailed={false}
+          onToggle={() => (expanded.links ? collapseSection("links") : expandSection("links"))}
+          onRetryExpand={() => expandSection("links")}
+          sectionRef={el => {
+            sectionRefs.current.links = el;
+          }}
+        >
+          {shownLinks.map(item => (
+            <Row
+              key={item.id}
+              title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
+              detail={item.kind === "trigger" ? "Triggers" : undefined}
+              chevron
+              onClick={() => go({ place: "atoms", id: item.id })}
+            />
+          ))}
+        </LinksSection>
+      ) : null}
+
+      {hasBacklinks ? (
+        <LinksSection
+          headingId={`inspector-linked-from-${atomId}`}
+          title="Linked from"
+          expanded={expanded.backlinks}
+          hasMoreControl={view.backlinks.items.length > PREVIEW_COUNT || view.backlinks.more}
+          showMoreNote={expanded.backlinks && view.backlinks.more}
+          expandFailed={view.backlinks.expandFailed}
+          onToggle={() => (expanded.backlinks ? collapseSection("backlinks") : expandSection("backlinks"))}
+          onRetryExpand={() => expandSection("backlinks")}
+          sectionRef={el => {
+            sectionRefs.current.backlinks = el;
+          }}
+        >
+          {shownBacklinks.map(item => {
+            const parent = backlinkDupes.has(item.name) ? parentNameOf(item.names) : null;
+            return (
+              <Row
                 key={item.id}
-                id={item.id}
-                name={item.name}
-                detail={item.kind === "trigger" ? "Triggers" : null}
-                rowRef={el => {
-                  rowRefs.current.links[idx] = el;
-                }}
+                title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
+                detail={joinDetail([
+                  item.kind === "trigger" ? "Triggered by" : null,
+                  parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : null,
+                  saidWhen(item.updated_at),
+                ])}
+                chevron
+                onClick={() => go({ place: "atoms", id: item.id })}
               />
-            ))}
-          </ul>
-          {active.links.items.length > PREVIEW_COUNT || active.links.more ? (
-            <div class="links-more">
-              <Button
-                kind="quiet"
-                expanded={curExpanded.links}
-                onClick={() => (curExpanded.links ? collapseSection("links") : expandSection("links"))}
-              >
-                {curExpanded.links ? "Show fewer" : "Show all"}
-              </Button>
-            </div>
-          ) : null}
-          {curExpanded.links && active.links.more ? (
-            <p class="links-more-note">More exist than are shown here.</p>
-          ) : null}
-        </Section>
+            );
+          })}
+        </LinksSection>
       ) : null}
 
-      {hasBacklinksSection ? (
-        <Section id={backlinksHeadingId} title="Linked from">
-          <ul class="links-list" aria-labelledby={backlinksHeadingId}>
-            {shownBacklinks.map((item, idx) => {
-              const parent = backlinkDupes.has(item.name) ? parentNameOf(item.names) : null;
-              const detail = joinDetail([
-                item.kind === "trigger" ? "Triggered by" : null,
-                parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : null,
-                saidWhen(item.updated_at),
-              ]);
-              return (
-                <LinksRowItem
-                  key={item.id}
-                  id={item.id}
-                  name={item.name}
-                  detail={detail}
-                  rowRef={el => {
-                    rowRefs.current.backlinks[idx] = el;
-                  }}
-                />
-              );
-            })}
-          </ul>
-          {active.backlinks.expandFailed ? (
-            <div class="links-status-row" role="status">
-              <span class="links-status-text">Could not load links.</span>
-              <Button kind="quiet" onClick={() => expandSection("backlinks")}>
-                Try again
-              </Button>
-            </div>
-          ) : active.backlinks.items.length > PREVIEW_COUNT || active.backlinks.more ? (
-            <div class="links-more">
-              <Button
-                kind="quiet"
-                expanded={curExpanded.backlinks}
-                onClick={() => (curExpanded.backlinks ? collapseSection("backlinks") : expandSection("backlinks"))}
-              >
-                {curExpanded.backlinks ? "Show fewer" : "Show all"}
-              </Button>
-            </div>
-          ) : null}
-          {curExpanded.backlinks && active.backlinks.more ? (
-            <p class="links-more-note">More exist than are shown here.</p>
-          ) : null}
-        </Section>
-      ) : null}
-
-      {hasRelatedSection ? (
-        <Section id={relatedHeadingId} title="Related">
-          <ul class="links-list" aria-labelledby={relatedHeadingId}>
-            {shownRelated.map((item, idx) => {
-              const parent = relatedDupes.has(item.name) ? parentNameOf(item.names) : null;
-              const detail = joinDetail([
-                item.via ? (
-                  <>
-                    Via <bdi dir="auto">{plainShown(item.via.name)}</bdi>
-                  </>
-                ) : null,
-                parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : null,
-              ]);
-              return (
-                <LinksRowItem
-                  key={item.id}
-                  id={item.id}
-                  name={item.name}
-                  detail={detail}
-                  rowRef={el => {
-                    rowRefs.current.related[idx] = el;
-                  }}
-                />
-              );
-            })}
-          </ul>
-          {active.related.expandFailed ? (
-            <div class="links-status-row" role="status">
-              <span class="links-status-text">Could not load links.</span>
-              <Button kind="quiet" onClick={() => expandSection("related")}>
-                Try again
-              </Button>
-            </div>
-          ) : active.related.items.length > PREVIEW_COUNT || active.related.more ? (
-            <div class="links-more">
-              <Button
-                kind="quiet"
-                expanded={curExpanded.related}
-                onClick={() => (curExpanded.related ? collapseSection("related") : expandSection("related"))}
-              >
-                {curExpanded.related ? "Show fewer" : "Show all"}
-              </Button>
-            </div>
-          ) : null}
-          {curExpanded.related && active.related.more ? (
-            <p class="links-more-note">More exist than are shown here.</p>
-          ) : null}
-        </Section>
+      {hasRelated ? (
+        <LinksSection
+          headingId={`inspector-related-${atomId}`}
+          title="Related"
+          expanded={expanded.related}
+          hasMoreControl={view.related.items.length > PREVIEW_COUNT || view.related.more}
+          showMoreNote={expanded.related && view.related.more}
+          expandFailed={view.related.expandFailed}
+          onToggle={() => (expanded.related ? collapseSection("related") : expandSection("related"))}
+          onRetryExpand={() => expandSection("related")}
+          sectionRef={el => {
+            sectionRefs.current.related = el;
+          }}
+        >
+          {shownRelated.map(item => {
+            const parent = relatedDupes.has(item.name) ? parentNameOf(item.names) : null;
+            return (
+              <Row
+                key={item.id}
+                title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
+                detail={joinDetail([
+                  item.via ? (
+                    <>
+                      Via <bdi dir="auto">{plainShown(item.via.name)}</bdi>
+                    </>
+                  ) : null,
+                  parent !== null ? <bdi dir="auto">{plainShown(parent)}</bdi> : null,
+                ])}
+                chevron
+                onClick={() => go({ place: "atoms", id: item.id })}
+              />
+            );
+          })}
+        </LinksSection>
       ) : null}
 
       {catchingUp ? (
@@ -756,11 +257,9 @@ export function InspectorLinks({ atomId }: InspectorLinksProps) {
         </p>
       ) : null}
 
-      {showMissing ? (
+      {hasFailed ? (
         <div class="links-status-row" role="status">
-          <span class="links-status-text">
-            {hasAnySection ? "Some links could not be loaded." : "Could not load links."}
-          </span>
+          <span class="links-status-text">{hasAny ? "Some links could not be loaded." : "Could not load links."}</span>
           <Button kind="quiet" onClick={retryMissing}>
             Try again
           </Button>
