@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { PROBE_SENTENCE } from "../../kernel/vec/models";
 import { vecScanTs } from "../../kernel/vec-scan";
 import type { VecModelState } from "../../kernel/vec-store";
+import { isLinkSweepCatchingUp } from "../links/sweep";
 import type { Log } from "../serve";
 import { readSettings } from "../settings";
 import { start, type Started } from "../start";
@@ -944,5 +945,98 @@ describe("server vec runtime (e6: lifecycle, outage backoff, abort, status, logs
     expect(await app.vec.publicStatus()).toEqual({ enabled: true, disclosure: "local_ollama" });
     const rows = (await app.kernel.vecReadAtomRows([waiting.id], (await app.kernel.vecMeta()).gen)).get(waiting.id) ?? [];
     expect(rows.length).toBeGreaterThan(0);
+  });
+
+  test("link sweep and vec filler both run on startup, both finish without starving each other, and idle leaves zero timers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-dual-worker-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+    const { log, lines } = capturingLog();
+    const vecOpts = {
+      dataDirPath: join(dir, "data"),
+      endpoint: {
+        kind: "ollama_local" as const,
+        endpoint: {
+          protocol: "ollama" as const,
+          url: ollama.url,
+          model: "fake-embed",
+          allowPrivateHttp: false,
+          allowRemoteHttps: false,
+        },
+      },
+      filler: { quietMs: 0, noteRestMs: 0, backfillRestMs: 0, statsCacheMs: 0 },
+    };
+
+    // 1. Populate store with linked notes, then stop and force BOTH link sweep and vec fill pending.
+    const app1 = await start(settings, log, { vec: vecOpts });
+    const types = (await app1.kernel.byUrn("types"))!;
+    await app1.kernel.create({
+      parent_id: types.id,
+      doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] },
+    });
+    const root = (await app1.kernel.byUrn("userdirs"))!;
+    const rootUser = (await app1.kernel.byUrn("user/root"))!.id;
+    const target = await app1.kernel.create(
+      {
+        parent_id: root.id,
+        doc: { name: "TargetNote", type: "note", text: "garden tulip destination note" },
+      },
+      rootUser,
+    );
+    const noteIds: string[] = [target.id];
+    for (let i = 0; i < 15; i++) {
+      const n = await app1.kernel.create(
+        {
+          parent_id: root.id,
+          doc: { name: `Linked${i}`, type: "note", text: `See [[TargetNote]] about flowers number ${i}` },
+        },
+        rootUser,
+      );
+      noteIds.push(n.id);
+    }
+    await app1.kernel.vecSetModel(makeModel());
+    await app1.kernel.setLinkSweepState({ parser: "stale-parser", cursor: "" });
+    await app1.stop();
+
+    const db = new Database(join(dir, "atom.db"));
+    db.query("delete from atom_edge where kind = 'link'").run();
+    db.query("delete from atom_vec").run();
+    db.query("delete from vec_queue").run();
+    db.query("insert or replace into store (name, value) values ('vec_fill_after', '')").run();
+    db.close();
+
+    // 2. Restart with BOTH background workers having work; wait for both to finish.
+    const app2 = await start(settings, log, { vec: vecOpts });
+    cleanups.push(() => app2.stop());
+    await Promise.all([app2.linkSweeper.drain(), app2.vec.filler.idle()]);
+
+    // 3. Both finished cleanly, neither starved the other, and zero timers remain at idle.
+    expect(await isLinkSweepCatchingUp(app2.kernel)).toBe(false);
+    const dbCheck = new Database(join(dir, "atom.db"), { readonly: true });
+    const linkEdges = dbCheck
+      .query<{ n: number }, [string]>(`select count(*) as n from atom_edge where kind = 'link' and to_id = ?1`)
+      .get(target.id)?.n ?? 0;
+    const pendingLinks = dbCheck
+      .query<{ n: number }, []>(`select count(*) as n from atom_link_pending`)
+      .get()?.n ?? -1;
+    dbCheck.close();
+    expect(linkEdges).toBe(15);
+    expect(pendingLinks).toBe(0);
+
+    expect(app2.vec.filler.state).toBe("on");
+    expect(app2.vec.filler.hasTimer).toBe(false);
+    const meta = await app2.kernel.vecMeta();
+    const vecRows = await app2.kernel.vecReadAtomRows(noteIds, meta.gen);
+    for (const id of noteIds) {
+      expect((vecRows.get(id)?.length ?? 0)).toBeGreaterThan(0);
+    }
+    expect(lines.some(l => l.includes("link sweep slice failed"))).toBe(false);
   });
 });
