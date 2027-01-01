@@ -4,7 +4,7 @@
 
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Kernel } from "../kernel";
@@ -1841,6 +1841,185 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
       await fNull.idle();
       expect(embedInputs.slice(callsBeforeNull).some(t => t === CALIBRATION_DOORS[0])).toBe(false);
       await fNull.close();
+    } finally {
+      srv.stop();
+      await kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("SM13 + Format 20: a Format 19 store with a beta.14 model upgrades to Format 20, backfills tags, and calibrates doors without bumping vec_gen", async () => {
+    const calDim = 24;
+    const basis = (idx: number): number[] => {
+      const v = new Array<number>(calDim).fill(0);
+      v[idx % calDim] = 1;
+      return v;
+    };
+    const calVecFor = (text: string): number[] => {
+      if (text === PROBE_SENTENCE) return basis(0);
+      const qIdx = CALIBRATION_PAIRS.findIndex(([q]) => q === text);
+      if (qIdx >= 0) return basis(qIdx);
+      const pIdx = CALIBRATION_PAIRS.findIndex(([, p]) => p === text);
+      if (pIdx >= 0) return basis(pIdx);
+      const dIdx = CALIBRATION_DOORS.indexOf(text);
+      if (dIdx >= 0) return basis(dIdx);
+      return basis(0);
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), "atom-f19-f20-doors-"));
+    const file = join(dir, "store.sqlite");
+    copyFileSync(Bun.fileURLToPath(new URL("../fixtures/format-19.sqlite", import.meta.url)), file);
+
+    const bodyText = "Quarterly launch checklist for the mobile client.";
+    const md = `---\ntags:\n  - Focus\n  - Project\nqueries:\n  - When does the mobile client launch?\n---\n\n# Plan\n${bodyText}`;
+    const noteId = "f19Beta14Md1";
+    const noteDoc = {
+      name: "Launch.md",
+      type: "atom.file.markdown",
+      text: md,
+      fields: {
+        tags: ["Focus", "Project"],
+        queries: ["When does the mobile client launch?"],
+      },
+    };
+    const resolved = resolveModelSpec("legacy-beta14-model");
+    const currentChunks = extractAtomChunks(
+      {
+        id: noteId,
+        name: "Launch.md",
+        type: "atom.file.markdown",
+        urn: null,
+        doc: noteDoc,
+        paths: [
+          { name: "fields", parts: ["fields"], kind: "fields" },
+          { name: "text", parts: ["text"], kind: "string" },
+        ],
+      },
+      resolved,
+    );
+    const bodyChunk = currentChunks.find(c => c.kind === "passage")!;
+    const bodyVec = packQuantizedVec(quantizeInt8(Float32Array.from(calVecFor(bodyChunk.embeddedInput))));
+    const legacyFieldVec = packQuantizedVec(quantizeInt8(Float32Array.from(basis(1))));
+
+    // Seed a beta.14 model (no door_mid / door_spread), finished backfill, tagged markdown note,
+    // and existing gen=1 vectors (one legacy fields row + one matching body row) at Format 19.
+    const raw = new Database(file);
+    try {
+      expect(raw.query<{ user_version: number }, []>("pragma user_version").get()?.user_version).toBe(19);
+      const notesRow = raw
+        .query<{ id: string; path: string }, []>("select id, path from atom where parent_id is null and name = 'notes'")
+        .get()!;
+      const nowIso = new Date().toISOString();
+      raw
+        .prepare(
+          `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, sort_key)
+           values (?1, ?2, ?3, ?4, ?5, 0, ?6, null, null, 1, ?7, ?7, ?4)`,
+        )
+        .run(noteId, notesRow.id, `${notesRow.path}/${noteId}`, "Launch.md", "atom.file.markdown", JSON.stringify(noteDoc), nowIso);
+
+      const beta14Model: VecModelState = {
+        model_id: "legacy-beta14-model",
+        dim: calDim,
+        quant: "int8",
+        prefix_id: "none",
+        digest: "sha256:beta14",
+        probe_vec: basis(0),
+        sure_high: 0.85,
+        sure_mid: 0.6,
+        calibrated: true,
+      };
+      const putStore = raw.prepare("insert or replace into store (name, value) values (?1, ?2)");
+      putStore.run(VEC_STORE_KEYS.model, JSON.stringify(beta14Model));
+      putStore.run(VEC_STORE_KEYS.gen, "1");
+      putStore.run(VEC_STORE_KEYS.seq, "1");
+
+      const putVec = raw.prepare(
+        `insert into atom_vec (atom_id, chunk_no, gen, kind, path_key, start_u16, end_u16, heading_u16, vec, content_hash, input_hash)
+         values (?1, ?2, 1, 'passage', ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+      );
+      putVec.run(noteId, 0, "fields", 0, 10, -1, legacyFieldVec, sha256Bytes("legacy-tag"), sha256Bytes("legacy-fields-input"));
+      putVec.run(
+        noteId,
+        1,
+        "text",
+        bodyChunk.startU16,
+        bodyChunk.endU16,
+        bodyChunk.headingU16,
+        bodyVec,
+        bodyChunk.contentHash,
+        bodyChunk.inputHash,
+      );
+      raw.prepare("insert into vec_state (atom_id, seq, gen, rows) values (?1, 1, 1, 2)").run(noteId);
+    } finally {
+      raw.close();
+    }
+
+    const srv = startFakeEmbedder(calDim);
+    const embedInputs: string[] = [];
+    srv.onRequest = inputs => {
+      embedInputs.push(...inputs);
+      return new Response(
+        JSON.stringify({
+          embeddings: inputs.map(calVecFor),
+          model: "legacy-beta14-model",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const kernel = await Kernel.open(file);
+    try {
+      const checkDb = new Database(file, { readonly: true });
+      const upgradedVersion = checkDb.query<{ user_version: number }, []>("pragma user_version").get()?.user_version;
+      checkDb.close(true);
+      expect(upgradedVersion).toBe(20);
+
+      // Tags backfilled during Format 20 upgrade, while vec_gen stayed 1 with no door calibration yet.
+      const beforeTags = await kernel.tagsOfAtom(noteId);
+      expect(beforeTags.map(t => ({ tag_key: t.tag_key, display: t.display, source: t.source }))).toEqual([
+        { tag_key: "focus", display: "Focus", source: "frontmatter" },
+        { tag_key: "project", display: "Project", source: "frontmatter" },
+      ]);
+      const beforeMeta = await kernel.vecMeta();
+      expect(beforeMeta.gen).toBe(1);
+      expect(beforeMeta.model?.door_mid).toBeUndefined();
+      expect(beforeMeta.model?.door_spread).toBeUndefined();
+      expect(beforeMeta.fillAfter).toBeNull();
+
+      // Starting VecFiller calibrates doors once, drops the legacy fields row, reuses the unchanged
+      // body row, keeps vec_gen at 1, and preserves backfilled tags.
+      const filler = new VecFiller({
+        kernel,
+        endpoint: srv.endpoint,
+        quietMs: 0,
+        noteRestMs: 0,
+        backfillRestMs: 0,
+        probeOnStart: false,
+      });
+      filler.start();
+      await filler.idle();
+      await filler.close();
+
+      const afterMeta = await kernel.vecMeta();
+      expect(afterMeta.gen).toBe(1);
+      expect(Number.isFinite(afterMeta.model?.door_mid)).toBe(true);
+      expect(Number.isFinite(afterMeta.model?.door_spread)).toBe(true);
+      expect(afterMeta.fillAfter).toBeNull();
+
+      const afterRows = (await kernel.vecReadAtomRows([noteId], 1)).get(noteId) ?? [];
+      expect(afterRows.some(r => r.pathKey === "fields")).toBe(false);
+      const passageRows = afterRows.filter(r => r.kind === "passage");
+      const queryRows = afterRows.filter(r => r.kind === "question");
+      expect(passageRows.length).toBe(1);
+      expect(passageRows[0]!.pathKey).toBe("text");
+      expect(queryRows.length).toBe(1);
+      expect(embedInputs.some(t => t.includes(bodyText))).toBe(false);
+
+      const afterTags = await kernel.tagsOfAtom(noteId);
+      expect(afterTags.map(t => ({ tag_key: t.tag_key, display: t.display, source: t.source }))).toEqual([
+        { tag_key: "focus", display: "Focus", source: "frontmatter" },
+        { tag_key: "project", display: "Project", source: "frontmatter" },
+      ]);
     } finally {
       srv.stop();
       await kernel.close();

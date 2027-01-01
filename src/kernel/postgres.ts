@@ -219,9 +219,18 @@ import {
 } from "./search/postgres-words";
 import { FORMAT, type StoreOptions } from "./store";
 import {
+  extractFrontmatterTagsFromDocJson,
+  markdownTypesFromTypeRows,
+  sameParsedTags,
+  type AtomTagRow,
+  type ParsedTag,
+  type TagSource,
+} from "./tags";
+import {
   extractText,
   isNonSearchableBuiltinTypeUrn,
   pgTokensOf,
+  SWEEP_TEXT_BYTES,
   trigramsOf,
   type SearchPath,
 } from "./text";
@@ -467,6 +476,13 @@ const PG_CORE_DDL: readonly string[] = [
     attempts   integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     retry_at   bigint NOT NULL DEFAULT 0 CHECK (retry_at >= 0)
   )`,
+  `CREATE TABLE IF NOT EXISTS atom_tag (
+    atom_id text COLLATE "C" NOT NULL,
+    tag_key text COLLATE "C" NOT NULL CHECK (octet_length(tag_key) > 0 AND octet_length(tag_key) <= 64),
+    display text COLLATE "C" NOT NULL CHECK (octet_length(display) > 0 AND octet_length(display) <= 64),
+    source  text COLLATE "C" NOT NULL DEFAULT 'frontmatter' CHECK (source IN ('frontmatter', 'agent', 'suggested')),
+    PRIMARY KEY (atom_id, tag_key, source)
+  )`,
 ];
 
 /**
@@ -655,6 +671,17 @@ const PG_STEPS: Record<number, readonly string[]> = {
       retry_at   bigint NOT NULL DEFAULT 0 CHECK (retry_at >= 0)
     )`,
   ],
+  20: [
+    // GR8 (Format 20): derived tag table (excluded from ST8 exports), plus GR9/GR10 partial unique indexes via PG_INDEX_DDL.
+    `CREATE TABLE atom_tag (
+      atom_id text COLLATE "C" NOT NULL,
+      tag_key text COLLATE "C" NOT NULL CHECK (octet_length(tag_key) > 0 AND octet_length(tag_key) <= 64),
+      display text COLLATE "C" NOT NULL CHECK (octet_length(display) > 0 AND octet_length(display) <= 64),
+      source  text COLLATE "C" NOT NULL DEFAULT 'frontmatter' CHECK (source IN ('frontmatter', 'agent', 'suggested')),
+      PRIMARY KEY (atom_id, tag_key, source)
+    )`,
+    `DROP INDEX IF EXISTS atom_ix_type`,
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
@@ -695,8 +722,9 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_path ON atom (path COLLATE "C")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_urn_one ON atom (urn COLLATE "C") WHERE urn IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS atom_ix_kind ON atom ((coalesce(parent_id, '') COLLATE "C"), type COLLATE "C", name COLLATE "C")`,
-  `CREATE INDEX IF NOT EXISTS atom_ix_type ON atom (type COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS atom_ix_type_at ON atom (type COLLATE "C", updated_at COLLATE "C", id COLLATE "C")`,
+  // GR8 (ST3): index-only keyset scan by `(type, id)` for bounded visible-note counting in Related.
+  `CREATE INDEX IF NOT EXISTS atom_ix_type_id ON atom (type COLLATE "C", id COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS name_text_ix_trgm ON name_text USING gin (name_trgm)`,
   `CREATE INDEX IF NOT EXISTS name_text_ix_plain_trgm ON name_text USING gin (plain_trgm)`,
   // CL4: GIN (tsv) alone — NO competing `seq DESC` B-tree index that invites backward full-table scans.
@@ -727,6 +755,10 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS vec_queue_ix_order ON vec_queue (updated_at DESC, atom_id COLLATE "C")`,
   // GR2 (d4), ST3: partial index for daily round skipping Bin-reclaimable incoming anchors (`to_id <> ''`).
   `CREATE INDEX IF NOT EXISTS atom_ix_bin_link_from_key ON bin_link (from_id COLLATE "C", key COLLATE "C") WHERE to_id <> ''`,
+  // GR8, GR9, GR10 (Format 20): tag index + single-target partial unique indexes for 'quote' and 'supersedes'.
+  `CREATE INDEX IF NOT EXISTS atom_tag_ix_key ON atom_tag (tag_key COLLATE "C", atom_id COLLATE "C", source COLLATE "C", display COLLATE "C")`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_edge_ix_quote_one ON atom_edge (from_id COLLATE "C", anchor_key COLLATE "C") WHERE kind = 'quote'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_edge_ix_supersedes_one ON atom_edge (from_id COLLATE "C", anchor_key COLLATE "C") WHERE kind = 'supersedes'`,
 ];
 
 interface Row {
@@ -982,6 +1014,106 @@ export async function backfillSortKeysPg(pg: TransactionSQL, batchSize = 2_000):
   `;
 }
 
+function unindexedFoldersFromPgStoreValue(raw: string | undefined): string[] {
+  if (raw === undefined || raw.length === 0) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === "string");
+  if (typeof parsed === "object" && parsed !== null && Array.isArray((parsed as { folders?: unknown }).folders)) {
+    return (parsed as { folders: unknown[] }).folders.filter((v): v is string => typeof v === "string");
+  }
+  return [];
+}
+
+/**
+ * GR8 (Format 20): populates `atom_tag` from existing indexed Markdown notes' `doc.fields.tags`
+ * in bounded per-type keyset batches (using `atom_ix_type_at`, filtering `doc` for `"tags"`, and
+ * capping loaded `doc` bytes per sub-batch at `SWEEP_TEXT_BYTES`) under `STORE_WRITE_LOCK`.
+ */
+export async function backfillTagsPg(pg: TransactionSQL, batchSize = 200): Promise<void> {
+  const [typesRoot] = await pg<{ id: string }[]>`SELECT id FROM atom WHERE urn = 'types'`;
+  const typeRows = typesRoot
+    ? await pg<{ name: string; doc: string }[]>`
+        SELECT name, doc FROM atom WHERE parent_id = ${typesRoot.id} AND type = 'atom.type'
+      `
+    : [];
+  const markdownTypes = markdownTypesFromTypeRows(typeRows);
+  const [nameIndexRow] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
+  const folderUrns = unindexedFoldersFromPgStoreValue(nameIndexRow?.value);
+  const unindexedPaths: string[] = [];
+  if (folderUrns.length > 0) {
+    const pathRows = await pg<{ path: string }[]>`
+      SELECT path FROM atom WHERE urn = ANY(${pg.array(folderUrns, "TEXT")})
+    `;
+    for (const r of pathRows) unindexedPaths.push(r.path);
+  }
+  const flushIds = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const docRows = await pg<{ id: string; doc: string }[]>`
+      SELECT id, doc FROM atom WHERE id = ANY(${pg.array(ids, "TEXT")})
+    `;
+    const atomIds: string[] = [];
+    const tagKeys: string[] = [];
+    const displays: string[] = [];
+    for (const row of docRows) {
+      for (const tag of extractFrontmatterTagsFromDocJson(row.doc)) {
+        atomIds.push(row.id);
+        tagKeys.push(tag.tag_key);
+        displays.push(tag.display);
+      }
+    }
+    if (atomIds.length > 0) {
+      await pg`
+        INSERT INTO atom_tag (atom_id, tag_key, display, source)
+        SELECT v.atom_id, v.tag_key, v.display, 'frontmatter'
+        FROM UNNEST(
+          ${pg.array(atomIds, "TEXT")}::text[],
+          ${pg.array(tagKeys, "TEXT")}::text[],
+          ${pg.array(displays, "TEXT")}::text[]
+        ) AS v(atom_id, tag_key, display)
+        ON CONFLICT (atom_id, tag_key, source) DO UPDATE SET display = EXCLUDED.display
+      `;
+    }
+  };
+  for (const typeName of [...markdownTypes].sort()) {
+    let lastAt = "";
+    let lastId = "";
+    for (;;) {
+      const batch = await pg<{ id: string; path: string; updated_at: string; doc_bytes: number }[]>`
+        SELECT id, path, updated_at, octet_length(doc)::int AS doc_bytes
+        FROM atom
+        WHERE type = ${typeName}
+          AND (updated_at COLLATE "C", id COLLATE "C") > (${lastAt}::text COLLATE "C", ${lastId}::text COLLATE "C")
+          AND strpos(doc, '"tags"') > 0
+        ORDER BY updated_at COLLATE "C" ASC, id COLLATE "C" ASC
+        LIMIT ${batchSize}
+      `;
+      if (batch.length === 0) break;
+      let chunkIds: string[] = [];
+      let chunkBytes = 0;
+      for (const row of batch) {
+        lastAt = row.updated_at;
+        lastId = row.id;
+        if (unindexedPaths.some(p => row.path === p || row.path.startsWith(`${p}/`))) continue;
+        const size = Number(row.doc_bytes);
+        if (chunkIds.length > 0 && chunkBytes + size > SWEEP_TEXT_BYTES) {
+          await flushIds(chunkIds);
+          chunkIds = [];
+          chunkBytes = 0;
+        }
+        chunkIds.push(row.id);
+        chunkBytes += size;
+      }
+      await flushIds(chunkIds);
+      if (batch.length < batchSize) break;
+    }
+  }
+}
+
 function waitOfPg(wait: number | undefined): number {
   if (wait === undefined) return DEFAULT_WAIT_MS;
   if (typeof wait !== "number" || Number.isNaN(wait) || wait < 0) {
@@ -1211,6 +1343,9 @@ export class PostgresKernel implements Kernel {
                 if (step === 16) {
                   await backfillSortKeysPg(pgTx);
                   await pgTx.unsafe(`ALTER TABLE atom ALTER COLUMN sort_key SET NOT NULL`);
+                }
+                if (step === 20) {
+                  await backfillTagsPg(pgTx);
                 }
               }
               if (options.plan?.steps) {
@@ -1625,6 +1760,30 @@ export class PostgresKernel implements Kernel {
 
   backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
     return this.#readOp(undefined, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit));
+  }
+
+  tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>> {
+    return this.#readOp(undefined, pg => this.#tagsOfAtomPg(pg, atomId));
+  }
+
+  tagsOfAtoms(atomIds: readonly Id[]): Promise<AtomTagRow[]> {
+    return this.#readOp(undefined, pg => this.#tagsOfAtomsPg(pg, atomIds));
+  }
+
+  tagAtomIdsPage(tagKey: string, afterAtomId: string, limit: number, afterSource?: string): Promise<Array<{ atom_id: Id; display: string; source: TagSource }>> {
+    return this.#readOp(undefined, pg => this.#tagAtomIdsPagePg(pg, tagKey, afterAtomId, limit, afterSource));
+  }
+
+  tagKeyPage(opts: { prefix?: string; afterKey: string; afterAtomId: string; afterSource?: string; limit: number }): Promise<AtomTagRow[]> {
+    return this.#readOp(undefined, pg => this.#tagKeyPagePg(pg, opts));
+  }
+
+  markdownTypeNames(): Promise<string[]> {
+    return this.#readOp(undefined, pg => this.#markdownTypeNamesPg(pg));
+  }
+
+  atomIdsByTypesPage(types: readonly string[], afterId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, pg => this.#atomIdsByTypesPagePg(pg, types, afterId, limit));
   }
 
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
@@ -3137,6 +3296,12 @@ export class PostgresKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
+      tagsOfAtom: atomId => this.#readOp(ctx, pg => this.#tagsOfAtomPg(pg, atomId)),
+      tagsOfAtoms: atomIds => this.#readOp(ctx, pg => this.#tagsOfAtomsPg(pg, atomIds)),
+      tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, pg => this.#tagAtomIdsPagePg(pg, tagKey, afterAtomId, limit, afterSource)),
+      tagKeyPage: opts => this.#readOp(ctx, pg => this.#tagKeyPagePg(pg, opts)),
+      markdownTypeNames: () => this.#readOp(ctx, pg => this.#markdownTypeNamesPg(pg)),
+      atomIdsByTypesPage: (types, afterId, limit) => this.#readOp(ctx, pg => this.#atomIdsByTypesPagePg(pg, types, afterId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
       binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
@@ -3244,6 +3409,12 @@ export class PostgresKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
+      tagsOfAtom: atomId => this.#readOp(ctx, pg => this.#tagsOfAtomPg(pg, atomId)),
+      tagsOfAtoms: atomIds => this.#readOp(ctx, pg => this.#tagsOfAtomsPg(pg, atomIds)),
+      tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, pg => this.#tagAtomIdsPagePg(pg, tagKey, afterAtomId, limit, afterSource)),
+      tagKeyPage: opts => this.#readOp(ctx, pg => this.#tagKeyPagePg(pg, opts)),
+      markdownTypeNames: () => this.#readOp(ctx, pg => this.#markdownTypeNamesPg(pg)),
+      atomIdsByTypesPage: (types, afterId, limit) => this.#readOp(ctx, pg => this.#atomIdsByTypesPagePg(pg, types, afterId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
       binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
@@ -3473,6 +3644,12 @@ export class PostgresKernel implements Kernel {
           if (ws.vecDim !== null) ws.vecOps.push(id);
         }
       }
+      if (
+        row.doc.includes('"tags"') &&
+        (row.type === "atom.file.markdown" || (typeDefFound && !typeDefBuiltIn && (await this.#isMarkdownTypePg(pg, row.type))))
+      ) {
+        await this.#replaceFrontmatterTagsPg(pg, id, extractFrontmatterTagsFromDocJson(row.doc));
+      }
     } else {
       await this.#writeAtomPg(pg, ws, {
         kind: "insertWithChange",
@@ -3657,20 +3834,41 @@ export class PostgresKernel implements Kernel {
       }
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; type: string; urn: string | null }[]>`
-        SELECT id, path, name, type, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
+        SELECT id, path, name, type, urn FROM atom WHERE path = ${row.path} OR (path >= ${under} AND path < ${over})
       `;
       const unindexed = await this.#vecHost().loadUnindexedPaths(pg);
       const searchableByType = new Map<string, boolean>();
+      const mdByType = new Map<string, boolean>();
+      const tagCandidateIds: string[] = [];
       for (const atom of subRows) {
         if (isIndexedFromPaths(unindexed, atom.path, atom.urn)) {
           await this.#indexPg(pg, ws, atom.id, atom.name);
-          if (listedBefore && ws.vecDim !== null) {
-            let searchable = searchableByType.get(atom.type);
-            if (searchable === undefined) {
-              searchable = (await this.#searchPathsOfPg(pg, atom.type)).length > 0;
-              searchableByType.set(atom.type, searchable);
+          if (listedBefore) {
+            if (ws.vecDim !== null) {
+              let searchable = searchableByType.get(atom.type);
+              if (searchable === undefined) {
+                searchable = (await this.#searchPathsOfPg(pg, atom.type)).length > 0;
+                searchableByType.set(atom.type, searchable);
+              }
+              if (searchable) ws.vecOps.push(atom.id);
             }
-            if (searchable) ws.vecOps.push(atom.id);
+            let isMd = mdByType.get(atom.type);
+            if (isMd === undefined) {
+              isMd = await this.#isMarkdownTypePg(pg, atom.type);
+              mdByType.set(atom.type, isMd);
+            }
+            if (isMd) tagCandidateIds.push(atom.id);
+          }
+        }
+      }
+      if (tagCandidateIds.length > 0) {
+        for (let i = 0; i < tagCandidateIds.length; i += 500) {
+          const chunk = tagCandidateIds.slice(i, i + 500);
+          const tagDocs = await pg<{ id: string; doc: string }[]>`
+            SELECT id, doc FROM atom WHERE id = ANY(${pg.array(chunk, "TEXT")}) AND strpos(doc, '"tags"') > 0
+          `;
+          for (const r of tagDocs) {
+            await this.#replaceFrontmatterTagsPg(pg, r.id, extractFrontmatterTagsFromDocJson(r.doc));
           }
         }
       }
@@ -3689,9 +3887,15 @@ export class PostgresKernel implements Kernel {
       ) {
         ws.vecOps.push(id);
       }
-      if (wasIndexed && !isIndexed && ws.vecGen !== null) {
+      if (wasIndexed && !isIndexed) {
         const { lower: under, upper: over } = below(row.path);
-        await vecDropSubtreeByPathPg(pg, row.path, under, over, ws.vecGen);
+        if (ws.vecGen !== null) await vecDropSubtreeByPathPg(pg, row.path, under, over, ws.vecGen);
+        const goneRows = await pg<{ id: string }[]>`
+          SELECT id FROM atom WHERE path = ${row.path} OR (path >= ${under} AND path < ${over})
+        `;
+        await this.#deleteAllTagsPg(pg, goneRows.map(r => r.id));
+      } else if (isIndexed && (!docUnchanged || typeChanged || !wasIndexed)) {
+        await this.#syncTagsOnSavePg(pg, id, row.doc, row.type, updated.doc, updated.type, wasIndexed, isIndexed);
       }
     }
 
@@ -4969,6 +5173,7 @@ export class PostgresKernel implements Kernel {
       `;
       if (demoted.length > 0) ws.linkPendingAdded = true;
       await pg`DELETE FROM atom_edge WHERE to_id = ANY(${arr})`;
+      await pg`DELETE FROM atom_tag WHERE atom_id = ANY(${arr})`;
     }
   }
 
@@ -5054,6 +5259,204 @@ export class PostgresKernel implements Kernel {
       LIMIT ${safeLimit}
     `;
     return rows.map(r => r.from_id);
+  }
+
+  // ---- GR8 (Format 20): tag sync and index-backed read helpers ----
+
+  async #isMarkdownTypePg(pg: TransactionSQL, typeName: string): Promise<boolean> {
+    if (typeName === "atom.file.markdown") return true;
+    return (await this.#searchPathsOfPg(pg, typeName)).some(p => p.kind === "fields");
+  }
+
+  async #replaceFrontmatterTagsPg(pg: TransactionSQL, atomId: Id, tags: readonly ParsedTag[]): Promise<void> {
+    await pg`DELETE FROM atom_tag WHERE atom_id = ${atomId} AND source = 'frontmatter'`;
+    if (tags.length === 0) return;
+    await pg`
+      INSERT INTO atom_tag (atom_id, tag_key, display, source)
+      SELECT ${atomId}, v.tag_key, v.display, 'frontmatter'
+      FROM UNNEST(
+        ${pg.array(tags.map(t => t.tag_key), "TEXT")}::text[],
+        ${pg.array(tags.map(t => t.display), "TEXT")}::text[]
+      ) AS v(tag_key, display)
+      ON CONFLICT (atom_id, tag_key, source) DO UPDATE SET display = EXCLUDED.display
+    `;
+  }
+
+  async #syncTagsOnSavePg(
+    pg: TransactionSQL,
+    atomId: Id,
+    prevDoc: string,
+    prevType: string,
+    nextDoc: string,
+    nextType: string,
+    wasIndexed: boolean,
+    isIndexed: boolean,
+  ): Promise<void> {
+    const prevMaybe = wasIndexed && prevDoc.includes('"tags"') && (await this.#isMarkdownTypePg(pg, prevType));
+    const nextMaybe = isIndexed && nextDoc.includes('"tags"') && (await this.#isMarkdownTypePg(pg, nextType));
+    if (!prevMaybe && !nextMaybe) return;
+    const prevTags = prevMaybe ? extractFrontmatterTagsFromDocJson(prevDoc) : [];
+    const nextTags = nextMaybe ? extractFrontmatterTagsFromDocJson(nextDoc) : [];
+    if (sameParsedTags(prevTags, nextTags)) return;
+    await this.#replaceFrontmatterTagsPg(pg, atomId, nextTags);
+  }
+
+  async #deleteAllTagsPg(pg: TransactionSQL, atomIds: readonly string[]): Promise<void> {
+    if (atomIds.length === 0) return;
+    for (let i = 0; i < atomIds.length; i += 1000) {
+      await pg`DELETE FROM atom_tag WHERE atom_id = ANY(${pg.array(atomIds.slice(i, i + 1000), "TEXT")})`;
+    }
+  }
+
+  async #tagsOfAtomPg(pg: TransactionSQL, atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>> {
+    const rows = await pg<{ tag_key: string; display: string; source: TagSource }[]>`
+      SELECT tag_key, display, source FROM atom_tag
+      WHERE atom_id = ${text(atomId, "atom_id")}
+      ORDER BY tag_key COLLATE "C" ASC, source COLLATE "C" ASC
+    `;
+    return [...rows];
+  }
+
+  async #tagsOfAtomsPg(pg: TransactionSQL, atomIds: readonly Id[]): Promise<AtomTagRow[]> {
+    if (atomIds.length === 0) return [];
+    const unique: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of atomIds) {
+      const id = text(rawId, "id");
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    const out: AtomTagRow[] = [];
+    for (let i = 0; i < unique.length; i += 500) {
+      const chunk = unique.slice(i, i + 500);
+      const rows = await pg<AtomTagRow[]>`
+        SELECT atom_id, tag_key, display, source FROM atom_tag
+        WHERE atom_id = ANY(${pg.array(chunk, "TEXT")})
+        ORDER BY atom_id COLLATE "C" ASC, tag_key COLLATE "C" ASC, source COLLATE "C" ASC
+      `;
+      for (const r of rows) out.push(r);
+    }
+    return out;
+  }
+
+  async #tagAtomIdsPagePg(
+    pg: TransactionSQL,
+    tagKey: string,
+    afterAtomId: string,
+    limit: number,
+    afterSource?: string,
+  ): Promise<Array<{ atom_id: Id; display: string; source: TagSource }>> {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const key = text(tagKey, "tag_key");
+    if (afterSource !== undefined && afterSource.length > 0) {
+      const rows = await pg<{ atom_id: Id; display: string; source: TagSource }[]>`
+        SELECT atom_id, display, source FROM atom_tag
+        WHERE tag_key = ${key}
+          AND (atom_id COLLATE "C", source COLLATE "C") > (${afterAtomId}::text COLLATE "C", ${afterSource}::text COLLATE "C")
+        ORDER BY atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      return [...rows];
+    }
+    const rows = await pg<{ atom_id: Id; display: string; source: TagSource }[]>`
+      SELECT atom_id, display, source FROM atom_tag
+      WHERE tag_key = ${key} AND atom_id COLLATE "C" > ${afterAtomId}
+      ORDER BY atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+      LIMIT ${safeLimit}
+    `;
+    return [...rows];
+  }
+
+  async #tagKeyPagePg(
+    pg: TransactionSQL,
+    opts: { prefix?: string; afterKey: string; afterAtomId: string; afterSource?: string; limit: number },
+  ): Promise<AtomTagRow[]> {
+    if (opts.limit <= 0) return [];
+    const safeLimit = Math.floor(opts.limit);
+    const hasCursor = opts.afterKey.length > 0 || opts.afterAtomId.length > 0;
+    const hasSource = opts.afterSource !== undefined && opts.afterSource.length > 0;
+    if (opts.prefix !== undefined && opts.prefix.length > 0) {
+      const upper = `${opts.prefix}\u{10FFFF}`;
+      if (!hasCursor) {
+        const rows = await pg<AtomTagRow[]>`
+          SELECT tag_key, atom_id, display, source FROM atom_tag
+          WHERE tag_key COLLATE "C" >= ${opts.prefix} AND tag_key COLLATE "C" < ${upper}
+          ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+          LIMIT ${safeLimit}
+        `;
+        return [...rows];
+      }
+      if (hasSource) {
+        const rows = await pg<AtomTagRow[]>`
+          SELECT tag_key, atom_id, display, source FROM atom_tag
+          WHERE tag_key COLLATE "C" >= ${opts.prefix} AND tag_key COLLATE "C" < ${upper}
+            AND (tag_key COLLATE "C", atom_id COLLATE "C", source COLLATE "C") > (${opts.afterKey}::text COLLATE "C", ${opts.afterAtomId}::text COLLATE "C", ${opts.afterSource!}::text COLLATE "C")
+          ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+          LIMIT ${safeLimit}
+        `;
+        return [...rows];
+      }
+      const rows = await pg<AtomTagRow[]>`
+        SELECT tag_key, atom_id, display, source FROM atom_tag
+        WHERE tag_key COLLATE "C" >= ${opts.prefix} AND tag_key COLLATE "C" < ${upper}
+          AND (tag_key COLLATE "C", atom_id COLLATE "C") > (${opts.afterKey}::text COLLATE "C", ${opts.afterAtomId}::text COLLATE "C")
+        ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      return [...rows];
+    }
+    if (!hasCursor) {
+      const rows = await pg<AtomTagRow[]>`
+        SELECT tag_key, atom_id, display, source FROM atom_tag
+        ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      return [...rows];
+    }
+    if (hasSource) {
+      const rows = await pg<AtomTagRow[]>`
+        SELECT tag_key, atom_id, display, source FROM atom_tag
+        WHERE (tag_key COLLATE "C", atom_id COLLATE "C", source COLLATE "C") > (${opts.afterKey}::text COLLATE "C", ${opts.afterAtomId}::text COLLATE "C", ${opts.afterSource!}::text COLLATE "C")
+        ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      return [...rows];
+    }
+    const rows = await pg<AtomTagRow[]>`
+      SELECT tag_key, atom_id, display, source FROM atom_tag
+      WHERE (tag_key COLLATE "C", atom_id COLLATE "C") > (${opts.afterKey}::text COLLATE "C", ${opts.afterAtomId}::text COLLATE "C")
+      ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC
+      LIMIT ${safeLimit}
+    `;
+    return [...rows];
+  }
+
+  async #markdownTypeNamesPg(pg: TransactionSQL): Promise<string[]> {
+    const out = new Set<string>(["atom.file.markdown"]);
+    const all = await allTypeSearchPathsPg(this.#wordsHost(), pg);
+    for (const [typeName, paths] of all) {
+      if (paths.some(p => p.kind === "fields")) out.add(typeName);
+    }
+    return [...out].sort();
+  }
+
+  async #atomIdsByTypesPagePg(pg: TransactionSQL, types: readonly string[], afterId: string, limit: number): Promise<Id[]> {
+    if (limit <= 0 || types.length === 0) return [];
+    const safeLimit = Math.floor(limit);
+    const ids = new Set<Id>();
+    for (const t of types) {
+      const rows = await pg<{ id: Id }[]>`
+        SELECT id FROM atom
+        WHERE type = ${t} AND id COLLATE "C" > ${afterId}
+        ORDER BY id COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      for (const r of rows) ids.add(r.id);
+    }
+    return [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, safeLimit);
   }
 
   async #pendingLinksFromPg(pg: TransactionSQL, fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
@@ -5971,6 +6374,26 @@ export class PostgresKernel implements Kernel {
     const BATCH_TEXT = 250;
     let nameTextBatch: Array<{ id: string; name: string; plain: string; name_trgm: string[]; plain_trgm: string[] }> = [];
     let bodyTextBatch: Array<{ id: string; seq: number; tokens: string[] }> = [];
+    let tagAtomIds: string[] = [];
+    let tagKeys: string[] = [];
+    let tagDisplays: string[] = [];
+
+    const flushTags = async () => {
+      if (tagAtomIds.length === 0) return;
+      await pg`
+        INSERT INTO atom_tag (atom_id, tag_key, display, source)
+        SELECT v.atom_id, v.tag_key, v.display, 'frontmatter'
+        FROM UNNEST(
+          ${pg.array(tagAtomIds, "TEXT")}::text[],
+          ${pg.array(tagKeys, "TEXT")}::text[],
+          ${pg.array(tagDisplays, "TEXT")}::text[]
+        ) AS v(atom_id, tag_key, display)
+        ON CONFLICT (atom_id, tag_key, source) DO UPDATE SET display = EXCLUDED.display
+      `;
+      tagAtomIds = [];
+      tagKeys = [];
+      tagDisplays = [];
+    };
 
     const flushNameTexts = async () => {
       if (nameTextBatch.length === 0) return;
@@ -6029,7 +6452,8 @@ export class PostgresKernel implements Kernel {
         const searchPaths = await pathsForType(row.type);
         if (searchPaths.length > 0) {
           if (ws.vecDim !== null) ws.vecOps.push(row.id);
-          const body = strip(extractText(JSON.parse(row.doc) as JsonObject, searchPaths));
+          const parsedDoc = JSON.parse(row.doc) as JsonObject;
+          const body = strip(extractText(parsedDoc, searchPaths));
           if (body !== "") {
             const tokens = pgTokensOf(body);
             if (tokens.length > 0) {
@@ -6039,12 +6463,21 @@ export class PostgresKernel implements Kernel {
             }
           }
         }
+        if (row.doc.includes('"tags"') && (row.type === "atom.file.markdown" || searchPaths.some(p => p.kind === "fields"))) {
+          for (const tag of extractFrontmatterTagsFromDocJson(row.doc)) {
+            tagAtomIds.push(row.id);
+            tagKeys.push(tag.tag_key);
+            tagDisplays.push(tag.display);
+            if (tagAtomIds.length >= BATCH_TUPLES) await flushTags();
+          }
+        }
       }
     }
     await flushKeys();
     await flushDels();
     await flushNameTexts();
     await flushBodyTexts();
+    await flushTags();
 
     // C1, C2, C4: exactly ONE `created` change for the whole restore/undo/copy, with `atoms: n`.
     await this.#changedPg(pg, ws, "created", rootRow, maker, { atoms: input.atoms.length });

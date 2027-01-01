@@ -22,7 +22,7 @@ import { FOLDING, SORTING } from "./fold";
 import { Marks } from "./mark";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
-import { backfillSortKeysPg } from "./postgres";
+import { backfillSortKeysPg, backfillTagsPg } from "./postgres";
 import { pgSearchSql } from "./search/postgres";
 import { buildPgPartialPlacesQuerySql } from "./search/postgres-partial";
 import { buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST } from "./search/postgres-places";
@@ -325,7 +325,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
@@ -393,7 +393,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
-        await stray.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await stray.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
@@ -418,7 +418,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -1544,7 +1544,7 @@ try {
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -1802,7 +1802,7 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
         await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
@@ -1844,7 +1844,7 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
         await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
@@ -3731,7 +3731,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         try {
           await down`UPDATE store SET value = '16' WHERE name = 'format'`;
           await down.unsafe("DROP INDEX IF EXISTS link_wake_ix_atom");
-          await down.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
+          await down.unsafe("DROP TABLE IF EXISTS atom_tag, atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
           await down.unsafe("ALTER TABLE atom DROP COLUMN text_by, DROP COLUMN text_via");
           await down.unsafe("ALTER TABLE bin_atom DROP COLUMN text_by, DROP COLUMN text_via");
         } finally {
@@ -4639,4 +4639,129 @@ describe("search counts only asker's places (PostgreSQL)", () => {
       }
     });
   }, 120_000);
+
+  pgTest("GR8–GR10 Format 20 PostgreSQL schema, backfillTagsPg, unique quote/supersedes indexes, and EXPLAIN plans", async () => {
+    await withFreshDb(async pgUrl => {
+      const k = await Kernel.open(pgUrl, { unindexed: SECRET_FOLDERS });
+      const raw = new SQL(parsePostgresUrl(pgUrl));
+      try {
+        await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+        const rootUser = (await k.byUrn("user/root"))!.id;
+        const notes = await k.create({ parent_id: null, doc: { name: "PgNotes", type: "atom.folder" } }, rootUser);
+        const sessions = (await k.byUrn("sessions"))!;
+        const n1 = await k.create(
+          { parent_id: notes.id, doc: { name: "one.md", type: "atom.file.markdown", text: "a", fields: { tags: ["#Heating", "home/boiler"] } } },
+          rootUser,
+        );
+        const n2 = await k.create(
+          { parent_id: notes.id, doc: { name: "two.md", type: "atom.file.markdown", text: "b", fields: { tags: ["heating", "İstanbul"] } } },
+          rootUser,
+        );
+        const sec = await k.create(
+          { parent_id: sessions.id, doc: { name: "sec.md", type: "atom.file.markdown", text: "s", fields: { tags: ["hidden-tag"] } } },
+          rootUser,
+        );
+        const bigPlain = await k.create(
+          { parent_id: notes.id, doc: { name: "big.json", type: "atom.file.json", text: "x".repeat(200_000), fields: { tags: ["skip-me"] } } },
+          rootUser,
+        );
+
+        expect(await k.tagsOfAtom(n1.id)).toEqual([
+          { tag_key: "heating", display: "Heating", source: "frontmatter" },
+          { tag_key: "home/boiler", display: "home/boiler", source: "frontmatter" },
+        ]);
+        expect(await k.tagsOfAtom(sec.id)).toEqual([]);
+        expect(await k.tagsOfAtom(bigPlain.id)).toEqual([]);
+
+        // Verify backfillTagsPg repopulates cleanly when atom_tag is emptied and skips secret + non-markdown atoms.
+        await raw`DELETE FROM atom_tag`;
+        await raw.begin(async pgTx => {
+          await backfillTagsPg(pgTx, 50);
+        });
+        expect(await k.tagsOfAtom(n1.id)).toEqual([
+          { tag_key: "heating", display: "Heating", source: "frontmatter" },
+          { tag_key: "home/boiler", display: "home/boiler", source: "frontmatter" },
+        ]);
+        expect(await k.tagsOfAtom(n2.id)).toEqual([
+          { tag_key: "heating", display: "heating", source: "frontmatter" },
+          { tag_key: "istanbul", display: "İstanbul", source: "frontmatter" },
+        ]);
+        expect(await k.tagsOfAtom(sec.id)).toEqual([]);
+        expect(await k.tagsOfAtom(bigPlain.id)).toEqual([]);
+
+        // Verify quote & supersedes partial unique indexes reject duplicates.
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id) VALUES (${n1.id}, 'quote', 'q1', ${n2.id})`;
+        let quoteRejected = false;
+        try {
+          await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id) VALUES (${n1.id}, 'quote', 'q1', ${sec.id})`;
+        } catch {
+          quoteRejected = true;
+        }
+        expect(quoteRejected).toBe(true);
+
+        await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id) VALUES (${n1.id}, 'supersedes', 's1', ${n2.id})`;
+        let supersedesRejected = false;
+        try {
+          await raw`INSERT INTO atom_edge (from_id, kind, anchor_key, to_id) VALUES (${n1.id}, 'supersedes', 's1', ${sec.id})`;
+        } catch {
+          supersedesRejected = true;
+        }
+        expect(supersedesRejected).toBe(true);
+
+        // Populate enough rows + ANALYZE and confirm EXPLAIN uses atom_tag indexes with zero Seq Scan.
+        const extraIds: string[] = [];
+        for (let i = 0; i < 3000; i++) extraIds.push(`pgt${String(i).padStart(9, "0")}`);
+        await raw`
+          INSERT INTO atom_tag (atom_id, tag_key, display, source)
+          SELECT id, 'tag-' || id, 'Tag-' || id, 'frontmatter'
+          FROM UNNEST(${raw.array(extraIds, "TEXT")}::text[]) AS id
+        `;
+        await raw`ANALYZE atom_tag`;
+
+        const checkNoSeq = async (label: string, query: Promise<{ "QUERY PLAN": unknown }[]>) => {
+          const [res] = await query;
+          const text = JSON.stringify(res!["QUERY PLAN"]);
+          expect(text, label).not.toContain("Seq Scan");
+        };
+
+        await checkNoSeq(
+          "tagsOfAtom",
+          raw`EXPLAIN (FORMAT JSON) SELECT tag_key, display, source FROM atom_tag WHERE atom_id = ${n1.id} ORDER BY tag_key COLLATE "C" ASC, source COLLATE "C" ASC`,
+        );
+        await checkNoSeq(
+          "tagsOfAtoms",
+          raw`EXPLAIN (FORMAT JSON) SELECT atom_id, tag_key, display, source FROM atom_tag WHERE atom_id = ANY(${raw.array([n1.id, n2.id], "TEXT")}) ORDER BY atom_id COLLATE "C" ASC, tag_key COLLATE "C" ASC, source COLLATE "C" ASC`,
+        );
+        await checkNoSeq(
+          "tagAtomIdsPage",
+          raw`EXPLAIN (FORMAT JSON) SELECT atom_id, display, source FROM atom_tag WHERE tag_key = 'heating' AND atom_id COLLATE "C" > '' ORDER BY atom_id COLLATE "C" ASC, source COLLATE "C" ASC LIMIT 100`,
+        );
+        await checkNoSeq(
+          "tagKeyPage",
+          raw`EXPLAIN (FORMAT JSON) SELECT tag_key, atom_id, display, source FROM atom_tag ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC LIMIT 100`,
+        );
+        await checkNoSeq(
+          "tagKeyPage prefix",
+          raw`EXPLAIN (FORMAT JSON) SELECT tag_key, atom_id, display, source FROM atom_tag WHERE tag_key COLLATE "C" >= 'tag-pgt0001' AND tag_key COLLATE "C" < 'tag-pgt0001\u{10FFFF}' ORDER BY tag_key COLLATE "C" ASC, atom_id COLLATE "C" ASC, source COLLATE "C" ASC LIMIT 100`,
+        );
+        await checkNoSeq(
+          "atomIdsByTypesPage",
+          raw`EXPLAIN (FORMAT JSON) SELECT id FROM atom WHERE type = 'atom.file.markdown' AND id COLLATE "C" > '' ORDER BY id COLLATE "C" ASC LIMIT 100`,
+        );
+        await checkNoSeq(
+          "backfillTagsPg",
+          raw`EXPLAIN (FORMAT JSON) SELECT id, path, updated_at, octet_length(doc)::int AS doc_bytes FROM atom WHERE type = 'atom.file.markdown' AND (updated_at COLLATE "C", id COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C") AND strpos(doc, '"tags"') > 0 ORDER BY updated_at COLLATE "C" ASC, id COLLATE "C" ASC LIMIT 200`,
+        );
+
+        // Verify keyset pagination helpers return expected rows.
+        expect((await k.tagAtomIdsPage("heating", "", 10)).length).toBe(2);
+        expect((await k.tagKeyPage({ prefix: "heat", afterKey: "", afterAtomId: "", limit: 10 })).length).toBe(2);
+        expect((await k.markdownTypeNames()).includes("atom.file.markdown")).toBe(true);
+        expect((await k.atomIdsByTypesPage(["atom.file.markdown"], "", 10)).length).toBeGreaterThanOrEqual(2);
+      } finally {
+        await raw.close().catch(() => {});
+        await k.close().catch(() => {});
+      }
+    });
+  }, 60_000);
 });

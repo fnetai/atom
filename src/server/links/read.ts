@@ -16,3 +16,15 @@ export {
 export { readOutgoingLinks, type OutgoingLinkItem, type OutgoingLinksOutcome } from "./outgoing";
 export { readBacklinks, type BacklinkItem, type BacklinksOutcome } from "./backlinks";
 export { readRelated, type RelatedItem, type RelatedOutcome, type RelatedWhy } from "./related";
+export {
+  readTagNotes,
+  readTags,
+  TAG_NOTES_LIMIT_DEFAULT,
+  TAG_NOTES_LIMIT_MAX,
+  TAGS_LIMIT_DEFAULT,
+  TAGS_LIMIT_MAX,
+  type TagCountItem,
+  type TagNoteItem,
+  type TagNotesOutcome,
+  type TagsOutcome,
+} from "./tags";

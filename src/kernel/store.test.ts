@@ -291,7 +291,7 @@ describe("kernel: store", () => {
     expect(grant[0]).toContain("atom_ix_kind (<expr>=? AND type=? AND name=?)");
     // T14: the atoms of a type, and the next type among a parent's children, are found in an index.
     const plan = (sql: string) => (db.query(`explain query plan ${sql}`).all() as { detail: string }[]).map(step => step.detail).join(" ");
-    expect(plan(STATEMENTS.nthOfType)).toContain("USING COVERING INDEX atom_ix_type (type=?)");
+    expect(plan(STATEMENTS.nthOfType)).toContain("USING COVERING INDEX atom_ix_type_id (type=?)");
     // A search of the index: covering on SQLite 3.54; older SQLite 3.43 reads the row of the one type it finds.
     expect(plan(STATEMENTS.nextChildType)).toMatch(/^SEARCH atom USING (COVERING )?INDEX atom_ix_kind \(<expr>=\? AND type>\?\)$/);
     // One search each: nothing sorted on the way (a sort reads every child above the type asked).
@@ -544,6 +544,7 @@ describe("kernel: store", () => {
       "atom",
       "atom_edge",
       "atom_link_pending",
+      "atom_tag",
       "atom_text",
       "atom_text_config",
       "atom_text_data",
@@ -601,8 +602,8 @@ describe("kernel: store", () => {
       "atom_ix_path",
       "atom_ix_sibling",
       "atom_ix_text_row",
-      "atom_ix_type",
       "atom_ix_type_at",
+      "atom_ix_type_id",
       "atom_ix_urn_one",
     ]);
   });
@@ -912,8 +913,8 @@ describe("kernel: store", () => {
       "atom_ix_path",
       "atom_ix_sibling",
       "atom_ix_text_row",
-      "atom_ix_type",
       "atom_ix_type_at",
+      "atom_ix_type_id",
       "atom_ix_urn_one",
     ]);
   });
@@ -1854,6 +1855,7 @@ describe("kernel: store", () => {
       17: "47de2dfa2a7628ee8373862c1950658bc277d819eae7aa8d767b63d245394bb1",
       18: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       19: "39c921a6adba4c0f5ad763c66a85281c0557a5b885eb56e84c7e965c6583500f",
+      20: "194c25ebaf40031342ffb5060645a66b68abb19e864ab4a2daf96fbe01e9258c",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -3931,7 +3933,7 @@ describe("kernel: store", () => {
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-18.sqlite", import.meta.url)), upFile);
     expect(formatOf(upFile)).toBe(18);
     const upKernel = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
-    expect(upKernel.pragma("user_version")).toBe(19);
+    expect(upKernel.pragma("user_version")).toBe(FORMAT);
     expect((await upKernel.children(null, { limit: 50 })).atoms.length).toBeGreaterThan(0);
     await upKernel.close();
 
@@ -3953,5 +3955,223 @@ describe("kernel: store", () => {
 
     const f18Plan: Plan = { format: 18, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 18)) };
     expect(() => openStore(upFile, { plan: f18Plan })).toThrow("store.too_new");
+  });
+
+  test("GR8–GR10 Format 20 upgrade from format-19.sqlite, backfill, quote/supersedes unique indexes, ST12 refusal, and same-tx tag sync", async () => {
+    const upFile = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-19.sqlite", import.meta.url)), upFile);
+    expect(formatOf(upFile)).toBe(19);
+
+    // Seed a synthetic tagged markdown note, custom markdown subtype note, and secret-folder note at Format 19.
+    const raw = new Database(upFile);
+    const notesRow = raw.query("select id, path from atom where parent_id is null and name = 'notes'").get() as { id: string; path: string };
+    const sessionsRow = raw.query("select id, path from atom where urn = 'sessions'").get() as { id: string; path: string };
+    const typesRow = raw.query("select id, path from atom where urn = 'types'").get() as { id: string; path: string };
+    const nowIso = new Date().toISOString();
+    const insertRaw = raw.prepare(
+      `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, sort_key)
+       values (?1, ?2, ?3, ?4, ?5, 0, ?6, null, null, 1, ?7, ?7, ?4)`,
+    );
+    insertRaw.run(
+      "tTypeMd00001",
+      typesRow.id,
+      `${typesRow.path}/tTypeMd00001`,
+      "custom.md",
+      "atom.type",
+      JSON.stringify({ name: "custom.md", type: "atom.type", extends: "atom.file.markdown" }),
+      nowIso,
+    );
+    insertRaw.run(
+      "tNote0000001",
+      notesRow.id,
+      `${notesRow.path}/tNote0000001`,
+      "tagged.md",
+      "atom.file.markdown",
+      JSON.stringify({
+        name: "tagged.md",
+        type: "atom.file.markdown",
+        text: "---\ntags: ['#Heating', 'home/boiler', 'heating']\n---\nbody",
+        fields: { tags: ["#Heating", "home/boiler", "heating"] },
+      }),
+      nowIso,
+    );
+    insertRaw.run(
+      "tNote0000002",
+      notesRow.id,
+      `${notesRow.path}/tNote0000002`,
+      "sub.md",
+      "custom.md",
+      JSON.stringify({ name: "sub.md", type: "custom.md", text: "hi", fields: { tags: ["İstanbul"] } }),
+      nowIso,
+    );
+    insertRaw.run(
+      "tSecret00001",
+      sessionsRow.id,
+      `${sessionsRow.path}/tSecret00001`,
+      "secret.md",
+      "atom.file.markdown",
+      JSON.stringify({ name: "secret.md", type: "atom.file.markdown", text: "s", fields: { tags: ["never-index"] } }),
+      nowIso,
+    );
+    // Large non-markdown atom containing `"tags"` — backfill must never select its doc or tag it.
+    insertRaw.run(
+      "tBigPlain001",
+      notesRow.id,
+      `${notesRow.path}/tBigPlain001`,
+      "big.json",
+      "atom.file.json",
+      JSON.stringify({ name: "big.json", type: "atom.file.json", text: "x".repeat(200_000), fields: { tags: ["skip-me"] } }),
+      nowIso,
+    );
+    raw.close(true);
+
+    const k = await Kernel.open(upFile, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(k.pragma("user_version")).toBe(20);
+
+    // Backfill populated indexed markdown + custom subtype, and skipped secret folder + large non-markdown atom.
+    expect(await k.tagsOfAtom("tNote0000001")).toEqual([
+      { tag_key: "heating", display: "Heating", source: "frontmatter" },
+      { tag_key: "home/boiler", display: "home/boiler", source: "frontmatter" },
+    ]);
+    expect(await k.tagsOfAtom("tNote0000002")).toEqual([
+      { tag_key: "istanbul", display: "İstanbul", source: "frontmatter" },
+    ]);
+    expect(await k.tagsOfAtom("tSecret00001")).toEqual([]);
+    expect(await k.tagsOfAtom("tBigPlain001")).toEqual([]);
+
+    // Same-tx sync: create, update (body-only keeps tags, tag change updates, retype out clears), delete, and secret folder exclusion.
+    const created = await k.create({
+      parent_id: notesRow.id,
+      doc: { name: "new.md", type: "atom.file.markdown", text: "x", fields: { tags: ["#Alpha", "Beta"] } },
+    });
+    expect(await k.tagsOfAtom(created.id)).toEqual([
+      { tag_key: "alpha", display: "Alpha", source: "frontmatter" },
+      { tag_key: "beta", display: "Beta", source: "frontmatter" },
+    ]);
+
+    const bodyOnly = await k.update(created.id, {
+      doc: { ...created.doc, text: "updated body" },
+    });
+    expect(await k.tagsOfAtom(bodyOnly.id)).toEqual([
+      { tag_key: "alpha", display: "Alpha", source: "frontmatter" },
+      { tag_key: "beta", display: "Beta", source: "frontmatter" },
+    ]);
+
+    const tagChanged = await k.update(created.id, {
+      doc: { ...bodyOnly.doc, fields: { tags: ["Gamma"] } },
+    });
+    expect(await k.tagsOfAtom(tagChanged.id)).toEqual([
+      { tag_key: "gamma", display: "Gamma", source: "frontmatter" },
+    ]);
+
+    const retyped = await k.update(created.id, {
+      doc: { name: "new.md", type: "atom.file.text", text: "plain", fields: { tags: ["Gamma"] } },
+    });
+    expect(await k.tagsOfAtom(retyped.id)).toEqual([]);
+
+    const delNote = await k.create({
+      parent_id: notesRow.id,
+      doc: { name: "del.md", type: "atom.file.markdown", text: "d", fields: { tags: ["gone"] } },
+    });
+    expect(await k.tagsOfAtom(delNote.id)).toHaveLength(1);
+    await k.remove(delNote.id);
+    expect(await k.tagsOfAtom(delNote.id)).toEqual([]);
+
+    // Same-tx Bin move & restore (`insertBulkSubtree`).
+    const binSrc = await k.create({
+      parent_id: notesRow.id,
+      doc: { name: "binned.md", type: "atom.file.markdown", text: "b", fields: { tags: ["keep-on-restore"] } },
+    });
+    expect(await k.tagsOfAtom(binSrc.id)).toHaveLength(1);
+    await k.moveToBin({
+      binId: "binTag000001",
+      ownerId: null,
+      by: null,
+      byVia: null,
+      byAllowedBy: null,
+      fromParent: binSrc.parent_id,
+      name: binSrc.name,
+      rootId: binSrc.id,
+      rootType: binSrc.type,
+      atomId: binSrc.id,
+      at: Date.now(),
+      atoms: 1,
+      bytes: Buffer.byteLength(JSON.stringify(binSrc.doc), "utf8"),
+      grants: [],
+      shareCount: 0,
+    });
+    expect(await k.tagsOfAtom(binSrc.id)).toEqual([]);
+    await k.insertBulkSubtree({
+      rootId: binSrc.id,
+      atoms: [{
+        id: binSrc.id,
+        parent_id: binSrc.parent_id,
+        path: binSrc.path.join("/"),
+        name: binSrc.name,
+        type: binSrc.type,
+        system: false,
+        doc: binSrc.doc,
+        docText: JSON.stringify(binSrc.doc),
+        config: null,
+        configText: null,
+        urn: null,
+        revision: binSrc.revision,
+        created_at: binSrc.created_at,
+        updated_at: binSrc.updated_at,
+        created_by: null,
+        updated_by: null,
+        created_via: null,
+        updated_via: null,
+        text_by: null,
+        text_via: null,
+      }],
+      grants: [],
+      deleteBinId: "binTag000001",
+    });
+    expect(await k.tagsOfAtom(binSrc.id)).toEqual([
+      { tag_key: "keep-on-restore", display: "keep-on-restore", source: "frontmatter" },
+    ]);
+
+    await k.close();
+
+    // Verify indexes + unique enforcement on 'quote' and 'supersedes' + ST12 refusal for Format-19 Atom.
+    const checkDb = new Database(upFile);
+    try {
+      const idxNames = (
+        checkDb
+          .query(
+            "select name from sqlite_master where type in ('table','index') and (name like 'atom_tag%' or name in ('atom_edge_ix_quote_one','atom_edge_ix_supersedes_one')) order by name",
+          )
+          .all() as { name: string }[]
+      ).map(r => r.name);
+      expect(idxNames).toEqual([
+        "atom_edge_ix_quote_one",
+        "atom_edge_ix_supersedes_one",
+        "atom_tag",
+        "atom_tag_ix_key",
+      ]);
+
+      checkDb.run("insert into atom_edge (from_id, kind, anchor_key, to_id) values ('tNote0000001', 'quote', 'q1', 'tNote0000002')");
+      expect(() =>
+        checkDb.run("insert into atom_edge (from_id, kind, anchor_key, to_id) values ('tNote0000001', 'quote', 'q1', 'tSecret00001')"),
+      ).toThrow();
+      checkDb.run("insert into atom_edge (from_id, kind, anchor_key, to_id) values ('tNote0000001', 'supersedes', 's1', 'tNote0000002')");
+      expect(() =>
+        checkDb.run("insert into atom_edge (from_id, kind, anchor_key, to_id) values ('tNote0000001', 'supersedes', 's1', 'tSecret00001')"),
+      ).toThrow();
+      const bfPlan = checkDb
+        .query<{ detail: string }, []>(
+          `explain query plan select id, path, updated_at, length(cast(doc as blob)) as doc_bytes from atom where type = 'atom.file.markdown' and (updated_at, id) > ('', '') and instr(doc, '"tags"') > 0 order by updated_at asc, id asc limit 200`,
+        )
+        .all()
+        .map(r => r.detail)
+        .join(" ");
+      expect(bfPlan).toContain("atom_ix_type_at");
+    } finally {
+      checkDb.close(true);
+    }
+
+    const f19Plan: Plan = { format: 19, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 19)) };
+    expect(() => openStore(upFile, { plan: f19Plan })).toThrow("store.too_new");
   });
 });

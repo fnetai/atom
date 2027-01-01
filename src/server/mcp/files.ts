@@ -5,6 +5,7 @@
 import { AtomError, DEPTH_LIMIT, NAME_LIMIT, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import { inferFileType } from "../../shared/file-type";
 import type { KernelReader, Place } from "../../kernel/kernel";
+import { pickWinningTagDisplay, type TagSource } from "../../kernel/tags";
 export { inferFileType };
 import { may, writingAs, type Asker, type Scope } from "../asker";
 import { out, SECRET_FOLDERS } from "../atoms";
@@ -36,6 +37,8 @@ export const TREE_MAX_DEPTH = 5;
 export const TREE_DEFAULT_LIMIT = 100;
 export const TREE_MAX_LIMIT = 200;
 export const TREE_MAX_VISITED = 1_000;
+export const TREE_FOLDER_TAGS_MAX = 25;
+const TREE_FOLDER_TAGS_HEADROOM_BYTES = 4 * 1024;
 export const GREP_PATTERN_MAX = 128;
 export const GREP_DEFAULT_LIMIT = 20;
 export const GREP_MAX_LIMIT = 50;
@@ -853,6 +856,47 @@ export async function handleFileWrite(
   );
 }
 
+const TAG_SOURCE_RANK: Record<TagSource, number> = {
+  frontmatter: 0,
+  agent: 1,
+  suggested: 2,
+};
+
+async function collectFolderTags(
+  tx: KernelReader,
+  visibleIds: readonly Id[],
+): Promise<Array<{ tag: string; count: number }>> {
+  if (visibleIds.length === 0) return [];
+  const rows = await tx.tagsOfAtoms(visibleIds);
+  if (rows.length === 0) return [];
+  const bestByAtomTag = new Map<string, { tagKey: string; display: string; rank: number }>();
+  for (const r of rows) {
+    const k = `${r.atom_id}\0${r.tag_key}`;
+    const rank = TAG_SOURCE_RANK[r.source];
+    const prev = bestByAtomTag.get(k);
+    if (prev === undefined || rank < prev.rank) {
+      bestByAtomTag.set(k, { tagKey: r.tag_key, display: r.display, rank });
+    }
+  }
+  const byKey = new Map<string, { count: number; spellings: Map<string, number>; fallback: string }>();
+  for (const entry of bestByAtomTag.values()) {
+    let agg = byKey.get(entry.tagKey);
+    if (agg === undefined) {
+      agg = { count: 0, spellings: new Map(), fallback: entry.display };
+      byKey.set(entry.tagKey, agg);
+    }
+    agg.count++;
+    agg.spellings.set(entry.display, (agg.spellings.get(entry.display) ?? 0) + 1);
+  }
+  return [...byKey.entries()]
+    .sort((a, b) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, TREE_FOLDER_TAGS_MAX)
+    .map(([, agg]) => ({
+      tag: mcpShown(pickWinningTagDisplay(agg.spellings, agg.fallback)),
+      count: agg.count,
+    }));
+}
+
 /** FL11, FL12: handles `tree`. */
 export async function handleTree(
   ctx: McpToolContext,
@@ -942,7 +986,8 @@ export async function handleTree(
             has_children: scan.hasChildren.has(place.id),
           });
         }
-        return { rootId: null, nodes, truncated: scan.truncated || extraTruncated };
+        const folderTags = await collectFolderTags(tx, nodes.map(n => n.id));
+        return { rootId: null, nodes, folderTags, truncated: scan.truncated || extraTruncated };
       }
       return { error: "atom.not_found" as const };
     }
@@ -984,7 +1029,10 @@ export async function handleTree(
       });
     }
 
-    return { rootId: root.id, nodes, truncated: scan.truncated };
+    const tagIds = nodes.map(n => n.id);
+    if (await may(tx, asker, "atom.get", root.id)) tagIds.push(root.id);
+    const folderTags = await collectFolderTags(tx, tagIds);
+    return { rootId: root.id, nodes, folderTags, truncated: scan.truncated };
   });
 
   if ("error" in result) {
@@ -1011,6 +1059,16 @@ export async function handleTree(
     byteTruncated = true;
   }
 
+  const untrustedData: Record<string, unknown> = { nodes: kept };
+  if (
+    result.folderTags.length > 0 &&
+    !byteTruncated &&
+    Buffer.byteLength(mcpJsonStringify({ nodes: kept, folder_tags: result.folderTags }), "utf8") <=
+      LIST_LIMIT_BYTES - TREE_FOLDER_TAGS_HEADROOM_BYTES
+  ) {
+    untrustedData.folder_tags = result.folderTags;
+  }
+
   ctx.agentReads?.record(asker);
   return untrustedToolResult(
     {
@@ -1020,7 +1078,7 @@ export async function handleTree(
       count: kept.length,
       truncated: result.truncated || byteTruncated,
     },
-    { nodes: kept },
+    untrustedData,
   );
 }
 

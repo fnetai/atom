@@ -8,6 +8,7 @@ import { delKeysOfName, fold, FOLDING, nameIndexText, strip } from "../fold";
 import type { Place } from "../kernel";
 import { isAtOrUnder } from "../rules";
 import { nameIndexKeysOf } from "../search-rank";
+import { extractFrontmatterTags, type ParsedTag } from "../tags";
 import {
   extractText,
   fingerprintOfPaths,
@@ -464,6 +465,7 @@ export async function rebuildSearchIndexesPg(host: PgWordsHost, pg: TransactionS
   await pg`DELETE FROM name_text`;
   await pg`DELETE FROM atom_text`;
   await pg`DELETE FROM type_search`;
+  await pg`DELETE FROM atom_tag WHERE source = 'frontmatter'`;
 
   const pathsByType = await allTypeSearchPathsPg(host, pg);
   for (const [typeName, paths] of pathsByType) {
@@ -510,6 +512,9 @@ export async function rebuildSearchIndexesPg(host: PgWordsHost, pg: TransactionS
   let nameTextBytes = 0;
   let bodyTextBatch: Array<{ id: string; seq: number; tokens: string[] }> = [];
   let bodyTextBytes = 0;
+  let tagAtomIds: string[] = [];
+  let tagKeys: string[] = [];
+  let tagDisplays: string[] = [];
   let textSeq = 0;
 
   const flushKeys = async (): Promise<void> => {
@@ -557,13 +562,29 @@ export async function rebuildSearchIndexesPg(host: PgWordsHost, pg: TransactionS
     bodyTextBatch = [];
     bodyTextBytes = 0;
   };
+  const flushTags = async (): Promise<void> => {
+    if (tagAtomIds.length === 0) return;
+    await pg`
+      INSERT INTO atom_tag (atom_id, tag_key, display, source)
+      SELECT v.atom_id, v.tag_key, v.display, 'frontmatter'
+      FROM UNNEST(
+        ${pg.array(tagAtomIds, "TEXT")}::text[],
+        ${pg.array(tagKeys, "TEXT")}::text[],
+        ${pg.array(tagDisplays, "TEXT")}::text[]
+      ) AS v(atom_id, tag_key, display)
+      ON CONFLICT (atom_id, tag_key, source) DO UPDATE SET display = EXCLUDED.display
+    `;
+    tagAtomIds = [];
+    tagKeys = [];
+    tagDisplays = [];
+  };
 
   // Single-pass oldest-first cursor so `atom_text.seq` matches SR5/SR7 last-written order without O(N^2) keyset rescans.
   // `LEFT JOIN type_search` omits `a.doc` for non-searchable types.
   await pg.unsafe(`
     DECLARE _rb_atoms NO SCROLL CURSOR FOR
     SELECT a.id, a.path, a.name, a.type,
-           CASE WHEN ts.type IS NOT NULL THEN a.doc ELSE NULL END AS doc,
+           CASE WHEN ts.type IS NOT NULL OR a.type = 'atom.file.markdown' THEN a.doc ELSE NULL END AS doc,
            a.urn
     FROM atom a
     LEFT JOIN type_search ts ON ts.type = a.type
@@ -610,8 +631,11 @@ export async function rebuildSearchIndexesPg(host: PgWordsHost, pg: TransactionS
         }
         if (row.doc !== null) {
           const paths = pathsByType.get(row.type);
+          const isMd = row.type === "atom.file.markdown" || Boolean(paths?.some(p => p.kind === "fields"));
+          let parsedDoc: JsonObject | null = null;
           if (paths && paths.length > 0) {
-            const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
+            parsedDoc = JSON.parse(row.doc) as JsonObject;
+            const body = strip(extractText(parsedDoc, paths));
             if (body.length > 0) {
               const tokens = pgTokensOf(body);
               if (tokens.length > 0) {
@@ -622,6 +646,15 @@ export async function rebuildSearchIndexesPg(host: PgWordsHost, pg: TransactionS
                   await flushBodyTexts();
                 }
               }
+            }
+          }
+          if (isMd && row.doc.includes('"tags"')) {
+            const docForTags = parsedDoc ?? (JSON.parse(row.doc) as JsonObject);
+            for (const tag of extractFrontmatterTags(docForTags)) {
+              tagAtomIds.push(row.id);
+              tagKeys.push(tag.tag_key);
+              tagDisplays.push(tag.display);
+              if (tagAtomIds.length >= BATCH_TUPLES) await flushTags();
             }
           }
         }
@@ -640,6 +673,7 @@ export async function rebuildSearchIndexesPg(host: PgWordsHost, pg: TransactionS
   await flushDels();
   await flushNameTexts();
   await flushBodyTexts();
+  await flushTags();
   await pg`
     INSERT INTO store (name, value) VALUES ('text_seq', ${String(textSeq)})
     ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
@@ -690,7 +724,8 @@ export async function sweepBatchPg(
       LIMIT ${SWEEP_ATOMS_LIMIT + 1}
     `;
 
-    const prepared: { id: string; revision: number; folded: string; updatedAt: number }[] = [];
+    const isMarkdownType = chosen.type === "atom.file.markdown" || chosen.paths.some(p => p.kind === "fields");
+    const prepared: { id: string; revision: number; folded: string; tags: ParsedTag[]; updatedAt: number }[] = [];
     let scanned = 0;
     let docBytes = 0;
     let textBytes = 0;
@@ -715,7 +750,9 @@ export async function sweepBatchPg(
         lastId = row.id;
         continue;
       }
-      const folded = chosen.paths.length > 0 ? strip(extractText(JSON.parse(row.doc) as JsonObject, chosen.paths)) : "";
+      const parsedDoc = chosen.paths.length > 0 ? (JSON.parse(row.doc) as JsonObject) : null;
+      const folded = parsedDoc !== null ? strip(extractText(parsedDoc, chosen.paths)) : "";
+      const tags = isMarkdownType && parsedDoc !== null ? extractFrontmatterTags(parsedDoc) : [];
       const textSize = Buffer.byteLength(folded, "utf8");
       if (scanned > 0 && textBytes + textSize > SWEEP_TEXT_BYTES) {
         reachedEnd = false;
@@ -725,7 +762,7 @@ export async function sweepBatchPg(
       textBytes += textSize;
       scanned++;
       const ms = Date.parse(row.updated_at);
-      prepared.push({ id: row.id, revision: Number(row.revision), folded, updatedAt: Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0 });
+      prepared.push({ id: row.id, revision: Number(row.revision), folded, tags, updatedAt: Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0 });
       lastAt = row.updated_at;
       lastId = row.id;
     }
@@ -733,6 +770,7 @@ export async function sweepBatchPg(
     return {
       type: chosen.type,
       fingerprint: chosen.fingerprint,
+      isMarkdownType,
       prepared,
       lastAt,
       lastId,
@@ -753,6 +791,18 @@ export async function sweepBatchPg(
       `;
       if (!now || Number(now.revision) !== item.revision || now.type !== plan.type || !(await indexedPg(host, pg, now.path, now.urn))) continue;
       await putAtomTextPg(host, pg, ws, item.id, item.folded);
+      await pg`DELETE FROM atom_tag WHERE atom_id = ${item.id} AND source = 'frontmatter'`;
+      if (plan.isMarkdownType && item.tags.length > 0) {
+        await pg`
+          INSERT INTO atom_tag (atom_id, tag_key, display, source)
+          SELECT ${item.id}, v.tag_key, v.display, 'frontmatter'
+          FROM UNNEST(
+            ${pg.array(item.tags.map(t => t.tag_key), "TEXT")}::text[],
+            ${pg.array(item.tags.map(t => t.display), "TEXT")}::text[]
+          ) AS v(tag_key, display)
+          ON CONFLICT (atom_id, tag_key, source) DO UPDATE SET display = EXCLUDED.display
+        `;
+      }
       accepted.push({ id: item.id, updatedAt: item.updatedAt });
       swept++;
     }
