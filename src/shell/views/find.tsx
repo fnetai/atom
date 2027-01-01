@@ -31,6 +31,7 @@ import {
 } from "../find-meaning";
 import { levels } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
+import { loadMeaningStatus, meaningStatus } from "../meaning-data";
 import { DIRECTORY, iconKindOf, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
@@ -270,7 +271,7 @@ export function Find() {
   const [meaningPending, setMeaningPending] = useState(false);
   const [announcedMeaning, setAnnouncedMeaning] = useState("");
   // Session-local (never persisted): once this ⌘K opening sees `meaning: "off"`, skip further `/api/v1/ask` calls until reopened.
-  const meaningOffRef = useRef(false);
+  const [meaningOff, setMeaningOff] = useState(false);
   const announcedMeaningForRef = useRef("");
   // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none chosen.
   const [chosen, setChosen] = useState<string | null>(null);
@@ -357,11 +358,13 @@ export function Find() {
     };
   }, []);
 
-  // AG11, FL4: check passively for active agents ("Stop all agents") and admin Vault access ("Vault" in Places).
+  // AG11, FL4, SM5b: check passively for active agents, admin Vault access, and current meaning-search status.
   useEffect(() => {
     const who = me.value?.id ?? null;
     if (!who) return;
     let gone = false;
+    const meaningCtrl = new AbortController();
+    void loadMeaningStatus(true, meaningCtrl.signal);
     void api<{ agents: Array<{ stopped: unknown }> }>("/api/v1/me/agents", { passive: true }).then(res => {
       if (gone || me.value === null || me.value.id !== who) return;
       if (res.ok && res.data !== null) {
@@ -378,6 +381,7 @@ export function Find() {
     }
     return () => {
       gone = true;
+      meaningCtrl.abort();
     };
   }, []);
 
@@ -498,8 +502,21 @@ export function Find() {
     return () => clearTimeout(t);
   }, [trimmed, commandOnly, foundPartial, busy, announcedPartial]);
 
+  const meaningSnap = meaningStatus.value;
+  const meaningKnownOff =
+    meaningOff ||
+    (meaningSnap.status === "loaded" &&
+      meaningSnap.data !== null &&
+      (!meaningSnap.data.enabled || meaningSnap.data.disclosure === "stopped_needs_consent"));
+  const meaningKnownOn =
+    !meaningOff &&
+    meaningSnap.status === "loaded" &&
+    meaningSnap.data !== null &&
+    meaningSnap.data.enabled &&
+    meaningSnap.data.disclosure !== "stopped_needs_consent";
+
   // SM5b: fetch "Close in meaning" via POST /api/v1/ask after a 500 ms typing pause (never on `>`,
-  // empty, invalid, or once this dialog opening has already observed `meaning: "off"`).
+  // empty, invalid, or when meaning is known off).
   useEffect(() => {
     announcedMeaningForRef.current = "";
     setAnnouncedMeaning("");
@@ -508,7 +525,7 @@ export function Find() {
       commandOnly ||
       trimmed.length > 100 ||
       /[\u0000-\u001f\u007f]/.test(trimmed) ||
-      meaningOffRef.current
+      meaningKnownOff
     ) {
       setMeaningAnswer(null);
       setMeaningFor("");
@@ -549,7 +566,7 @@ export function Find() {
         setMeaningFor(trimmed);
         if (answer.ok && answer.data !== null) {
           if (answer.data.meaning === "off") {
-            meaningOffRef.current = true;
+            setMeaningOff(true);
             setMeaningAnswer(null);
           } else if (answer.data.meaning === "unavailable") {
             setMeaningAnswer(null);
@@ -571,7 +588,7 @@ export function Find() {
       if (timeoutTimer !== null) clearTimeout(timeoutTimer);
       controller?.abort();
     };
-  }, [trimmed, commandOnly, attempt]);
+  }, [trimmed, commandOnly, attempt, meaningKnownOff]);
 
   const wordIds = useMemo(
     () => (foundFor === trimmed ? new Set(foundAtoms.map(atom => atom.id)) : new Set<string>()),
@@ -1006,7 +1023,7 @@ export function Find() {
           ) : null}
           {!busy && commandsLoaded && !error && trimmed !== "" && items.length === 0 && !insideMore ? (
             <Empty>
-              {!commandOnly && meaningPending
+              {!commandOnly && meaningKnownOn && meaningPending
                 ? MEANING_WAITING_TEXT
                 : <>Nothing matches “<bdi dir="auto">{plainShown(commandOnly ? commandQuery : trimmed)}</bdi>”.</>}
             </Empty>

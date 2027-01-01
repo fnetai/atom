@@ -1,0 +1,1 @@
+- Search (`⌘K`) shows a quiet **Close in meaning** section below word results when search by meaning is turned on and calibrated, sending a second request after a short pause without shifting or stealing focus from results above, and stays silent with no extra requests when search by meaning is off.

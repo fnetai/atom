@@ -144,9 +144,31 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
   async function installAskSpy(p: Page): Promise<void> {
     await p.evaluate(`(() => {
       const real = window.fetch.bind(window);
-      window.__askSpy = { calls: [], mode: "off", hold: false, release: null, status: 200, payloads: null, hang: false };
+      window.__askSpy = {
+        calls: [],
+        statusCalls: 0,
+        statusOk: true,
+        enabled: true,
+        disclosure: "local_ollama",
+        mode: "off",
+        hold: false,
+        release: null,
+        status: 200,
+        payloads: null,
+        hang: false,
+      };
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/api/v1/system/meaning")) {
+          window.__askSpy.statusCalls++;
+          if (!window.__askSpy.statusOk) {
+            return new Response(JSON.stringify({ error: "store.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          return new Response(
+            JSON.stringify({ enabled: window.__askSpy.enabled, disclosure: window.__askSpy.disclosure, notice_pending: false }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
         if (url.endsWith("/api/v1/ask")) {
           const entry = { at: performance.now(), body: init?.body ? JSON.parse(init.body) : null, aborted: false };
           window.__askSpy.calls.push(entry);
@@ -383,7 +405,7 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
     expect(await page!.evaluate<boolean>(`window.__askSpy.calls.at(-1)?.aborted === true`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector(".banner") === null`)).toBe(true);
 
-    // Meaning `off` is silent and cached for the rest of this dialog opening (0 extra calls on next word).
+    // Meaning `off` returned mid-dialog suppresses further /ask calls until reopened (on -> off).
     const beforeOff = await page!.evaluate<number>(`window.__askSpy.calls.length`);
     await page!.evaluate(`(() => { window.__askSpy.hang = false; window.__askSpy.mode = "off"; window.__askSpy.payloads = null; })()`);
     await setInput(page!, "zzzzofffirst");
@@ -394,11 +416,97 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
     await Bun.sleep(650);
     expect(await page!.evaluate<number>(`window.__askSpy.calls.length`)).toBe(afterFirstOff);
 
-    // Closing and reopening ⌘K clears session-local off cache and asks fresh again.
+    // Closing and reopening ⌘K refreshes meaningStatus passively (picks up enabled: true again).
     await closeFind(page!);
     await openFind(page!);
+    expect(await page!.until(`window.__askSpy.statusCalls >= 2`)).toBe(true);
     await setInput(page!, "zzzzoffreopened");
     expect(await page!.until(`window.__askSpy.calls.length > ${afterFirstOff}`)).toBe(true);
+    await closeFind(page!);
+  }, 30_000);
+
+  test("meaningStatus off sends 0 ask calls with no waiting sentence; off -> on refresh works; status failed asks silently", async () => {
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".side-search") !== null`)).toBe(true);
+    await installAskSpy(page!);
+
+    // 1. Known off + no word hit -> 0 /api/v1/ask calls and waiting sentence never appears.
+    await page!.evaluate(`(() => { window.__askSpy.enabled = false; window.__askSpy.disclosure = "off"; window.__askSpy.statusOk = true; })()`);
+    await openFind(page!);
+    expect(await page!.until(`window.__askSpy.statusCalls === 1`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__sawMeaningWait = false;
+      window.__waitObs = new MutationObserver(() => {
+        if (document.body.textContent?.includes(${JSON.stringify(MEANING_WAITING_TEXT)})) window.__sawMeaningWait = true;
+      });
+      window.__waitObs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    })()`);
+    await setInput(page!, "zzzzknownoffquery");
+    expect(await page!.until(`document.querySelector(".empty")?.textContent?.includes("Nothing matches")`)).toBe(true);
+    // timer-wait: past the 500 ms guard
+    await Bun.sleep(650);
+    expect(await page!.evaluate<number>(`window.__askSpy.calls.length`)).toBe(0);
+    expect(await page!.evaluate<boolean>(`window.__sawMeaningWait`)).toBe(false);
+    await page!.evaluate(`window.__waitObs.disconnect()`);
+    await closeFind(page!);
+
+    // 2. Turned on elsewhere (off -> on): reopening ⌘K refreshes status passively and shows waiting sentence then rows.
+    await page!.evaluate(`(() => {
+      window.__askSpy.enabled = true;
+      window.__askSpy.disclosure = "local_ollama";
+      window.__askSpy.hold = true;
+      window.__askSpy.payloads = {
+        meaning: "on",
+        calibrated: true,
+        more: false,
+        nothing_sure: false,
+        passages: [
+          { id: "oo-1", path: [${JSON.stringify(ids.mine)}, ${JSON.stringify(ids.ops)}, "oo-1"], names: ["My Atoms", "Ops", "On again.md"], name: "On again.md", type: "atom.file.markdown", heading: "", text: "Freshly enabled meaning hit.", score: 0.88, sure: "high", found_by: "meaning" }
+        ]
+      };
+    })()`);
+    await openFind(page!);
+    expect(await page!.until(`window.__askSpy.statusCalls === 2`)).toBe(true);
+    await setInput(page!, "zzzzbackonquery");
+    expect(await page!.until(`document.querySelector(".empty")?.textContent === ${JSON.stringify(MEANING_WAITING_TEXT)}`)).toBe(true);
+    expect(await page!.until(`window.__askSpy.release !== null`)).toBe(true);
+    await page!.evaluate(`window.__askSpy.hold = false; window.__askSpy.release?.();`);
+    expect(await page!.until(`document.querySelector('[aria-labelledby="find-group-meaning"] .row-item[role="option"]')?.id === "find-opt-atom:oo-1"`)).toBe(true);
+    await closeFind(page!);
+
+    // 3. Fresh page where /api/v1/system/meaning fails (500): asks silently (Nothing matches stays, rows still arrive).
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".side-search") !== null`)).toBe(true);
+    await installAskSpy(page!);
+    await page!.evaluate(`(() => {
+      window.__askSpy.statusOk = false;
+      window.__askSpy.hold = true;
+      window.__askSpy.payloads = {
+        meaning: "on",
+        calibrated: true,
+        more: false,
+        nothing_sure: false,
+        passages: [
+          { id: "sf-1", path: [${JSON.stringify(ids.mine)}, ${JSON.stringify(ids.ops)}, "sf-1"], names: ["My Atoms", "Ops", "Silent hit.md"], name: "Silent hit.md", type: "atom.file.markdown", heading: "", text: "Arrives even if status failed.", score: 0.86, sure: "high", found_by: "meaning" }
+        ]
+      };
+    })()`);
+    await openFind(page!);
+    expect(await page!.until(`window.__askSpy.statusCalls === 1`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__sawMeaningWait = false;
+      window.__waitObs = new MutationObserver(() => {
+        if (document.body.textContent?.includes(${JSON.stringify(MEANING_WAITING_TEXT)})) window.__sawMeaningWait = true;
+      });
+      window.__waitObs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    })()`);
+    await setInput(page!, "zzzzstatusfailedquery");
+    expect(await page!.until(`document.querySelector(".empty")?.textContent?.includes("Nothing matches")`)).toBe(true);
+    expect(await page!.until(`window.__askSpy.release !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`window.__sawMeaningWait`)).toBe(false);
+    await page!.evaluate(`window.__askSpy.hold = false; window.__askSpy.release?.();`);
+    expect(await page!.until(`document.querySelector('[aria-labelledby="find-group-meaning"] .row-item[role="option"]')?.id === "find-opt-atom:sf-1"`)).toBe(true);
+    await page!.evaluate(`window.__waitObs.disconnect()`);
     await closeFind(page!);
   }, 30_000);
 
