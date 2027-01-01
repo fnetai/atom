@@ -152,9 +152,9 @@ const MARKDOWN_CSS = `
 /* Unresolved link (missing or closed share the same appearance; shown only once answer is complete). */
 .md-wiki-link[data-wiki-state="unresolved"] {
   color: var(--ink);
-  text-decoration: underline dashed var(--muted);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 3px;
+  text-decoration: underline dashed color-mix(in srgb, var(--muted) 65%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
 }
 
 @media (hover: hover) {

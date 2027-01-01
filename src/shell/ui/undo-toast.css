@@ -87,6 +87,12 @@
   pointer-events: auto;
 }
 
+.wiki-link-status:not(.phone) {
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  max-width: min(30rem, calc(100vw - 2 * var(--space-4)));
+}
+
 .wiki-link-status.phone {
   bottom: calc(var(--phone-read-bar) + var(--space-3) + env(safe-area-inset-bottom, 0px));
 }
