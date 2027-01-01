@@ -25,7 +25,7 @@
 .meaning-line {
   margin: 0;
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--soft);
   line-height: var(--line-height);
 }
 
@@ -69,7 +69,7 @@
 }
 
 .meaning-code {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--mono);
   font-size: var(--text-small);
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -88,7 +88,7 @@
 
 .meaning-readonly-label {
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--soft);
 }
 
 .meaning-readonly-value {
@@ -101,7 +101,7 @@
 .meaning-sheet-note {
   margin: 0;
   font-size: var(--text-small);
-  color: var(--muted);
+  color: var(--soft);
   line-height: var(--line-height);
 }
 
@@ -117,19 +117,7 @@
   padding: 0 var(--space-3);
   border-radius: var(--radius-small);
   border: var(--hairline) solid var(--line);
-  background: var(--surface);
+  background: var(--pane);
   color: var(--ink);
   font-size: var(--text-body);
-}
-
-.meaning-field-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-
-.meaning-field-optional {
-  font-size: var(--text-small);
-  color: var(--muted);
 }

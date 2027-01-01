@@ -411,6 +411,7 @@ They answer only what A35 allows, as the requests of `/me` do. Setting a passwor
 | 421 | `request.misdirected`: a `Host` Atom does not answer to (A41), before anything Atom answers |
 | 422 | `ask.invalid`, with `issues` (AS8) |
 | 429 | `sign_in.too_many`, `watch.too_many`, `search.too_many`, `vault.too_many`, `mcp.too_many` (MC10), `approval.slow_down` (OW13), `copy.busy` |
+| 502 | `meaning.unavailable` (SM9, SM11), `provider.unreachable` |
 | 503 | `store.busy`, `store.too_new`, `store.closed` |
 | 500 | `store.failed`, and anything without a name of its own as `server.failed`; the name is sent, what it was about is not |
 

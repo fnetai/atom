@@ -186,12 +186,18 @@ function ProbeSheet({
 
   if (result.status === "ready") {
     const models = result.models;
+    const selectedRemote = (models.length === 1 ? models[0]?.remote : models.find(m => m.name === selectedModel)?.remote) === true;
     return (
       <Sheet
         title="Use Ollama on this computer"
         focus="cancel"
         cancel="Cancel"
-        primary={{ label: busy ? "Turning on…" : "Turn on", onClick: () => void turnOnLocal(), busy, closable: true }}
+        primary={{
+          label: selectedRemote ? (busy ? "Turning on…" : "Continue…") : busy ? "Turning on…" : "Turn on",
+          onClick: () => void turnOnLocal(),
+          busy,
+          closable: true,
+        }}
         onClose={closeAndAbort}
       >
         {err ? <Banner tone="failure">{err}</Banner> : null}
@@ -202,7 +208,9 @@ function ProbeSheet({
           </div>
         ) : (
           <div class="field">
-            <label for="meaning-ollama-model">Model</label>
+            <div class="field-head">
+              <label class="field-label" for="meaning-ollama-model">Model</label>
+            </div>
             <select
               id="meaning-ollama-model"
               class="meaning-model-select"
@@ -218,7 +226,11 @@ function ProbeSheet({
             </select>
           </div>
         )}
-        <p class="meaning-sheet-note">Your text stays in this avioos.</p>
+        <p class="meaning-sheet-note">
+          {selectedRemote
+            ? "This model sends your atoms and what you search for to a service outside this avioos."
+            : "Your text stays in this avioos."}
+        </p>
         <div>
           <Button kind="quiet" disabled={busy} onClick={onOpenOther}>
             Use another service…
@@ -319,6 +331,7 @@ function OutsideSheet({
       mounted.current = false;
       abortRef.current?.abort();
       setApiKey("");
+      proof.clear();
     };
   }, []);
 
@@ -422,25 +435,21 @@ function OutsideSheet({
             setFormErr("");
           }}
         />
+        <Field
+          id="meaning-typed-key"
+          label="Key"
+          optional
+          type="password"
+          placeholder={hasExistingKey ? "Kept for the same address" : "Enter key"}
+          value={apiKey}
+          disabled={busy}
+          autoComplete="off"
+          onInput={e => setApiKey(e.currentTarget.value)}
+        />
         <div class="field">
-          <div class="meaning-field-meta">
-            <label for="meaning-typed-key">Key</label>
-            <span class="meaning-field-optional">Optional</span>
-          </div>
-          <input
-            id="meaning-typed-key"
-            type="password"
-            placeholder={hasExistingKey ? "Kept for the same address" : "Enter API key"}
-            value={apiKey}
-            disabled={busy}
-            autoComplete="off"
-            onInput={e => setApiKey((e.currentTarget as HTMLInputElement).value)}
-          />
-        </div>
-        <div class="field">
-          <div class="meaning-field-meta">
-            <label for="meaning-typed-protocol">Protocol</label>
-            <span class="meaning-field-optional">Optional</span>
+          <div class="field-head">
+            <label class="field-label" for="meaning-typed-protocol">Protocol</label>
+            <span class="field-optional">Optional</span>
           </div>
           <select
             id="meaning-typed-protocol"
@@ -488,6 +497,7 @@ function StoppedConsentSheet({
     return () => {
       mounted.current = false;
       abortRef.current?.abort();
+      proof.clear();
     };
   }, []);
 

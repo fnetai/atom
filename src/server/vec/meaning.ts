@@ -510,11 +510,15 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
     const checked: Array<{ name: string; size_bytes: number | null; remote: boolean; known_embedding: boolean }> = [];
     for (const m of sorted.slice(0, PROBE_SHOW_LIMIT)) {
       if (req.signal.aborted) break;
-      const show = await checkOllamaModelLocal({ url: localUrl, model: m.name, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
+      const remote = m.remote
+        ? true
+        : await checkOllamaModelLocal({ url: localUrl, model: m.name, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal }).then(
+            show => !show.ok || show.remote,
+          );
       checked.push({
         name: m.name,
         size_bytes: m.sizeBytes,
-        remote: !show.ok || show.remote,
+        remote,
         known_embedding: m.name === RECOMMENDED_OLLAMA_MODEL || isKnownEmbeddingModel(m.name),
       });
     }
@@ -573,9 +577,11 @@ export function createMeaningController(at: MeaningControllerAt): MeaningControl
         // SM11: validate live against literal 127.0.0.1 /api/tags and /api/show (fail closed!).
         const tags = await listOllamaLocalModels({ url: localUrl, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
         if (!tags.ok) failUnavailable(tags.error);
-        if (!tags.models.some(m => m.name === model)) {
+        const tag = tags.models.find(m => m.name === model);
+        if (!tag) {
           throw new AtomError("input.invalid", "model: not installed in local Ollama");
         }
+        if (tag.remote) throw new AtomError("meaning.needs_consent");
         const show = await checkOllamaModelLocal({ url: localUrl, model, timeoutMs: PROBE_TIMEOUT_MS, signal: req.signal });
         if (!show.ok) failUnavailable(show.error);
         if (show.remote) throw new AtomError("meaning.needs_consent");

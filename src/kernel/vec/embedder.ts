@@ -319,9 +319,28 @@ export async function embedOnce(
 const OLLAMA_SHOW_MAX_BYTES = 64 * 1024;
 
 /**
- * SM11: queries local Ollama `POST /api/show` (literal loopback by default, no DNS, no proxy,
- * no redirects, 64 KiB cap) to confirm whether a model runs locally or forwards to a remote host.
- * Fails closed (`remote: true`) if `remote_host` or `remote_model` is present, non-empty, or non-string.
+ * SM11: checks whether an Ollama `/api/show` or `/api/tags` object declares a remote host/model.
+ * Fails closed (`true`) when either field is defined, non-null, and non-string or non-empty.
+ */
+function hasOllamaRemoteFields(obj: Record<string, unknown>): boolean {
+  const hasRemoteHost =
+    obj.remote_host !== undefined &&
+    obj.remote_host !== null &&
+    (typeof obj.remote_host !== "string" || obj.remote_host.trim().length > 0);
+  const hasRemoteModel =
+    obj.remote_model !== undefined &&
+    obj.remote_model !== null &&
+    (typeof obj.remote_model !== "string" || obj.remote_model.trim().length > 0);
+  return hasRemoteHost || hasRemoteModel;
+}
+
+const OLLAMA_TAGS_MAX_BYTES = 512 * 1024;
+
+/**
+ * SM11: queries local Ollama `POST /api/show` (and falls through to `GET /api/tags` because
+ * real Ollama Cloud models report `remote_host`/`remote_model` in `/api/tags`, not `/api/show`).
+ * Literal loopback by default, no DNS, no proxy, no redirects. Fails closed (`remote: true`) if
+ * either endpoint reports a non-null, non-empty, or non-string `remote_host` or `remote_model`.
  */
 export async function checkOllamaModelLocal(options: {
   readonly url?: string;
@@ -370,26 +389,34 @@ export async function checkOllamaModelLocal(options: {
     return { ok: false, error: { kind: "invalid_response", status: res.status } };
   }
   const obj = parsed as Record<string, unknown>;
-  const hasRemoteHost =
-    obj.remote_host !== undefined &&
-    obj.remote_host !== null &&
-    (typeof obj.remote_host !== "string" || obj.remote_host.trim().length > 0);
-  const hasRemoteModel =
-    obj.remote_model !== undefined &&
-    obj.remote_model !== null &&
-    (typeof obj.remote_model !== "string" || obj.remote_model.trim().length > 0);
-  return { ok: true, remote: hasRemoteHost || hasRemoteModel };
+  if (hasOllamaRemoteFields(obj)) {
+    return { ok: true, remote: true };
+  }
+  // Real Ollama Cloud models report `remote_host`/`remote_model` in `GET /api/tags` only, not `POST /api/show`.
+  const remainingMs = Math.max(100, deadlineAt - Date.now());
+  const tags = await listOllamaLocalModels({ url: baseUrl, timeoutMs: remainingMs, signal: options.signal });
+  if (!tags.ok) {
+    if (tags.error.kind === "http_status" && tags.error.status === 404) {
+      return { ok: true, remote: false };
+    }
+    return tags;
+  }
+  const match = tags.models.find(
+    m => m.name === options.model || (!options.model.includes(":") && m.name === `${options.model}:latest`),
+  );
+  return { ok: true, remote: match?.remote === true };
 }
 
 /** One installed model reported by local Ollama `GET /api/tags`. */
 export interface OllamaTagModel {
   readonly name: string;
   readonly sizeBytes: number | null;
+  readonly remote: boolean;
 }
 
 /**
  * SM11: queries local Ollama `GET /api/tags` (literal loopback by default, no DNS, no proxy,
- * no redirects, 64 KiB cap) to list installed models for the one-press Turn on probe.
+ * no redirects, 512 KiB cap) to list installed models for the one-press Turn on probe.
  */
 export async function listOllamaLocalModels(options: {
   readonly url?: string;
@@ -417,7 +444,7 @@ export async function listOllamaLocalModels(options: {
       Connection: "close",
     },
     "",
-    OLLAMA_SHOW_MAX_BYTES,
+    OLLAMA_TAGS_MAX_BYTES,
     deadlineAt,
     options.signal,
     "GET",
@@ -450,7 +477,7 @@ export async function listOllamaLocalModels(options: {
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (name === "" || name.length > 200) continue;
     const sizeBytes = typeof obj.size === "number" && Number.isFinite(obj.size) && obj.size >= 0 ? Math.floor(obj.size) : null;
-    models.push({ name, sizeBytes });
+    models.push({ name, sizeBytes, remote: hasOllamaRemoteFields(obj) });
   }
   return { ok: true, models };
 }

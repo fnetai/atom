@@ -72,7 +72,7 @@ what they keep needs more:
 - a name typed with a slip;
 - and, in a list, to see why each result is there.
 
-This part adds those, keeping everything SC8 to SC13 promise. Relations, the Info sections (`"Links to"`, `"Linked from"`, `"Related"`), pressable note links in the reader, search-by-meaning storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are built in `the-meaning-and-relations.md`; the Settings screen and `⌘K` "Close in meaning" remain designed there.
+This part adds those, keeping everything SC8 to SC13 promise. Relations, the Info sections (`"Links to"`, `"Linked from"`, `"Related"`), pressable note links in the reader, search-by-meaning storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, MCP `ask`, and Settings › Search by meaning (with the shell-wide one-time outside notice) are built in `the-meaning-and-relations.md`; `⌘K` "Close in meaning" remains designed there.
 
 ## What is decided, and why
 
@@ -129,7 +129,7 @@ The road is chosen by how many atoms lie in the asker's places (atoms in closed 
 | | |
 | --- | --- |
 | Store-wide relevance ranking (BM25) | BM25 and its kin weigh by the whole store; `SR16` uses only each visible atom's own name and text. |
-| Search by meaning | Optional embeddings and `ask`, kept in the same store with exact permissions still asked inside Atom: storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are built in `the-meaning-and-relations.md` (`SM1`–`SM12`); Settings UI and `⌘K` "Close in meaning" remain designed, not built. |
+| Search by meaning | Optional embeddings and `ask`, kept in the same store with exact permissions still asked inside Atom: storage, background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, MCP `ask`, and Settings › Search by meaning (with the shell-wide one-time outside notice) are built in `the-meaning-and-relations.md` (`SM1`–`SM12`); `⌘K` "Close in meaning" remains designed, not built. |
 | Two typos | One edit, found exactly (SR2). Two would be found by chance, or cost much more. |
 | Body-text typos (`text_del`) | Not in this part: forgiving typos inside document body text would add a large derived deletion index per atom; SR2 covers single-word and multi-word name typos on the existing `name_del` keys. |
 | Words of Thai, Chinese or Japanese | `unicode61` does not cut a run of these into words: `東京` finds a text that begins a run with it, not one inside. A segmenter is a later part. |

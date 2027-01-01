@@ -312,7 +312,8 @@ describe("Settings › Search by meaning in Chrome (SM11, SM12, A27)", () => {
     mockMode = "ready_remote";
     await clickButtonByText(p, "Turn on", '[data-ld-detail="meaning"]');
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Use Ollama on this computer") === true`)).toBe(true);
-    await clickButtonByText(p, "Turn on", "dialog[open]");
+    expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("sends your atoms and what you search for to a service outside this avioos.") === true`)).toBe(true);
+    await clickButtonByText(p, "Continue…", "dialog[open]");
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Send text to this model?") === true`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("Send and turn on") === true`)).toBe(true);
     expect(await p.evaluate<number>(`document.querySelectorAll('dialog[open] input[type="checkbox"]').length`)).toBe(0);
@@ -403,7 +404,7 @@ describe("Settings › Search by meaning in Chrome (SM11, SM12, A27)", () => {
     expect(
       await p.until(`document.querySelector('[data-ld-detail="meaning"]')?.textContent?.includes("secret-outside.example") === true`),
     ).toBe(true);
-    await clickButtonByText(p, "Turn off", '[data-ld-detail="meaning"]');
+    await clickButtonByText(p, "Turn off…", '[data-ld-detail="meaning"]');
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Turn off search by meaning?") === true`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("stays with that service") === true`)).toBe(true);
     await clickButtonByText(p, "Turn off", "dialog[open]");

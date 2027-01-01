@@ -2,6 +2,7 @@
 // one-time outside-service notice banner (keeps Home well under SH4's 150 KiB budget).
 
 import { signal } from "@preact/signals";
+import { onSignOutClean } from "./announce";
 import { api } from "./api";
 import { signOutIfSessionEnded } from "./session-end";
 import { me, meaningNoticePending } from "./state";
@@ -9,7 +10,7 @@ import { me, meaningNoticePending } from "./state";
 export type MeaningDisclosure = "off" | "local_ollama" | "local_other" | "outside" | "stopped_needs_consent";
 
 export interface MeaningAdminStatus {
-  state: "off" | "preparing" | "ready" | "unavailable" | "model_changed" | "needs_consent" | "oom";
+  state: "off" | "preparing" | "on" | "unavailable" | "model_changed" | "needs_consent" | "oom";
   disclosure: MeaningDisclosure;
   calibrated: boolean;
   leavesMachine: boolean;
@@ -63,6 +64,8 @@ export function resetMeaningState(): void {
   meaningNoticePending.value = false;
   meaningNoticeBusy.value = false;
 }
+
+onSignOutClean(resetMeaningState);
 
 export async function loadMeaningStatus(passive = true, signal?: AbortSignal): Promise<MeaningResponse | null> {
   const who = me.value?.id;

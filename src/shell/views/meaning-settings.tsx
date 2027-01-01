@@ -200,7 +200,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
     let text = "Search by meaning is off.";
     if (data.enabled) {
       if (data.disclosure === "local_ollama") text = "Search by meaning is on. Your text stays in this avioos.";
-      else if (data.disclosure === "local_other") text = disclosureLine("local_other");
+      else if (data.disclosure === "local_other") text = `Search by meaning is on. ${disclosureLine("local_other")}`;
       else if (data.disclosure === "outside") {
         text = "Search by meaning is on. Your atoms and what you search for are sent to a service outside this avioos.";
       }
@@ -271,7 +271,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
           {!locked ? (
             <div class="meaning-actions">
               <Button kind="plain" busy={busy} onClick={() => void turnOff(isOutside)}>
-                Turn off
+                {isOutside ? "Turn off…" : "Turn off"}
               </Button>
             </div>
           ) : null}
@@ -291,7 +291,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
                 Send and turn on
               </Button>
               <Button kind="plain" busy={busy} onClick={() => void turnOff(true)}>
-                Turn off
+                Turn off…
               </Button>
             </div>
           ) : null}
@@ -312,7 +312,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
           {!locked ? (
             <div class="meaning-actions">
               <Button kind="plain" busy={busy} onClick={() => void turnOff(isOutside)}>
-                Turn off
+                {isOutside ? "Turn off…" : "Turn off"}
               </Button>
             </div>
           ) : null}
@@ -332,7 +332,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
             </Button>
             {!locked ? (
               <Button kind="plain" busy={busy} onClick={() => void turnOff(isOutside)}>
-                Turn off
+                {isOutside ? "Turn off…" : "Turn off"}
               </Button>
             ) : null}
           </div>
@@ -352,7 +352,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
                 Rebuild
               </Button>
               <Button kind="plain" busy={busy} onClick={() => void turnOff(isOutside)}>
-                Turn off
+                {isOutside ? "Turn off…" : "Turn off"}
               </Button>
             </div>
           ) : null}
@@ -360,12 +360,12 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
       );
     }
 
-    // `ready` (On)
+    // `on` (On)
     const headline =
       data.disclosure === "outside"
         ? "Search by meaning is on. Your atoms and what you search for are sent to a service outside this avioos."
         : data.disclosure === "local_other"
-          ? disclosureLine("local_other")
+          ? `Search by meaning is on. ${disclosureLine("local_other")}`
           : "Search by meaning is on. Your text stays in this avioos.";
     const readyCount = s.ready !== null ? `${formatCount(s.ready)} ${s.ready === 1 ? "atom" : "atoms"} ready` : null;
     const sizeLine = `About ${formatDecimalMb(s.diskBytes)} on disk · About ${formatDecimalMb(s.memoryBytes)} in memory`;
@@ -381,7 +381,7 @@ export function MeaningDetail({ isAdmin }: { isAdmin: boolean }) {
         {!locked ? (
           <div class="meaning-actions">
             <Button kind="plain" busy={busy} onClick={() => void turnOff(isOutside)}>
-              Turn off
+              {isOutside ? "Turn off…" : "Turn off"}
             </Button>
           </div>
         ) : null}

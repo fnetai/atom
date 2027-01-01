@@ -394,6 +394,29 @@ describe("Settings › Search by meaning server routes (SM3, SM9–SM12, A27, A4
     expect(remoteRefused.body.error).toBe("meaning.needs_consent");
     fake.remoteHost = undefined;
 
+    // Real Ollama Cloud models report remote_host/remote_model in /api/tags only (not /api/show).
+    const origModels = fake.models;
+    fake.models = [
+      ...origModels,
+      { name: "cloud-embed:cloud", size: 320, remote_host: "https://ollama.com", remote_model: "cloud-embed" } as any,
+    ];
+    const cloudProbe = await rig.req("POST", "/api/v1/system/meaning/probe", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: {},
+    });
+    expect(cloudProbe.status).toBe(200);
+    const cloudEntry = (cloudProbe.body.models as Array<{ name: string; remote: boolean }>).find(m => m.name === "cloud-embed:cloud");
+    expect(cloudEntry?.remote).toBe(true);
+    const cloudRefused = await rig.req("POST", "/api/v1/system/meaning", {
+      cookie: rig.adminCookie,
+      guard: rig.adminGuard,
+      body: { action: "enable_local_ollama", model: "cloud-embed:cloud" },
+    });
+    expect(cloudRefused.status).toBe(409);
+    expect(cloudRefused.body.error).toBe("meaning.needs_consent");
+    fake.models = origModels;
+
     // Enables local Ollama cleanly (no A27 proof, known qwen3 model => 0 calibration pair calls, only 1 probe_vec call).
     const embedsBefore = fake.embedCalls;
     const en = await rig.req("POST", "/api/v1/system/meaning", {
