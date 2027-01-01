@@ -193,7 +193,7 @@ beforeAll(async () => {
   expect(mkNote.status).toBe(201);
 
   page = await openChrome(chrome);
-});
+}, 60_000);
 
 afterAll(async () => {
   slowEmbedRelease?.();
@@ -203,7 +203,7 @@ afterAll(async () => {
   if (tmpRoot) rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-describe("Settings › Search by meaning in Chrome (SM11, SM12, A27)", () => {
+describe.skipIf(chrome === null)("Settings › Search by meaning in Chrome (SM11, SM12, A27)", () => {
   test("Admin probes Ollama (not_found, no_model, ready), turns on locally without password, sees decimal MB, and turns off plainly", async () => {
     const p = page!;
     await resize(p, 1280, 800, false, "light");

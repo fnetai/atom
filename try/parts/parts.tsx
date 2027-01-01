@@ -65,6 +65,7 @@ import {
   StorageIcon,
   TilesViewIcon,
   TreeToggleIcon,
+  MeaningIcon,
   UpdateIcon,
 } from "../../src/shell/ui/icons";
 import { AgentIcon } from "../../src/shell/ui/agent-icon";
@@ -1058,6 +1059,7 @@ const SPECIMENS: readonly Specimen[] = [
         <span class="parts-icon-cell"><SessionsIcon />SessionsIcon</span>
         <span class="parts-icon-cell"><ShareIcon />ShareIcon</span>
         <span class="parts-icon-cell"><UpdateIcon />UpdateIcon</span>
+        <span class="parts-icon-cell"><MeaningIcon />MeaningIcon</span>
         <span class="parts-icon-cell"><BellIcon />BellIcon</span>
         <span class="parts-icon-cell"><StorageIcon />StorageIcon</span>
         <span class="parts-icon-cell"><KeyIcon />KeyIcon</span>
