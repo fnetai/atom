@@ -53,7 +53,7 @@ import { PROBE_SENTENCE, resolveModelSpec, type ResolvedModel } from "./models";
 import { isProbeMatch, packQuantizedVec, PROBE_MIN_COSINE, quantizeInt8 } from "./quantize";
 import { VecSync, type VecSyncState } from "./sync";
 
-export type VecFillerState = "off" | "preparing" | "on" | "unavailable" | "model_changed" | "oom";
+export type VecFillerState = "off" | "preparing" | "on" | "unavailable" | "model_changed" | "needs_consent" | "oom";
 
 export interface VecFillerStatus {
   readonly state: VecFillerState;
@@ -131,7 +131,20 @@ export interface VecFillerOptions {
   readonly onBeforeProbe?: (
     meta: VecConfigState,
     signal: AbortSignal,
-  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: EmbedderError }>;
+  ) => Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly reason: "needs_consent" }
+    | { readonly ok: false; readonly reason: "unavailable"; readonly error: EmbedderError }
+  >;
+  /** Optional hook invoked right before sending each note batch (e.g. 60 s `/api/show` TTL check). Fails closed on `{ ok: false }`. */
+  readonly onBeforeBatch?: (
+    meta: VecConfigState,
+    signal: AbortSignal,
+  ) => Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly reason: "needs_consent" }
+    | { readonly ok: false; readonly reason: "unavailable"; readonly error: EmbedderError }
+  >;
   readonly now?: () => number;
   readonly random?: () => number;
   readonly onStatusChange?: (status: VecFillerStatus) => void;
@@ -417,7 +430,19 @@ export class VecFiller {
   readonly #onBeforeProbe?: (
     meta: VecConfigState,
     signal: AbortSignal,
-  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: EmbedderError }>;
+  ) => Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly reason: "needs_consent" }
+    | { readonly ok: false; readonly reason: "unavailable"; readonly error: EmbedderError }
+  >;
+  readonly #onBeforeBatch?: (
+    meta: VecConfigState,
+    signal: AbortSignal,
+  ) => Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly reason: "needs_consent" }
+    | { readonly ok: false; readonly reason: "unavailable"; readonly error: EmbedderError }
+  >;
 
   #unsubQueued: (() => void) | null = null;
   #running = false;
@@ -441,14 +466,18 @@ export class VecFiller {
   #state: VecFillerState = "off";
   #ramExceeded = false;
   #modelChangedGen: number | null = null;
+  #needsConsentGen: number | null = null;
   #lastErrorKind: VecFillerStatus["lastErrorKind"] = null;
   #lastErrorStatus: number | null = null;
+  #lastFailureAtMs: number | null = null;
 
   #breakerStreak = 0;
   #breakerUntilMs = 0;
   #outageStartedAtMs: number | null = null;
   #fillCompletedNotes = 0;
   #fillStartedAtMs: number | null = null;
+  /** Atoms written since the last completed RAM sync (prevents total off-by-one while filling). */
+  readonly #writtenSinceLastSync = new Set<Id>();
 
   // Bounded strike map keyed by `${kind}:${inputHashHex}` — zero raw text retained.
   readonly #strikes = new Map<string, number>();
@@ -492,6 +521,7 @@ export class VecFiller {
     this.#random = options.random ?? Math.random;
     this.#onStatusChange = options.onStatusChange;
     this.#onBeforeProbe = options.onBeforeProbe;
+    this.#onBeforeBatch = options.onBeforeBatch;
   }
 
   get state(): VecFillerState {
@@ -522,6 +552,10 @@ export class VecFiller {
     return this.#breakerUntilMs;
   }
 
+  get lastFailureAtMs(): number | null {
+    return this.#lastFailureAtMs;
+  }
+
   get lastError(): { readonly kind: NonNullable<VecFillerStatus["lastErrorKind"]>; readonly status: number | null } | null {
     return this.#lastErrorKind === null ? null : { kind: this.#lastErrorKind, status: this.#lastErrorStatus };
   }
@@ -537,12 +571,14 @@ export class VecFiller {
     return Math.ceil(pending / notesPerSec);
   }
 
-  /** Immediately clears outage backoff and wakes the filler (used by admin "Check again"). */
+  /** Immediately clears outage backoff and `needs_consent` latch and wakes the filler (used by admin "Check again"). */
   retryNow(): void {
     if (this.#closed || this.#ramExceeded) return;
     this.#breakerUntilMs = 0;
+    this.#needsConsentGen = null;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
+    this.#lastFailureAtMs = null;
     if (this.#running) this.wake();
   }
 
@@ -558,6 +594,7 @@ export class VecFiller {
     this.#outageStartedAtMs = null;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
+    this.#lastFailureAtMs = null;
     if (wasUnavailable) {
       // Reset ETA window after an outage so downtime does not skew remaining estimate.
       this.#fillStartedAtMs = null;
@@ -578,6 +615,23 @@ export class VecFiller {
     this.#enterModelChanged(gen, reason);
   }
 
+  /** SM11: latches `needs_consent` (local default began sending outside) with 0 timers and no `vec_gen` bump. */
+  noteExternalNeedsConsent(gen: number): void {
+    if (this.#closed) return;
+    this.#enterNeedsConsent(gen);
+  }
+
+  /** Clears `needs_consent` when `/api/show` reports local again. */
+  clearNeedsConsent(gen: number): void {
+    if (this.#closed) return;
+    if (this.#needsConsentGen === gen) {
+      this.#needsConsentGen = null;
+      if (this.#state === "needs_consent" && this.#running) {
+        this.wake();
+      }
+    }
+  }
+
   /** Subscribes to `kernel.onVecQueued()` (fires only when meaning is on) and performs one startup check. */
   start(): void {
     if (this.#closed || this.#running) return;
@@ -594,6 +648,7 @@ export class VecFiller {
   #onQueued(): void {
     if (this.#closed || !this.#running || this.#ramExceeded) return;
     if (this.#modelChangedGen !== null && this.#modelChangedGen === this.#activeGen) return;
+    if (this.#needsConsentGen !== null && this.#needsConsentGen === this.#activeGen) return;
     if (this.quietMs === 0) {
       this.wake();
       return;
@@ -628,12 +683,15 @@ export class VecFiller {
     this.#cachedCountsAt = -Infinity;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
+    this.#lastFailureAtMs = null;
     this.#breakerStreak = 0;
     this.#breakerUntilMs = 0;
     this.#outageStartedAtMs = null;
     this.#fillCompletedNotes = 0;
     this.#fillStartedAtMs = null;
+    this.#writtenSinceLastSync.clear();
     this.#modelChangedGen = null;
+    this.#needsConsentGen = null;
     this.#probeCheckedForGen = null;
     this.#lastProbeAtMs = null;
     this.#firstFillDoneForGen = -1;
@@ -715,7 +773,13 @@ export class VecFiller {
       hasTimer: this.#wakeTimer !== null,
     };
 
-    if (this.#state === "off" || this.#state === "model_changed" || this.#state === "oom" || this.#state === "unavailable") {
+    if (
+      this.#state === "off" ||
+      this.#state === "model_changed" ||
+      this.#state === "needs_consent" ||
+      this.#state === "oom" ||
+      this.#state === "unavailable"
+    ) {
       return { state: this.#state, ready: null, total: null, parked: 0, ...base };
     }
     if (this.#fillAfterActive) {
@@ -726,15 +790,16 @@ export class VecFiller {
       this.#cachedCountsAt = nowMs;
     }
     const ready = syncStatus.internedAtoms;
+    const unwrittenCount = this.#writtenSinceLastSync.size;
     const isFirstFill = this.#firstFillDoneForGen !== gen;
     let total: number;
     if (isFirstFill) {
-      this.#fillTotal = Math.max(this.#fillTotal ?? 0, ready + this.#cachedCounts.pending);
+      this.#fillTotal = Math.max(this.#fillTotal ?? 0, ready + unwrittenCount + this.#cachedCounts.pending);
       total = Math.max(ready, this.#fillTotal);
     } else {
-      total = Math.max(ready, ready + this.#cachedCounts.pending);
+      total = Math.max(ready, ready + unwrittenCount + this.#cachedCounts.pending);
     }
-    const derived: VecFillerState = isFirstFill ? (this.#cachedCounts.pending > 0 ? "preparing" : "on") : "on";
+    const derived: VecFillerState = isFirstFill ? (this.#cachedCounts.pending + unwrittenCount > 0 ? "preparing" : "on") : "on";
     return { state: derived, ready, total, parked: this.#cachedCounts.parked, ...base };
   }
 
@@ -826,6 +891,7 @@ export class VecFiller {
   #tripBreaker(err: EmbedderError, now: number): number {
     this.#lastErrorKind = err.kind;
     this.#lastErrorStatus = err.status ?? null;
+    this.#lastFailureAtMs = now;
     // Always re-probe after an outage before embedding again (catches silently updated models).
     this.#probeCheckedForGen = null;
     this.#outageStartedAtMs ??= now;
@@ -864,10 +930,28 @@ export class VecFiller {
     this.#fillAfterActive = false;
     this.#lastErrorKind = reason;
     this.#lastErrorStatus = null;
+    this.#lastFailureAtMs = null;
     this.#clearTimer();
+    this.#abortInFlight();
     this.#retryVecs.clear();
+    this.#writtenSinceLastSync.clear();
     this.sync.markModelChanged(gen);
     this.#setState("model_changed");
+  }
+
+  #enterNeedsConsent(gen: number): void {
+    this.#needsConsentGen = gen;
+    this.#knownModelOn = false;
+    this.#fillAfterActive = false;
+    this.#lastErrorKind = null;
+    this.#lastErrorStatus = null;
+    this.#lastFailureAtMs = null;
+    this.#clearTimer();
+    this.#abortInFlight();
+    this.#retryVecs.clear();
+    this.#writtenSinceLastSync.clear();
+    this.sync.clear();
+    this.#setState("needs_consent");
   }
 
   async #maybeSyncDuringFill(now: number, force = false): Promise<"ok" | "stop_oom" | "stop_model_changed" | "stop_off" | "unavailable"> {
@@ -875,7 +959,11 @@ export class VecFiller {
     const res = await this.sync.sync();
     this.#lastFillSyncAtMs = this.#now();
     if (res.ok) {
-      if (res.state === "off") return "stop_off";
+      if (res.state === "off") {
+        this.#writtenSinceLastSync.clear();
+        return "stop_off";
+      }
+      this.#writtenSinceLastSync.clear();
       return "ok";
     }
     if (res.state === "oom") return "stop_oom";
@@ -939,15 +1027,25 @@ export class VecFiller {
       this.#outageStartedAtMs = null;
       this.#fillCompletedNotes = 0;
       this.#fillStartedAtMs = null;
+      this.#writtenSinceLastSync.clear();
       this.#retryVecs.clear();
       if (this.#modelChangedGen !== null && this.#modelChangedGen !== meta.gen) {
         this.#modelChangedGen = null;
+      }
+      if (this.#needsConsentGen !== null && this.#needsConsentGen !== meta.gen) {
+        this.#needsConsentGen = null;
       }
     }
     if (this.#modelChangedGen === meta.gen) {
       this.#knownModelOn = false;
       this.#clearTimer();
       this.#setState("model_changed");
+      return "stop";
+    }
+    if (this.#needsConsentGen === meta.gen) {
+      this.#knownModelOn = false;
+      this.#clearTimer();
+      this.#setState("needs_consent");
       return "stop";
     }
 
@@ -1000,6 +1098,10 @@ export class VecFiller {
         const pre = await this.#onBeforeProbe(meta, signal);
         if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
         if (!pre.ok) {
+          if (pre.reason === "needs_consent") {
+            this.#enterNeedsConsent(meta.gen);
+            return "stop";
+          }
           if (pre.error.kind === "aborted") return "stop";
           const waitMs = this.#tripBreaker(pre.error, this.#now());
           await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#now() + waitMs);
@@ -1028,6 +1130,7 @@ export class VecFiller {
       this.#outageStartedAtMs = null;
       this.#lastErrorKind = null;
       this.#lastErrorStatus = null;
+      this.#lastFailureAtMs = null;
       if (wasUnavailable) {
         this.#fillStartedAtMs = null;
         this.#fillCompletedNotes = 0;
@@ -1090,7 +1193,7 @@ export class VecFiller {
         item.atomId,
         item.token,
         item.retryAt,
-        meta.gen,
+        meta,
         expectedBytes,
         resolved,
         endpoint,
@@ -1103,8 +1206,13 @@ export class VecFiller {
         this.#fillAfterActive = false;
         this.#clearTimer();
         this.#retryVecs.clear();
+        this.#writtenSinceLastSync.clear();
         this.sync.clear();
         this.#setState("off");
+        return "stop";
+      }
+      if (outcome === "stop_needs_consent") {
+        this.#enterNeedsConsent(meta.gen);
         return "stop";
       }
       if (outcome === "stop_gen") {
@@ -1233,12 +1341,13 @@ export class VecFiller {
     atomId: Id,
     token: string,
     initialRetryAt: number,
-    gen: number,
+    meta: VecConfigState,
     expectedBytes: number,
     resolved: ResolvedModel,
     endpoint: EmbedderEndpoint,
     signal: AbortSignal,
-  ): Promise<"ok" | "stop_off" | "stop_gen" | "stop_model_changed" | "breaker" | "aborted"> {
+  ): Promise<"ok" | "stop_off" | "stop_gen" | "stop_model_changed" | "stop_needs_consent" | "breaker" | "aborted"> {
+    const gen = meta.gen;
     // Authoritative eligibility + live `gen`/`enabled` check BEFORE extracting or sending any text.
     const initialCheck = await this.kernel.vecReadEligible([atomId]);
     if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
@@ -1277,12 +1386,27 @@ export class VecFiller {
 
     let hasUnquarantinedRefusal = false;
     let claimRetryAt = initialRetryAt;
-    let guardStop: "stop_off" | "stop_gen" | "ineligible" | "lost_lease" | null = null;
+    let guardStop: "stop_off" | "stop_gen" | "stop_needs_consent" | "ineligible" | "lost_lease" | "breaker" | null = null;
+    let guardError: EmbedderError | null = null;
 
     // Single authoritative guard run inside `embedBatchBisected` right before EVERY note-text
     // request (initial batch AND every bisection split, AFTER waiting in FairEmbedQueue).
     const beforeSend = async (): Promise<boolean> => {
       if (signal.aborted || this.#closed || this.#ramExceeded) return false;
+      if (this.#onBeforeBatch !== undefined) {
+        const consent = await this.#onBeforeBatch(meta, signal);
+        if (signal.aborted || this.#closed || this.#ramExceeded) return false;
+        if (!consent.ok) {
+          if (consent.reason === "needs_consent") {
+            guardStop = "stop_needs_consent";
+            return false;
+          }
+          if (consent.error.kind === "aborted") return false;
+          guardStop = "breaker";
+          guardError = consent.error;
+          return false;
+        }
+      }
       const check = await this.kernel.vecReadEligible([atomId]);
       if (signal.aborted || this.#closed || this.#ramExceeded) return false;
       if (!check.enabled) {
@@ -1332,9 +1456,18 @@ export class VecFiller {
         return "breaker";
       }
       if (guardStop !== null) {
-        const stop: "stop_off" | "stop_gen" | "ineligible" | "lost_lease" = guardStop;
+        const stop: "stop_off" | "stop_gen" | "stop_needs_consent" | "ineligible" | "lost_lease" | "breaker" = guardStop;
         if (stop === "stop_off") return "stop_off";
         if (stop === "stop_gen") return "stop_gen";
+        if (stop === "stop_needs_consent") {
+          this.#clearRetryVecsFor(atomId, token);
+          return "stop_needs_consent";
+        }
+        if (stop === "breaker") {
+          const retryWait = this.#tripBreaker(guardError ?? { kind: "unreachable" }, this.#now());
+          await this.kernel.vecFailQueue(atomId, token, this.#now() + retryWait);
+          return "breaker";
+        }
         this.#clearRetryVecsFor(atomId, token);
         if (stop === "ineligible") {
           await this.kernel.vecWriteAtom({ atomId, gen, token, rows: [] });
@@ -1413,6 +1546,7 @@ export class VecFiller {
     this.#outageStartedAtMs = null;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
+    this.#lastFailureAtMs = null;
 
     const written = await this.kernel.vecWriteAtom({
       atomId,
@@ -1427,6 +1561,9 @@ export class VecFiller {
       if (written.reason === "dim_mismatch") return "stop_model_changed";
       // "stale_token" or "ineligible": discard cleanly with 0 strikes.
       return "ok";
+    }
+    if (written.rows > 0 && written.deleted === 0) {
+      this.#writtenSinceLastSync.add(atomId);
     }
     this.#fillStartedAtMs ??= this.#now();
     this.#fillCompletedNotes++;

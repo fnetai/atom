@@ -381,17 +381,22 @@ export function vecQueueCountsSqlite(
   return { pending: row?.pending ?? 0, parked: row?.parked ?? 0 };
 }
 
-/** Exact allocated bytes for Format 19 vector tables and all indexes (incl. PK autoindex) from SQLite `dbstat`. */
+/** Exact allocated bytes for Format 19 vector tables and all indexes (incl. PK autoindex) using `dbstat` `aggregate = true`. */
 export function vecDiskBytesSqlite(host: SqliteVecHost): number {
-  const row = host.db
-    .query<{ bytes: number }, []>(
-      `select coalesce(sum(d.pgsize), 0) as bytes
-       from dbstat d
-       join sqlite_master m on m.name = d.name
-       where m.tbl_name in ('atom_vec', 'vec_state', 'vec_queue')`,
+  const objects = host.db
+    .query<{ name: string }, []>(
+      `select name from sqlite_master where tbl_name in ('atom_vec', 'vec_state', 'vec_queue')`,
     )
-    .get();
-  return Number(row?.bytes ?? 0);
+    .all();
+  const q = host.db.query<{ pgsize: number }, [string]>(
+    `select pgsize from dbstat where name = ?1 and aggregate = true`,
+  );
+  let total = 0;
+  for (const obj of objects) {
+    const row = q.get(obj.name);
+    if (row !== null) total += Number(row.pgsize);
+  }
+  return total;
 }
 
 /** SM9, SM12: deletes up to `limit` rows strictly older than `currentGen` using `atom_vec_ix_gen`. */

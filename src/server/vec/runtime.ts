@@ -31,7 +31,7 @@ import {
 import type { VecConfigState, VecModelState } from "../../kernel/vec-store";
 import type { Log } from "../serve";
 
-export type VecDisclosure = "off" | "local_ollama" | "local_other" | "outside";
+export type VecDisclosure = "off" | "local_ollama" | "local_other" | "outside" | "stopped_needs_consent";
 export type VecEndpointKind = "ollama_local" | "typed";
 export type VecMeaningState = "on" | "off" | "catching_up" | "unavailable";
 export type VecBackendName = "native" | "TypeScript";
@@ -141,6 +141,12 @@ export interface VecRuntimeOptions {
   >;
   /** Fail-fast cooldown for interactive questions after a failed probe/embed during an outage (default `5_000 ms`). */
   readonly outageAskCooldownMs?: number;
+  /** Max age of a successful local Ollama `/api/show` check before re-checking (default `60_000 ms`). */
+  readonly showMaxAgeMs?: number;
+  /** Cache TTL for `vecDiskBytes()` in `adminStatus()` (default `60_000 ms`). */
+  readonly diskStatsCacheMs?: number;
+  /** Outage age after which `adminStatus()` triggers one recovery check (default `30_000 ms`). */
+  readonly adminRecoveryCheckAfterMs?: number;
   readonly statsCacheMs?: number;
   readonly queue?: FairEmbedQueue;
   readonly now?: () => number;
@@ -170,6 +176,10 @@ export interface VecRuntime {
 }
 
 const DEFAULT_OUTAGE_ASK_COOLDOWN_MS = 5_000;
+const DEFAULT_SHOW_MAX_AGE_MS = 60_000;
+const DEFAULT_DISK_STATS_CACHE_MS = 60_000;
+const DEFAULT_ADMIN_RECOVERY_AFTER_MS = 30_000;
+const DEFAULT_ADMIN_RECOVERY_WAIT_MS = 2_000;
 const DEFAULT_STATS_CACHE_MS = 5_000;
 const DEFAULT_ASK_LIMIT = 20;
 const MAX_ASK_LIMIT = 200;
@@ -260,6 +270,9 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
   const { kernel, log, dataDirPath } = options;
   const now = options.now ?? Date.now;
   const statsCacheMs = Math.max(0, options.statsCacheMs ?? options.filler?.statsCacheMs ?? DEFAULT_STATS_CACHE_MS);
+  const diskStatsCacheMs = Math.max(0, options.diskStatsCacheMs ?? DEFAULT_DISK_STATS_CACHE_MS);
+  const showMaxAgeMs = Math.max(0, options.showMaxAgeMs ?? DEFAULT_SHOW_MAX_AGE_MS);
+  const adminRecoveryCheckAfterMs = Math.max(0, options.adminRecoveryCheckAfterMs ?? DEFAULT_ADMIN_RECOVERY_AFTER_MS);
   const outageAskCooldownMs = Math.max(0, options.outageAskCooldownMs ?? DEFAULT_OUTAGE_ASK_COOLDOWN_MS);
   const probeMaxAgeMs = Math.max(1, options.filler?.probeMaxAgeMs ?? 60 * 60 * 1_000);
   const getConfig = (): VecEndpointConfig | null => {
@@ -272,9 +285,21 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
   let scanner: VecScanner | null = null;
   let activeScannerInfo: { readonly backend: VecBackendName; readonly detail: VecBackendDetail } | null = null;
   let lastQuestionFailAtMs = -Infinity;
+  let lastAdminRetryAtMs = -Infinity;
   let cachedDiskBytes = 0;
   let cachedDiskBytesAtMs = -Infinity;
-  let ollamaRemoteObserved: { readonly gen: number; readonly remote: boolean } | null = null;
+  let lastShowOk: { readonly gen: number; readonly epoch: number; readonly atMs: number } | null = null;
+  let ollamaRemoteStopped: { readonly gen: number; readonly epoch: number } | null = null;
+  let activeShow: {
+    readonly gen: number;
+    readonly epoch: number;
+    readonly controller: AbortController;
+    readonly promise: Promise<
+      | { readonly ok: true }
+      | { readonly ok: false; readonly reason: "needs_consent" }
+      | { readonly ok: false; readonly reason: "unavailable"; readonly error: EmbedderError }
+    >;
+  } | null = null;
   let activeProbe: {
     readonly gen: number;
     readonly epoch: number;
@@ -287,9 +312,22 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
   } | null = null;
   const activeQuestionControllers = new Set<AbortController>();
 
+  const releaseScanner = () => {
+    activeScannerInfo = null;
+    if (scanner !== null) {
+      scanner.close();
+      scanner = null;
+    }
+    sync.resetScan();
+  };
+
   const abortAllQuestions = () => {
     for (const c of activeQuestionControllers) c.abort();
     activeQuestionControllers.clear();
+    if (activeShow !== null) {
+      activeShow.controller.abort();
+      activeShow = null;
+    }
     if (activeProbe !== null) {
       activeProbe.controller.abort();
       activeProbe = null;
@@ -320,64 +358,6 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     return scanner.scan;
   };
 
-  const queue = options.queue ?? new FairEmbedQueue({ now });
-  const sync = new VecSync({
-    kernel,
-    maxBytes: options.maxBytes,
-    resolveScan,
-    now,
-  });
-  const filler = new VecFiller({
-    kernel,
-    endpoint: () => getConfig()?.endpoint ?? null,
-    sync,
-    queue,
-    now,
-    random: options.random,
-    onBeforeProbe: async (meta, signal) => {
-      const cfg = getConfig();
-      if (cfg === null || cfg.kind !== "ollama_local" || meta.model === null) return { ok: true };
-      const startEpoch = configEpoch;
-      const show = await checkOllamaModelLocal({
-        url: localOllamaBaseUrl(cfg.endpoint),
-        model: meta.model.model_id,
-        timeoutMs: options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS,
-        signal,
-      });
-      if (!show.ok) {
-        return { ok: false, error: show.error };
-      }
-      if (!signal.aborted && configEpoch === startEpoch) {
-        ollamaRemoteObserved = { gen: meta.gen, remote: show.remote };
-      }
-      return { ok: true };
-    },
-    ...options.filler,
-  });
-
-  const disclosureOf = (meta: VecConfigState, cfg: VecEndpointConfig | null): VecDisclosure => {
-    if (meta.model === null || cfg === null) return "off";
-    if (cfg.kind === "ollama_local") {
-      if (ollamaRemoteObserved !== null && ollamaRemoteObserved.gen === meta.gen && ollamaRemoteObserved.remote) {
-        return "outside";
-      }
-      return "local_ollama";
-    }
-    if (cfg.leavesMachine) return "outside";
-    if (cfg.isLocalOther) return "local_other";
-    try {
-      const u = new URL(cfg.endpoint.url);
-      if (u.protocol === "unix:") return "local_other";
-      const h = u.hostname.toLowerCase();
-      if (h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "localhost") {
-        return "local_other";
-      }
-    } catch {
-      return "outside";
-    }
-    return "outside";
-  };
-
   const raceWithCaller = <T>(
     promise: Promise<T>,
     signal: AbortSignal,
@@ -402,6 +382,131 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     });
   };
 
+  /**
+   * SM11: verifies local default Ollama is still local (`remote_host`/`remote_model` absent/empty)
+   * at least every `showMaxAgeMs` (60 s) before sending any probe, note batch, or question.
+   * Stops immediately in `needs_consent` (0 texts, 0 probes, 0 timers) if it flips remote;
+   * fails closed (`unavailable`) if `/api/show` errors. Outside endpoints are untouched.
+   */
+  const checkLocalConsent = (
+    cfg: VecEndpointConfig,
+    meta: VecConfigState,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly reason: "needs_consent" }
+    | { readonly ok: false; readonly reason: "unavailable"; readonly error: EmbedderError }
+  > => {
+    if (cfg.kind !== "ollama_local" || meta.model === null) {
+      return Promise.resolve({ ok: true });
+    }
+    const startEpoch = configEpoch;
+    const t0 = now();
+    if (
+      lastShowOk !== null &&
+      lastShowOk.gen === meta.gen &&
+      lastShowOk.epoch === startEpoch &&
+      t0 - lastShowOk.atMs < showMaxAgeMs
+    ) {
+      return Promise.resolve({ ok: true });
+    }
+    let entry = activeShow;
+    if (entry === null || entry.gen !== meta.gen || entry.epoch !== startEpoch) {
+      if (entry !== null && entry.epoch !== startEpoch) {
+        entry.controller.abort();
+      }
+      const showController = new AbortController();
+      const showTimeoutMs = Math.max(ASK_TIMEOUT_MS, timeoutMs);
+      const promise = (async () => {
+        const show = await checkOllamaModelLocal({
+          url: localOllamaBaseUrl(cfg.endpoint),
+          model: meta.model!.model_id,
+          timeoutMs: showTimeoutMs,
+          signal: showController.signal,
+        });
+        if (showController.signal.aborted || configEpoch !== startEpoch) {
+          return { ok: false as const, reason: "unavailable" as const, error: { kind: "aborted" as const } };
+        }
+        if (!show.ok) {
+          return { ok: false as const, reason: "unavailable" as const, error: show.error };
+        }
+        if (show.remote) {
+          lastShowOk = null;
+          ollamaRemoteStopped = { gen: meta.gen, epoch: startEpoch };
+          filler.noteExternalNeedsConsent(meta.gen);
+          for (const c of activeQuestionControllers) c.abort();
+          activeQuestionControllers.clear();
+          return { ok: false as const, reason: "needs_consent" as const };
+        }
+        lastShowOk = { gen: meta.gen, epoch: startEpoch, atMs: now() };
+        ollamaRemoteStopped = null;
+        return { ok: true as const };
+      })().finally(() => {
+        if (activeShow?.promise === promise) activeShow = null;
+      });
+      entry = { gen: meta.gen, epoch: startEpoch, controller: showController, promise };
+      activeShow = entry;
+    }
+    return raceWithCaller(entry.promise, signal, timeoutMs, () => ({
+      ok: false as const,
+      reason: "unavailable" as const,
+      error: { kind: "aborted" as const },
+    }));
+  };
+
+  const queue = options.queue ?? new FairEmbedQueue({ now });
+  const sync = new VecSync({
+    kernel,
+    maxBytes: options.maxBytes,
+    resolveScan,
+    now,
+  });
+  const checkConsentForFiller = (meta: VecConfigState, signal: AbortSignal) => {
+    const cfg = getConfig();
+    if (cfg === null || cfg.kind !== "ollama_local" || meta.model === null) {
+      return Promise.resolve({ ok: true as const });
+    }
+    return checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS);
+  };
+  const filler = new VecFiller({
+    kernel,
+    endpoint: () => getConfig()?.endpoint ?? null,
+    sync,
+    queue,
+    now,
+    random: options.random,
+    onBeforeProbe: checkConsentForFiller,
+    onBeforeBatch: checkConsentForFiller,
+    ...options.filler,
+  });
+
+  const disclosureOf = (meta: VecConfigState, cfg: VecEndpointConfig | null): VecDisclosure => {
+    if (meta.model === null || cfg === null) return "off";
+    if (cfg.kind === "ollama_local") {
+      if (
+        filler.state === "needs_consent" ||
+        (ollamaRemoteStopped !== null && ollamaRemoteStopped.gen === meta.gen && ollamaRemoteStopped.epoch === configEpoch)
+      ) {
+        return "stopped_needs_consent";
+      }
+      return "local_ollama";
+    }
+    if (cfg.leavesMachine) return "outside";
+    if (cfg.isLocalOther) return "local_other";
+    try {
+      const u = new URL(cfg.endpoint.url);
+      if (u.protocol === "unix:") return "local_other";
+      const h = u.hostname.toLowerCase();
+      if (h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "localhost") {
+        return "local_other";
+      }
+    } catch {
+      return "outside";
+    }
+    return "outside";
+  };
+
   const ensureInteractiveProbe = (
     cfg: VecEndpointConfig,
     meta: VecConfigState,
@@ -423,22 +528,17 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       const promise = (async () => {
         const model = meta.model!;
         if (cfg.kind === "ollama_local") {
-          const show = await checkOllamaModelLocal({
-            url: localOllamaBaseUrl(cfg.endpoint),
-            model: model.model_id,
-            timeoutMs: probeTimeoutMs,
-            signal: probeController.signal,
-          });
-          if (!show.ok) {
-            if (show.error.kind === "aborted" || probeController.signal.aborted || configEpoch !== startEpoch) {
+          const consent = await checkLocalConsent(cfg, meta, probeController.signal, probeTimeoutMs);
+          if (!consent.ok) {
+            if (consent.reason === "needs_consent") {
+              return { status: "unavailable" as const, error: { kind: "policy_denied" as const } };
+            }
+            if (consent.error.kind === "aborted" || probeController.signal.aborted || configEpoch !== startEpoch) {
               return { status: "unavailable" as const, error: { kind: "aborted" as const } };
             }
-            filler.noteExternalProbeUnavailable(show.error, now());
+            filler.noteExternalProbeUnavailable(consent.error, now());
             lastQuestionFailAtMs = now();
-            return { status: "unavailable" as const, error: show.error };
-          }
-          if (!probeController.signal.aborted && configEpoch === startEpoch) {
-            ollamaRemoteObserved = { gen: meta.gen, remote: show.remote };
+            return { status: "unavailable" as const, error: consent.error };
           }
         }
         const probe = await checkProbeVec(cfg.endpoint, model, {
@@ -483,42 +583,74 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     },
     notifyModelChanged(model: VecModelState | null) {
       configEpoch++;
-      ollamaRemoteObserved = null;
+      lastShowOk = null;
+      ollamaRemoteStopped = null;
       cachedDiskBytesAtMs = -Infinity;
       lastQuestionFailAtMs = -Infinity;
+      lastAdminRetryAtMs = -Infinity;
       abortAllQuestions();
       if (model === null) {
         cachedDiskBytes = 0;
+        releaseScanner();
       }
       filler.notifyModelChanged(model);
     },
     retryNow() {
+      configEpoch++;
+      lastShowOk = null;
+      ollamaRemoteStopped = null;
       lastQuestionFailAtMs = -Infinity;
+      lastAdminRetryAtMs = -Infinity;
       filler.retryNow();
     },
     scannerBackend() {
-      return activeScannerInfo;
+      return filler.state === "off" ? null : activeScannerInfo;
     },
     async publicStatus(): Promise<VecPublicStatus> {
       const meta = await kernel.vecMeta();
       const cfg = getConfig();
-      return {
-        enabled: meta.model !== null,
-        disclosure: disclosureOf(meta, cfg),
-      };
+      const disclosure = disclosureOf(meta, cfg);
+      const enabled = meta.model !== null && disclosure !== "stopped_needs_consent";
+      return { enabled, disclosure };
     },
     async adminStatus(nowMs = now()): Promise<VecAdminStatus> {
       const meta = await kernel.vecMeta();
+      if (meta.model === null && activeScannerInfo !== null) {
+        releaseScanner();
+      }
+      // Change #4: if Settings is opened after an outage with no background timer (empty queue),
+      // trigger one bounded recovery attempt when the last failure is older than ~30 s.
+      if (
+        meta.model !== null &&
+        filler.state === "unavailable" &&
+        filler.lastFailureAtMs !== null &&
+        nowMs - filler.lastFailureAtMs >= adminRecoveryCheckAfterMs &&
+        nowMs - lastAdminRetryAtMs >= adminRecoveryCheckAfterMs
+      ) {
+        lastAdminRetryAtMs = nowMs;
+        lastQuestionFailAtMs = -Infinity;
+        lastShowOk = null;
+        filler.retryNow();
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, DEFAULT_ADMIN_RECOVERY_WAIT_MS);
+          if (typeof timer.unref === "function") timer.unref();
+          filler.idle().finally(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
       const fs = await filler.status(nowMs);
       const syncStatus = sync.status();
       const cfg = getConfig();
       if (meta.model === null) {
         cachedDiskBytes = 0;
         cachedDiskBytesAtMs = nowMs;
-      } else if (nowMs - cachedDiskBytesAtMs >= statsCacheMs) {
+      } else if (nowMs - cachedDiskBytesAtMs >= diskStatsCacheMs) {
         cachedDiskBytes = await kernel.vecDiskBytes();
         cachedDiskBytesAtMs = nowMs;
       }
+      const isOff = meta.model === null || fs.state === "off";
       const pending = fs.ready !== null && fs.total !== null ? Math.max(0, fs.total - fs.ready) : null;
       const memoryCapBytes = syncStatus.maxBytes;
       const nearlyFull = memoryCapBytes !== null && memoryCapBytes > 0 && syncStatus.byteSize >= memoryCapBytes * NEARLY_FULL_RATIO;
@@ -534,13 +666,13 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         memoryNeededBytes: fs.state === "oom" ? syncStatus.oomWantedBytes : null,
         diskBytes: meta.model === null ? 0 : cachedDiskBytes,
         etaSeconds: fs.state === "preparing" ? filler.etaSeconds(pending, nowMs) : null,
-        endpointKind: meta.model === null || cfg === null ? null : cfg.kind,
+        endpointKind: isOff || cfg === null ? null : cfg.kind,
         modelId: meta.model?.model_id ?? null,
-        displayUrl: meta.model !== null && cfg?.kind === "typed" ? sanitizeDisplayUrl(cfg.endpoint.url) : null,
+        displayUrl: !isOff && cfg?.kind === "typed" ? sanitizeDisplayUrl(cfg.endpoint.url) : null,
         lockedByStartSetting: cfg?.lockedByStartSetting === true,
         lastError: fs.lastErrorKind === null ? null : { kind: fs.lastErrorKind, status: fs.lastErrorStatus },
-        vectorScan: activeScannerInfo?.backend ?? null,
-        vectorScanDetail: activeScannerInfo?.detail ?? null,
+        vectorScan: isOff ? null : (activeScannerInfo?.backend ?? null),
+        vectorScanDetail: isOff ? null : (activeScannerInfo?.detail ?? null),
       };
     },
     async searchMeaning(req: VecQuestionRequest): Promise<VecMeaningSearchResult> {
@@ -551,7 +683,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         // Re-check store once in case another replica turned a model on.
         const metaCheck = await kernel.vecMeta();
         if (metaCheck.model === null) return { ok: false, meaning: "off", gen: metaCheck.gen };
-      } else if (state === "oom" || state === "model_changed") {
+      } else if (state === "oom" || state === "model_changed" || state === "needs_consent") {
         return { ok: false, meaning: "unavailable", gen: currentGen };
       }
 
@@ -571,6 +703,19 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       const linked = createLinkedController(timeoutMs, req.signal);
       activeQuestionControllers.add(linked.controller);
       try {
+        // SM11: check local Ollama `/api/show` (60 s TTL) BEFORE any probe or question text leaves.
+        if (cfg.kind === "ollama_local") {
+          const remConsent = deadlineAt - now();
+          if (remConsent <= 0) return { ok: false, meaning: "unavailable", gen: meta.gen };
+          const consent = await checkLocalConsent(cfg, meta, linked.controller.signal, remConsent);
+          if (!consent.ok) {
+            if (consent.reason === "unavailable" && consent.error.kind !== "aborted") {
+              filler.noteExternalProbeUnavailable(consent.error, now());
+              lastQuestionFailAtMs = now();
+            }
+            return { ok: false, meaning: "unavailable", gen: meta.gen };
+          }
+        }
         const probeStale =
           filler.probeCheckedForGen !== meta.gen ||
           filler.lastProbeAtMs === null ||
@@ -719,10 +864,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       abortAllQuestions();
       await filler.close();
       sync.clear();
-      if (scanner !== null) {
-        scanner.close();
-        scanner = null;
-      }
+      releaseScanner();
     },
   };
 }

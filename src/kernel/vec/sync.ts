@@ -153,6 +153,14 @@ export class VecSync {
     this.#oomGen = null;
   }
 
+  /** Resets lazy scan resolution so turning on again re-resolves the active scanner backend. */
+  resetScan(): void {
+    if (this.#resolveScan !== undefined) {
+      this.#scanResolved = false;
+      this.scan = vecScanTs;
+    }
+  }
+
   /** Stops RAM serving for `gen` because `dim` or `probe_vec` drifted (no backoff loop). */
   markModelChanged(gen: number): void {
     this.#epoch++;
