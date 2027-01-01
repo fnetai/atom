@@ -28,8 +28,8 @@ export const TAG_FILTERED_OUT_MAX = 5_000;
 export const TAG_RELATED_PER_TAG_MAX = 100;
 export const TAG_RELATED_RAW_MAX = 300;
 
-export const ALL_KINDS: readonly EdgeKind[] = ["link", "ref", "trigger"];
-export const KIND_RANK: Record<EdgeKind, number> = { link: 0, ref: 1, trigger: 2 };
+export const ALL_KINDS: readonly EdgeKind[] = ["link", "quote", "supersedes", "ref", "trigger"];
+export const KIND_RANK: Record<EdgeKind, number> = { link: 0, quote: 1, supersedes: 2, ref: 3, trigger: 4 };
 
 /** Live tunable bounds (tests may override temporarily via `withLinkBounds`). */
 export const linkBounds: {

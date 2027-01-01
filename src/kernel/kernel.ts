@@ -59,8 +59,10 @@ import {
   type FolderScanResult,
   type FoldedLookupResult,
   type LinkCandidate,
+  isUniqueAnchorEdgeKind,
   type LinkSweepState,
   type PendingLinkRow,
+  type SupersedesGraph,
 } from "./edges";
 export type { ExportLinkRow };
 import {
@@ -545,6 +547,8 @@ export interface KernelReader {
   edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]>;
   /** GR4/GR5 (d5): index-only distinct `from_id` keyset page over `atom_edge_ix_to` for one `(toId, kind)`. */
   backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]>;
+  /** GR10/SM16: bounded incoming and outgoing `'supersedes'` edges for a page of target atoms. */
+  supersedesGraphFor(targetIds: readonly Id[], capPerTarget?: number, capTotal?: number): Promise<SupersedesGraph>;
   /** GR8 (Format 20): PK-ordered tags of one atom. */
   tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>>;
   /** GR8 (Format 20): batched PK-ordered tags of multiple atoms (chunked by 500). */
@@ -1624,6 +1628,10 @@ export class SqliteKernel implements Kernel {
 
   backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
     return this.#readOp(undefined, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit));
+  }
+
+  supersedesGraphFor(targetIds: readonly Id[], capPerTarget = 200, capTotal = 2_000): Promise<SupersedesGraph> {
+    return this.#readOp(undefined, () => this.#supersedesGraphForSync(targetIds, capPerTarget, capTotal));
   }
 
   tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>> {
@@ -3542,8 +3550,8 @@ export class SqliteKernel implements Kernel {
   #cleanGoingLinksSync(ws: WriteState, goneIds: readonly string[]): void {
     if (goneIds.length === 0) return;
     const idsJson = JSON.stringify(goneIds);
-    // Exact order (GR2): 1) wake cursors, 2) outgoing edges (all kinds, so internal links are not demoted),
-    // 3) outgoing pending, 4) demote remaining incoming `'link'` rows to pending, 5) delete remaining incoming edges.
+    // Exact order (GR2, GR10): 1) wake cursors, 2) outgoing edges (all kinds, so internal links are not demoted),
+    // 3) outgoing pending, 4) demote remaining incoming `'link'` and `'supersedes'` rows to pending, 5) delete remaining incoming edges.
     this.#db.query(`delete from link_wake where atom_id in (select value from json_each(?1))`).run(idsJson);
     this.#db.query(`delete from atom_edge where from_id in (select value from json_each(?1))`).run(idsJson);
     this.#db.query(`delete from atom_link_pending where from_id in (select value from json_each(?1))`).run(idsJson);
@@ -3551,7 +3559,7 @@ export class SqliteKernel implements Kernel {
       .query(
         `insert into atom_link_pending (from_id, key)
          select from_id, anchor_key from atom_edge
-         where to_id in (select value from json_each(?1)) and kind = 'link'
+         where to_id in (select value from json_each(?1)) and kind in ('link', 'supersedes')
          on conflict do nothing`,
       )
       .run(idsJson);
@@ -3643,6 +3651,57 @@ export class SqliteKernel implements Kernel {
       )
       .all(text(toId, "to_id"), kind, afterFromId, safeLimit);
     return rows.map(r => r.from_id);
+  }
+
+  #supersedesGraphForSync(targetIds: readonly Id[], capPerTarget = 200, capTotal = 2_000): SupersedesGraph {
+    const incoming = new Map<Id, Id[]>();
+    const outgoing = new Map<Id, Set<Id>>();
+    if (targetIds.length === 0 || capPerTarget <= 0 || capTotal <= 0) {
+      return { incoming, outgoing };
+    }
+    const unique = [...new Set(targetIds)];
+    const idsJson = JSON.stringify(unique);
+    const safePerTarget = Math.floor(capPerTarget);
+    const safeTotal = Math.floor(capTotal);
+    const inRows = this.#db
+      .query<{ to_id: Id; from_id: Id }, [string, number, number]>(
+        `select to_id, from_id from (
+           select to_id, from_id,
+                  row_number() over (partition by to_id order by from_id asc) as rn
+           from atom_edge
+           where kind = 'supersedes' and to_id in (select value from json_each(?1))
+         )
+         where rn <= ?2
+         order by to_id asc, from_id asc
+         limit ?3`,
+      )
+      .all(idsJson, safePerTarget, safeTotal);
+    for (const r of inRows) {
+      let list = incoming.get(r.to_id);
+      if (list === undefined) {
+        list = [];
+        incoming.set(r.to_id, list);
+      }
+      list.push(r.from_id);
+    }
+    if (incoming.size > 0) {
+      const outRows = this.#db
+        .query<{ from_id: Id; to_id: Id }, [string, number]>(
+          `select from_id, to_id from atom_edge
+           where kind = 'supersedes' and from_id in (select value from json_each(?1))
+           limit ?2`,
+        )
+        .all(idsJson, safeTotal);
+      for (const r of outRows) {
+        let set = outgoing.get(r.from_id);
+        if (set === undefined) {
+          set = new Set();
+          outgoing.set(r.from_id, set);
+        }
+        set.add(r.to_id);
+      }
+    }
+    return { incoming, outgoing };
   }
 
   // ---- GR8 (Format 20): tag sync and index-backed read helpers ----
@@ -4094,12 +4153,12 @@ export class SqliteKernel implements Kernel {
       for (const k of delP) stmt.run(diff.fromId, k);
     }
     if (insE && insE.length > 0) {
-      const dropLink = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
+      const dropUnique = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = ?2 and anchor_key = ?3`);
       const put = this.#db.prepare(
         `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, ?2, ?3, ?4, ?5) on conflict do nothing`,
       );
       for (const e of insE) {
-        if (e.kind === "link") dropLink.run(diff.fromId, e.anchor_key);
+        if (isUniqueAnchorEdgeKind(e.kind)) dropUnique.run(diff.fromId, e.kind, e.anchor_key);
         put.run(diff.fromId, e.kind, e.anchor_key, e.to_id, e.weight ?? 1.0);
       }
     }
@@ -4243,12 +4302,12 @@ export class SqliteKernel implements Kernel {
       for (const p of delP) stmt.run(p.from_id, p.key);
     }
     if (insE && insE.length > 0) {
-      const dropLink = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = 'link' and anchor_key = ?2`);
+      const dropUnique = this.#db.prepare(`delete from atom_edge where from_id = ?1 and kind = ?2 and anchor_key = ?3`);
       const put = this.#db.prepare(
         `insert into atom_edge (from_id, kind, anchor_key, to_id, weight) values (?1, ?2, ?3, ?4, ?5) on conflict do nothing`,
       );
       for (const e of insE) {
-        if (e.kind === "link") dropLink.run(e.from_id, e.anchor_key);
+        if (isUniqueAnchorEdgeKind(e.kind)) dropUnique.run(e.from_id, e.kind, e.anchor_key);
         put.run(e.from_id, e.kind, e.anchor_key, e.to_id, e.weight ?? 1.0);
       }
     }
@@ -6300,6 +6359,7 @@ export class SqliteKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
+      supersedesGraphFor: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, () => this.#supersedesGraphForSync(targetIds, capPerTarget, capTotal)),
       tagsOfAtom: atomId => this.#readOp(ctx, () => this.#tagsOfAtomSync(atomId)),
       tagsOfAtoms: atomIds => this.#readOp(ctx, () => this.#tagsOfAtomsSync(atomIds)),
       tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource)),
@@ -6412,6 +6472,7 @@ export class SqliteKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
+      supersedesGraphFor: (targetIds, capPerTarget, capTotal) => this.#readOp(ctx, () => this.#supersedesGraphForSync(targetIds, capPerTarget, capTotal)),
       tagsOfAtom: atomId => this.#readOp(ctx, () => this.#tagsOfAtomSync(atomId)),
       tagsOfAtoms: atomIds => this.#readOp(ctx, () => this.#tagsOfAtomsSync(atomIds)),
       tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource)),

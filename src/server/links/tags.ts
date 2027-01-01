@@ -9,6 +9,7 @@ import { drawLinkBudget } from "../../kernel/search-rank";
 import { scopeAllowsPlace } from "../activity/access";
 import type { Asker } from "../asker";
 import { countVisibleMarkdownNotesUpTo, isCommonTagCount } from "./tag-common";
+import { readSupersededForPage } from "./superseded";
 import {
   compareCodePoints,
   compareNewestThenId,
@@ -49,6 +50,7 @@ export interface TagNoteItem {
   path: Id[];
   names: string[];
   updated_at: string;
+  superseded?: true;
 }
 
 export interface TagNotesOutcome {
@@ -248,6 +250,12 @@ export async function readTagNotes(
   const winningTag = pickWinningTagDisplay(spellings, parsed.display);
   const sorted = [...matched.values()].sort((a, b) => compareNewestThenId(a.meta, b.meta));
   const slice = sorted.slice(0, limit);
+  const sup = await readSupersededForPage(
+    tx,
+    asker,
+    slice.map(e => e.meta.id),
+    { excludeSignIn: opts.excludeSignIn, own: ctx.own, placeIds: ctx.placeIds, exact: ctx.exact },
+  );
   const knownNames = new Map<Id, string>(slice.map(e => [e.meta.id, e.meta.name]));
   const notes: TagNoteItem[] = [];
   for (const e of slice) {
@@ -259,6 +267,7 @@ export async function readTagNotes(
       path,
       names: await ctx.namesForPath(path, knownNames),
       updated_at: e.meta.updated_at,
+      ...(sup.byTarget.has(e.meta.id) ? { superseded: true as const } : {}),
     });
   }
 

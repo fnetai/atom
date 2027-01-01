@@ -15,6 +15,7 @@ import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { directoryOf } from "../directory";
+import { readSupersededForPage } from "../links/superseded";
 import { ListingGate, listingGateParams, withListingGate } from "../list-gate";
 import { SIGN_IN_SETTINGS_URN } from "../mcp/bans";
 import { isPlaceScoped, placesOf } from "../places";
@@ -44,6 +45,7 @@ export interface SearchSeen {
   passage?: string;
   heading?: string;
   heading_matched?: MatchRange[];
+  superseded?: true;
 }
 
 export type SearchOutcome =
@@ -333,7 +335,18 @@ export async function runSearch(tx: KernelReader, asker: Asker, opts: RunSearchO
     const reqFilters = partialMode !== undefined ? { ...filters, partial: partialMode } : filters;
     return tx.findAs(asker.user, "atom.get", opts.q, opts.limit, also, own, opts.in, place, reqFilters);
   };
-  const seen = (atoms: FoundAtom[], partial = false) => seenOf(tx, atoms, own, qWords, formPlan, placeIds, exact, partial, opts.in);
+  const seen = async (atoms: FoundAtom[], partial = false): Promise<SearchSeen[]> => {
+    const items = await seenOf(tx, atoms, own, qWords, formPlan, placeIds, exact, partial, opts.in);
+    if (items.length === 0) return items;
+    const sup = await readSupersededForPage(
+      tx,
+      asker,
+      items.map(i => i.id),
+      { excludeSignIn: opts.excludeSignIn, own, placeIds, exact },
+    );
+    if (sup.byTarget.size === 0) return items;
+    return items.map(item => (sup.byTarget.has(item.id) ? { ...item, superseded: true as const } : item));
+  };
 
   if (opts.under !== undefined) {
     const target = await validateFolderTarget(tx, asker, also, own, opts.under, placeIds, exact);

@@ -7,7 +7,14 @@ import { wakeKeysOfName, type BinLinkRow, type EdgeKind } from "../../kernel/edg
 import type { BulkAtomInsert } from "../../kernel/format14";
 import type { KernelWriter, Place } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
+import { extractQuotedTitles } from "../../kernel/quotes";
 import { SEPARATOR } from "../../kernel/rules";
+import { isMarkdownAtomType } from "../../kernel/text";
+import {
+  extractSupersedesTargets,
+  sameSupersedesTargets,
+  SUPERSEDES_MAX_PER_ATOM,
+} from "../../shared/supersedes";
 import type { Asker } from "../asker";
 import { remembering } from "../types/read";
 import { collectRefTargets, collectTriggerTargets, diffKindTargets, makeTriggerLookupCtx, type RefRuleCache } from "./refs";
@@ -62,6 +69,12 @@ export async function syncAtomEdgesOnSave(
   const nextText = typeof atom.doc.text === "string" ? atom.doc.text : null;
   const prevText = opts.prevDoc !== null && typeof opts.prevDoc.text === "string" ? opts.prevDoc.text : null;
   const needLinkSync = opts.prevDoc === null || opts.forceLinkSync === true || nextText !== prevText;
+  const nextSupersedes = extractSupersedesTargets(atom.doc);
+  const prevSupersedes = opts.prevDoc !== null ? extractSupersedesTargets(opts.prevDoc) : [];
+  const supersedesChanged =
+    opts.prevDoc === null ||
+    opts.forceLinkSync === true ||
+    !sameSupersedesTargets(nextSupersedes, prevSupersedes);
   const docOrTypeChanged =
     opts.prevDoc === null ||
     opts.forceLinkSync === true ||
@@ -69,7 +82,7 @@ export async function syncAtomEdgesOnSave(
     opts.prevConfig !== undefined ||
     docNonTextChanged(atom.doc, opts.prevDoc);
 
-  if (!needLinkSync && !docOrTypeChanged) return;
+  if (!needLinkSync && !supersedesChanged && !docOrTypeChanged) return;
 
   const ctx = await loadEligibility(tx, asker);
   if (!(await canWriteLinksForAtom(tx, asker, atom, ctx))) {
@@ -81,59 +94,144 @@ export async function syncAtomEdgesOnSave(
   const deletePending: string[] = [];
   const insertPending: string[] = [];
 
-  if (needLinkSync) {
-    const existingLinks = await tx.edgesFrom([atom.id], "link");
+  if (needLinkSync || supersedesChanged) {
+    const allExisting = await tx.edgesFrom([atom.id]);
+    const existingLinks = allExisting.filter(e => e.kind === "link");
+    const existingQuotes = allExisting.filter(e => e.kind === "quote");
+    const existingSupersedes = allExisting.filter(e => e.kind === "supersedes");
     const existingPending = await tx.pendingLinksFrom([atom.id]);
-    const existingByKey = new Map<string, Id>();
-    for (const e of existingLinks) existingByKey.set(e.anchor_key, e.to_id);
+
+    const existingLinkByKey = new Map<string, Id>();
+    for (const e of existingLinks) existingLinkByKey.set(e.anchor_key, e.to_id);
+    const existingQuoteByKey = new Map<string, Id>();
+    for (const e of existingQuotes) existingQuoteByKey.set(e.anchor_key, e.to_id);
+    const existingSupByKey = new Map<string, Id>();
+    for (const e of existingSupersedes) existingSupByKey.set(e.anchor_key, e.to_id);
     const existingPendingSet = new Set(existingPending.map(p => p.key));
 
-    if (nextText === null) {
-      for (const e of existingLinks) deleteEdges.push({ kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
-      for (const p of existingPending) deletePending.push(p.key);
+    const budget: LinkBudget = { looksUsed: 0 };
+    const desiredLinks = new Map<string, Id>();
+    const desiredQuotes = new Map<string, Id>();
+    const desiredSupersedes = new Map<string, Id>();
+    const desiredPending = new Set<string>();
+
+    // Priority order sharing one candidate budget: link -> supersedes -> quote.
+    if (needLinkSync) {
+      if (nextText !== null) {
+        const parsed = extractLinks(nextText);
+        const nameLinks: ParsedLink[] = [];
+        const pathLinks: ParsedLink[] = [];
+        for (const link of parsed) {
+          if (existingLinkByKey.has(link.key)) {
+            // GR2: unchanged anchor keeps its existing target whoever saves (no rights check, non-leaking).
+            desiredLinks.set(link.key, existingLinkByKey.get(link.key)!);
+          } else if (link.isPath) {
+            pathLinks.push(link);
+          } else {
+            nameLinks.push(link);
+          }
+        }
+        const nameRes = await resolveNameLinks(tx, asker, ctx, atom, nameLinks, budget);
+        for (const [k, id] of nameRes.resolved) {
+          if (id !== atom.id) desiredLinks.set(k, id);
+        }
+        for (const k of nameRes.pending) desiredPending.add(k);
+
+        const pathRes = await resolvePathLinks(tx, asker, ctx, atom, pathLinks, budget);
+        for (const [k, id] of pathRes.resolved) {
+          if (id !== atom.id) desiredLinks.set(k, id);
+        }
+        for (const k of pathRes.pending) desiredPending.add(k);
+      }
     } else {
-      const parsed = extractLinks(nextText);
-      const desiredEdges = new Map<string, Id>();
-      const desiredPending = new Set<string>();
-      const nameLinks: ParsedLink[] = [];
-      const pathLinks: ParsedLink[] = [];
+      for (const e of existingLinks) desiredLinks.set(e.anchor_key, e.to_id);
+      // Preserve pending keys that belong to links when only supersedes changed.
+      if (nextText !== null) {
+        for (const link of extractLinks(nextText)) {
+          if (existingPendingSet.has(link.key)) desiredPending.add(link.key);
+        }
+      }
+    }
 
-      for (const link of parsed) {
-        if (existingByKey.has(link.key)) {
-          // GR2: unchanged anchor keeps its existing target whoever saves (no rights check, non-leaking).
-          desiredEdges.set(link.key, existingByKey.get(link.key)!);
-        } else if (link.isPath) {
-          pathLinks.push(link);
+    if (supersedesChanged) {
+      const supNameLinks: ParsedLink[] = [];
+      const supPathLinks: ParsedLink[] = [];
+      for (const s of nextSupersedes) {
+        if (desiredSupersedes.size >= SUPERSEDES_MAX_PER_ATOM) break;
+        if (existingSupByKey.has(s.key)) {
+          desiredSupersedes.set(s.key, existingSupByKey.get(s.key)!);
         } else {
-          nameLinks.push(link);
+          const asLink: ParsedLink = { key: s.key, target: s.target, isPath: s.isPath, kind: "wiki" };
+          if (s.isPath) supPathLinks.push(asLink);
+          else supNameLinks.push(asLink);
         }
       }
+      const supNameRes = await resolveNameLinks(tx, asker, ctx, atom, supNameLinks, budget);
+      for (const [k, id] of supNameRes.resolved) {
+        if (id !== atom.id) desiredSupersedes.set(k, id);
+      }
+      for (const k of supNameRes.pending) desiredPending.add(k);
 
-      const budget: LinkBudget = { looksUsed: 0 };
-      const nameRes = await resolveNameLinks(tx, asker, ctx, atom, nameLinks, budget);
-      for (const [k, id] of nameRes.resolved) desiredEdges.set(k, id);
-      for (const k of nameRes.pending) desiredPending.add(k);
+      const supPathRes = await resolvePathLinks(tx, asker, ctx, atom, supPathLinks, budget);
+      for (const [k, id] of supPathRes.resolved) {
+        if (id !== atom.id) desiredSupersedes.set(k, id);
+      }
+      for (const k of supPathRes.pending) desiredPending.add(k);
+    } else {
+      for (const e of existingSupersedes) desiredSupersedes.set(e.anchor_key, e.to_id);
+      for (const s of nextSupersedes) {
+        if (existingPendingSet.has(s.key)) desiredPending.add(s.key);
+      }
+    }
 
-      const pathRes = await resolvePathLinks(tx, asker, ctx, atom, pathLinks, budget);
-      for (const [k, id] of pathRes.resolved) desiredEdges.set(k, id);
-      for (const k of pathRes.pending) desiredPending.add(k);
-
-      for (const e of existingLinks) {
-        if (desiredEdges.get(e.anchor_key) !== e.to_id) {
-          deleteEdges.push({ kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
+    if (needLinkSync) {
+      if (nextText !== null && isMarkdownAtomType(atom.type)) {
+        const parsedQuotes = extractQuotedTitles(nextText);
+        const quoteLinks: ParsedLink[] = [];
+        for (const q of parsedQuotes) {
+          if (existingQuoteByKey.has(q.key)) {
+            desiredQuotes.set(q.key, existingQuoteByKey.get(q.key)!);
+          } else {
+            quoteLinks.push({ key: q.key, target: q.target, isPath: false, kind: "wiki" });
+          }
+        }
+        // GR9: unmatched/ambiguous quoted titles are NEVER written to `atom_link_pending`.
+        const quoteRes = await resolveNameLinks(tx, asker, ctx, atom, quoteLinks, budget);
+        for (const [k, id] of quoteRes.resolved) {
+          if (id !== atom.id) desiredQuotes.set(k, id);
         }
       }
-      for (const [key, toId] of desiredEdges) {
+    } else {
+      for (const e of existingQuotes) desiredQuotes.set(e.anchor_key, e.to_id);
+    }
+
+    const diffAnchorKind = (
+      kind: EdgeKind,
+      existing: readonly { anchor_key: string; to_id: Id }[],
+      existingByKey: ReadonlyMap<string, Id>,
+      desired: ReadonlyMap<string, Id>,
+    ) => {
+      for (const e of existing) {
+        if (desired.get(e.anchor_key) !== e.to_id) {
+          deleteEdges.push({ kind, anchor_key: e.anchor_key, to_id: e.to_id });
+        }
+      }
+      for (const [key, toId] of desired) {
         if (existingByKey.get(key) !== toId) {
-          insertEdges.push({ kind: "link", anchor_key: key, to_id: toId });
+          insertEdges.push({ kind, anchor_key: key, to_id: toId });
         }
       }
-      for (const p of existingPending) {
-        if (!desiredPending.has(p.key)) deletePending.push(p.key);
-      }
-      for (const k of desiredPending) {
-        if (!existingPendingSet.has(k)) insertPending.push(k);
-      }
+    };
+
+    diffAnchorKind("link", existingLinks, existingLinkByKey, desiredLinks);
+    diffAnchorKind("supersedes", existingSupersedes, existingSupByKey, desiredSupersedes);
+    diffAnchorKind("quote", existingQuotes, existingQuoteByKey, desiredQuotes);
+
+    for (const p of existingPending) {
+      if (!desiredPending.has(p.key)) deletePending.push(p.key);
+    }
+    for (const k of desiredPending) {
+      if (!existingPendingSet.has(k)) insertPending.push(k);
     }
   }
 
@@ -327,11 +425,12 @@ export async function copySubtreeEdges(
   }
   if (eligibleCopied.size === 0) return;
 
-  const srcLinks = await tx.edgesFrom(sourceIds, "link");
+  const srcAll = await tx.edgesFrom(sourceIds);
+  const srcAnchors = srcAll.filter(e => e.kind === "link" || e.kind === "quote" || e.kind === "supersedes");
   const srcPending = await tx.pendingLinksFrom(sourceIds);
 
   const extIds = new Set<Id>();
-  for (const e of srcLinks) {
+  for (const e of srcAnchors) {
     if (!idMap.has(e.to_id)) extIds.add(e.to_id);
   }
   const boundedExtIds = [...extIds].sort().slice(0, COPY_LINK_CHECK_MAX);
@@ -341,21 +440,21 @@ export async function copySubtreeEdges(
   const insertEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
   const insertPending: { from_id: Id; key: string }[] = [];
 
-  for (const e of srcLinks) {
+  for (const e of srcAnchors) {
     const newFrom = idMap.get(e.from_id);
     if (newFrom === undefined || !eligibleCopied.has(newFrom)) continue;
     const mappedTo = idMap.get(e.to_id);
     if (mappedTo !== undefined) {
       if (mappedTo !== newFrom) {
         if (eligibleCopied.has(mappedTo)) {
-          insertEdges.push({ from_id: newFrom, kind: "link", anchor_key: e.anchor_key, to_id: mappedTo });
-        } else {
+          insertEdges.push({ from_id: newFrom, kind: e.kind, anchor_key: e.anchor_key, to_id: mappedTo });
+        } else if (e.kind !== "quote") {
           insertPending.push({ from_id: newFrom, key: e.anchor_key });
         }
       }
     } else if (visExt.has(e.to_id)) {
-      insertEdges.push({ from_id: newFrom, kind: "link", anchor_key: e.anchor_key, to_id: e.to_id });
-    } else {
+      insertEdges.push({ from_id: newFrom, kind: e.kind, anchor_key: e.anchor_key, to_id: e.to_id });
+    } else if (e.kind !== "quote") {
       insertPending.push({ from_id: newFrom, key: e.anchor_key });
     }
   }

@@ -1,0 +1,131 @@
+// GR10: unit tests for shared `src/shared/supersedes.ts` normalization and extraction.
+
+import { describe, expect, test } from "bun:test";
+import {
+  extractSupersedesTargets,
+  parseSupersedesTarget,
+  sameSupersedesTargets,
+  SUPERSEDES_MAX_PER_ATOM,
+  supersedesKeyOf,
+} from "./supersedes";
+
+describe("GR10 shared supersedes target normalizer", () => {
+  test("accepts plain titles, trimmed whitespace, Turkish folding, and relative paths", () => {
+    expect(parseSupersedesTarget("First idea for heating")).toEqual({
+      key: "first idea for heating",
+      target: "First idea for heating",
+      isPath: false,
+    });
+    expect(parseSupersedesTarget("  İstanbul Planı  ")).toEqual({
+      key: "istanbul plani",
+      target: "İstanbul Planı",
+      isPath: false,
+    });
+    expect(parseSupersedesTarget("old/Plan.md")).toEqual({
+      key: "old/plan.md",
+      target: "old/Plan.md",
+      isPath: true,
+    });
+    expect(supersedesKeyOf("First idea for heating")).toBe("first idea for heating");
+    expect(parseSupersedesTarget("/notes/Old.md")).toEqual({
+      key: "/notes/old.md",
+      target: "/notes/Old.md",
+      isPath: true,
+    });
+  });
+
+  test("strips Obsidian-style wholly wrapped [[...]] targets using the wiki-link rule", () => {
+    expect(parseSupersedesTarget("[[First idea for heating]]")).toEqual({
+      key: "first idea for heating",
+      target: "First idea for heating",
+      isPath: false,
+    });
+    expect(parseSupersedesTarget("  [[Target|Shown text]]  ")).toEqual({
+      key: "target",
+      target: "Target",
+      isPath: false,
+    });
+    expect(parseSupersedesTarget("[[Target\\|Shown]]")).toEqual({
+      key: "target",
+      target: "Target",
+      isPath: false,
+    });
+    expect(parseSupersedesTarget("[[Plan#Goals]]")).toEqual({
+      key: "plan",
+      target: "Plan",
+      isPath: false,
+    });
+    expect(parseSupersedesTarget("[[dir/Title|Shown]]")).toEqual({
+      key: "dir/title",
+      target: "dir/Title",
+      isPath: true,
+    });
+    expect(supersedesKeyOf("[[İstanbul Planı|Eski]]")).toBe("istanbul plani");
+    // Only wholly wrapped values are unwrapped; partial brackets stay literal.
+    expect(parseSupersedesTarget("[[A]] and [[B]]")?.target).toBe("[[A]] and [[B]]");
+  });
+
+  test("rejects empty, invalid, control, scheme, empty-step, lone-surrogate, and over-255B values", () => {
+    for (const bad of [
+      null,
+      undefined,
+      42,
+      "",
+      "   ",
+      "[[ ]]",
+      "[[#heading]]",
+      "[[//example.com]]",
+      "[[https://example.com]]",
+      "[[mailto:a@b.c]]",
+      "[[#frag|shown]]",
+      "a//b",
+      "plans/",
+      "/",
+      "line\nbreak",
+      "tab\there",
+      "nul\u0000byte",
+      "\uD800lone",
+      "a".repeat(256),
+      "ş".repeat(128),
+      "x".repeat(4097),
+    ]) {
+      expect(supersedesKeyOf(bad)).toBeNull();
+    }
+    expect(supersedesKeyOf("a".repeat(255))).toBe("a".repeat(255));
+  });
+
+  test("extractSupersedesTargets accepts string or array, skips non-strings, deduplicates, and caps at 32", () => {
+    expect(extractSupersedesTargets({ fields: { supersedes: "[[Old Plan]]" } })).toEqual([
+      { key: "old plan", target: "Old Plan", isPath: false },
+    ]);
+    expect(
+      extractSupersedesTargets({
+        fields: {
+          supersedes: ["[[First]]", "first", 123, null, "", "Second", "[[dir/Third|T]]"],
+        },
+      }),
+    ).toEqual([
+      { key: "first", target: "First", isPath: false },
+      { key: "second", target: "Second", isPath: false },
+      { key: "dir/third", target: "dir/Third", isPath: true },
+    ]);
+    expect(extractSupersedesTargets({})).toEqual([]);
+    expect(extractSupersedesTargets({ fields: {} })).toEqual([]);
+    expect(extractSupersedesTargets({ fields: { supersedes: { bad: true } } })).toEqual([]);
+
+    const many = Array.from({ length: 40 }, (_, i) => `Note ${i}`);
+    const capped = extractSupersedesTargets({ fields: { supersedes: many } });
+    expect(capped.length).toBe(SUPERSEDES_MAX_PER_ATOM);
+    expect(capped[0]?.key).toBe("note 0");
+    expect(capped[31]?.key).toBe("note 31");
+  });
+
+  test("sameSupersedesTargets compares keys independent of order", () => {
+    const a = extractSupersedesTargets({ fields: { supersedes: ["One", "Two"] } });
+    const b = extractSupersedesTargets({ fields: { supersedes: ["[[two]]", "ONE"] } });
+    const c = extractSupersedesTargets({ fields: { supersedes: ["One", "Three"] } });
+    expect(sameSupersedesTargets(a, b)).toBe(true);
+    expect(sameSupersedesTargets(a, c)).toBe(false);
+    expect(sameSupersedesTargets([], [])).toBe(true);
+  });
+});
