@@ -571,6 +571,8 @@ describe("server vec runtime (e6: lifecycle, outage backoff, abort, status, logs
       calibrated: true,
       sureHigh: 0.6,
       sureMid: 0.45,
+      sureMarginFloor: null,
+      sureMarginGap: null,
       hits: [
         {
           atomId: "a1",

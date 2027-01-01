@@ -48,12 +48,14 @@ function makeUnitVec(dim: number, seed: number): number[] {
 }
 
 describe("vec/models (SM3, SM9)", () => {
-  test("only qwen3-embedding:0.6b is calibrated (0.60 / 0.55); nomic and e5 carry prefixes uncalibrated", () => {
+  test("only qwen3-embedding:0.6b is calibrated (0.60 / 0.55, margin 0.35 / 0.15); nomic and e5 carry prefixes uncalibrated", () => {
     const qwen = resolveModelSpec("qwen3-embedding:0.6b");
     expect(qwen.calibrated).toBe(true);
     expect(qwen.dim).toBe(1024);
     expect(qwen.sureHigh).toBe(0.60);
     expect(qwen.sureMid).toBe(0.55);
+    expect(qwen.sureMarginFloor).toBe(0.35);
+    expect(qwen.sureMarginGap).toBe(0.15);
     expect(applyModelPrefix(qwen, "query", "how?")).toContain("Query: how?");
     expect(applyModelPrefix(qwen, "document", "body")).toBe("body");
 
@@ -62,6 +64,8 @@ describe("vec/models (SM3, SM9)", () => {
       expect(m.calibrated).toBe(false);
       expect(m.sureHigh).toBeNull();
       expect(m.sureMid).toBeNull();
+      expect(m.sureMarginFloor).toBeNull();
+      expect(m.sureMarginGap).toBeNull();
       expect(m.queryPrefix.length).toBeGreaterThan(0);
       expect(m.docPrefix.length).toBeGreaterThan(0);
     }
@@ -75,10 +79,19 @@ describe("vec/models (SM3, SM9)", () => {
     expect(classifySure(0.65, qwen)).toBe("high");
     expect(classifySure(0.55, qwen)).toBe("middling");
     expect(classifySure(0.40, qwen)).toBe("low");
+    // Margin lift: >= 0.35 and >= 0.15 above fifthAtomScore lifts low -> middling, never high.
+    expect(classifySure(0.40, qwen, 0.25)).toBe("middling");
+    expect(classifySure(0.35, qwen, 0.20)).toBe("middling");
+    expect(classifySure(0.34, qwen, 0.10)).toBe("low"); // below floor
+    expect(classifySure(0.40, qwen, 0.26)).toBe("low"); // gap < 0.15
+    expect(classifySure(0.50, qwen, 0.10)).toBe("middling"); // never lifts to high
+    expect(classifySure(0.40, qwen, null)).toBe("low");
+    expect(classifySure(0.40, qwen, undefined)).toBe("low");
+    expect(classifySure(0.40, { ...qwen, sureMarginFloor: null, sureMarginGap: null }, 0.10)).toBe("low");
     const nomic = resolveModelSpec("nomic-embed-text");
-    expect(classifySure(0.99, nomic)).toBe("low");
+    expect(classifySure(0.99, nomic, 0.01)).toBe("low");
     expect(classifySure(0.24, nomic)).toBe("low");
-    expect(classifySure(null, qwen)).toBe("low");
+    expect(classifySure(null, qwen, 0.01)).toBe("low");
     expect(PROBE_SENTENCE).toMatch(/^[\x20-\x7e]+$/);
 
     // Unknown models inherit known family prefixes when recognized, staying uncalibrated until measured.

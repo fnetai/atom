@@ -47,6 +47,8 @@ export interface CalibrationLevels {
   readonly calibrated: boolean;
   readonly sureHigh: number;
   readonly sureMid: number;
+  readonly sureMarginFloor?: number | null;
+  readonly sureMarginGap?: number | null;
   readonly matchMedian: number;
   readonly wrongMedian: number;
   readonly wrongP99: number;
@@ -76,19 +78,39 @@ export function computeCalibrationLevels(
   const right = rightCosines.filter(Number.isFinite).toSorted((a, b) => a - b);
   const wrong = wrongCosines.filter(Number.isFinite).toSorted((a, b) => a - b);
   if (right.length === 0 || wrong.length === 0) {
-    return { calibrated: false, sureHigh: 0, sureMid: 0, matchMedian: 0, wrongMedian: 0, wrongP99: 0 };
+    return {
+      calibrated: false,
+      sureHigh: 0,
+      sureMid: 0,
+      sureMarginFloor: null,
+      sureMarginGap: null,
+      matchMedian: 0,
+      wrongMedian: 0,
+      wrongP99: 0,
+    };
   }
   const matchMedian = quantile(right, 0.5);
   const wrongMedian = quantile(wrong, 0.5);
   const wrongP99 = quantile(wrong, 0.99);
   const separated = matchMedian > wrongP99 && matchMedian > wrongMedian;
   if (!separated) {
-    return { calibrated: false, sureHigh: 0, sureMid: 0, matchMedian, wrongMedian, wrongP99 };
+    return {
+      calibrated: false,
+      sureHigh: 0,
+      sureMid: 0,
+      sureMarginFloor: null,
+      sureMarginGap: null,
+      matchMedian,
+      wrongMedian,
+      wrongP99,
+    };
   }
   return {
     calibrated: true,
     sureHigh: matchMedian,
     sureMid: wrongMedian + 0.85 * (matchMedian - wrongMedian),
+    sureMarginFloor: null,
+    sureMarginGap: null,
     matchMedian,
     wrongMedian,
     wrongP99,
@@ -138,6 +160,8 @@ export async function calibrateEndpointModel(
         calibrated: true,
         sureHigh: resolved.sureHigh,
         sureMid: resolved.sureMid,
+        sureMarginFloor: resolved.sureMarginFloor,
+        sureMarginGap: resolved.sureMarginGap,
         matchMedian: resolved.sureHigh,
         wrongMedian: 0,
         wrongP99: 0,

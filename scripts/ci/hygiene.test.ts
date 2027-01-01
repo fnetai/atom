@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { compileNotifyHelperCached } from "../release/build-macos-bundle";
 import { checkLaunchServices, parseLaunchServicesBundlePaths } from "../macos/clean-launchservices";
+import { CLUSTER_TEST_TARGETS } from "../test-cluster";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 
@@ -1006,7 +1007,35 @@ describe("P3 determinism and hygiene guards", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("PostgreSQL test-list guard detects AVIOOS_TEST_POSTGRES and pgTest outside comments", () => {
+    expect(usesPostgresTestEnv(`const url = process.env.AVIOOS_TEST_POSTGRES;`)).toBe(true);
+    expect(usesPostgresTestEnv(`pgTest("parity", async () => {});`)).toBe(true);
+    expect(usesPostgresTestEnv(`// mentions AVIOOS_TEST_POSTGRES and pgTest\n/* pgTest */`)).toBe(false);
+    expect(usesPostgresTestEnv(`test("sqlite only", () => {});`)).toBe(false);
+  });
+
+  test("scripts/test-cluster.ts lists every test file that uses AVIOOS_TEST_POSTGRES or pgTest", () => {
+    const listed = new Set(CLUSTER_TEST_TARGETS);
+    const missingFiles = CLUSTER_TEST_TARGETS.filter(rel => !existsSync(join(REPO_ROOT, rel)));
+    expect(missingFiles).toEqual([]);
+
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "apps"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const missing = testFiles.filter(
+      rel => usesPostgresTestEnv(readFileSync(join(REPO_ROOT, rel), "utf8")) && !listed.has(rel),
+    );
+    expect(missing).toEqual([]);
+  });
 });
+
+function usesPostgresTestEnv(src: string): boolean {
+  const clean = stripJsComments(src);
+  return /\bAVIOOS_TEST_POSTGRES\b/.test(clean) || /\bpgTest\b/.test(clean);
+}
 
 function findRawSegmentedBtnClicks(rel: string, rawText: string): string[] {
   const clean = stripJsComments(rawText);

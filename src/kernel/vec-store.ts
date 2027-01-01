@@ -89,6 +89,8 @@ export interface VecModelState {
   readonly probe_vec: readonly number[];
   readonly sure_high: number | null;
   readonly sure_mid: number | null;
+  readonly sure_margin_floor?: number | null;
+  readonly sure_margin_gap?: number | null;
   readonly calibrated: boolean;
 }
 
@@ -293,6 +295,12 @@ export function parseVecModelState(json: string | null | undefined): VecModelSta
   if (o.sure_high !== null && (typeof o.sure_high !== "number" || !Number.isFinite(o.sure_high) || o.sure_high < -1 || o.sure_high > 1)) return null;
   if (o.sure_mid !== null && (typeof o.sure_mid !== "number" || !Number.isFinite(o.sure_mid) || o.sure_mid < -1 || o.sure_mid > 1)) return null;
   if (o.sure_high !== null && o.sure_mid !== null && o.sure_high < o.sure_mid) return null;
+  const rawMarginFloor = o.sure_margin_floor;
+  const rawMarginGap = o.sure_margin_gap;
+  if (rawMarginFloor !== undefined && rawMarginFloor !== null && (typeof rawMarginFloor !== "number" || !Number.isFinite(rawMarginFloor) || rawMarginFloor < -1 || rawMarginFloor > 1)) return null;
+  if (rawMarginGap !== undefined && rawMarginGap !== null && (typeof rawMarginGap !== "number" || !Number.isFinite(rawMarginGap) || rawMarginGap < 0 || rawMarginGap > 2)) return null;
+  if ((rawMarginFloor === undefined) !== (rawMarginGap === undefined)) return null;
+  if (rawMarginFloor !== undefined && (rawMarginFloor === null) !== (rawMarginGap === null)) return null;
   if (typeof o.calibrated !== "boolean") return null;
   return {
     model_id: o.model_id,
@@ -303,6 +311,12 @@ export function parseVecModelState(json: string | null | undefined): VecModelSta
     probe_vec: o.probe_vec.slice() as number[],
     sure_high: o.sure_high,
     sure_mid: o.sure_mid,
+    ...(rawMarginFloor !== undefined
+      ? {
+          sure_margin_floor: rawMarginFloor as number | null,
+          sure_margin_gap: rawMarginGap as number | null,
+        }
+      : {}),
     calibrated: o.calibrated,
   };
 }
@@ -318,6 +332,8 @@ export function serializeVecModelState(model: VecModelState): string {
     probe_vec: model.probe_vec.slice(),
     sure_high: model.sure_high,
     sure_mid: model.sure_mid,
+    ...(model.sure_margin_floor !== undefined ? { sure_margin_floor: model.sure_margin_floor } : {}),
+    ...(model.sure_margin_gap !== undefined ? { sure_margin_gap: model.sure_margin_gap } : {}),
     calibrated: model.calibrated,
   };
   const json = JSON.stringify(clean);

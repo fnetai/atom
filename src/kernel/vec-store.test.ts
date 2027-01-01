@@ -18,6 +18,7 @@ import { VectorIndex } from "./vec/index";
 import {
   computeRamCapBytes,
   parseVecModelState,
+  serializeVecModelState,
   VEC_RAM_CAP_MAX_BYTES,
   VEC_RAM_CAP_MIN_BYTES,
   VEC_SQLITE_SLICE_LIMIT,
@@ -589,7 +590,21 @@ describe("Format 19 SQLite schema, write-tx gate, diffing, backfill, delete, pru
       expect(parseVecModelState(JSON.stringify({ ...base, sure_high: 1.5 }))).toBeNull();
       expect(parseVecModelState(JSON.stringify({ ...base, sure_mid: -1.5 }))).toBeNull();
       expect(parseVecModelState(JSON.stringify({ ...base, probe_vec: [1e39, 0, 0, 0, 0, 0, 0, 0] }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_margin_floor: 0.35 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_margin_floor: 0.35, sure_margin_gap: null }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_margin_floor: 1.5, sure_margin_gap: 0.15 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_margin_floor: 0.35, sure_margin_gap: -0.01 }))).toBeNull();
+      expect(parseVecModelState(JSON.stringify({ ...base, sure_margin_floor: 0.35, sure_margin_gap: 2.5 }))).toBeNull();
       expect(parseVecModelState(JSON.stringify(base))).not.toBeNull();
+      expect(parseVecModelState(JSON.stringify(base))?.sure_margin_floor).toBeUndefined();
+      expect(parseVecModelState(serializeVecModelState({ ...base, sure_margin_floor: 0.35, sure_margin_gap: 0.15 }))).toMatchObject({
+        sure_margin_floor: 0.35,
+        sure_margin_gap: 0.15,
+      });
+      expect(parseVecModelState(serializeVecModelState({ ...base, sure_margin_floor: null, sure_margin_gap: null }))).toMatchObject({
+        sure_margin_floor: null,
+        sure_margin_gap: null,
+      });
 
       // Searchable -> non-searchable type change on an atom WITH existing vectors must still enqueue so vecWriteAtom cleans it up.
       const typesRow = (await t.kernel.byUrn("types"))!;

@@ -13,6 +13,8 @@ export interface ModelSpec {
   readonly calibrated: boolean;
   readonly sureHigh: number | null;
   readonly sureMid: number | null;
+  readonly sureMarginFloor: number | null;
+  readonly sureMarginGap: number | null;
   readonly license: "Apache-2.0" | "MIT";
 }
 
@@ -32,9 +34,13 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     docPrefix: "",
     // Measured across 3 blind lists (150 docs each): ~8% of best wrong docs reached 0.60 (high)
     // and ~14–21% reached 0.55 (middling), versus 36–61% at 0.48.
+    // Short notes with 2–4 word queries sit lower overall, so a verified meaning passage at
+    // >= 0.35 that beats the caller's 5th distinct atom by >= 0.15 also qualifies as middling.
     calibrated: true,
     sureHigh: 0.60,
     sureMid: 0.55,
+    sureMarginFloor: 0.35,
+    sureMarginGap: 0.15,
     license: "Apache-2.0",
   },
   "nomic-embed-text-v2-moe": {
@@ -45,6 +51,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     calibrated: false,
     sureHigh: null,
     sureMid: null,
+    sureMarginFloor: null,
+    sureMarginGap: null,
     license: "Apache-2.0",
   },
   "nomic-embed-text": {
@@ -55,6 +63,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     calibrated: false,
     sureHigh: null,
     sureMid: null,
+    sureMarginFloor: null,
+    sureMarginGap: null,
     license: "Apache-2.0",
   },
   "nomic-embed-text-v1.5": {
@@ -65,6 +75,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     calibrated: false,
     sureHigh: null,
     sureMid: null,
+    sureMarginFloor: null,
+    sureMarginGap: null,
     license: "Apache-2.0",
   },
   "multilingual-e5-small": {
@@ -75,6 +87,8 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     calibrated: false,
     sureHigh: null,
     sureMid: null,
+    sureMarginFloor: null,
+    sureMarginGap: null,
     license: "MIT",
   },
 };
@@ -88,6 +102,8 @@ export interface ResolvedModel {
   readonly calibrated: boolean;
   readonly sureHigh: number | null;
   readonly sureMid: number | null;
+  readonly sureMarginFloor: number | null;
+  readonly sureMarginGap: number | null;
 }
 
 function familyPrefixesFor(normalizedModelId: string): { readonly queryPrefix: string; readonly docPrefix: string } {
@@ -127,6 +143,8 @@ export function resolveModelSpec(modelId: string): ResolvedModel {
       calibrated: false,
       sureHigh: null,
       sureMid: null,
+      sureMarginFloor: null,
+      sureMarginGap: null,
     };
   }
   return {
@@ -138,6 +156,8 @@ export function resolveModelSpec(modelId: string): ResolvedModel {
     calibrated: spec.calibrated,
     sureHigh: spec.sureHigh,
     sureMid: spec.sureMid,
+    sureMarginFloor: spec.sureMarginFloor,
+    sureMarginGap: spec.sureMarginGap,
   };
 }
 
@@ -149,16 +169,38 @@ export function applyModelPrefix(resolved: Pick<ResolvedModel, "queryPrefix" | "
 
 /**
  * SM3: maps a meaning cosine score to `high | middling | low`.
+ * When a measured margin pair (`sureMarginFloor`, `sureMarginGap`) and the caller's 5th distinct
+ * atom score (`fifthAtomScore`) are supplied, a score >= `sureMarginFloor` that clears
+ * `fifthAtomScore` by at least `sureMarginGap` lifts from `low` to `middling` (never `high`).
  * Uncalibrated models return `"low"` unconditionally (never fabricate a fixed cosine floor).
  */
 export function classifySure(
   score: number | null,
-  model: Pick<ResolvedModel, "calibrated" | "sureHigh" | "sureMid">,
+  model: Pick<ResolvedModel, "calibrated" | "sureHigh" | "sureMid"> & {
+    readonly sureMarginFloor?: number | null;
+    readonly sureMarginGap?: number | null;
+  },
+  fifthAtomScore?: number | null,
 ): SureLevel {
   if (score === null || !Number.isFinite(score)) return "low";
   if (model.calibrated && model.sureHigh !== null && model.sureMid !== null) {
     if (score >= model.sureHigh) return "high";
     if (score >= model.sureMid) return "middling";
+    if (
+      fifthAtomScore !== null &&
+      fifthAtomScore !== undefined &&
+      Number.isFinite(fifthAtomScore) &&
+      model.sureMarginFloor !== null &&
+      model.sureMarginFloor !== undefined &&
+      Number.isFinite(model.sureMarginFloor) &&
+      model.sureMarginGap !== null &&
+      model.sureMarginGap !== undefined &&
+      Number.isFinite(model.sureMarginGap) &&
+      score >= model.sureMarginFloor &&
+      score - fifthAtomScore >= model.sureMarginGap - 1e-9
+    ) {
+      return "middling";
+    }
   }
   return "low";
 }
