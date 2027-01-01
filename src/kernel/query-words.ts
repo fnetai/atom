@@ -116,6 +116,7 @@ export interface QueryWordPassageHit {
   readonly inNameOrHeading: boolean;
   readonly contentHash: Uint8Array | null;
   readonly isFieldsFallback?: boolean;
+  readonly doorOnly?: boolean;
 }
 
 export interface QueryWordSearchResult {
@@ -325,7 +326,7 @@ function bestQueryDoorMatch(
       m &= m - 1;
       matched++;
     }
-    const ratio = matched / tokCount;
+    const ratio = Math.min(1, matched / tokCount);
     if (matched > bestMatched || (matched === bestMatched && ratio > bestRatio)) {
       bestMatched = matched;
       bestRatio = ratio;
@@ -614,10 +615,14 @@ export function rankQueryWordPassages(
 
   if (entries.length === 0) return [];
 
-  const totalDocs = entries.length;
+  let totalDocs = 0;
   let totalLen = 0;
-  for (const e of entries) totalLen += e.weightedLen;
-  const avgLen = Math.max(1, totalLen / totalDocs);
+  for (const e of entries) {
+    if (e.doorOnly) continue;
+    totalDocs++;
+    totalLen += e.weightedLen;
+  }
+  const avgLen = Math.max(1, totalLen / Math.max(1, totalDocs));
 
   const idfs = docFreq.map(df => Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5)));
 
@@ -670,6 +675,7 @@ export function rankQueryWordPassages(
       inNameOrHeading: e.inNameOrHeading,
       contentHash: e.contentHash,
       isFieldsFallback: e.isFieldsFallback,
+      ...(e.doorOnly ? { doorOnly: true } : {}),
     };
   });
 

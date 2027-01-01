@@ -699,7 +699,7 @@ export async function runQuery(
         nameHoldsAllWords: h.nameHoldsAllWords,
         allWordsInPassage: h.allWordsInPassage,
         wordSure: h.sure,
-        lowUnembeddedBoost: h.matchedWords >= 2 || h.inNameOrHeading,
+        lowUnembeddedBoost: !h.doorOnly && (h.matchedWords >= 2 || h.inNameOrHeading),
         hasLiveVec: hasValidLiveVec,
         fromWords: true,
         fromMeaning: false,

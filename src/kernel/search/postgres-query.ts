@@ -761,7 +761,7 @@ export async function queryWordSearchAsPg<R extends PgPartialRow, Who>(
 
   // 3. Name lookup on Road 3:
   //    - Covering B-tree Index Only Scan against `name_key (word, key, id)` (`COLLATE "C"`) using
-  //      `[form, form || U+FFFF)` so punctuation after a word (`"Plan: Q1"`, `"Plan?"`, `"Plan—notes"`)
+  //      `[form, form || U+10FFFF)` so punctuation after a word (`"Plan: Q1"`, `"Plan?"`, `"Plan—notes"`)
   //      is never missed.
   //    - Single combined regex pass on `name_text` to catch punctuation-joined interior tokens
   //      (`"foo:bar"` where `WORD_BREAKS` never emits a `word = 3` key for `"bar"`).

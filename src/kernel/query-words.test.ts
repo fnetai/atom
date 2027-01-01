@@ -320,7 +320,20 @@ describe("ask-words pure planner and BM25 scorer (SM3, SM5a)", () => {
     expect(trHit.length).toBe(1);
     expect(trHit[0]!.sure).toBe("low");
     expect(trHit[0]!.matchedWords).toBe(2);
+    expect(trHit[0]!.doorOnly).toBe(true);
     expect(trHit[0]!.text).toContain("General note body.");
+    // Single line mixing an ASCII token before a non-ASCII token resets cleanly to full Unicode fallback.
+    const mixedDoc = {
+      name: "Mixed.md",
+      type: "atom.file.markdown",
+      text: `---\nqueries:\n  - "inventory café"\n---\n\n# Info\n\nMixed line body.\n`,
+    };
+    const mixedCand = { id: "d4", path: ["u", "d4"], name: mixedDoc.name, type: mixedDoc.type, updated_at: "2027-01-01T00:00:00.000Z", doc: mixedDoc, paths, nameEqualsQuery: false };
+    const mixedHit = rankQueryWordPassages([mixedCand], extractQueryWordPlan("inventory cafe"), { limit: 5 });
+    expect(mixedHit.length).toBe(1);
+    expect(mixedHit[0]!.matchedWords).toBe(2);
+    expect(mixedHit[0]!.doorOnly).toBe(true);
+    expect(mixedHit[0]!.text).toContain("Mixed line body.");
   });
 });
 
