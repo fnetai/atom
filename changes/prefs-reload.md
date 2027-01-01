@@ -1,0 +1,1 @@
+- A choice made just before a reload is kept.
