@@ -113,11 +113,11 @@ describe("prefs reload persistence (unit)", () => {
       holdPut = false;
       resolvePut?.(new Response("{}", { status: 200 }));
 
-      const stored = JSON.parse(storage.getItem(prefs.PREFS_PENDING_KEY) ?? "null") as { who: string; patch: Record<string, unknown> };
-      expect(stored).toEqual({
-        who: USER_A,
-        patch: { show_properties: false, atoms_view: "list", atoms_order: { by: "changed", dir: "desc" } },
-      });
+      const stored = JSON.parse(storage.getItem(prefs.PREFS_PENDING_KEY) ?? "null") as { who: string; at: number; patch: Record<string, unknown> };
+      expect(stored.who).toBe(USER_A);
+      expect(typeof stored.at).toBe("number");
+      expect(Date.now() - stored.at).toBeLessThan(10_000);
+      expect(stored.patch).toEqual({ show_properties: false, atoms_view: "list", atoms_order: { by: "changed", dir: "desc" } });
 
       // 2. Simulate a real cold reload (fresh prefs module instance, stale GET still returns defaults):
       //    pending wins for all three keys and remains stored.
@@ -137,8 +137,10 @@ describe("prefs reload persistence (unit)", () => {
         atoms_order: { by: "changed", dir: "desc" },
       };
       await prefsReload.ensurePrefs(true);
-      expect(JSON.parse(storage.getItem(prefsReload.PREFS_PENDING_KEY) ?? "null")).toEqual({
+      const partial = JSON.parse(storage.getItem(prefsReload.PREFS_PENDING_KEY) ?? "null") as { who: string; at: number; patch: Record<string, unknown> };
+      expect(partial).toEqual({
         who: USER_A,
+        at: stored.at,
         patch: { atoms_view: "list" },
       });
 
@@ -148,25 +150,43 @@ describe("prefs reload persistence (unit)", () => {
       expect(storage.getItem(prefsReload.PREFS_PENDING_KEY)).toBeNull();
 
       // 5. Other user ignores and clears USER_A's pending entry.
-      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_A, patch: { show_properties: false } }));
+      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_A, at: Date.now(), patch: { show_properties: false } }));
       state.me.value = { id: USER_B, name: "Bea", directory: "dir2" };
       getBody = { show_system_atoms: false, show_properties: true, atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } };
       await prefsReload.ensurePrefs(true);
       expect(prefsReload.showProperties.value).toBe(true);
       expect(storage.getItem(prefsReload.PREFS_PENDING_KEY)).toBeNull();
 
-      // 6. Malformed / prototype-polluted entries are rejected and cleared.
-      storage.setItem(prefsReload.PREFS_PENDING_KEY, `{"who":"${USER_B}","patch":{"__proto__":{"polluted":true},"extra":"x"}}`);
+      // 6. Malformed / missing-at / prototype-polluted entries are rejected and cleared.
+      storage.setItem(prefsReload.PREFS_PENDING_KEY, `{"who":"${USER_B}","at":${Date.now()},"patch":{"__proto__":{"polluted":true},"extra":"x"}}`);
       await prefsReload.ensurePrefs(true);
       expect(storage.getItem(prefsReload.PREFS_PENDING_KEY)).toBeNull();
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
 
-      // 7. Newer local change drops the superseded pending key.
-      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_B, patch: { show_properties: false, atoms_view: "tiles" } }));
+      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_B, patch: { show_properties: false } }));
+      await prefsReload.ensurePrefs(true);
+      expect(prefsReload.showProperties.value).toBe(true);
+      expect(storage.getItem(prefsReload.PREFS_PENDING_KEY)).toBeNull();
+
+      // 7. Older than 10 s or backward clock: server value wins and entry is removed.
+      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_B, at: Date.now() - 10_001, patch: { show_properties: false } }));
+      await prefsReload.ensurePrefs(true);
+      expect(prefsReload.showProperties.value).toBe(true);
+      expect(storage.getItem(prefsReload.PREFS_PENDING_KEY)).toBeNull();
+
+      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_B, at: Date.now() + 5_000, patch: { show_properties: false } }));
+      await prefsReload.ensurePrefs(true);
+      expect(prefsReload.showProperties.value).toBe(true);
+      expect(storage.getItem(prefsReload.PREFS_PENDING_KEY)).toBeNull();
+
+      // 8. Newer local change drops the superseded pending key while keeping remaining timestamp.
+      const keepAt = Date.now();
+      storage.setItem(prefsReload.PREFS_PENDING_KEY, JSON.stringify({ who: USER_B, at: keepAt, patch: { show_properties: false, atoms_view: "tiles" } }));
       prefsReload.showProperties.value = false;
       prefsReload.setShowProperties(true);
       expect(JSON.parse(storage.getItem(prefsReload.PREFS_PENDING_KEY) ?? "null")).toEqual({
         who: USER_B,
+        at: keepAt,
         patch: { atoms_view: "tiles" },
       });
       void announce;
@@ -350,7 +370,7 @@ describe("prefs reload persistence (Chrome E2E with 300 ms held PUT)", () => {
     expect(await p.until(`sessionStorage.getItem("atom.prefs.pending") === null`, 5000)).toBe(true);
 
     // Sign-out via the shell clears any pending prefs entry unconditionally.
-    await p.evaluate(`sessionStorage.setItem("atom.prefs.pending", JSON.stringify({ who: "AdaUser12345", patch: { show_properties: false } }))`);
+    await p.evaluate(`sessionStorage.setItem("atom.prefs.pending", JSON.stringify({ who: "AdaUser12345", at: Date.now(), patch: { show_properties: false } }))`);
     await signOut(p);
     expect(await p.evaluate<string | null>(`sessionStorage.getItem("atom.prefs.pending")`)).toBeNull();
   }, 60_000);

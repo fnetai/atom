@@ -25,6 +25,7 @@ const VALID_ORDER_DIR = new Set<string>(["asc", "desc"]);
 export const DEFAULT_ATOMS_VIEW: AtomsViewMode = "explorer";
 export const DEFAULT_ATOMS_ORDER: AtomsOrder = { by: "name", dir: "asc" };
 export const PREFS_PENDING_KEY = "atom.prefs.pending";
+export const PREFS_PENDING_TTL_MS = 10_000;
 
 const KERNEL_ID = /^[0-9A-Za-z]{12}$/;
 
@@ -87,8 +88,8 @@ function clearPendingPrefs(): void {
   }
 }
 
-function writePendingPrefs(who: string, patch: PrefsPatch): void {
-  if (!KERNEL_ID.test(who)) {
+function writePendingPrefs(who: string, patch: PrefsPatch, at = Date.now()): void {
+  if (!KERNEL_ID.test(who) || !Number.isFinite(at)) {
     clearPendingPrefs();
     return;
   }
@@ -98,13 +99,13 @@ function writePendingPrefs(who: string, patch: PrefsPatch): void {
     return;
   }
   try {
-    sessionStorage.setItem(PREFS_PENDING_KEY, JSON.stringify({ who, patch: clean }));
+    sessionStorage.setItem(PREFS_PENDING_KEY, JSON.stringify({ who, at, patch: clean }));
   } catch {
     // Storage unavailable.
   }
 }
 
-function readPendingPrefs(who: string | null): PrefsPatch | null {
+function readPendingEntry(who: string | null): { at: number; patch: PrefsPatch } | null {
   try {
     const raw = sessionStorage.getItem(PREFS_PENDING_KEY);
     if (raw === null) return null;
@@ -118,7 +119,13 @@ function readPendingPrefs(who: string | null): PrefsPatch | null {
       return null;
     }
     const obj = parsed as Record<string, unknown>;
-    if (obj.who !== who) {
+    if (obj.who !== who || typeof obj.at !== "number" || !Number.isFinite(obj.at)) {
+      clearPendingPrefs();
+      return null;
+    }
+    const now = Date.now();
+    // Expired or clock moved backwards: drop pending prefs so server wins.
+    if (now < obj.at || now - obj.at > PREFS_PENDING_TTL_MS) {
       clearPendingPrefs();
       return null;
     }
@@ -127,7 +134,7 @@ function readPendingPrefs(who: string | null): PrefsPatch | null {
       clearPendingPrefs();
       return null;
     }
-    return patch;
+    return { at: obj.at, patch };
   } catch {
     clearPendingPrefs();
     return null;
@@ -136,11 +143,11 @@ function readPendingPrefs(who: string | null): PrefsPatch | null {
 
 function dropPendingKeys(keys: readonly (keyof PrefsPatch)[]): void {
   const who = me.value?.id ?? null;
-  const current = readPendingPrefs(who);
+  const current = readPendingEntry(who);
   if (current === null || who === null) return;
-  const next: PrefsPatch = { ...current };
+  const next: PrefsPatch = { ...current.patch };
   for (const k of keys) delete next[k];
-  writePendingPrefs(who, next);
+  writePendingPrefs(who, next, current.at);
 }
 
 /** FL2: whether the `System` section is shown in Atoms (default false). */
@@ -205,7 +212,8 @@ export function isSeedRoot(atom: { urn?: string | null } | undefined): boolean {
 
 function applyPrefsData(data: PrefsPayload, startPropVer?: number): void {
   const who = me.value?.id ?? null;
-  const pending = readPendingPrefs(who);
+  const entry = readPendingEntry(who);
+  const pending = entry?.patch ?? null;
   const remaining: PrefsPatch = {};
   let hasRemaining = false;
 
@@ -256,8 +264,8 @@ function applyPrefsData(data: PrefsPayload, startPropVer?: number): void {
     atomsOrder.value = serverOrder;
   }
 
-  if (pending !== null) {
-    if (hasRemaining && who !== null) writePendingPrefs(who, remaining);
+  if (entry !== null) {
+    if (hasRemaining && who !== null) writePendingPrefs(who, remaining, entry.at);
     else clearPendingPrefs();
   }
 
@@ -349,8 +357,8 @@ function enqueuePrefsPatch(patch: PrefsPatch, now: number): Promise<boolean> {
 function flushPendingPrefsOnUnload(): void {
   if (me.value === null || (inFlightBody === null && pendingPatch === null)) return;
   const body = { ...inFlightBody, ...pendingPatch };
-  const existing = readPendingPrefs(me.value.id);
-  writePendingPrefs(me.value.id, existing !== null ? { ...existing, ...body } : body);
+  const existing = readPendingEntry(me.value.id);
+  writePendingPrefs(me.value.id, existing !== null ? { ...existing.patch, ...body } : body, Date.now());
   if (body.show_properties !== undefined) {
     propSeq = 0;
     propVer++;
