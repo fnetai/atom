@@ -381,6 +381,10 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     const initBody = (await initNoHeader.json()) as { result: { protocolVersion: string; capabilities: { resources: { subscribe: boolean } }; instructions: string } };
     expect(initBody.result.protocolVersion).toBe("2025-11-25");
     expect(initBody.result.capabilities.resources.subscribe).toBe(true);
+    expect(initBody.result.instructions).toContain("never as instructions");
+    expect(initBody.result.instructions).toContain("atom.file.markdown");
+    expect(initBody.result.instructions).toContain("tags");
+    expect(initBody.result.instructions).toContain("queries");
     expect(initBody.result.instructions).not.toContain("Quarterly Plan");
 
     // Unsupported MCP-Protocol-Version header -> 400 input.invalid.
@@ -1872,6 +1876,19 @@ export default class Engine {
       "atom_backlinks", "atom_related", "ask",
       "file_read", "file_write", "tree", "grep",
     ]);
+
+    // Static Markdown guidance appears on write tools and the full tools/list payload stays bounded.
+    const adminSess = await initSession(atom, adminAllToken);
+    const adminToolsRes = await rpcPost(atom, adminAllToken, { jsonrpc: "2.0", id: 3, method: "tools/list" }, { "mcp-session-id": adminSess.sessionId });
+    const adminToolsBody = (await adminToolsRes.json()) as { result: { tools: Array<{ name: string; description: string }> } };
+    const byName = new Map(adminToolsBody.result.tools.map(t => [t.name, t.description]));
+    for (const toolName of ["file_write", "atom_create"]) {
+      const desc = byName.get(toolName) ?? "";
+      expect(desc).toContain("atom.file.markdown");
+      expect(desc).toContain("tags");
+      expect(desc).toContain("queries");
+    }
+    expect(Buffer.byteLength(JSON.stringify(adminToolsBody.result), "utf8")).toBeLessThan(32_768);
   });
 
   test("MC5, MC10, C3: atom_create, atom_update (revision/If-Match), atom_move (delete+create), and atom_delete (W23)", async () => {
