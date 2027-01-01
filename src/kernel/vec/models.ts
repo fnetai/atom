@@ -23,9 +23,6 @@ export const PROBE_SENTENCE = "Atom keeps notes, links, and files under one roof
 export const QWEN3_QUERY_PREFIX =
   "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ";
 
-/** SM3: minimum score for `middling` on uncalibrated endpoints (`high` is never emitted). */
-export const UNCALIBRATED_MID_MIN = 0.25;
-
 /** Calibrated and known permissive-license embedding models. */
 export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
   "qwen3-embedding:0.6b": {
@@ -93,9 +90,23 @@ export interface ResolvedModel {
   readonly sureMid: number | null;
 }
 
+function familyPrefixesFor(normalizedModelId: string): { readonly queryPrefix: string; readonly docPrefix: string } {
+  const lower = normalizedModelId.toLowerCase();
+  if (lower.includes("qwen3-embedding")) {
+    return { queryPrefix: QWEN3_QUERY_PREFIX, docPrefix: "" };
+  }
+  if (lower.includes("nomic-embed")) {
+    return { queryPrefix: "search_query: ", docPrefix: "search_document: " };
+  }
+  if (lower.includes("multilingual-e5") || /(^|[/:_-])e5-/.test(lower)) {
+    return { queryPrefix: "query: ", docPrefix: "passage: " };
+  }
+  return { queryPrefix: "", docPrefix: "" };
+}
+
 /**
  * Resolves a configured model ID against `KNOWN_MODELS` (stripping a trailing `:latest` tag).
- * Unknown models return `spec: null`, empty prefixes, and `calibrated: false`.
+ * Unknown models inherit known family prefixes when recognized, with `calibrated: false`.
  */
 export function resolveModelSpec(modelId: string): ResolvedModel {
   const trimmed = modelId.trim();
@@ -106,12 +117,13 @@ export function resolveModelSpec(modelId: string): ResolvedModel {
       ? KNOWN_MODELS[normalized]!
       : null;
   if (spec === null) {
+    const family = familyPrefixesFor(normalized);
     return {
       spec: null,
       id: trimmed,
       dim: null,
-      queryPrefix: "",
-      docPrefix: "",
+      queryPrefix: family.queryPrefix,
+      docPrefix: family.docPrefix,
       calibrated: false,
       sureHigh: null,
       sureMid: null,
@@ -137,7 +149,7 @@ export function applyModelPrefix(resolved: Pick<ResolvedModel, "queryPrefix" | "
 
 /**
  * SM3: maps a meaning cosine score to `high | middling | low`.
- * Uncalibrated models cap strictly at `middling` (`low` below `0.25`).
+ * Uncalibrated models return `"low"` unconditionally (never fabricate a fixed cosine floor).
  */
 export function classifySure(
   score: number | null,
@@ -147,7 +159,6 @@ export function classifySure(
   if (model.calibrated && model.sureHigh !== null && model.sureMid !== null) {
     if (score >= model.sureHigh) return "high";
     if (score >= model.sureMid) return "middling";
-    return "low";
   }
-  return score >= UNCALIBRATED_MID_MIN ? "middling" : "low";
+  return "low";
 }

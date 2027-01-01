@@ -115,7 +115,7 @@ library and its cross-target build/signing are proven.
    flow can propose `queries:` lines automatically when saving or updating notes.)*
 2. **Scores must reach the caller**, or nearest neighbours look like confident answers. We map
    calibrated per-model scores to three `sure` steps (`high`, `middling`, `low`) and lead with a
-   plain warning when the best hit is `low`. Uncalibrated models cap at `middling` (`SM3`).
+   plain warning when the best hit is `low`. Unmeasured models self-calibrate from 24 public pairs at turn-on; when uncalibrated or unseparated, every meaning-only hit is `low` (`SM3`, exact name match stays lexical `high`).
 3. **At most two passages per document**, prefixed with the atom title and heading when embedded.
    Bullet lists of links make poor passages and are skipped during chunking; relations surface
    those links under `related` instead.
@@ -369,7 +369,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d5** | `links`, `backlinks` & `related` HTTP; `backlinks` & `related` MCP | Implemented |
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **Built**; **d7** (pressable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is designed, not built |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings UI pending owner approval) |
-| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Designed, not built — works with or without a model; future door open for agents/flows to propose `queries:` |
+| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Designed, not built — works with or without a model; future door open for agents/flows to propose `queries:` |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Designed, not built — only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |
 
 ## Open questions for the owner
