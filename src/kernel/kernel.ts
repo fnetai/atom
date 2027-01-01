@@ -140,6 +140,13 @@ import {
 } from "./format14";
 export * from "./format14";
 import { Marks } from "./mark";
+import {
+  extractFrontmatterTagsFromDocJson,
+  sameParsedTags,
+  type AtomTagRow,
+  type ParsedTag,
+  type TagSource,
+} from "./tags";
 import type { AgentRateBackend, EphemeralBackend, ProcessStateBackend } from "./operational";
 import { isPostgresUrl } from "./pg-url";
 import { PostgresKernel } from "./postgres";
@@ -538,6 +545,18 @@ export interface KernelReader {
   edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]>;
   /** GR4/GR5 (d5): index-only distinct `from_id` keyset page over `atom_edge_ix_to` for one `(toId, kind)`. */
   backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]>;
+  /** GR8 (Format 20): PK-ordered tags of one atom. */
+  tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>>;
+  /** GR8 (Format 20): batched PK-ordered tags of multiple atoms (chunked by 500). */
+  tagsOfAtoms(atomIds: readonly Id[]): Promise<AtomTagRow[]>;
+  /** GR8 (Format 20): index-only keyset scan over `atom_tag_ix_key` for one folded `tagKey`. */
+  tagAtomIdsPage(tagKey: string, afterAtomId: string, limit: number, afterSource?: string): Promise<Array<{ atom_id: Id; display: string; source: TagSource }>>;
+  /** GR8 (Format 20): index-only keyset scan over `atom_tag_ix_key` across tags (optional folded prefix). */
+  tagKeyPage(opts: { prefix?: string; afterKey: string; afterAtomId: string; afterSource?: string; limit: number }): Promise<AtomTagRow[]>;
+  /** GR8 (Format 20): names of `atom.file.markdown` and all subtypes inheriting its `fields` search path. */
+  markdownTypeNames(): Promise<string[]>;
+  /** GR8 (Format 20): bounded keyset page of atom IDs matching `types`, strictly after `afterId`. */
+  atomIdsByTypesPage(types: readonly string[], afterId: string, limit: number): Promise<Id[]>;
   /** GR1–GR3 (Format 18): batch reads `atom_link_pending` rows whose `from_id` is in `fromIds`. */
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]>;
   /** GR1–GR2 (Format 18): returns `"from_id\0key"` strings for pairs that currently exist in `atom_link_pending`. */
@@ -898,7 +917,7 @@ export const STATEMENTS = {
   grantsOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit ?3",
   // P13: the child of ?1 of the type ?2 that has ?3 others of that type before it, when there are so many.
   nthOfKind: "select name from atom where coalesce(parent_id, '') = ?1 and type = ?2 order by name limit 1 offset ?3",
-  nthOfType: "select 1 as one from atom indexed by atom_ix_type where type = ?1 limit 1 offset ?2",
+  nthOfType: "select 1 as one from atom indexed by atom_ix_type_id where type = ?1 limit 1 offset ?2",
   nextChildType: "select type from atom indexed by atom_ix_kind where coalesce(parent_id, '') = ?1 and type > ?2 order by type limit 1",
   // H20: the names of the children of ?1 after ?2, in their order, read from the index of names alone.
   names: "select name from atom indexed by atom_ix_sibling where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
@@ -1605,6 +1624,30 @@ export class SqliteKernel implements Kernel {
 
   backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
     return this.#readOp(undefined, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit));
+  }
+
+  tagsOfAtom(atomId: Id): Promise<Array<{ tag_key: string; display: string; source: TagSource }>> {
+    return this.#readOp(undefined, () => this.#tagsOfAtomSync(atomId));
+  }
+
+  tagsOfAtoms(atomIds: readonly Id[]): Promise<AtomTagRow[]> {
+    return this.#readOp(undefined, () => this.#tagsOfAtomsSync(atomIds));
+  }
+
+  tagAtomIdsPage(tagKey: string, afterAtomId: string, limit: number, afterSource?: string): Promise<Array<{ atom_id: Id; display: string; source: TagSource }>> {
+    return this.#readOp(undefined, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource));
+  }
+
+  tagKeyPage(opts: { prefix?: string; afterKey: string; afterAtomId: string; afterSource?: string; limit: number }): Promise<AtomTagRow[]> {
+    return this.#readOp(undefined, () => this.#tagKeyPageSync(opts));
+  }
+
+  markdownTypeNames(): Promise<string[]> {
+    return this.#readOp(undefined, () => this.#markdownTypeNamesSync());
+  }
+
+  atomIdsByTypesPage(types: readonly string[], afterId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, () => this.#atomIdsByTypesPageSync(types, afterId, limit));
   }
 
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
@@ -2341,6 +2384,9 @@ export class SqliteKernel implements Kernel {
     if (this.#indexed(row.path, urn)) {
       this.#index(ws, id, row.name);
       if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(ws, id);
+      if (row.doc.includes('"tags"') && this.#isMarkdownType(row.type)) {
+        this.#replaceFrontmatterTagsSync(id, extractFrontmatterTagsFromDocJson(row.doc));
+      }
     }
     if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
     this.#changed(ws, "created", row, maker);
@@ -2513,8 +2559,22 @@ export class SqliteKernel implements Kernel {
             `select id, path, type, urn from atom where path = ?1 or (path >= ?2 and path < ?3)`,
           )
           .all(row.path, under, over);
+        const tagCandidateIds: string[] = [];
         for (const s of subTypes) {
-          if (this.#indexed(s.path, s.urn) && this.#searchPathsOf(s.type).length > 0) this.#vecEnqueueSync(ws, s.id);
+          if (this.#indexed(s.path, s.urn)) {
+            if (this.#searchPathsOf(s.type).length > 0) this.#vecEnqueueSync(ws, s.id);
+            if (this.#isMarkdownType(s.type)) tagCandidateIds.push(s.id);
+          }
+        }
+        if (tagCandidateIds.length > 0) {
+          const readTagDocs = this.#db.prepare<{ id: string; doc: string }, [string]>(
+            `select id, doc from atom where id in (select value from json_each(?1)) and instr(doc, '"tags"') > 0`,
+          );
+          for (let i = 0; i < tagCandidateIds.length; i += 500) {
+            for (const r of readTagDocs.all(JSON.stringify(tagCandidateIds.slice(i, i + 500)))) {
+              this.#replaceFrontmatterTagsSync(r.id, extractFrontmatterTagsFromDocJson(r.doc));
+            }
+          }
         }
       }
     } else {
@@ -2535,6 +2595,13 @@ export class SqliteKernel implements Kernel {
       if (wasIndexed && !isIndexed) {
         const { lower: under, upper: over } = below(row.path);
         this.#vecDropSubtreeSync(row.path, under, over);
+        const goneIds = this.#db
+          .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
+          .all(row.path, under, over)
+          .map(r => r.id);
+        this.#deleteAllTagsSync(goneIds);
+      } else if (isIndexed && (!docUnchanged || typeChanged || !wasIndexed)) {
+        this.#syncTagsOnSaveSync(id, row.doc, row.type, updated.doc, updated.type, wasIndexed, isIndexed);
       }
     }
     if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(row.parent_id, updated.type, urn)) ws.typesTouched = true;
@@ -3490,6 +3557,7 @@ export class SqliteKernel implements Kernel {
       .run(idsJson);
     if (demoted.changes > 0) ws.linkPendingAdded = true;
     this.#db.query(`delete from atom_edge where to_id in (select value from json_each(?1))`).run(idsJson);
+    this.#deleteAllTagsSync(goneIds);
   }
 
   #edgesFromSync(fromIds: readonly Id[], kind?: EdgeKind): EdgeRow[] {
@@ -3575,6 +3643,193 @@ export class SqliteKernel implements Kernel {
       )
       .all(text(toId, "to_id"), kind, afterFromId, safeLimit);
     return rows.map(r => r.from_id);
+  }
+
+  // ---- GR8 (Format 20): tag sync and index-backed read helpers ----
+
+  #isMarkdownType(typeName: string): boolean {
+    if (typeName === "atom.file.markdown") return true;
+    return this.#searchPathsOf(typeName).some(p => p.kind === "fields");
+  }
+
+  #replaceFrontmatterTagsSync(atomId: Id, tags: readonly ParsedTag[]): void {
+    this.#db.query(`delete from atom_tag where atom_id = ?1 and source = 'frontmatter'`).run(atomId);
+    if (tags.length === 0) return;
+    const put = this.#db.prepare<unknown, [string, string, string]>(
+      `insert or replace into atom_tag (atom_id, tag_key, display, source) values (?1, ?2, ?3, 'frontmatter')`,
+    );
+    for (const tag of tags) put.run(atomId, tag.tag_key, tag.display);
+  }
+
+  #syncTagsOnSaveSync(
+    atomId: Id,
+    prevDoc: string,
+    prevType: string,
+    nextDoc: string,
+    nextType: string,
+    wasIndexed: boolean,
+    isIndexed: boolean,
+  ): void {
+    const prevMaybe = wasIndexed && prevDoc.includes('"tags"') && this.#isMarkdownType(prevType);
+    const nextMaybe = isIndexed && nextDoc.includes('"tags"') && this.#isMarkdownType(nextType);
+    if (!prevMaybe && !nextMaybe) return;
+    const prevTags = prevMaybe ? extractFrontmatterTagsFromDocJson(prevDoc) : [];
+    const nextTags = nextMaybe ? extractFrontmatterTagsFromDocJson(nextDoc) : [];
+    if (sameParsedTags(prevTags, nextTags)) return;
+    this.#replaceFrontmatterTagsSync(atomId, nextTags);
+  }
+
+  #deleteAllTagsSync(atomIds: readonly string[]): void {
+    if (atomIds.length === 0) return;
+    const del = this.#db.prepare<unknown, [string]>(`delete from atom_tag where atom_id in (select value from json_each(?1))`);
+    for (let i = 0; i < atomIds.length; i += 500) {
+      del.run(JSON.stringify(atomIds.slice(i, i + 500)));
+    }
+  }
+
+  #tagsOfAtomSync(atomId: Id): Array<{ tag_key: string; display: string; source: TagSource }> {
+    return this.#db
+      .query<{ tag_key: string; display: string; source: TagSource }, [string]>(
+        `select tag_key, display, source from atom_tag
+         where atom_id = ?1
+         order by tag_key asc, source asc`,
+      )
+      .all(text(atomId, "atom_id"));
+  }
+
+  #tagsOfAtomsSync(atomIds: readonly Id[]): AtomTagRow[] {
+    if (atomIds.length === 0) return [];
+    const unique: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of atomIds) {
+      const id = text(rawId, "id");
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    const stmt = this.#db.query<AtomTagRow, [string]>(
+      `select atom_id, tag_key, display, source from atom_tag
+       where atom_id in (select value from json_each(?1))
+       order by atom_id asc, tag_key asc, source asc`,
+    );
+    const out: AtomTagRow[] = [];
+    for (let i = 0; i < unique.length; i += 500) {
+      for (const row of stmt.all(JSON.stringify(unique.slice(i, i + 500)))) {
+        out.push(row);
+      }
+    }
+    return out;
+  }
+
+  #tagAtomIdsPageSync(tagKey: string, afterAtomId: string, limit: number, afterSource?: string): Array<{ atom_id: Id; display: string; source: TagSource }> {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const key = text(tagKey, "tag_key");
+    if (afterSource !== undefined && afterSource.length > 0) {
+      return this.#db
+        .query<{ atom_id: Id; display: string; source: TagSource }, [string, string, string, number]>(
+          `select atom_id, display, source from atom_tag
+           where tag_key = ?1 and (atom_id, source) > (?2, ?3)
+           order by atom_id asc, source asc
+           limit ?4`,
+        )
+        .all(key, afterAtomId, afterSource, safeLimit);
+    }
+    return this.#db
+      .query<{ atom_id: Id; display: string; source: TagSource }, [string, string, number]>(
+        `select atom_id, display, source from atom_tag
+         where tag_key = ?1 and atom_id > ?2
+         order by atom_id asc, source asc
+         limit ?3`,
+      )
+      .all(key, afterAtomId, safeLimit);
+  }
+
+  #tagKeyPageSync(opts: { prefix?: string; afterKey: string; afterAtomId: string; afterSource?: string; limit: number }): AtomTagRow[] {
+    if (opts.limit <= 0) return [];
+    const safeLimit = Math.floor(opts.limit);
+    const hasCursor = opts.afterKey.length > 0 || opts.afterAtomId.length > 0;
+    const hasSource = opts.afterSource !== undefined && opts.afterSource.length > 0;
+    if (opts.prefix !== undefined && opts.prefix.length > 0) {
+      const upper = `${opts.prefix}\u{10FFFF}`;
+      if (!hasCursor) {
+        return this.#db
+          .query<AtomTagRow, [string, string, number]>(
+            `select tag_key, atom_id, display, source from atom_tag
+             where tag_key >= ?1 and tag_key < ?2
+             order by tag_key asc, atom_id asc, source asc
+             limit ?3`,
+          )
+          .all(opts.prefix, upper, safeLimit);
+      }
+      if (hasSource) {
+        return this.#db
+          .query<AtomTagRow, [string, string, string, string, string, number]>(
+            `select tag_key, atom_id, display, source from atom_tag
+             where tag_key >= ?1 and tag_key < ?2 and (tag_key, atom_id, source) > (?3, ?4, ?5)
+             order by tag_key asc, atom_id asc, source asc
+             limit ?6`,
+          )
+          .all(opts.prefix, upper, opts.afterKey, opts.afterAtomId, opts.afterSource!, safeLimit);
+      }
+      return this.#db
+        .query<AtomTagRow, [string, string, string, string, number]>(
+          `select tag_key, atom_id, display, source from atom_tag
+           where tag_key >= ?1 and tag_key < ?2 and (tag_key, atom_id) > (?3, ?4)
+           order by tag_key asc, atom_id asc, source asc
+           limit ?5`,
+        )
+        .all(opts.prefix, upper, opts.afterKey, opts.afterAtomId, safeLimit);
+    }
+    if (!hasCursor) {
+      return this.#db
+        .query<AtomTagRow, [number]>(
+          `select tag_key, atom_id, display, source from atom_tag
+           order by tag_key asc, atom_id asc, source asc
+           limit ?1`,
+        )
+        .all(safeLimit);
+    }
+    if (hasSource) {
+      return this.#db
+        .query<AtomTagRow, [string, string, string, number]>(
+          `select tag_key, atom_id, display, source from atom_tag
+           where (tag_key, atom_id, source) > (?1, ?2, ?3)
+           order by tag_key asc, atom_id asc, source asc
+           limit ?4`,
+        )
+        .all(opts.afterKey, opts.afterAtomId, opts.afterSource!, safeLimit);
+    }
+    return this.#db
+      .query<AtomTagRow, [string, string, number]>(
+        `select tag_key, atom_id, display, source from atom_tag
+         where (tag_key, atom_id) > (?1, ?2)
+         order by tag_key asc, atom_id asc, source asc
+         limit ?3`,
+      )
+      .all(opts.afterKey, opts.afterAtomId, safeLimit);
+  }
+
+  #markdownTypeNamesSync(): string[] {
+    const out = new Set<string>(["atom.file.markdown"]);
+    for (const [typeName, paths] of this.#allTypeSearchPaths()) {
+      if (paths.some(p => p.kind === "fields")) out.add(typeName);
+    }
+    return [...out].sort();
+  }
+
+  #atomIdsByTypesPageSync(types: readonly string[], afterId: string, limit: number): Id[] {
+    if (limit <= 0 || types.length === 0) return [];
+    const safeLimit = Math.floor(limit);
+    const stmt = this.#db.query<{ id: Id }, [string, string, number]>(
+      `select id from atom where type = ?1 and id > ?2 order by id asc limit ?3`,
+    );
+    const ids = new Set<Id>();
+    for (const t of types) {
+      for (const row of stmt.all(t, afterId, safeLimit)) ids.add(row.id);
+    }
+    return [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, safeLimit);
   }
 
   #pendingLinksFromSync(fromIds: readonly Id[]): PendingLinkRow[] {
@@ -4209,6 +4464,9 @@ export class SqliteKernel implements Kernel {
       if (this.#indexed(row.path, row.urn)) {
         this.#index(ws, row.id, row.name);
         if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(ws, row.id);
+        if (row.doc.includes('"tags"') && this.#isMarkdownType(row.type)) {
+          this.#replaceFrontmatterTagsSync(row.id, extractFrontmatterTagsFromDocJson(row.doc));
+        }
       }
       if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
       if (a.id === input.rootId) rootRow = row;
@@ -6042,6 +6300,12 @@ export class SqliteKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
+      tagsOfAtom: atomId => this.#readOp(ctx, () => this.#tagsOfAtomSync(atomId)),
+      tagsOfAtoms: atomIds => this.#readOp(ctx, () => this.#tagsOfAtomsSync(atomIds)),
+      tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource)),
+      tagKeyPage: opts => this.#readOp(ctx, () => this.#tagKeyPageSync(opts)),
+      markdownTypeNames: () => this.#readOp(ctx, () => this.#markdownTypeNamesSync()),
+      atomIdsByTypesPage: (types, afterId, limit) => this.#readOp(ctx, () => this.#atomIdsByTypesPageSync(types, afterId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
       binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
@@ -6148,6 +6412,12 @@ export class SqliteKernel implements Kernel {
       atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
       edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
       backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
+      tagsOfAtom: atomId => this.#readOp(ctx, () => this.#tagsOfAtomSync(atomId)),
+      tagsOfAtoms: atomIds => this.#readOp(ctx, () => this.#tagsOfAtomsSync(atomIds)),
+      tagAtomIdsPage: (tagKey, afterAtomId, limit, afterSource) => this.#readOp(ctx, () => this.#tagAtomIdsPageSync(tagKey, afterAtomId, limit, afterSource)),
+      tagKeyPage: opts => this.#readOp(ctx, () => this.#tagKeyPageSync(opts)),
+      markdownTypeNames: () => this.#readOp(ctx, () => this.#markdownTypeNamesSync()),
+      atomIdsByTypesPage: (types, afterId, limit) => this.#readOp(ctx, () => this.#atomIdsByTypesPageSync(types, afterId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
       binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),

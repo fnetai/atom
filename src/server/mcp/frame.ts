@@ -306,6 +306,7 @@ export function frameKeyedListPayload(
   const sanitized = items.map(item => {
     const base = sanitizeStructured(item) as Record<string, unknown>;
     if (typeof item.name === "string") base.name = mcpShown(item.name);
+    if (typeof item.tag === "string") base.tag = mcpShown(item.tag);
     if (Array.isArray(item.names)) {
       base.names = item.names.map(n => (typeof n === "string" ? mcpShown(n) : n));
     }

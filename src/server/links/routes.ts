@@ -17,8 +17,14 @@ import {
   readBacklinks,
   readOutgoingLinks,
   readRelated,
+  readTagNotes,
+  readTags,
   RELATED_LIMIT_DEFAULT,
   RELATED_LIMIT_MAX,
+  TAG_NOTES_LIMIT_DEFAULT,
+  TAG_NOTES_LIMIT_MAX,
+  TAGS_LIMIT_DEFAULT,
+  TAGS_LIMIT_MAX,
 } from "./read";
 
 function parseLimit(raw: string | null, fallback: number, max: number): number {
@@ -99,6 +105,33 @@ export function linkRoutes(
         const beyond = parseBool(sp.get("beyond"), "beyond");
         const result = await kernel.reading(tx =>
           readRelated(tx, asker, id!, { excludeSignIn: asker.agent !== undefined, limit, beyond }),
+        );
+        agentReads?.record(asker);
+        return answer(result);
+      }),
+    },
+    "/api/v1/tags": {
+      GET: wrap(async (req, _params, asker) => {
+        const sp = parseAllowedQuery(new URL(req.url), ["prefix", "limit", "under"]);
+        const limit = parseLimit(sp.get("limit"), TAGS_LIMIT_DEFAULT, TAGS_LIMIT_MAX);
+        const prefix = sp.get("prefix") ?? undefined;
+        const under = sp.get("under") ?? undefined;
+        const result = await kernel.reading(tx =>
+          readTags(tx, asker, { excludeSignIn: asker.agent !== undefined, prefix, limit, under }),
+        );
+        agentReads?.record(asker);
+        return answer(result);
+      }),
+    },
+    "/api/v1/tags/notes": {
+      GET: wrap(async (req, _params, asker) => {
+        const sp = parseAllowedQuery(new URL(req.url), ["tag", "limit", "under"]);
+        const tag = sp.get("tag");
+        if (tag === null) throw new AtomError("input.invalid", "tag query parameter is required");
+        const limit = parseLimit(sp.get("limit"), TAG_NOTES_LIMIT_DEFAULT, TAG_NOTES_LIMIT_MAX);
+        const under = sp.get("under") ?? undefined;
+        const result = await kernel.reading(tx =>
+          readTagNotes(tx, asker, tag, { excludeSignIn: asker.agent !== undefined, limit, under }),
         );
         agentReads?.record(asker);
         return answer(result);

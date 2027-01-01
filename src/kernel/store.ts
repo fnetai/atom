@@ -10,9 +10,11 @@ import { SORTING } from "./fold";
 import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 import { sortKey } from "../shared/sort-key";
+import { extractFrontmatterTagsFromDocJson, markdownTypesFromTypeRows } from "./tags";
+import { SWEEP_TEXT_BYTES } from "./text";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 19;
+export const FORMAT = 20;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -381,6 +383,20 @@ export const STEPS: Record<number, string[]> = {
     // SM8b: newest-first queue claiming order.
     `create index vec_queue_ix_order on vec_queue (updated_at desc, atom_id)`,
   ],
+  20: [
+    // GR8 (Format 20): derived frontmatter/agent/suggested tag index (excluded from ST8 exports),
+    // plus partial unique indexes completing GR9 ('quote') and GR10 ('supersedes') in one format step.
+    `create table atom_tag (
+       atom_id text not null,
+       tag_key text not null check (length(cast(tag_key as blob)) > 0 and length(cast(tag_key as blob)) <= 64),
+       display text not null check (length(cast(display as blob)) > 0 and length(cast(display as blob)) <= 64),
+       source  text not null default 'frontmatter' check (source in ('frontmatter', 'agent', 'suggested')),
+       primary key (atom_id, tag_key, source)
+     ) without rowid, strict`,
+    `create index atom_tag_ix_key on atom_tag (tag_key, atom_id, source, display)`,
+    `create unique index atom_edge_ix_quote_one on atom_edge (from_id, anchor_key) where kind = 'quote'`,
+    `create unique index atom_edge_ix_supersedes_one on atom_edge (from_id, anchor_key) where kind = 'supersedes'`,
+  ],
 };
 
 /**
@@ -400,10 +416,10 @@ const DERIVED: Record<string, string> = {
   atom_ix_urn_one: `create unique index atom_ix_urn_one on atom (urn) where urn is not null`,
   // P3, P13: the children of one parent that are of one type, such as the grants to groups in a grant list.
   atom_ix_kind: `create index atom_ix_kind on atom (coalesce(parent_id, ''), type, name)`,
-  // T7, T10, T14: the atoms of one type, over the whole store.
-  atom_ix_type: `create index atom_ix_type on atom (type)`,
   // SR5: the atoms of one type in the order they were changed, oldest first, for sweeping the word table.
   atom_ix_type_at: `create index atom_ix_type_at on atom (type, updated_at, id)`,
+  // GR8 (ST3): index-only keyset scan by `(type, id)` for bounded visible-note counting in Related.
+  atom_ix_type_id: `create index atom_ix_type_id on atom (type, id)`,
   // SC9: the atom of a row of the full-text table, which keeps none of its own.
   atom_ix_name_row: `create index atom_ix_name_row on name_row (row, id)`,
   // SR5, SR7: the atom of a row of the word table, read newest row first.
@@ -417,7 +433,7 @@ const DERIVED: Record<string, string> = {
  * An index that is in neither list is left alone: it is of an Atom this one does not know,
  * which may have the store open.
  */
-const RETIRED = ["atom_ix_urn"];
+const RETIRED = ["atom_ix_urn", "atom_ix_type"];
 
 /**
  * ST16. What this Atom needs of a store that an earlier one wrote, before it brings it to
@@ -523,7 +539,97 @@ export function backfillSortKeysSqlite(db: Database, batchSize = 2_000): void {
   db.prepare("insert into store (name, value) values ('sorting', ?1) on conflict (name) do update set value = excluded.value").run(SORTING);
 }
 
-export const PLAN: Plan = { format: FORMAT, steps: STEPS, after: { 16: backfillSortKeysSqlite } };
+function unindexedFoldersFromStoreValue(raw: string | undefined): string[] {
+  if (raw === undefined || raw.length === 0) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === "string");
+  if (typeof parsed === "object" && parsed !== null && Array.isArray((parsed as { folders?: unknown }).folders)) {
+    return (parsed as { folders: unknown[] }).folders.filter((v): v is string => typeof v === "string");
+  }
+  return [];
+}
+
+/**
+ * GR8 (Format 20): populates `atom_tag` from existing indexed Markdown notes' `doc.fields.tags`
+ * in bounded per-type keyset batches (using `atom_ix_type_at`, filtering `doc` for `"tags"`, and
+ * capping loaded `doc` bytes per sub-batch at `SWEEP_TEXT_BYTES`) inside the upgrade transaction.
+ */
+export function backfillTagsSqlite(db: Database, batchSize = 200): void {
+  const typesRoot = db.prepare<{ id: string }, []>("select id from atom where urn = 'types'").get();
+  const typeRows = typesRoot
+    ? db
+        .prepare<{ name: string; doc: string }, [string]>(
+          "select name, doc from atom where parent_id = ?1 and type = 'atom.type'",
+        )
+        .all(typesRoot.id)
+    : [];
+  const markdownTypes = markdownTypesFromTypeRows(typeRows);
+  const nameIndexRow = db.prepare<{ value: string }, []>("select value from store where name = 'name_index'").get();
+  const folderUrns = unindexedFoldersFromStoreValue(nameIndexRow?.value);
+  const unindexedPaths: string[] = [];
+  if (folderUrns.length > 0) {
+    const byUrn = db.prepare<{ path: string }, [string]>("select path from atom where urn = ?1");
+    for (const urn of folderUrns) {
+      const row = byUrn.get(urn);
+      if (row) unindexedPaths.push(row.path);
+    }
+  }
+  const readMeta = db.prepare<
+    { id: string; path: string; updated_at: string; doc_bytes: number },
+    [string, string, string, number]
+  >(
+    `select id, path, updated_at, length(cast(doc as blob)) as doc_bytes
+     from atom
+     where type = ?1 and (updated_at, id) > (?2, ?3) and instr(doc, '"tags"') > 0
+     order by updated_at asc, id asc
+     limit ?4`,
+  );
+  const readDocs = db.prepare<{ id: string; doc: string }, [string]>(
+    "select id, doc from atom where id in (select value from json_each(?1))",
+  );
+  const write = db.prepare<unknown, [string, string, string]>(
+    "insert or replace into atom_tag (atom_id, tag_key, display, source) values (?1, ?2, ?3, 'frontmatter')",
+  );
+  const flushIds = (ids: string[]) => {
+    if (ids.length === 0) return;
+    for (const row of readDocs.all(JSON.stringify(ids))) {
+      for (const tag of extractFrontmatterTagsFromDocJson(row.doc)) {
+        write.run(row.id, tag.tag_key, tag.display);
+      }
+    }
+  };
+  for (const typeName of [...markdownTypes].sort()) {
+    let lastAt = "";
+    let lastId = "";
+    for (;;) {
+      const batch = readMeta.all(typeName, lastAt, lastId, batchSize);
+      if (batch.length === 0) break;
+      let chunkIds: string[] = [];
+      let chunkBytes = 0;
+      for (const row of batch) {
+        lastAt = row.updated_at;
+        lastId = row.id;
+        if (unindexedPaths.some(p => row.path === p || row.path.startsWith(`${p}/`))) continue;
+        if (chunkIds.length > 0 && chunkBytes + row.doc_bytes > SWEEP_TEXT_BYTES) {
+          flushIds(chunkIds);
+          chunkIds = [];
+          chunkBytes = 0;
+        }
+        chunkIds.push(row.id);
+        chunkBytes += row.doc_bytes;
+      }
+      flushIds(chunkIds);
+      if (batch.length < batchSize) break;
+    }
+  }
+}
+
+export const PLAN: Plan = { format: FORMAT, steps: STEPS, after: { 16: backfillSortKeysSqlite, 20: backfillTagsSqlite } };
 
 export interface StoreOptions {
   plan?: Plan;

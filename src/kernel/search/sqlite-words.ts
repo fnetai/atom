@@ -7,6 +7,7 @@ import { delKeysOfName, fold, FOLDING, nameIndexText, strip } from "../fold";
 import type { Place } from "../kernel";
 import { isAtOrUnder } from "../rules";
 import { nameIndexKeysOf } from "../search-rank";
+import { extractFrontmatterTags, type ParsedTag } from "../tags";
 import {
   extractText,
   fingerprintOfPaths,
@@ -368,6 +369,7 @@ export function rebuildSearchIndexesSqlite(host: SqliteWordsHost, folders: reado
   host.db.run("insert into atom_text (atom_text) values ('delete-all')");
   host.db.run("delete from atom_text_row");
   host.db.run("delete from type_search");
+  host.db.run("delete from atom_tag where source = 'frontmatter'");
 
   const pathsByType = allTypeSearchPathsSqlite(host);
   for (const [typeName, paths] of pathsByType) {
@@ -375,6 +377,9 @@ export function rebuildSearchIndexesSqlite(host: SqliteWordsHost, folders: reado
     if (fp !== "") host.q.typeSearchPut.run(typeName, fp);
   }
 
+  const tagPut = host.db.prepare<unknown, [string, string, string]>(
+    "insert or replace into atom_tag (atom_id, tag_key, display, source) values (?1, ?2, ?3, 'frontmatter')",
+  );
   const ws: SqliteWriteOps = { textOps: [], bodyOps: [] };
   // SR5: build the word table in oldest-first order so the last written stays the last changed.
   for (const row of host.db
@@ -385,11 +390,20 @@ export function rebuildSearchIndexesSqlite(host: SqliteWordsHost, folders: reado
     if (!isIndexedSqlite(host, row.path, row.urn)) continue;
     indexNameSqlite(host, ws, row.id, row.name);
     const paths = pathsByType.get(row.type);
+    const isMd = row.type === "atom.file.markdown" || Boolean(paths?.some(p => p.kind === "fields"));
+    let parsedDoc: JsonObject | null = null;
     if (paths && paths.length > 0) {
-      const body = strip(extractText(JSON.parse(row.doc) as JsonObject, paths));
+      parsedDoc = JSON.parse(row.doc) as JsonObject;
+      const body = strip(extractText(parsedDoc, paths));
       if (body.length > 0) {
         const put = host.q.atomTextPut.run(body) as { lastInsertRowid: number | bigint };
         host.q.atomTextRowPut.run(row.id, Number(put.lastInsertRowid));
+      }
+    }
+    if (isMd && row.doc.includes('"tags"')) {
+      const docForTags = parsedDoc ?? (JSON.parse(row.doc) as JsonObject);
+      for (const tag of extractFrontmatterTags(docForTags)) {
+        tagPut.run(row.id, tag.tag_key, tag.display);
       }
     }
   }
@@ -433,7 +447,8 @@ export async function sweepBatchSqlite(
         : prev;
     cursor.set(active);
 
-    const prepared: { id: string; revision: number; folded: string; updatedAt: number }[] = [];
+    const isMarkdownType = chosen.type === "atom.file.markdown" || chosen.paths.some(p => p.kind === "fields");
+    const prepared: { id: string; revision: number; folded: string; tags: ParsedTag[]; updatedAt: number }[] = [];
     let scanned = 0;
     let docBytes = 0;
     let textBytes = 0;
@@ -462,7 +477,9 @@ export async function sweepBatchSqlite(
         lastId = row.id;
         continue;
       }
-      const folded = chosen.paths.length > 0 ? strip(extractText(JSON.parse(row.doc) as JsonObject, chosen.paths)) : "";
+      const parsedDoc = chosen.paths.length > 0 ? (JSON.parse(row.doc) as JsonObject) : null;
+      const folded = parsedDoc !== null ? strip(extractText(parsedDoc, chosen.paths)) : "";
+      const tags = isMarkdownType && parsedDoc !== null ? extractFrontmatterTags(parsedDoc) : [];
       const textSize = Buffer.byteLength(folded, "utf8");
       if (scanned > 0 && textBytes + textSize > SWEEP_TEXT_BYTES) {
         reachedEnd = false;
@@ -472,7 +489,7 @@ export async function sweepBatchSqlite(
       textBytes += textSize;
       scanned++;
       const ms = Date.parse(row.updated_at);
-      prepared.push({ id: row.id, revision: row.revision, folded, updatedAt: Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0 });
+      prepared.push({ id: row.id, revision: row.revision, folded, tags, updatedAt: Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0 });
       lastAt = row.updated_at;
       lastId = row.id;
     }
@@ -480,6 +497,7 @@ export async function sweepBatchSqlite(
     return {
       type: chosen.type,
       fingerprint: chosen.fingerprint,
+      isMarkdownType,
       prepared,
       lastAt,
       lastId,
@@ -494,6 +512,10 @@ export async function sweepBatchSqlite(
   // Phase 2: short immediate write transaction applying only unchanged, still-indexed atoms.
   let swept = 0;
   await ops.writeOp(ws => {
+    const tagDel = host.db.prepare<unknown, [string]>("delete from atom_tag where atom_id = ?1 and source = 'frontmatter'");
+    const tagPut = host.db.prepare<unknown, [string, string, string]>(
+      "insert or replace into atom_tag (atom_id, tag_key, display, source) values (?1, ?2, ?3, 'frontmatter')",
+    );
     const accepted: { id: Id; updatedAt: number }[] = [];
     for (const item of plan.prepared) {
       const now = host.q.sweepCheck.get(item.id);
@@ -506,6 +528,10 @@ export async function sweepBatchSqlite(
       if (item.folded.length > 0) {
         const put = host.q.atomTextPut.run(item.folded) as { lastInsertRowid: number | bigint };
         host.q.atomTextRowPut.run(item.id, Number(put.lastInsertRowid));
+      }
+      tagDel.run(item.id);
+      if (plan.isMarkdownType) {
+        for (const tag of item.tags) tagPut.run(item.id, tag.tag_key, tag.display);
       }
       accepted.push({ id: item.id, updatedAt: item.updatedAt });
       swept++;
