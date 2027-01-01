@@ -751,6 +751,7 @@ interface PgWriteState {
   typesTouched: boolean;
   linkWakeKeys: string[];
   linkPendingAdded: boolean;
+  linkSweepNeeded: boolean;
   textOps: Id[];
   bodyOps: Id[];
   /** SM8b (Format 19): atom ids to enqueue into `vec_queue` at commit (only populated when `vecModelActive` is true). */
@@ -995,6 +996,7 @@ export class PostgresKernel implements Kernel {
   readonly #onTypeChange = new Set<() => void>();
   readonly #onLinkWake = new Set<(keys: readonly string[]) => void>();
   readonly #onLinkPending = new Set<() => void>();
+  readonly #onLinkSweepNeeded = new Set<() => void>();
 
   #closed = false;
   #closing = false;
@@ -1368,6 +1370,13 @@ export class PostgresKernel implements Kernel {
     };
   }
 
+  onLinkSweepNeeded(listener: () => void): () => void {
+    this.#onLinkSweepNeeded.add(listener);
+    return () => {
+      this.#onLinkSweepNeeded.delete(listener);
+    };
+  }
+
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T> {
     return this.#runTransaction(work, by, false, undefined);
   }
@@ -1674,6 +1683,10 @@ export class PostgresKernel implements Kernel {
 
   backfillTextAuthors(rows: readonly { id: Id; text_by: string; text_via: string | null }[]): Promise<void> {
     return this.#writeOp(undefined, pg => this.#backfillTextAuthorsPg(pg, rows));
+  }
+
+  markLinkSweepNeeded(): Promise<void> {
+    return this.#writeOp(undefined, (pg, ws) => this.#markLinkSweepNeededPg(pg, ws));
   }
 
   binIdsTaken(binId: Id): Promise<boolean> {
@@ -2301,6 +2314,7 @@ export class PostgresKernel implements Kernel {
         this.#onTypeChange.clear();
         this.#onLinkWake.clear();
         this.#onLinkPending.clear();
+        this.#onLinkSweepNeeded.clear();
         await this.#sql.close();
       } catch (error) {
         throw nameOf(error);
@@ -2411,6 +2425,7 @@ export class PostgresKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedLinkWakeLen = ws.linkWakeKeys.length;
     const savedLinkPendingAdded = ws.linkPendingAdded;
+    const savedLinkSweepNeeded = ws.linkSweepNeeded;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
@@ -2436,6 +2451,7 @@ export class PostgresKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.linkWakeKeys.length = savedLinkWakeLen;
       ws.linkPendingAdded = savedLinkPendingAdded;
+      ws.linkSweepNeeded = savedLinkSweepNeeded;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
@@ -2580,6 +2596,7 @@ export class PostgresKernel implements Kernel {
       let savedTypesTouched = false;
       let savedLinkWakeLen = 0;
       let savedLinkPendingAdded = false;
+      let savedLinkSweepNeeded = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
@@ -2600,6 +2617,7 @@ export class PostgresKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedLinkWakeLen = ws.linkWakeKeys.length;
         savedLinkPendingAdded = ws.linkPendingAdded;
+        savedLinkSweepNeeded = ws.linkSweepNeeded;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
@@ -2651,6 +2669,7 @@ export class PostgresKernel implements Kernel {
             ws.typesTouched = savedTypesTouched;
             ws.linkWakeKeys.length = savedLinkWakeLen;
             ws.linkPendingAdded = savedLinkPendingAdded;
+            ws.linkSweepNeeded = savedLinkSweepNeeded;
             ws.textOps.length = savedTextLen;
             ws.bodyOps.length = savedBodyLen;
             ws.vecOps.length = savedVecLen;
@@ -2682,6 +2701,7 @@ export class PostgresKernel implements Kernel {
       typesTouched: false,
       linkWakeKeys: [],
       linkPendingAdded: false,
+      linkSweepNeeded: false,
       textOps: [],
       bodyOps: [],
       vecOps: [],
@@ -2866,6 +2886,15 @@ export class PostgresKernel implements Kernel {
     }
     if (ws.linkPendingAdded && this.#onLinkPending.size > 0) {
       for (const listener of this.#onLinkPending) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.linkSweepNeeded && this.#onLinkSweepNeeded.size > 0) {
+      for (const listener of this.#onLinkSweepNeeded) {
         try {
           listener();
         } catch {
@@ -3058,6 +3087,7 @@ export class PostgresKernel implements Kernel {
       finishLinkWake: (key, afterFromId, done) => this.#writeOp(ctx, pg => this.#finishLinkWakePg(pg, key, afterFromId, done)),
       setLinkSweepState: patch => this.#writeOp(ctx, pg => this.#setLinkSweepStatePg(pg, patch)),
       backfillTextAuthors: rows => this.#writeOp(ctx, pg => this.#backfillTextAuthorsPg(pg, rows)),
+      markLinkSweepNeeded: () => this.#writeOp(ctx, (pg, ws) => this.#markLinkSweepNeededPg(pg, ws)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
@@ -5377,6 +5407,11 @@ export class PostgresKernel implements Kernel {
       WHERE a.id = t.id COLLATE "C"
         AND a.text_by IS NULL
     `;
+  }
+
+  async #markLinkSweepNeededPg(pg: TransactionSQL, ws: PgWriteState): Promise<void> {
+    await this.#setLinkSweepStatePg(pg, { parser: "", cursor: "" });
+    ws.linkSweepNeeded = true;
   }
 
   async #hasPendingLinksPg(pg: TransactionSQL): Promise<boolean> {

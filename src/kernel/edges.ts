@@ -76,14 +76,14 @@ export function parseLinkDailyAt(raw: string | null | undefined): number | null 
   return n;
 }
 
-/** GR2 (d4): encodes/decodes `store['link_daily_cursor']` (`from_id\0key`, empty string when idle). */
+/** GR2 (d4): encodes/decodes `store['link_daily_cursor']` (`from_id/key`, empty string when idle; atom IDs never hold `/`). */
 export function encodeDailyCursor(fromId: string, key: string): string {
-  return fromId.length === 0 && key.length === 0 ? "" : `${fromId}\0${key}`;
+  return fromId.length === 0 && key.length === 0 ? "" : `${fromId}/${key}`;
 }
 
 export function decodeDailyCursor(raw: string | null | undefined): { from: string; key: string } {
   if (raw === null || raw === undefined || raw.length === 0) return { from: "", key: "" };
-  const sep = raw.indexOf("\0");
+  const sep = raw.indexOf("/");
   if (sep < 0) return { from: "", key: "" };
   return { from: raw.slice(0, sep), key: raw.slice(sep + 1) };
 }

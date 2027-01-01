@@ -123,6 +123,7 @@ export async function loadSeedFresh(kernel: KernelWriter, seed: Snapshot, log: L
         updated++;
       }
 
+      if (created + updated > 0) await tx.markLinkSweepNeeded();
       await tx.setSeedRevision(target);
       return { created, updated };
     });
@@ -542,6 +543,7 @@ export async function upgradeSeed(kernel: KernelWriter, seed: Snapshot, log: Log
         }
       }
 
+      if (made + putBack + givenKeys > 0) await tx.markLinkSweepNeeded();
       // SU5 (g): advance seed_revision to N inside the same transaction.
       await tx.setSeedRevision(N);
 

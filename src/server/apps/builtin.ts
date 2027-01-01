@@ -530,6 +530,7 @@ export async function syncBuiltinApps(
         warnNoAuthRead = true;
       }
 
+      if (synced > 0) await tx.markLinkSweepNeeded();
       return { synced, retired, purged, skippedSquatted: false };
     });
   });

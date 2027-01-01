@@ -36,6 +36,48 @@ const AGENT_TYPE = "atom.agent";
 const AGENT_FOLDER_TYPE = "agent.owner";
 const utf8 = new TextEncoder();
 
+const TRANSIENT_CONN_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "57P01",
+  "57P02",
+  "57P03",
+  "08000",
+  "08001",
+  "08003",
+  "08004",
+  "08006",
+  "08007",
+  "08P01",
+]);
+
+/** GR2–GR3 (d4): true when an error indicates a dropped/unreachable DB connection (never skip a note on it). */
+export function isTransientConnectionError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown; cause?: unknown };
+  if (typeof e.code === "string" && TRANSIENT_CONN_CODES.has(e.code)) return true;
+  if (error instanceof AtomError && error.code === "store.busy") return true;
+  if (typeof e.message === "string") {
+    const m = e.message.toLowerCase();
+    if (
+      m.includes("connection closed") ||
+      m.includes("connection terminated") ||
+      m.includes("connection refused") ||
+      m.includes("connection reset") ||
+      m.includes("econnreset") ||
+      m.includes("econnrefused") ||
+      m.includes("broken pipe")
+    ) {
+      return true;
+    }
+  }
+  if (e.cause !== undefined && e.cause !== error) return isTransientConnectionError(e.cause);
+  return false;
+}
+
 export interface LiveAuthorSet {
   /** Users that exist as live `atom.user` rows under `users` (even if `doc.off === true`). */
   existingUsers: Set<Id>;

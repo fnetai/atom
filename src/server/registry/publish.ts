@@ -106,6 +106,7 @@ async function published(kernel: KernelWriter, archives: Archives, asker: Asker,
   const scope = at.scope ?? (await newScope(kernel, asker, place.registry, said.scope));
   const entry = at.entry ?? (await kernel.create({ parent_id: scope.id, doc: { name: said.name, type: kind } }, askedBy(asker)));
   const made = await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
+  await kernel.markLinkSweepNeeded();
   // G21: the version names its archives from now on.
   for (const held of Object.values(files)) await hold(kernel, held.digest);
   onCreated?.(entry.id, made.name);

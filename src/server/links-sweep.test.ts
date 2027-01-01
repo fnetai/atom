@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshotOf } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
-import { FAILED_KEYS_MAX, LINK_DAILY_INTERVAL_MS, LINK_PARSER_FINGERPRINT } from "../kernel/edges";
+import { encodeDailyCursor, FAILED_KEYS_MAX, LINK_DAILY_INTERVAL_MS, LINK_PARSER_FINGERPRINT } from "../kernel/edges";
 import { Kernel } from "../kernel/kernel";
 import { parsePostgresUrl } from "../kernel/pg-url";
 import { SECRET_FOLDERS } from "./atoms";
@@ -464,6 +464,145 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
     }
   });
 
+  test("T1–T5 regressions: bad-note isolation (sweep+daily), away author queued pending, markLinkSweepNeeded, slash cursor, single doc_bytes charge, and not_due failedKeys clear", async () => {
+    const rig = await openRig("sqlite");
+    try {
+      const { kernel } = rig;
+      const alice = recordAsker({ user: rig.aliceId, how: "session" });
+
+      // T4: daily cursor never contains U+0000.
+      const enc = encodeDailyCursor("abc123", "plan/sub");
+      expect(enc.includes("\0")).toBe(false);
+      expect(enc).toBe("abc123/plan/sub");
+
+      // T1 (sweep): one failing atom is isolated and logged by ID only; remaining atoms complete.
+      const t = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "IsoPlan", type: "atom", text: "" } }, rig.aliceId);
+      const isoIds: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        isoIds.push((await kernel.create({ parent_id: rig.sharedDir, doc: { name: `Iso${i}`, type: "atom", text: "[[IsoPlan]]" } }, rig.aliceId)).id);
+      }
+      const badId = [...isoIds].sort()[20]!;
+      const logged: unknown[] = [];
+      const wrap = new Proxy(kernel, {
+        get(o: any, p) {
+          if (p === "transaction") {
+            return (w: any, b: any) =>
+              o.transaction(
+                (tx: any) =>
+                  w(
+                    new Proxy(tx, {
+                      get(t2: any, q) {
+                        if (q === "applyBulkEdgeOps") {
+                          return (ops: any) => {
+                            if (ops.insertEdges?.some((e: any) => e.from_id === badId)) throw new Error("boom");
+                            return t2.applyBulkEdgeOps(ops);
+                          };
+                        }
+                        const v = t2[q];
+                        return typeof v === "function" ? v.bind(t2) : v;
+                      },
+                    }),
+                  ),
+                b,
+              );
+          }
+          const v = o[p];
+          return typeof v === "function" ? v.bind(o) : v;
+        },
+      });
+      const sweeper = openLinkSweeper(wrap as Kernel, { info() {}, error: (_m, meta) => logged.push(meta) }, { atomLimit: 25 });
+      try {
+        await sweeper.drain();
+      } finally {
+        await sweeper.stop();
+      }
+      expect((await kernel.edgesFrom(isoIds, "link")).length).toBe(59);
+      expect(await isLinkSweepCatchingUp(kernel)).toBe(false);
+      expect(logged).toEqual([{ id: badId }]);
+      expect(t.id).toBeTruthy();
+
+      // T2: disabled user's note keeps unresolved keys pending during sweep and links once re-enabled.
+      const awayNote = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "AwayBob", type: "atom", text: "[[IsoPlan]]" } }, rig.bobId);
+      const bob = (await kernel.get(rig.bobId))!;
+      await kernel.update(bob.id, { doc: { ...bob.doc, off: true } }, rig.rootUser);
+      await kernel.markLinkSweepNeeded();
+      while (await runLinkSweepSlice(kernel, { atomLimit: 50 })) {}
+      expect(await kernel.edgesFrom([awayNote.id], "link")).toEqual([]);
+      expect((await kernel.pendingLinksFrom([awayNote.id])).map(p => p.key)).toEqual(["isoplan"]);
+      const b2 = (await kernel.get(rig.bobId))!;
+      const bobDoc = { ...b2.doc };
+      delete bobDoc.off;
+      await kernel.update(bob.id, { doc: bobDoc }, rig.rootUser);
+      const waker = openLinkWaker(kernel, silentLog);
+      try {
+        await runLinkDailySlice(kernel, waker, { now: () => 1_760_000_000_000 });
+        expect((await kernel.edgesFrom([awayNote.id], "link")).map(e => e.to_id)).toEqual([t.id]);
+      } finally {
+        await waker.stop();
+      }
+
+      // T3: markLinkSweepNeeded resets sweep state and notifies listeners post-commit.
+      let sweepNotified = 0;
+      const off = kernel.onLinkSweepNeeded(() => {
+        sweepNotified++;
+      });
+      try {
+        const late = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "LatePkg", type: "atom", text: "[[IsoPlan]]" } }, rig.aliceId);
+        await kernel.markLinkSweepNeeded();
+        expect(sweepNotified).toBe(1);
+        expect(await isLinkSweepCatchingUp(kernel)).toBe(true);
+        while (await runLinkSweepSlice(kernel, { atomLimit: 100 })) {}
+        expect((await kernel.edgesFrom([late.id], "link")).map(e => e.to_id)).toEqual([t.id]);
+      } finally {
+        off();
+      }
+
+      // T5: 400 KiB note with 300 waiting path links counts doc_bytes once per slice (15 slices, not 300).
+      const bigPaths = Array.from({ length: 300 }, (_, i) => `[[x/p${i}]]`).join(" ");
+      await createAtom(kernel, alice, gateway, {
+        parent_id: rig.sharedDir,
+        doc: { name: "BigPaths", type: "atom", text: `${bigPaths} ${"word ".repeat(80_000)}` },
+      });
+      const w2 = openLinkWaker(kernel, silentLog);
+      try {
+        let slices = 0;
+        for (;;) {
+          const r = await runLinkDailySlice(kernel, w2, { now: () => 1_770_000_000_000 });
+          slices++;
+          if (r.status !== "slice" || slices > 100) break;
+        }
+        expect(slices).toBeLessThan(40);
+      } finally {
+        await w2.stop();
+      }
+
+      // Small: not_due daily check still clears this instance's own failedKeys once when the daily timer fires.
+      let cleared = 0;
+      let kicked = 0;
+      const stubWaker = {
+        kick: () => {
+          kicked++;
+        },
+        clearFailedKeys: () => {
+          cleared++;
+        },
+        drain: async () => {},
+        stop: async () => {},
+      };
+      const daily = openLinkDaily(kernel, stubWaker, silentLog, { intervalMs: LINK_DAILY_INTERVAL_MS, now: () => 1_770_000_001_000 });
+      try {
+        daily.kick();
+        await daily.drain();
+        expect(cleared).toBe(1);
+        expect(kicked).toBe(1);
+      } finally {
+        await daily.stop();
+      }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
   (PG_URL ? test : test.skip)("SQLite and PostgreSQL d4 parity (sweep, backfill, daily round, partial index)", async () => {
     const sq = await openRig("sqlite");
     const pg = await openRig("postgres");
@@ -480,8 +619,24 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
         expect(await isLinkSweepCatchingUp(rig.kernel)).toBe(false);
         const waker = openLinkWaker(rig.kernel, silentLog);
         try {
-          const daily = await runLinkDailySlice(rig.kernel, waker, { now: () => 1_700_000_000_000 });
-          expect(daily.skippedUnmatched).toBeGreaterThanOrEqual(1);
+          // Force a multi-slice daily round (keyBatchLimit = 1) so PostgreSQL persists `link_daily_cursor` (`from_id/key`, no NUL).
+          await rig.kernel.applyBulkEdgeOps({
+            insertPending: [
+              { from_id: n1.id, key: "nosuch_a" },
+              { from_id: n1.id, key: "nosuch_b" },
+              { from_id: n1.id, key: "nosuch_c" },
+            ],
+          });
+          let slices = 0;
+          let skipped = 0;
+          for (;;) {
+            const daily = await runLinkDailySlice(rig.kernel, waker, { keyBatchLimit: 1, now: () => 1_700_000_000_000 });
+            slices++;
+            skipped += daily.skippedUnmatched;
+            if (daily.status !== "slice") break;
+          }
+          expect(slices).toBeGreaterThanOrEqual(2);
+          expect(skipped).toBeGreaterThanOrEqual(3);
         } finally {
           await waker.stop();
         }

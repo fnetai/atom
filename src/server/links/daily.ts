@@ -20,10 +20,11 @@ import { extractLinks, type ParsedLink } from "../../kernel/links";
 import type { Log } from "../serve";
 import { resolveNameLinksBatch, type NameLinkEntry } from "./resolve-names";
 import { resolvePathLinks } from "./resolve-paths";
-import { canWriteLinksForAtom, EDGE_CAP_PER_KIND, isEligiblePlace, loadEligibility, loadLiveAuthors, type LinkBudget } from "./shared";
+import { canWriteLinksForAtom, EDGE_CAP_PER_KIND, isEligiblePlace, isTransientConnectionError, loadEligibility, loadLiveAuthors, type LinkBudget } from "./shared";
 import type { LinkWaker } from "./wake";
 
 const BUSY_WAIT_MS = 50;
+const CONN_RETRY_MAX_MS = 5_000;
 
 function isPathLikeKey(key: string): boolean {
   return key.includes("/") || key === "." || key === "..";
@@ -62,6 +63,8 @@ export async function runLinkDailySlice(
     pathBudget?: number;
     maxTextBytes?: number;
     intervalMs?: number;
+    onlyRow?: { from_id: Id; key: string; doc_bytes: number };
+    onSelected?: (info: { rows: readonly { from_id: Id; key: string; doc_bytes: number }[]; nextCursor: string; done: boolean }) => void;
     now?: () => number;
     tryNow?: boolean;
   } = {},
@@ -82,99 +85,119 @@ export async function runLinkDailySlice(
     let cursorKey = state.dailyCursorKey;
     const midRound = cursorFrom !== "" || cursorKey !== "";
 
-    if (!midRound) {
-      if (state.dailyAt !== null && nowMs >= state.dailyAt && nowMs - state.dailyAt < intervalMs) {
-        return {
-          status: "not_due" as const,
-          nextInMs: intervalMs - (nowMs - state.dailyAt),
-          scanned: 0,
-          skippedUnmatched: 0,
-          examined: 0,
-          resolved: 0,
-          dropped: 0,
-          elapsedMs: performance.now() - t0,
-        };
-      }
-      if (!(await tx.hasPendingLinks())) {
-        return {
-          status: "empty" as const,
-          scanned: 0,
-          skippedUnmatched: 0,
-          examined: 0,
-          resolved: 0,
-          dropped: 0,
-          elapsedMs: performance.now() - t0,
-        };
-      }
-      // Stamp `link_daily_at` inside `STORE_WRITE_LOCK` so only one replica starts today's round.
-      await tx.setLinkSweepState({ dailyAt: nowMs, dailyCursor: "" });
-      startedRound = true;
-      cursorFrom = "";
-      cursorKey = "";
-    }
-
-    const rawPage = await tx.pendingLinksPage(cursorFrom, cursorKey, keyBatchLimit);
-    if (rawPage.length === 0) {
-      await tx.setLinkSweepState({ dailyCursor: "" });
-      return {
-        status: "done" as const,
-        scanned: 0,
-        skippedUnmatched: 0,
-        examined: 0,
-        resolved: 0,
-        dropped: 0,
-        elapsedMs: performance.now() - t0,
-      };
-    }
-
-    // One set statement pre-filters all non-path keys against `name_key` before reading ANY note text.
-    const nameKeys = new Set<string>();
-    for (const row of rawPage) {
-      if (!isPathLikeKey(row.key)) nameKeys.add(row.key);
-    }
-    const existingKeys = nameKeys.size > 0 ? await tx.existingFoldedNameKeys([...nameKeys]) : new Set<string>();
-
-    const selectedNames: { from_id: Id; key: string; doc_bytes: number }[] = [];
-    const selectedPaths: { from_id: Id; key: string; doc_bytes: number }[] = [];
     let skippedUnmatched = 0;
     let scanned = 0;
-    let docBytesUsed = 0;
     let lastFrom = cursorFrom;
     let lastKey = cursorKey;
-    let stoppedEarly = false;
+    let done = false;
+    const selectedNames: { from_id: Id; key: string; doc_bytes: number }[] = [];
+    const selectedPaths: { from_id: Id; key: string; doc_bytes: number }[] = [];
 
-    for (const row of rawPage) {
-      const pathLike = isPathLikeKey(row.key);
-      if (!pathLike && !existingKeys.has(row.key)) {
-        skippedUnmatched++;
-        scanned++;
-        lastFrom = row.from_id;
-        lastKey = row.key;
-        continue;
+    if (opts.onlyRow !== undefined) {
+      if (isPathLikeKey(opts.onlyRow.key)) selectedPaths.push(opts.onlyRow);
+      else selectedNames.push(opts.onlyRow);
+      scanned = 1;
+      lastFrom = opts.onlyRow.from_id;
+      lastKey = opts.onlyRow.key;
+    } else {
+      if (!midRound) {
+        if (state.dailyAt !== null && nowMs >= state.dailyAt && nowMs - state.dailyAt < intervalMs) {
+          return {
+            status: "not_due" as const,
+            nextInMs: intervalMs - (nowMs - state.dailyAt),
+            scanned: 0,
+            skippedUnmatched: 0,
+            examined: 0,
+            resolved: 0,
+            dropped: 0,
+            elapsedMs: performance.now() - t0,
+          };
+        }
+        if (!(await tx.hasPendingLinks())) {
+          return {
+            status: "empty" as const,
+            scanned: 0,
+            skippedUnmatched: 0,
+            examined: 0,
+            resolved: 0,
+            dropped: 0,
+            elapsedMs: performance.now() - t0,
+          };
+        }
+        // Stamp `link_daily_at` inside `STORE_WRITE_LOCK` so only one replica starts today's round.
+        await tx.setLinkSweepState({ dailyAt: nowMs, dailyCursor: "" });
+        startedRound = true;
+        cursorFrom = "";
+        cursorKey = "";
       }
-      const totalSelected = selectedNames.length + selectedPaths.length;
-      if (pathLike) {
-        if (selectedPaths.length >= pathBudget) {
+
+      const rawPage = await tx.pendingLinksPage(cursorFrom, cursorKey, keyBatchLimit);
+      if (rawPage.length === 0) {
+        await tx.setLinkSweepState({ dailyCursor: "" });
+        return {
+          status: "done" as const,
+          scanned: 0,
+          skippedUnmatched: 0,
+          examined: 0,
+          resolved: 0,
+          dropped: 0,
+          elapsedMs: performance.now() - t0,
+        };
+      }
+
+      // One set statement pre-filters all non-path keys against `name_key` before reading ANY note text.
+      const nameKeys = new Set<string>();
+      for (const row of rawPage) {
+        if (!isPathLikeKey(row.key)) nameKeys.add(row.key);
+      }
+      const existingKeys = nameKeys.size > 0 ? await tx.existingFoldedNameKeys([...nameKeys]) : new Set<string>();
+
+      // T5: charge each note's `doc_bytes` ONCE per slice so a large note with many pending links isn't split 1-per-slice.
+      const seenDocIds = new Set<Id>();
+      let docBytesUsed = 0;
+      let stoppedEarly = false;
+
+      for (const row of rawPage) {
+        const pathLike = isPathLikeKey(row.key);
+        if (!pathLike && !existingKeys.has(row.key)) {
+          skippedUnmatched++;
+          scanned++;
+          lastFrom = row.from_id;
+          lastKey = row.key;
+          continue;
+        }
+        const totalSelected = selectedNames.length + selectedPaths.length;
+        if (pathLike) {
+          if (selectedPaths.length >= pathBudget) {
+            stoppedEarly = true;
+            break;
+          }
+        } else if (selectedNames.length >= nameSliceLimit) {
           stoppedEarly = true;
           break;
         }
-      } else if (selectedNames.length >= nameSliceLimit) {
-        stoppedEarly = true;
-        break;
+        const rowBytes = seenDocIds.has(row.from_id) ? 0 : row.doc_bytes;
+        if (totalSelected > 0 && rowBytes > 0 && docBytesUsed + rowBytes > maxTextBytes) {
+          stoppedEarly = true;
+          break;
+        }
+        seenDocIds.add(row.from_id);
+        docBytesUsed += rowBytes;
+        scanned++;
+        lastFrom = row.from_id;
+        lastKey = row.key;
+        if (pathLike) selectedPaths.push(row);
+        else selectedNames.push(row);
       }
-      if (totalSelected > 0 && docBytesUsed + row.doc_bytes > maxTextBytes) {
-        stoppedEarly = true;
-        break;
-      }
-      docBytesUsed += row.doc_bytes;
-      scanned++;
-      lastFrom = row.from_id;
-      lastKey = row.key;
-      if (pathLike) selectedPaths.push(row);
-      else selectedNames.push(row);
+
+      done = !stoppedEarly && rawPage.length < keyBatchLimit;
+      opts.onSelected?.({
+        rows: [...selectedNames, ...selectedPaths],
+        nextCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey),
+        done,
+      });
     }
 
-    const done = !stoppedEarly && rawPage.length < keyBatchLimit;
     const allSelected = [...selectedNames, ...selectedPaths];
     const deletePending: { from_id: Id; key: string }[] = [];
     const insertEdges: { from_id: Id; kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
@@ -331,7 +354,9 @@ export async function runLinkDailySlice(
 
     const dropped = deletePending.length - insertEdges.length;
     await tx.applyBulkEdgeOps({ insertEdges, deletePending });
-    await tx.setLinkSweepState({ dailyCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey) });
+    if (opts.onlyRow === undefined) {
+      await tx.setLinkSweepState({ dailyCursor: done ? "" : encodeDailyCursor(lastFrom, lastKey) });
+    }
 
     return {
       status: done ? ("done" as const) : ("slice" as const),
@@ -407,8 +432,26 @@ export function openLinkDaily(
 
   const run = async (): Promise<void> => {
     running = true;
+    let clearedThisCall = false;
+    let connBackoffMs = BUSY_WAIT_MS;
+    const restPause = (ms: number): Promise<void> =>
+      new Promise<void>(resolve => {
+        if (stopped) return resolve();
+        wakePause = () => {
+          wakePause = null;
+          resolve();
+        };
+        timer = setTimeout(() => {
+          timer = null;
+          const done = wakePause;
+          wakePause = null;
+          done?.();
+        }, ms);
+        timer.unref();
+      });
     try {
       while (!stopped) {
+        let selectedInfo: { rows: readonly { from_id: Id; key: string; doc_bytes: number }[]; nextCursor: string; done: boolean } | null = null;
         let res: LinkDailySliceResult;
         try {
           res = await runLinkDailySlice(kernel, linkWaker, {
@@ -417,17 +460,87 @@ export function openLinkDaily(
             pathBudget: opts.pathBudget,
             maxTextBytes: opts.maxTextBytes,
             intervalMs,
+            onSelected: info => {
+              selectedInfo = info;
+            },
             now,
           });
+          connBackoffMs = BUSY_WAIT_MS;
         } catch (error) {
           if (error instanceof AtomError && error.code === "store.closed") break;
           if (error instanceof AtomError && error.code === "store.busy") {
-            armTimer(BUSY_WAIT_MS);
+            await restPause(BUSY_WAIT_MS);
+            continue;
+          }
+          if (isTransientConnectionError(error)) {
+            await restPause(connBackoffMs);
+            connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+            continue;
+          }
+          const info = selectedInfo as { rows: readonly { from_id: Id; key: string; doc_bytes: number }[]; nextCursor: string; done: boolean } | null;
+          if (info === null || info.rows.length === 0) {
+            log.error("link daily round failed", error);
+            armTimer(intervalMs);
             break;
           }
-          log.error("link daily round failed", error);
-          armTimer(intervalMs);
-          break;
+          // T1: isolate failing row one at a time, log only `from_id` (never key/target per GR1), and step past it.
+          let retryableAbort = false;
+          for (const row of info.rows) {
+            if (stopped) return;
+            try {
+              await runLinkDailySlice(kernel, linkWaker, {
+                keyBatchLimit: 1,
+                nameSliceLimit: 1,
+                pathBudget: 1,
+                maxTextBytes: opts.maxTextBytes,
+                intervalMs,
+                onlyRow: row,
+                now,
+              });
+            } catch (singleErr) {
+              if (singleErr instanceof AtomError && singleErr.code === "store.closed") return;
+              if (singleErr instanceof AtomError && singleErr.code === "store.busy" || isTransientConnectionError(singleErr)) {
+                retryableAbort = true;
+                await restPause(connBackoffMs);
+                connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+                break;
+              }
+              log.error("link daily skipped row", { from_id: row.from_id });
+            }
+          }
+          if (retryableAbort) continue;
+          try {
+            await kernel.setLinkSweepState({ dailyCursor: info.nextCursor });
+          } catch (cursorErr) {
+            if (cursorErr instanceof AtomError && cursorErr.code === "store.closed") break;
+            if (isTransientConnectionError(cursorErr)) {
+              await restPause(connBackoffMs);
+              connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+              continue;
+            }
+            log.error("link daily cursor advance failed", cursorErr);
+            break;
+          }
+          if (info.done) {
+            let hasMore = false;
+            try {
+              hasMore = await kernel.hasPendingLinks();
+            } catch {
+              hasMore = false;
+            }
+            if (hasMore) armTimer(intervalMs);
+            else clearTimer();
+            break;
+          }
+          await restPause(0);
+          continue;
+        }
+
+        // Each instance clears its own failedKeys when its daily timer fires, including when another replica already started the round (`not_due`).
+        if (!clearedThisCall && (res.status === "not_due" || res.status === "slice" || res.status === "done")) {
+          clearedThisCall = true;
+          linkWaker.clearFailedKeys();
+          linkWaker.kick();
         }
 
         if (res.status === "empty") {
@@ -452,20 +565,7 @@ export function openLinkDaily(
           break;
         }
         const restMs = Math.min(50, Math.max(0, Math.ceil(res.elapsedMs)));
-        await new Promise<void>(resolve => {
-          if (stopped) return resolve();
-          wakePause = () => {
-            wakePause = null;
-            resolve();
-          };
-          timer = setTimeout(() => {
-            timer = null;
-            const done = wakePause;
-            wakePause = null;
-            done?.();
-          }, restMs);
-          timer.unref();
-        });
+        await restPause(restMs);
       }
     } finally {
       running = false;

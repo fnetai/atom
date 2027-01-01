@@ -23,12 +23,14 @@ import {
   canWriteLinksForAtom,
   EDGE_CAP_PER_KIND,
   isEligiblePlace,
+  isTransientConnectionError,
   loadEligibility,
   loadLiveAuthors,
   type LinkBudget,
 } from "./shared";
 
 const BUSY_WAIT_MS = 50;
+const CONN_RETRY_MAX_MS = 5_000;
 
 export interface LinkSweepSliceResult {
   examined: number;
@@ -65,6 +67,8 @@ export async function runLinkSweepSlice(
     maxDocBytes?: number;
     maxLinks?: number;
     parserFingerprint?: string;
+    onlyId?: Id;
+    onBatch?: (info: { ids: readonly Id[]; hasMore: boolean; sweepingMark: string }) => void;
     now?: () => number;
     tryNow?: boolean;
   } = {},
@@ -78,30 +82,39 @@ export async function runLinkSweepSlice(
 
   const runTx = opts.tryNow ? kernel.tryTransaction.bind(kernel) : kernel.transaction.bind(kernel);
   return await runTx(async tx => {
-    const state = await tx.linkSweepState();
-    if (state.parser === fingerprint && state.cursor === "") return null;
-
     const sweepingMark = `sweeping:${fingerprint}`;
-    const resumingSame = state.parser === sweepingMark;
-    // When starting a sweep due to missing/changed parser fingerprint, reset cursor cleanly;
-    // when resuming the same unfinished sweep pass, continue strictly after `state.cursor`.
-    const afterId = resumingSame ? state.cursor : "";
-    const rawRows = await tx.atomsForLinkSweep(afterId, atomLimit + 1);
-    if (rawRows.length === 0) {
-      await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
-      return { examined: 0, backfilled: 0, resolved: 0, pending: 0, done: true, elapsedMs: performance.now() - t0 };
-    }
+    let batchIds: Id[];
+    let hasMore = false;
+    let nextCursor = "";
 
-    const batchIds: Id[] = [];
-    let docBytesUsed = 0;
-    for (const row of rawRows) {
-      if (batchIds.length >= atomLimit) break;
-      if (batchIds.length > 0 && docBytesUsed + row.doc_bytes > maxDocBytes) break;
-      batchIds.push(row.id);
-      docBytesUsed += row.doc_bytes;
+    if (opts.onlyId !== undefined) {
+      batchIds = [opts.onlyId];
+    } else {
+      const state = await tx.linkSweepState();
+      if (state.parser === fingerprint && state.cursor === "") return null;
+
+      const resumingSame = state.parser === sweepingMark;
+      // When starting a sweep due to missing/changed parser fingerprint, reset cursor cleanly;
+      // when resuming the same unfinished sweep pass, continue strictly after `state.cursor`.
+      const afterId = resumingSame ? state.cursor : "";
+      const rawRows = await tx.atomsForLinkSweep(afterId, atomLimit + 1);
+      if (rawRows.length === 0) {
+        await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+        return { examined: 0, backfilled: 0, resolved: 0, pending: 0, done: true, elapsedMs: performance.now() - t0 };
+      }
+
+      batchIds = [];
+      let docBytesUsed = 0;
+      for (const row of rawRows) {
+        if (batchIds.length >= atomLimit) break;
+        if (batchIds.length > 0 && docBytesUsed + row.doc_bytes > maxDocBytes) break;
+        batchIds.push(row.id);
+        docBytesUsed += row.doc_bytes;
+      }
+      hasMore = rawRows.length > batchIds.length;
+      nextCursor = hasMore ? batchIds[batchIds.length - 1]! : "";
+      opts.onBatch?.({ ids: batchIds, hasMore, sweepingMark });
     }
-    const hasMore = rawRows.length > batchIds.length;
-    const nextCursor = hasMore ? batchIds[batchIds.length - 1]! : "";
 
     const atoms = await tx.getMany(batchIds);
     const authors = await tx.textAuthorsByIds(batchIds);
@@ -248,18 +261,22 @@ export async function runLinkSweepSlice(
           desiredEdges.set(link.key, kept);
         }
       }
-      const preserveExistingPending = () => {
-        for (const k of n.existingPending) {
-          if (n.parsed!.some(l => l.key === k) && !desiredEdges.has(k)) desiredPending.add(k);
+      // T2: where the author exists (`text_by` not `""` and not `null`), record every unresolved key
+      // in the note's own text as waiting so disabled/expired/unauthorized authors link later on wake/daily round.
+      const queueUnresolvedAsPending = () => {
+        if (n.effectiveBy === null || n.effectiveBy === "" || n.parsed === null) return;
+        for (const link of n.parsed) {
+          if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+          if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
         }
       };
       if (n.effectiveBy === null || n.effectiveBy === "" || authorInfo === null) {
-        preserveExistingPending();
+        queueUnresolvedAsPending();
         continue;
       }
       const authorKey = `${n.effectiveBy}\0${n.effectiveVia ?? ""}`;
       if (!authorInfo.askerByAuthor.has(authorKey)) {
-        preserveExistingPending();
+        queueUnresolvedAsPending();
         continue;
       }
       let list = groupByAuthor.get(authorKey);
@@ -290,8 +307,9 @@ export async function runLinkSweepSlice(
           if (!ok) {
             const desiredEdges = desiredEdgesByNote.get(n.atom.id)!;
             const desiredPending = desiredPendingByNote.get(n.atom.id)!;
-            for (const k of n.existingPending) {
-              if (n.parsed!.some(l => l.key === k) && !desiredEdges.has(k)) desiredPending.add(k);
+            for (const link of n.parsed!) {
+              if (desiredEdges.size >= EDGE_CAP_PER_KIND) break;
+              if (!desiredEdges.has(link.key)) desiredPending.add(link.key);
             }
             continue;
           }
@@ -405,10 +423,12 @@ export async function runLinkSweepSlice(
     await tx.backfillTextAuthors(backfillRows);
     await tx.applyBulkEdgeOps({ deleteEdges, insertEdges, deletePending, insertPending });
 
-    if (hasMore) {
-      await tx.setLinkSweepState({ parser: sweepingMark, cursor: nextCursor });
-    } else {
-      await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+    if (opts.onlyId === undefined) {
+      if (hasMore) {
+        await tx.setLinkSweepState({ parser: sweepingMark, cursor: nextCursor });
+      } else {
+        await tx.setLinkSweepState({ parser: fingerprint, cursor: "" });
+      }
     }
 
     return {
@@ -467,12 +487,15 @@ export function openLinkSweeper(
       timer.unref();
     });
 
+  const fingerprint = opts.parserFingerprint ?? LINK_PARSER_FINGERPRINT;
   const run = async (): Promise<void> => {
     running = true;
+    let connBackoffMs = BUSY_WAIT_MS;
     try {
       await pause(0);
       while (!stopped) {
         again = false;
+        let batchInfo: { ids: readonly Id[]; hasMore: boolean; sweepingMark: string } | null = null;
         let res: LinkSweepSliceResult | null = null;
         try {
           res = await runLinkSweepSlice(kernel, {
@@ -480,8 +503,12 @@ export function openLinkSweeper(
             maxDocBytes: opts.maxDocBytes,
             maxLinks: opts.maxLinks,
             parserFingerprint: opts.parserFingerprint,
+            onBatch: info => {
+              batchInfo = info;
+            },
             now: opts.now,
           });
+          connBackoffMs = BUSY_WAIT_MS;
         } catch (error) {
           if (error instanceof AtomError && error.code === "store.closed") break;
           if (error instanceof AtomError && error.code === "store.busy") {
@@ -489,11 +516,67 @@ export function openLinkSweeper(
             await pause(BUSY_WAIT_MS);
             continue;
           }
-          log.error("link sweep slice failed", error);
-          break;
+          if (isTransientConnectionError(error)) {
+            again = true;
+            await pause(connBackoffMs);
+            connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+            continue;
+          }
+          const info = batchInfo as { ids: readonly Id[]; hasMore: boolean; sweepingMark: string } | null;
+          if (info === null || info.ids.length === 0) {
+            log.error("link sweep slice failed", error);
+            break;
+          }
+          // T1: isolate the failing atom by retrying one atom at a time, log only its ID, and step past it.
+          let retryableAbort = false;
+          for (const id of info.ids) {
+            if (stopped) return;
+            try {
+              await runLinkSweepSlice(kernel, {
+                atomLimit: 1,
+                maxDocBytes: opts.maxDocBytes,
+                maxLinks: opts.maxLinks,
+                parserFingerprint: opts.parserFingerprint,
+                onlyId: id,
+                now: opts.now,
+              });
+            } catch (singleErr) {
+              if (singleErr instanceof AtomError && singleErr.code === "store.closed") return;
+              if (singleErr instanceof AtomError && singleErr.code === "store.busy" || isTransientConnectionError(singleErr)) {
+                retryableAbort = true;
+                again = true;
+                await pause(connBackoffMs);
+                connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+                break;
+              }
+              log.error("link sweep skipped atom", { id });
+            }
+          }
+          if (retryableAbort) continue;
+          const lastId = info.ids[info.ids.length - 1]!;
+          try {
+            if (info.hasMore) {
+              await kernel.setLinkSweepState({ parser: info.sweepingMark, cursor: lastId });
+            } else {
+              await kernel.setLinkSweepState({ parser: fingerprint, cursor: "" });
+            }
+          } catch (cursorErr) {
+            if (cursorErr instanceof AtomError && cursorErr.code === "store.closed") break;
+            if (isTransientConnectionError(cursorErr)) {
+              again = true;
+              await pause(connBackoffMs);
+              connBackoffMs = Math.min(CONN_RETRY_MAX_MS, connBackoffMs * 2);
+              continue;
+            }
+            log.error("link sweep cursor advance failed", cursorErr);
+            break;
+          }
+          if (!info.hasMore && !again) break;
+          await pause(0);
+          continue;
         }
-        if (res === null || (res.done && !again)) break;
-        const restMs = Math.min(50, Math.max(0, Math.ceil(res.elapsedMs)));
+        if ((res === null || res.done) && !again) break;
+        const restMs = res === null ? 0 : Math.min(50, Math.max(0, Math.ceil(res.elapsedMs)));
         await pause(restMs);
       }
     } finally {
@@ -513,6 +596,7 @@ export function openLinkSweeper(
     }
   };
 
+  const unsubscribe = kernel.onLinkSweepNeeded(kick);
   // Startup check: finishes any sweep left unfinished or triggered by parser/ST8 change; zero timers when done.
   kick();
 
@@ -529,6 +613,7 @@ export function openLinkSweeper(
     async stop() {
       stopped = true;
       again = false;
+      unsubscribe();
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;

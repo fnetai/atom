@@ -576,6 +576,8 @@ export interface KernelWriter extends KernelReader {
   setLinkSweepState(patch: { parser?: string; cursor?: string; dailyAt?: number; dailyCursor?: string }): Promise<void>;
   /** GR1/GR3 (d4): one-time author backfill strictly where `text_by IS NULL` (no revision, change, or `updated_at` change). */
   backfillTextAuthors(rows: readonly { id: Id; text_by: string; text_via: string | null }[]): Promise<void>;
+  /** GR3 (d4): marks the link sweep to run again (`store['link_parser'] = ''`, `store['link_sweep_cursor'] = ''`) and notifies `onLinkSweepNeeded` after commit. */
+  markLinkSweepNeeded(): Promise<void>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
   tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
@@ -642,6 +644,7 @@ export interface Kernel extends ReadTx, WriteTx {
   onTypeChange(listener: () => void): () => void;
   onLinkWake(listener: (keys: readonly string[]) => void): () => void;
   onLinkPending(listener: () => void): () => void;
+  onLinkSweepNeeded(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
   sweepBatch(options?: { beforeWrite?: () => void | Promise<void> }): Promise<{ type: string | null; swept: number; more: boolean }>;
   sweep(): Promise<number>;
@@ -678,6 +681,7 @@ interface WriteState {
   typesTouched: boolean;
   linkWakeKeys: string[];
   linkPendingAdded: boolean;
+  linkSweepNeeded: boolean;
   /** SC12: append-only log of atom ids whose `name_text` row needs syncing at commit (O(1) savepoint rollback). */
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
@@ -986,6 +990,8 @@ export class SqliteKernel implements Kernel {
   readonly #onLinkWake = new Set<(keys: readonly string[]) => void>();
   /** GR2 (d4): listeners notified after an outermost write transaction adds `atom_link_pending` rows. */
   readonly #onLinkPending = new Set<() => void>();
+  /** GR3 (d4): listeners notified after an outermost write transaction marks the link sweep needed. */
+  readonly #onLinkSweepNeeded = new Set<() => void>();
   /** SR5: in-memory cursor for chunked sweeping of a type whose search paths changed. */
   #sweepCursor: SqliteSweepCursor | null = null;
 
@@ -1602,6 +1608,10 @@ export class SqliteKernel implements Kernel {
     return this.#writeOp(undefined, () => this.#backfillTextAuthorsSync(rows));
   }
 
+  markLinkSweepNeeded(): Promise<void> {
+    return this.#writeOp(undefined, ws => this.#markLinkSweepNeededSync(ws));
+  }
+
   binIdsTaken(binId: Id): Promise<boolean> {
     return this.#readOp(undefined, () => this.#binIdsTakenSync(binId));
   }
@@ -1816,6 +1826,13 @@ export class SqliteKernel implements Kernel {
     this.#onLinkPending.add(listener);
     return () => {
       this.#onLinkPending.delete(listener);
+    };
+  }
+
+  onLinkSweepNeeded(listener: () => void): () => void {
+    this.#onLinkSweepNeeded.add(listener);
+    return () => {
+      this.#onLinkSweepNeeded.delete(listener);
     };
   }
 
@@ -3753,6 +3770,11 @@ export class SqliteKernel implements Kernel {
     for (const r of rows) stmt.run(r.id, r.text_by, r.text_via);
   }
 
+  #markLinkSweepNeededSync(ws: WriteState): void {
+    this.#setLinkSweepStateSync({ parser: "", cursor: "" });
+    ws.linkSweepNeeded = true;
+  }
+
   #hasPendingLinksSync(): boolean {
     return this.#db.query<{ one: number }, []>(`select 1 as one from atom_link_pending limit 1`).get() !== null;
   }
@@ -4927,6 +4949,7 @@ export class SqliteKernel implements Kernel {
         this.#onTypeChange.clear();
         this.#onLinkWake.clear();
         this.#onLinkPending.clear();
+        this.#onLinkSweepNeeded.clear();
         releaseFileWriteLockRef(this.#fileKey, this.#fileWriteLock);
         this.#db.close(true);
       } finally {
@@ -5154,6 +5177,7 @@ export class SqliteKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedLinkWakeLen = ws.linkWakeKeys.length;
     const savedLinkPendingAdded = ws.linkPendingAdded;
+    const savedLinkSweepNeeded = ws.linkSweepNeeded;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
     const savedVecLen = ws.vecOps.length;
@@ -5170,6 +5194,7 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.linkWakeKeys.length = savedLinkWakeLen;
       ws.linkPendingAdded = savedLinkPendingAdded;
+      ws.linkSweepNeeded = savedLinkSweepNeeded;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
       ws.vecOps.length = savedVecLen;
@@ -5190,7 +5215,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, linkSweepNeeded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -5231,7 +5256,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, linkSweepNeeded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -5399,6 +5424,7 @@ export class SqliteKernel implements Kernel {
       let savedTypesTouched = false;
       let savedLinkWakeLen = 0;
       let savedLinkPendingAdded = false;
+      let savedLinkSweepNeeded = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
       let savedVecLen = 0;
@@ -5425,6 +5451,7 @@ export class SqliteKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedLinkWakeLen = ws.linkWakeKeys.length;
         savedLinkPendingAdded = ws.linkPendingAdded;
+        savedLinkSweepNeeded = ws.linkSweepNeeded;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
         savedVecLen = ws.vecOps.length;
@@ -5455,6 +5482,7 @@ export class SqliteKernel implements Kernel {
           ws.typesTouched = savedTypesTouched;
           ws.linkWakeKeys.length = savedLinkWakeLen;
           ws.linkPendingAdded = savedLinkPendingAdded;
+          ws.linkSweepNeeded = savedLinkSweepNeeded;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
           ws.vecOps.length = savedVecLen;
@@ -5493,7 +5521,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, linkWakeKeys: [], linkPendingAdded: false, linkSweepNeeded: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5594,6 +5622,15 @@ export class SqliteKernel implements Kernel {
     }
     if (ws.linkPendingAdded && this.#onLinkPending.size > 0) {
       for (const listener of this.#onLinkPending) {
+        try {
+          listener();
+        } catch {
+          // Post-commit listeners must never turn a committed write into a failure.
+        }
+      }
+    }
+    if (ws.linkSweepNeeded && this.#onLinkSweepNeeded.size > 0) {
+      for (const listener of this.#onLinkSweepNeeded) {
         try {
           listener();
         } catch {
@@ -5786,6 +5823,7 @@ export class SqliteKernel implements Kernel {
       finishLinkWake: (key, afterFromId, done) => this.#writeOp(ctx, () => this.#finishLinkWakeSync(key, afterFromId, done)),
       setLinkSweepState: patch => this.#writeOp(ctx, () => this.#setLinkSweepStateSync(patch)),
       backfillTextAuthors: rows => this.#writeOp(ctx, () => this.#backfillTextAuthorsSync(rows)),
+      markLinkSweepNeeded: () => this.#writeOp(ctx, ws => this.#markLinkSweepNeededSync(ws)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
