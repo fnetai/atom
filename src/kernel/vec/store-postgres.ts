@@ -3,6 +3,7 @@
 
 import type { TransactionSQL } from "bun";
 import type { Id, JsonObject } from "../../../contract/model";
+import { isAtOrUnder } from "../rules";
 import type { SearchPath } from "../text";
 import {
   bytesToHex,
@@ -435,17 +436,20 @@ export async function vecReadEligiblePg(
   const out = new Map<Id, VecEligibleAtom>();
   if (!enabled || atomIds.length === 0) return { gen, enabled, atoms: out };
   const clean = [...new Set(atomIds)];
-  const [unindexed, rows] = await Promise.all([
+  const [unindexed, rbacRows, rows] = await Promise.all([
     host.loadUnindexedPaths(pg),
+    pg<{ path: string }[]>`SELECT path FROM atom WHERE urn = 'rbac' LIMIT 1`,
     pg<{ id: string; name: string; path: string; type: string; urn: string | null; doc: unknown }[]>`
       SELECT id, name, path, type, urn, doc
       FROM atom
       WHERE id = ANY(${pg.array(clean, "TEXT")})
     `,
   ]);
+  const rbacPath = rbacRows[0]?.path ?? null;
   const pathsByType = new Map<string, readonly SearchPath[]>();
   for (const r of rows) {
     if (!isIndexedFromPaths(unindexed, r.path, r.urn)) continue;
+    if (r.urn === "rbac" || (rbacPath !== null && isAtOrUnder(r.path, rbacPath))) continue;
     let paths = pathsByType.get(r.type);
     if (paths === undefined) {
       paths = await host.searchPathsOf(pg, r.type);

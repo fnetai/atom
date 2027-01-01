@@ -3,6 +3,7 @@
 
 import type { Database } from "bun:sqlite";
 import type { Id, JsonObject } from "../../../contract/model";
+import { isAtOrUnder } from "../rules";
 import type { SearchPath } from "../text";
 import {
   diffVecAtomRows,
@@ -314,6 +315,7 @@ export function vecReadEligibleSqlite(host: SqliteVecHost, atomIds: readonly Id[
   const out = new Map<Id, VecEligibleAtom>();
   if (!enabled || atomIds.length === 0) return { gen, enabled, atoms: out };
   const pathsByType = new Map<string, readonly SearchPath[]>();
+  const rbacPath = db.query<{ path: string }, []>(`select path from atom where urn = 'rbac' limit 1`).get()?.path ?? null;
   const rows = db
     .query<{ id: string; name: string; path: string; type: string; urn: string | null; doc: string }, [string]>(
       `select id, name, path, type, urn, doc
@@ -323,6 +325,7 @@ export function vecReadEligibleSqlite(host: SqliteVecHost, atomIds: readonly Id[
     .all(JSON.stringify([...new Set(atomIds)]));
   for (const r of rows) {
     if (!host.indexed(r.path, r.urn)) continue;
+    if (r.urn === "rbac" || (rbacPath !== null && isAtOrUnder(r.path, rbacPath))) continue;
     let paths = pathsByType.get(r.type);
     if (paths === undefined) {
       paths = host.searchPathsOf(r.type);

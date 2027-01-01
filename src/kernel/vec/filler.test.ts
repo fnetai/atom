@@ -1457,4 +1457,48 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect((await filler.status(nowMs)).state).toBe("on");
     expect((await filler.status(nowMs)).parked).toBe(1);
   });
+
+  test("excludes atoms inside urn:rbac subtree from vecReadEligible and never sends them to the embedder", async () => {
+    const { kernel, file, server } = await setupStore();
+    const rbac = await kernel.create({ parent_id: null, urn: "rbac", doc: { name: "RBAC", type: "atom.folder", system: true } });
+    const secretRole = await kernel.create({
+      parent_id: rbac.id,
+      doc: { name: "RoleNote", type: "note", text: "super secret rbac payload must never leave kernel" },
+    });
+    const publicNote = await kernel.create({
+      parent_id: null,
+      doc: { name: "PublicNote", type: "note", text: "hello public world" },
+    });
+    const { gen } = await kernel.vecSetModel(makeModel());
+    const { rawDb } = makeBackdatedDb(file);
+    rawDb.query(`insert or replace into vec_queue (atom_id, updated_at, token, attempts, retry_at) values (?1, 0, 'rbac-tok', 0, 0)`).run(secretRole.id);
+    rawDb.query(`insert or replace into vec_queue (atom_id, updated_at, token, attempts, retry_at) values (?1, 0, 'pub-tok', 0, 0)`).run(publicNote.id);
+
+    const eligible = await kernel.vecReadEligible([secretRole.id, publicNote.id, rbac.id]);
+    expect(eligible.enabled).toBe(true);
+    expect([...eligible.atoms.keys()]).toEqual([publicNote.id]);
+
+    const seenInputs: string[] = [];
+    server.onRequest = inputs => {
+      seenInputs.push(...inputs);
+      return null;
+    };
+
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    expect(seenInputs.some(t => t.includes("super secret rbac payload"))).toBe(false);
+    expect(seenInputs.some(t => t.includes("hello public world"))).toBe(true);
+    expect((await kernel.vecReadAtomRows([secretRole.id], gen)).get(secretRole.id)).toBeUndefined();
+    expect((await kernel.vecReadAtomRows([publicNote.id], gen)).get(publicNote.id)?.length).toBeGreaterThan(0);
+  });
 });
