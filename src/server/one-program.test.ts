@@ -14,6 +14,7 @@ import { buildProgram } from "./testing/build-program";
 
 const ROOT = join(import.meta.dir, "..", "..");
 let folder: string;
+let defaultCache: string;
 let program: string;
 let atom: ReturnType<typeof Bun.spawn> | undefined;
 let origin: string;
@@ -50,6 +51,8 @@ async function listening(out: ReadableStream<Uint8Array>): Promise<string> {
 
 beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), "atom-one-"));
+  defaultCache = join(folder, "cache");
+  mkdirSync(defaultCache, { recursive: true, mode: 0o700 });
   program = join(folder, "avioos");
   // The build script as package.json says it, run by this Bun, into this folder.
   buildProgram(program);
@@ -61,7 +64,7 @@ beforeAll(async () => {
   // Started from a folder of its own, with nothing of the repository's environment: what it reads is inside it.
   atom = Bun.spawn([program, "serve"], {
     cwd: folder,
-    env: { AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0" },
+    env: { AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", AVIOOS_CACHE: defaultCache },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -341,7 +344,7 @@ describe("SH21 Atom as one program", () => {
   test("e6 DI14 compiled server stays silent/lazy when off and reports exact vector scan backend when enabled (reuses build)", async () => {
     // 1. Default-off compiled server never loads or logs a vector scanner and creates no native/ cache.
     expect(said.some(line => line.includes("vector scan:"))).toBe(false);
-    expect(existsSync(join(folder, "native"))).toBe(false);
+    expect(existsSync(join(defaultCache, "native"))).toBe(false);
 
     // 2. Seed a tiny Format 19 store with an active model and 2 vectors so the compiled server
     //    activates `VecSync` and resolves its scanner without building the binary a second time.
@@ -400,8 +403,10 @@ describe("SH21 Atom as one program", () => {
         copyFileSync(builtLib, copiedLib);
         chmodSync(copiedBin, 0o755);
         chmodSync(copiedLib, 0o755);
-        Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.avioos.avioos.vec", copiedLib]);
-        Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", copiedBin]);
+        const sLib = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.avioos.avioos.vec", copiedLib], { stdout: "pipe", stderr: "pipe" });
+        expect([sLib.exitCode, sLib.stderr.toString()]).toEqual([0, expect.any(String)]);
+        const sBin = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", copiedBin], { stdout: "pipe", stderr: "pipe" });
+        expect([sBin.exitCode, sBin.stderr.toString()]).toEqual([0, expect.any(String)]);
         binToRun = copiedBin;
       } else if (hasNative && process.platform === "linux") {
         const runDir = join(sub, "bin");
@@ -424,7 +429,8 @@ describe("SH21 Atom as one program", () => {
         stdout: "pipe",
         stderr: "pipe",
       });
-      void drain(vecAtom.stderr as ReadableStream<Uint8Array>, []);
+      const vecErrors: string[] = [];
+      void drain(vecAtom.stderr as ReadableStream<Uint8Array>, vecErrors);
       const scanLine = await (async () => {
         const decoder = new TextDecoder();
         let buf = "";
@@ -453,11 +459,13 @@ describe("SH21 Atom as one program", () => {
         return null;
       })();
 
-      expect(scanLine).not.toBeNull();
+      if (scanLine === null) {
+        throw new Error(`vector scan line missing; stdout=${vecLines.join("\n")} stderr=${vecErrors.join("\n")}`);
+      }
       if (hasNative || process.env.ATOM_REQUIRE_NATIVE_VEC === "1") {
-        expect(scanLine!).toContain("vector scan: native (");
+        expect(scanLine).toContain("vector scan: native (");
       } else {
-        expect(scanLine!).toContain("vector scan: TypeScript (TypeScript)");
+        expect(scanLine).toContain("vector scan: TypeScript (TypeScript)");
       }
     } finally {
       vecAtom?.kill("SIGTERM");

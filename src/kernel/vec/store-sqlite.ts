@@ -381,21 +381,14 @@ export function vecQueueCountsSqlite(
   return { pending: row?.pending ?? 0, parked: row?.parked ?? 0 };
 }
 
-/** Exact allocated bytes for Format 19 vector tables and indexes from SQLite `dbstat`. */
+/** Exact allocated bytes for Format 19 vector tables and all indexes (incl. PK autoindex) from SQLite `dbstat`. */
 export function vecDiskBytesSqlite(host: SqliteVecHost): number {
   const row = host.db
     .query<{ bytes: number }, []>(
-      `select coalesce(sum(pgsize), 0) as bytes
-       from dbstat
-       where name in (
-         'atom_vec',
-         'atom_vec_ix_gen',
-         'atom_vec_ix_input',
-         'vec_state',
-         'vec_state_ix_seq',
-         'vec_queue',
-         'vec_queue_ix_order'
-       )`,
+      `select coalesce(sum(d.pgsize), 0) as bytes
+       from dbstat d
+       join sqlite_master m on m.name = d.name
+       where m.tbl_name in ('atom_vec', 'vec_state', 'vec_queue')`,
     )
     .get();
   return Number(row?.bytes ?? 0);

@@ -127,8 +127,11 @@ export interface VecFillerOptions {
   readonly probeOnStart?: boolean;
   /** Maximum age of a successful `probe_vec` check before re-probing (default `3_600_000 ms` = 1 h). */
   readonly probeMaxAgeMs?: number;
-  /** Optional hook invoked right before `checkProbeVec` (e.g. local Ollama `/api/show` remote check). */
-  readonly onBeforeProbe?: (meta: VecConfigState, signal: AbortSignal) => Promise<void>;
+  /** Optional hook invoked right before `checkProbeVec` (e.g. local Ollama `/api/show` remote check). Fails closed on `{ ok: false }`. */
+  readonly onBeforeProbe?: (
+    meta: VecConfigState,
+    signal: AbortSignal,
+  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: EmbedderError }>;
   readonly now?: () => number;
   readonly random?: () => number;
   readonly onStatusChange?: (status: VecFillerStatus) => void;
@@ -411,7 +414,10 @@ export class VecFiller {
   readonly #now: () => number;
   readonly #random: () => number;
   readonly #onStatusChange?: (status: VecFillerStatus) => void;
-  readonly #onBeforeProbe?: (meta: VecConfigState, signal: AbortSignal) => Promise<void>;
+  readonly #onBeforeProbe?: (
+    meta: VecConfigState,
+    signal: AbortSignal,
+  ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: EmbedderError }>;
 
   #unsubQueued: (() => void) | null = null;
   #running = false;
@@ -543,6 +549,8 @@ export class VecFiller {
   /** Records a successful interactive `probe_vec` check so filler and questions share one probe. */
   noteExternalProbeOk(gen: number, nowMs = this.#now()): void {
     if (this.#closed || this.#ramExceeded) return;
+    if (this.#activeGen !== null && this.#activeGen !== gen) return;
+    const wasUnavailable = this.#state === "unavailable";
     this.#probeCheckedForGen = gen;
     this.#lastProbeAtMs = nowMs;
     this.#breakerStreak = 0;
@@ -550,8 +558,11 @@ export class VecFiller {
     this.#outageStartedAtMs = null;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
-    if (this.#state === "unavailable" && this.#running) {
-      this.wake();
+    if (wasUnavailable) {
+      // Reset ETA window after an outage so downtime does not skew remaining estimate.
+      this.#fillStartedAtMs = null;
+      this.#fillCompletedNotes = 0;
+      if (this.#running) this.wake();
     }
   }
 
@@ -986,8 +997,14 @@ export class VecFiller {
     const probeStale = this.#lastProbeAtMs === null || this.#now() - this.#lastProbeAtMs >= this.probeMaxAgeMs;
     if (this.probeOnStart && (this.#probeCheckedForGen !== meta.gen || probeStale)) {
       if (this.#onBeforeProbe !== undefined) {
-        await this.#onBeforeProbe(meta, signal);
+        const pre = await this.#onBeforeProbe(meta, signal);
         if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+        if (!pre.ok) {
+          if (pre.error.kind === "aborted") return "stop";
+          const waitMs = this.#tripBreaker(pre.error, this.#now());
+          await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#now() + waitMs);
+          return "stop";
+        }
       }
       const probe = await checkProbeVec(baseEndpoint, meta.model, {
         timeoutMs: this.embedTimeoutMs,
@@ -1003,6 +1020,7 @@ export class VecFiller {
         await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#now() + waitMs);
         return "stop";
       }
+      const wasUnavailable = this.#state === "unavailable";
       this.#probeCheckedForGen = meta.gen;
       this.#lastProbeAtMs = this.#now();
       this.#breakerStreak = 0;
@@ -1010,6 +1028,10 @@ export class VecFiller {
       this.#outageStartedAtMs = null;
       this.#lastErrorKind = null;
       this.#lastErrorStatus = null;
+      if (wasUnavailable) {
+        this.#fillStartedAtMs = null;
+        this.#fillCompletedNotes = 0;
+      }
     }
 
     // Drain any old-generation rows (bounded <= 2,000 rows/tx).

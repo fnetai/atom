@@ -268,22 +268,32 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
   };
 
   let stopped = false;
+  let configEpoch = 0;
   let scanner: VecScanner | null = null;
   let activeScannerInfo: { readonly backend: VecBackendName; readonly detail: VecBackendDetail } | null = null;
   let lastQuestionFailAtMs = -Infinity;
   let cachedDiskBytes = 0;
   let cachedDiskBytesAtMs = -Infinity;
   let ollamaRemoteObserved: { readonly gen: number; readonly remote: boolean } | null = null;
-  let activeProbe: Promise<
-    | { readonly status: "ok" }
-    | { readonly status: "model_changed"; readonly reason: "dim_mismatch" | "probe_mismatch" }
-    | { readonly status: "unavailable"; readonly error: EmbedderError }
-  > | null = null;
+  let activeProbe: {
+    readonly gen: number;
+    readonly epoch: number;
+    readonly controller: AbortController;
+    readonly promise: Promise<
+      | { readonly status: "ok" }
+      | { readonly status: "model_changed"; readonly reason: "dim_mismatch" | "probe_mismatch" }
+      | { readonly status: "unavailable"; readonly error: EmbedderError }
+    >;
+  } | null = null;
   const activeQuestionControllers = new Set<AbortController>();
 
   const abortAllQuestions = () => {
     for (const c of activeQuestionControllers) c.abort();
     activeQuestionControllers.clear();
+    if (activeProbe !== null) {
+      activeProbe.controller.abort();
+      activeProbe = null;
+    }
   };
 
   // Lazy scanner resolution: NEVER touches `dlopen` or `<dataDir>/native/` while meaning is off.
@@ -326,16 +336,21 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     random: options.random,
     onBeforeProbe: async (meta, signal) => {
       const cfg = getConfig();
-      if (cfg === null || cfg.kind !== "ollama_local" || meta.model === null) return;
+      if (cfg === null || cfg.kind !== "ollama_local" || meta.model === null) return { ok: true };
+      const startEpoch = configEpoch;
       const show = await checkOllamaModelLocal({
         url: localOllamaBaseUrl(cfg.endpoint),
         model: meta.model.model_id,
         timeoutMs: options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS,
         signal,
       });
-      if (show.ok) {
+      if (!show.ok) {
+        return { ok: false, error: show.error };
+      }
+      if (!signal.aborted && configEpoch === startEpoch) {
         ollamaRemoteObserved = { gen: meta.gen, remote: show.remote };
       }
+      return { ok: true };
     },
     ...options.filler,
   });
@@ -363,6 +378,30 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     return "outside";
   };
 
+  const raceWithCaller = <T>(
+    promise: Promise<T>,
+    signal: AbortSignal,
+    timeoutMs: number,
+    onAbort: () => T,
+  ): Promise<T> => {
+    if (signal.aborted) return Promise.resolve(onAbort());
+    return new Promise<T>(resolve => {
+      let settled = false;
+      const finish = (val: T) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", handleAbort);
+        resolve(val);
+      };
+      const handleAbort = () => finish(onAbort());
+      const timer = setTimeout(() => finish(onAbort()), Math.min(2_147_483_647, Math.max(1, timeoutMs)));
+      if (typeof timer.unref === "function") timer.unref();
+      signal.addEventListener("abort", handleAbort, { once: true });
+      promise.then(finish, () => finish(onAbort()));
+    });
+  };
+
   const ensureInteractiveProbe = (
     cfg: VecEndpointConfig,
     meta: VecConfigState,
@@ -373,48 +412,65 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     | { readonly status: "model_changed"; readonly reason: "dim_mismatch" | "probe_mismatch" }
     | { readonly status: "unavailable"; readonly error: EmbedderError }
   > => {
-    if (activeProbe !== null) return activeProbe;
-    const run = (async () => {
-      const model = meta.model!;
-      if (cfg.kind === "ollama_local") {
-        const show = await checkOllamaModelLocal({
-          url: localOllamaBaseUrl(cfg.endpoint),
-          model: model.model_id,
-          timeoutMs: remainingMs,
-          signal,
-        });
-        if (!show.ok) {
-          if (show.error.kind === "aborted") {
+    const startEpoch = configEpoch;
+    let entry = activeProbe;
+    if (entry === null || entry.gen !== meta.gen || entry.epoch !== startEpoch) {
+      if (entry !== null && entry.epoch !== startEpoch) {
+        entry.controller.abort();
+      }
+      const probeController = new AbortController();
+      const probeTimeoutMs = Math.max(ASK_TIMEOUT_MS, remainingMs);
+      const promise = (async () => {
+        const model = meta.model!;
+        if (cfg.kind === "ollama_local") {
+          const show = await checkOllamaModelLocal({
+            url: localOllamaBaseUrl(cfg.endpoint),
+            model: model.model_id,
+            timeoutMs: probeTimeoutMs,
+            signal: probeController.signal,
+          });
+          if (!show.ok) {
+            if (show.error.kind === "aborted" || probeController.signal.aborted || configEpoch !== startEpoch) {
+              return { status: "unavailable" as const, error: { kind: "aborted" as const } };
+            }
+            filler.noteExternalProbeUnavailable(show.error, now());
+            lastQuestionFailAtMs = now();
             return { status: "unavailable" as const, error: show.error };
           }
-          filler.noteExternalProbeUnavailable(show.error, now());
-          lastQuestionFailAtMs = now();
-          return { status: "unavailable" as const, error: show.error };
+          if (!probeController.signal.aborted && configEpoch === startEpoch) {
+            ollamaRemoteObserved = { gen: meta.gen, remote: show.remote };
+          }
         }
-        ollamaRemoteObserved = { gen: meta.gen, remote: show.remote };
-      }
-      const probe = await checkProbeVec(cfg.endpoint, model, {
-        timeoutMs: remainingMs,
-        signal,
+        const probe = await checkProbeVec(cfg.endpoint, model, {
+          timeoutMs: probeTimeoutMs,
+          signal: probeController.signal,
+        });
+        if (probeController.signal.aborted || configEpoch !== startEpoch) {
+          return { status: "unavailable" as const, error: { kind: "aborted" as const } };
+        }
+        if (probe.status === "model_changed") {
+          filler.noteExternalModelChanged(meta.gen, probe.reason);
+          return probe;
+        }
+        if (probe.status === "unreachable") {
+          if (probe.error.kind !== "aborted") {
+            filler.noteExternalProbeUnavailable(probe.error, now());
+            lastQuestionFailAtMs = now();
+          }
+          return { status: "unavailable" as const, error: probe.error };
+        }
+        filler.noteExternalProbeOk(meta.gen, now());
+        return { status: "ok" as const };
+      })().finally(() => {
+        if (activeProbe?.promise === promise) activeProbe = null;
       });
-      if (probe.status === "model_changed") {
-        filler.noteExternalModelChanged(meta.gen, probe.reason);
-        return probe;
-      }
-      if (probe.status === "unreachable") {
-        if (probe.error.kind !== "aborted") {
-          filler.noteExternalProbeUnavailable(probe.error, now());
-          lastQuestionFailAtMs = now();
-        }
-        return { status: "unavailable" as const, error: probe.error };
-      }
-      filler.noteExternalProbeOk(meta.gen, now());
-      return { status: "ok" as const };
-    })().finally(() => {
-      if (activeProbe === run) activeProbe = null;
-    });
-    activeProbe = run;
-    return run;
+      entry = { gen: meta.gen, epoch: startEpoch, controller: probeController, promise };
+      activeProbe = entry;
+    }
+    return raceWithCaller(entry.promise, signal, remainingMs, () => ({
+      status: "unavailable" as const,
+      error: { kind: "aborted" as const },
+    }));
   };
 
   return {
@@ -426,11 +482,12 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       filler.start();
     },
     notifyModelChanged(model: VecModelState | null) {
+      configEpoch++;
       ollamaRemoteObserved = null;
       cachedDiskBytesAtMs = -Infinity;
       lastQuestionFailAtMs = -Infinity;
+      abortAllQuestions();
       if (model === null) {
-        abortAllQuestions();
         cachedDiskBytes = 0;
       }
       filler.notifyModelChanged(model);
@@ -571,7 +628,8 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
               gen: afterMeta?.gen ?? meta.gen,
             };
           }
-          if (err instanceof EmbedQueueError && err.kind === "aborted") {
+          if (err instanceof EmbedQueueError) {
+            // Busy queue timeouts/fullness are local contention, not an unreachable embedder.
             return { ok: false, meaning: "unavailable", gen: meta.gen };
           }
           filler.noteExternalProbeUnavailable({ kind: "timeout" }, now());
@@ -619,6 +677,10 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         if (syncRes.state === "off" || syncRes.index === null) {
           return { ok: false, meaning: "off", gen: meta.gen };
         }
+        // Never search a newer generation's index with a query embedded for an older generation.
+        if (syncRes.index.gen !== meta.gen) {
+          return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
+        }
 
         const qVec = quantizeInt8(embedRes.vectors[0]!);
         const limit = Math.min(Math.max(1, Math.floor(req.limit ?? DEFAULT_ASK_LIMIT)), MAX_ASK_LIMIT);
@@ -627,8 +689,11 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
           return {
             ok: false,
             meaning: "unavailable",
-            gen: meta.gen,
+            gen: syncRes.index.gen,
           };
+        }
+        if (syncRes.index.gen !== meta.gen) {
+          return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
         }
 
         const meaning: "on" | "catching_up" = filler.state === "preparing" ? "catching_up" : "on";

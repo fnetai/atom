@@ -646,4 +646,66 @@ describe("server vec runtime (e6: lifecycle, outage backoff, abort, status, logs
     const pub = await app.vec.publicStatus();
     expect(Object.keys(pub).sort()).toEqual(["disclosure", "enabled"]);
   });
+
+  test("security & kernel fixes: /api/show failure fails closed in filler, caller abort never cancels shared probe, and gen bump drops old query vector", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-e6-sec-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    ollama.responseStatus = 500;
+    ollama.responseErrorBody = JSON.stringify({ error: "SHOW_FAIL_SECRET_BODY" });
+
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+    const { log } = capturingLog();
+    const app = await start(settings, log, {
+      vec: {
+        dataDirPath: join(dir, "data"),
+        endpoint: {
+          kind: "ollama_local",
+          endpoint: {
+            protocol: "ollama",
+            url: ollama.url,
+            model: "fake-embed",
+            allowPrivateHttp: false,
+            allowRemoteHttps: false,
+          },
+        },
+        outageAskCooldownMs: 0,
+        filler: { quietMs: 0, noteRestMs: 0, backfillRestMs: 0, baseBackoffMs: 5_000, statsCacheMs: 0 },
+      },
+    });
+    cleanups.push(() => app.stop());
+
+    // 1. /api/show 500 fails closed in filler: breaker trips, ZERO /api/embed calls sent!
+    const model = makeModel();
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await app.vec.filler.idle();
+    expect(app.vec.filler.state).toBe("unavailable");
+    expect(ollama.embedCalls.length).toBe(0);
+    expect((await app.vec.adminStatus()).lastError).toEqual({ kind: "http_status", status: 500 });
+
+    // 2. Restore Ollama; concurrent callers share one probe — Caller A aborting does NOT kill Caller B.
+    ollama.responseStatus = 200;
+    ollama.responseErrorBody = null;
+    app.vec.retryNow();
+    const acA = new AbortController();
+    const qA = app.vec.searchMeaning({ question: "abort me", ownerId: "a", lane: "person", signal: acA.signal });
+    const qB = app.vec.searchMeaning({ question: "keep me alive", ownerId: "b", lane: "person" });
+    acA.abort();
+    const [resA, resB] = await Promise.all([qA, qB]);
+    expect(resA.ok).toBe(false);
+    expect(resB.ok).toBe(true);
+
+    // 3. Stale `noteExternalProbeOk` for an old gen is ignored.
+    const curGen = (await app.kernel.vecMeta()).gen;
+    const prevProbeAt = app.vec.filler.lastProbeAtMs;
+    app.vec.filler.noteExternalProbeOk(curGen + 99, 123);
+    expect(app.vec.filler.lastProbeAtMs).toBe(prevProbeAt);
+  });
 });
