@@ -30,11 +30,11 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelSpec>> = {
     dim: 1024,
     queryPrefix: QWEN3_QUERY_PREFIX,
     docPrefix: "",
-    // Measured on blind 60-question evaluation (150 docs, 3,576 passages): no wrong or absent
-    // question reached 0.60; 0.48 separates middling from low.
+    // Measured across 3 blind lists (150 docs each): ~8% of best wrong docs reached 0.60 (high)
+    // and ~14–21% reached 0.55 (middling), versus 36–61% at 0.48.
     calibrated: true,
     sureHigh: 0.60,
-    sureMid: 0.48,
+    sureMid: 0.55,
     license: "Apache-2.0",
   },
   "nomic-embed-text-v2-moe": {

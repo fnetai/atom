@@ -138,7 +138,7 @@ describe("vec/calibration (SM3)", () => {
       expect(known.source).toBe("known");
       expect(known.levels.calibrated).toBe(true);
       expect(known.levels.sureHigh).toBe(0.6);
-      expect(known.levels.sureMid).toBe(0.48);
+      expect(known.levels.sureMid).toBe(0.55);
     }
     expect(receivedInputs.length).toBe(0);
 

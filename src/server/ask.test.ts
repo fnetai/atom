@@ -1158,6 +1158,50 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     expect(rel[2].why).toBe("in the same folder");
   });
 
+  test("whole-name-in-question tie-break prefers named atom inside same certainty level without crossing levels", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const { app, rootId, userdirs, callAsk } = await setupServerWithTestAskers({ endpoint: () => endpoint });
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "NamedTie", type: "atom.folder" } }, rootId);
+    const model = makeModel({ calibrated: true, sureHigh: 0.85, sureMid: 0.60 });
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await finishBackfill(app.kernel);
+    const { gen } = await app.kernel.vecMeta();
+
+    const jsonBig = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "json-bigint.md", type: "atom.file.markdown", text: "Big integer serialization notes." } },
+      rootId,
+    );
+    const json5 = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "json5.md", type: "atom.file.markdown", text: "Alternate parser serialization notes." } },
+      rootId,
+    );
+    const midNamed = await app.kernel.create(
+      { parent_id: folder.id, doc: { name: "stringify.md", type: "atom.file.markdown", text: "General stringify notes." } },
+      rootId,
+    );
+    // `json-bigint.md` scores slightly higher (0.97) than `json5.md` (0.90), both `high`;
+    // `stringify.md` is named in the question too, but scores `middling` (0.72) so it must stay below both `high` hits.
+    await seedExactAtomVec(app.kernel, jsonBig.id, gen, "Big integer serialization notes.", { vecOfPassage: () => [0.97, 0.243, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(app.kernel, json5.id, gen, "Alternate parser serialization notes.", { vecOfPassage: () => [0.90, 0.436, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(app.kernel, midNamed.id, gen, "General stringify notes.", { vecOfPassage: () => [0.72, 0.694, 0, 0, 0, 0, 0, 0] });
+
+    const res = await callAsk(
+      { question: "target_q What is the largest indentation JSON5.stringify accepts", limit: 5, under: folder.id },
+      { as: rootId, session: "s-root" },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.passages.map((p: any) => p.name)).toEqual(["json5.md", "json-bigint.md", "stringify.md"]);
+    expect(res.body.passages[0]?.sure).toBe("high");
+    expect(res.body.passages[1]?.sure).toBe("high");
+    expect(res.body.passages[2]?.sure).toBe("middling");
+  });
+
   test("SM10 pre-restart vectors and mid-reload re-save (SQLite full restart)", async () => {
     const ollama = await createFakeOllama();
     cleanups.push(() => ollama.close());

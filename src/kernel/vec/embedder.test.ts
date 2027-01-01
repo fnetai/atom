@@ -47,12 +47,12 @@ function makeUnitVec(dim: number, seed: number): number[] {
 }
 
 describe("vec/models (SM3, SM9)", () => {
-  test("only qwen3-embedding:0.6b is calibrated (0.60 / 0.48); nomic and e5 carry prefixes uncalibrated", () => {
+  test("only qwen3-embedding:0.6b is calibrated (0.60 / 0.55); nomic and e5 carry prefixes uncalibrated", () => {
     const qwen = resolveModelSpec("qwen3-embedding:0.6b");
     expect(qwen.calibrated).toBe(true);
     expect(qwen.dim).toBe(1024);
     expect(qwen.sureHigh).toBe(0.60);
-    expect(qwen.sureMid).toBe(0.48);
+    expect(qwen.sureMid).toBe(0.55);
     expect(applyModelPrefix(qwen, "query", "how?")).toContain("Query: how?");
     expect(applyModelPrefix(qwen, "document", "body")).toBe("body");
 

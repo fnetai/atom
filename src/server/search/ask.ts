@@ -10,7 +10,7 @@
 import { AtomError, NAME_LIMIT, type Id, type JsonObject } from "../../../contract/model";
 import { ASK_PASSAGES_PER_ATOM_MAX, ASK_QUESTION_MAX_CP, extractAskWordPlan, type AskWordPassageHit } from "../../kernel/ask-words";
 import { EDGE_CAP_PER_KIND, type EdgeKind } from "../../kernel/edges";
-import { ID_NAMED_TYPES } from "../../kernel/fold";
+import { ID_NAMED_TYPES, strip, wordsOf } from "../../kernel/fold";
 import {
   LIST_LOOK_AT_MOST,
   type FindFilters,
@@ -244,6 +244,20 @@ interface CombinedCandidate {
   fromWords: boolean;
   fromMeaning: boolean;
   isQuestionMatch: boolean;
+}
+
+/** True when `atomName` (without trailing file extension, folded) stands as whole words in `questionTokens`. */
+export function nameStandsInQuestion(atomName: string, questionTokens: readonly string[]): boolean {
+  const base = atomName.replace(/\.[^./]+$/, "");
+  const nameTokens = wordsOf(strip(base));
+  if (nameTokens.length === 0 || nameTokens.length > questionTokens.length) return false;
+  outer: for (let i = 0; i <= questionTokens.length - nameTokens.length; i++) {
+    for (let j = 0; j < nameTokens.length; j++) {
+      if (questionTokens[i + j] !== nameTokens[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -905,11 +919,24 @@ export async function runAsk(
       return 2;
     };
 
+    const questionTokens = wordsOf(strip(trimmed));
+    const nameInQuestionById = new Map<Id, boolean>();
+    const hasNameInQuestion = (c: CombinedCandidate): boolean => {
+      const cached = nameInQuestionById.get(c.id);
+      if (cached !== undefined) return cached;
+      const v = nameStandsInQuestion(c.name, questionTokens);
+      nameInQuestionById.set(c.id, v);
+      return v;
+    };
+
     const sorted = [...candidates.values()].sort((a, b) => {
       const sDiff = SURE_RANK[b.sure] - SURE_RANK[a.sure];
       if (sDiff !== 0) return sDiff;
       const tDiff = tierOf(a) - tierOf(b);
       if (tDiff !== 0) return tDiff;
+      const na = hasNameInQuestion(a);
+      const nb = hasNameInQuestion(b);
+      if (na !== nb) return na ? -1 : 1;
       // Within same certainty and sub-tier:
       const ta = tierOf(a);
       if (a.sure === "high" && ta === 1) return (b.score ?? -Infinity) - (a.score ?? -Infinity);
