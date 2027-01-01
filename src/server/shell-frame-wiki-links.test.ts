@@ -1,4 +1,5 @@
-// GR4, d7: unit tests for shell-side wiki-link map, key validation, second `/links` lookup,
+// GR4, d7: unit tests for shell-side wiki-link map, demand-driven `wiki-links-wanted`,
+// `key`+`name` validation, `complete` flag, `failed` vs `quiet_missing`, second `/links` lookup,
 // and `frame-host.ts` security gating (zero IDs/paths leaked to the sandboxed frame).
 
 import { describe, expect, test } from "bun:test";
@@ -19,29 +20,52 @@ interface FrameWikiLinkTarget {
   path: string[];
 }
 
+interface FrameWikiLinksSnapshot {
+  resolved: string[];
+  complete: boolean;
+}
+
+type ParentIdResult =
+  | { kind: "aborted" }
+  | { kind: "failed" }
+  | { kind: "ok"; parentId: string | null };
+
 type WikiLinkPressOutcome =
   | { kind: "open"; target: FrameWikiLinkTarget }
   | { kind: "catching_up"; atomId: string; key: string }
+  | { kind: "incomplete"; atomId: string; key: string }
   | { kind: "quiet_missing"; atomId: string; key: string }
-  | { kind: "offer_create"; atomId: string; parentId: string; key: string }
+  | { kind: "failed"; atomId: string; key: string }
+  | { kind: "offer_create"; atomId: string; parentId: string; key: string; name: string }
   | { kind: "ignored" };
 
 interface WikiLinksModule {
   WIKI_LINK_KEY_MAX_BYTES: number;
+  WIKI_LINKS_WANTED_CAP: number;
   validateWikiLinkKey(raw: unknown): string | null;
+  validateWikiLinkName(raw: unknown, key: string): string | null;
   isPathLinkKey(key: string): boolean;
   extractLinkTargets(rawLinks: unknown): Map<string, FrameWikiLinkTarget>;
   createFrameWikiLinksController(overrides?: {
-    fetchLinks?: (atomId: string, signal: AbortSignal) => Promise<Answer<{ links?: unknown; catching_up?: unknown }>>;
-    fetchParentId?: (atomId: string, signal: AbortSignal) => Promise<string | null | undefined>;
+    fetchLinks?: (
+      atomId: string,
+      signal: AbortSignal,
+    ) => Promise<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>;
+    fetchParentId?: (atomId: string, signal: AbortSignal) => Promise<ParentIdResult>;
     canCreate?: (parentId: string) => Promise<boolean>;
     onOpen?: (target: FrameWikiLinkTarget) => void;
     onOutcome?: (outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void;
   }): {
-    start(binding: { frame: string; atomId: string; parentId?: string | null; postResolved: (keys: string[]) => void }): void;
+    start(binding: {
+      frame: string;
+      atomId: string;
+      parentId?: string | null;
+      postState: (state: FrameWikiLinksSnapshot) => void;
+    }): void;
     markDelivered(frame: string): void;
     clear(frame?: string): void;
-    handlePress(frame: string, rawKey: unknown): Promise<WikiLinkPressOutcome>;
+    handleWanted(frame: string): Promise<void>;
+    handlePress(frame: string, rawKey: unknown, rawName: unknown): Promise<WikiLinkPressOutcome>;
     setOutcomeListener(fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null): void;
   };
   onWikiLinkOutcome(fn: ((outcome: Exclude<WikiLinkPressOutcome, { kind: "ignored" }>) => void) | null): void;
@@ -63,8 +87,19 @@ async function loadFrameHost(): Promise<{
   };
 }
 
-function okLinks(links: unknown[], catching_up = false): Answer<{ links?: unknown; catching_up?: unknown }> {
-  return { ok: true, status: 200, data: catching_up ? { links, catching_up: true } : { links } };
+function okLinks(
+  links: unknown[],
+  opts?: { catching_up?: boolean; more?: boolean },
+): Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }> {
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      links,
+      ...(opts?.catching_up ? { catching_up: true } : {}),
+      ...(opts?.more ? { more: true } : {}),
+    },
+  };
 }
 
 function deferred<T>() {
@@ -99,6 +134,19 @@ describe("frame-wiki-links helpers (d7)", () => {
     expect(validateWikiLinkKey("a\nb")).toBeNull();
   });
 
+  test("validateWikiLinkName preserves spelling for Budget and İstanbul and rejects mismatched or invalid names", async () => {
+    const { validateWikiLinkName } = await loadWikiLinks();
+    expect(validateWikiLinkName("Budget", "budget")).toBe("Budget");
+    expect(validateWikiLinkName("İstanbul", "istanbul")).toBe("İstanbul");
+    expect(validateWikiLinkName("Sub/Plan", "sub/plan")).toBe("Sub/Plan");
+
+    expect(validateWikiLinkName("Other", "budget")).toBeNull();
+    expect(validateWikiLinkName(" Budget", "budget")).toBeNull();
+    expect(validateWikiLinkName("", "budget")).toBeNull();
+    expect(validateWikiLinkName(undefined, "budget")).toBeNull();
+    expect(validateWikiLinkName("a\nb", "a\nb")).toBeNull();
+  });
+
   test("isPathLinkKey detects slashes and dot segments", async () => {
     const { isPathLinkKey } = await loadWikiLinks();
     expect(isPathLinkKey("plan")).toBe(false);
@@ -125,46 +173,97 @@ describe("frame-wiki-links helpers (d7)", () => {
 });
 
 describe("createFrameWikiLinksController (d7)", () => {
-  test("posts only resolved folded link keys when /links finishes before or after markDelivered", async () => {
+  test("does not fetch /links until handleWanted, then sends only { resolved, complete }", async () => {
     const { createFrameWikiLinksController } = await loadWikiLinks();
-    // Case 1: /links resolves BEFORE markDelivered.
-    const sentBefore: string[][] = [];
-    const ctrl1 = createFrameWikiLinksController({
-      fetchLinks: async () =>
-        okLinks([
+    let calls = 0;
+    let mode: "complete" | "catching_up" | "more" | "failed" = "complete";
+    const sent: FrameWikiLinksSnapshot[] = [];
+    const ctrl = createFrameWikiLinksController({
+      fetchLinks: async () => {
+        calls++;
+        if (mode === "catching_up") {
+          return okLinks([{ key: "plan", id: "id-1", name: "Plan.md", path: [], kind: "link" }], { catching_up: true });
+        }
+        if (mode === "more") {
+          return okLinks([{ key: "plan", id: "id-1", name: "Plan.md", path: [], kind: "link" }], { more: true });
+        }
+        if (mode === "failed") {
+          return { ok: false, status: 503, data: null };
+        }
+        return okLinks([
           { key: "plan", id: "secret-id-1", name: "Plan.md", path: ["p1"], kind: "link" },
           { key: "refnote", id: "secret-id-2", name: "Ref.md", path: ["p2"], kind: "ref" },
-        ], true),
+        ]);
+      },
     });
-    ctrl1.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postResolved: keys => sentBefore.push(keys) });
+    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postState: s => sent.push(s) });
+    ctrl.markDelivered("/f/1");
     await Bun.sleep(0);
-    expect(sentBefore).toEqual([]);
-    ctrl1.markDelivered("/f/1");
-    expect(sentBefore).toEqual([["plan"]]);
+    expect(calls).toBe(0);
+    expect(sent).toEqual([]);
 
-    // Case 2: /links resolves AFTER markDelivered.
-    const d = deferred<Answer<{ links?: unknown; catching_up?: unknown }>>();
-    const sentAfter: string[][] = [];
-    const ctrl2 = createFrameWikiLinksController({ fetchLinks: () => d.promise });
-    ctrl2.start({ frame: "/f/2", atomId: "a2", parentId: "dir1", postResolved: keys => sentAfter.push(keys) });
-    ctrl2.markDelivered("/f/2");
-    expect(sentAfter).toEqual([]);
-    d.resolve(okLinks([{ key: "budget", id: "id-b", name: "Budget.md", path: [], kind: "link" }]));
-    await Bun.sleep(0);
-    expect(sentAfter).toEqual([["budget"]]);
+    await ctrl.handleWanted("/f/1");
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: true });
+
+    mode = "catching_up";
+    await ctrl.handleWanted("/f/1");
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: false });
+
+    mode = "more";
+    await ctrl.handleWanted("/f/1");
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: false });
+
+    // Failure keeps last known resolved keys and marks complete: false.
+    mode = "failed";
+    await ctrl.handleWanted("/f/1");
+    expect(sent.at(-1)).toEqual({ resolved: ["plan"], complete: false });
   });
 
   test("ignores stale /links answers after clear or frame switch", async () => {
     const { createFrameWikiLinksController } = await loadWikiLinks();
-    const d = deferred<Answer<{ links?: unknown; catching_up?: unknown }>>();
-    const sent: string[][] = [];
+    const d = deferred<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>();
+    const sent: FrameWikiLinksSnapshot[] = [];
     const ctrl = createFrameWikiLinksController({ fetchLinks: () => d.promise });
-    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postResolved: keys => sent.push(keys) });
+    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postState: s => sent.push(s) });
     ctrl.markDelivered("/f/1");
+    const pending = ctrl.handleWanted("/f/1");
     ctrl.clear("/f/1");
     d.resolve(okLinks([{ key: "plan", id: "id-1", name: "Plan.md", path: [], kind: "link" }]));
-    await Bun.sleep(0);
+    await pending;
     expect(sent).toEqual([]);
+  });
+
+  test("preserves spelling on offer_create (Budget, İstanbul) and ignores mismatched name/key", async () => {
+    const { createFrameWikiLinksController } = await loadWikiLinks();
+    const ctrl = createFrameWikiLinksController({
+      fetchLinks: async () => okLinks([]),
+      canCreate: async () => true,
+    });
+    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postState: () => {} });
+    ctrl.markDelivered("/f/1");
+
+    expect(await ctrl.handlePress("/f/1", "budget", "Other")).toEqual({ kind: "ignored" });
+    expect(await ctrl.handlePress("/f/1", "budget", "Budget")).toEqual({
+      kind: "offer_create",
+      atomId: "a1",
+      parentId: "dir1",
+      key: "budget",
+      name: "Budget",
+    });
+    expect(await ctrl.handlePress("/f/1", "istanbul", "İstanbul")).toEqual({
+      kind: "offer_create",
+      atomId: "a1",
+      parentId: "dir1",
+      key: "istanbul",
+      name: "İstanbul",
+    });
+    // 255-byte name without `.md` exceeds 255 bytes once `.md` is appended -> quiet_missing (never invalid create).
+    const longKey = "a".repeat(254);
+    expect(await ctrl.handlePress("/f/1", longKey, longKey)).toEqual({
+      kind: "quiet_missing",
+      atomId: "a1",
+      key: longKey,
+    });
   });
 
   test("resolved press opens immediately without a second /links request", async () => {
@@ -178,12 +277,12 @@ describe("createFrameWikiLinksController (d7)", () => {
       },
       onOpen: target => opened.push(target),
     });
-    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postResolved: () => {} });
+    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postState: () => {} });
     ctrl.markDelivered("/f/1");
-    await Bun.sleep(0);
+    await ctrl.handleWanted("/f/1");
     expect(calls).toBe(1);
 
-    const outcome = await ctrl.handlePress("/f/1", "plan");
+    const outcome = await ctrl.handlePress("/f/1", "plan", "Plan");
     expect(calls).toBe(1);
     expect(outcome).toEqual({
       kind: "open",
@@ -192,120 +291,133 @@ describe("createFrameWikiLinksController (d7)", () => {
     expect(opened.map(o => o.id)).toEqual(["id-plan"]);
   });
 
-  test("unresolved press re-checks /links and handles open, catching_up, path, errors, denied create, and offer_create", async () => {
+  test("unresolved press distinguishes open, catching_up, incomplete (more), failed (non-200/thrown), and quiet_missing (200 only)", async () => {
     const { createFrameWikiLinksController } = await loadWikiLinks();
-    let mode: "now_open" | "catching_up" | "http_503" | "http_403" | "missing" = "now_open";
-    let calls = 0;
+    let mode: "now_open" | "catching_up" | "more" | "http_503" | "http_403" | "missing" = "now_open";
     let mayCreate = true;
-    let parentIdAnswer: string | null = "dir-fetched";
     const opened: string[] = [];
-    const sent: string[][] = [];
-    const outcomes: WikiLinkPressOutcome[] = [];
-
+    const sent: FrameWikiLinksSnapshot[] = [];
     const ctrl = createFrameWikiLinksController({
       fetchLinks: async () => {
-        calls++;
-        if (calls === 1) return okLinks([]);
         if (mode === "now_open") {
           return okLinks([{ key: "budget", id: "id-budget", name: "Budget.md", path: ["dir1"], kind: "link" }]);
         }
-        if (mode === "catching_up") return okLinks([], true);
+        if (mode === "catching_up") return okLinks([], { catching_up: true });
+        if (mode === "more") return okLinks([], { more: true });
         if (mode === "http_503") return { ok: false, status: 503, data: null };
         if (mode === "http_403") return { ok: false, status: 403, data: null };
         return okLinks([]);
       },
-      fetchParentId: async () => parentIdAnswer,
+      fetchParentId: async () => ({ kind: "ok", parentId: "dir-fetched" }),
       canCreate: async () => mayCreate,
       onOpen: target => opened.push(target.id),
     });
-    ctrl.setOutcomeListener(o => outcomes.push(o));
-    ctrl.start({ frame: "/f/1", atomId: "a1", postResolved: keys => sent.push(keys) });
+    ctrl.start({ frame: "/f/1", atomId: "a1", postState: s => sent.push(s) });
     ctrl.markDelivered("/f/1");
-    await Bun.sleep(0);
 
-    // Newly resolved on second lookup -> opens and pushes updated resolved keys to frame.
-    expect(await ctrl.handlePress("/f/1", "budget")).toEqual({
+    // Newly resolved on look -> opens and pushes complete snapshot.
+    expect(await ctrl.handlePress("/f/1", "budget", "Budget")).toEqual({
       kind: "open",
       target: { key: "budget", id: "id-budget", name: "Budget.md", path: ["dir1"] },
     });
     expect(opened).toEqual(["id-budget"]);
-    expect(sent.at(-1)).toEqual(["budget"]);
+    expect(sent.at(-1)).toEqual({ resolved: ["budget"], complete: true });
 
-    // catching_up -> no Create offered.
+    // catching_up and more -> never offer Create, frame notified complete: false.
     mode = "catching_up";
-    expect(await ctrl.handlePress("/f/1", "later")).toEqual({ kind: "catching_up", atomId: "a1", key: "later" });
+    expect(await ctrl.handlePress("/f/1", "later", "Later")).toEqual({ kind: "catching_up", atomId: "a1", key: "later" });
+    expect(sent.at(-1)?.complete).toBe(false);
 
-    // HTTP 503 / 403 -> quiet_missing, never offers Create.
+    mode = "more";
+    expect(await ctrl.handlePress("/f/1", "later2", "Later2")).toEqual({ kind: "incomplete", atomId: "a1", key: "later2" });
+    expect(sent.at(-1)?.complete).toBe(false);
+
+    // Non-200 answers (503, 403) -> failed, never quiet_missing.
     mode = "http_503";
-    expect(await ctrl.handlePress("/f/1", "errnote")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "errnote" });
+    expect(await ctrl.handlePress("/f/1", "errnote", "ErrNote")).toEqual({ kind: "failed", atomId: "a1", key: "errnote" });
     mode = "http_403";
-    expect(await ctrl.handlePress("/f/1", "denied")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "denied" });
+    expect(await ctrl.handlePress("/f/1", "denied", "Denied")).toEqual({ kind: "failed", atomId: "a1", key: "denied" });
 
-    // Path link -> quiet_missing, never offers Create.
+    // 200 answers -> quiet_missing for path links or denied atom.create.
     mode = "missing";
-    expect(await ctrl.handlePress("/f/1", "sub/plan")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "sub/plan" });
-    expect(await ctrl.handlePress("/f/1", ".")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "." });
+    expect(await ctrl.handlePress("/f/1", "sub/plan", "sub/Plan")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "sub/plan" });
+    expect(await ctrl.handlePress("/f/1", ".", ".")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "." });
 
-    // atom.create === false -> quiet_missing.
     mayCreate = false;
-    expect(await ctrl.handlePress("/f/1", "nocreate")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "nocreate" });
+    expect(await ctrl.handlePress("/f/1", "nocreate", "NoCreate")).toEqual({ kind: "quiet_missing", atomId: "a1", key: "nocreate" });
 
-    // Missing parent_id -> quiet_missing (fresh controller without cached parentId).
-    const ctrlNoParent = createFrameWikiLinksController({
+    // Parent fetch failure or canCreate throwing -> failed, never quiet_missing.
+    const ctrlParentFail = createFrameWikiLinksController({
       fetchLinks: async () => okLinks([]),
-      fetchParentId: async () => null,
+      fetchParentId: async () => ({ kind: "failed" }),
       canCreate: async () => true,
     });
-    ctrlNoParent.start({ frame: "/f/np", atomId: "a-np", postResolved: () => {} });
-    ctrlNoParent.markDelivered("/f/np");
-    await Bun.sleep(0);
-    expect(await ctrlNoParent.handlePress("/f/np", "noparent")).toEqual({ kind: "quiet_missing", atomId: "a-np", key: "noparent" });
+    ctrlParentFail.start({ frame: "/f/pf", atomId: "a-pf", postState: () => {} });
+    ctrlParentFail.markDelivered("/f/pf");
+    expect(await ctrlParentFail.handlePress("/f/pf", "plan", "Plan")).toEqual({ kind: "failed", atomId: "a-pf", key: "plan" });
 
-    // Single-segment name with fetched parent_id + atom.create === true -> offer_create.
-    parentIdAnswer = "dir-fetched";
-    const ctrl2 = createFrameWikiLinksController({
+    const ctrlCanThrow = createFrameWikiLinksController({
       fetchLinks: async () => okLinks([]),
-      fetchParentId: async () => "dir-fetched",
-      canCreate: async pid => pid === "dir-fetched",
+      canCreate: async () => {
+        throw new Error("boom");
+      },
     });
-    ctrl2.start({ frame: "/f/2", atomId: "a2", postResolved: () => {} });
-    ctrl2.markDelivered("/f/2");
-    await Bun.sleep(0);
-    expect(await ctrl2.handlePress("/f/2", "wishlist")).toEqual({
-      kind: "offer_create",
-      atomId: "a2",
-      parentId: "dir-fetched",
-      key: "wishlist",
+    ctrlCanThrow.start({ frame: "/f/ct", atomId: "a-ct", parentId: "dir1", postState: () => {} });
+    ctrlCanThrow.markDelivered("/f/ct");
+    expect(await ctrlCanThrow.handlePress("/f/ct", "plan", "Plan")).toEqual({ kind: "failed", atomId: "a-ct", key: "plan" });
+
+    // Missing parent_id on 200 -> quiet_missing.
+    const ctrlNoParent = createFrameWikiLinksController({
+      fetchLinks: async () => okLinks([]),
+      fetchParentId: async () => ({ kind: "ok", parentId: null }),
+      canCreate: async () => true,
     });
-    expect(outcomes.length).toBeGreaterThanOrEqual(7);
+    ctrlNoParent.start({ frame: "/f/np", atomId: "a-np", postState: () => {} });
+    ctrlNoParent.markDelivered("/f/np");
+    expect(await ctrlNoParent.handlePress("/f/np", "noparent", "NoParent")).toEqual({
+      kind: "quiet_missing",
+      atomId: "a-np",
+      key: "noparent",
+    });
+  });
+
+  test("caps wiki-links-wanted requests per frame opening", async () => {
+    const { createFrameWikiLinksController, WIKI_LINKS_WANTED_CAP } = await loadWikiLinks();
+    let calls = 0;
+    const ctrl = createFrameWikiLinksController({
+      fetchLinks: async () => {
+        calls++;
+        return okLinks([]);
+      },
+    });
+    ctrl.start({ frame: "/f/cap", atomId: "a1", parentId: "dir1", postState: () => {} });
+    ctrl.markDelivered("/f/cap");
+    for (let i = 0; i < WIKI_LINKS_WANTED_CAP + 5; i++) {
+      await ctrl.handleWanted("/f/cap");
+    }
+    expect(calls).toBe(WIKI_LINKS_WANTED_CAP);
   });
 
   test("drops overlapping press while recheck is in flight", async () => {
     const { createFrameWikiLinksController } = await loadWikiLinks();
-    const second = deferred<Answer<{ links?: unknown; catching_up?: unknown }>>();
-    let calls = 0;
+    const second = deferred<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>();
     const ctrl = createFrameWikiLinksController({
-      fetchLinks: () => {
-        calls++;
-        return calls === 1 ? Promise.resolve(okLinks([])) : second.promise;
-      },
+      fetchLinks: () => second.promise,
       canCreate: async () => true,
     });
-    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postResolved: () => {} });
+    ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postState: () => {} });
     ctrl.markDelivered("/f/1");
-    await Bun.sleep(0);
 
-    const p1 = ctrl.handlePress("/f/1", "missing");
-    const p2 = await ctrl.handlePress("/f/1", "missing");
+    const p1 = ctrl.handlePress("/f/1", "missing", "Missing");
+    const p2 = await ctrl.handlePress("/f/1", "missing", "Missing");
     expect(p2).toEqual({ kind: "ignored" });
     second.resolve(okLinks([]));
-    expect(await p1).toEqual({ kind: "offer_create", atomId: "a1", parentId: "dir1", key: "missing" });
-    expect(calls).toBe(2);
+    expect(await p1).toEqual({ kind: "offer_create", atomId: "a1", parentId: "dir1", key: "missing", name: "Missing" });
   });
 });
 
 describe("frame-host wiki-link wiring & security gating (d7)", () => {
-  test("passes only resolved keys (no ids/names/paths/catching_up), honors origin/builtin/mode/type/loads gates, and ignores forged fields", async () => {
+  test("waits for wiki-links-wanted, passes only { resolved, complete }, enforces gates, ignores mismatched name and forged fields", async () => {
     type MsgListener = (ev: { origin: string; source: unknown; data: unknown; ports?: unknown[] }) => void;
     const listeners = new Map<string, MsgListener[]>();
     const postedToFrame: unknown[] = [];
@@ -362,11 +474,11 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
     doc.activeElement = doc.body;
 
     const fetchedUrls: string[] = [];
+    const pushedUrls: string[] = [];
     let linksAttempts = 0;
     const origFetch = globalThis.fetch;
     const origLocation = (globalThis as { location?: unknown }).location;
     const origHistory = (globalThis as { history?: unknown }).history;
-    const pushedUrls: string[] = [];
     const restoreGlobals = installShellGlobals({
       window: {
         matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -405,7 +517,7 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
               { key: "plan", id: "secret-plan-id", name: "Plan.md", path: ["root", "secret-plan-id"], kind: "link" },
               { key: "refonly", id: "secret-ref-id", name: "Ref.md", path: [], kind: "ref" },
             ],
-            catching_up: true,
+            more: true,
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -414,7 +526,10 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
         return new Response(JSON.stringify({ atoms: [], next: null }), { status: 200, headers: { "content-type": "application/json" } });
       }
       if (url.includes("/api/v1/atoms/secret-plan-id")) {
-        return new Response(JSON.stringify({ id: "secret-plan-id", name: "Plan.md", type: "atom.file.markdown", path: ["root", "secret-plan-id"] }), { status: 200, headers: { "content-type": "application/json" } });
+        return new Response(
+          JSON.stringify({ id: "secret-plan-id", name: "Plan.md", type: "atom.file.markdown", path: ["root", "secret-plan-id"] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
       }
       return new Response("{}", { status: 200 });
     }) as unknown as typeof fetch;
@@ -453,15 +568,31 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       frame1.fireLoad();
       emitMsg("null", frame1.contentWindow, { atom: "frame" }, [mkPort()]);
 
-      // Wait for single silent 429 retry honoring Retry-After (50 ms).
-      await Bun.sleep(140);
-      expect(linksAttempts).toBe(2);
-      expect(postedToFrame).toEqual([{ atom: "wiki-links", resolved: ["plan"] }]);
+      // No eager /links fetch before frame asks `wiki-links-wanted`.
+      await Bun.sleep(20);
+      expect(linksAttempts).toBe(0);
 
-      // Bad origin ignored.
-      emitMsg("http://evil.example", frame1.contentWindow, { atom: "wiki-link-press", key: "plan" });
+      // Frame asks `wiki-links-wanted` -> single silent 429 retry honoring Retry-After (50 ms).
+      emitMsg("null", frame1.contentWindow, { atom: "wiki-links-wanted" });
+      await Bun.sleep(160);
+      expect(linksAttempts).toBe(2);
+      expect(postedToFrame).toEqual([{ atom: "wiki-links", resolved: ["plan"], complete: false }]);
+
+      // Bad origin and mismatched name ignored.
+      emitMsg("http://evil.example", frame1.contentWindow, { atom: "wiki-link-press", key: "plan", name: "Plan" });
+      emitMsg("null", frame1.contentWindow, { atom: "wiki-link-press", key: "plan", name: "WrongName" });
+      emitMsg("null", frame1.contentWindow, { atom: "wiki-link-press", key: "Plan", name: "Plan" });
+      await Bun.sleep(15);
+      expect(outcomes.length).toBe(0);
+
       // Forged extra `id` field is ignored; shell opens only by its own map lookup for `key`.
-      emitMsg("null", frame1.contentWindow, { atom: "wiki-link-press", key: "plan", id: "attacker-id", href: "https://evil.example" });
+      emitMsg("null", frame1.contentWindow, {
+        atom: "wiki-link-press",
+        key: "plan",
+        name: "Plan",
+        id: "attacker-id",
+        href: "https://evil.example",
+      });
       await Bun.sleep(30);
       expect(outcomes).toEqual([
         {
@@ -471,12 +602,7 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       ]);
       expect(pushedUrls).toContain("/atoms/secret-plan-id");
 
-      // Unfolded key ignored.
-      emitMsg("null", frame1.contentWindow, { atom: "wiki-link-press", key: "Plan" });
-      await Bun.sleep(10);
-      expect(outcomes.length).toBe(1);
-
-      // Non-builtin read frame never queries /links.
+      // Non-builtin read frame never queries /links even if it asks `wiki-links-wanted`.
       const beforeExt = fetchedUrls.filter(u => u.includes("/links")).length;
       frameHost.mountOpened(
         {
@@ -496,8 +622,9 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       const frame2 = createdFrames.at(-1)!;
       frame2.fireLoad();
       emitMsg("null", frame2.contentWindow, { atom: "frame" }, [mkPort()]);
-      await Bun.sleep(20);
-      emitMsg("null", frame2.contentWindow, { atom: "wiki-link-press", key: "plan" });
+      await Bun.sleep(10);
+      emitMsg("null", frame2.contentWindow, { atom: "wiki-links-wanted" });
+      emitMsg("null", frame2.contentWindow, { atom: "wiki-link-press", key: "plan", name: "Plan" });
       await Bun.sleep(20);
       expect(fetchedUrls.filter(u => u.includes("/links")).length).toBe(beforeExt);
       expect(outcomes.length).toBe(1);

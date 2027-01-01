@@ -6,7 +6,7 @@
 // created while `document.hidden` is true).
 
 import { api, currentGuard } from "./api";
-import { clearWikiLinkFrame, handleWikiLinkPress, markWikiLinkFrameDelivered, startWikiLinksForFrame } from "./frame-wiki-links";
+import { clearWikiLinkFrame, handleWikiLinkPress, handleWikiLinksWanted, markWikiLinkFrameDelivered, startWikiLinksForFrame } from "./frame-wiki-links";
 import { RETIRE_MS } from "./opening-load";
 import { onPanesChanged } from "./panes";
 import { prefsLoaded, setShowProperties, showProperties } from "./prefs";
@@ -360,6 +360,19 @@ function onWindowMessage(event: MessageEvent): void {
     }
     return;
   }
+  if (event.data?.atom === "wiki-links-wanted") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.delivered &&
+      entry.loads === 1 &&
+      entry.mode === "read" &&
+      entry.atomType === "atom.file.markdown"
+    ) {
+      void handleWikiLinksWanted(entry.frame);
+    }
+    return;
+  }
   if (event.data?.atom === "wiki-link-press") {
     if (
       entry === shown &&
@@ -369,7 +382,7 @@ function onWindowMessage(event: MessageEvent): void {
       entry.mode === "read" &&
       entry.atomType === "atom.file.markdown"
     ) {
-      void handleWikiLinkPress(entry.frame, event.data.key);
+      void handleWikiLinkPress(entry.frame, event.data.key, event.data.name);
     }
     return;
   }
@@ -602,10 +615,10 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
       frame,
       atomId: open.atom.id,
       parentId: open.atom.parent_id,
-      postResolved: resolved => {
+      postState: state => {
         if (shown !== null && shown.frame === frame && shown.builtin && shown.delivered && shown.loads === 1) {
           try {
-            shown.el.contentWindow?.postMessage({ atom: "wiki-links", resolved }, "*");
+            shown.el.contentWindow?.postMessage({ atom: "wiki-links", resolved: state.resolved, complete: state.complete }, "*");
           } catch {
             // ignore cross-frame post failure
           }
