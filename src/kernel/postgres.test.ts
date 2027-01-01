@@ -324,7 +324,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
@@ -392,7 +392,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
-        await stray.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await stray.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
@@ -417,7 +417,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -1543,7 +1543,7 @@ try {
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -1801,7 +1801,7 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
         await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
@@ -1843,7 +1843,7 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
         await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
@@ -3730,7 +3730,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         try {
           await down`UPDATE store SET value = '16' WHERE name = 'format'`;
           await down.unsafe("DROP INDEX IF EXISTS link_wake_ix_atom");
-          await down.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+          await down.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
           await down.unsafe("ALTER TABLE atom DROP COLUMN text_by, DROP COLUMN text_via");
           await down.unsafe("ALTER TABLE bin_atom DROP COLUMN text_by, DROP COLUMN text_via");
         } finally {
