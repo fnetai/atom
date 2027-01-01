@@ -10,6 +10,7 @@ import {
   formatParsedNested,
   formatPropertyDate,
   formatPropertyDateTime,
+  isQueriesListEntry,
   parsePropertyLink,
   plainList,
   plainPropertyLines,
@@ -559,6 +560,28 @@ describe("properties module: classification, links, escaping, dates, and scale",
     expect(formatted).toContain('strFalse: "false"');
     expect(formatted).toContain("  - - 1\n    - 2");
     expect(Bun.YAML.parse(formatted)).toEqual(roundTripSample);
+  });
+
+  test("extractProperties always places queries last while keeping other properties in order", () => {
+    const body = [
+      "queries:",
+      "  - how do I start",
+      "  - heating decision",
+      "tags:",
+      "  - heating",
+      "  - house",
+      "date: 2026-12-27",
+      "supersedes: First idea",
+    ].join("\n");
+    const raw = `---\n${body}\n---\nBody`;
+    const fields = Bun.YAML.parse(body) as Record<string, unknown>;
+    const entries = extractProperties(raw, fields, fixedOpts);
+    expect(entries.map(e => e.key)).toEqual(["tags", "date", "supersedes", "queries"]);
+    expect(isQueriesListEntry(entries[3]!)).toBe(true);
+    expect(isQueriesListEntry(entries[0]!)).toBe(false);
+    expect(isQueriesListEntry({ key: "queries", label: "queries", value: { kind: "list", items: [] } })).toBe(false);
+    expect(isQueriesListEntry({ key: "queries", label: "queries", value: { kind: "text", text: "single" } })).toBe(false);
+    expect(isQueriesListEntry({ key: "tags", label: "tags", value: { kind: "list", items: [{ kind: "text", text: "a" }] } })).toBe(false);
   });
 
   test("formatBytes prints plain human sizes and handles edge inputs", () => {

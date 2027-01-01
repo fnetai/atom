@@ -132,3 +132,61 @@
   color: var(--soft);
   overflow-wrap: anywhere;
 }
+
+.prop-queries-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.prop-queries-count {
+  color: var(--soft);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.prop-queries-summary .button,
+.prop-queries-actions .button {
+  min-height: var(--touch);
+  min-width: var(--touch);
+  padding: 0;
+  text-align: start;
+  font-size: var(--text-small);
+}
+
+.prop-queries-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+.prop-queries-item {
+  font-size: var(--text-small);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-small);
+}
+
+.prop-queries-item:focus-visible,
+.prop-queries-item:focus {
+  outline-offset: 0.125rem;
+}
+
+.prop-queries-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prop-queries-summary .button,
+  .prop-queries-actions .button {
+    min-height: auto;
+    min-width: auto;
+  }
+}
