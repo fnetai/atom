@@ -11,7 +11,6 @@ import {
   LOADING_HINT_MS,
   parseRetryAfterMs,
   PREVIEW_COUNT,
-  REMOUNT_WINDOW_MS,
   REQUEST_TIMEOUT_MS,
   SLOT_KEYS,
   SWITCH_DEBOUNCE_MS,
@@ -21,8 +20,8 @@ import {
 } from "./inspector-links-data";
 
 // Inspector mounts with `key={atom.id}` in Explorer/List/Columns, so switching rows remounts
-// InspectorLinks in the same commit. Track the previous unmount to debounce switches while
-// keeping a fresh Info open immediate.
+// InspectorLinks. Any remount for a different atom within SWITCH_DEBOUNCE_MS counts as a switch
+// (including slower remounts under load), while a fresh Info open fetches immediately.
 let lastUnmountAt = 0;
 let lastUnmountedAtomId: string | null = null;
 
@@ -246,7 +245,7 @@ export function useInspectorLinks(atomId: string): UseInspectorLinksResult {
     pendingFocusRef.current = null;
 
     const isSwitch =
-      lastUnmountedAtomId !== null && nowMs() - lastUnmountAt < REMOUNT_WINDOW_MS && atomId !== lastUnmountedAtomId;
+      lastUnmountedAtomId !== null && nowMs() - lastUnmountAt < SWITCH_DEBOUNCE_MS && atomId !== lastUnmountedAtomId;
 
     const start = () => {
       if (activeAtomRef.current !== atomId) return;

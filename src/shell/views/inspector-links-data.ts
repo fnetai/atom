@@ -60,7 +60,6 @@ export interface ExpandedState {
 export const SLOT_KEYS: readonly SlotKey[] = ["links", "backlinks", "related"];
 export const PREVIEW_COUNT = 5;
 export const SWITCH_DEBOUNCE_MS = 350;
-export const REMOUNT_WINDOW_MS = 50;
 export const LOADING_HINT_MS = 1_000;
 export const REQUEST_TIMEOUT_MS = 10_000;
 export const BACKLINKS_PREVIEW_LIMIT = 6;

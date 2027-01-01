@@ -683,23 +683,47 @@ describe.skipIf(chrome === null)("d6: Links in Inspector Info", () => {
     expect(await clickWhen(p, `document.querySelector('.atoms-list-row')`)).toBe(true);
     const openedAt = await p.evaluate<number>(`performance.now()`);
     await ensureInfoOpen(p);
-    expect(await p.until(`window.__linksMode.reqs.length >= 1`, 1000)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 5000)).toBe(true);
     const firstReqAt = await p.evaluate<number>(`window.__linksMode.reqs[0].at`);
     expect(firstReqAt - openedAt).toBeLessThan(350);
 
-    await p.evaluate(`window.__linksMode.reqs = []`);
+    await p.evaluate(`window.__linksMode.reqs = []; window.__linksMode.done = 0;`);
     await p.evaluate(`document.querySelector(".atoms-list-row")?.focus()`);
-    for (let i = 0; i < 10; i++) {
-      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
-      // timer-wait: confirm 350 ms switch debounce does not fire between rapid arrow moves
-      await Bun.sleep(50);
-    }
+    const maxGapMs = await p.evaluate<number>(`(async () => {
+      let maxGap = 0;
+      let last = performance.now();
+      for (let i = 0; i < 10; i++) {
+        const target = document.activeElement ?? document.querySelector(".atoms-list-row");
+        target?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true }));
+        await new Promise(resolve => setTimeout(resolve, 25));
+        const now = performance.now();
+        maxGap = Math.max(maxGap, now - last);
+        last = now;
+      }
+      return maxGap;
+    })()`);
+    expect(maxGapMs).toBeLessThan(350);
 
     expect(await p.evaluate<number>(`window.__linksMode.reqs.length`)).toBe(0);
-    expect(await p.until(`window.__linksMode.reqs.length === 3`, 2000)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 2000)).toBe(true);
     const uniqueIds = await p.evaluate<string[]>(`[...new Set(window.__linksMode.reqs.map(r => r.id))]`);
     expect(uniqueIds).toEqual([ids.listNotes[10]!]);
+
+    // Remounting for another note 120 ms after closing Info (> 50 ms, < 350 ms) must still debounce.
+    await p.evaluate(`window.__linksMode.reqs = []; window.__linksMode.done = 0;`);
+    expect(await clickWhen(p, `document.querySelector('.atoms-list-row')`)).toBe(true);
+    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 5000)).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('button[aria-label="Info"]')`)).toBe(true);
+    expect(await p.until(`document.querySelector(".inspector") === null`, 5000)).toBe(true);
+    // timer-wait: confirm remounting past the 50 ms guard does not bypass the 350 ms switch debounce
+    await Bun.sleep(120);
+    await p.evaluate(`window.__linksMode.reqs = []; window.__linksMode.done = 0;`);
+    expect(await clickWhen(p, `document.querySelectorAll('.atoms-list-row')[1]`)).toBe(true);
+    await ensureInfoOpen(p);
+    expect(await p.evaluate<number>(`window.__linksMode.reqs.length`)).toBe(0);
+    expect(await p.until(`window.__linksMode.reqs.length === 3 && window.__linksMode.done === 3`, 2000)).toBe(true);
+    const slowUniqueIds = await p.evaluate<string[]>(`[...new Set(window.__linksMode.reqs.map(r => r.id))]`);
+    expect(slowUniqueIds).toEqual([ids.listNotes[1]!]);
 
     expect((await apiReq("PUT", "/api/v1/me/prefs", { body: { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } } })).status).toBe(200);
   }, 60_000);
