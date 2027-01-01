@@ -1,2 +1,5 @@
-- Your agents can ask for an atom's backlinks and related atoms (`atom_backlinks`, `atom_related`).
-- For programs: `GET /api/v1/atoms/:id/links`, `GET /api/v1/atoms/:id/backlinks`, and `GET /api/v1/atoms/:id/related` read outgoing links, backlinks, and one- or two-step related atoms, while links between notes wake automatically when targets are created or renamed and existing notes fill in the background.
+- avioos now knows which of your notes link to each other. Write `[[Plan]]` in a note, and the two stay linked when Plan gets a new name.
+- A link to a note you have not written yet is joined when you create that note.
+- The links in notes you already have are read in the background after the update.
+- Your agents can ask what links to an atom and what is related to it, and why (`atom_backlinks`, `atom_related`).
+- For programs: `GET /api/v1/atoms/:id/links`, `/backlinks` and `/related`.
