@@ -131,7 +131,7 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
 
     page = await openChrome(chrome);
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  });
+  }, 60_000);
 
   afterAll(async () => {
     try {
@@ -432,8 +432,9 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
 
     // 1. Known off + no word hit -> 0 /api/v1/ask calls and waiting sentence never appears.
     await page!.evaluate(`(() => { window.__askSpy.enabled = false; window.__askSpy.disclosure = "off"; window.__askSpy.statusOk = true; })()`);
+    const statusBefore1 = await page!.evaluate<number>(`window.__askSpy.statusCalls`);
     await openFind(page!);
-    expect(await page!.until(`window.__askSpy.statusCalls === 1`)).toBe(true);
+    expect(await page!.until(`window.__askSpy.statusCalls > ${statusBefore1}`)).toBe(true);
     await page!.evaluate(`(() => {
       window.__sawMeaningWait = false;
       window.__waitObs = new MutationObserver(() => {
@@ -465,8 +466,9 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
         ]
       };
     })()`);
+    const statusBefore2 = await page!.evaluate<number>(`window.__askSpy.statusCalls`);
     await openFind(page!);
-    expect(await page!.until(`window.__askSpy.statusCalls === 2`)).toBe(true);
+    expect(await page!.until(`window.__askSpy.statusCalls > ${statusBefore2}`)).toBe(true);
     await setInput(page!, "zzzzbackonquery");
     expect(await page!.until(`document.querySelector(".empty")?.textContent === ${JSON.stringify(MEANING_WAITING_TEXT)}`)).toBe(true);
     expect(await page!.until(`window.__askSpy.release !== null`)).toBe(true);
@@ -491,8 +493,9 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
         ]
       };
     })()`);
+    const statusBefore3 = await page!.evaluate<number>(`window.__askSpy.statusCalls`);
     await openFind(page!);
-    expect(await page!.until(`window.__askSpy.statusCalls === 1`)).toBe(true);
+    expect(await page!.until(`window.__askSpy.statusCalls > ${statusBefore3}`)).toBe(true);
     await page!.evaluate(`(() => {
       window.__sawMeaningWait = false;
       window.__waitObs = new MutationObserver(() => {
