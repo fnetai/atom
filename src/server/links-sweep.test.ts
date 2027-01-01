@@ -699,6 +699,140 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
     }
   }, 60_000);
 
+  test("fresh full sweep changes zero atom_edge rows after setup, users, provider user, agent, published package, site, trigger, and grant", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-d4-guard-"));
+    const dbPath = join(dir, "guard.sqlite");
+    const { start } = await import("./start");
+    const { testSettings } = await import("./testing/settings");
+    const atom = await start(
+      testSettings({ AVIOOS_STORE: dbPath, AVIOOS_KEY: "66".repeat(32), AVIOOS_PORT: "0", AVIOOS_GATEWAY_HOSTS: "site.test" }),
+      silentLog,
+      { flows: { lookMs: 60_000 }, fires: { readMs: 60_000, lookMs: 60_000 } },
+    );
+    const ask = async (method: string, path: string, opts: { body?: unknown; session?: { cookie: string; guard: string } } = {}) => {
+      const headers: Record<string, string> = { host: `localhost:${atom.port}` };
+      if (opts.body !== undefined) headers["content-type"] = "application/json";
+      if (opts.session) {
+        headers.origin = atom.origin;
+        headers.cookie = opts.session.cookie;
+        if (method !== "GET") headers["x-atom-guard"] = opts.session.guard;
+      }
+      const res = await fetch(`http://127.0.0.1:${atom.port}${path}`, {
+        method,
+        headers,
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      });
+      const text = await res.text();
+      let body: any = null;
+      try {
+        body = text === "" ? null : JSON.parse(text);
+      } catch {
+        body = text;
+      }
+      return { status: res.status, body, headers: res.headers };
+    };
+    const readAllEdges = () => {
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        return (
+          raw.query("select from_id, kind, anchor_key, to_id from atom_edge order by from_id, kind, anchor_key, to_id").all() as {
+            from_id: string;
+            kind: string;
+            anchor_key: string;
+            to_id: string;
+          }[]
+        ).map(e => `${e.from_id}|${e.kind}|${e.anchor_key}|${e.to_id}`);
+      } finally {
+        raw.close(true);
+      }
+    };
+    try {
+      await atom.linkSweeper.drain();
+      const k = atom.kernel;
+      const rootUser = (await k.byUrn("user/root"))!.id;
+      const ownerRole = (await k.byUrn("role/owner"))!.id;
+      const adminsGroup = (await k.byUrn("group/administrators"))!.id;
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const users = (await k.byUrn("users"))!.id;
+      const userdirs = (await k.byUrn("userdirs"))!.id;
+
+      // Setup + admin sign-in.
+      const adminPw = "the administrator's own password";
+      const userPw = "a long enough password";
+      expect((await ask("POST", "/api/v1/setup", { body: { code: atom.gate.setup!.code, name: "admin@atom.test", password: adminPw } })).status).toBe(201);
+      const si = await ask("POST", "/api/v1/sign-in/password", { body: { name: "admin@atom.test", password: adminPw } });
+      const admin = { cookie: si.headers.getSetCookie().filter(s => !/^(__Host-)?avioos-known/.test(s))[0]!.split(";")[0]!, guard: si.body.guard };
+
+      // Two users via REST.
+      const u1 = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: users, doc: { name: "u1@atom.test", type: "atom.user" } } });
+      const u2 = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: users, doc: { name: "u2@atom.test", type: "atom.user" } } });
+      expect(u1.status).toBe(201);
+      expect(u2.status).toBe(201);
+      await ask("PUT", `/api/v1/users/${u1.body.id}/password`, { session: admin, body: { password: userPw, current: adminPw } });
+
+      // Provider-style user + user directory (direct kernel path like `signin/provider.ts` + `directory.ts`).
+      const pUser = await k.create({ parent_id: users, doc: { name: "idp@atom.test", type: "atom.user" } }, rootUser);
+      await k.create({ parent_id: userdirs, urn: `userdir/${pUser.id}`, doc: { name: pUser.id, type: DIRECTORY } }, rootUser);
+
+      // Grant on a shared folder (bookkeeping grant list + user/group entries).
+      const space = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: null, doc: { name: "GuardSpace", type: "atom.folder" } } });
+      expect(space.status).toBe(201);
+      const list = await k.create({ parent_id: rbac, doc: { name: space.body.id, type: "atom.rbac" } }, rootUser);
+      await k.create({ parent_id: list.id, doc: { name: adminsGroup, type: "atom.rbac.group", role_id: ownerRole } }, rootUser);
+      await k.create({ parent_id: list.id, doc: { name: u1.body.id, type: "atom.rbac.user", role_id: ownerRole } }, rootUser);
+
+      // Agent created via API.
+      const ag = await ask("POST", "/api/v1/me/agents", {
+        session: admin,
+        body: { name: "GuardAgent", permissions: ["atom.get"], atoms: [space.body.id], current: adminPw },
+      });
+      expect([200, 201]).toContain(ag.status);
+
+      // Published package via REST.
+      const pub = await ask("PUT", "/api/v1/registry/@acme/guardpkg/1.0.0", {
+        session: admin,
+        body: { kind: "flow", doc: { entry: "index.js" }, files: {} },
+      });
+      expect([200, 201, 400]).toContain(pub.status);
+
+      // Gateway host + site address.
+      const gw = (await k.byUrn("gateway"))!;
+      const host = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: gw.id, doc: { name: "site.test", type: "gateway.host" } } });
+      expect([201, 400]).toContain(host.status);
+
+      // Trigger referencing space.
+      const triggersDir = (await k.byUrn("triggers"))!;
+      const trig = await ask("POST", "/api/v1/atoms", {
+        session: admin,
+        body: {
+          parent_id: triggersDir.id,
+          doc: {
+            name: "guard-trig",
+            type: "trigger",
+            on: { under: space.body.id, types: ["atom"], what: ["made"] },
+            runs: { of: "@acme/guardpkg" },
+          },
+        },
+      });
+      expect([201, 400]).toContain(trig.status);
+
+      // Drain any background wake/sweep before taking the baseline snapshot, then run a fresh FULL sweep.
+      await atom.linkWaker.drain();
+      await atom.linkSweeper.drain();
+      const before = readAllEdges();
+      await k.markLinkSweepNeeded();
+      await atom.linkSweeper.drain();
+      const after = readAllEdges();
+
+      const onlyBefore = before.filter(x => !after.includes(x));
+      const onlyAfter = after.filter(x => !before.includes(x));
+      expect({ onlyBefore, onlyAfter }).toEqual({ onlyBefore: [], onlyAfter: [] });
+    } finally {
+      await atom.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   (PG_URL ? test : test.skip)("SQLite and PostgreSQL d4 parity (sweep, backfill, daily round, partial index)", async () => {
     const sq = await openRig("sqlite");
     const pg = await openRig("postgres");

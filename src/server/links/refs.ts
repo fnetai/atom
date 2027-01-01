@@ -45,6 +45,8 @@ export async function collectRefTargets(
   const rawIds = new Set<Id>();
   for (const rule of rules) {
     if (!rule.ref) continue;
+    // GR1: a `ref: true` path on `doc.name` is a bookkeeping key (directory, member, role permission, grant), not a relation.
+    if (rule.parts.length === 1 && rule.parts[0] === "name") continue;
     const f = fieldAt(atom.doc, rule.parts);
     if (f.there && typeof f.value === "string" && f.value !== atom.id) rawIds.add(f.value);
   }
