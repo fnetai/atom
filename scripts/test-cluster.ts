@@ -1,9 +1,7 @@
 #!/usr/bin/env bun
 // Local PostgreSQL & multi-replica cluster test runner (`bun run test:cluster`).
 // Starts an ephemeral official PostgreSQL 17 container (pinned by major + digest) on a free
-// loopback port, runs `src/kernel/postgres.test.ts`, `src/server/bin-copy.test.ts`,
-// `src/server/list-fairness.test.ts`, `src/server/cluster.test.ts`, and
-// `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES`
+// loopback port, runs `CLUSTER_TEST_TARGETS` with `AVIOOS_TEST_POSTGRES`
 // and `AVIOOS_TEST_CLUSTER=1`,
 // and removes the container on exit.
 // When passing `-t`, also name a test file because `bun test` exits 1 for any file with no match.
@@ -17,6 +15,24 @@ export const POSTGRES_IMAGE =
   "postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a";
 
 export const DOCKER_TEST_LABEL = "com.avioos.test=1";
+
+/** Every test file that exercises PostgreSQL (`AVIOOS_TEST_POSTGRES` or `pgTest`). */
+export const CLUSTER_TEST_TARGETS: readonly string[] = [
+  "src/kernel/postgres.test.ts",
+  "src/kernel/ask-words.test.ts",
+  "src/server/ask.test.ts",
+  "src/server/links.test.ts",
+  "src/server/links-read.test.ts",
+  "src/server/links-sweep.test.ts",
+  "src/server/links-wake.test.ts",
+  "src/server/bin-copy.test.ts",
+  "src/server/list-fairness.test.ts",
+  "src/server/opened.test.ts",
+  "src/server/part6a-server.test.ts",
+  "src/server/part6b-home.test.ts",
+  "src/server/cluster.test.ts",
+  "scripts/cluster/rehearsal.test.ts",
+];
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -47,10 +63,7 @@ async function runChecked(cmd: string[]): Promise<{ code: number; stdout: string
 
 async function main(): Promise<void> {
   const { files, options } = splitTestArgs(process.argv.slice(2));
-  const testTargets =
-    files.length > 0
-      ? files
-      : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/list-fairness.test.ts", "src/server/opened.test.ts", "src/server/part6a-server.test.ts", "src/server/part6b-home.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
+  const testTargets = files.length > 0 ? files : [...CLUSTER_TEST_TARGETS];
 
   const runFile = (env: NodeJS.ProcessEnv) => (file: string) =>
     Bun.spawn(["bun", "run", "test", file, ...options], { stdout: "inherit", stderr: "inherit", env });
@@ -211,4 +224,6 @@ async function main(): Promise<void> {
   process.exit(exitCode);
 }
 
-await main();
+if (import.meta.main) {
+  await main();
+}
