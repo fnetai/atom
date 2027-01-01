@@ -58,9 +58,9 @@ queries:
 
 > **Status:** Lexical search evaluation (`bench/find-eval/`, `#235`) and lexical improvements
 > (`#236`: word forms, local band ordering, and partial word matching) are built or in review.
-> Meaning (`#238`), relations (`#237`), the native scan library, and `ask` are **approved for
-> design and rules first** (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12`
-> and `GR1`–`GR7` marked designed, not built).
+> Relations (`#237`) are built on the server, as are the store for vectors and the native scan
+> library; search by meaning in the server (`#238`) and `ask` are designed (see
+> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -272,10 +272,10 @@ Mirrored identically on SQLite and PostgreSQL (`COLLATE "C"` on text keys, `byte
     `atom_link_pending` in-tx (measured on SQLite: `141 ms` for 100k incoming, `602 ms` for a 100k
     subtree).
 - **Waking & ambiguity:** look up note's parent and writer's dir directly first; only writer-
-    visible atoms count toward `64` candidates (after `<= 2,000` closed answers). Examine at most
-    `200` waiting rows per write (`link_wake` cursor for the rest); at most `2,000` candidates per
-    500-link save. Pending rows wake only when who last wrote the note's text may `atom.get` the
-    new atom AND (`newAtom` shares the note's parent OR maker may update the note).
+    visible atoms count toward `64` candidates (after `<= 2,000` closed answers). A write
+    resolves no waiting link of another note; it leaves a key in `link_wake`, and a background
+    worker does what the author's own next save would do (`GR2` in
+    `../contract/the-meaning-and-relations.md`). At most `2,000` candidates per 500-link save.
 
 ### 4.2 Format 19 (step e — vectors and queue; Format 18 is reserved for `d3a` link writes)
 
@@ -360,9 +360,9 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d1** | Pure link parser (`src/kernel/links.ts`, path-link rules) + remove `doc.links[].target_id` rewriting in `src/server/types/fields.ts` | First graph PR; works without a model |
 | **d2** | Format 17 schema (final once on `main`): internal nullable `atom.text_by`, `atom.text_via`, `bin_atom.text_by`, `bin_atom.text_via`, empty `atom_edge` (`(from_id, kind, anchor_key, to_id)`), `atom_link_pending`, `link_wake`, and `bin_link` tables with indexes (`atom_edge_ix_to`, `atom_edge_ix_link_one`, `atom_link_pending_ix_key`, `link_wake_ix_atom`), and `ST8` atom lines carrying `text_by`/`text_via` | No link is written, found, or shown yet |
 | **d3a** | Write-time edges (`'link'`, `'ref'`, `'trigger'`), resolution, copy, Bin/kept-out demotion, and `ST8` link lines — as format 18, so that an Atom of format 17 stops (`ST12`) rather than writing notes without their links; with the fixture of format 17 (1 MiB / 500-link save bench) | |
-| **d3b** | Bounded waking with `link_wake` (own security read) | |
-| **d4** | `SR5`-style sweep | |
-| **d5** | `backlinks` & `related` HTTP + MCP | |
+| **d3b** | Bounded waking with `link_wake` (own security read) | Implemented |
+| **d4** | `SR5`-style sweep | Implemented |
+| **d5** | `links`, `backlinks` & `related` HTTP; `backlinks` & `related` MCP | Implemented |
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **d7** (clickable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is tracked below |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash` | Off by default (`DI14`); bounded batch drain; no extra `CL` lease lock |
 | **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model; future door open for agents/flows to propose `queries:` |
