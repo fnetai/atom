@@ -2,7 +2,7 @@
 // extracted out of `src/kernel/postgres.ts` (matching `src/kernel/search/`).
 
 import type { TransactionSQL } from "bun";
-import type { Id, JsonObject } from "../../../contract/model";
+import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import { isAtOrUnder } from "../rules";
 import type { SearchPath } from "../text";
 import {
@@ -13,6 +13,7 @@ import {
   serializeVecModelState,
   toUint8Copy,
   validateVecRowBatch,
+  VEC_AUDIT_MAX,
   VEC_BACKFILL_BATCH,
   VEC_CLAIM_LEASE_MS,
   VEC_DRAIN_LIMIT,
@@ -27,10 +28,12 @@ import {
   type VecEligibleAtom,
   type VecEligibleResult,
   type VecLoadRow,
+  type VecMeaningConfig,
   type VecModelState,
   type VecQueueCounts,
   type VecQueueItem,
   type VecRowRecord,
+  type VecSetModelOptions,
   type VecSliceCursor,
   type VecSlicePage,
   type VecStateRow,
@@ -132,8 +135,37 @@ export async function vecMetaPg(pg: TransactionSQL): Promise<VecConfigState> {
   };
 }
 
-export async function vecSetModelPg(pg: TransactionSQL, model: VecModelState | null): Promise<{ gen: number; seq: number }> {
+function parseVecAudit(raw: string | null): JsonObject[] {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is JsonObject => typeof x === "object" && x !== null && !Array.isArray(x));
+  } catch {
+    return [];
+  }
+}
+
+export async function vecMeaningConfigPg(pg: TransactionSQL): Promise<VecMeaningConfig> {
+  const rows = await pg<{ name: string; value: string }[]>`
+    SELECT name, value FROM store WHERE name IN (${VEC_STORE_KEYS.endpoint}, ${VEC_STORE_KEYS.audit})
+  `;
+  const map = new Map(rows.map(r => [r.name, r.value]));
+  return {
+    endpoint: map.get(VEC_STORE_KEYS.endpoint) ?? null,
+    audit: parseVecAudit(map.get(VEC_STORE_KEYS.audit) ?? null),
+  };
+}
+
+export async function vecSetModelPg(
+  pg: TransactionSQL,
+  model: VecModelState | null,
+  options?: VecSetModelOptions,
+): Promise<{ gen: number; seq: number }> {
   const prevGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  if (options?.expectedGen !== undefined && prevGen !== options.expectedGen) {
+    throw new AtomError("meaning.busy", "vec_gen changed during commit");
+  }
   const seq = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.seq));
   const nextGen = prevGen + 1;
   await storeSet(pg, VEC_STORE_KEYS.gen, String(nextGen));
@@ -144,6 +176,15 @@ export async function vecSetModelPg(pg: TransactionSQL, model: VecModelState | n
   } else {
     await storeSet(pg, VEC_STORE_KEYS.model, serializeVecModelState(model));
     await storeSet(pg, VEC_STORE_KEYS.fillAfter, "");
+  }
+  if (options?.endpoint !== undefined) {
+    if (options.endpoint === null) await storeDel(pg, VEC_STORE_KEYS.endpoint);
+    else await storeSet(pg, VEC_STORE_KEYS.endpoint, options.endpoint);
+  }
+  if (options?.auditEntry) {
+    const prev = parseVecAudit(await storeGet(pg, VEC_STORE_KEYS.audit));
+    const next = [...prev, options.auditEntry].slice(-VEC_AUDIT_MAX);
+    await storeSet(pg, VEC_STORE_KEYS.audit, JSON.stringify(next));
   }
   return { gen: nextGen, seq };
 }

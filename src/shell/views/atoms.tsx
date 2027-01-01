@@ -28,6 +28,12 @@ import { closeOpened, noteSeekingLoading, prefetchOpening, setShownHidden, shoul
 import { atomsView } from "../prefs";
 import { asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, currentVisit, findViewTitle, finding, inspecting, lateFocusOrigin, me, openFind, opened, pendingFocusChosen, pendingFocusViewBtn, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
+import { ensureCss } from "../ui/css";
+import atomsCss from "./atoms.css" with { type: "file" };
+import atomsBinCss from "./atoms-bin.css" with { type: "file" };
+import atomsMenuCss from "./atoms-menu.css" with { type: "file" };
+import atomsViewsCss from "./atoms-views.css" with { type: "file" };
+import changesCss from "./changes.css" with { type: "file" };
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
@@ -370,9 +376,11 @@ function hasStoredFocus(): boolean {
   }
 }
 
-/** Preloads Focus chunk and CSS in parallel on reload in Focus so the desk head never flashes. */
+/** Preloads Atoms-only CSS and Focus chunk/CSS in parallel on reload so neither flashes. */
 export async function readyAtoms(): Promise<typeof Atoms> {
-  if (hasStoredFocus()) await ensureFocusReady();
+  const styles = ensureCss(atomsCss, atomsViewsCss, atomsMenuCss, atomsBinCss, changesCss);
+  if (hasStoredFocus()) await Promise.all([styles, ensureFocusReady()]);
+  else await styles;
   return Atoms;
 }
 

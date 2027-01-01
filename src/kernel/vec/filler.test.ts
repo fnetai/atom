@@ -1511,4 +1511,59 @@ describe("vec/filler (e5: SM6, SM7, SM8b, SM9, SM10, SM12, DI14)", () => {
     expect((await kernel.vecReadAtomRows([secretRole.id], gen)).get(secretRole.id)).toBeUndefined();
     expect((await kernel.vecReadAtomRows([publicNote.id], gen)).get(publicNote.id)?.length).toBeGreaterThan(0);
   });
+
+  test("transient null from ensureEndpoint re-checks vecMeta: retries on bumped gen, stops cleanly on off", async () => {
+    const { kernel, server, file } = await setupStore();
+    const { backdateQueue } = makeBackdatedDb(file);
+
+    // Case A: another writer bumps vec_gen while ensureEndpoint returns null for the old gen.
+    const { gen: gen1 } = await kernel.vecSetModel(makeModel());
+    const note = await createNote(kernel, "gen-bump", "Retried cleanly on the new gen.");
+    backdateQueue(note.id, Date.now() - 10_000);
+
+    let bumpedGen: number | null = null;
+    const filler = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      ensureEndpoint: async requestedGen => {
+        if (requestedGen === gen1 && bumpedGen === null) {
+          const next = await kernel.vecSetModel(makeModel());
+          bumpedGen = next.gen;
+          return null;
+        }
+        return requestedGen === bumpedGen ? server.endpoint : null;
+      },
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => filler.close());
+    filler.start();
+    await filler.idle();
+
+    expect(bumpedGen as number | null).toBe(gen1 + 1);
+    expect(filler.state).toBe("on");
+    expect((await kernel.vecReadAtomRows([note.id], bumpedGen!)).get(note.id)?.length).toBe(1);
+
+    // Case B: another writer turns meaning off while ensureEndpoint returns null.
+    const fillerOff = new VecFiller({
+      kernel,
+      endpoint: server.endpoint,
+      ensureEndpoint: async () => {
+        await kernel.vecSetModel(null);
+        return null;
+      },
+      quietMs: 0,
+      noteRestMs: 0,
+      backfillRestMs: 0,
+      probeOnStart: false,
+    });
+    cleanups.push(() => fillerOff.close());
+    fillerOff.start();
+    await fillerOff.idle();
+
+    expect(fillerOff.state).toBe("off");
+    expect(fillerOff.hasTimer).toBe(false);
+  });
 });

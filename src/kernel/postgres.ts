@@ -104,10 +104,12 @@ import type {
   VecBackfillResult,
   VecConfigState,
   VecEligibleResult,
+  VecMeaningConfig,
   VecModelState,
   VecQueueCounts,
   VecQueueItem,
   VecRowRecord,
+  VecSetModelOptions,
   VecSliceCursor,
   VecSlicePage,
   VecStateRow,
@@ -124,6 +126,7 @@ import {
   vecEnqueueManyPg,
   vecEnqueueSweptPg,
   vecFailQueuePg,
+  vecMeaningConfigPg,
   vecMetaPg,
   vecNextWakeAtPg,
   vecPruneFloorPg,
@@ -1965,10 +1968,14 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => vecMetaPg(pg));
   }
 
+  vecMeaningConfig(): Promise<VecMeaningConfig> {
+    return this.#readOp(undefined, pg => vecMeaningConfigPg(pg));
+  }
+
   /** SM9, SM12 (Format 19): sets or clears `store['vec_model']`, advancing monotonic `vec_gen` and resetting backfill cursor. */
-  vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
+  vecSetModel(model: VecModelState | null, options?: VecSetModelOptions): Promise<{ gen: number; seq: number }> {
     return this.#writeOp(undefined, async (pg, ws) => {
-      const res = await vecSetModelPg(pg, model);
+      const res = await vecSetModelPg(pg, model, options);
       ws.vecDim = model !== null ? model.dim : null;
       ws.vecGen = res.gen;
       if (model !== null) ws.vecQueued = true;
@@ -3145,6 +3152,7 @@ export class PostgresKernel implements Kernel {
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
+      vecMeaningConfig: () => this.#readOp(ctx, pg => vecMeaningConfigPg(pg)),
       searchPathsOf: typeName => this.#readOp(ctx, pg => this.#searchPathsOfPg(pg, text(typeName, "type"))),
       changes: (after, limit) => this.#changesOp(ctx, after, limit),
       reading: work => this.#runReading(work, ctx),
@@ -3251,6 +3259,7 @@ export class PostgresKernel implements Kernel {
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
+      vecMeaningConfig: () => this.#readOp(ctx, pg => vecMeaningConfigPg(pg)),
       searchPathsOf: typeName => this.#readOp(ctx, pg => this.#searchPathsOfPg(pg, text(typeName, "type"))),
       reading: work => this.#runReading(work, ctx),
       create: (atom, by) => this.#writeOp(ctx, (pg, ws) => this.#createPg(pg, ws, atom, by)),
@@ -3259,6 +3268,14 @@ export class PostgresKernel implements Kernel {
       remove: (id, by) => this.#writeOp(ctx, (pg, ws) => this.#removePg(pg, ws, id, by)),
       setKeyFingerprint: fingerprint => this.#writeOp(ctx, pg => this.#setKeyFingerprintPg(pg, fingerprint)),
       setSeedRevision: revision => this.#writeOp(ctx, pg => this.#setSeedRevisionPg(pg, revision)),
+      vecSetModel: (model, options) =>
+        this.#writeOp(ctx, async (pg, ws) => {
+          const res = await vecSetModelPg(pg, model, options);
+          ws.vecDim = model !== null ? model.dim : null;
+          ws.vecGen = res.gen;
+          if (model !== null) ws.vecQueued = true;
+          return res;
+        }),
       recordAgentTrail: (entry, limits) => this.#writeOp(ctx, pg => this.#recordAgentTrailPg(pg, entry, limits)),
       deleteAgentTrailAndReads: filter => this.#writeOp(ctx, pg => this.#deleteAgentTrailAndReadsPg(pg, filter)),
       purgeExpiredBinStep: (nowMs, limits) => this.#writeOp(ctx, pg => this.#purgeExpiredBinStepPg(pg, nowMs, limits)),

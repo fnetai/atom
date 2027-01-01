@@ -2227,4 +2227,65 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       await env.atom.stop();
     }
   }, 30_000);
+
+  test("SM11, VT1: reserves meaning.embed_key.* prefix against create, new version, delete, reveal, and flow binding", async () => {
+    const env = await createEnv();
+    try {
+      const reserved = "meaning.embed_key.deadbeef0102";
+      // Create refused
+      const putRes = await env.ask("PUT", `/api/v1/vault/${reserved}`, {
+        session: env.admin,
+        body: { value: "should-be-refused", current: PASSWORD },
+      });
+      expect(putRes.status).toBe(400);
+      expect(putRes.body.error).toBe("input.invalid");
+
+      // Delete secret / version / reveal refused even before existence check
+      const delRes = await env.ask("DELETE", `/api/v1/vault/${reserved}`, {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(delRes.status).toBe(400);
+      expect(delRes.body.error).toBe("input.invalid");
+
+      const delVer = await env.ask("DELETE", `/api/v1/vault/${reserved}/versions/1`, {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(delVer.status).toBe(400);
+      expect(delVer.body.error).toBe("input.invalid");
+
+      const revRes = await env.ask("POST", `/api/v1/vault/${reserved}/versions/1/reveal`, {
+        session: env.admin,
+        body: { current: PASSWORD },
+      });
+      expect(revRes.status).toBe(400);
+      expect(revRes.body.error).toBe("input.invalid");
+
+      // New version against a pre-existing reserved secret refused
+      const vault = (await env.atom.kernel.byUrn("vault"))!;
+      const secretAtom = await env.atom.kernel.create({
+        parent_id: vault.id,
+        doc: { name: reserved, type: "vault.secret", description: "internal", kind: "text", next: 2 },
+      });
+      await env.atom.kernel.create({
+        parent_id: secretAtom.id,
+        doc: { name: "1", type: "vault.version", version: 1, sealed: sealVault(env.atom.key, secretAtom.id, 1, "internal-key") },
+      });
+      const newVerRes = await env.ask("PUT", `/api/v1/vault/${reserved}`, {
+        session: env.admin,
+        body: { value: "override-attempt", current: PASSWORD },
+      });
+      expect(newVerRes.status).toBe(400);
+      expect(newVerRes.body.error).toBe("input.invalid");
+
+      // Binding a flow to a reserved secret refused
+      await env.publish("1.0.0", ["api_key"]);
+      const bindRes = await env.letRun("1.0.0", { secrets: { api_key: reserved } });
+      expect(bindRes.status).toBe(400);
+      expect(bindRes.body.error).toBe("input.invalid");
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
 });

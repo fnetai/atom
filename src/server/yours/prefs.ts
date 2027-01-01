@@ -46,6 +46,41 @@ export const DEFAULT_USER_PREFS: UserPrefs = {
 };
 
 const DANGEROUS_PREF_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MEANING_NOTICE_PREF_KEY = "meaning_notice_epoch";
+
+/** SM11: reads the user's last acknowledged outside-service notice epoch from `sign-in/<user>/prefs`. */
+export async function readMeaningNoticeEpoch(kernel: KernelReader, user: Id): Promise<number> {
+  const folder = await folderOf(kernel, "sign-in", user, false);
+  if (folder === null) return 0;
+  const atom = await kernel.child(folder.id, PREFS_NAME);
+  if (atom === null || atom.type !== PREFS) return 0;
+  const val = atom.doc[MEANING_NOTICE_PREF_KEY];
+  return typeof val === "number" && Number.isSafeInteger(val) && val >= 0 ? val : 0;
+}
+
+/** SM11: stores the user's acknowledged outside-service notice epoch on `sign-in/<user>/prefs`, preserving all other keys. */
+export async function writeMeaningNoticeEpoch(kernel: KernelWriter, user: Id, epoch: number): Promise<void> {
+  const folder = await folderOf(kernel, "sign-in", user, true);
+  const existing = await kernel.child(folder.id, PREFS_NAME);
+  if (existing !== null && existing.type !== PREFS) {
+    throw new AtomError("store.failed", "unexpected atom at sign-in prefs");
+  }
+  const doc: JsonObject = {};
+  if (existing !== null && existing.doc !== null && typeof existing.doc === "object") {
+    for (const key of Object.keys(existing.doc)) {
+      const val = existing.doc[key];
+      if (!DANGEROUS_PREF_KEYS.has(key) && val !== undefined) doc[key] = val;
+    }
+  }
+  doc.name = PREFS_NAME;
+  doc.type = PREFS;
+  doc[MEANING_NOTICE_PREF_KEY] = epoch;
+  if (existing === null) {
+    await kernel.create({ parent_id: folder.id, doc });
+  } else {
+    await kernel.update(existing.id, { doc });
+  }
+}
 
 function isAtomsView(value: unknown): value is AtomsViewMode {
   return typeof value === "string" && (ATOMS_VIEWS as readonly string[]).includes(value);

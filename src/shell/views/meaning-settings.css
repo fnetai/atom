@@ -1,0 +1,133 @@
+/* SM11, SM12: Settings › Search by meaning card and modal sheet styles (layered over list-detail.css). */
+
+.meaning-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius);
+  background: var(--ground);
+  border: var(--hairline) solid var(--line);
+}
+
+.meaning-card .banner {
+  margin: 0;
+}
+
+.meaning-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: var(--line-height);
+}
+
+.meaning-line {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  line-height: var(--line-height);
+}
+
+.meaning-divider {
+  border: 0;
+  border-top: var(--hairline) solid var(--line);
+  margin: var(--space-1) 0;
+}
+
+.meaning-config-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.meaning-config-text {
+  font-size: var(--text-small);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.meaning-config-row .button.quiet {
+  padding-inline-start: 0;
+  padding-inline-end: 0;
+}
+
+.meaning-sheet-link .button.quiet {
+  padding-inline-start: 0;
+  padding-inline-end: 0;
+}
+
+.meaning-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.meaning-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--ground);
+  border: var(--hairline) solid var(--line);
+}
+
+.meaning-code {
+  font-family: var(--mono);
+  font-size: var(--text-small);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.meaning-readonly-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--ground);
+  border: var(--hairline) solid var(--line);
+}
+
+.meaning-readonly-label {
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+
+.meaning-readonly-value {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.meaning-sheet-note {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  line-height: var(--line-height);
+}
+
+.meaning-sheet-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.meaning-model-select {
+  width: 100%;
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-small);
+  border: var(--hairline) solid var(--line);
+  background: var(--pane);
+  color: var(--ink);
+  font-size: var(--text-body);
+}

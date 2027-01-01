@@ -524,7 +524,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     })()`);
     expect(beforeScrollTop).toBeGreaterThan(0);
     await typeInPage(page!, "Draft half answer");
-    await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/system/notifications"]);
+    await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/system/meaning", "/api/v1/system/notifications"]);
     const waitingBefore = await page!.evaluate<{ val: string; reqStart: number }>(`({
       val: document.querySelector(".ask-detail textarea, .ask-detail input[type='text']").value,
       reqStart: performance.now(),
@@ -562,7 +562,7 @@ describe.skipIf(chrome === null)("shared ListSplit (UX1, UX4, UX7, UX20, UX23)",
     // Vault (hidden): dragging resizes without remounting, selects no text, sends nothing, and keeps secret hidden.
     await goAndWait(page!, "/vault/service_key", ".vault-list-pane");
     expect(await page!.until(`document.querySelector(".vault-detail-pane")?.textContent?.includes("Outbound signing key")`)).toBe(true);
-    await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/vault"]);
+    await ownReadsEnded(page!, ["/api/v1/me/asks", "/api/v1/system/update", "/api/v1/system/meaning", "/api/v1/vault"]);
     const vaultBeforeHidden = await page!.evaluate<{ w: number; reqCount: number; hasDialog: boolean; leaked: boolean }>(`(() => {
       window.__vaultListEl = document.querySelector(".vault-list-pane");
       window.__vaultDetailEl = document.querySelector(".vault-detail-pane");

@@ -16,6 +16,7 @@ import { memberOfAdministrators } from "../store/users";
 import {
   BINDINGS_AT_MOST,
   DECLARED_NAME,
+  isReservedSecretName,
   READ_RECORD_MS,
   requireVault,
   SECRET_NAME,
@@ -91,7 +92,7 @@ export function parseSecretsInput(raw: unknown): Record<string, ParsedSecretBind
       throw new AtomError("input.invalid", "secrets: invalid declared secret name");
     }
     if (typeof value === "string") {
-      if (!SECRET_NAME.test(value)) {
+      if (!SECRET_NAME.test(value) || isReservedSecretName(value)) {
         throw new AtomError("input.invalid", "secrets: invalid secret name");
       }
       out[declaredName] = { secret: value };
@@ -101,7 +102,7 @@ export function parseSecretsInput(raw: unknown): Record<string, ParsedSecretBind
         throw new AtomError("input.invalid", "secrets: object binding must be { secret, version }");
       }
       const { secret, version } = value;
-      if (typeof secret !== "string" || !SECRET_NAME.test(secret)) {
+      if (typeof secret !== "string" || !SECRET_NAME.test(secret) || isReservedSecretName(secret)) {
         throw new AtomError("input.invalid", "secrets: invalid secret name");
       }
       if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {

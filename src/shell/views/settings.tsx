@@ -12,7 +12,8 @@ import { chosenApp, me, notice, settingsEntry, type SettingsEntryId } from "../s
 import { Banner, Button, Section, Waiting } from "../ui/components";
 import { Empty } from "../ui/empty-view";
 import { Toggle } from "../ui/form-controls";
-import { AppIcon, BellIcon, KeyIcon, StorageIcon, UpdateIcon } from "../ui/icons";
+import { AppIcon, BellIcon, KeyIcon, MeaningIcon, StorageIcon, UpdateIcon } from "../ui/icons";
+import { loadMeaningStatus, meaningStateLine, meaningStatus } from "../meaning-data";
 import { sideBar } from "../ui/layout";
 import { FRESHNESS_NOTICE_TEXT, retrySystemUpdate, useSystemUpdateState } from "../update-data";
 import { useUpdateSheetOpener } from "./update-sheet-load";
@@ -20,7 +21,22 @@ import { locale } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
 import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
+import { ensureCss } from "../ui/css";
+import { lazyPart } from "../lazy-part";
+import meaningSettingsCss from "./meaning-settings.css" with { type: "file" };
+import settingsCss from "./settings.css" with { type: "file" };
 import { RemoveKeySheet } from "./remove-key-sheet";
+
+const MeaningDetail = lazyPart<{ isAdmin: boolean }>({
+  load: () => import("./meaning-settings").then(m => m.MeaningDetail),
+  styles: [meaningSettingsCss],
+});
+
+/** SH4: loads Settings CSS alongside the lazy view chunk (zero FOUC, keeps compiled Home <= 150 KiB). */
+export async function readySettings(): Promise<typeof Settings> {
+  await ensureCss(settingsCss);
+  return Settings;
+}
 
 interface NotificationStatus {
   supported: boolean;
@@ -223,6 +239,7 @@ export function Settings() {
 
   const updateState = useSystemUpdateState(true);
   const updateSheet = useUpdateSheetOpener(selected);
+  const meaningSnap = meaningStatus.value;
 
   const [notifState, setNotifState] = useState<LoadState<NotificationStatus>>({ status: "loading", data: null });
   const [notifBusy, setNotifBusy] = useState(false);
@@ -334,6 +351,7 @@ export function Settings() {
     void loadApps();
     void loadStorage();
     void loadKeys();
+    void loadMeaningStatus(true);
   }, [loadNotifications, loadApps, loadStorage, loadKeys]);
 
   const toggleNotifications = async (next: boolean) => {
@@ -569,6 +587,18 @@ export function Settings() {
             )}
           </div>
         ),
+    },
+    {
+      id: "meaning",
+      icon: <MeaningIcon />,
+      title: "Search by meaning",
+      scope: "For this avioos",
+      stateLine: meaningSnap.status === "loaded" ? meaningStateLine(meaningSnap.data, isAdmin) : "",
+      loading: meaningSnap.status === "loading",
+      failed: meaningSnap.status === "failed",
+      onRetry: () => void loadMeaningStatus(true),
+      sentence: "Search by meaning helps you find atoms that say the same thing in different words. Search by words always works without it.",
+      renderDetail: () => <MeaningDetail isAdmin={isAdmin} />,
     },
     ...(showNotifications
       ? [

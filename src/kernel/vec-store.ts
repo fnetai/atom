@@ -49,14 +49,35 @@ export const VEC_MIN_BYTES = 5;
 /** Required SHA-256 byte length for `content_hash` and `input_hash`. */
 export const VEC_HASH_BYTES = 32;
 
-/** `store` table keys owned by Format 19 (`SM8b`, `SM9`, `SM10`, `SM12`). */
+/** `store` table keys owned by Format 19 (`SM8b`, `SM9`, `SM10`, `SM11`, `SM12`). */
 export const VEC_STORE_KEYS = {
   gen: "vec_gen",
   seq: "vec_seq",
   floor: "vec_floor",
   model: "vec_model",
   fillAfter: "vec_fill_after",
+  endpoint: "vec_endpoint",
+  audit: "vec_audit",
 } as const;
+
+/** SM11: maximum durable metadata-only audit entries kept in `store['vec_audit']`. */
+export const VEC_AUDIT_MAX = 100;
+
+/** Optional atomic side writes committed in the same transaction as `vecSetModel`. */
+export interface VecSetModelOptions {
+  /** Non-secret endpoint JSON written to `store['vec_endpoint']`; `null` deletes it; `undefined` leaves it untouched. */
+  readonly endpoint?: string | null;
+  /** Metadata-only audit entry appended to `store['vec_audit']` (never keys or text). */
+  readonly auditEntry?: JsonObject | null;
+  /** Optional CAS guard: refuse commit (`409 meaning.busy`) if current `store['vec_gen']` differs. */
+  readonly expectedGen?: number;
+}
+
+/** Non-secret meaning configuration and durable audit log read from `store`. */
+export interface VecMeaningConfig {
+  readonly endpoint: string | null;
+  readonly audit: readonly JsonObject[];
+}
 
 /** SM9: serialized value stored in `store['vec_model']` (never contains API keys or text). */
 export interface VecModelState {

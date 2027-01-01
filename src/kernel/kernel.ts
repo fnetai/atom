@@ -74,10 +74,12 @@ import type {
   VecBackfillResult,
   VecConfigState,
   VecEligibleResult,
+  VecMeaningConfig,
   VecModelState,
   VecQueueCounts,
   VecQueueItem,
   VecRowRecord,
+  VecSetModelOptions,
   VecSliceCursor,
   VecSlicePage,
   VecStateRow,
@@ -93,6 +95,7 @@ import {
   vecEnqueueManySqlite,
   vecEnqueueSweptSqlite,
   vecFailQueueSqlite,
+  vecMeaningConfigSqlite,
   vecMetaSqlite,
   vecNextWakeAtSqlite,
   vecPruneFloorSqlite,
@@ -585,6 +588,8 @@ export interface KernelReader {
   isMember(user_id: Id, group_id: Id): Promise<boolean>;
   keyFingerprint(): Promise<string | null>;
   seedRevision(): Promise<number | null>;
+  /** SM11: reads non-secret meaning endpoint config and durable metadata-only audit log from `store`. */
+  vecMeaningConfig(): Promise<VecMeaningConfig>;
   searchPathsOf(typeName: string): Promise<SearchPath[]>;
   reading<T>(work: (tx: ReadTx) => T | Promise<T>): Promise<T>;
 }
@@ -602,6 +607,8 @@ export interface KernelWriter extends KernelReader {
   remove(id: Id, by?: Asked): Promise<number>;
   setKeyFingerprint(fingerprint: string): Promise<void>;
   setSeedRevision(revision: number): Promise<void>;
+  /** SM9, SM11, SM12: atomically sets/clears `store['vec_model']`, optional `store['vec_endpoint']`, and appends a metadata-only audit entry. */
+  vecSetModel(model: VecModelState | null, options?: VecSetModelOptions): Promise<{ gen: number; seq: number }>;
   /** AG13: records one agent write into `agent_trail` inside the active write tx (expires >30d rows, enforces 10,000 / 256 MiB cap -> `agent.trail_full`). */
   recordAgentTrail(entry: AgentTrailInput, limits?: AgentTrailLimits): Promise<number>;
   /** AG11, AG13: removes all `agent_trail` and `agent_reads` rows for an agent or owner inside the active write tx. */
@@ -677,7 +684,7 @@ export interface Kernel extends ReadTx, WriteTx {
   /** SM6, SM8b, SM9, SM10, SM12 (Format 19): reads `store['vec_*']` metadata. */
   vecMeta(): Promise<VecConfigState>;
   /** SM9, SM12 (Format 19): sets or clears `store['vec_model']`, advancing monotonic `vec_gen` and resetting backfill cursor. */
-  vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }>;
+  vecSetModel(model: VecModelState | null, options?: VecSetModelOptions): Promise<{ gen: number; seq: number }>;
   /** SM6 (Format 19): diffs and replaces one atom's `atom_vec` rows inside one tx (deletes stale rows before inserts). */
   vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult>;
   /** SM10 (Format 19): keyset-paginated first-load slice over `atom_vec_ix_gen` (<= 2,000 SQLite / <= 5,000 PG). */
@@ -1796,9 +1803,13 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => vecMetaSqlite(this.#vecHost()));
   }
 
-  async vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
+  vecMeaningConfig(): Promise<VecMeaningConfig> {
+    return this.#readOp(undefined, () => vecMeaningConfigSqlite(this.#vecHost()));
+  }
+
+  async vecSetModel(model: VecModelState | null, options?: VecSetModelOptions): Promise<{ gen: number; seq: number }> {
     return this.#writeOp(undefined, ws => {
-      const res = vecSetModelSqlite(this.#vecHost(), model);
+      const res = vecSetModelSqlite(this.#vecHost(), model, options);
       if (model !== null) ws.vecQueued = true;
       return res;
     });
@@ -6044,6 +6055,7 @@ export class SqliteKernel implements Kernel {
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
+      vecMeaningConfig: () => this.#readOp(ctx, () => vecMeaningConfigSqlite(this.#vecHost())),
       searchPathsOf: typeName => this.#readOp(ctx, () => this.#searchPathsOf(text(typeName, "type"))),
       changes: (after, limit) => this.#changesOp(ctx, after, limit),
       reading: work => this.#runReading(work, ctx),
@@ -6149,6 +6161,7 @@ export class SqliteKernel implements Kernel {
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
+      vecMeaningConfig: () => this.#readOp(ctx, () => vecMeaningConfigSqlite(this.#vecHost())),
       searchPathsOf: typeName => this.#readOp(ctx, () => this.#searchPathsOf(text(typeName, "type"))),
       reading: work => this.#runReading(work, ctx),
       create: (atom, by) => this.#writeOp(ctx, ws => this.#createSync(ws, atom, by)),
@@ -6157,6 +6170,12 @@ export class SqliteKernel implements Kernel {
       remove: (id, by) => this.#writeOp(ctx, ws => this.#removeSync(ws, id, by)),
       setKeyFingerprint: fingerprint => this.#writeOp(ctx, () => this.#setKeyFingerprintSync(fingerprint)),
       setSeedRevision: revision => this.#writeOp(ctx, () => this.#setSeedRevisionSync(revision)),
+      vecSetModel: (model, options) =>
+        this.#writeOp(ctx, ws => {
+          const res = vecSetModelSqlite(this.#vecHost(), model, options);
+          if (model !== null) ws.vecQueued = true;
+          return res;
+        }),
       recordAgentTrail: (entry, limits) => this.#writeOp(ctx, () => this.#recordAgentTrailSync(entry, limits)),
       deleteAgentTrailAndReads: filter => this.#writeOp(ctx, () => this.#deleteAgentTrailAndReadsSync(filter)),
       purgeExpiredBinStep: (nowMs, limits) => this.#writeOp(ctx, () => this.#purgeExpiredBinStepSync(nowMs, limits)),

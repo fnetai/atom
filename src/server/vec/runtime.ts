@@ -55,6 +55,9 @@ export interface VecPublicStatus {
 
 export interface VecAdminStatus {
   readonly state: VecFillerState;
+  readonly disclosure: VecDisclosure;
+  readonly calibrated: boolean;
+  readonly leavesMachine: boolean;
   readonly gen: number;
   readonly ready: number | null;
   readonly total: number | null;
@@ -66,6 +69,7 @@ export interface VecAdminStatus {
   readonly diskBytes: number;
   readonly etaSeconds: number | null;
   readonly endpointKind: VecEndpointKind | null;
+  readonly endpointProtocol: "ollama" | "openai" | null;
   readonly modelId: string | null;
   /** Sanitized URL without userinfo/query/hash for `typed` endpoints only; `null` for local Ollama or off. */
   readonly displayUrl: string | null;
@@ -139,6 +143,8 @@ export interface VecRuntimeOptions {
   readonly dataDirPath: string;
   /** Optional endpoint resolver (`null` = unconfigured; updated dynamically on model change). */
   readonly endpoint?: VecEndpointConfig | (() => VecEndpointConfig | null) | null;
+  /** Optional gen-pinned endpoint resolver ensuring multi-replica reads/writes never reuse a stale address. */
+  readonly ensureEndpointForGen?: (gen: number) => Promise<VecEndpointConfig | null>;
   /** Optional override for `VectorIndex` RAM cap in bytes (default: `computeRamCapBytes()`). */
   readonly maxBytes?: number | null;
   /** Optional `createVecScanner` overrides (for tests). */
@@ -318,6 +324,12 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
   const getConfig = (): VecEndpointConfig | null => {
     if (options.endpoint === undefined || options.endpoint === null) return null;
     return typeof options.endpoint === "function" ? options.endpoint() : options.endpoint;
+  };
+  const resolveConfigForGen = async (gen: number): Promise<VecEndpointConfig | null> => {
+    if (options.ensureEndpointForGen !== undefined) {
+      return await options.ensureEndpointForGen(gen);
+    }
+    return getConfig();
   };
 
   let stopped = false;
@@ -506,16 +518,22 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     resolveScan,
     now,
   });
-  const checkConsentForFiller = (meta: VecConfigState, signal: AbortSignal) => {
-    const cfg = getConfig();
-    if (cfg === null || cfg.kind !== "ollama_local" || meta.model === null) {
-      return Promise.resolve({ ok: true as const });
+  const checkConsentForFiller = async (meta: VecConfigState, signal: AbortSignal) => {
+    const cfg = await resolveConfigForGen(meta.gen);
+    if (cfg === null) {
+      return { ok: false as const, reason: "unavailable" as const, error: { kind: "invalid_endpoint" as const } };
     }
-    return checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS);
+    if (cfg.kind !== "ollama_local" || meta.model === null) {
+      return { ok: true as const };
+    }
+    return await checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS);
   };
   const filler = new VecFiller({
     kernel,
     endpoint: () => getConfig()?.endpoint ?? null,
+    ensureEndpoint: options.ensureEndpointForGen !== undefined
+      ? async gen => (await options.ensureEndpointForGen!(gen))?.endpoint ?? null
+      : undefined,
     sync,
     queue,
     now,
@@ -660,7 +678,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     },
     async publicStatus(): Promise<VecPublicStatus> {
       const meta = await kernel.vecMeta();
-      const cfg = getConfig();
+      const cfg = await resolveConfigForGen(meta.gen);
       const disclosure = disclosureOf(meta, cfg);
       const enabled = meta.model !== null && disclosure !== "stopped_needs_consent";
       return { enabled, disclosure };
@@ -698,7 +716,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       ) {
         // SM11: opening Settings when stopped in `needs_consent` performs one bounded `/api/show`
         // check on 127.0.0.1 (at most once per 30 s) — zero text and zero probe unless local again.
-        const localCfg = getConfig();
+        const localCfg = await resolveConfigForGen(meta.gen);
         if (localCfg !== null && localCfg.kind === "ollama_local") {
           const startEpoch = configEpoch;
           lastAdminRetryAtMs = nowMs;
@@ -726,7 +744,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       }
       const fs = await filler.status(nowMs);
       const syncStatus = sync.status();
-      const cfg = getConfig();
+      const cfg = await resolveConfigForGen(meta.gen);
       if (meta.model === null) {
         cachedDiskBytes = 0;
         cachedDiskBytesAtMs = nowMs;
@@ -734,12 +752,16 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         cachedDiskBytes = await kernel.vecDiskBytes();
         cachedDiskBytesAtMs = nowMs;
       }
-      const isOff = meta.model === null || fs.state === "off";
+      const isOff = meta.model === null || cfg === null || fs.state === "off";
       const pending = fs.ready !== null && fs.total !== null ? Math.max(0, fs.total - fs.ready) : null;
       const memoryCapBytes = syncStatus.maxBytes;
       const nearlyFull = memoryCapBytes !== null && memoryCapBytes > 0 && syncStatus.byteSize >= memoryCapBytes * NEARLY_FULL_RATIO;
+      const disclosure = disclosureOf(meta, cfg);
       return {
-        state: fs.state,
+        state: isOff ? "off" : fs.state,
+        disclosure,
+        calibrated: meta.model?.calibrated === true,
+        leavesMachine: disclosure === "outside",
         gen: fs.gen,
         ready: fs.ready,
         total: fs.total,
@@ -751,6 +773,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         diskBytes: meta.model === null ? 0 : cachedDiskBytes,
         etaSeconds: fs.state === "preparing" ? filler.etaSeconds(pending, nowMs) : null,
         endpointKind: isOff || cfg === null ? null : cfg.kind,
+        endpointProtocol: isOff || cfg === null ? null : cfg.endpoint.protocol,
         modelId: meta.model?.model_id ?? null,
         displayUrl: !isOff && cfg?.kind === "typed" ? sanitizeDisplayUrl(cfg.endpoint.url) : null,
         lockedByStartSetting: cfg?.lockedByStartSetting === true,
@@ -774,7 +797,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       const meta = await kernel.vecMeta();
       if (meta.model === null) return { ok: false, meaning: "off", gen: meta.gen };
       if (stopped) return { ok: false, meaning: "unavailable", gen: meta.gen };
-      const cfg = getConfig();
+      const cfg = await resolveConfigForGen(meta.gen);
       if (cfg === null) return { ok: false, meaning: "unavailable", gen: meta.gen };
 
       const t0 = now();

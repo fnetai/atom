@@ -175,3 +175,12 @@ export function KeyIcon() {
     </svg>
   );
 }
+
+export function MeaningIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M15.5 15.5L20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
