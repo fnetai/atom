@@ -160,7 +160,7 @@ export async function runLinkDailySlice(
       }
       const existingKeys = nameKeys.size > 0 ? await tx.existingFoldedNameKeys([...nameKeys]) : new Set<string>();
 
-      // T5: charge each note's `doc_bytes` ONCE per slice so a large note with many pending links isn't split 1-per-slice.
+      // Charge each note's `doc_bytes` once per slice so a large note with many pending links is not split 1-per-slice.
       const seenDocIds = new Set<Id>();
       let docBytesUsed = 0;
       let stoppedEarly = false;
@@ -520,7 +520,7 @@ export function openLinkDaily(
             await waitIllness();
             continue;
           }
-          // T1/T6/T7: isolate one row at a time, skipping ONLY if another row in the slice passed
+          // Isolate one row at a time, skipping only if another row in the slice passed
           // (or, for a 1-row slice, if the CAS cursor write itself succeeds right after it).
           let passed = 0;
           let storeIll = false;

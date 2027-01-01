@@ -267,7 +267,7 @@ export async function runLinkSweepSlice(
           desiredEdges.set(link.key, kept);
         }
       }
-      // T2: where the author exists (`text_by` not `""` and not `null`, and not a deleted user), record every
+      // Where the author exists (`text_by` not `""` and not `null`, and not a deleted user), record every
       // unresolved key in the note's own text as waiting so disabled/expired/unauthorized authors link later on wake/daily round.
       const queueUnresolvedAsPending = () => {
         if (n.effectiveBy === null || n.effectiveBy === "" || n.parsed === null) return;
@@ -559,7 +559,7 @@ export function openLinkSweeper(
             await waitIllness();
             continue;
           }
-          // T1/T6/T7: isolate one atom at a time, skipping ONLY if another atom in the slice passed
+          // Isolate one atom at a time, skipping only if another atom in the slice passed
           // (or, for a 1-atom slice, if the CAS cursor write itself succeeds right after it).
           let passed = 0;
           let storeIll = false;

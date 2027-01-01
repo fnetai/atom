@@ -466,18 +466,18 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
     }
   });
 
-  test("T1–T5 regressions: bad-note isolation (sweep+daily), away author queued pending, markLinkSweepNeeded, slash cursor, single doc_bytes charge, and not_due failedKeys clear", async () => {
+  test("bad-note isolation (sweep+daily), away author queued pending, markLinkSweepNeeded, slash cursor, single doc_bytes charge, and not_due failedKeys clear", async () => {
     const rig = await openRig("sqlite");
     try {
       const { kernel } = rig;
       const alice = recordAsker({ user: rig.aliceId, how: "session" });
 
-      // T4: daily cursor never contains U+0000.
+      // Daily cursor never contains U+0000.
       const enc = encodeDailyCursor("abc123", "plan/sub");
       expect(enc.includes("\0")).toBe(false);
       expect(enc).toBe("abc123/plan/sub");
 
-      // T1 (sweep): one failing atom is isolated and logged by ID only; remaining atoms complete.
+      // Sweep isolation: one failing atom is isolated and logged by ID only; remaining atoms complete.
       const t = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "IsoPlan", type: "atom", text: "" } }, rig.aliceId);
       const isoIds: string[] = [];
       for (let i = 0; i < 60; i++) {
@@ -523,7 +523,7 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
       expect(logged).toEqual([{ id: badId }]);
       expect(t.id).toBeTruthy();
 
-      // T2: disabled user's note keeps unresolved keys pending during sweep and links once re-enabled.
+      // Disabled user's note keeps unresolved keys pending during sweep and links once re-enabled.
       const awayNote = await kernel.create({ parent_id: rig.sharedDir, doc: { name: "AwayBob", type: "atom", text: "[[IsoPlan]]" } }, rig.bobId);
       const bob = (await kernel.get(rig.bobId))!;
       await kernel.update(bob.id, { doc: { ...bob.doc, off: true } }, rig.rootUser);
@@ -543,7 +543,7 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
         await waker.stop();
       }
 
-      // T3: markLinkSweepNeeded resets sweep state and notifies listeners post-commit.
+      // markLinkSweepNeeded resets sweep state and notifies listeners post-commit.
       let sweepNotified = 0;
       const off = kernel.onLinkSweepNeeded(() => {
         sweepNotified++;
@@ -559,7 +559,7 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
         off();
       }
 
-      // T5: 400 KiB note with 300 waiting path links counts doc_bytes once per slice (15 slices, not 300).
+      // 400 KiB note with 300 waiting path links counts doc_bytes once per slice (15 slices, not 300).
       const bigPaths = Array.from({ length: 300 }, (_, i) => `[[x/p${i}]]`).join(" ");
       await createAtom(kernel, alice, gateway, {
         parent_id: rig.sharedDir,
@@ -605,7 +605,7 @@ describe("GR1–GR3 (d4) link sweep, author backfill, and daily round", () => {
     }
   });
 
-  test("T9: randomized sweep matches each note's own fresh save across users, folders, and Unicode names", async () => {
+  test("randomized sweep matches each note's own fresh save across users, folders, and Unicode names", async () => {
     const rig = await openRig("sqlite");
     try {
       const k = rig.kernel;
