@@ -1,0 +1,1 @@
+- Added `#` tag search in Search (tag list with visible counts, `Tagged “…”` results, quiet lines for incomplete lists and common tags, Back/Esc returning focus to the pressed chip), pressable tag chips in Info and the Markdown reader, `Both tagged “…”` in Info Related, and `common` on `GET /api/v1/tags/notes`.

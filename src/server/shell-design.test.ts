@@ -61,6 +61,7 @@ const PAIRS: [string, string, number][] = [
   ["accent-ink", "pane", 4.5],
   ["accent-ink", "ground", 4.5],
   ["accent-ink", "side", 4.5],
+  ["accent-ink", "tile-bg", 4.5],
   ["danger", "pane", 4.5],
   ["danger", "ground", 4.5],
   ["danger", "raised", 4.5],

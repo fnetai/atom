@@ -394,6 +394,12 @@ const MARKDOWN_CSS = `
   gap: 0.375rem;
 }
 
+.md-prop-chips:has(.md-prop-tag-chip) {
+  row-gap: 0.75rem;
+  column-gap: 0.5rem;
+  padding-block: 0.25rem;
+}
+
 .md-prop-chip {
   display: inline-flex;
   align-items: center;
@@ -408,6 +414,52 @@ const MARKDOWN_CSS = `
 
 .md-prop-chip[data-wrapped="1"] {
   border-radius: var(--radius-small);
+}
+
+.md-prop-tag-chip {
+  position: relative;
+  appearance: none;
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  color: var(--accent-ink);
+  cursor: pointer;
+  min-height: 2rem;
+  min-width: 2.75rem;
+  justify-content: center;
+  padding: 0 0.75rem;
+}
+
+.md-prop-tag-chip::after {
+  content: "";
+  position: absolute;
+  inset-block: calc(-0.375rem - var(--hairline));
+  inset-inline: 0;
+}
+
+.md-prop-tag-chip:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--hairline);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .md-prop-chips:has(.md-prop-tag-chip) {
+    gap: 0.375rem;
+    padding-block: 0;
+  }
+
+  .md-prop-tag-chip {
+    min-height: 1.75rem;
+    min-width: auto;
+    padding: 0.125rem 0.5rem;
+  }
+
+  .md-prop-tag-chip::after {
+    content: none;
+  }
+
+  .md-prop-tag-chip:hover {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
 }
 
 .md-prop-code {
@@ -758,6 +810,16 @@ const MARKDOWN_CSS = `
     outline: var(--focus-ring) solid Highlight;
     outline-offset: var(--hairline);
     border-radius: var(--radius-control);
+  }
+
+  .md-prop-tag-chip {
+    color: LinkText;
+    border-color: LinkText;
+  }
+
+  .md-prop-tag-chip:focus-visible {
+    outline: var(--focus-ring) solid Highlight;
+    outline-offset: var(--hairline);
   }
 
   .md-preview h1:focus-visible,

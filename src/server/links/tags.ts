@@ -8,6 +8,7 @@ import { normalizeTag, normalizeTagQuery, pickWinningTagDisplay, type TagSource 
 import { drawLinkBudget } from "../../kernel/search-rank";
 import { scopeAllowsPlace } from "../activity/access";
 import type { Asker } from "../asker";
+import { countVisibleMarkdownNotesUpTo, isCommonTagCount } from "./tag-common";
 import {
   compareCodePoints,
   compareNewestThenId,
@@ -55,6 +56,7 @@ export interface TagNotesOutcome {
   tag_key: string;
   notes: TagNoteItem[];
   more: boolean;
+  common: boolean;
 }
 
 function isAtOrUnderPath(path: string, rootPath: string): boolean {
@@ -260,11 +262,18 @@ export async function readTagNotes(
     });
   }
 
+  let common = false;
+  if (!hitBound && matched.size >= 2) {
+    const counted = await countVisibleMarkdownNotesUpTo(tx, ctx, 2 * matched.size, new Set(matched.keys()));
+    common = isCommonTagCount(matched.size, hitBound, counted.total, counted.truncated);
+  }
+
   return {
     tag: winningTag,
     tag_key: parsed.tag_key,
     notes,
     more: sorted.length > limit || hitBound,
+    common,
   };
 }
 

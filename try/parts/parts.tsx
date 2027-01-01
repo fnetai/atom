@@ -77,6 +77,7 @@ import { SegmentedControl } from "../../src/shell/ui/segmented";
 import { SelectionBar } from "../../src/shell/ui/selection-bar";
 import { Sheet } from "../../src/shell/ui/sheet";
 import { ListSplit, Split, SplitHandle } from "../../src/shell/ui/split";
+import { TagChip } from "../../src/shell/ui/tag-chip";
 import { Foot, UndoToast } from "../../src/shell/ui/undo-toast";
 import { VirtualList } from "../../src/shell/ui/virtual-list";
 
@@ -90,7 +91,7 @@ interface Specimen {
 }
 
 const PART_GROUPS = [
-  { label: "Press", parts: ["Button", "IconButton", "MoreButton"] },
+  { label: "Press", parts: ["Button", "IconButton", "MoreButton", "TagChip"] },
   { label: "Rows", parts: ["List", "Row", "KeyValue", "VirtualList", "Icons", "Chevron", "Avatar"] },
   { label: "Fields", parts: ["Field", "Toggle", "RadioGroup", "PickerField", "SegmentedControl"] },
   {
@@ -111,6 +112,7 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   Button: "does not apply",
   IconButton: "does not apply",
   MoreButton: "does not apply",
+  TagChip: "does not apply",
   List: "does not apply",
   Row: "does not apply",
   KeyValue: "does not apply",
@@ -842,6 +844,28 @@ const SPECIMENS: readonly Specimen[] = [
         <MoreButton label="Row actions" variant="row" disabled onClick={noop} />
         <MoreButton label="Phone actions" variant="phone" disabled onClick={noop} />
         <MoreButton label="Bin actions" variant="bin" disabled onClick={noop} />
+      </div>
+    ),
+  },
+
+  {
+    id: "tag-chip/default",
+    part: "TagChip",
+    state: "default",
+    render: () => (
+      <div class="parts-row">
+        <TagChip tag="heating" onPress={noop}>heating</TagChip>
+        <TagChip tag="house" onPress={noop}>house</TagChip>
+      </div>
+    ),
+  },
+  {
+    id: "tag-chip/long",
+    part: "TagChip",
+    state: "long",
+    render: () => (
+      <div class="parts-row">
+        <TagChip tag="annual-boiler-maintenance-2027" onPress={noop}>annual-boiler-maintenance-2027</TagChip>
       </div>
     ),
   },

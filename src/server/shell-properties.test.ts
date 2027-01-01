@@ -7,6 +7,7 @@ import {
   classifyPropertyValue,
   extractFrontmatterBlock,
   extractProperties,
+  extractTagChipItems,
   formatParsedNested,
   formatPropertyDate,
   formatPropertyDateTime,
@@ -18,6 +19,7 @@ import {
   plainPropertyText,
   plainValue,
   shownValue,
+  tagChipValue,
   webPropertyDisplayText,
   webPropertyHref,
 } from "../../apps/editor/properties";
@@ -593,5 +595,84 @@ describe("properties module: classification, links, escaping, dates, and scale",
     expect(formatBytes(12500)).toBe("13 KB");
     expect(formatBytes(2_400_000)).toBe("2.4 MB");
     expect(formatBytes(1_200_000_000)).toBe("1.2 GB");
+  });
+
+  test("tagChipValue and extractTagChipItems match tag normalization rules without splitting array items", () => {
+    expect(tagChipValue("  #Heating  ")).toBe("Heating");
+    expect(tagChipValue("home/boiler")).toBe("home/boiler");
+    expect(tagChipValue("living room")).toBe("living room");
+    expect(tagChipValue("")).toBeNull();
+    expect(tagChipValue("   ")).toBeNull();
+    expect(tagChipValue("#")).toBeNull();
+    expect(tagChipValue("\ufefffocus")).toBeNull();
+    expect(tagChipValue("bad\u200btag")).toBeNull();
+    expect(tagChipValue("bad\u061ctag")).toBeNull();
+    expect(tagChipValue("a".repeat(65))).toBeNull();
+    expect(tagChipValue("é".repeat(32))).toBe("é".repeat(32)); // 64 UTF-8 bytes
+    expect(tagChipValue("é".repeat(33))).toBeNull(); // 66 UTF-8 bytes
+
+    const listEntry = {
+      key: "tags",
+      label: "tags",
+      value: {
+        kind: "list" as const,
+        items: [
+          { kind: "text" as const, text: "#heating" },
+          { kind: "text" as const, text: "a, b" }, // array item stays unsplit!
+          { kind: "tick" as const, checked: true, text: "Yes" },
+        ],
+      },
+    };
+    const listChips = extractTagChipItems(listEntry)!;
+    expect(listChips.map(c => ({ text: c.text, tag: c.tag }))).toEqual([
+      { text: "heating", tag: "heating" },
+      { text: "a, b", tag: "a, b" },
+      { text: "Yes", tag: null },
+    ]);
+
+    const strEntry = {
+      key: "tags",
+      label: "tags",
+      value: { kind: "text" as const, text: " #Heating , living room , , \ufefffocus " },
+    };
+    const strChips = extractTagChipItems(strEntry)!;
+    expect(strChips.map(c => ({ text: c.text, tag: c.tag }))).toEqual([
+      { text: "Heating", tag: "Heating" },
+      { text: "living room", tag: "living room" },
+      { text: "\u2039U+FEFF\u203afocus", tag: null },
+    ]);
+
+    // extractProperties keeps raw tag values so escaped invisible/control characters stay non-clickable.
+    const rawListExtracted = extractProperties("---\ntags:\n  - heating\n---\nBody", {
+      tags: ["foo\u200bbar", "heating", "bad\u061ctag"],
+    }, fixedOpts);
+    const rawListChips = extractTagChipItems(rawListExtracted[0]!)!;
+    expect(rawListChips.map(c => ({ text: c.text, tag: c.tag }))).toEqual([
+      { text: "foo\u2039U+200B\u203abar", tag: null },
+      { text: "heating", tag: "heating" },
+      { text: "bad\u2039U+061C\u203atag", tag: null },
+    ]);
+
+    const rawStrExtracted = extractProperties("---\ntags: x\n---\nBody", {
+      tags: " #Heating , \ufefffocus , a\nb , \ufeff ",
+    }, fixedOpts);
+    const rawStrChips = extractTagChipItems(rawStrExtracted[0]!)!;
+    expect(rawStrChips.map(c => ({ text: c.text, tag: c.tag }))).toEqual([
+      { text: "Heating", tag: "Heating" },
+      { text: "\u2039U+FEFF\u203afocus", tag: null },
+      { text: "a\u240ab", tag: null },
+      { text: "\u2039U+FEFF\u203a", tag: null },
+    ]);
+
+    // At most 32 array tags are clickable, matching the per-note indexing limit.
+    const manyTags = Array.from({ length: 35 }, (_, i) => `t${i}`);
+    const manyExtracted = extractProperties("---\ntags:\n  - t0\n---\nBody", { tags: manyTags }, fixedOpts);
+    const manyChips = extractTagChipItems(manyExtracted[0]!)!;
+    expect(manyChips).toHaveLength(35);
+    expect(manyChips.slice(0, 32).every(c => c.tag !== null)).toBe(true);
+    expect(manyChips.slice(32).every(c => c.tag === null)).toBe(true);
+
+    expect(extractTagChipItems({ key: "other", label: "other", value: { kind: "text", text: "a, b" } })).toBeNull();
+    expect(extractTagChipItems({ key: "tags", label: "tags", value: { kind: "text", text: " , " } })).toBeNull();
   });
 });

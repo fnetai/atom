@@ -26,6 +26,7 @@ import { Row } from "../ui/row";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { KeyValue } from "../ui/key-value";
 import keyValueCss from "../ui/key-value.css" with { type: "file" };
+import tagChipCss from "../ui/tag-chip.css" with { type: "file" };
 import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate, saidWhenFully } from "../when-fully";
@@ -98,7 +99,7 @@ function ownerOf(path: readonly AtomSeen[]): { isYou: boolean; name: string } | 
 /** Lazily loaded Markdown Properties section for Info (keeps `inspector.tsx` and Home lean). */
 const LazyInspectorProperties = lazyPart<InspectorPropertiesProps>({
   load: () => import("./inspector-properties").then(m => m.InspectorProperties),
-  styles: [keyValueCss, inspectorPropertiesCss],
+  styles: [keyValueCss, tagChipCss, inspectorPropertiesCss],
   waiting: null,
 });
 

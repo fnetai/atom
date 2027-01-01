@@ -74,5 +74,9 @@
   "editor@1.0.14": {
     "archive": "sha256-41c56f6e92ec8b7e265cbdf5048cca1f098309ef60bafccc9458b944bc270e6a",
     "manifest": "sha256-7e3bb36ac363422e7e4b4495a329c1fffc73be044b123ce6a135ff1a8b7ac30b"
+  },
+  "editor@1.0.15": {
+    "archive": "sha256-3c1f3a1b5971c3b912365dae22699363bc227045b941eeecd82fd34723521bca",
+    "manifest": "sha256-e959b7241462150a977457591f75d9f0b00ce0e255de3a83ef1e8b58ccdbbb05"
   }
 }

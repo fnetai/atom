@@ -7,6 +7,7 @@ import type { AtomRecord } from "./io";
 import {
   extractFrontmatterBlock,
   extractProperties,
+  extractTagChipItems,
   isQueriesListEntry,
   plainPropertyMultiline,
   plainPropertyText,
@@ -20,6 +21,7 @@ import {
   PROPERTY_VALUE_CHAR_CAP,
   type PropertyEntry,
   type PropertyScalarItem,
+  type TagChipItem,
 } from "./properties";
 import { createMarkdownRenderer, formatDisplayLinkUrl, HEADING_ID_PREFIX, slugifyHeading } from "./sanitize";
 import { ensureMarkdownStyles } from "./styles";
@@ -104,6 +106,7 @@ export function mountReadMarkdown(
   const clampTargets: Array<{ el: HTMLElement; btn: HTMLButtonElement; expanded: boolean }> = [];
   let resizeObserver: ResizeObserver | null = null;
   let rafId: number | null = null;
+  let hasTagChips = false;
 
   function makeBdi(text: string): HTMLElement {
     const bdi = doc.createElement("bdi");
@@ -183,6 +186,7 @@ export function mountReadMarkdown(
     const dd = doc.createElement("dd");
     const val = entry.value;
 
+    let tagItems: TagChipItem[] | null = null;
     if (val.kind === "none" || val.kind === "tick") {
       dd.append(renderScalarNode(val, false));
     } else if (val.kind === "link") {
@@ -229,6 +233,86 @@ export function mountReadMarkdown(
           moreBtn.hidden = true;
           wrap.tabIndex = -1;
           wrap.focus?.();
+        });
+        dd.append(moreBtn);
+      }
+    } else if ((tagItems = extractTagChipItems(entry)) !== null) {
+      const items = tagItems;
+      const chips = doc.createElement("div");
+      chips.className = "md-prop-chips";
+      chips.tabIndex = -1;
+      if (items.some(it => it.tag !== null)) hasTagChips = true;
+      let shownCount = 0;
+      let expandedChars = false;
+      const chipNodes: Array<{ entry: TagChipItem; el: HTMLElement }> = [];
+
+      const buildTagChip = (item: TagChipItem, capChars: boolean): HTMLElement => {
+        if (item.tag !== null) {
+          hasTagChips = true;
+          const btn = doc.createElement("button");
+          btn.type = "button";
+          btn.className = "md-prop-chip md-prop-tag-chip";
+          btn.dataset.tag = item.tag;
+          const shown = capChars ? sliceChars(item.text, PROPERTY_CHIP_CHAR_CAP).text : item.text;
+          btn.append(makeBdi(shown));
+          return btn;
+        }
+        const span = doc.createElement("span");
+        span.className = "md-prop-chip";
+        span.tabIndex = -1;
+        if (item.item !== undefined) {
+          span.append(renderScalarNode(item.item, capChars));
+        } else {
+          const shown = capChars ? sliceChars(item.text, PROPERTY_CHIP_CHAR_CAP).text : item.text;
+          span.append(makeBdi(shown));
+        }
+        return span;
+      };
+
+      const appendTagChip = (item: TagChipItem) => {
+        const el = buildTagChip(item, !expandedChars);
+        chips.append(el);
+        chipNodes.push({ entry: item, el });
+      };
+
+      const initial = Math.min(items.length, PROPERTY_LIST_CHIP_CAP);
+      for (let i = 0; i < initial; i++) appendTagChip(items[i]!);
+      shownCount = initial;
+      dd.append(chips);
+
+      const hasTruncatedChip = items
+        .slice(0, shownCount)
+        .some(it => it.text.length > PROPERTY_CHIP_CHAR_CAP);
+      if (items.length > shownCount || hasTruncatedChip) {
+        const remaining = items.length - shownCount;
+        const moreBtn = makeMoreButton(remaining > 0 ? `${remaining} more` : "Show more");
+        moreBtn.addEventListener("click", () => {
+          if (!expandedChars) {
+            expandedChars = true;
+            for (const node of chipNodes) {
+              if (node.entry.text.length > PROPERTY_CHIP_CHAR_CAP) {
+                const nextEl = buildTagChip(node.entry, false);
+                node.el.replaceWith(nextEl);
+                node.el = nextEl;
+              }
+            }
+          }
+          const firstNewIdx = shownCount;
+          const nextEnd = Math.min(items.length, shownCount + PROPERTY_LIST_CHIP_STEP);
+          for (let i = shownCount; i < nextEnd; i++) appendTagChip(items[i]!);
+          shownCount = nextEnd;
+          scheduleMeasureClamps();
+          const left = items.length - shownCount;
+          if (left <= 0) {
+            moreBtn.hidden = true;
+          } else {
+            moreBtn.textContent = `${left} more`;
+          }
+          const firstNewChip = chipNodes[firstNewIdx]?.el;
+          const focusTarget = firstNewChip?.matches("button")
+            ? firstNewChip
+            : (firstNewChip?.querySelector<HTMLElement>("a.md-prop-link, button") ?? firstNewChip ?? chips);
+          focusTarget.focus?.();
         });
         dd.append(moreBtn);
       }
@@ -665,6 +749,7 @@ export function mountReadMarkdown(
   let wikiLinks: WikiLinkNode[] = [];
   let wikiLinkByEl = new WeakMap<HTMLButtonElement, WikiLinkNode>();
   let lastPressedWikiLink: HTMLButtonElement | null = null;
+  let lastPressedTag: HTMLButtonElement | null = null;
   let onParentMessage: ((event: MessageEvent) => void) | null = null;
 
   if (body.trim() === "") {
@@ -701,7 +786,7 @@ export function mountReadMarkdown(
   }
   container.append(root);
 
-  if (wikiLinks.length > 0 && parentOrigin !== null && win !== null) {
+  if ((wikiLinks.length > 0 || hasTagChips) && parentOrigin !== null && win !== null) {
     onParentMessage = (event: MessageEvent) => {
       if (event.source !== win.parent || event.origin !== parentOrigin) return;
       if (event.data?.atom === "wiki-links") {
@@ -718,13 +803,21 @@ export function mountReadMarkdown(
         if (lastPressedWikiLink !== null && lastPressedWikiLink.isConnected) {
           lastPressedWikiLink.focus({ preventScroll: true });
         }
+        return;
+      }
+      if (event.data?.atom === "tag-focus") {
+        if (lastPressedTag !== null && lastPressedTag.isConnected) {
+          lastPressedTag.focus({ preventScroll: true });
+        }
       }
     };
     win.addEventListener("message", onParentMessage);
-    try {
-      win.parent?.postMessage({ atom: "wiki-links-wanted" }, parentOrigin);
-    } catch {
-      // ignore cross-frame post failure
+    if (wikiLinks.length > 0) {
+      try {
+        win.parent?.postMessage({ atom: "wiki-links-wanted" }, parentOrigin);
+      } catch {
+        // ignore cross-frame post failure
+      }
     }
   }
 
@@ -845,6 +938,22 @@ export function mountReadMarkdown(
         }
         return;
       }
+      const tagBtn = targetEl?.closest("button.md-prop-tag-chip") as HTMLButtonElement | null;
+      if (tagBtn !== null && propsSection !== null && propsSection.contains(tagBtn)) {
+        const tag = tagBtn.dataset.tag ?? "";
+        if (tag === "") return;
+        event.preventDefault();
+        closeLinkBar(false);
+        lastPressedTag = tagBtn;
+        if (parentOrigin !== null) {
+          try {
+            win?.parent?.postMessage({ atom: "tag-press", tag }, parentOrigin);
+          } catch {
+            // ignore cross-frame post failure
+          }
+        }
+        return;
+      }
     }
     const link = targetEl?.closest("a") as HTMLAnchorElement | null;
     if (link === null || !root.contains(link)) return;
@@ -898,6 +1007,7 @@ export function mountReadMarkdown(
         onParentMessage = null;
       }
       lastPressedWikiLink = null;
+      lastPressedTag = null;
     },
   };
 }

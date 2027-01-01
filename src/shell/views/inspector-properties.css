@@ -38,6 +38,12 @@
   gap: var(--space-1);
 }
 
+.prop-chips:has(.tag-chip) {
+  row-gap: var(--space-3);
+  column-gap: var(--space-2);
+  padding-block: var(--space-1);
+}
+
 .prop-chip {
   display: inline-flex;
   align-items: center;
@@ -56,7 +62,10 @@
 
 .inspector-pane .prop-chip,
 .atoms-info-pane .prop-chip,
-.explorer-info-wrap .prop-chip {
+.explorer-info-wrap .prop-chip,
+.inspector-pane .tag-chip:not(:hover),
+.atoms-info-pane .tag-chip:not(:hover),
+.explorer-info-wrap .tag-chip:not(:hover) {
   background: var(--tile-bg);
 }
 
@@ -184,6 +193,10 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .prop-chips:has(.tag-chip) {
+    gap: var(--space-1);
+    padding-block: 0;
+  }
   .prop-queries-summary .button,
   .prop-queries-actions .button {
     min-height: auto;

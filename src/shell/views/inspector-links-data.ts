@@ -27,6 +27,7 @@ export interface RelatedRow {
   path: string[];
   names: string[];
   why: string;
+  tag?: string;
   via?: { id: string; name: string; why: string };
 }
 

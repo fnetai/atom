@@ -693,12 +693,12 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     })()`);
     expect(readerChipFocus).toEqual({ count: 220, focusedText: "c20", isChip20: true });
     await ensureInfoOpen(p);
-    expect(await p.until(`document.querySelectorAll(".inspector .fields.properties .prop-chip").length === 20`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector .fields.properties :is(.prop-chip, .tag-chip)").length === 20`)).toBe(true);
     expect(await clickWhen(p, `[...document.querySelectorAll(".inspector .prop-more-row button")].find(b => b.textContent.trim() === "480 more")`)).toBe(true);
-    expect(await p.until(`document.querySelectorAll(".inspector .fields.properties .prop-chip").length === 220`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector .fields.properties :is(.prop-chip, .tag-chip)").length === 220`)).toBe(true);
     await expectFocus(
       p,
-      `document.activeElement === document.querySelectorAll(".inspector .fields.properties .prop-chip")[20] && document.activeElement?.textContent?.trim() === "c20"`,
+      `document.activeElement === document.querySelectorAll(".inspector .fields.properties :is(.prop-chip, .tag-chip)")[20] && document.activeElement?.textContent?.trim() === "c20"`,
       { label: "Info chip 20 (c20) focused after 480 more" },
     );
 
@@ -710,14 +710,14 @@ describe.skipIf(chrome === null)("FL19 / UX17: Markdown properties in reader and
     // Plain-text wrapped chip gets data-wrapped="1" and small radius while short and mixed-direction one-line chips stay pills; emptyMap renders "—"; Info rows share 1-column rhythm at 1440px.
     await openAndWaitFrame(p, ids.wrapChips, `document.querySelectorAll(".md-prop-chip").length === 3`);
     await ensureInfoOpen(p);
-    expect(await p.until(`document.querySelectorAll(".inspector .fields.properties .prop-chip").length === 3`)).toBe(true);
+    expect(await p.until(`document.querySelectorAll(".inspector .fields.properties :is(.prop-chip, .tag-chip)").length === 3`)).toBe(true);
     await p.evaluate(`(() => {
-      const chips = document.querySelectorAll(".inspector .fields.properties .prop-chip");
+      const chips = document.querySelectorAll(".inspector .fields.properties :is(.prop-chip, .tag-chip)");
       chips[2]?.scrollIntoView({ block: "center" });
     })()`);
     await nextFrames(p, 2);
     const infoWrap = await p.evaluate<{ shortWrapped: string; shortRadius: string; bidiWrapped: string; bidiRadius: string; longWrapped: string; longRadius: string; emptyText: string; propCols: number; infoCols: number }>(`(() => {
-      const chips = document.querySelectorAll(".inspector .fields.properties .prop-chip");
+      const chips = document.querySelectorAll(".inspector .fields.properties :is(.prop-chip, .tag-chip)");
       const rows = document.querySelectorAll(".inspector .fields.properties .field-row");
       const propRow = document.querySelector(".inspector .fields.properties .field-row");
       const infoRow = document.querySelector(".inspector .fields.info .field-row");

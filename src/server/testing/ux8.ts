@@ -44,10 +44,14 @@ export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
   const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
   const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
   for (const { el, r } of boxes) {
-    // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows 36px buttons, 32px small buttons/toolbar/search/segmented controls, 30px tree/col rows.
+    const after = getComputedStyle(el, "::after");
+    const hasHitAfter = after.content !== "none" && after.content !== "" && after.position === "absolute" && after.pointerEvents !== "none";
+    const hitW = hasHitAfter ? Math.max(r.width, parseFloat(after.width) || 0) : r.width;
+    const hitH = hasHitAfter ? Math.max(r.height, parseFloat(after.height) || 0) : r.height;
+    // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows 36px buttons, 32px small buttons/toolbar/search/segmented controls, 30px tree/col rows, 28px tag chips.
     const isDense = fine && !!el.closest(".atoms-bar-actions, .atoms-bar-lead, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .side-you, .draft-bar");
-    const minDim = isDense ? 29.5 : fine && el.matches(".button.small, .segmented-btn") ? 31.5 : fine && el.matches(".button") ? 35.5 : 43.5;
-    if (r.width < minDim || r.height < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+    const minDim = isDense ? 29.5 : fine && el.matches(".tag-chip") ? 27.5 : fine && el.matches(".button.small, .segmented-btn") ? 31.5 : fine && el.matches(".button") ? 35.5 : 43.5;
+    if (hitW < minDim || hitH < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(hitW) + "x" + Math.round(hitH));
     if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
     if (el.classList.contains("button")) {
       if (el.scrollWidth > el.clientWidth + 1) {
