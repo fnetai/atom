@@ -437,6 +437,10 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
           filler.noteExternalNeedsConsent(meta.gen);
           for (const c of activeQuestionControllers) c.abort();
           activeQuestionControllers.clear();
+          if (activeProbe !== null) {
+            activeProbe.controller.abort();
+            activeProbe = null;
+          }
           return { ok: false as const, reason: "needs_consent" as const };
         }
         lastShowOk = { gen: meta.gen, epoch: startEpoch, atMs: now() };
@@ -601,6 +605,14 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
       ollamaRemoteStopped = null;
       lastQuestionFailAtMs = -Infinity;
       lastAdminRetryAtMs = -Infinity;
+      if (activeShow !== null) {
+        activeShow.controller.abort();
+        activeShow = null;
+      }
+      if (activeProbe !== null) {
+        activeProbe.controller.abort();
+        activeProbe = null;
+      }
       filler.retryNow();
     },
     scannerBackend() {
@@ -759,10 +771,29 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
               signal: linked.controller.signal,
             },
             (remainingMs, qSignal) =>
-              embedOnce(embedEndpoint, [queryText], {
-                timeoutMs: remainingMs,
-                signal: qSignal,
-              }),
+              (async () => {
+                // Re-check 60 s `/api/show` TTL AFTER waiting in FairEmbedQueue right before sending.
+                if (cfg.kind === "ollama_local") {
+                  const isStoppedForConsent = () => filler.state === "needs_consent";
+                  if (qSignal?.aborted || isStoppedForConsent()) {
+                    return { ok: false as const, error: { kind: "aborted" as const } };
+                  }
+                  const consent = await checkLocalConsent(cfg, meta, qSignal ?? linked.controller.signal, remainingMs);
+                  if (!consent.ok) {
+                    if (consent.reason === "needs_consent") {
+                      return { ok: false as const, error: { kind: "aborted" as const } };
+                    }
+                    return { ok: false as const, error: consent.error };
+                  }
+                  if (qSignal?.aborted || isStoppedForConsent()) {
+                    return { ok: false as const, error: { kind: "aborted" as const } };
+                  }
+                }
+                return embedOnce(embedEndpoint, [queryText], {
+                  timeoutMs: remainingMs,
+                  signal: qSignal,
+                });
+              })(),
           );
         } catch (err) {
           if (stopped || linked.controller.signal.aborted) {

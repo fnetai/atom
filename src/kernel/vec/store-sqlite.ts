@@ -370,15 +370,22 @@ export function vecQueueCountsSqlite(
   parkThresholdMs = VEC_PARK_THRESHOLD_MS,
 ): VecQueueCounts {
   const parkCutoff = Math.floor(nowMs) + Math.max(0, Math.floor(parkThresholdMs));
+  const currentGen = parseVecCounter(storeGet(host.db, VEC_STORE_KEYS.gen));
   const row = host.db
-    .query<{ pending: number; parked: number }, [number]>(
+    .query<{ pending: number; parked: number; unindexed: number }, [number, number]>(
       `select
-         coalesce(sum(case when retry_at <= ?1 then 1 else 0 end), 0) as pending,
-         coalesce(sum(case when retry_at > ?1 then 1 else 0 end), 0) as parked
-       from vec_queue`,
+         coalesce(sum(case when q.retry_at <= ?1 then 1 else 0 end), 0) as pending,
+         coalesce(sum(case when q.retry_at > ?1 then 1 else 0 end), 0) as parked,
+         coalesce(sum(case when q.retry_at <= ?1 and s.atom_id is null then 1 else 0 end), 0) as unindexed
+       from vec_queue q
+       left join vec_state s on s.atom_id = q.atom_id and s.gen = ?2 and s.rows > 0`,
     )
-    .get(parkCutoff);
-  return { pending: row?.pending ?? 0, parked: row?.parked ?? 0 };
+    .get(parkCutoff, currentGen);
+  return {
+    pending: row?.pending ?? 0,
+    parked: row?.parked ?? 0,
+    unindexed: row?.unindexed ?? 0,
+  };
 }
 
 /** Exact allocated bytes for Format 19 vector tables and all indexes (incl. PK autoindex) using `dbstat` `aggregate = true`. */

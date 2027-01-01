@@ -493,13 +493,20 @@ export async function vecQueueCountsPg(
   parkThresholdMs = VEC_PARK_THRESHOLD_MS,
 ): Promise<VecQueueCounts> {
   const parkCutoff = Math.floor(nowMs) + Math.max(0, Math.floor(parkThresholdMs));
-  const [row] = await pg<{ pending: string | number; parked: string | number }[]>`
+  const currentGen = parseVecCounter(await storeGet(pg, VEC_STORE_KEYS.gen));
+  const [row] = await pg<{ pending: string | number; parked: string | number; unindexed: string | number }[]>`
     SELECT
-      COALESCE(sum(CASE WHEN retry_at <= ${parkCutoff} THEN 1 ELSE 0 END), 0) AS pending,
-      COALESCE(sum(CASE WHEN retry_at > ${parkCutoff} THEN 1 ELSE 0 END), 0) AS parked
-    FROM vec_queue
+      COALESCE(sum(CASE WHEN q.retry_at <= ${parkCutoff} THEN 1 ELSE 0 END), 0) AS pending,
+      COALESCE(sum(CASE WHEN q.retry_at > ${parkCutoff} THEN 1 ELSE 0 END), 0) AS parked,
+      COALESCE(sum(CASE WHEN q.retry_at <= ${parkCutoff} AND s.atom_id IS NULL THEN 1 ELSE 0 END), 0) AS unindexed
+    FROM vec_queue q
+    LEFT JOIN vec_state s ON s.atom_id = q.atom_id AND s.gen = ${currentGen} AND s.rows > 0
   `;
-  return { pending: Number(row?.pending ?? 0), parked: Number(row?.parked ?? 0) };
+  return {
+    pending: Number(row?.pending ?? 0),
+    parked: Number(row?.parked ?? 0),
+    unindexed: Number(row?.unindexed ?? 0),
+  };
 }
 
 /** Exact allocated bytes for Format 19 vector tables and indexes from PostgreSQL. */

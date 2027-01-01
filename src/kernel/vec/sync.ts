@@ -120,6 +120,10 @@ export class VecSync {
     return this.#retryAtMs;
   }
 
+  hasAtom(atomId: string): boolean {
+    return this.#index?.hasAtom(atomId) ?? false;
+  }
+
   stats(): VectorIndexStats | null {
     return this.#index ? this.#index.stats() : null;
   }

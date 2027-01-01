@@ -130,6 +130,8 @@ export interface VecQueueCounts {
   readonly pending: number;
   /** Notes parked after repeated refusals (retry_at > nowMs + parkThresholdMs). */
   readonly parked: number;
+  /** Active non-parked queued atoms not yet indexed in `vec_state` for the current `gen` (`rows > 0`). */
+  readonly unindexed: number;
 }
 
 /** Eligible atom snapshot returned by `vecReadEligible` before any text leaves the kernel. */

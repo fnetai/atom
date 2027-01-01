@@ -478,13 +478,14 @@ export class VecFiller {
   #fillStartedAtMs: number | null = null;
   /** Atoms written since the last completed RAM sync (prevents total off-by-one while filling). */
   readonly #writtenSinceLastSync = new Set<Id>();
+  #writeEpoch = 0;
 
   // Bounded strike map keyed by `${kind}:${inputHashHex}` — zero raw text retained.
   readonly #strikes = new Map<string, number>();
   // Bounded cache of good vectors across refusal retries for one `(atomId, token)` — zero raw text retained.
   readonly #retryVecs = new Map<string, VecRowInput>();
 
-  #cachedCounts: VecQueueCounts = { pending: 0, parked: 0 };
+  #cachedCounts: VecQueueCounts = { pending: 0, parked: 0, unindexed: 0 };
   #cachedCountsAt = -Infinity;
 
   constructor(options: VecFillerOptions) {
@@ -690,6 +691,7 @@ export class VecFiller {
     this.#fillCompletedNotes = 0;
     this.#fillStartedAtMs = null;
     this.#writtenSinceLastSync.clear();
+    this.#writeEpoch++;
     this.#modelChangedGen = null;
     this.#needsConsentGen = null;
     this.#probeCheckedForGen = null;
@@ -785,19 +787,34 @@ export class VecFiller {
     if (this.#fillAfterActive) {
       return { state: "preparing", ready: null, total: null, parked: 0, ...base };
     }
+    let ready = syncStatus.internedAtoms;
+    let unwrittenCount = this.#unindexedWrittenCount();
     if (nowMs - this.#cachedCountsAt >= this.statsCacheMs) {
-      this.#cachedCounts = await this.kernel.vecQueueCounts(nowMs);
-      this.#cachedCountsAt = nowMs;
+      // Snapshot ready/unwritten/pending consistently across the async `vecQueueCounts` read so a
+      // note completing mid-await is never double-counted in both `pending` and `unwrittenCount`.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const beforeEpoch = this.#writeEpoch;
+        const beforeReady = this.sync.status().internedAtoms;
+        const beforeUnwritten = this.#unindexedWrittenCount();
+        const counts = await this.kernel.vecQueueCounts(nowMs);
+        const afterEpoch = this.#writeEpoch;
+        const afterReady = this.sync.status().internedAtoms;
+        ready = afterReady;
+        unwrittenCount = this.#unindexedWrittenCount();
+        this.#cachedCounts = counts;
+        this.#cachedCountsAt = nowMs;
+        if (beforeEpoch === afterEpoch && beforeReady === afterReady && beforeUnwritten === unwrittenCount) {
+          break;
+        }
+      }
     }
-    const ready = syncStatus.internedAtoms;
-    const unwrittenCount = this.#writtenSinceLastSync.size;
     const isFirstFill = this.#firstFillDoneForGen !== gen;
     let total: number;
     if (isFirstFill) {
-      this.#fillTotal = Math.max(this.#fillTotal ?? 0, ready + unwrittenCount + this.#cachedCounts.pending);
+      this.#fillTotal = Math.max(this.#fillTotal ?? 0, ready + unwrittenCount + this.#cachedCounts.unindexed);
       total = Math.max(ready, this.#fillTotal);
     } else {
-      total = Math.max(ready, ready + unwrittenCount + this.#cachedCounts.pending);
+      total = Math.max(ready, ready + unwrittenCount + this.#cachedCounts.unindexed);
     }
     const derived: VecFillerState = isFirstFill ? (this.#cachedCounts.pending + unwrittenCount > 0 ? "preparing" : "on") : "on";
     return { state: derived, ready, total, parked: this.#cachedCounts.parked, ...base };
@@ -853,6 +870,15 @@ export class VecFiller {
     if (this.kernel.storeKind !== "postgres" || !this.#knownModelOn || this.pgSlowPollMs <= 0) return null;
     const factor = 1 + (this.#random() * 2 - 1) * this.pgSlowPollJitter;
     return now + Math.max(1, Math.round(this.pgSlowPollMs * factor));
+  }
+
+  #unindexedWrittenCount(): number {
+    if (this.#writtenSinceLastSync.size === 0) return 0;
+    let count = 0;
+    for (const id of this.#writtenSinceLastSync) {
+      if (!this.sync.hasAtom(id)) count++;
+    }
+    return count;
   }
 
   #abortInFlight(): void {
@@ -935,6 +961,7 @@ export class VecFiller {
     this.#abortInFlight();
     this.#retryVecs.clear();
     this.#writtenSinceLastSync.clear();
+    this.#writeEpoch++;
     this.sync.markModelChanged(gen);
     this.#setState("model_changed");
   }
@@ -950,6 +977,7 @@ export class VecFiller {
     this.#abortInFlight();
     this.#retryVecs.clear();
     this.#writtenSinceLastSync.clear();
+    this.#writeEpoch++;
     this.sync.clear();
     this.#setState("needs_consent");
   }
@@ -961,9 +989,11 @@ export class VecFiller {
     if (res.ok) {
       if (res.state === "off") {
         this.#writtenSinceLastSync.clear();
+        this.#writeEpoch++;
         return "stop_off";
       }
       this.#writtenSinceLastSync.clear();
+      this.#writeEpoch++;
       return "ok";
     }
     if (res.state === "oom") return "stop_oom";
@@ -1028,6 +1058,7 @@ export class VecFiller {
       this.#fillCompletedNotes = 0;
       this.#fillStartedAtMs = null;
       this.#writtenSinceLastSync.clear();
+      this.#writeEpoch++;
       this.#retryVecs.clear();
       if (this.#modelChangedGen !== null && this.#modelChangedGen !== meta.gen) {
         this.#modelChangedGen = null;
@@ -1207,6 +1238,7 @@ export class VecFiller {
         this.#clearTimer();
         this.#retryVecs.clear();
         this.#writtenSinceLastSync.clear();
+        this.#writeEpoch++;
         this.sync.clear();
         this.#setState("off");
         return "stop";
@@ -1348,9 +1380,23 @@ export class VecFiller {
     signal: AbortSignal,
   ): Promise<"ok" | "stop_off" | "stop_gen" | "stop_model_changed" | "stop_needs_consent" | "breaker" | "aborted"> {
     const gen = meta.gen;
+    const releaseForConsent = async (): Promise<void> => {
+      this.#clearRetryVecsFor(atomId, token);
+      if (!this.#closed) {
+        // Release the 60 s claim lease immediately so "Check again" embeds the note right away.
+        await this.kernel.vecFailQueue(atomId, token, 0).catch(() => {});
+      }
+    };
+    const abortOutcome = async (): Promise<"stop_needs_consent" | "aborted"> => {
+      if (this.#needsConsentGen === gen) {
+        await releaseForConsent();
+        return "stop_needs_consent";
+      }
+      return "aborted";
+    };
     // Authoritative eligibility + live `gen`/`enabled` check BEFORE extracting or sending any text.
     const initialCheck = await this.kernel.vecReadEligible([atomId]);
-    if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+    if (signal.aborted || this.#closed || this.#ramExceeded) return abortOutcome();
     if (!initialCheck.enabled) return "stop_off";
     if (initialCheck.gen !== gen) return "stop_gen";
     const atom = initialCheck.atoms.get(atomId);
@@ -1361,7 +1407,7 @@ export class VecFiller {
     }
 
     const existingByAtom = await this.kernel.vecReadAtomRows([atomId], gen);
-    if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+    if (signal.aborted || this.#closed || this.#ramExceeded) return abortOutcome();
     const candidates = extractAtomChunks(atom, resolved);
     const { reused, missing } = assignChunkNosAndReuse(candidates, existingByAtom.get(atomId) ?? [], gen, expectedBytes);
 
@@ -1395,12 +1441,16 @@ export class VecFiller {
       if (signal.aborted || this.#closed || this.#ramExceeded) return false;
       if (this.#onBeforeBatch !== undefined) {
         const consent = await this.#onBeforeBatch(meta, signal);
+        if (!consent.ok && consent.reason === "needs_consent") {
+          guardStop = "stop_needs_consent";
+          return false;
+        }
+        if (this.#needsConsentGen === gen) {
+          guardStop = "stop_needs_consent";
+          return false;
+        }
         if (signal.aborted || this.#closed || this.#ramExceeded) return false;
         if (!consent.ok) {
-          if (consent.reason === "needs_consent") {
-            guardStop = "stop_needs_consent";
-            return false;
-          }
           if (consent.error.kind === "aborted") return false;
           guardStop = "breaker";
           guardError = consent.error;
@@ -1436,7 +1486,7 @@ export class VecFiller {
     };
 
     for (let offset = 0; offset < toEmbed.length; offset += this.embedBatchSize) {
-      if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+      if (signal.aborted || this.#closed || this.#ramExceeded) return abortOutcome();
 
       const batch = toEmbed.slice(offset, offset + this.embedBatchSize);
       const texts = batch.map(b => b.embeddedInput);
@@ -1449,8 +1499,8 @@ export class VecFiller {
             embedBatchBisected(endpoint, texts, { timeoutMs: remainingMs, signal: qSignal, beforeSend }),
         );
       } catch (err) {
-        if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
-        if (err instanceof EmbedQueueError && err.kind === "aborted") return "aborted";
+        if (signal.aborted || this.#closed || this.#ramExceeded) return abortOutcome();
+        if (err instanceof EmbedQueueError && err.kind === "aborted") return abortOutcome();
         const retryWait = this.#tripBreaker({ kind: "timeout" }, this.#now());
         await this.kernel.vecFailQueue(atomId, token, this.#now() + retryWait);
         return "breaker";
@@ -1460,7 +1510,7 @@ export class VecFiller {
         if (stop === "stop_off") return "stop_off";
         if (stop === "stop_gen") return "stop_gen";
         if (stop === "stop_needs_consent") {
-          this.#clearRetryVecsFor(atomId, token);
+          await releaseForConsent();
           return "stop_needs_consent";
         }
         if (stop === "breaker") {
@@ -1474,10 +1524,10 @@ export class VecFiller {
         }
         return "ok";
       }
-      if (signal.aborted || this.#closed || this.#ramExceeded) return "aborted";
+      if (signal.aborted || this.#closed || this.#ramExceeded) return abortOutcome();
 
       if (!batchRes.ok) {
-        if (batchRes.error.kind === "aborted") return "aborted";
+        if (batchRes.error.kind === "aborted") return abortOutcome();
         if (batchRes.error.kind === "dim_mismatch") return "stop_model_changed";
         const retryWait = this.#tripBreaker(batchRes.error, this.#now());
         await this.kernel.vecFailQueue(atomId, token, this.#now() + retryWait);
@@ -1562,8 +1612,9 @@ export class VecFiller {
       // "stale_token" or "ineligible": discard cleanly with 0 strikes.
       return "ok";
     }
-    if (written.rows > 0 && written.deleted === 0) {
+    if (written.rows > 0) {
       this.#writtenSinceLastSync.add(atomId);
+      this.#writeEpoch++;
     }
     this.#fillStartedAtMs ??= this.#now();
     this.#fillCompletedNotes++;

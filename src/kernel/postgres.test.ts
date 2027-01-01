@@ -4399,9 +4399,9 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         // PG vecNextWakeAt & vecQueueCounts parity (pending vs 24 h parked).
         const nowMs = Date.now();
         expect(await kA.vecNextWakeAt(nowMs, 0)).toBe(past);
-        expect(await kA.vecQueueCounts(nowMs)).toEqual({ pending: 1, parked: 0 });
+        expect(await kA.vecQueueCounts(nowMs)).toEqual({ pending: 1, parked: 0, unindexed: 1 });
         await raw`INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at) VALUES ('parked-pg', ${past}, 'tok-park', 3, ${nowMs + VEC_PARK_MS})`;
-        expect(await kA.vecQueueCounts(nowMs)).toEqual({ pending: 1, parked: 1 });
+        expect(await kA.vecQueueCounts(nowMs)).toEqual({ pending: 1, parked: 1, unindexed: 1 });
         await raw`DELETE FROM vec_queue WHERE atom_id = 'parked-pg'`;
 
         // Slow poll timer is armed on PG while model is known set and queue is empty.
