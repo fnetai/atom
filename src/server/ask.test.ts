@@ -554,6 +554,104 @@ async function runCoreAskParitySuite(
   const n1Hit = relOut.passages.find(p => p.id === n1.id)!;
   expect(n1Hit.related[0]).toEqual({ id: visNeighbor.id, name: "VisibleLinked", why: "links to" });
   expect(n1Hit.related.some(r => r.id === secretNeighbor.id)).toBe(false);
+
+  // 6. SM10 pre-restart vectors (loaded via VecSync.#reload with startSeq >= st.seq) and mid-reload re-save.
+  const preFolder = await kernel.create({ parent_id: userdirsId, doc: { name: `PreRestart-${Math.random().toString(36).slice(2, 6)}`, type: "atom.folder" } }, rootId);
+  const preA = await kernel.create(
+    { parent_id: preFolder.id, doc: { name: "PreA", type: "atom.file.markdown", text: "Pre-existing alpha body about glaciers." } },
+    rootId,
+  );
+  const preB = await kernel.create(
+    { parent_id: preFolder.id, doc: { name: "PreB", type: "atom.file.markdown", text: "Pre-existing beta body about deserts." } },
+    rootId,
+  );
+  await seedExactAtomVec(kernel, preA.id, gen, "Pre-existing alpha body about glaciers.", {
+    vecOfPassage: () => [1, 0, 0, 0, 0, 0, 0, 0],
+  });
+  await seedExactAtomVec(kernel, preB.id, gen, "Pre-existing beta body about deserts.", {
+    vecOfPassage: () => [0, 0, 0, 0, 1, 0, 0, 0],
+  });
+  const preStateA = (await kernel.vecStateByAtomIds([preA.id])).get(preA.id)!;
+  const preStateB = (await kernel.vecStateByAtomIds([preB.id])).get(preB.id)!;
+  expect(preStateA.seq).toBeLessThan(preStateB.seq);
+
+  const rootAsker: Asker = { user: rootId, how: "session", session: "root-restart" };
+  const freshVec = openVecRuntime({
+    kernel,
+    log: silentLog,
+    dataDirPath: join(dataDir, "fresh-pg"),
+    endpoint: () => endpoint,
+    outageAskCooldownMs: 0,
+    filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+  });
+  cleanups.push(() => freshVec.stop());
+  const preOut = await runAsk(kernel, freshVec, rootAsker, {
+    question: "target_q zephyr xylophone",
+    limit: 5,
+    under: preFolder.id,
+    excludeSignIn: true,
+  });
+  expect(["on", "catching_up"]).toContain(preOut.meaning);
+  expect(preOut.passages[0]?.id).toBe(preA.id);
+  expect(preOut.passages[0]?.found_by).toBe("meaning");
+  expect(preOut.passages[0]?.sure).toBe("high");
+  expect(typeof preOut.passages[0]?.score).toBe("number");
+
+  // Mid-reload re-save (both re-embedded and unembedded pending edit) never returns old passage.
+  const midFolder = await kernel.create({ parent_id: userdirsId, doc: { name: `MidReload-${Math.random().toString(36).slice(2, 6)}`, type: "atom.folder" } }, rootId);
+  const midA = await kernel.create(
+    { parent_id: midFolder.id, doc: { name: "MidA", type: "atom.file.markdown", text: "Old stale passage alpha." } },
+    rootId,
+  );
+  const midB = await kernel.create(
+    { parent_id: midFolder.id, doc: { name: "MidB", type: "atom.file.markdown", text: "Old stale passage beta." } },
+    rootId,
+  );
+  await seedExactAtomVec(kernel, midA.id, gen, "Old stale passage alpha.", {
+    vecOfPassage: () => [1, 0, 0, 0, 0, 0, 0, 0],
+  });
+  await seedExactAtomVec(kernel, midB.id, gen, "Old stale passage beta.", {
+    vecOfPassage: () => [0.95, 0.31, 0, 0, 0, 0, 0, 0],
+  });
+  const origSlice = kernel.vecReadSlice.bind(kernel);
+  let mutated = false;
+  (kernel as any).vecReadSlice = async (...args: Parameters<Kernel["vecReadSlice"]>) => {
+    const page = await origSlice(...args);
+    if (!mutated) {
+      mutated = true;
+      await kernel.update(midA.id, { doc: { name: "MidA", type: "atom.file.markdown", text: "Replaced brand new body alpha." } }, rootId);
+      await seedExactAtomVec(kernel, midA.id, gen, "Replaced brand new body alpha.", {
+        vecOfPassage: () => [0, 0, 0, 0, 1, 0, 0, 0],
+      });
+      await kernel.update(midB.id, { doc: { name: "MidB", type: "atom.file.markdown", text: "Edited body awaiting re-embed beta." } }, rootId);
+    }
+    return page;
+  };
+  const midVec = openVecRuntime({
+    kernel,
+    log: silentLog,
+    dataDirPath: join(dataDir, "mid-pg"),
+    endpoint: () => endpoint,
+    outageAskCooldownMs: 0,
+    filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+  });
+  cleanups.push(() => midVec.stop());
+  try {
+    const midOut = await runAsk(kernel, midVec, rootAsker, {
+      question: "target_q zephyr xylophone",
+      limit: 5,
+      under: midFolder.id,
+      excludeSignIn: true,
+    });
+    expect(midOut.passages.some(p => p.text.includes("Old stale passage"))).toBe(false);
+    expect(midOut.passages.some(p => p.id === midB.id)).toBe(false);
+    for (const p of midOut.passages.filter(p => p.id === midA.id)) {
+      expect(p.text).toBe("Replaced brand new body alpha.");
+      expect(p.score ?? 0).toBeLessThan(0.1);
+    }
+  } finally {
+    (kernel as any).vecReadSlice = origSlice;
+  }
 }
 
 describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
@@ -592,8 +690,9 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
 
     // MCP `ask` description and "Nothing sure was found." prefix on `nothing_sure`.
     const askDef = ALL_TOOLS.find(t => t.name === "ask")!;
-    expect(askDef.description).toMatch(/sure.*closeness|closely.*never truth/i);
-    expect(askDef.description).toMatch(/cannot be compared across different Atom stores/i);
+    expect(askDef.description).toBe(
+      "Ask a question in your own words and get the passages from the notes and documents here that answer it, each with its place. Start here when you want to KNOW something; use atom_search when you know the name or the exact words. Every passage says how closely it matches the question (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
+    );
 
     const tok = await issueRealToken(app, rootId, { permissions: ["atom.get", "atom.list"] });
     const init = await mcpCall(app, tok, "initialize", {
@@ -883,7 +982,8 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
       vecOfPassage: () => [0.95, 0.31, 0, 0, 0, 0, 0, 0],
     });
 
-    // SM10: fake VecRuntime returning a stale `seq` slot for `goodNote` must be dropped.
+    // SM10: fake VecRuntime returning a stale `seq` slot (`st.seq > hit.seq`) for `goodNote` must be dropped.
+    const liveState = (await app.kernel.vecStateByAtomIds([goodNote.id])).get(goodNote.id)!;
     const staleVec: VecRuntime = {
       ...app.vec,
       async embedQuestion(req) {
@@ -893,8 +993,8 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
         return {
           ok: true,
           gen,
-          lastSeq: 999,
-          hits: [{ atomId: goodNote.id, chunkIdx: 0, kind: "passage", seq: 999_999, score: 0.99, gen, segmentIndex: 0, slotIndex: 0 }],
+          lastSeq: liveState.seq,
+          hits: [{ atomId: goodNote.id, chunkIdx: 0, kind: "passage", seq: Math.max(0, liveState.seq - 1), score: 0.99, gen, segmentIndex: 0, slotIndex: 0 }],
         };
       },
     };
@@ -1056,6 +1156,109 @@ describe("POST /api/v1/ask and MCP ask (SM1 to SM10, GR6, MC8, MC9)", () => {
     expect(rel[0]).toEqual({ id: link1.id, name: "LinkOne", why: "links to" });
     expect(rel[1]).toEqual({ id: ref1.id, name: "RefOne", why: "references" });
     expect(rel[2].why).toBe("in the same folder");
+  });
+
+  test("SM10 pre-restart vectors and mid-reload re-save (SQLite full restart)", async () => {
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const endpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: { protocol: "ollama", url: ollama.url, model: "fake-embed", allowPrivateHttp: false, allowRemoteHttps: false },
+    };
+    const dir = mkdtempSync(join(tmpdir(), "atom-ask-restart-"));
+    const dbFile = join(dir, "atom.db");
+    const dataDir = join(dir, "data");
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    // Process 1: seed store, enable calibrated model, write & embed notes (nA seq < nB seq == meta.seq).
+    const k1 = await Kernel.open(dbFile, { unindexed: SECRET_FOLDERS });
+    await loadSeedFresh(k1, SEED, silentLog);
+    const rootId = (await k1.byUrn("user/root"))!.id;
+    const userdirs = (await k1.byUrn("userdirs"))!;
+    await createNoteType(k1, rootId);
+    const folder = await k1.create({ parent_id: userdirs.id, doc: { name: "Restart", type: "atom.folder" } }, rootId);
+    const model = makeModel({ calibrated: true });
+    const { gen } = await k1.vecSetModel(model);
+    await finishBackfill(k1);
+
+    const nA = await k1.create({ parent_id: folder.id, doc: { name: "PreAlpha", type: "atom.file.markdown", text: "Pre-restart alpha glaciers." } }, rootId);
+    const nB = await k1.create({ parent_id: folder.id, doc: { name: "PreBeta", type: "atom.file.markdown", text: "Pre-restart beta deserts." } }, rootId);
+    await seedExactAtomVec(k1, nA.id, gen, "Pre-restart alpha glaciers.", { vecOfPassage: () => [1, 0, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(k1, nB.id, gen, "Pre-restart beta deserts.", { vecOfPassage: () => [0, 0, 0, 0, 1, 0, 0, 0] });
+    const stateA = (await k1.vecStateByAtomIds([nA.id])).get(nA.id)!;
+    const stateB = (await k1.vecStateByAtomIds([nB.id])).get(nB.id)!;
+    expect(stateA.seq).toBeLessThan(stateB.seq);
+    await k1.close();
+
+    // Process 2: reopen Kernel + brand-new VecRuntime so VecSync.#reload assigns startSeq >= stateB.seq.
+    const k2 = await Kernel.open(dbFile, { unindexed: SECRET_FOLDERS });
+    cleanups.push(() => k2.close());
+    const vec2 = openVecRuntime({
+      kernel: k2,
+      log: silentLog,
+      dataDirPath: dataDir,
+      endpoint: () => endpoint,
+      outageAskCooldownMs: 0,
+      filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+    });
+    cleanups.push(() => vec2.stop());
+    const rootAsker: Asker = { user: rootId, how: "session", session: "s-root" };
+    const out = await runAsk(k2, vec2, rootAsker, {
+      question: "target_q zephyr xylophone",
+      limit: 5,
+      under: folder.id,
+      excludeSignIn: true,
+    });
+    expect(out.meaning).toBe("on");
+    expect(out.passages[0]?.id).toBe(nA.id);
+    expect(out.passages[0]?.found_by).toBe("meaning");
+    expect(out.passages[0]?.sure).toBe("high");
+    expect(typeof out.passages[0]?.score).toBe("number");
+
+    // Process 3: atom re-saved (both re-embedded and awaiting re-embed) while VecSync.#reload runs.
+    const midFolder = await k2.create({ parent_id: userdirs.id, doc: { name: "MidReload", type: "atom.folder" } }, rootId);
+    const midA = await k2.create({ parent_id: midFolder.id, doc: { name: "MidA", type: "atom.file.markdown", text: "Old stale passage alpha." } }, rootId);
+    const midB = await k2.create({ parent_id: midFolder.id, doc: { name: "MidB", type: "atom.file.markdown", text: "Old stale passage beta." } }, rootId);
+    await seedExactAtomVec(k2, midA.id, gen, "Old stale passage alpha.", { vecOfPassage: () => [1, 0, 0, 0, 0, 0, 0, 0] });
+    await seedExactAtomVec(k2, midB.id, gen, "Old stale passage beta.", { vecOfPassage: () => [0.95, 0.31, 0, 0, 0, 0, 0, 0] });
+
+    const origSlice = k2.vecReadSlice.bind(k2);
+    let mutated = false;
+    (k2 as any).vecReadSlice = async (...args: Parameters<Kernel["vecReadSlice"]>) => {
+      const page = await origSlice(...args);
+      if (!mutated) {
+        mutated = true;
+        await k2.update(midA.id, { doc: { name: "MidA", type: "atom.file.markdown", text: "Replaced brand new body alpha." } }, rootId);
+        await seedExactAtomVec(k2, midA.id, gen, "Replaced brand new body alpha.", { vecOfPassage: () => [0, 0, 0, 0, 1, 0, 0, 0] });
+        await k2.update(midB.id, { doc: { name: "MidB", type: "atom.file.markdown", text: "Edited body awaiting re-embed beta." } }, rootId);
+      }
+      return page;
+    };
+    const vec3 = openVecRuntime({
+      kernel: k2,
+      log: silentLog,
+      dataDirPath: join(dir, "data3"),
+      endpoint: () => endpoint,
+      outageAskCooldownMs: 0,
+      filler: { quietMs: 3_600_000, noteRestMs: 3_600_000, backfillRestMs: 3_600_000, statsCacheMs: 0 },
+    });
+    cleanups.push(() => vec3.stop());
+    try {
+      const midOut = await runAsk(k2, vec3, rootAsker, {
+        question: "target_q zephyr xylophone",
+        limit: 5,
+        under: midFolder.id,
+        excludeSignIn: true,
+      });
+      expect(midOut.passages.some(p => p.text.includes("Old stale passage"))).toBe(false);
+      expect(midOut.passages.some(p => p.id === midB.id)).toBe(false);
+      for (const p of midOut.passages.filter(p => p.id === midA.id)) {
+        expect(p.text).toBe("Replaced brand new body alpha.");
+        expect(p.score ?? 0).toBeLessThan(0.1);
+      }
+    } finally {
+      (k2 as any).vecReadSlice = origSlice;
+    }
   });
 
   pgTest("PostgreSQL parity: words-only, catching_up, SM4 queries:, SM6 stale drop, visibility and GR6 related", async () => {

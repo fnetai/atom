@@ -719,8 +719,8 @@ export async function runAsk(
             break;
           }
           const st = stateCache.get(hit.atomId);
-          // SM10: drop stale slots whose `seq` or `gen` differs from live `vec_state`.
-          if (!st || st.seq !== hit.seq || st.gen !== emb.gen || st.rows <= 0) continue;
+          // SM10: drop stale slots when `vec_state` has moved past the slot's `seq` (or `gen`/`rows` mismatch).
+          if (!st || st.seq > hit.seq || st.gen !== emb.gen || st.rows <= 0) continue;
           const pm = metaCache.get(hit.atomId);
           if (!pm) continue;
           if (!(await visibleMeta(pm))) {

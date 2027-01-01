@@ -366,7 +366,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   {
     name: "ask",
     description:
-      "Ask a natural-language question over readable Atoms and get back relevant passages (with each Atom's type, heading, up to 3 related Atoms, found_by, score, and sure). Works with or without an embedding model (`meaning: \"on\" | \"off\" | \"catching_up\" | \"unavailable\"`). `sure` (\"high\" | \"middling\" | \"low\") means how closely a passage matches the question, never truth. `score` is only for ordering within this Atom store's current model and cannot be compared across different Atom stores. Always requires atom.get and excludes settings/sign-in.",
+      "Ask a question in your own words and get the passages from the notes and documents here that answer it, each with its place. Start here when you want to KNOW something; use atom_search when you know the name or the exact words. Every passage says how closely it matches the question (high, middling, low), not whether it is true. If nothing_sure is true, say that nothing certain was found instead of guessing. Read the whole note with atom_get when a passage is not enough.",
     inputSchema: {
       type: "object",
       properties: {

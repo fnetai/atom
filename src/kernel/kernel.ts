@@ -476,7 +476,7 @@ export interface KernelReader {
   vecMeta(): Promise<VecConfigState>;
   /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen`. */
   vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>>;
-  /** SM10 (Format 19): reads `vec_state` rows for specific atoms to verify `hit.seq === state.seq`. */
+  /** SM10 (Format 19): reads `vec_state` rows for specific atoms to verify `st.seq <= hit.seq` (drop when `vec_state` moved past `hit.seq`). */
   vecStateByAtomIds(atomIds: readonly Id[]): Promise<Map<Id, { seq: number; gen: number; rows: number }>>;
   /** SM8a (Format 19): bounded caller-scoped `vec_queue` lookup for `catching_up`. */
   vecQueueIdsInPaths(

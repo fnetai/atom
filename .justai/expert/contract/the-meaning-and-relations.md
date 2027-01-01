@@ -236,7 +236,7 @@ table-escaped `\|`), and `![[Name]]`.
   `SC10`/`W3`/`W14`/`MC8`/`SR14`/`AG2` checks inside the `kernel.reading` snapshot (`SM7`, `GR4`,
   `GR5`, `GR6`), and caller-scoped `catching_up` (`SM8a`).
 - **Stale passage after edit/delete/move:** `atom_vec` stores no text, and every hit is checked
-  live against `atom.doc` via `content_hash`, RAM `seq` matching `vec_state.seq` above
+  live against `atom.doc` via `content_hash`, RAM `seq` at or ahead of `vec_state.seq` (`st.seq <= hit.seq`) above
   `store['vec_floor']`, and `SC10`/`W3`/`W14`/`MC8` inside the same `kernel.reading` snapshot
   (`SM6`, `SM7`, `SM10`).
 - **Remote or private-network embedder disclosure:** disabled by default; private-network plain

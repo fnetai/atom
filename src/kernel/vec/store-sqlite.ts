@@ -654,7 +654,7 @@ export function vecDropSubtreeSqlite(host: SqliteVecHost, rootPath: string, lowe
   ).run(rootPath, lower, upper);
 }
 
-/** SM10: reads current `vec_state` rows for specific atoms so `ask` verifies `hit.seq === state.seq`. */
+/** SM10: reads current `vec_state` rows for specific atoms so `ask` verifies `st.seq <= hit.seq` (drop stale slots where `vec_state` moved past `hit.seq`). */
 export function vecStateByAtomIdsSqlite(
   host: SqliteVecHost,
   atomIds: readonly Id[],
