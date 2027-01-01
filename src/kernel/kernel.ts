@@ -3320,14 +3320,14 @@ export class SqliteKernel implements Kernel {
     const out = new Map<Id, PlaceMeta>();
     if (ids.length === 0) return out;
     const unique: Id[] = [];
+    const seen = new Set<Id>();
     for (const rawId of ids) {
       const id = text(rawId, "id");
-      if (!out.has(id)) {
+      if (!seen.has(id)) {
+        seen.add(id);
         unique.push(id);
-        out.set(id, undefined as unknown as PlaceMeta);
       }
     }
-    out.clear();
     const stmt = this.#db.query<PlaceMeta, [string]>(
       `select id, parent_id, path, name, type, system, updated_at from atom where id in (select value from json_each(?1))`,
     );

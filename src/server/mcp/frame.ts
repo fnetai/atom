@@ -314,6 +314,7 @@ export function frameKeyedListPayload(
       base.via = {
         id: via.id,
         name: typeof via.name === "string" ? mcpShown(via.name) : "",
+        ...(typeof via.why === "string" ? { why: via.why } : {}),
       };
     }
     return base;

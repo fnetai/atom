@@ -390,7 +390,7 @@ describe("GR4, GR5, GR6, GR7 (d5): outgoing links, backlinks, and related", () =
       expect(ids.indexOf(viaSmall.id)).toBeGreaterThan(-1);
       expect(ids.indexOf(viaHub.id)).toBeGreaterThan(-1);
       expect(ids.indexOf(viaSmall.id)).toBeLessThan(ids.indexOf(viaHub.id));
-      expect(rel.find(r => r.id === viaSmall.id)?.via).toEqual({ id: smallBridge.id, name: "SmallBridge" });
+      expect(rel.find(r => r.id === viaSmall.id)?.via).toEqual({ id: smallBridge.id, name: "SmallBridge", why: "links to" });
 
       // Admin (can read system/types) sees `customType` as a visible leaf neighbour and NEVER expands through it.
       const adminRel = await rig.ask("GET", `/api/v1/atoms/${target.id}/related?limit=50`, { session: rig.admin });
@@ -402,6 +402,94 @@ describe("GR4, GR5, GR6, GR7 (d5): outgoing links, backlinks, and related", () =
       await rig.close();
     }
   });
+
+  test("related: closed notes do not crowd out open ones, newest stays first past 100, bridge caps raw reads, and via.why distinguishes direction (HTTP + MCP)", async () => {
+    const rig = await openRig(newSqlite());
+    try {
+      const space = (await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "Space", type: "atom.folder" } } })).body as Atom;
+      await rig.grantUser(space.id, rig.aliceId, rig.editorRole);
+      const closed = (await rig.ask("POST", "/api/v1/atoms", { session: rig.admin, body: { parent_id: null, doc: { name: "ClosedPlace", type: "atom.folder" } } })).body as Atom;
+      await rig.grantUser(closed.id, rig.adminId, rig.ownerRole);
+      const mkNote = (parentId: Id, name: string, by: Id = rig.adminId) =>
+        rig.kernel.create({ parent_id: parentId, doc: { name, type: "atom", text: "" } }, by);
+      const mkEdge = (fromId: Id, toId: Id) =>
+        rig.kernel.applyEdgeDiff({ fromId, insertEdges: [{ kind: "link", anchor_key: `k${toId.toLowerCase()}`, to_id: toId }] });
+
+      // 1. 400 closed + 8 open linking to one target -> backlinks = 8, related = 8, more = false.
+      const crowdTarget = (await mkNote(space.id, "CrowdT")).id;
+      const closedIds: Id[] = [];
+      for (let s = 0; s < 400; s += 200) {
+        await rig.kernel.transaction(async tx => {
+          for (let i = s; i < s + 200; i++) closedIds.push((await tx.create({ parent_id: closed.id, doc: { name: `C${i}`, type: "atom", text: "" } }, rig.adminId)).id);
+        });
+      }
+      await rig.kernel.applyBulkEdgeOps({ insertEdges: closedIds.map(id => ({ from_id: id, kind: "link" as const, anchor_key: "ct", to_id: crowdTarget })) });
+      for (let i = 0; i < 8; i++) await mkEdge((await mkNote(space.id, `O${i}`)).id, crowdTarget);
+      const crowdBack = await rig.ask("GET", `/api/v1/atoms/${crowdTarget}/backlinks`, { session: rig.alice });
+      const crowdRel = await rig.ask("GET", `/api/v1/atoms/${crowdTarget}/related`, { session: rig.alice });
+      expect(crowdBack.status).toBe(200);
+      expect(crowdRel.status).toBe(200);
+      expect(crowdBack.body.backlinks.length).toBe(8);
+      expect(crowdRel.body.related.length).toBe(8);
+      expect(crowdRel.body.more).toBe(false);
+
+      // 2. 400 open + 5 newer open linking to one target -> all 5 newest appear in the first 5 of related.
+      const newestTarget = (await mkNote(space.id, "NewestT")).id;
+      const openIds: Id[] = [];
+      for (let s = 0; s < 400; s += 200) {
+        await rig.kernel.transaction(async tx => {
+          for (let i = s; i < s + 200; i++) openIds.push((await tx.create({ parent_id: space.id, doc: { name: `NOpen${i}`, type: "atom", text: "" } }, rig.adminId)).id);
+        });
+      }
+      await rig.kernel.applyBulkEdgeOps({ insertEdges: openIds.map(id => ({ from_id: id, kind: "link" as const, anchor_key: "nt", to_id: newestTarget })) });
+      await Bun.sleep(5);
+      const newest: Id[] = [];
+      for (let i = 0; i < 5; i++) {
+        const id = (await mkNote(space.id, `Newest${i}`)).id;
+        newest.push(id);
+        await mkEdge(id, newestTarget);
+      }
+      const newestRel = await rig.ask("GET", `/api/v1/atoms/${newestTarget}/related`, { session: rig.alice });
+      expect(newestRel.status).toBe(200);
+      const firstFive = new Set((newestRel.body.related as any[]).slice(0, 5).map(x => x.id));
+      expect(newest.every(id => firstFive.has(id))).toBe(true);
+
+      // 3. Two-step `via: { id, name, why }` distinguishes Index->Sister from Far->Index (HTTP + MCP).
+      const t = (await mkNote(space.id, "TwoStepT")).id;
+      const idx = (await mkNote(space.id, "Index")).id;
+      const sis = (await mkNote(space.id, "Sister")).id;
+      const far = (await mkNote(space.id, "Far")).id;
+      await mkEdge(idx, t);
+      await mkEdge(idx, sis);
+      await mkEdge(far, idx);
+      const twoHttp = await rig.ask("GET", `/api/v1/atoms/${t}/related`, { session: rig.alice });
+      expect(twoHttp.status).toBe(200);
+      const twoItems = twoHttp.body.related as any[];
+      expect(twoItems.find(x => x.id === sis)).toMatchObject({ why: "linked from", via: { id: idx, name: "Index", why: "links to" } });
+      expect(twoItems.find(x => x.id === far)).toMatchObject({ why: "linked from", via: { id: idx, name: "Index", why: "linked from" } });
+
+      const tok = await rig.makeToken(rig.alice, ["atom.get"]);
+      const sid = await rig.mcpInit(tok);
+      const twoMcp = await rig.mcpCall(tok, sid, "atom_related", { id: t });
+      expect(twoMcp.body.result.isError).toBe(false);
+      const mcpItems = twoMcp.body.result.structuredContent.untrusted_data.related as any[];
+      expect(mcpItems.find(x => x.id === sis)?.via).toEqual({ id: idx, name: "Index", why: "links to" });
+      expect(mcpItems.find(x => x.id === far)?.via).toEqual({ id: idx, name: "Index", why: "linked from" });
+
+      // 4. One closed-heavy bridge stops at `bridgeRawMax` (300) without draining the whole closed budget.
+      const hubT = (await mkNote(space.id, "HubT")).id;
+      const heavyBridge = (await mkNote(space.id, "HeavyBridge")).id;
+      await mkEdge(heavyBridge, hubT);
+      await rig.kernel.applyBulkEdgeOps({ insertEdges: closedIds.map(id => ({ from_id: id, kind: "link" as const, anchor_key: "hb", to_id: heavyBridge })) });
+      await withLinkBounds({ closedFixed: 1_000, bridgeRawMax: 300 }, async () => {
+        const res = await rig.kernel.reading(tx => readRelated(tx, recordAsker({ user: rig.aliceId, how: "session" }), hubT, { excludeSignIn: false }));
+        expect(res.related.length).toBe(1);
+        expect(res.more).toBe(true);
+      });
+    } finally {
+      await rig.close();
+    }
+  }, 60_000);
 
   test("security: unreadable ancestors, place clipping, guests, drawLinkBudget residual, catching_up, and separate LinksRate", async () => {
     let nowMs = 1_700_000_000_000;

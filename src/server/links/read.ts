@@ -21,6 +21,7 @@ export const RELATED_LIMIT_MAX = 50;
 export const LINK_VISIBLE_MAX = 1_000;
 export const RELATED_HOP1_SEEDS_MAX = 50;
 export const RELATED_SEED_EDGES_MAX = 100;
+export const RELATED_BRIDGE_RAW_MAX = 300;
 const BACKLINK_KEYSET_PAGE = 100;
 
 /** Live tunable bounds (tests may override temporarily via `withLinkBounds`). */
@@ -30,12 +31,14 @@ export const linkBounds: {
   visibleMax: number;
   hop1SeedsMax: number;
   seedEdgesMax: number;
+  bridgeRawMax: number;
 } = {
   closedCap: LIST_LOOK_AT_MOST,
   closedFixed: null,
   visibleMax: LINK_VISIBLE_MAX,
   hop1SeedsMax: RELATED_HOP1_SEEDS_MAX,
   seedEdgesMax: RELATED_SEED_EDGES_MAX,
+  bridgeRawMax: RELATED_BRIDGE_RAW_MAX,
 };
 
 /** Temporarily overrides `linkBounds` for deterministic boundary tests, restoring in `finally`. */
@@ -77,7 +80,7 @@ export interface RelatedItem {
   path: Id[];
   names: string[];
   why: RelatedWhy;
-  via?: { id: Id; name: string };
+  via?: { id: Id; name: string; why: RelatedWhy };
 }
 
 export interface OutgoingLinksOutcome {
@@ -244,7 +247,6 @@ async function openVisibilityContext(
           ancCache.set(id, false);
           continue;
         }
-        const pathIds = p.path.split(SEPARATOR);
         const ok =
           perms.get(id)?.has("atom.get") === true &&
           (await also(p)) &&
@@ -605,58 +607,150 @@ export async function readRelated(
   const ctx = await openVisibilityContext(tx, asker, targetId, "related", opts.excludeSignIn);
   const catchingUp = await isLinkSweepCatchingUp(tx);
   const limit = opts.limit ?? RELATED_LIMIT_DEFAULT;
-  const seedEdgeCap = linkBounds.seedEdgesMax;
+  const visibleEdgeCap = linkBounds.seedEdgesMax;
+  const bridgeRawCap = linkBounds.bridgeRawMax;
   let hitBound = false;
 
-  const collectNeighbours = async (
-    nodeId: Id,
-  ): Promise<{ entries: Map<Id, RelatedWhy>; truncated: boolean }> => {
-    const map = new Map<Id, RelatedWhy>();
-    const add = (id: Id, why: RelatedWhy) => {
-      if (id === nodeId) return;
-      const cur = map.get(id);
-      if (cur === undefined || WHY_RANK[why] < WHY_RANK[cur]) map.set(id, why);
-    };
-    const outLink = await tx.edgesFromBounded(nodeId, seedEdgeCap, ["link"]);
-    const outRef = await tx.edgesFromBounded(nodeId, seedEdgeCap, ["ref"]);
-    const inLink = await tx.backlinkFromIdsPage(nodeId, "link", "", seedEdgeCap);
-    const inRef = await tx.backlinkFromIdsPage(nodeId, "ref", "", seedEdgeCap);
-    for (const r of outLink) add(r.to_id, "links to");
-    for (const r of outRef) add(r.to_id, "references");
-    for (const id of inLink) add(id, "linked from");
-    for (const id of inRef) add(id, "referenced by");
-    const truncated =
-      outLink.length >= seedEdgeCap ||
-      outRef.length >= seedEdgeCap ||
-      inLink.length >= seedEdgeCap ||
-      inRef.length >= seedEdgeCap;
-    return { entries: map, truncated };
+  interface InStream {
+    kind: "link" | "ref";
+    why: RelatedWhy;
+    after: string;
+    buf: Id[];
+    pos: number;
+    exhausted: boolean;
+  }
+
+  const openInStreams = (nodeId: Id): InStream[] => [
+    { kind: "link", why: "linked from", after: "", buf: [], pos: 0, exhausted: false },
+    { kind: "ref", why: "referenced by", after: "", buf: [], pos: 0, exhausted: false },
+  ];
+
+  const refillStream = async (nodeId: Id, s: InStream): Promise<void> => {
+    if (s.exhausted || s.pos < s.buf.length) return;
+    const page = await tx.backlinkFromIdsPage(nodeId, s.kind, s.after, BACKLINK_KEYSET_PAGE);
+    if (page.length === 0) {
+      s.exhausted = true;
+      s.buf = [];
+      s.pos = 0;
+      return;
+    }
+    s.buf = page;
+    s.pos = 0;
+    s.after = page[page.length - 1]!;
+    if (page.length < BACKLINK_KEYSET_PAGE) s.exhausted = true;
   };
 
-  // Hop 1: collect and filter live BEFORE pushing into the queue.
-  const hop1Raw = await collectNeighbours(targetId);
-  if (hop1Raw.truncated) hitBound = true;
-  const hop1Ids = [...hop1Raw.entries.keys()];
-  const hop1Map = new Map<Id, { meta: PlaceMeta; why: RelatedWhy }>();
+  const nextMergedBatch = async (
+    nodeId: Id,
+    streams: InStream[],
+    maxItems: number,
+  ): Promise<{ items: { id: Id; why: RelatedWhy }[]; hasMore: boolean }> => {
+    const out: { id: Id; why: RelatedWhy }[] = [];
+    while (out.length < maxItems) {
+      let minId: string | null = null;
+      for (const s of streams) {
+        if (s.pos >= s.buf.length) await refillStream(nodeId, s);
+        if (s.pos < s.buf.length) {
+          const id = s.buf[s.pos]!;
+          if (minId === null || id < minId) minId = id;
+        }
+      }
+      if (minId === null) break;
+      let bestWhy: RelatedWhy | null = null;
+      for (const s of streams) {
+        if (s.pos < s.buf.length && s.buf[s.pos] === minId) {
+          if (bestWhy === null || WHY_RANK[s.why] < WHY_RANK[bestWhy]) bestWhy = s.why;
+          s.pos++;
+        }
+      }
+      if (minId !== nodeId && bestWhy !== null) out.push({ id: minId, why: bestWhy });
+    }
+    const hasMore = streams.some(s => s.pos < s.buf.length || !s.exhausted);
+    return { items: out, hasMore };
+  };
 
-  for (let i = 0; i < hop1Ids.length; i += BACKLINK_KEYSET_PAGE) {
+  // Hop 1: collect ALL target outgoing edges (up to EDGE_CAP_PER_KIND per kind) and page ALL incoming
+  // edges live (matching `readBacklinks`) up to `visibleMax` or the drawn closed budget before sorting.
+  const hop1Map = new Map<Id, { meta: PlaceMeta; why: RelatedWhy }>();
+  const setHop1 = (id: Id, meta: PlaceMeta, why: RelatedWhy): boolean => {
+    const existing = hop1Map.get(id);
+    if (existing !== undefined) {
+      if (WHY_RANK[why] < WHY_RANK[existing.why]) existing.why = why;
+      return true;
+    }
+    if (hop1Map.size >= linkBounds.visibleMax) {
+      hitBound = true;
+      return false;
+    }
+    hop1Map.set(id, { meta, why });
+    return true;
+  };
+
+  const outCap1 = EDGE_CAP_PER_KIND + 1;
+  const outLink1 = await tx.edgesFromBounded(targetId, outCap1, ["link"]);
+  const outRef1 = await tx.edgesFromBounded(targetId, outCap1, ["ref"]);
+  if (outLink1.length >= outCap1 || outRef1.length >= outCap1) hitBound = true;
+
+  const hop1Out = new Map<Id, RelatedWhy>();
+  const addOut1 = (id: Id, why: RelatedWhy) => {
+    if (id === targetId) return;
+    const cur = hop1Out.get(id);
+    if (cur === undefined || WHY_RANK[why] < WHY_RANK[cur]) hop1Out.set(id, why);
+  };
+  for (const r of outLink1) addOut1(r.to_id, "links to");
+  for (const r of outRef1) addOut1(r.to_id, "references");
+
+  const hop1OutIds = [...hop1Out.keys()];
+  let hop1Stopped = false;
+  for (let i = 0; i < hop1OutIds.length; i += BACKLINK_KEYSET_PAGE) {
     if (ctx.closedSeen.size >= ctx.closedBudget) {
       hitBound = true;
+      hop1Stopped = true;
       break;
     }
-    const chunk = hop1Ids.slice(i, i + BACKLINK_KEYSET_PAGE);
+    const chunk = hop1OutIds.slice(i, i + BACKLINK_KEYSET_PAGE);
     const { visible: vis, closedHit } = await ctx.filterVisible(chunk);
     for (const [id, meta] of vis) {
-      if (hop1Map.size < linkBounds.visibleMax) {
-        hop1Map.set(id, { meta, why: hop1Raw.entries.get(id)! });
-      } else {
-        hitBound = true;
+      if (!setHop1(id, meta, hop1Out.get(id)!)) {
+        hop1Stopped = true;
+        break;
       }
     }
-    if (closedHit || (ctx.closedSeen.size >= ctx.closedBudget && i + BACKLINK_KEYSET_PAGE < hop1Ids.length)) {
+    if (closedHit || (ctx.closedSeen.size >= ctx.closedBudget && i + BACKLINK_KEYSET_PAGE < hop1OutIds.length)) {
       hitBound = true;
+      hop1Stopped = true;
       break;
     }
+    if (hop1Stopped) break;
+  }
+
+  const hop1InStreams = openInStreams(targetId);
+  for (const s of hop1InStreams) await refillStream(targetId, s);
+  while (!hop1Stopped && hop1Map.size < linkBounds.visibleMax && ctx.closedSeen.size < ctx.closedBudget) {
+    const { items: batch, hasMore } = await nextMergedBatch(targetId, hop1InStreams, BACKLINK_KEYSET_PAGE);
+    if (batch.length === 0) break;
+    const { visible: vis, closedHit } = await ctx.filterVisible(batch.map(b => b.id));
+    for (const item of batch) {
+      const meta = vis.get(item.id);
+      if (meta === undefined) continue;
+      if (!setHop1(item.id, meta, item.why)) {
+        hop1Stopped = true;
+        break;
+      }
+    }
+    if (closedHit || (ctx.closedSeen.size >= ctx.closedBudget && hasMore)) {
+      hitBound = true;
+      hop1Stopped = true;
+      break;
+    }
+    if (hop1Map.size >= linkBounds.visibleMax && hasMore) {
+      hitBound = true;
+      hop1Stopped = true;
+      break;
+    }
+  }
+  if (!hop1Stopped && hop1InStreams.some(s => s.pos < s.buf.length || !s.exhausted)) {
+    hitBound = true;
   }
 
   const hop1Sorted = [...hop1Map.values()].sort(
@@ -676,6 +770,7 @@ export async function readRelated(
     bestWeight: number;
     viaId: Id;
     viaName: string;
+    viaWhy: RelatedWhy;
     why: RelatedWhy;
   }
   const hop2Map = new Map<Id, Hop2Acc>();
@@ -686,30 +781,116 @@ export async function readRelated(
       hitBound = true;
       break;
     }
-    const raw = await collectNeighbours(seed.meta.id);
-    if (raw.truncated) hitBound = true;
-    const rawIds = [...raw.entries.keys()];
-    const visibleNeighbours = new Map<Id, PlaceMeta>();
+    const bridgeId = seed.meta.id;
+    const bridgeVisible = new Map<Id, { meta: PlaceMeta; why: RelatedWhy }>();
+    const bridgeSeen = new Set<Id>();
+    let bridgeRawChecked = 0;
+    let bridgeTruncated = false;
 
-    for (let i = 0; i < rawIds.length; i += BACKLINK_KEYSET_PAGE) {
-      if (ctx.closedSeen.size >= ctx.closedBudget) {
-        hitBound = true;
+    const recordBridgeVis = (id: Id, meta: PlaceMeta, why: RelatedWhy): boolean => {
+      const cur = bridgeVisible.get(id);
+      if (cur !== undefined) {
+        if (WHY_RANK[why] < WHY_RANK[cur.why]) cur.why = why;
+        return true;
+      }
+      if (bridgeVisible.size >= visibleEdgeCap) {
+        bridgeTruncated = true;
+        return false;
+      }
+      bridgeVisible.set(id, { meta, why });
+      return true;
+    };
+
+    // Outgoing of bridge (bounded by `bridgeRawCap`).
+    const bOutLink = await tx.edgesFromBounded(bridgeId, bridgeRawCap, ["link"]);
+    const bOutRef = await tx.edgesFromBounded(bridgeId, bridgeRawCap, ["ref"]);
+    if (bOutLink.length >= bridgeRawCap || bOutRef.length >= bridgeRawCap) bridgeTruncated = true;
+    const bOut = new Map<Id, RelatedWhy>();
+    const addBOut = (id: Id, why: RelatedWhy) => {
+      if (id === bridgeId) return;
+      const cur = bOut.get(id);
+      if (cur === undefined || WHY_RANK[why] < WHY_RANK[cur]) bOut.set(id, why);
+    };
+    for (const r of bOutLink) addBOut(r.to_id, "links to");
+    for (const r of bOutRef) addBOut(r.to_id, "references");
+
+    const bOutEntries = [...bOut.entries()];
+    let bridgeStopped = false;
+    for (let i = 0; i < bOutEntries.length; i += BACKLINK_KEYSET_PAGE) {
+      if (bridgeRawChecked >= bridgeRawCap || bridgeVisible.size >= visibleEdgeCap || ctx.closedSeen.size >= ctx.closedBudget) {
+        bridgeTruncated = true;
+        bridgeStopped = true;
         break;
       }
-      const chunk = rawIds.slice(i, i + BACKLINK_KEYSET_PAGE);
-      const { visible: vis, closedHit } = await ctx.filterVisible(chunk);
-      for (const [id, meta] of vis) visibleNeighbours.set(id, meta);
-      if (closedHit || (ctx.closedSeen.size >= ctx.closedBudget && i + BACKLINK_KEYSET_PAGE < rawIds.length)) {
+      const room = bridgeRawCap - bridgeRawChecked;
+      const slice = bOutEntries.slice(i, i + Math.min(BACKLINK_KEYSET_PAGE, room));
+      if (i + slice.length < bOutEntries.length && slice.length === room) bridgeTruncated = true;
+      for (const [id] of slice) bridgeSeen.add(id);
+      bridgeRawChecked += slice.length;
+      const { visible: vis, closedHit } = await ctx.filterVisible(slice.map(([id]) => id));
+      for (const [id, why] of slice) {
+        const meta = vis.get(id);
+        if (meta === undefined) continue;
+        if (!recordBridgeVis(id, meta, why)) {
+          bridgeStopped = true;
+          break;
+        }
+      }
+      if (closedHit) {
         hitBound = true;
+        bridgeStopped = true;
+        break;
+      }
+      if (bridgeStopped) break;
+    }
+
+    // Incoming of bridge (keyset paged, capped at `visibleEdgeCap` visible and `bridgeRawCap` raw distinct IDs).
+    const bInStreams = openInStreams(bridgeId);
+    for (const s of bInStreams) await refillStream(bridgeId, s);
+    while (
+      !bridgeStopped &&
+      bridgeVisible.size < visibleEdgeCap &&
+      bridgeRawChecked < bridgeRawCap &&
+      ctx.closedSeen.size < ctx.closedBudget
+    ) {
+      const want = Math.min(BACKLINK_KEYSET_PAGE, bridgeRawCap - bridgeRawChecked);
+      const { items: rawBatch, hasMore } = await nextMergedBatch(bridgeId, bInStreams, want);
+      if (rawBatch.length === 0) break;
+      const fresh = rawBatch.filter(item => !bridgeSeen.has(item.id));
+      for (const item of fresh) bridgeSeen.add(item.id);
+      bridgeRawChecked += fresh.length;
+      if (fresh.length === 0) {
+        if (!hasMore) break;
+        continue;
+      }
+      const { visible: vis, closedHit } = await ctx.filterVisible(fresh.map(item => item.id));
+      for (const item of fresh) {
+        const meta = vis.get(item.id);
+        if (meta === undefined) continue;
+        if (!recordBridgeVis(item.id, meta, item.why)) {
+          bridgeStopped = true;
+          break;
+        }
+      }
+      if (closedHit) {
+        hitBound = true;
+        bridgeStopped = true;
+        break;
+      }
+      if ((bridgeVisible.size >= visibleEdgeCap || bridgeRawChecked >= bridgeRawCap) && hasMore) {
+        bridgeTruncated = true;
+        bridgeStopped = true;
         break;
       }
     }
+    if (bInStreams.some(s => s.pos < s.buf.length || !s.exhausted)) bridgeTruncated = true;
+    if (bridgeTruncated) hitBound = true;
 
     // Strictly visible distinct neighbour count within this bounded read (never raw SQL degree).
-    const visibleDegree = Math.max(1, visibleNeighbours.size);
+    const visibleDegree = Math.max(1, bridgeVisible.size);
     const bridgeWeight = 1 / Math.log2(visibleDegree + 1);
 
-    for (const [candId, meta] of visibleNeighbours) {
+    for (const [candId, { meta, why: viaWhy }] of bridgeVisible) {
       if (candId === targetId || hop1Map.has(candId)) continue;
       const existing = hop2Map.get(candId);
       if (existing === undefined) {
@@ -722,19 +903,21 @@ export async function readRelated(
           meta,
           score: bridgeWeight,
           bestWeight: bridgeWeight,
-          viaId: seed.meta.id,
+          viaId: bridgeId,
           viaName: seed.meta.name,
+          viaWhy,
           why: seed.why,
         });
       } else {
         existing.score += bridgeWeight;
         if (
           bridgeWeight > existing.bestWeight ||
-          (bridgeWeight === existing.bestWeight && compareCodePoints(seed.meta.id, existing.viaId) < 0)
+          (bridgeWeight === existing.bestWeight && compareCodePoints(bridgeId, existing.viaId) < 0)
         ) {
           existing.bestWeight = bridgeWeight;
-          existing.viaId = seed.meta.id;
+          existing.viaId = bridgeId;
           existing.viaName = seed.meta.name;
+          existing.viaWhy = viaWhy;
           existing.why = seed.why;
         }
       }
@@ -768,7 +951,7 @@ export async function readRelated(
       path,
       names,
       why: e.why,
-      via: { id: e.viaId, name: e.viaName },
+      via: { id: e.viaId, name: e.viaName, why: e.viaWhy },
     });
   }
 
