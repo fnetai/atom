@@ -78,6 +78,7 @@ import type {
   ImportOptions,
   Kernel,
   Place,
+  PlaceMeta,
   ReadTx,
   ScanPlacesOptions,
   ScanPlacesResult,
@@ -1589,6 +1590,18 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#edgesFromPg(pg, fromIds, kind));
   }
 
+  atomPlacesMeta(ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> {
+    return this.#readOp(undefined, pg => this.#atomPlacesMetaPg(pg, ids));
+  }
+
+  edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]> {
+    return this.#readOp(undefined, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds));
+  }
+
+  backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit));
+  }
+
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
     return this.#readOp(undefined, pg => this.#pendingLinksFromPg(pg, fromIds));
   }
@@ -2954,6 +2967,9 @@ export class PostgresKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, pg => this.#edgesFromPg(pg, fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
       binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
@@ -3037,6 +3053,9 @@ export class PostgresKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, pg => this.#edgesFromPg(pg, fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, pg => this.#atomPlacesMetaPg(pg, ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, pg => this.#edgesFromBoundedPg(pg, fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, pg => this.#backlinkFromIdsPagePg(pg, toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, pg => this.#pendingLinksFromPg(pg, fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, pg => this.#pendingLinksExistPg(pg, pairs)),
       binLinks: binId => this.#readOp(ctx, pg => this.#binLinksPg(pg, binId)),
@@ -4773,6 +4792,71 @@ export class PostgresKernel implements Kernel {
       ORDER BY from_id ASC, kind ASC, anchor_key ASC, to_id ASC
     `;
     return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+  }
+
+  async #atomPlacesMetaPg(pg: TransactionSQL, ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> {
+    const out = new Map<Id, PlaceMeta>();
+    if (ids.length === 0) return out;
+    const unique: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (!seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    const BATCH = 500;
+    for (let i = 0; i < unique.length; i += BATCH) {
+      const chunk = unique.slice(i, i + BATCH);
+      const rows = await pg<(Place & { updated_at: string | Date })[]>`
+        SELECT id, parent_id, path, name, type, system, updated_at
+        FROM atom
+        WHERE id = ANY(${pg.array(chunk, "TEXT")})
+      `;
+      for (const r of rows) {
+        const p = normalizePlace(r);
+        const updatedAt = typeof r.updated_at === "string" ? r.updated_at : new Date(r.updated_at).toISOString();
+        out.set(p.id, { ...p, updated_at: updatedAt });
+      }
+    }
+    return out;
+  }
+
+  async #edgesFromBoundedPg(pg: TransactionSQL, fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]> {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const id = text(fromId, "from_id");
+    if (kinds !== undefined && kinds.length === 0) return [];
+    if (kinds !== undefined) {
+      const rows = await pg<EdgeRow[]>`
+        SELECT from_id, kind, anchor_key, to_id, weight FROM atom_edge
+        WHERE from_id = ${id} AND kind = ANY(${pg.array([...kinds], "TEXT")})
+        ORDER BY kind COLLATE "C" ASC, anchor_key COLLATE "C" ASC, to_id COLLATE "C" ASC
+        LIMIT ${safeLimit}
+      `;
+      return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+    }
+    const rows = await pg<EdgeRow[]>`
+      SELECT from_id, kind, anchor_key, to_id, weight FROM atom_edge
+      WHERE from_id = ${id}
+      ORDER BY kind COLLATE "C" ASC, anchor_key COLLATE "C" ASC, to_id COLLATE "C" ASC
+      LIMIT ${safeLimit}
+    `;
+    return rows.map(r => ({ ...r, weight: Number(r.weight) }));
+  }
+
+  async #backlinkFromIdsPagePg(pg: TransactionSQL, toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const rows = await pg<{ from_id: Id }[]>`
+      SELECT from_id FROM atom_edge
+      WHERE to_id = ${text(toId, "to_id")} AND kind = ${kind} AND from_id COLLATE "C" > ${afterFromId}
+      GROUP BY from_id
+      ORDER BY from_id COLLATE "C" ASC
+      LIMIT ${safeLimit}
+    `;
+    return rows.map(r => r.from_id);
   }
 
   async #pendingLinksFromPg(pg: TransactionSQL, fromIds: readonly Id[]): Promise<PendingLinkRow[]> {

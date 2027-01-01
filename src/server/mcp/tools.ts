@@ -34,7 +34,16 @@ import { METHODS, servesOf, type Method } from "../gateway/serves";
 import { hostNamed, PARTS_DEEP, partsOf } from "../gateway/walk";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
-import { runSearch, searchPrincipalOf, type SearchRate } from "../search/find";
+import { runSearch, SearchRate, searchPrincipalOf } from "../search/find";
+import {
+  BACKLINKS_LIMIT_DEFAULT,
+  BACKLINKS_LIMIT_MAX,
+  readBacklinks,
+  readRelated,
+  RELATED_LIMIT_DEFAULT,
+  RELATED_LIMIT_MAX,
+} from "../links/read";
+import type { EdgeKind } from "../../kernel/edges";
 import { STATUS, waitSeconds } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
@@ -52,6 +61,7 @@ import {
   frameAtomPayload,
   frameFlowsPayload,
   frameFlowValue,
+  frameKeyedListPayload,
   frameListPayload,
   LIST_LIMIT_BYTES,
   mcpShown,
@@ -317,6 +327,37 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: "atom_backlinks",
+    description: "List readable atoms linking to or referencing a given Atom, newest first. Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget; more: true may reflect reaching that bound.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 255, description: "Target Atom ID." },
+        limit: { type: "integer", minimum: 1, maximum: BACKLINKS_LIMIT_MAX, description: `Maximum backlinks to return (1 to ${BACKLINKS_LIMIT_MAX}, default ${BACKLINKS_LIMIT_DEFAULT}).` },
+        kind: { type: "string", enum: ["link", "ref", "trigger"], description: "Optional edge kind filter." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "atom_related",
+    description: "List readable atoms related to a given Atom by 1–2 hops over visible link and ref edges, including outgoing links as why: \"links to\". Requires atom.get and excludes settings/sign-in. Bounded by a separate 10/s rate limit and closed-answer budget.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 255, description: "Target Atom ID." },
+        limit: { type: "integer", minimum: 1, maximum: RELATED_LIMIT_MAX, description: `Maximum related atoms to return (1 to ${RELATED_LIMIT_MAX}, default ${RELATED_LIMIT_DEFAULT}).` },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
   ...FILE_TOOLS,
 ]);
 
@@ -333,6 +374,8 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
   return ALL_TOOLS.filter(tool => {
     switch (tool.name) {
       case "atom_search":
+      case "atom_backlinks":
+      case "atom_related":
         return scope.app === undefined && scope.permissions.includes("atom.get");
       case "atom_get":
         return hasGet;
@@ -526,6 +569,7 @@ function mapDomainError(error: unknown): McpToolResult {
 export interface McpToolContext {
   kernel: Kernel;
   searchRate: SearchRate;
+  linksRate?: SearchRate;
   gateway: Gateway;
   flows?: Flows;
   runs?: Runs;
@@ -787,6 +831,98 @@ export async function callTool(
           count: untrusted.atoms.length,
           more: untrusted.more ?? false,
           ...(found.partial ? { partial: true as const } : {}),
+        },
+        untrusted,
+      );
+    }
+
+    if (name === "atom_backlinks") {
+      assertOnlyKeys(args, ["id", "limit", "kind"]);
+      if (!validAtomId(args.id) || /[\u0000-\u001f\u007f]/.test(args.id)) {
+        throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
+      }
+      if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > BACKLINKS_LIMIT_MAX)) {
+        throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${BACKLINKS_LIMIT_MAX}`);
+      }
+      if (args.kind !== undefined && args.kind !== "link" && args.kind !== "ref" && args.kind !== "trigger") {
+        throw new JsonRpcError(-32602, "kind must be link, ref, or trigger");
+      }
+      if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
+        return toolDomainError("permission.denied", { permission: "atom.get" });
+      }
+      (ctx.linksRate ?? new SearchRate(ctx.now)).take(searchPrincipalOf(asker));
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
+      const found = await listGate.run(
+        gateTarget.key,
+        signal,
+        () =>
+          kernel.reading(tx =>
+            readBacklinks(tx, asker, args.id as Id, {
+              excludeSignIn: true,
+              limit: (args.limit as number | undefined) ?? BACKLINKS_LIMIT_DEFAULT,
+              kind: args.kind as EdgeKind | undefined,
+            }),
+          ),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+      );
+      ctx.agentReads?.record(asker);
+      const untrusted = frameKeyedListPayload(
+        "backlinks",
+        found.backlinks as unknown as Record<string, unknown>[],
+        { more: found.more, ...(found.catching_up ? { catching_up: true as const } : {}) },
+        LIST_LIMIT_BYTES,
+      );
+      return untrustedToolResult(
+        {
+          tool: "atom_backlinks",
+          count: (untrusted.backlinks as unknown[]).length,
+          more: untrusted.more === true,
+          ...(found.catching_up ? { catching_up: true as const } : {}),
+        },
+        untrusted,
+      );
+    }
+
+    if (name === "atom_related") {
+      assertOnlyKeys(args, ["id", "limit"]);
+      if (!validAtomId(args.id) || /[\u0000-\u001f\u007f]/.test(args.id)) {
+        throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
+      }
+      if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > RELATED_LIMIT_MAX)) {
+        throw new JsonRpcError(-32602, `limit must be an integer between 1 and ${RELATED_LIMIT_MAX}`);
+      }
+      if (asker.scope.app !== undefined || !asker.scope.permissions.includes("atom.get")) {
+        return toolDomainError("permission.denied", { permission: "atom.get" });
+      }
+      (ctx.linksRate ?? new SearchRate(ctx.now)).take(searchPrincipalOf(asker));
+      const listGate = ctx.listGate ?? FALLBACK_LIST_GATE;
+      const gateTarget = listingGateParams(asker);
+      const found = await listGate.run(
+        gateTarget.key,
+        signal,
+        () =>
+          kernel.reading(tx =>
+            readRelated(tx, asker, args.id as Id, {
+              excludeSignIn: true,
+              limit: (args.limit as number | undefined) ?? RELATED_LIMIT_DEFAULT,
+            }),
+          ),
+        { subKey: gateTarget.subKey, subWaitMax: gateTarget.subWaitMax },
+      );
+      ctx.agentReads?.record(asker);
+      const untrusted = frameKeyedListPayload(
+        "related",
+        found.related as unknown as Record<string, unknown>[],
+        { more: found.more, ...(found.catching_up ? { catching_up: true as const } : {}) },
+        LIST_LIMIT_BYTES,
+      );
+      return untrustedToolResult(
+        {
+          tool: "atom_related",
+          count: (untrusted.related as unknown[]).length,
+          more: untrusted.more === true,
+          ...(found.catching_up ? { catching_up: true as const } : {}),
         },
         untrusted,
       );

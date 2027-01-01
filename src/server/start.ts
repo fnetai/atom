@@ -64,6 +64,7 @@ import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
 import { openLinkDaily, type LinkDaily } from "./links/daily";
+import { linkRoutes } from "./links/routes";
 import { openLinkSweeper, type LinkSweeper } from "./links/sweep";
 import { openLinkWaker, type LinkWaker } from "./links/wake";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
@@ -170,7 +171,7 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6, CL15). */
   watch?: { lookMs?: number; heartbeatMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
   /** For tests: MCP timing, rate, and cap overrides (MC1 to MC12). */
-  mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
+  mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate" | "linksRate">;
   /** For tests: AG17 agent rate clock and limit overrides. */
   agents?: AgentRateOptions;
   /** For tests: SH22 opened-tracking dwell/coalesce/cap overrides. */
@@ -504,6 +505,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
     // SR11: shared per-principal search rate limiter across `/api/v1/search`, MCP `atom_search`, and MCP `grep`.
     const searchRate = new SearchRate(options.flows?.now);
+    // GR4/GR5: separate per-principal rate limiter for `/api/v1/atoms/:id/{links,backlinks,related}` and MCP `atom_backlinks`/`atom_related`.
+    const linksRate = new SearchRate(options.flows?.now);
     // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
     const copyGuard = openCopyGuard();
     // Per-person listing fairness gate shared by HTTP listings, search, and MCP.
@@ -581,6 +584,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock, opened: openedTracker }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads, listGate),
+      linkRoutes(kernel, asking, linksRate, agentReads, listGate),
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
@@ -617,6 +621,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       ephemeral: gate.ephemeral,
       onTooNew: startingServer !== null ? () => startingServer.markTooNew() : undefined,
       searchRate,
+      linksRate,
       gateway,
       flows,
       runs,

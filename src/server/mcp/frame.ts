@@ -292,6 +292,61 @@ export function frameListPayload(
   };
 }
 
+/**
+ * GR7, MC9: sanitizes and caps `{ [listKey]: items, more, catching_up? }` payloads (for
+ * `atom_backlinks` and `atom_related`) at `limitBytes` (64 KiB). Single-line `name`, `names`, and
+ * `via.name` pass through `mcpShown`, and structural binary-search truncation sets `more: true`.
+ */
+export function frameKeyedListPayload(
+  listKey: "backlinks" | "related",
+  items: readonly Record<string, unknown>[],
+  extra: { more: boolean; catching_up?: true },
+  limitBytes = LIST_LIMIT_BYTES,
+): Record<string, unknown> {
+  const sanitized = items.map(item => {
+    const base = sanitizeStructured(item) as Record<string, unknown>;
+    if (typeof item.name === "string") base.name = mcpShown(item.name);
+    if (Array.isArray(item.names)) {
+      base.names = item.names.map(n => (typeof n === "string" ? mcpShown(n) : n));
+    }
+    if (typeof item.via === "object" && item.via !== null && !Array.isArray(item.via)) {
+      const via = item.via as Record<string, unknown>;
+      base.via = {
+        id: via.id,
+        name: typeof via.name === "string" ? mcpShown(via.name) : "",
+      };
+    }
+    return base;
+  });
+
+  const full: Record<string, unknown> = { [listKey]: sanitized, ...extra };
+  const totalBytes = Buffer.byteLength(mcpJsonStringify(full), "utf8");
+  if (totalBytes <= limitBytes) return full;
+
+  let lo = 0;
+  let hi = sanitized.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const candidate: Record<string, unknown> = {
+      truncated: true,
+      total_bytes: totalBytes,
+      [listKey]: sanitized.slice(0, mid),
+      ...extra,
+      more: true,
+    };
+    if (Buffer.byteLength(mcpJsonStringify(candidate), "utf8") <= limitBytes) lo = mid;
+    else hi = mid - 1;
+  }
+
+  return {
+    truncated: true,
+    total_bytes: totalBytes,
+    [listKey]: sanitized.slice(0, lo),
+    ...extra,
+    more: true,
+  };
+}
+
 export interface TruncatedFlowsPayload {
   flows: Record<string, unknown>[];
   truncated?: true;

@@ -141,6 +141,33 @@ export function drawSearchBudget(
   return Math.min(cap, Math.max(min, raw));
 }
 
+/**
+ * GR4/GR5 (d5): same Laplace draw as `drawSearchBudget` sharing `SEARCH_BUDGET_KEY`,
+ * hashing `[user, op, targetId]` verbatim so opaque case-sensitive atom IDs keep full entropy
+ * and `kind`/`limit` share one stable budget per `(user, op, targetId)` while Atom runs.
+ */
+export function drawLinkBudget(
+  cap: number,
+  fixed: number | null,
+  user: string,
+  op: string,
+  targetId: string,
+): number {
+  if (fixed !== null) return fixed;
+  const min = Math.floor(cap * 0.8);
+  const middle = 0.9 * cap;
+  const scale = 0.008 * cap;
+  const hasher = new Bun.CryptoHasher("sha256", SEARCH_BUDGET_KEY);
+  hasher.update(JSON.stringify([user, op, targetId]));
+  const digest = hasher.digest();
+  const view = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
+  const n = view.getUint16(0, false) * 0x1_0000_0000 + view.getUint32(2, false);
+  const u = (n + 0.5) / 0x1_0000_0000_0000;
+  const x = u < 0.5 ? Math.log(2 * u) : -Math.log(2 * (1 - u));
+  const raw = Math.floor(middle + scale * x);
+  return Math.min(cap, Math.max(min, raw));
+}
+
 /** Optional work counter used by tests to assert identical search work regardless of others' rows. */
 export interface SearchWorkCounter {
   statements: number;

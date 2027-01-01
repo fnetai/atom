@@ -214,6 +214,11 @@ export interface Place {
   system: number;
 }
 
+/** GR4/GR5 (d5): doc-free atom metadata including `updated_at` for newest-first link ordering. */
+export interface PlaceMeta extends Place {
+  updated_at: string;
+}
+
 type OrderedPlace = Place & { sort_key: string };
 
 /** CL6: header metadata of a store snapshot for `ST8` streaming export. */
@@ -478,6 +483,12 @@ export interface KernelReader {
   binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]>;
   /** GR1–GR3 (Format 18): batch reads `atom_edge` rows whose `from_id` is in `fromIds`. */
   edgesFrom(fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]>;
+  /** GR4/GR5 (d5): doc-free batch metadata lookup including `updated_at` (ordered by caller). */
+  atomPlacesMeta(ids: readonly Id[]): Promise<Map<Id, PlaceMeta>>;
+  /** GR4/GR5 (d5): bounded outgoing `atom_edge` scan by PK for one `fromId`. */
+  edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]>;
+  /** GR4/GR5 (d5): index-only distinct `from_id` keyset page over `atom_edge_ix_to` for one `(toId, kind)`. */
+  backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]>;
   /** GR1–GR3 (Format 18): batch reads `atom_link_pending` rows whose `from_id` is in `fromIds`. */
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]>;
   /** GR1–GR2 (Format 18): returns `"from_id\0key"` strings for pairs that currently exist in `atom_link_pending`. */
@@ -1510,6 +1521,18 @@ export class SqliteKernel implements Kernel {
 
   edgesFrom(fromIds: readonly Id[], kind?: EdgeKind): Promise<EdgeRow[]> {
     return this.#readOp(undefined, () => this.#edgesFromSync(fromIds, kind));
+  }
+
+  atomPlacesMeta(ids: readonly Id[]): Promise<Map<Id, PlaceMeta>> {
+    return this.#readOp(undefined, () => this.#atomPlacesMetaSync(ids));
+  }
+
+  edgesFromBounded(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): Promise<EdgeRow[]> {
+    return this.#readOp(undefined, () => this.#edgesFromBoundedSync(fromId, limit, kinds));
+  }
+
+  backlinkFromIdsPage(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Promise<Id[]> {
+    return this.#readOp(undefined, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit));
   }
 
   pendingLinksFrom(fromIds: readonly Id[]): Promise<PendingLinkRow[]> {
@@ -3291,6 +3314,70 @@ export class SqliteKernel implements Kernel {
          order by from_id asc, kind asc, anchor_key asc, to_id asc`,
       )
       .all(idsJson);
+  }
+
+  #atomPlacesMetaSync(ids: readonly Id[]): Map<Id, PlaceMeta> {
+    const out = new Map<Id, PlaceMeta>();
+    if (ids.length === 0) return out;
+    const unique: Id[] = [];
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (!out.has(id)) {
+        unique.push(id);
+        out.set(id, undefined as unknown as PlaceMeta);
+      }
+    }
+    out.clear();
+    const stmt = this.#db.query<PlaceMeta, [string]>(
+      `select id, parent_id, path, name, type, system, updated_at from atom where id in (select value from json_each(?1))`,
+    );
+    const BATCH = 500;
+    for (let i = 0; i < unique.length; i += BATCH) {
+      const chunk = unique.slice(i, i + BATCH);
+      for (const row of stmt.all(JSON.stringify(chunk))) {
+        out.set(row.id, row);
+      }
+    }
+    return out;
+  }
+
+  #edgesFromBoundedSync(fromId: Id, limit: number, kinds?: readonly EdgeKind[]): EdgeRow[] {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    if (kinds !== undefined && kinds.length === 0) return [];
+    if (kinds !== undefined) {
+      return this.#db
+        .query<EdgeRow, [string, string, number]>(
+          `select from_id, kind, anchor_key, to_id, weight from atom_edge
+           where from_id = ?1 and kind in (select value from json_each(?2))
+           order by kind asc, anchor_key asc, to_id asc
+           limit ?3`,
+        )
+        .all(text(fromId, "from_id"), JSON.stringify(kinds), safeLimit);
+    }
+    return this.#db
+      .query<EdgeRow, [string, number]>(
+        `select from_id, kind, anchor_key, to_id, weight from atom_edge
+         where from_id = ?1
+         order by kind asc, anchor_key asc, to_id asc
+         limit ?2`,
+      )
+      .all(text(fromId, "from_id"), safeLimit);
+  }
+
+  #backlinkFromIdsPageSync(toId: Id, kind: EdgeKind, afterFromId: string, limit: number): Id[] {
+    if (limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
+    const rows = this.#db
+      .query<{ from_id: Id }, [string, string, string, number]>(
+        `select from_id from atom_edge
+         where to_id = ?1 and kind = ?2 and from_id > ?3
+         group by from_id
+         order by from_id asc
+         limit ?4`,
+      )
+      .all(text(toId, "to_id"), kind, afterFromId, safeLimit);
+    return rows.map(r => r.from_id);
   }
 
   #pendingLinksFromSync(fromIds: readonly Id[]): PendingLinkRow[] {
@@ -5690,6 +5777,9 @@ export class SqliteKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, () => this.#edgesFromSync(fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
       binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
@@ -5773,6 +5863,9 @@ export class SqliteKernel implements Kernel {
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       edgesFrom: (fromIds, kind) => this.#readOp(ctx, () => this.#edgesFromSync(fromIds, kind)),
+      atomPlacesMeta: ids => this.#readOp(ctx, () => this.#atomPlacesMetaSync(ids)),
+      edgesFromBounded: (fromId, limit, kinds) => this.#readOp(ctx, () => this.#edgesFromBoundedSync(fromId, limit, kinds)),
+      backlinkFromIdsPage: (toId, kind, afterFromId, limit) => this.#readOp(ctx, () => this.#backlinkFromIdsPageSync(toId, kind, afterFromId, limit)),
       pendingLinksFrom: fromIds => this.#readOp(ctx, () => this.#pendingLinksFromSync(fromIds)),
       pendingLinksExist: pairs => this.#readOp(ctx, () => this.#pendingLinksExistSync(pairs)),
       binLinks: binId => this.#readOp(ctx, () => this.#binLinksSync(binId)),
