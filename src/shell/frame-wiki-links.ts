@@ -7,6 +7,8 @@
 // once on unresolved presses, and decides the outcome.
 // Lifecycle note: when wiring the Sheet and non-shifting bottom status, mount the single
 // `onWikiLinkOutcome` listener at reader/shell lifetime so no press is dropped while a view mounts.
+// Frame-side invariant: whenever a reader renders a new set of wiki-link keys, treat that set as
+// incomplete (`complete: false`) until the answer to its own `wiki-links-wanted` ask arrives.
 
 import { fold } from "../shared/fold";
 import { api, type Answer } from "./api";
@@ -78,6 +80,7 @@ interface ActiveBinding {
   byKey: Map<string, FrameWikiLinkTarget>;
   wantedCount: number;
   wantedInFlight: boolean;
+  wantedPending: boolean;
   pressCount: number;
   pressInFlight: boolean;
   abort: AbortController;
@@ -287,6 +290,7 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
       byKey: new Map(),
       wantedCount: 0,
       wantedInFlight: false,
+      wantedPending: false,
       pressCount: 0,
       pressInFlight: false,
       abort: new AbortController(),
@@ -303,25 +307,52 @@ export function createFrameWikiLinksController(overrides?: Partial<FrameWikiLink
     if (binding === null || binding.frame !== frame || !binding.delivered || binding.abort.signal.aborted) {
       return;
     }
-    if (binding.wantedCount >= WIKI_LINKS_WANTED_CAP || binding.wantedInFlight) {
+    if (binding.wantedInFlight) {
+      // Coalesce overlapping asks into a single follow-up run (never a queue).
+      binding.wantedPending = true;
       return;
     }
-    binding.wantedCount++;
+    if (binding.wantedCount >= WIKI_LINKS_WANTED_CAP) {
+      return;
+    }
     binding.wantedInFlight = true;
     try {
-      let res: Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>;
-      try {
-        res = await deps.fetchLinks(binding.atomId, binding.abort.signal);
-      } catch {
-        if (isCurrent(binding)) markIncomplete(binding);
+      while (isCurrent(binding) && binding.wantedCount < WIKI_LINKS_WANTED_CAP) {
+        binding.wantedPending = false;
+        binding.wantedCount++;
+        let res: Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>;
+        try {
+          res = await deps.fetchLinks(binding.atomId, binding.abort.signal);
+        } catch {
+          if (!isCurrent(binding)) return;
+          if (binding.wantedPending && binding.wantedCount < WIKI_LINKS_WANTED_CAP) continue;
+          markIncomplete(binding);
+          return;
+        }
+        if (!isCurrent(binding) || res.aborted) return;
+        if (binding.wantedPending) {
+          // A newer ask arrived while this fetch was in flight; never report `complete: true`
+          // for the superseded answer. Keep fresh rows if valid, then run once more.
+          if (res.ok && res.status === 200 && res.data !== null && typeof res.data === "object") {
+            binding.byKey = extractLinkTargets(res.data.links);
+            binding.catchingUp = res.data.catching_up === true;
+            binding.more = res.data.more === true;
+            binding.complete = false;
+          }
+          if (binding.wantedCount < WIKI_LINKS_WANTED_CAP) continue;
+          markIncomplete(binding);
+          return;
+        }
+        if (!res.ok || res.status !== 200 || !applyLinksAnswer(binding, res.data)) {
+          markIncomplete(binding);
+        }
         return;
       }
-      if (!isCurrent(binding) || res.aborted) return;
-      if (!res.ok || res.status !== 200 || !applyLinksAnswer(binding, res.data)) {
-        markIncomplete(binding);
-      }
     } finally {
-      if (active === binding) binding.wantedInFlight = false;
+      if (active === binding) {
+        binding.wantedInFlight = false;
+        binding.wantedPending = false;
+      }
     }
   }
 

@@ -381,6 +381,64 @@ describe("createFrameWikiLinksController (d7)", () => {
     });
   });
 
+  test("coalesces overlapping wiki-links-wanted into one follow-up fetch and never posts superseded complete: true", async () => {
+    const { createFrameWikiLinksController } = await loadWikiLinks();
+    const first = deferred<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>();
+    const second = deferred<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>();
+    let calls = 0;
+    const sent: FrameWikiLinksSnapshot[] = [];
+    const ctrl = createFrameWikiLinksController({
+      fetchLinks: () => {
+        calls++;
+        return calls === 1 ? first.promise : second.promise;
+      },
+    });
+    ctrl.start({ frame: "/f/coal", atomId: "a1", parentId: "dir1", postState: s => sent.push(s) });
+    ctrl.markDelivered("/f/coal");
+
+    const p1 = ctrl.handleWanted("/f/coal");
+    await ctrl.handleWanted("/f/coal");
+    await ctrl.handleWanted("/f/coal");
+    expect(calls).toBe(1);
+
+    // Resolving the superseded first answer must NOT post `complete: true` and triggers one follow-up fetch.
+    first.resolve(okLinks([{ key: "plan", id: "id-plan", name: "Plan.md", path: [], kind: "link" }]));
+    await Bun.sleep(0);
+    expect(calls).toBe(2);
+    expect(sent).toEqual([]);
+
+    // Follow-up answer posts the fresh complete snapshot.
+    second.resolve(
+      okLinks([
+        { key: "plan", id: "id-plan", name: "Plan.md", path: [], kind: "link" },
+        { key: "fresh", id: "id-fresh", name: "Fresh.md", path: [], kind: "link" },
+      ]),
+    );
+    await p1;
+    expect(calls).toBe(2);
+    expect(sent).toEqual([{ resolved: ["plan", "fresh"], complete: true }]);
+
+    // Clearing while a follow-up is pending prevents any second fetch.
+    const held = deferred<Answer<{ links?: unknown; catching_up?: unknown; more?: unknown }>>();
+    let calls2 = 0;
+    const sent2: FrameWikiLinksSnapshot[] = [];
+    const ctrl2 = createFrameWikiLinksController({
+      fetchLinks: () => {
+        calls2++;
+        return held.promise;
+      },
+    });
+    ctrl2.start({ frame: "/f/coal2", atomId: "a2", parentId: "dir1", postState: s => sent2.push(s) });
+    ctrl2.markDelivered("/f/coal2");
+    const pending2 = ctrl2.handleWanted("/f/coal2");
+    await ctrl2.handleWanted("/f/coal2");
+    ctrl2.clear("/f/coal2");
+    held.resolve(okLinks([{ key: "plan", id: "id-plan", name: "Plan.md", path: [], kind: "link" }]));
+    await pending2;
+    expect(calls2).toBe(1);
+    expect(sent2).toEqual([]);
+  });
+
   test("caps wiki-links-wanted requests per frame opening", async () => {
     const { createFrameWikiLinksController, WIKI_LINKS_WANTED_CAP } = await loadWikiLinks();
     let calls = 0;
