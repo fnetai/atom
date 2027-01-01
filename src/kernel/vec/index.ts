@@ -80,6 +80,12 @@ export interface VectorIndexOptions {
   readonly yieldEverySegments?: number;
   /** Custom yield hook for testing deterministic interleaving with pending mutations. */
   readonly yieldFn?: () => Promise<void>;
+  /**
+   * When `true`, concurrent `searchAsync` calls take FIFO turns per `yieldEverySegments` batch
+   * (one batch per event-loop turn across the whole index) so overlapping TypeScript scans never
+   * stack on the same turn. Defaults to `true` for `vecScanTs` and `false` for native scanners.
+   */
+  readonly shareScanTurns?: boolean;
 }
 
 export interface VecStateChange {
@@ -183,6 +189,7 @@ export class VectorIndex {
   readonly yieldEverySegments: number;
   readonly #scan: VecScanFn;
   readonly #yieldFn: () => Promise<void>;
+  readonly #shareScanTurns: boolean;
 
   #state: VectorIndexState;
   #segments: Segment[] = [];
@@ -219,6 +226,8 @@ export class VectorIndex {
   #pendingWriters = 0;
   #readerQueue: (() => void)[] = [];
   #writerQueue: (() => void)[] = [];
+  #scanTurnActive = false;
+  #scanTurnQueue: (() => void)[] = [];
 
   constructor(options: VectorIndexOptions) {
     if (!Number.isInteger(options.gen) || options.gen < 0) {
@@ -243,6 +252,7 @@ export class VectorIndex {
     this.#scan = options.scan ?? vecScanTs;
     this.yieldEverySegments = yieldEverySegments;
     this.#yieldFn = options.yieldFn ?? defaultYield;
+    this.#shareScanTurns = options.shareScanTurns ?? this.#scan === vecScanTs;
   }
 
   get state(): VectorIndexState {
@@ -813,10 +823,43 @@ export class VectorIndex {
     return { ok: true, hits: merged.slice(0, k).map(r => r.hit), yieldedCount: 0 };
   }
 
+  #acquireScanTurn(): Promise<void> | null {
+    if (!this.#scanTurnActive) {
+      this.#scanTurnActive = true;
+      return null;
+    }
+    return new Promise(resolve => {
+      this.#scanTurnQueue.push(resolve);
+    });
+  }
+
+  #releaseScanTurn(): void {
+    // Keep `#scanTurnActive = true` across one event-loop turn even when the queue is empty, so
+    // concurrent scans waking from `await this.#acquireReader()` on the same turn still take turns
+    // instead of running back-to-back.
+    const done = () => {
+      const next = this.#scanTurnQueue.shift();
+      if (next === undefined) {
+        this.#scanTurnActive = false;
+        return;
+      }
+      next();
+    };
+    let p: Promise<void>;
+    try {
+      p = this.#yieldFn();
+    } catch {
+      p = Promise.resolve();
+    }
+    p.then(done, done);
+  }
+
   /**
    * Cooperative async top-`k` search that yields between segment batches (`yieldEverySegments`)
-   * while holding the writer-preferring mutation gate. Aborts cleanly if `clear()` or `setState()`
-   * runs while yielded so stale/partial hits are never returned.
+   * while holding the writer-preferring mutation gate. When `shareScanTurns` is enabled (default
+   * for pure TypeScript scans), concurrent callers take FIFO turns — at most one batch per
+   * event-loop turn across the whole index. Aborts cleanly if `clear()` or `setState()` runs while
+   * yielded so stale/partial hits are never returned.
    */
   async searchAsync(
     queryValues: Int8Array,
@@ -844,14 +887,35 @@ export class VectorIndex {
       const merged: RankedHit[] = [];
       let yieldedCount = 0;
 
-      for (let segIdx = 0; segIdx < this.#segments.length; segIdx++) {
-        const hits = this.#scanOneSegment(segIdx, this.#segments[segIdx]!, queryValues, queryScale, k, masks[segIdx]!, scoreBuf, idxBuf);
-        for (const h of hits) merged.push(h);
-        if ((segIdx + 1) % this.yieldEverySegments === 0 && segIdx + 1 < this.#segments.length) {
-          yieldedCount++;
-          await this.#yieldFn();
-          if (this.#state !== "ready") return { ok: false, state: this.#state };
-          if (this.#epoch !== startEpoch) return { ok: false, state: "loading" };
+      if (this.#shareScanTurns) {
+        for (let segIdx = 0; segIdx < this.#segments.length; segIdx += this.yieldEverySegments) {
+          const turn = this.#acquireScanTurn();
+          if (turn !== null) await turn;
+          try {
+            if (this.#state !== "ready") return { ok: false, state: this.#state };
+            if (this.#epoch !== startEpoch) return { ok: false, state: "loading" };
+            const end = Math.min(this.#segments.length, segIdx + this.yieldEverySegments);
+            for (let s = segIdx; s < end; s++) {
+              const hits = this.#scanOneSegment(s, this.#segments[s]!, queryValues, queryScale, k, masks[s]!, scoreBuf, idxBuf);
+              for (const h of hits) merged.push(h);
+            }
+          } finally {
+            this.#releaseScanTurn();
+          }
+          if (segIdx + this.yieldEverySegments < this.#segments.length) {
+            yieldedCount++;
+          }
+        }
+      } else {
+        for (let segIdx = 0; segIdx < this.#segments.length; segIdx++) {
+          const hits = this.#scanOneSegment(segIdx, this.#segments[segIdx]!, queryValues, queryScale, k, masks[segIdx]!, scoreBuf, idxBuf);
+          for (const h of hits) merged.push(h);
+          if ((segIdx + 1) % this.yieldEverySegments === 0 && segIdx + 1 < this.#segments.length) {
+            yieldedCount++;
+            await this.#yieldFn();
+            if (this.#state !== "ready") return { ok: false, state: this.#state };
+            if (this.#epoch !== startEpoch) return { ok: false, state: "loading" };
+          }
         }
       }
       if (this.#state !== "ready") return { ok: false, state: this.#state };
@@ -896,7 +960,11 @@ export class VectorIndex {
       if (!active.readCurrentSeq) {
         return active.promise;
       }
-      await active.promise;
+      try {
+        await active.promise;
+      } catch {
+        // Active run failed; waiters queued for the next run swallow its error and start their own.
+      }
     }
     if (this.#state === "off") return { ok: false, reason: "off", lastSeq: this.#lastSeq, floor: 0 };
     if (this.#state === "oom") return { ok: false, reason: "oom", lastSeq: this.#lastSeq, floor: 0 };

@@ -62,6 +62,35 @@ import {
 } from "./fold";
 
 import { sortKey } from "../shared/sort-key";
+import type {
+  VecBackfillResult,
+  VecConfigState,
+  VecModelState,
+  VecQueueItem,
+  VecRowRecord,
+  VecSliceCursor,
+  VecSlicePage,
+  VecStateRow,
+  VecWriteAtomInput,
+  VecWriteAtomResult,
+} from "./vec-store";
+import {
+  vecAdvanceBackfillSqlite,
+  vecClaimQueueSqlite,
+  vecDrainOldGenSqlite,
+  vecDropSubtreeSqlite,
+  vecEnqueueManySqlite,
+  vecEnqueueSweptSqlite,
+  vecFailQueueSqlite,
+  vecMetaSqlite,
+  vecPruneFloorSqlite,
+  vecReadAtomRowsSqlite,
+  vecReadSliceSqlite,
+  vecReadStateSinceSqlite,
+  vecSetModelSqlite,
+  vecWriteAtomSqlite,
+  type SqliteVecHost,
+} from "./vec/store-sqlite";
 import {
   BIN_MAX_ATOMS,
   BIN_OWNER_MAX_BYTES,
@@ -553,6 +582,28 @@ export interface Kernel extends ReadTx, WriteTx {
   ): Promise<"deleted" | "rebased" | "none">;
   /** #297: records recently opened atoms (pruning to last 50/user; outside `STORE_WRITE_LOCK` on PostgreSQL). */
   recordOpened(entries: readonly OpenedEntry[]): Promise<void>;
+  /** SM6, SM8b, SM9, SM10, SM12 (Format 19): reads `store['vec_*']` metadata. */
+  vecMeta(): Promise<VecConfigState>;
+  /** SM9, SM12 (Format 19): sets or clears `store['vec_model']`, advancing monotonic `vec_gen` and resetting backfill cursor. */
+  vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }>;
+  /** SM6 (Format 19): diffs and replaces one atom's `atom_vec` rows inside one tx (deletes stale rows before inserts). */
+  vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult>;
+  /** SM10 (Format 19): keyset-paginated first-load slice over `atom_vec_ix_gen` (<= 2,000 SQLite / <= 5,000 PG). */
+  vecReadSlice(gen: number, after: VecSliceCursor | null, limit?: number): Promise<VecSlicePage>;
+  /** SM10 (Format 19): keyset-paginated `vec_state` changes strictly after `afterSeq`. */
+  vecReadStateSince(afterSeq: number, limit: number): Promise<VecStateRow[]>;
+  /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen`. */
+  vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>>;
+  /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) `atom_vec` rows strictly older than `currentGen` (`gen < currentGen`). */
+  vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }>;
+  /** SM10 (Format 19): prunes ONLY `rows = 0` entries from `vec_state` up to `maxSeq` and advances `store['vec_floor']`. */
+  vecPruneFloor(maxSeq: number, limit?: number): Promise<{ pruned: number; floor: number }>;
+  /** SM8b (Format 19): claims quiet, due `vec_queue` rows and pushes `retry_at` ahead by `leaseMs` (default 60 s). */
+  vecClaimQueue(options: { nowMs: number; quietMs?: number; leaseMs?: number; limit?: number }): Promise<VecQueueItem[]>;
+  /** SM8b (Format 19): reschedules a claimed `vec_queue` row if its claim `token` still matches. */
+  vecFailQueue(atomId: Id, token: string, nextRetryAtMs: number): Promise<boolean>;
+  /** SM8b (Format 19): fills `vec_queue` with up to `limit` (<= 500) unindexed atoms and advances `store['vec_fill_after']` atomically. */
+  vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
@@ -593,6 +644,8 @@ interface WriteState {
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
   bodyOps: Id[];
+  /** SM8b (Format 19): append-only log of atom ids to enqueue into `vec_queue` at commit (O(1) savepoint rollback). */
+  vecOps: Id[];
   /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
   sortingChecked: boolean;
 }
@@ -1535,6 +1588,88 @@ export class SqliteKernel implements Kernel {
     return this.#writeOp(undefined, () => this.#recordOpenedSync(entries));
   }
 
+  #vecHost(): SqliteVecHost {
+    return {
+      db: this.#db,
+      getAtomPlace: id =>
+        this.#db
+          .query<{ id: string; path: string; type: string; urn: string | null }, [string]>(
+            `select id, path, type, urn from atom where id = ?1`,
+          )
+          .get(id),
+      indexed: (path, urn) => this.#indexed(path, urn),
+      searchPathsOf: typeName => this.#searchPathsOf(typeName),
+      newId,
+    };
+  }
+
+  vecMeta(): Promise<VecConfigState> {
+    return this.#readOp(undefined, () => vecMetaSqlite(this.#vecHost()));
+  }
+
+  vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
+    return this.#writeOp(undefined, () => vecSetModelSqlite(this.#vecHost(), model));
+  }
+
+  async vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult> {
+    const atomId = text(input.atomId, "atom_id");
+    const token = text(input.token, "token");
+    if (!Number.isInteger(input.gen) || input.gen < 0) {
+      throw new AtomError("input.invalid", "gen must be a non-negative integer");
+    }
+    return await this.#writeOp(undefined, () => vecWriteAtomSqlite(this.#vecHost(), { ...input, token }, atomId));
+  }
+
+  vecReadSlice(gen: number, after: VecSliceCursor | null, limit?: number): Promise<VecSlicePage> {
+    if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+    const cursor = after === null ? null : { atomId: text(after.atomId, "atom_id"), chunkNo: after.chunkNo };
+    return this.#readOp(undefined, () => vecReadSliceSqlite(this.#vecHost(), gen, cursor, limit));
+  }
+
+  vecReadStateSince(afterSeq: number, limit: number): Promise<VecStateRow[]> {
+    return this.#readOp(undefined, () => vecReadStateSinceSqlite(this.#vecHost(), afterSeq, limit));
+  }
+
+  vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>> {
+    if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+    if (atomIds.length === 0) return Promise.resolve(new Map());
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, () => vecReadAtomRowsSqlite(this.#vecHost(), clean, gen));
+  }
+
+  vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }> {
+    if (!Number.isInteger(currentGen) || currentGen < 0) {
+      throw new AtomError("input.invalid", "currentGen must be a non-negative integer");
+    }
+    return this.#writeOp(undefined, () => vecDrainOldGenSqlite(this.#vecHost(), currentGen, limit));
+  }
+
+  vecPruneFloor(maxSeq: number, limit?: number): Promise<{ pruned: number; floor: number }> {
+    return this.#writeOp(undefined, () => vecPruneFloorSqlite(this.#vecHost(), maxSeq, limit));
+  }
+
+  vecClaimQueue(options: { nowMs: number; quietMs?: number; leaseMs?: number; limit?: number }): Promise<VecQueueItem[]> {
+    return this.#writeOp(undefined, () => vecClaimQueueSqlite(this.#vecHost(), options));
+  }
+
+  vecFailQueue(atomId: Id, token: string, nextRetryAtMs: number): Promise<boolean> {
+    const aid = text(atomId, "atom_id");
+    const tok = text(token, "token");
+    return this.#writeOp(undefined, () => vecFailQueueSqlite(this.#vecHost(), aid, tok, nextRetryAtMs));
+  }
+
+  vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult> {
+    return this.#writeOp(undefined, () => vecAdvanceBackfillSqlite(this.#vecHost(), limit));
+  }
+
+  #vecEnqueueSync(ws: WriteState, atomId: Id): void {
+    ws.vecOps.push(atomId);
+  }
+
+  #vecDropSubtreeSync(rootPath: string, lower: string, upper: string): void {
+    vecDropSubtreeSqlite(this.#vecHost(), rootPath, lower, upper);
+  }
+
   async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
     if (batch.length === 0 || this.#closed || this.#closing) return;
     await this.#writeOp(undefined, () => {
@@ -1598,6 +1733,7 @@ export class SqliteKernel implements Kernel {
         readOp: fn => this.#readOp(undefined, fn),
         writeOp: fn => this.#writeOp(undefined, fn),
         sweepPending: () => this.sweepPending(),
+        onSwept: items => vecEnqueueSweptSqlite(this.#vecHost(), items),
       },
       options,
     );
@@ -1857,7 +1993,10 @@ export class SqliteKernel implements Kernel {
       text_via: said.text !== null ? (maker?.via ?? null) : null,
     };
     this.#writeAtomRow(ws, { kind: "insert", row });
-    if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
+    if (this.#indexed(row.path, urn)) {
+      this.#index(ws, id, row.name);
+      if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(ws, id);
+    }
     if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
     this.#changed(ws, "created", row, maker);
     return toAtom(row);
@@ -2003,10 +2142,13 @@ export class SqliteKernel implements Kernel {
       text_via: textChanged ? (said.text !== null ? (maker?.via ?? null) : null) : (row.text_via ?? null),
     };
     const renamed = updated.name !== row.name;
+    const typeChanged = updated.type !== row.type;
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
       if (listedNow) {
+        // SM7 (Format 19): drop queued/stored vectors for the kept-out subtree.
+        this.#vecDropSubtreeSync(row.path, under, over);
         // GR3, SC12: coming under a kept-out folder clears outgoing edges/pending/wake and demotes incoming `'link'` rows to pending.
         const goneIds = this.#db
           .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
@@ -2015,7 +2157,21 @@ export class SqliteKernel implements Kernel {
         this.#cleanGoingLinksSync(goneIds);
       }
       this.#writeAtomRow(ws, { kind: "update", row: updated });
-      for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
+      for (const atom of this.#subtreeNames.iterate(row.path, under, over)) {
+        if (this.#indexed(atom.path, atom.urn)) {
+          this.#index(ws, atom.id, atom.name);
+        }
+      }
+      if (listedBefore) {
+        const subTypes = this.#db
+          .query<{ id: string; path: string; type: string; urn: string | null }, [string, string, string]>(
+            `select id, path, type, urn from atom where path = ?1 or (path >= ?2 and path < ?3)`,
+          )
+          .all(row.path, under, over);
+        for (const s of subTypes) {
+          if (this.#indexed(s.path, s.urn) && this.#searchPathsOf(s.type).length > 0) this.#vecEnqueueSync(ws, s.id);
+        }
+      }
     } else {
       this.#writeAtomRow(ws, { kind: "update", row: updated });
       const isIndexed = this.#indexed(row.path, urn);
@@ -2024,6 +2180,17 @@ export class SqliteKernel implements Kernel {
       // SR5: every revision-bumping write on an indexed (or formerly indexed) atom keeps `atom_text`
       // current so a concurrent sweep batch that skips this atom by `revision` never leaves stale text.
       if (wasIndexed || isIndexed) this.#touchBodyText(ws, id);
+      if (
+        isIndexed &&
+        (renamed || !docUnchanged || typeChanged || !wasIndexed) &&
+        (this.#searchPathsOf(updated.type).length > 0 || this.#searchPathsOf(row.type).length > 0)
+      ) {
+        this.#vecEnqueueSync(ws, id);
+      }
+      if (wasIndexed && !isIndexed) {
+        const { lower: under, upper: over } = below(row.path);
+        this.#vecDropSubtreeSync(row.path, under, over);
+      }
     }
     if (this.#touchesTypes(row.parent_id, row.type, row.urn) || this.#touchesTypes(row.parent_id, updated.type, urn)) ws.typesTouched = true;
     // C2: what it was, where its name or its type is another now.
@@ -2114,6 +2281,8 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = true;
     }
     this.#unindexBelow(ws, row.path, lower, upper);
+    // SM7 (Format 19): delete `vec_queue` + `atom_vec` and bump `vec_state` (rows = 0) with monotonic `vec_seq` in one statement.
+    this.#vecDropSubtreeSync(row.path, lower, upper);
     // GR1–GR2 (Format 18): clean wake cursors, outgoing edges, pending rows, demote incoming `'link'` rows to pending, and remove remaining incoming edges in one tx.
     const goneIds = this.#db
       .query<{ id: string }, [string, string, string]>(`select id from atom where path = ?1 or (path >= ?2 and path < ?3)`)
@@ -3412,7 +3581,10 @@ export class SqliteKernel implements Kernel {
         text_via: a.text_via,
       };
       this.#writeAtomRow(ws, { kind: "insert", row });
-      if (this.#indexed(row.path, row.urn)) this.#index(ws, row.id, row.name);
+      if (this.#indexed(row.path, row.urn)) {
+        this.#index(ws, row.id, row.name);
+        if (this.#searchPathsOf(row.type).length > 0) this.#vecEnqueueSync(ws, row.id);
+      }
       if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
       if (a.id === input.rootId) rootRow = row;
     }
@@ -4661,6 +4833,7 @@ export class SqliteKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
+    const savedVecLen = ws.vecOps.length;
     const savedSortingChecked = ws.sortingChecked;
     let saved = false;
     try {
@@ -4674,6 +4847,7 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
+      ws.vecOps.length = savedVecLen;
       ws.sortingChecked = savedSortingChecked;
       if (saved && this.#db.inTransaction) {
         try {
@@ -4691,7 +4865,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4702,6 +4876,7 @@ export class SqliteKernel implements Kernel {
       const result = fn(ws);
       this.#writeTexts(ws);
       this.#writeBodyTexts(ws);
+      if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
       this.#commit.run();
       committed = true;
       return result;
@@ -4731,7 +4906,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4742,6 +4917,7 @@ export class SqliteKernel implements Kernel {
       const result = fn(ws);
       this.#writeTexts(ws);
       this.#writeBodyTexts(ws);
+      if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
       this.#commit.run();
       committed = true;
       return result;
@@ -4898,6 +5074,7 @@ export class SqliteKernel implements Kernel {
       let savedTypesTouched = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
+      let savedVecLen = 0;
       let savedSortingChecked = false;
       let sp = "";
       let saved = false;
@@ -4921,6 +5098,7 @@ export class SqliteKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
+        savedVecLen = ws.vecOps.length;
         savedSortingChecked = ws.sortingChecked;
         sp = `sp_${++this.#spSeq}`;
         try {
@@ -4948,6 +5126,7 @@ export class SqliteKernel implements Kernel {
           ws.typesTouched = savedTypesTouched;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
+          ws.vecOps.length = savedVecLen;
           ws.sortingChecked = savedSortingChecked;
           if (saved && this.#db.inTransaction) {
             try {
@@ -4983,7 +5162,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], vecOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5018,6 +5197,7 @@ export class SqliteKernel implements Kernel {
       try {
         this.#writeTexts(ws);
         this.#writeBodyTexts(ws);
+        if (ws.vecOps.length > 0) vecEnqueueManySqlite(this.#vecHost(), ws.vecOps);
         this.#commit.run();
       } catch (error) {
         throw nameOf(error);

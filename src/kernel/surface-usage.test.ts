@@ -14,6 +14,17 @@ const KERNEL_TS = join(import.meta.dir, "kernel.ts");
 const ALLOWED_NO_PRODUCT_CALLER: Readonly<Record<string, string>> = {
   pragma: "Diagnostic SQLite pragma helper inspected by store/upgrade tests and tooling.",
   sweep: "Synchronous full-sweep convenience helper used by kernel/search unit tests; server uses sweepBatch().",
+  vecAdvanceBackfill: "Format 19 vector storage API (off by default); called by the background filler (next PR).",
+  vecClaimQueue: "Format 19 vector storage API (off by default); called by the background filler (next PR).",
+  vecDrainOldGen: "Format 19 vector storage API (off by default); called by the background filler (next PR).",
+  vecFailQueue: "Format 19 vector storage API (off by default); called by the background filler (next PR).",
+  vecMeta: "Format 19 vector storage API (off by default); called by the background filler and ask routes (next PRs).",
+  vecPruneFloor: "Format 19 vector storage API (off by default); called by replica floor pruning (next PRs).",
+  vecReadAtomRows: "Format 19 vector storage API (off by default); called by the background filler and VectorIndex sync (next PRs).",
+  vecReadSlice: "Format 19 vector storage API (off by default); called by VectorIndex sync (next PRs).",
+  vecReadStateSince: "Format 19 vector storage API (off by default); called by VectorIndex sync (next PRs).",
+  vecSetModel: "Format 19 vector storage API (off by default); called by Settings/model config routes (next PRs).",
+  vecWriteAtom: "Format 19 vector storage API (off by default); called by the background filler (next PR).",
 };
 
 function extractInterfaceMethods(source: string, ifaceNames: readonly string[]): string[] {

@@ -410,6 +410,7 @@ export async function sweepBatchSqlite(
     readOp: <T>(fn: () => T) => Promise<T>;
     writeOp: <T>(fn: () => T) => Promise<T>;
     sweepPending: () => Promise<string[]>;
+    onSwept?: (items: readonly { id: Id; updatedAt: number }[]) => void;
   },
   options?: { beforeWrite?: () => void | Promise<void> },
 ): Promise<{ type: string | null; swept: number; more: boolean }> {
@@ -432,7 +433,7 @@ export async function sweepBatchSqlite(
         : prev;
     cursor.set(active);
 
-    const prepared: { id: string; revision: number; folded: string }[] = [];
+    const prepared: { id: string; revision: number; folded: string; updatedAt: number }[] = [];
     let scanned = 0;
     let docBytes = 0;
     let textBytes = 0;
@@ -470,7 +471,8 @@ export async function sweepBatchSqlite(
       docBytes += docSize;
       textBytes += textSize;
       scanned++;
-      prepared.push({ id: row.id, revision: row.revision, folded });
+      const ms = Date.parse(row.updated_at);
+      prepared.push({ id: row.id, revision: row.revision, folded, updatedAt: Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0 });
       lastAt = row.updated_at;
       lastId = row.id;
     }
@@ -492,6 +494,7 @@ export async function sweepBatchSqlite(
   // Phase 2: short immediate write transaction applying only unchanged, still-indexed atoms.
   let swept = 0;
   await ops.writeOp(() => {
+    const accepted: { id: Id; updatedAt: number }[] = [];
     for (const item of plan.prepared) {
       const now = host.q.sweepCheck.get(item.id);
       if (!now || now.revision !== item.revision || now.type !== plan.type || !isIndexedSqlite(host, now.path, now.urn)) continue;
@@ -504,8 +507,10 @@ export async function sweepBatchSqlite(
         const put = host.q.atomTextPut.run(item.folded) as { lastInsertRowid: number | bigint };
         host.q.atomTextRowPut.run(item.id, Number(put.lastInsertRowid));
       }
+      accepted.push({ id: item.id, updatedAt: item.updatedAt });
       swept++;
     }
+    if (accepted.length > 0 && ops.onSwept) ops.onSwept(accepted);
     if (plan.reachedEnd) {
       // Record the exact fingerprint the swept text was read with: if the type changed again
       // while this sweep ran, the stored fingerprint will differ from the new one and trigger another sweep.

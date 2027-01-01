@@ -658,6 +658,7 @@ export async function sweepBatchPg(
     readOp: <T>(fn: (pg: TransactionSQL) => Promise<T>) => Promise<T>;
     writeOp: <T>(fn: (pg: TransactionSQL, ws: PgWordsWriteState) => Promise<T>) => Promise<T>;
     sweepPending: () => Promise<string[]>;
+    onSwept?: (pg: TransactionSQL, ws: PgWordsWriteState, items: readonly { id: Id; updatedAt: number }[]) => Promise<void>;
   },
   options?: { beforeWrite?: () => void | Promise<void> },
 ): Promise<{ type: string | null; swept: number; more: boolean }> {
@@ -689,7 +690,7 @@ export async function sweepBatchPg(
       LIMIT ${SWEEP_ATOMS_LIMIT + 1}
     `;
 
-    const prepared: { id: string; revision: number; folded: string }[] = [];
+    const prepared: { id: string; revision: number; folded: string; updatedAt: number }[] = [];
     let scanned = 0;
     let docBytes = 0;
     let textBytes = 0;
@@ -723,7 +724,8 @@ export async function sweepBatchPg(
       docBytes += docSize;
       textBytes += textSize;
       scanned++;
-      prepared.push({ id: row.id, revision: Number(row.revision), folded });
+      const ms = Date.parse(row.updated_at);
+      prepared.push({ id: row.id, revision: Number(row.revision), folded, updatedAt: Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0 });
       lastAt = row.updated_at;
       lastId = row.id;
     }
@@ -744,14 +746,17 @@ export async function sweepBatchPg(
 
   let swept = 0;
   await ops.writeOp(async (pg, ws) => {
+    const accepted: { id: Id; updatedAt: number }[] = [];
     for (const item of plan.prepared) {
       const [now] = await pg<{ revision: number; path: string; urn: string | null; type: string }[]>`
         SELECT revision, path, urn, type FROM atom WHERE id = ${item.id}
       `;
       if (!now || Number(now.revision) !== item.revision || now.type !== plan.type || !(await indexedPg(host, pg, now.path, now.urn))) continue;
       await putAtomTextPg(host, pg, ws, item.id, item.folded);
+      accepted.push({ id: item.id, updatedAt: item.updatedAt });
       swept++;
     }
+    if (accepted.length > 0 && ops.onSwept) await ops.onSwept(pg, ws, accepted);
     if (plan.reachedEnd) {
       if (plan.fingerprint === "") {
         await pg`DELETE FROM type_search WHERE type = ${plan.type}`;

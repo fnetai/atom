@@ -91,6 +91,37 @@ import {
   LOOK_AT_MOST,
   TYPE_READS_AT_MOST,
 } from "./kernel";
+import type {
+  VecBackfillResult,
+  VecConfigState,
+  VecModelState,
+  VecQueueItem,
+  VecRowRecord,
+  VecSliceCursor,
+  VecSlicePage,
+  VecStateRow,
+  VecWriteAtomInput,
+  VecWriteAtomResult,
+} from "./vec-store";
+import {
+  isIndexedFromPaths,
+  vecAdvanceBackfillPg,
+  vecClaimQueuePg,
+  vecDrainOldGenPg,
+  vecDropSubtreeByIdsPg,
+  vecDropSubtreeByPathPg,
+  vecEnqueueManyPg,
+  vecEnqueueSweptPg,
+  vecFailQueuePg,
+  vecMetaPg,
+  vecPruneFloorPg,
+  vecReadAtomRowsPg,
+  vecReadSlicePg,
+  vecReadStateSincePg,
+  vecSetModelPg,
+  vecWriteAtomPg,
+  type PgVecHost,
+} from "./vec/store-postgres";
 import {
   BIN_MAX_ATOMS,
   BIN_OWNER_MAX_BYTES,
@@ -386,6 +417,33 @@ const PG_CORE_DDL: readonly string[] = [
     to_id   text COLLATE "C" NOT NULL,
     PRIMARY KEY (bin_id, from_id, key, to_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS atom_vec (
+    atom_id      text COLLATE "C" NOT NULL,
+    chunk_no     integer NOT NULL CHECK (chunk_no >= 0 AND chunk_no <= 65535),
+    gen          integer NOT NULL CHECK (gen >= 0),
+    kind         text COLLATE "C" NOT NULL CHECK (kind IN ('passage', 'question')),
+    path_key     text COLLATE "C" NOT NULL CHECK (length(path_key) > 0),
+    start_u16    integer NOT NULL CHECK (start_u16 >= 0),
+    end_u16      integer NOT NULL CHECK (end_u16 >= start_u16),
+    heading_u16  integer NOT NULL CHECK (heading_u16 >= -1),
+    vec          bytea NOT NULL CHECK (octet_length(vec) >= 5),
+    content_hash bytea NOT NULL CHECK (octet_length(content_hash) = 32),
+    input_hash   bytea NOT NULL CHECK (octet_length(input_hash) = 32),
+    PRIMARY KEY (atom_id, chunk_no)
+  )`,
+  `CREATE TABLE IF NOT EXISTS vec_state (
+    atom_id text COLLATE "C" PRIMARY KEY,
+    seq     bigint NOT NULL CHECK (seq >= 1),
+    gen     integer NOT NULL CHECK (gen >= 0),
+    rows    integer NOT NULL CHECK (rows >= 0)
+  )`,
+  `CREATE TABLE IF NOT EXISTS vec_queue (
+    atom_id    text COLLATE "C" PRIMARY KEY,
+    updated_at bigint NOT NULL CHECK (updated_at >= 0),
+    token      text COLLATE "C" NOT NULL,
+    attempts   integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    retry_at   bigint NOT NULL DEFAULT 0 CHECK (retry_at >= 0)
+  )`,
 ];
 
 /**
@@ -544,6 +602,36 @@ const PG_STEPS: Record<number, readonly string[]> = {
     // GR1–GR3 (Format 18): write-time link/ref/trigger edges, Bin link anchors, and delete/kept-out demotion.
     // Empty SQL step so Format-17 Atoms stop (ST12).
   ],
+  19: [
+    // SM6, SM7, SM8b, SM9, SM10 (Format 19): derived vector tables (excluded from ST8 exports).
+    `CREATE TABLE atom_vec (
+      atom_id      text COLLATE "C" NOT NULL,
+      chunk_no     integer NOT NULL CHECK (chunk_no >= 0 AND chunk_no <= 65535),
+      gen          integer NOT NULL CHECK (gen >= 0),
+      kind         text COLLATE "C" NOT NULL CHECK (kind IN ('passage', 'question')),
+      path_key     text COLLATE "C" NOT NULL CHECK (length(path_key) > 0),
+      start_u16    integer NOT NULL CHECK (start_u16 >= 0),
+      end_u16      integer NOT NULL CHECK (end_u16 >= start_u16),
+      heading_u16  integer NOT NULL CHECK (heading_u16 >= -1),
+      vec          bytea NOT NULL CHECK (octet_length(vec) >= 5),
+      content_hash bytea NOT NULL CHECK (octet_length(content_hash) = 32),
+      input_hash   bytea NOT NULL CHECK (octet_length(input_hash) = 32),
+      PRIMARY KEY (atom_id, chunk_no)
+    )`,
+    `CREATE TABLE vec_state (
+      atom_id text COLLATE "C" PRIMARY KEY,
+      seq     bigint NOT NULL CHECK (seq >= 1),
+      gen     integer NOT NULL CHECK (gen >= 0),
+      rows    integer NOT NULL CHECK (rows >= 0)
+    )`,
+    `CREATE TABLE vec_queue (
+      atom_id    text COLLATE "C" PRIMARY KEY,
+      updated_at bigint NOT NULL CHECK (updated_at >= 0),
+      token      text COLLATE "C" NOT NULL,
+      attempts   integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+      retry_at   bigint NOT NULL DEFAULT 0 CHECK (retry_at >= 0)
+    )`,
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
@@ -609,6 +697,11 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_edge_ix_link_one ON atom_edge (from_id COLLATE "C", anchor_key COLLATE "C") WHERE kind = 'link'`,
   `CREATE INDEX IF NOT EXISTS atom_link_pending_ix_key ON atom_link_pending (key COLLATE "C", from_id COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS link_wake_ix_atom ON link_wake (atom_id COLLATE "C")`,
+  // SM6, SM8b, SM9, SM10 (Format 19): derived vector indexes (no `gen` column on `atom_vec_ix_input`).
+  `CREATE INDEX IF NOT EXISTS atom_vec_ix_gen ON atom_vec (gen, atom_id COLLATE "C", chunk_no)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS atom_vec_ix_input ON atom_vec (atom_id COLLATE "C", kind COLLATE "C", input_hash)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS vec_state_ix_seq ON vec_state (seq)`,
+  `CREATE INDEX IF NOT EXISTS vec_queue_ix_order ON vec_queue (updated_at DESC, atom_id COLLATE "C")`,
 ];
 
 interface Row {
@@ -648,6 +741,12 @@ interface PgWriteState {
   typesTouched: boolean;
   textOps: Id[];
   bodyOps: Id[];
+  /** SM8b (Format 19): atom ids to enqueue into `vec_queue` at commit (only populated when `vecModelActive` is true). */
+  vecOps: Id[];
+  /** Pre-loaded `store['vec_model'].dim` from the single-RTT `STORE_WRITE_LOCK` preload (`null` when OFF; never loads `probe_vec`). */
+  vecDim: number | null;
+  /** Pre-loaded `store['vec_gen']` from the single-RTT `STORE_WRITE_LOCK` preload (`null` when meaning was never enabled). */
+  vecGen: number | null;
   changeLast: number | null;
   changeDirty: boolean;
   textSeq: number | null;
@@ -1721,6 +1820,124 @@ export class PostgresKernel implements Kernel {
     }
   }
 
+  #vecHost(): PgVecHost {
+    return {
+      loadUnindexedPaths: async pg => {
+        const listed = new Set(await this.#listedPg(pg));
+        if (listed.size === 0) return { listed, paths: [] };
+        const rows = await pg<{ path: string }[]>`SELECT path FROM atom WHERE urn = ANY(${pg.array([...listed], "TEXT")})`;
+        return { listed, paths: rows.map(r => r.path) };
+      },
+      searchPathsOf: (pg, typeName) => this.#searchPathsOfPg(pg, typeName),
+      newId,
+    };
+  }
+
+  /** SM6, SM8b, SM9, SM10, SM12 (Format 19): reads `store['vec_*']` metadata outside `STORE_WRITE_LOCK`. */
+  vecMeta(): Promise<VecConfigState> {
+    return this.#readOp(undefined, pg => vecMetaPg(pg));
+  }
+
+  /** SM9, SM12 (Format 19): sets or clears `store['vec_model']`, advancing monotonic `vec_gen` and resetting backfill cursor. */
+  vecSetModel(model: VecModelState | null): Promise<{ gen: number; seq: number }> {
+    return this.#writeOp(undefined, async (pg, ws) => {
+      const res = await vecSetModelPg(pg, model);
+      ws.vecDim = model !== null ? model.dim : null;
+      ws.vecGen = res.gen;
+      return res;
+    });
+  }
+
+  /** SM6 (Format 19): diffs and replaces one atom's `atom_vec` rows in <= 6 RTTs (deletes stale rows before inserts). */
+  async vecWriteAtom(input: VecWriteAtomInput): Promise<VecWriteAtomResult> {
+    const atomId = text(input.atomId, "atom_id");
+    const token = text(input.token, "token");
+    if (!Number.isInteger(input.gen) || input.gen < 0) {
+      throw new AtomError("input.invalid", "gen must be a non-negative integer");
+    }
+    return await this.#writeOp(undefined, (pg, ws) =>
+      vecWriteAtomPg(this.#vecHost(), pg, { vecDim: ws.vecDim, vecGen: ws.vecGen }, { ...input, token }, atomId),
+    );
+  }
+
+  /** SM10 (Format 19): lean first-load slice selecting only `(atom_id, chunk_no, kind, vec)` outside `STORE_WRITE_LOCK`. */
+  vecReadSlice(gen: number, after: VecSliceCursor | null, limit?: number): Promise<VecSlicePage> {
+    if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+    const cursor = after === null ? null : { atomId: text(after.atomId, "atom_id"), chunkNo: after.chunkNo };
+    return this.#readOp(undefined, pg => vecReadSlicePg(pg, gen, cursor, limit));
+  }
+
+  /** SM10 (Format 19): keyset-paginated `vec_state` changes strictly after `afterSeq` (outside `STORE_WRITE_LOCK`). */
+  vecReadStateSince(afterSeq: number, limit: number): Promise<VecStateRow[]> {
+    return this.#readOp(undefined, pg => vecReadStateSincePg(pg, afterSeq, limit));
+  }
+
+  /** SM10 (Format 19): reads all `atom_vec` rows of `atomIds` for `gen` (outside `STORE_WRITE_LOCK`). */
+  vecReadAtomRows(atomIds: readonly Id[], gen: number): Promise<Map<Id, VecRowRecord[]>> {
+    if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
+    if (atomIds.length === 0) return Promise.resolve(new Map());
+    const clean = atomIds.map(id => text(id, "atom_id"));
+    return this.#readOp(undefined, pg => vecReadAtomRowsPg(pg, clean, gen));
+  }
+
+  /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) rows with `gen < currentGen` using `atom_vec_ix_gen`. */
+  vecDrainOldGen(currentGen: number, limit?: number): Promise<{ deleted: number; more: boolean }> {
+    if (!Number.isInteger(currentGen) || currentGen < 0) {
+      throw new AtomError("input.invalid", "currentGen must be a non-negative integer");
+    }
+    return this.#writeOp(undefined, pg => vecDrainOldGenPg(pg, currentGen, limit));
+  }
+
+  /** SM10 (Format 19): prunes ONLY `rows = 0` entries from `vec_state` up to `maxSeq` and advances `store['vec_floor']`. */
+  vecPruneFloor(maxSeq: number, limit?: number): Promise<{ pruned: number; floor: number }> {
+    return this.#writeOp(undefined, pg => vecPruneFloorPg(pg, maxSeq, limit));
+  }
+
+  /** SM8b (Format 19): claims quiet, due `vec_queue` rows OUTSIDE `STORE_WRITE_LOCK` via `FOR UPDATE SKIP LOCKED`. */
+  async vecClaimQueue(options: { nowMs: number; quietMs?: number; leaseMs?: number; limit?: number }): Promise<VecQueueItem[]> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    this.#activeTx++;
+    try {
+      return await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        return await vecClaimQueuePg(pg, options);
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
+  /** SM8b (Format 19): reschedules a claimed `vec_queue` row OUTSIDE `STORE_WRITE_LOCK` if its token still matches. */
+  async vecFailQueue(atomId: Id, token: string, nextRetryAtMs: number): Promise<boolean> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    const aid = text(atomId, "atom_id");
+    const tok = text(token, "token");
+    this.#activeTx++;
+    try {
+      return await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        return await vecFailQueuePg(pg, aid, tok, nextRetryAtMs);
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
+  /** SM8b (Format 19): fills `vec_queue` with up to `limit` (<= 500) unindexed atoms and advances `store['vec_fill_after']` atomically. */
+  vecAdvanceBackfill(limit?: number): Promise<VecBackfillResult> {
+    return this.#writeOp(undefined, (pg, ws) =>
+      vecAdvanceBackfillPg(this.#vecHost(), pg, { vecDim: ws.vecDim, vecGen: ws.vecGen }, limit),
+    );
+  }
+
   /** AG13, ST12, ST13: operational daily read count upsert outside `STORE_WRITE_LOCK` (zero C1 changes, skips deleted agents). */
   async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
     if (this.#closed || this.#closing) throw new AtomError("store.closed");
@@ -1798,6 +2015,12 @@ export class PostgresKernel implements Kernel {
         readOp: fn => this.#readOp(undefined, fn),
         writeOp: fn => this.#writeOp(undefined, fn),
         sweepPending: () => this.sweepPending(),
+        onSwept: async (pg, ws, items) => {
+          const full = ws as PgWriteState;
+          if (full.vecDim !== null && items.length > 0) {
+            await vecEnqueueSweptPg(pg, items, newId);
+          }
+        },
       },
       options,
     );
@@ -2106,6 +2329,9 @@ export class PostgresKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
+    const savedVecLen = ws.vecOps.length;
+    const savedVecDim = ws.vecDim;
+    const savedVecGen = ws.vecGen;
     const savedChangeLast = ws.changeLast;
     const savedChangeDirty = ws.changeDirty;
     const savedTextSeq = ws.textSeq;
@@ -2126,6 +2352,9 @@ export class PostgresKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
+      ws.vecOps.length = savedVecLen;
+      ws.vecDim = savedVecDim;
+      ws.vecGen = savedVecGen;
       ws.changeLast = savedChangeLast;
       ws.changeDirty = savedChangeDirty;
       ws.textSeq = savedTextSeq;
@@ -2265,6 +2494,9 @@ export class PostgresKernel implements Kernel {
       let savedTypesTouched = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
+      let savedVecLen = 0;
+      let savedVecDim: number | null = null;
+      let savedVecGen: number | null = null;
       let savedChangeLast: number | null = null;
       let savedChangeDirty = false;
       let savedTextSeq: number | null = null;
@@ -2280,6 +2512,9 @@ export class PostgresKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
+        savedVecLen = ws.vecOps.length;
+        savedVecDim = ws.vecDim;
+        savedVecGen = ws.vecGen;
         savedChangeLast = ws.changeLast;
         savedChangeDirty = ws.changeDirty;
         savedTextSeq = ws.textSeq;
@@ -2326,6 +2561,9 @@ export class PostgresKernel implements Kernel {
             ws.typesTouched = savedTypesTouched;
             ws.textOps.length = savedTextLen;
             ws.bodyOps.length = savedBodyLen;
+            ws.vecOps.length = savedVecLen;
+            ws.vecDim = savedVecDim;
+            ws.vecGen = savedVecGen;
             ws.changeLast = savedChangeLast;
             ws.changeDirty = savedChangeDirty;
             ws.textSeq = savedTextSeq;
@@ -2352,6 +2590,9 @@ export class PostgresKernel implements Kernel {
       typesTouched: false,
       textOps: [],
       bodyOps: [],
+      vecOps: [],
+      vecDim: null,
+      vecGen: null,
       changeLast: null,
       changeDirty: false,
       textSeq: null,
@@ -2395,19 +2636,43 @@ export class PostgresKernel implements Kernel {
               `;
               await pgTx`SELECT pg_advisory_xact_lock(${STORE_WRITE_LOCK})`;
             }
-            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq under STORE_WRITE_LOCK.
-            const metaRows = await pgTx<{ name: string; value: string }[]>`
-              SELECT name, value FROM store WHERE name IN ('format', 'name_index', 'change_last', 'text_seq')
+            // ST12 + forced lock_timeout reset + single-RTT preload of format, name_index, change_last, text_seq, validated vec_model.dim, vec_gen under STORE_WRITE_LOCK.
+            const metaRows = await pgTx<{ name: string; value: string | null }[]>`
+              SELECT name,
+                CASE
+                  WHEN name = 'vec_model' THEN
+                    CASE
+                      WHEN pg_input_is_valid(value, 'jsonb') THEN
+                        CASE
+                          WHEN jsonb_typeof(value::jsonb) = 'object'
+                            AND (value::jsonb->>'quant') = 'int8'
+                            AND (value::jsonb->>'dim') ~ '^[1-9][0-9]{0,3}$'
+                          THEN
+                            CASE
+                              WHEN (value::jsonb->>'dim')::int <= 4096 THEN (value::jsonb->>'dim')
+                              ELSE NULL
+                            END
+                          ELSE NULL
+                        END
+                      ELSE NULL
+                    END
+                  ELSE value
+                END AS value
+              FROM store
+              WHERE name IN ('format', 'name_index', 'change_last', 'text_seq', 'vec_model', 'vec_gen')
               UNION ALL
               SELECT '_lt', set_config('lock_timeout', '0', true)
             `;
             let liveFormat: number | null = null;
             let rawNameIndex: string | null = null;
             for (const r of metaRows) {
+              if (r.value === null) continue;
               if (r.name === "format") liveFormat = /^[1-9]\d*$/.test(r.value) ? Number(r.value) : NaN;
               else if (r.name === "name_index") rawNameIndex = r.value;
               else if (r.name === "change_last") ws.changeLast = Number(r.value);
               else if (r.name === "text_seq") ws.textSeq = Number(r.value);
+              else if (r.name === "vec_model") ws.vecDim = /^\d+$/.test(r.value) ? Number(r.value) : null;
+              else if (r.name === "vec_gen") ws.vecGen = /^\d+$/.test(r.value) ? Number(r.value) : null;
             }
             if (liveFormat === null || !Number.isInteger(liveFormat)) {
               throw new AtomError("store.failed", "store has no valid format number");
@@ -2453,6 +2718,10 @@ export class PostgresKernel implements Kernel {
           try {
             await this.#writeTextsPg(pgTx, ws, true);
             await this.#writeBodyTextsPg(pgTx, ws, true);
+            if (ws.vecOps.length > 0 && ws.vecDim !== null) {
+              await vecEnqueueManyPg(this.#vecHost(), pgTx, ws.vecOps);
+              ws.vecOps.length = 0;
+            }
             await this.#flushCountersPg(pgTx, ws);
           } catch (error) {
             throw nameOf(error);
@@ -2818,7 +3087,10 @@ export class PostgresKernel implements Kernel {
       });
       if (!typeDefBuiltIn) {
         ws.freshCreated.set(id, { type: row.type, doc: row.doc, indexed: true });
-        if (typeDefFound) ws.bodyOps.push(id);
+        if (typeDefFound) {
+          ws.bodyOps.push(id);
+          if (ws.vecDim !== null) ws.vecOps.push(id);
+        }
       }
     } else {
       await this.#writeAtomPg(pg, ws, {
@@ -2989,7 +3261,7 @@ export class PostgresKernel implements Kernel {
       text_via: textChanged ? (said.text !== null ? (maker?.via ?? null) : null) : (row.text_via ?? null),
     };
     const renamed = updated.name !== row.name;
-
+    const typeChanged = updated.type !== row.type;
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
@@ -2997,14 +3269,29 @@ export class PostgresKernel implements Kernel {
         const goneRows = await pg<{ id: string }[]>`
           SELECT id FROM atom WHERE path = ${row.path} OR (path >= ${under} AND path < ${over})
         `;
-        await this.#cleanGoingLinksPg(pg, goneRows.map(r => r.id));
+        const goneIds = goneRows.map(r => r.id);
+        // SM7 (Format 19): drop queued/stored vectors for the kept-out subtree.
+        if (ws.vecGen !== null && goneIds.length > 0) await vecDropSubtreeByIdsPg(pg, goneIds, ws.vecGen);
+        await this.#cleanGoingLinksPg(pg, goneIds);
       }
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
-      const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
-        SELECT id, path, name, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
+      const subRows = await pg<{ id: string; path: string; name: string; type: string; urn: string | null }[]>`
+        SELECT id, path, name, type, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
       `;
+      const unindexed = await this.#vecHost().loadUnindexedPaths(pg);
+      const searchableByType = new Map<string, boolean>();
       for (const atom of subRows) {
-        if (await this.#indexedPg(pg, atom.path, atom.urn)) await this.#indexPg(pg, ws, atom.id, atom.name);
+        if (isIndexedFromPaths(unindexed, atom.path, atom.urn)) {
+          await this.#indexPg(pg, ws, atom.id, atom.name);
+          if (listedBefore && ws.vecDim !== null) {
+            let searchable = searchableByType.get(atom.type);
+            if (searchable === undefined) {
+              searchable = (await this.#searchPathsOfPg(pg, atom.type)).length > 0;
+              searchableByType.set(atom.type, searchable);
+            }
+            if (searchable) ws.vecOps.push(atom.id);
+          }
+        }
       }
     } else {
       await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
@@ -3013,6 +3300,18 @@ export class PostgresKernel implements Kernel {
       if (isIndexed && (!wasIndexed || renamed)) await this.#indexNamePg(pg, ws, id, updated.name);
       ws.freshCreated.delete(id);
       if (wasIndexed || isIndexed) ws.bodyOps.push(id);
+      if (
+        ws.vecDim !== null &&
+        isIndexed &&
+        (renamed || !docUnchanged || typeChanged || !wasIndexed) &&
+        ((await this.#searchPathsOfPg(pg, updated.type)).length > 0 || (await this.#searchPathsOfPg(pg, row.type)).length > 0)
+      ) {
+        ws.vecOps.push(id);
+      }
+      if (wasIndexed && !isIndexed && ws.vecGen !== null) {
+        const { lower: under, upper: over } = below(row.path);
+        await vecDropSubtreeByPathPg(pg, row.path, under, over, ws.vecGen);
+      }
     }
 
     if ((await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) || (await this.#touchesTypesPg(pg, row.parent_id, updated.type, urn))) {
@@ -3144,6 +3443,8 @@ export class PostgresKernel implements Kernel {
       DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}) RETURNING id
     `;
     if (removedRows.length > 0) {
+      // SM7 (Format 19): delete `vec_queue` + `atom_vec` and bump `vec_state` (rows = 0) when meaning was enabled.
+      if (ws.vecGen !== null) await vecDropSubtreeByIdsPg(pg, removedRows.map(r => r.id), ws.vecGen);
       // GR1–GR2 (Format 18): clean wake cursors, outgoing edges, pending rows, demote incoming `'link'` rows to pending, and remove remaining incoming edges in one tx.
       await this.#cleanGoingLinksPg(pg, removedRows.map(r => r.id));
     }
@@ -5009,6 +5310,7 @@ export class PostgresKernel implements Kernel {
 
         const searchPaths = await pathsForType(row.type);
         if (searchPaths.length > 0) {
+          if (ws.vecDim !== null) ws.vecOps.push(row.id);
           const body = strip(extractText(JSON.parse(row.doc) as JsonObject, searchPaths));
           if (body !== "") {
             const tokens = pgTokensOf(body);

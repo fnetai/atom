@@ -28,6 +28,8 @@ import { buildPgPartialPlacesQuerySql } from "./search/postgres-partial";
 import { buildPgPlacesQuerySql, CLOSED_FOLDER_SKIP_MOST } from "./search/postgres-places";
 import { FIND_READS, MATCHES_MOST, nearPiecesOf, ROOTS_MATCHES_MOST, withSearchBounds, withSearchWorkCounter } from "./search-rank";
 import { FORMAT } from "./store";
+import { packQuantizedVec } from "./vec/quantize";
+import type { VecModelState, VecRowInput } from "./vec-store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
 
@@ -322,7 +324,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
@@ -390,7 +392,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
         await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order, link_wake_ix_atom");
-        await stray.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await stray.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
@@ -415,7 +417,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -1541,7 +1543,7 @@ try {
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
         await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link, draft, opened, bin_grant, bin_atom, bin");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via");
         await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
@@ -1799,7 +1801,7 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
         await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
@@ -1841,7 +1843,7 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`DROP INDEX IF EXISTS atom_ix_order`;
-        await raw.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+        await raw.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
         await raw`ALTER TABLE atom DROP COLUMN sort_key, DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`ALTER TABLE bin_atom DROP COLUMN IF EXISTS text_by, DROP COLUMN IF EXISTS text_via`;
         await raw`DELETE FROM store WHERE name = 'sorting'`;
@@ -3728,7 +3730,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         try {
           await down`UPDATE store SET value = '16' WHERE name = 'format'`;
           await down.unsafe("DROP INDEX IF EXISTS link_wake_ix_atom");
-          await down.unsafe("DROP TABLE IF EXISTS atom_edge, atom_link_pending, link_wake, bin_link");
+          await down.unsafe("DROP TABLE IF EXISTS atom_vec, vec_state, vec_queue, atom_edge, atom_link_pending, link_wake, bin_link");
           await down.unsafe("ALTER TABLE atom DROP COLUMN text_by, DROP COLUMN text_via");
           await down.unsafe("ALTER TABLE bin_atom DROP COLUMN text_by, DROP COLUMN text_via");
         } finally {
@@ -3790,7 +3792,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         const checkUp = new SQL(parsePostgresUrl(upUrl));
         try {
           const [fmt] = await checkUp<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
-          expect(fmt?.value).toBe("18");
+          expect(fmt?.value).toBe(String(FORMAT));
           const idxs = (
             await checkUp<{ indexname: string }[]>`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`
           ).map(r => r.indexname);
@@ -4133,6 +4135,209 @@ describe("search counts only asker's places (PostgreSQL)", () => {
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }, 120_000);
+
+  pgTest("SM6–SM12 Format 19 PG parity: schema, unique (atom_id, kind, input_hash), 1-line edit diff, gen bump, move zero-write, delete/kept-out row_number vec_seq, prune, claim, and ST8", async () => {
+    const hash32 = (seed: string) => new Uint8Array(new Bun.CryptoHasher("sha256").update(seed).digest());
+    const vecBytes = (dim: number, seed: number) => {
+      const vals = new Int8Array(dim);
+      let s = seed >>> 0;
+      for (let i = 0; i < dim; i++) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        vals[i] = ((s >>> 24) % 255) - 127;
+      }
+      return packQuantizedVec({ values: vals, scale: 0.01 });
+    };
+    const model = (modelId = "pg-test-embed"): VecModelState => ({
+      model_id: modelId,
+      dim: 8,
+      quant: "int8",
+      prefix_id: "none",
+      digest: "sha256:pg",
+      probe_vec: [1, 0, 0, 0, 0, 0, 0, 0],
+      sure_high: 0.65,
+      sure_mid: 0.45,
+      calibrated: true,
+    });
+    const row = (chunkNo: number, seed: string, kind: "passage" | "question" = "passage"): VecRowInput => ({
+      chunkNo,
+      kind,
+      pathKey: "text",
+      startU16: chunkNo * 10,
+      endU16: chunkNo * 10 + 9,
+      headingU16: -1,
+      vec: vecBytes(8, chunkNo + seed.length * 100),
+      contentHash: hash32(`body:${seed}`),
+      inputHash: hash32(`input:${seed}`),
+    });
+
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        const types = await k.create({ parent_id: null, urn: "types", doc: { name: "Types", type: "atom.folder", system: true } });
+        await k.create({ parent_id: types.id, doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+
+        const f1 = await k.create({ parent_id: null, doc: { name: "F1", type: "atom.folder" } });
+        const f2 = await k.create({ parent_id: null, doc: { name: "F2", type: "atom.folder" } });
+        const keep = await k.create({ parent_id: null, doc: { name: "Keep", type: "note", text: "alive" } });
+
+        // Model off: zero vec_queue rows.
+        await k.create({ parent_id: f1.id, doc: { name: "Off", type: "note", text: "off" } });
+        expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
+
+        // Turn model on.
+        const { gen: g1 } = await k.vecSetModel(model());
+        const n1 = await k.create({ parent_id: f1.id, doc: { name: "N1", type: "note", text: "one" } });
+        const n2 = await k.create({ parent_id: f1.id, doc: { name: "N2", type: "note", text: "two" } });
+        const sharedInput = hash32("pg-shared-input");
+
+        const putToken = async (atomId: string, token: string) => {
+          await raw`
+            INSERT INTO vec_queue (atom_id, updated_at, token, attempts, retry_at)
+            VALUES (${atomId}, ${Date.now()}, ${token}, 1, ${Date.now() + 60_000})
+            ON CONFLICT (atom_id) DO UPDATE SET token = EXCLUDED.token, retry_at = EXCLUDED.retry_at
+          `;
+          return token;
+        };
+
+        // Same input_hash allowed across passage vs question; rejected within same kind.
+        expect(
+          await k.vecWriteAtom({
+            atomId: n1.id,
+            gen: g1,
+            token: await putToken(n1.id, "pg-t1"),
+            rows: [
+              { ...row(0, "p0", "passage"), inputHash: sharedInput },
+              { ...row(1, "q1", "question"), inputHash: sharedInput },
+            ],
+          }),
+        ).toEqual({ ok: true, seq: 1, written: 2, deleted: 0, rows: 2 });
+
+        // Item #9: wrong vec byte length rejected with dim_mismatch.
+        expect(
+          await k.vecWriteAtom({
+            atomId: n1.id,
+            gen: g1,
+            token: await putToken(n1.id, "pg-dim"),
+            rows: [{ ...row(0, "bad"), vec: vecBytes(4, 1) }],
+          }),
+        ).toEqual({ ok: false, reason: "dim_mismatch" });
+        await raw`DELETE FROM vec_queue WHERE atom_id = ${n1.id} AND token = 'pg-dim'`;
+
+        // Item #4 & #5: 90-passage single multi-row INSERT; shifted offsets write only the 1 edited row.
+        const rows90 = Array.from({ length: 90 }, (_, i) => row(i, `pg-${i}`));
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, token: await putToken(n2.id, "pg-t2"), rows: rows90 })).toEqual({ ok: true, seq: 2, written: 90, deleted: 0, rows: 90 });
+        const edited90 = rows90.map((r, i) =>
+          i === 0 ? row(0, "pg-0-edit") : { ...r, startU16: r.startU16 + 19, endU16: r.endU16 + 19, headingU16: 3 },
+        );
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, token: await putToken(n2.id, "pg-t3"), rows: edited90 })).toEqual({ ok: true, seq: 3, written: 1, deleted: 1, rows: 90 });
+
+        // Same-tx delete-before-insert on cutter shift & gen bump.
+        const shifted = [{ ...edited90[1]!, chunkNo: 0 }, { ...edited90[0]!, chunkNo: 1 }, ...edited90.slice(2)];
+        expect(await k.vecWriteAtom({ atomId: n2.id, gen: g1, token: await putToken(n2.id, "pg-t4"), rows: shifted })).toEqual({ ok: true, seq: 4, written: 2, deleted: 2, rows: 90 });
+
+        // Move leaves vec_queue empty; rename enqueues.
+        await k.vecWriteAtom({ atomId: keep.id, gen: g1, token: await putToken(keep.id, "pg-tk"), rows: [row(0, "keep")] });
+        expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
+        await k.move(keep.id, f2.id);
+        expect((await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 })).length).toBe(0);
+        await k.update(keep.id, { doc: { name: "KeepRenamed", type: "note", text: "alive" } });
+        const afterRename = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+        expect(afterRename.map(q => q.atomId)).toEqual([keep.id]);
+
+        // Items #1-#3: queue-filling backfill leaves fresh save alone and deletes vec_fill_after when done.
+        expect((await k.vecMeta()).fillAfter).toBe("");
+        const bf = await k.vecAdvanceBackfill(500);
+        expect(bf.done).toBe(true);
+        expect((await k.vecMeta()).fillAfter).toBeNull();
+
+        // Item #7: EXPLAIN confirms `gen < current` uses `atom_vec_ix_gen`.
+        await raw`SET enable_seqscan = off`;
+        const explainRows = await raw<{ "QUERY PLAN": string }[]>`
+          EXPLAIN SELECT atom_id, chunk_no FROM atom_vec WHERE gen < ${g1 + 1} ORDER BY gen ASC, atom_id ASC, chunk_no ASC LIMIT 100
+        `;
+        await raw`SET enable_seqscan = on`;
+        expect(explainRows.map(r => r["QUERY PLAN"]).join(" ")).toContain("atom_vec_ix_gen");
+
+        // Item #8: lean vecReadSlice returns only { atomId, chunkNo, kind, vec }.
+        const s1 = await k.vecReadSlice(g1, null, 2);
+        expect(Object.keys(s1.rows[0]!).sort()).toEqual(["atomId", "chunkNo", "kind", "vec"]);
+
+        // Subtree delete removes atom_vec + vec_queue and bumps vec_state (rows=0) in one CTE.
+        const seqBefore = (await k.vecMeta()).seq;
+        await k.remove(f1.id);
+        const deltas = await k.vecReadStateSince(seqBefore, 20);
+        expect(deltas.length).toBe(2);
+        expect(deltas.every(d => d.rows === 0 && d.seq > seqBefore)).toBe(true);
+        expect((await k.vecReadSlice(g1, null)).rows.map(r => r.atomId)).toEqual([keep.id]);
+
+        // Prune ONLY rows = 0 entries, and clamp maxSeq to live vec_seq (Item #5).
+        const prune = await k.vecPruneFloor(seqBefore + 2, 100);
+        expect(prune).toEqual({ pruned: 2, floor: seqBefore + 2 });
+        const liveSeq = (await k.vecMeta()).seq;
+        expect(await k.vecPruneFloor(liveSeq + 999_999, 100)).toEqual({ pruned: 0, floor: liveSeq });
+        expect((await k.vecReadStateSince(0, 20)).map(s => s.atomId)).toEqual([keep.id]);
+
+        // Item #1: type without search -> note -> model on -> backfill done -> add search -> sweep queues note.
+        const typesRow = (await k.byUrn("types"))!;
+        const memoDef = await k.create({
+          parent_id: typesRow.id,
+          doc: { name: "pgmemo", type: "atom.type", paths: [{ name: "text", type: "string", search: false }] },
+        });
+        const memo = await k.create({ parent_id: null, doc: { name: "PGM1", type: "pgmemo", text: "later" } });
+        await k.vecSetModel(model("pg-sweep-model"));
+        expect((await k.vecAdvanceBackfill(500)).done).toBe(true);
+        // Drain any pending sweep/backfill entries for old notes so only memoDef's sweep enqueue shows up.
+        await k.sweep();
+        await raw`DELETE FROM vec_queue`;
+        await k.update(memoDef.id, { doc: { name: "pgmemo", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+        await k.sweep();
+        const sweptQ = await k.vecClaimQueue({ nowMs: Date.now() + 60_000, quietMs: 0 });
+        expect(sweptQ.map(q => q.atomId)).toEqual([memo.id]);
+
+        // Unique index on (atom_id, kind, input_hash) enforced without gen column.
+        const [idxRow] = await raw<{ indexdef: string }[]>`
+          SELECT indexdef FROM pg_indexes WHERE tablename = 'atom_vec' AND indexname = 'atom_vec_ix_input'
+        `;
+        expect(idxRow?.indexdef.toLowerCase()).toContain("unique");
+        expect(idxRow?.indexdef.toLowerCase()).toContain("(atom_id, kind, input_hash)");
+
+        // Turn off keeps vec_gen monotonic and drains old rows.
+        const { gen: gOff } = await k.vecSetModel(null);
+        expect(gOff).toBeGreaterThan(g1);
+        expect(await k.vecDrainOldGen(gOff, 100)).toEqual({ deleted: 1, more: false });
+
+        // Same-tx create + remove, non-searchable custom type skipped on create, and corrupt vec_model fails closed without 22P02.
+        await k.vecSetModel(model("pg-guard-model"));
+        await k.vecAdvanceBackfill(500);
+        await raw`DELETE FROM vec_queue`;
+        const plainType = await k.create({
+          parent_id: typesRow.id,
+          doc: { name: "pgnosearch", type: "atom.type", paths: [{ name: "note", type: "string", search: false }] },
+        });
+        const nonSearchable = await k.create({ parent_id: null, doc: { name: "NoSearch", type: "pgnosearch", note: "skip me" } });
+        expect(plainType.id.length).toBeGreaterThan(0);
+        let goneId = "";
+        await k.transaction(async tx => {
+          const ephem = await tx.create({ parent_id: null, doc: { name: "Ephem", type: "pgmemo", text: "bye" } });
+          goneId = ephem.id;
+          await tx.remove(ephem.id);
+        });
+        const leakedRows = await raw<{ atom_id: string }[]>`
+          SELECT atom_id FROM vec_queue WHERE atom_id IN (${nonSearchable.id}, ${goneId})
+        `;
+        expect([...leakedRows]).toEqual([]);
+
+        // Corrupt non-JSON store['vec_model'] must NOT throw 22P02 or block writes.
+        await raw`UPDATE store SET value = '{corrupt' WHERE name = 'vec_model'`;
+        const survived = await k.create({ parent_id: null, doc: { name: "AfterCorrupt", type: "pgmemo", text: "still writes" } });
+        expect(survived.id.length).toBeGreaterThan(0);
+      } finally {
+        await raw.close();
+        await k.close().catch(() => {});
       }
     });
   }, 120_000);
