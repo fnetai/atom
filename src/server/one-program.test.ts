@@ -4,9 +4,11 @@
 // let run and asked at an address runs its flow there.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Kernel } from "../kernel/kernel";
+import { packQuantizedVec, quantizeInt8 } from "../kernel/vec/quantize";
 import { archive } from "./registry/files/testing";
 import { buildProgram } from "./testing/build-program";
 
@@ -335,4 +337,132 @@ describe("SH21 Atom as one program", () => {
     expect(traceLine).toContain("fetched");
     expect(traceLine).toContain("askDiscovery");
   }, 30_000);
+
+  test("e6 DI14 compiled server stays silent/lazy when off and reports exact vector scan backend when enabled (reuses build)", async () => {
+    // 1. Default-off compiled server never loads or logs a vector scanner and creates no native/ cache.
+    expect(said.some(line => line.includes("vector scan:"))).toBe(false);
+    expect(existsSync(join(folder, "native"))).toBe(false);
+
+    // 2. Seed a tiny Format 19 store with an active model and 2 vectors so the compiled server
+    //    activates `VecSync` and resolves its scanner without building the binary a second time.
+    const sub = mkdtempSync(join(tmpdir(), "atom-one-vec-"));
+    const seededDb = join(sub, "vec.db");
+    const seededKey = join(sub, "vec.key");
+    let vecAtom: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      const k = await Kernel.open(seededDb, { unindexed: ["sessions", "vault", "agents", "held"] });
+      const dim = 8;
+      const model = {
+        model_id: "fake-compiled",
+        dim,
+        quant: "int8" as const,
+        prefix_id: "none",
+        digest: null,
+        probe_vec: [1, 0, 0, 0, 0, 0, 0, 0],
+        sure_high: 0.6,
+        sure_mid: 0.45,
+        calibrated: true,
+      };
+      const { gen } = await k.vecSetModel(model);
+      const n1 = await k.create({ parent_id: null, doc: { name: "VecOne", type: "atom", text: "alpha" } });
+      const packed = packQuantizedVec(quantizeInt8(new Float32Array([1, 0, 0, 0, 0, 0, 0, 0])));
+      const h = new Uint8Array(new Bun.CryptoHasher("sha256").update("alpha").digest());
+      await k.vecWriteAtom({
+        atomId: n1.id,
+        gen,
+        token: "seed-vec",
+        rows: [{ chunkNo: 0, kind: "passage", pathKey: "text", startU16: 0, endU16: 5, headingU16: -1, vec: packed, contentHash: h, inputHash: h }],
+      });
+      await k.close();
+
+      // Match shipped layout when the native library is built locally/CI (no second bun build!).
+      const target =
+        process.platform === "darwin" && process.arch === "arm64"
+          ? "darwin-arm64"
+          : process.platform === "linux" && process.arch === "x64"
+            ? "linux-x64"
+            : process.platform === "linux" && process.arch === "arm64"
+              ? "linux-arm64"
+              : null;
+      const libName = process.platform === "darwin" ? "libavioos_vec.dylib" : "libavioos_vec.so";
+      const builtLib = target ? join(ROOT, "native", "vec", "dist", target, libName) : null;
+      const hasNative = builtLib !== null && existsSync(builtLib);
+      let binToRun = program;
+      if (hasNative && process.platform === "darwin") {
+        const appDir = join(sub, "avioos.app");
+        const macDir = join(appDir, "Contents", "MacOS");
+        const fwDir = join(appDir, "Contents", "Frameworks");
+        mkdirSync(macDir, { recursive: true });
+        mkdirSync(fwDir, { recursive: true });
+        const copiedBin = join(macDir, "avioos");
+        const copiedLib = join(fwDir, libName);
+        copyFileSync(program, copiedBin);
+        copyFileSync(builtLib, copiedLib);
+        chmodSync(copiedBin, 0o755);
+        chmodSync(copiedLib, 0o755);
+        Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.avioos.avioos.vec", copiedLib]);
+        Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", copiedBin]);
+        binToRun = copiedBin;
+      } else if (hasNative && process.platform === "linux") {
+        const runDir = join(sub, "bin");
+        mkdirSync(runDir, { recursive: true });
+        const copiedBin = join(runDir, "avioos");
+        const copiedLib = join(runDir, libName);
+        copyFileSync(program, copiedBin);
+        copyFileSync(builtLib, copiedLib);
+        chmodSync(copiedBin, 0o755);
+        chmodSync(copiedLib, 0o755);
+        binToRun = copiedBin;
+      }
+
+      const cacheDir = join(sub, "cache");
+      mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+      const vecLines: string[] = [];
+      vecAtom = Bun.spawn([binToRun, "serve"], {
+        cwd: sub,
+        env: { AVIOOS_STORE: seededDb, AVIOOS_KEY_FILE: seededKey, AVIOOS_PORT: "0", AVIOOS_UPDATES: "no", AVIOOS_CACHE: cacheDir },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      void drain(vecAtom.stderr as ReadableStream<Uint8Array>, []);
+      const scanLine = await (async () => {
+        const decoder = new TextDecoder();
+        let buf = "";
+        const reader = (vecAtom!.stdout as ReadableStream<Uint8Array>).getReader();
+        const deadline = Date.now() + 8_000;
+        try {
+          while (Date.now() < deadline) {
+            const next = await Promise.race([
+              reader.read(),
+              Bun.sleep(50).then(() => null),
+            ]);
+            if (next === null) continue;
+            if (next.done) break;
+            buf += decoder.decode(next.value, { stream: true });
+            const parts = buf.split("\n");
+            buf = parts.pop() ?? "";
+            for (const line of parts) {
+              vecLines.push(line);
+              if (line.includes("vector scan:")) return line;
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+        return null;
+      })();
+
+      expect(scanLine).not.toBeNull();
+      if (hasNative || process.env.ATOM_REQUIRE_NATIVE_VEC === "1") {
+        expect(scanLine!).toContain("vector scan: native (");
+      } else {
+        expect(scanLine!).toContain("vector scan: TypeScript (TypeScript)");
+      }
+    } finally {
+      vecAtom?.kill("SIGTERM");
+      await vecAtom?.exited;
+      rmSync(sub, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

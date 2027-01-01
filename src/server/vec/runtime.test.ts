@@ -1,0 +1,649 @@
+// SM1, SM3, SM6, SM8b, SM8c, SM9, SM10, SM11, SM12, DI14: end-to-end tests for the running
+// server's vector runtime (`src/server/vec/runtime.ts`, wired in `src/server/start.ts`).
+
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PROBE_SENTENCE } from "../../kernel/vec/models";
+import { vecScanTs } from "../../kernel/vec-scan";
+import type { VecModelState } from "../../kernel/vec-store";
+import type { Log } from "../serve";
+import { readSettings } from "../settings";
+import { start, type Started } from "../start";
+import { acceptMeaningHitsForSnapshot, type VecEndpointConfig } from "./runtime";
+
+const DIM = 8;
+
+function vecFor(text: string): number[] {
+  // Simple deterministic semantic-ish embedding:
+  // "garden"/"tulip"/"flower"/"soil" -> axis 0
+  // "bicycle"/"chain"/"pedal"/"wheel" -> axis 1
+  // "rocket"/"orbit"/"launch"/"fuel" -> axis 2
+  // probe sentence -> axis 3
+  const lower = text.toLowerCase();
+  const v: number[] = new Array<number>(DIM).fill(0);
+  if (lower.includes("private search")) v[3] = 1;
+  if (/garden|tulip|flower|soil|plant|rose/.test(lower)) v[0] = (v[0] ?? 0) + 1;
+  if (/bicycle|bike|chain|pedal|wheel|brake/.test(lower)) v[1] = (v[1] ?? 0) + 1;
+  if (/rocket|orbit|launch|fuel|space/.test(lower)) v[2] = (v[2] ?? 0) + 1;
+  if (v.every(x => x === 0)) {
+    const h = new Bun.CryptoHasher("sha256").update(lower).digest();
+    const out: number[] = v.slice();
+    for (let i = 4; i < DIM; i++) out[i] = (h[i]! - 128) / 128;
+    let n2 = 0;
+    for (const x of out) n2 += x * x;
+    n2 = Math.sqrt(n2) || 1;
+    return out.map(x => x / n2);
+  }
+  let norm = 0;
+  for (const x of v) norm += x * x;
+  norm = Math.sqrt(norm) || 1;
+  return v.map(x => x / norm);
+}
+
+interface FakeOllama {
+  port: number;
+  url: string;
+  remoteHost: string | null;
+  remoteModel: string | null;
+  embedCalls: string[];
+  showCalls: number;
+  responseErrorBody: string | null;
+  responseStatus: number;
+  close(): Promise<void>;
+  restart(): Promise<void>;
+}
+
+async function createFakeOllama(fixedPort = 0): Promise<FakeOllama> {
+  let server: http.Server | null = null;
+  let port = fixedPort;
+  const state: FakeOllama = {
+    port: 0,
+    url: "",
+    remoteHost: null,
+    remoteModel: null,
+    embedCalls: [],
+    showCalls: 0,
+    responseErrorBody: null,
+    responseStatus: 200,
+    async close() {
+      if (server === null) return;
+      const s = server;
+      server = null;
+      s.closeAllConnections?.();
+      await new Promise<void>(resolve => s.close(() => resolve()));
+    },
+    async restart() {
+      if (server !== null) return;
+      const s = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on("data", c => chunks.push(c as Buffer));
+        req.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8");
+          if (state.responseStatus !== 200) {
+            res.writeHead(state.responseStatus, { "content-type": "application/json" });
+            res.end(state.responseErrorBody ?? JSON.stringify({ error: "secret-upstream-error-body" }));
+            return;
+          }
+          if (req.url === "/api/show") {
+            state.showCalls++;
+            const payload: Record<string, unknown> = { details: { family: "qwen3" } };
+            if (state.remoteHost !== null) payload.remote_host = state.remoteHost;
+            if (state.remoteModel !== null) payload.remote_model = state.remoteModel;
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify(payload));
+            return;
+          }
+          if (req.url === "/api/embed") {
+            let parsed: { input?: string[]; model?: string } = {};
+            try {
+              parsed = JSON.parse(body) as { input?: string[]; model?: string };
+            } catch {
+              res.writeHead(400, { "content-type": "application/json" });
+              res.end(JSON.stringify({ error: "bad json" }));
+              return;
+            }
+            const inputs = Array.isArray(parsed.input) ? parsed.input : [];
+            state.embedCalls.push(...inputs);
+            const embeddings = inputs.map(t => vecFor(t));
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ model: parsed.model ?? "fake-embed", embeddings }));
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        });
+      });
+      await new Promise<void>(resolve => s.listen(port, "127.0.0.1", () => resolve()));
+      const addr = s.address();
+      if (addr && typeof addr === "object") port = addr.port;
+      server = s;
+      state.port = port;
+      state.url = `http://127.0.0.1:${port}`;
+    },
+  };
+  await state.restart();
+  return state;
+}
+
+function makeModel(modelId = "fake-embed"): VecModelState {
+  return {
+    model_id: modelId,
+    dim: DIM,
+    quant: "int8",
+    prefix_id: "none",
+    digest: "sha256:fake",
+    probe_vec: vecFor(PROBE_SENTENCE),
+    sure_high: 0.6,
+    sure_mid: 0.45,
+    calibrated: true,
+  };
+}
+
+function capturingLog(): { log: Log; lines: string[] } {
+  const lines: string[] = [];
+  const push = (...args: unknown[]) => {
+    lines.push(args.map(a => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+  };
+  return {
+    lines,
+    log: {
+      info: push,
+      error: push,
+    },
+  };
+}
+
+async function waitFor<T>(fn: () => Promise<T> | T, pred: (v: T) => boolean, timeoutMs = 5_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const val = await fn();
+    if (pred(val)) return val;
+    if (Date.now() >= deadline) {
+      throw new Error(`waitFor timed out after ${timeoutMs} ms; last=${JSON.stringify(val)}`);
+    }
+    await Bun.sleep(15);
+  }
+}
+
+const cleanups: (() => Promise<void> | void)[] = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!();
+  }
+});
+
+describe("server vec runtime (e6: lifecycle, outage backoff, abort, status, logs)", () => {
+  test("full lifecycle on running server: off -> on -> fill -> find -> Ollama gone -> words answer -> back -> new note -> off (0 B, 0 timers, 0 rows)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-e6-life-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const storeFile = join(dir, "atom.db");
+    const dataDir = join(dir, "data");
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    const { log, lines } = capturingLog();
+
+    let activeEndpoint: VecEndpointConfig | null = null;
+    const settings = readSettings({
+      AVIOOS_STORE: storeFile,
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+
+    const app: Started = await start(settings, log, {
+      vec: {
+        dataDirPath: dataDir,
+        endpoint: () => activeEndpoint,
+        outageAskCooldownMs: 0,
+        filler: {
+          quietMs: 0,
+          noteRestMs: 0,
+          backfillRestMs: 0,
+          syncDuringFillIntervalMs: 0,
+          baseBackoffMs: 50,
+          maxBackoffMs: 200,
+          statsCacheMs: 0,
+        },
+      },
+    });
+    cleanups.push(() => app.stop());
+
+    // 1. Starts OFF: 0 bytes RAM, 0 timers, 0 dlopen, 0 native files, 0 HTTP calls, 0 vector scan log.
+    expect(app.vec.filler.hasTimer).toBe(false);
+    expect(app.vec.scannerBackend()).toBeNull();
+    expect(existsSync(join(dataDir, "native"))).toBe(false);
+    expect(ollama.embedCalls.length).toBe(0);
+    expect(ollama.showCalls).toBe(0);
+    expect(lines.some(l => l.includes("vector scan:"))).toBe(false);
+    expect(await app.vec.publicStatus()).toEqual({ enabled: false, disclosure: "off" });
+    const offAdmin = await app.vec.adminStatus();
+    expect(offAdmin.state).toBe("off");
+    expect(offAdmin.memoryBytes).toBe(0);
+    expect(offAdmin.diskBytes).toBe(0);
+    expect(offAdmin.vectorScan).toBeNull();
+
+    // Seed types and two initial notes.
+    const types = (await app.kernel.byUrn("types"))!;
+    const noteType = await app.kernel.create({
+      parent_id: types.id,
+      doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] },
+    });
+    expect(noteType.id.length).toBeGreaterThan(0);
+    const userdirs = (await app.kernel.byUrn("userdirs"))!;
+    const folder = await app.kernel.create({ parent_id: userdirs.id, doc: { name: "notes", type: "atom.folder" } });
+    const gardenNote = await app.kernel.create({
+      parent_id: folder.id,
+      doc: { name: "SpringBeds", type: "note", text: "Plant tulip bulbs in rich garden soil." },
+    });
+    const bikeNote = await app.kernel.create({
+      parent_id: folder.id,
+      doc: { name: "Commuter", type: "note", text: "Oil the bicycle chain and check the brake pads." },
+    });
+
+    // 2. Turn ON against local fake Ollama.
+    activeEndpoint = {
+      kind: "ollama_local",
+      endpoint: {
+        protocol: "ollama",
+        url: ollama.url,
+        model: "fake-embed",
+        allowPrivateHttp: false,
+        allowRemoteHttps: false,
+      },
+    };
+    const model = makeModel();
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+
+    // 3. Notes fill and RAM index syncs.
+    await waitFor(
+      () => app.vec.adminStatus(),
+      s => s.state === "on" && (s.ready ?? 0) >= 2 && s.memoryBytes > 0 && s.diskBytes > 0,
+    );
+    expect(app.vec.filler.hasTimer).toBe(false);
+    expect(await app.vec.publicStatus()).toEqual({ enabled: true, disclosure: "local_ollama" });
+    const onAdmin = await app.vec.adminStatus();
+    expect(onAdmin.vectorScan).not.toBeNull();
+    expect(onAdmin.displayUrl).toBeNull();
+
+    // 4. Question finds the semantically matching note.
+    const q1 = await app.vec.searchMeaning({
+      question: "How should I plant flowers?",
+      ownerId: "alice",
+      lane: "person",
+      limit: 5,
+    });
+    expect(q1.ok).toBe(true);
+    if (!q1.ok) throw new Error("expected meaning hit");
+    expect(q1.hits[0]?.atomId).toBe(gardenNote.id);
+    expect(q1.hits.some(h => h.atomId === bikeNote.id)).toBe(true);
+    const snapMeta = await app.kernel.vecMeta();
+    expect(acceptMeaningHitsForSnapshot(q1, snapMeta).hits[0]?.atomId).toBe(gardenNote.id);
+
+    // 5. Ollama goes away: words search (real kernel permission check) still answers; meaning returns unavailable.
+    await ollama.close();
+    const users = (await app.kernel.byUrn("users"))!;
+    const alice = await app.kernel.create({
+      parent_id: users.id,
+      doc: { name: "alice@test", type: "atom.user" },
+    });
+    const rbac = (await app.kernel.byUrn("rbac"))!;
+    const adminRole = (await app.kernel.byUrn("role/owner"))!;
+    const listAtom = await app.kernel.create({
+      parent_id: rbac.id,
+      doc: { name: folder.id, type: "atom.rbac" },
+    });
+    await app.kernel.create({
+      parent_id: listAtom.id,
+      doc: { name: alice.id, type: "atom.rbac.user", role_id: adminRole.id },
+    });
+    await app.sweeper.drain();
+    const mayGet = await app.kernel.can(alice.id, "atom.get", gardenNote.id);
+    expect(mayGet).toBe(true);
+    const wordHits = await app.kernel.findAs(alice.id, "atom.get", "tulip", 10, undefined, folder.id);
+    expect(wordHits.atoms.some(a => a.id === gardenNote.id)).toBe(true);
+
+    const qDown = await app.vec.searchMeaning({
+      question: "How should I plant flowers?",
+      ownerId: "alice",
+      lane: "person",
+      limit: 5,
+    });
+    expect(qDown.ok).toBe(false);
+    if (qDown.ok) throw new Error("expected unavailable");
+    expect(qDown.meaning).toBe("unavailable");
+    expect(app.vec.filler.state).toBe("unavailable");
+
+    // 6. Ollama comes back on the same port; save a new note -> fills -> found by meaning!
+    await ollama.restart();
+    const rocketNote = await app.kernel.create({
+      parent_id: folder.id,
+      doc: { name: "Orbital", type: "note", text: "Rocket fuel pumps must stay pressurized during launch." },
+    });
+    await waitFor(
+      async () => {
+        const res = await app.vec.searchMeaning({
+          question: "How does a rocket reach orbit?",
+          ownerId: "alice",
+          lane: "person",
+          limit: 5,
+        });
+        return res.ok ? res.hits[0]?.atomId ?? null : null;
+      },
+      top => top === rocketNote.id,
+      5_000,
+    );
+
+    // 7. Turn OFF -> 0 bytes RAM, 0 timers, 0 rows left in atom_vec after drain.
+    await app.kernel.vecSetModel(null);
+    app.vec.notifyModelChanged(null);
+    await waitFor(
+      async () => {
+        await app.vec.filler.idle();
+        const db = new Database(storeFile, { readonly: true });
+        try {
+          const vecRows = (db.query("select count(*) as n from atom_vec").get() as { n: number }).n;
+          const queueRows = (db.query("select count(*) as n from vec_queue").get() as { n: number }).n;
+          return { vecRows, queueRows, mem: (await app.vec.adminStatus()).memoryBytes, timer: app.vec.filler.hasTimer };
+        } finally {
+          db.close();
+        }
+      },
+      r => r.vecRows === 0 && r.mem === 0 && !r.timer,
+    );
+    expect(await app.vec.publicStatus()).toEqual({ enabled: false, disclosure: "off" });
+
+    // Security: zero question text or passage text leaked to logs.
+    const allLogs = lines.join("\n");
+    expect(allLogs).not.toContain("plant flowers");
+    expect(allLogs).not.toContain("rocket reach orbit");
+    expect(allLogs).not.toContain("tulip bulbs");
+    expect(allLogs).not.toContain("brake pads");
+    expect(allLogs).not.toContain("fuel pumps");
+  });
+
+  test("long Ollama outage backoff: 0 timers with empty queue; 60 s first 10 min then 5 min when notes wait", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-e6-backoff-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    let fakeNow = 1_000_000;
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+    const { log } = capturingLog();
+    const deadEndpoint: VecEndpointConfig = {
+      kind: "ollama_local",
+      endpoint: {
+        protocol: "ollama",
+        url: "http://127.0.0.1:1",
+        model: "fake-embed",
+        allowPrivateHttp: false,
+        allowRemoteHttps: false,
+      },
+    };
+    const app = await start(settings, log, {
+      vec: {
+        dataDirPath: join(dir, "data"),
+        endpoint: deadEndpoint,
+        now: () => fakeNow,
+        outageAskCooldownMs: 0,
+        filler: {
+          quietMs: 0,
+          noteRestMs: 0,
+          backfillRestMs: 0,
+          baseBackoffMs: 2_000,
+          maxBackoffMs: 60_000,
+          longBackoffAfterMs: 10 * 60_000,
+          longBackoffMs: 5 * 60_000,
+          probeOnStart: true,
+        },
+      },
+    });
+    cleanups.push(() => app.stop());
+
+    // 1. Enable model with NO notes waiting (empty store, backfill completes? Wait: turn on starts fillAfter, so finish backfill first by clearing fill_after).
+    const model = makeModel();
+    await app.kernel.vecSetModel(model);
+    const raw = new Database(join(dir, "atom.db"));
+    raw.query("delete from store where name = 'vec_fill_after'").run();
+    raw.query("delete from vec_queue").run();
+    raw.close();
+
+    app.vec.notifyModelChanged(model);
+    // Re-clear fillAfter set by notifyModelChanged so queue is genuinely empty.
+    const raw2 = new Database(join(dir, "atom.db"));
+    raw2.query("delete from store where name = 'vec_fill_after'").run();
+    raw2.query("delete from vec_queue").run();
+    raw2.close();
+    await app.vec.filler.idle();
+    // Wait once more after clearing fillAfter.
+    app.vec.retryNow();
+    await app.vec.filler.idle();
+
+    expect(app.vec.filler.state).toBe("unavailable");
+    expect(app.vec.filler.hasTimer).toBe(false);
+
+    // 2. Add a searchable note -> waiting work exists -> timer arms with backoff <= 60 s in first 10 min.
+    const types = (await app.kernel.byUrn("types"))!;
+    await app.kernel.create({ parent_id: types.id, doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] } });
+    const root = (await app.kernel.byUrn("userdirs"))!;
+    await app.kernel.create({ parent_id: root.id, doc: { name: "Waiting", type: "note", text: "needs embedding" } });
+    await app.vec.filler.idle();
+    expect(app.vec.filler.hasTimer).toBe(true);
+    const firstWait = app.vec.filler.breakerUntilMs - fakeNow;
+    expect(firstWait).toBeGreaterThan(0);
+    expect(firstWait).toBeLessThanOrEqual(60_000);
+
+    // 3. Past 10 minutes of outage -> backoff expands up to 5 min (300,000 ms).
+    fakeNow += 11 * 60_000;
+    for (let i = 0; i < 8; i++) {
+      app.vec.filler.noteExternalProbeUnavailable({ kind: "http_status", status: 503 }, fakeNow);
+    }
+    const longWait = app.vec.filler.breakerUntilMs - fakeNow;
+    expect(longWait).toBe(5 * 60_000);
+  });
+
+  test("turn-off drops hits after scan (amendment #3) and aborts in-flight outside HTTP socket (amendment #4)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-e6-abort-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    let serverSawRequest = false;
+    let serverSawClose = false;
+    let releaseServer: (() => void) | null = null;
+    const slowServer = http.createServer((req, res) => {
+      if (req.url === "/api/embed") {
+        serverSawRequest = true;
+        req.on("close", () => {
+          serverSawClose = true;
+        });
+        res.socket?.on("close", () => {
+          serverSawClose = true;
+        });
+        // Hold response open until test releases or client destroys socket.
+        const timer = setTimeout(() => {
+          if (!res.destroyed) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ embeddings: [vecFor("slow")] }));
+          }
+        }, 10_000);
+        releaseServer = () => {
+          clearTimeout(timer);
+          res.destroy();
+        };
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>(resolve => slowServer.listen(0, "127.0.0.1", () => resolve()));
+    const slowPort = (slowServer.address() as { port: number }).port;
+    cleanups.push(async () => {
+      releaseServer?.();
+      slowServer.closeAllConnections?.();
+      await new Promise<void>(resolve => slowServer.close(() => resolve()));
+    });
+
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+    const { log, lines } = capturingLog();
+    const secretKey = "sk-super-secret-bearer-token-value";
+    const app = await start(settings, log, {
+      vec: {
+        dataDirPath: join(dir, "data"),
+        endpoint: {
+          kind: "typed",
+          leavesMachine: true,
+          endpoint: {
+            protocol: "ollama",
+            url: `http://127.0.0.1:${slowPort}`,
+            model: "outside-model",
+            apiKey: secretKey,
+            apiKeyOrigin: `http://127.0.0.1:${slowPort}`,
+            allowPrivateHttp: false,
+            allowRemoteHttps: false,
+          },
+        },
+        filler: {
+          probeOnStart: false,
+          quietMs: 60_000,
+        },
+      },
+    });
+    cleanups.push(() => app.stop());
+
+    const model = makeModel("outside-model");
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+
+    // Check admin vs public status disclosure and URL sanitization.
+    expect(await app.vec.publicStatus()).toEqual({ enabled: true, disclosure: "outside" });
+    const admin = await app.vec.adminStatus();
+    expect(admin.displayUrl).toBe(`http://127.0.0.1:${slowPort}`);
+    expect(admin.displayUrl).not.toContain("pass");
+    expect(admin.displayUrl).not.toContain("leak");
+
+    // Start in-flight question against slow server.
+    const secretQuestion = "confidential merger timeline question";
+    const qPromise = app.vec.searchMeaning({
+      question: secretQuestion,
+      ownerId: "alice",
+      lane: "person",
+      timeoutMs: 10_000,
+    });
+    await waitFor(() => serverSawRequest, v => v === true, 3_000);
+
+    // Turn OFF while request is in flight: must abort immediately AND close TCP connection.
+    await app.kernel.vecSetModel(null);
+    app.vec.notifyModelChanged(null);
+    const qRes = await qPromise;
+    expect(qRes.ok).toBe(false);
+    if (!qRes.ok) expect(qRes.meaning).toBe("off");
+    await waitFor(() => serverSawClose, v => v === true, 2_000);
+
+    // Amendment #3: snapshot check drops hits when gen changed or turned off between scan and answer.
+    const fakeHitResult = {
+      ok: true as const,
+      meaning: "on" as const,
+      gen: 2,
+      modelId: "outside-model",
+      calibrated: true,
+      sureHigh: 0.6,
+      sureMid: 0.45,
+      hits: [
+        {
+          atomId: "a1",
+          chunkIdx: 0,
+          kind: "passage" as const,
+          gen: 2,
+          seq: 1,
+          score: 0.9,
+          segmentIndex: 0,
+          slotIndex: 0,
+        },
+      ],
+      vectorScan: "TypeScript" as const,
+    };
+    expect(acceptMeaningHitsForSnapshot(fakeHitResult, { gen: 2, model: model }).hits.length).toBe(1);
+    expect(acceptMeaningHitsForSnapshot(fakeHitResult, { gen: 3, model: model })).toEqual({ meaning: "off", hits: [] });
+    expect(acceptMeaningHitsForSnapshot(fakeHitResult, { gen: 2, model: null })).toEqual({ meaning: "off", hits: [] });
+
+    // Security: neither secret key nor question text appears in logs.
+    const joined = lines.join("\n");
+    expect(joined).not.toContain(secretKey);
+    expect(joined).not.toContain(secretQuestion);
+  });
+
+  test("local Ollama /api/show remote_host flips disclosure to outside; lastError omits upstream body; TS fallback uses vecScanTs directly", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-e6-disc-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    ollama.remoteHost = "https://ollama.com";
+
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+    const { log, lines } = capturingLog();
+    const app = await start(settings, log, {
+      vec: {
+        dataDirPath: join(dir, "data"),
+        endpoint: {
+          kind: "ollama_local",
+          endpoint: {
+            protocol: "ollama",
+            url: ollama.url,
+            model: "fake-embed",
+            allowPrivateHttp: false,
+            allowRemoteHttps: false,
+          },
+        },
+        // Force non-existent testLibraryPath to prove TS fallback uses vecScanTs directly.
+        scannerOptions: { testLibraryPath: join(dir, "does-not-exist.so") },
+        outageAskCooldownMs: 0,
+        filler: { quietMs: 0, noteRestMs: 0, backfillRestMs: 0, statsCacheMs: 0 },
+      },
+    });
+    cleanups.push(() => app.stop());
+
+    const model = makeModel();
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+
+    // Wait for lazy scan resolution & filler probe (must flip disclosure via filler's /api/show alone).
+    await waitFor(
+      async () => ({ backend: app.vec.scannerBackend(), pub: await app.vec.publicStatus() }),
+      s => s.backend !== null && s.pub.disclosure === "outside",
+      3_000,
+    );
+    expect(app.vec.scannerBackend()).toEqual({ backend: "TypeScript", detail: "TypeScript" });
+    expect(app.vec.sync.scan).toBe(vecScanTs);
+    expect(ollama.showCalls).toBeGreaterThanOrEqual(1);
+    expect(await app.vec.publicStatus()).toEqual({ enabled: true, disclosure: "outside" });
+
+    // Upstream 503 with secret body -> lastError carries status + kind ONLY.
+    ollama.responseStatus = 503;
+    ollama.responseErrorBody = JSON.stringify({ error: "SECRET_UPSTREAM_BODY_MARKER" });
+    await app.vec.searchMeaning({ question: "trigger error", ownerId: "alice", lane: "person" });
+    const admin = await app.vec.adminStatus();
+    expect(admin.lastError).toEqual({ kind: "http_status", status: 503 });
+    expect(JSON.stringify(admin)).not.toContain("SECRET_UPSTREAM_BODY_MARKER");
+    expect(lines.join("\n")).not.toContain("SECRET_UPSTREAM_BODY_MARKER");
+    // publicStatus never exposes lastError, model, URL, or counts.
+    const pub = await app.vec.publicStatus();
+    expect(Object.keys(pub).sort()).toEqual(["disclosure", "enabled"]);
+  });
+});

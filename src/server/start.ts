@@ -67,6 +67,8 @@ import { openLinkDaily, type LinkDaily } from "./links/daily";
 import { linkRoutes } from "./links/routes";
 import { openLinkSweeper, type LinkSweeper } from "./links/sweep";
 import { openLinkWaker, type LinkWaker } from "./links/wake";
+import { dataDir } from "../cli/paths";
+import { openVecRuntime, type VecRuntime, type VecRuntimeOptions } from "./vec/runtime";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
 import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
 import { framed } from "./apps/frames";
@@ -131,6 +133,8 @@ export interface Started extends Serving {
   linkSweeper: LinkSweeper;
   /** GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty). */
   linkDaily: LinkDaily;
+  /** SM6–SM12, DI14: optional meaning-search filler, lazy native scanner, and question path (0 timers/RAM/dlopen when off). */
+  vec: VecRuntime;
   /** DI9: daily installation-wide update checker. */
   updates: UpdatesController;
   /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
@@ -196,6 +200,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   notifications?: NotificationsOptions;
   /** For tests: injectable built-in app manifest (simulates upgrades and `avioos rollback`, FL14). */
   builtinApps?: readonly BuiltinAppSpec[];
+  /** For tests: optional vector runtime overrides (endpoint, timing, scanner options). */
+  vec?: Partial<Omit<VecRuntimeOptions, "kernel" | "log">>;
   /** For tests: callback fired right after binding starting-mode listener on PostgreSQL (CL5). */
   onStarting?: (serving: Pick<Serving, "port" | "origin" | "urls">) => void | Promise<void>;
 }
@@ -682,6 +688,15 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const linkSweeper = openLinkSweeper(kernel, log, { now: clock });
     // GR2 (d4), DI14: once-per-day-per-database link round (0 timers while `atom_link_pending` is empty).
     const linkDaily = openLinkDaily(kernel, linkWaker, log, { now: clock });
+    // SM6–SM12, DI14: start meaning-search runtime lazily (0 timers, 0 RAM, 0 dlopen, 0 HTTP when off).
+    const vec = openVecRuntime({
+      kernel,
+      log,
+      dataDirPath: settings.cache ?? settings.profileDir ?? dataDir(process.env, process.platform),
+      ...options.vec,
+    });
+    cleanup.push(() => vec.stop());
+    vec.start();
     await Promise.all([runs.ready, fires.ready, following.ready, heldCalls.ready]);
     return {
       ...serving,
@@ -701,6 +716,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       linkWaker,
       linkSweeper,
       linkDaily,
+      vec,
       updates,
       processStateSync,
       heldCalls,
@@ -721,6 +737,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
           linkSweeper.stop(),
           linkDaily.stop(),
           linkWaker.stop(),
+          vec.stop(),
           fires.stop(),
           following.stop(),
           runs.stop(),

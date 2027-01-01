@@ -381,6 +381,26 @@ export function vecQueueCountsSqlite(
   return { pending: row?.pending ?? 0, parked: row?.parked ?? 0 };
 }
 
+/** Exact allocated bytes for Format 19 vector tables and indexes from SQLite `dbstat`. */
+export function vecDiskBytesSqlite(host: SqliteVecHost): number {
+  const row = host.db
+    .query<{ bytes: number }, []>(
+      `select coalesce(sum(pgsize), 0) as bytes
+       from dbstat
+       where name in (
+         'atom_vec',
+         'atom_vec_ix_gen',
+         'atom_vec_ix_input',
+         'vec_state',
+         'vec_state_ix_seq',
+         'vec_queue',
+         'vec_queue_ix_order'
+       )`,
+    )
+    .get();
+  return Number(row?.bytes ?? 0);
+}
+
 /** SM9, SM12: deletes up to `limit` rows strictly older than `currentGen` using `atom_vec_ix_gen`. */
 export function vecDrainOldGenSqlite(host: SqliteVecHost, currentGen: number, limit = VEC_DRAIN_LIMIT): { deleted: number; more: boolean } {
   const cap = Math.min(Math.max(1, Math.floor(limit)), VEC_DRAIN_LIMIT);

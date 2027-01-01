@@ -39,6 +39,7 @@ import {
   VEC_DRAIN_LIMIT,
   VEC_PARK_MS,
   VEC_QUIET_MS,
+  type VecConfigState,
   type VecEligibleAtom,
   type VecModelState,
   type VecQueueCounts,
@@ -115,6 +116,10 @@ export interface VecFillerOptions {
   readonly pgSlowPollJitter?: number;
   readonly baseBackoffMs?: number;
   readonly maxBackoffMs?: number;
+  /** Outage duration after which retry backoff expands from `maxBackoffMs` (60 s) to `longBackoffMs` (5 min). */
+  readonly longBackoffAfterMs?: number;
+  /** Maximum retry interval during prolonged outages when notes are waiting (default `5 min`). */
+  readonly longBackoffMs?: number;
   readonly parkMs?: number;
   readonly maxStrikes?: number;
   readonly refusalRetryMs?: number;
@@ -122,6 +127,8 @@ export interface VecFillerOptions {
   readonly probeOnStart?: boolean;
   /** Maximum age of a successful `probe_vec` check before re-probing (default `3_600_000 ms` = 1 h). */
   readonly probeMaxAgeMs?: number;
+  /** Optional hook invoked right before `checkProbeVec` (e.g. local Ollama `/api/show` remote check). */
+  readonly onBeforeProbe?: (meta: VecConfigState, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
   readonly random?: () => number;
   readonly onStatusChange?: (status: VecFillerStatus) => void;
@@ -139,7 +146,10 @@ const DEFAULT_PG_SLOW_POLL_MS = 60_000;
 const DEFAULT_PG_SLOW_POLL_JITTER = 0.15;
 const DEFAULT_BASE_BACKOFF_MS = 2_000;
 const DEFAULT_MAX_BACKOFF_MS = 60_000;
+const DEFAULT_LONG_BACKOFF_AFTER_MS = 10 * 60_000;
+const DEFAULT_LONG_BACKOFF_MS = 5 * 60_000;
 const DEFAULT_MAX_STRIKES = 3;
+const ETA_MIN_NOTES = 5;
 const DEFAULT_STATS_CACHE_MS = 5_000;
 const DEFAULT_PROBE_MAX_AGE_MS = 60 * 60 * 1_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -387,6 +397,8 @@ export class VecFiller {
   readonly pgSlowPollJitter: number;
   readonly baseBackoffMs: number;
   readonly maxBackoffMs: number;
+  readonly longBackoffAfterMs: number;
+  readonly longBackoffMs: number;
   readonly parkMs: number;
   readonly maxStrikes: number;
   readonly refusalRetryMs: number;
@@ -399,6 +411,7 @@ export class VecFiller {
   readonly #now: () => number;
   readonly #random: () => number;
   readonly #onStatusChange?: (status: VecFillerStatus) => void;
+  readonly #onBeforeProbe?: (meta: VecConfigState, signal: AbortSignal) => Promise<void>;
 
   #unsubQueued: (() => void) | null = null;
   #running = false;
@@ -427,6 +440,9 @@ export class VecFiller {
 
   #breakerStreak = 0;
   #breakerUntilMs = 0;
+  #outageStartedAtMs: number | null = null;
+  #fillCompletedNotes = 0;
+  #fillStartedAtMs: number | null = null;
 
   // Bounded strike map keyed by `${kind}:${inputHashHex}` — zero raw text retained.
   readonly #strikes = new Map<string, number>();
@@ -458,6 +474,8 @@ export class VecFiller {
     this.pgSlowPollJitter = Math.max(0, Math.min(0.5, options.pgSlowPollJitter ?? DEFAULT_PG_SLOW_POLL_JITTER));
     this.baseBackoffMs = Math.max(1, options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS);
     this.maxBackoffMs = Math.max(this.baseBackoffMs, options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS);
+    this.longBackoffAfterMs = Math.max(0, options.longBackoffAfterMs ?? DEFAULT_LONG_BACKOFF_AFTER_MS);
+    this.longBackoffMs = Math.max(this.maxBackoffMs, options.longBackoffMs ?? DEFAULT_LONG_BACKOFF_MS);
     this.parkMs = Math.max(1, options.parkMs ?? VEC_PARK_MS);
     this.maxStrikes = Math.max(1, options.maxStrikes ?? DEFAULT_MAX_STRIKES);
     this.refusalRetryMs = Math.max(0, options.refusalRetryMs ?? this.baseBackoffMs);
@@ -467,6 +485,7 @@ export class VecFiller {
     this.#now = options.now ?? Date.now;
     this.#random = options.random ?? Math.random;
     this.#onStatusChange = options.onStatusChange;
+    this.#onBeforeProbe = options.onBeforeProbe;
   }
 
   get state(): VecFillerState {
@@ -479,6 +498,73 @@ export class VecFiller {
 
   get syncState(): VecSyncState {
     return this.sync.state;
+  }
+
+  get activeGen(): number | null {
+    return this.#activeGen;
+  }
+
+  get lastProbeAtMs(): number | null {
+    return this.#lastProbeAtMs;
+  }
+
+  get probeCheckedForGen(): number | null {
+    return this.#probeCheckedForGen;
+  }
+
+  get breakerUntilMs(): number {
+    return this.#breakerUntilMs;
+  }
+
+  get lastError(): { readonly kind: NonNullable<VecFillerStatus["lastErrorKind"]>; readonly status: number | null } | null {
+    return this.#lastErrorKind === null ? null : { kind: this.#lastErrorKind, status: this.#lastErrorStatus };
+  }
+
+  /** Measured rolling ETA in seconds once `>= 5` notes have been embedded in the current fill; else `null`. */
+  etaSeconds(pending: number | null, nowMs = this.#now()): number | null {
+    if (pending === null || pending <= 0) return null;
+    if (this.#fillStartedAtMs === null || this.#fillCompletedNotes < ETA_MIN_NOTES) return null;
+    const elapsedSec = (nowMs - this.#fillStartedAtMs) / 1_000;
+    if (elapsedSec <= 0) return null;
+    const notesPerSec = this.#fillCompletedNotes / elapsedSec;
+    if (!Number.isFinite(notesPerSec) || notesPerSec <= 0) return null;
+    return Math.ceil(pending / notesPerSec);
+  }
+
+  /** Immediately clears outage backoff and wakes the filler (used by admin "Check again"). */
+  retryNow(): void {
+    if (this.#closed || this.#ramExceeded) return;
+    this.#breakerUntilMs = 0;
+    this.#lastErrorKind = null;
+    this.#lastErrorStatus = null;
+    if (this.#running) this.wake();
+  }
+
+  /** Records a successful interactive `probe_vec` check so filler and questions share one probe. */
+  noteExternalProbeOk(gen: number, nowMs = this.#now()): void {
+    if (this.#closed || this.#ramExceeded) return;
+    this.#probeCheckedForGen = gen;
+    this.#lastProbeAtMs = nowMs;
+    this.#breakerStreak = 0;
+    this.#breakerUntilMs = 0;
+    this.#outageStartedAtMs = null;
+    this.#lastErrorKind = null;
+    this.#lastErrorStatus = null;
+    if (this.#state === "unavailable" && this.#running) {
+      this.wake();
+    }
+  }
+
+  /** Records an unreachable/server error seen by an interactive question probe or request. */
+  noteExternalProbeUnavailable(err: EmbedderError, nowMs = this.#now()): void {
+    if (this.#closed || this.#ramExceeded) return;
+    this.#tripBreaker(err, nowMs);
+  }
+
+  /** Latches `model_changed` across both filler and interactive questions without bumping `vec_gen`. */
+  noteExternalModelChanged(gen: number, reason: "dim_mismatch" | "probe_mismatch"): void {
+    if (this.#closed) return;
+    this.#enterModelChanged(gen, reason);
   }
 
   /** Subscribes to `kernel.onVecQueued()` (fires only when meaning is on) and performs one startup check. */
@@ -533,6 +619,9 @@ export class VecFiller {
     this.#lastErrorStatus = null;
     this.#breakerStreak = 0;
     this.#breakerUntilMs = 0;
+    this.#outageStartedAtMs = null;
+    this.#fillCompletedNotes = 0;
+    this.#fillStartedAtMs = null;
     this.#modelChangedGen = null;
     this.#probeCheckedForGen = null;
     this.#lastProbeAtMs = null;
@@ -728,13 +817,34 @@ export class VecFiller {
     this.#lastErrorStatus = err.status ?? null;
     // Always re-probe after an outage before embedding again (catches silently updated models).
     this.#probeCheckedForGen = null;
-    const exp = Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** Math.min(this.#breakerStreak, 6));
+    this.#outageStartedAtMs ??= now;
+    const capMs =
+      now - this.#outageStartedAtMs >= this.longBackoffAfterMs ? this.longBackoffMs : this.maxBackoffMs;
+    const exp = Math.min(capMs, this.baseBackoffMs * 2 ** Math.min(this.#breakerStreak, 10));
     this.#breakerStreak++;
     const waitMs = err.retryAfterMs !== undefined ? Math.max(exp, err.retryAfterMs) : exp;
-    const cappedWait = Math.min(this.maxBackoffMs, waitMs);
+    const cappedWait = Math.min(capMs, waitMs);
     this.#breakerUntilMs = Math.max(this.#breakerUntilMs, now + cappedWait);
     this.#setState("unavailable");
     return cappedWait;
+  }
+
+  /**
+   * During an outage: with nothing waiting (`fillAfter === null` and no non-parked queue row),
+   * schedule NO timer at all so an idle instance never wakes every minute for days. The next save
+   * or question wakes it immediately.
+   */
+  async #scheduleOutageWake(now: number, gen: number, hasFillCursor: boolean, retryAtMs: number): Promise<void> {
+    let hasWaitingWork = hasFillCursor;
+    if (!hasWaitingWork) {
+      hasWaitingWork = (await this.kernel.vecNextWakeAt(now, 0)) !== null;
+    }
+    if (this.#closed || !this.#running || this.#ramExceeded) return;
+    if (hasWaitingWork) {
+      this.#scheduleNextIdle(now, gen, retryAtMs);
+    } else {
+      this.#scheduleNextIdle(now, gen, null);
+    }
   }
 
   #enterModelChanged(gen: number, reason: "dim_mismatch" | "probe_mismatch"): void {
@@ -815,6 +925,9 @@ export class VecFiller {
       this.#lastFillSyncAtMs = -Infinity;
       this.#breakerStreak = 0;
       this.#breakerUntilMs = 0;
+      this.#outageStartedAtMs = null;
+      this.#fillCompletedNotes = 0;
+      this.#fillStartedAtMs = null;
       this.#retryVecs.clear();
       if (this.#modelChangedGen !== null && this.#modelChangedGen !== meta.gen) {
         this.#modelChangedGen = null;
@@ -857,7 +970,7 @@ export class VecFiller {
 
     const now = this.#now();
     if (now < this.#breakerUntilMs) {
-      this.#scheduleNextIdle(now, meta.gen, this.#breakerUntilMs);
+      await this.#scheduleOutageWake(now, meta.gen, meta.fillAfter !== null, this.#breakerUntilMs);
       return "stop";
     }
 
@@ -872,6 +985,10 @@ export class VecFiller {
     // Probe at start, after outage breaker reset, and when older than `probeMaxAgeMs` (~1 h).
     const probeStale = this.#lastProbeAtMs === null || this.#now() - this.#lastProbeAtMs >= this.probeMaxAgeMs;
     if (this.probeOnStart && (this.#probeCheckedForGen !== meta.gen || probeStale)) {
+      if (this.#onBeforeProbe !== undefined) {
+        await this.#onBeforeProbe(meta, signal);
+        if (signal.aborted || this.#closed || this.#ramExceeded) return "stop";
+      }
       const probe = await checkProbeVec(baseEndpoint, meta.model, {
         timeoutMs: this.embedTimeoutMs,
         signal,
@@ -883,11 +1000,16 @@ export class VecFiller {
       }
       if (probe.status === "unreachable") {
         const waitMs = this.#tripBreaker(probe.error, this.#now());
-        this.#scheduleNextIdle(this.#now(), meta.gen, this.#now() + waitMs);
+        await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#now() + waitMs);
         return "stop";
       }
       this.#probeCheckedForGen = meta.gen;
       this.#lastProbeAtMs = this.#now();
+      this.#breakerStreak = 0;
+      this.#breakerUntilMs = 0;
+      this.#outageStartedAtMs = null;
+      this.#lastErrorKind = null;
+      this.#lastErrorStatus = null;
     }
 
     // Drain any old-generation rows (bounded <= 2,000 rows/tx).
@@ -971,7 +1093,7 @@ export class VecFiller {
         return "stop";
       }
       if (outcome === "breaker") {
-        this.#scheduleNextIdle(this.#now(), meta.gen, this.#breakerUntilMs);
+        await this.#scheduleOutageWake(this.#now(), meta.gen, meta.fillAfter !== null, this.#breakerUntilMs);
         return "stop";
       }
       if (outcome === "aborted") {
@@ -1266,6 +1388,7 @@ export class VecFiller {
     // Successful embed path resets the circuit breaker and clears transient error state.
     this.#breakerStreak = 0;
     this.#breakerUntilMs = 0;
+    this.#outageStartedAtMs = null;
     this.#lastErrorKind = null;
     this.#lastErrorStatus = null;
 
@@ -1283,6 +1406,8 @@ export class VecFiller {
       // "stale_token" or "ineligible": discard cleanly with 0 strikes.
       return "ok";
     }
+    this.#fillStartedAtMs ??= this.#now();
+    this.#fillCompletedNotes++;
     this.#cachedCountsAt = -Infinity;
     return "ok";
   }

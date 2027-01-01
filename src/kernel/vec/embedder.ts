@@ -314,3 +314,69 @@ export async function embedOnce(
   // SM11: `leavesMachine` follows the class of the address that actually connected.
   return { ...parsed, leavesMachine: res.target.leavesMachine };
 }
+
+/** Maximum decoded bytes accepted from local Ollama `/api/show` (64 KiB). */
+const OLLAMA_SHOW_MAX_BYTES = 64 * 1024;
+
+/**
+ * SM11: queries local Ollama `POST /api/show` (literal loopback by default, no DNS, no proxy,
+ * no redirects, 64 KiB cap) to confirm whether a model runs locally or forwards to a remote host.
+ * Fails closed (`remote: true`) if `remote_host` or `remote_model` is present, non-empty, or non-string.
+ */
+export async function checkOllamaModelLocal(options: {
+  readonly url?: string;
+  readonly model: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}): Promise<{ readonly ok: true; readonly remote: boolean } | { readonly ok: false; readonly error: EmbedderError }> {
+  if (options.signal?.aborted) return { ok: false, error: { kind: "aborted" } };
+  const baseUrl = (options.url ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
+  const endpoint: EmbedderEndpoint = {
+    protocol: "ollama",
+    url: baseUrl,
+    model: options.model,
+    allowPrivateHttp: false,
+    allowRemoteHttps: false,
+  };
+  const deadlineAt = Date.now() + (options.timeoutMs ?? ASK_TIMEOUT_MS);
+  const resolved = await resolveTargets(endpoint, deadlineAt, options.signal);
+  if (!resolved.ok) return resolved;
+  const targets = resolved.targets.map(t => ({ ...t, path: "/api/show" }));
+
+  const payload = JSON.stringify({ model: options.model });
+  const headers: Record<string, string> = {
+    Host: targets[0]!.hostHeader,
+    "Content-Type": "application/json",
+    "Content-Length": String(Buffer.byteLength(payload, "utf8")),
+    "Accept-Encoding": "identity",
+    Connection: "close",
+  };
+  const res = await sendHttpWithFallback(targets, headers, payload, OLLAMA_SHOW_MAX_BYTES, deadlineAt, options.signal);
+  if (!res.ok) return res;
+  const contentType = typeof res.headers["content-type"] === "string" ? res.headers["content-type"] : undefined;
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, error: { kind: "http_status", status: res.status } };
+  }
+  if (!isJsonContentType(contentType)) {
+    return { ok: false, error: { kind: "bad_content_type", status: res.status } };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.body);
+  } catch {
+    return { ok: false, error: { kind: "invalid_response", status: res.status } };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, error: { kind: "invalid_response", status: res.status } };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const hasRemoteHost =
+    obj.remote_host !== undefined &&
+    obj.remote_host !== null &&
+    (typeof obj.remote_host !== "string" || obj.remote_host.trim().length > 0);
+  const hasRemoteModel =
+    obj.remote_model !== undefined &&
+    obj.remote_model !== null &&
+    (typeof obj.remote_model !== "string" || obj.remote_model.trim().length > 0);
+  return { ok: true, remote: hasRemoteHost || hasRemoteModel };
+}

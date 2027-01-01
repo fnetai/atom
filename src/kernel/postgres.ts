@@ -128,6 +128,7 @@ import {
   vecNextWakeAtPg,
   vecPruneFloorPg,
   vecQueueCountsPg,
+  vecDiskBytesPg,
   vecReadAtomRowsPg,
   vecReadEligiblePg,
   vecReadSlicePg,
@@ -2014,6 +2015,10 @@ export class PostgresKernel implements Kernel {
 
   vecQueueCounts(nowMs: number): Promise<VecQueueCounts> {
     return this.#readOp(undefined, pg => vecQueueCountsPg(pg, nowMs));
+  }
+
+  vecDiskBytes(): Promise<number> {
+    return this.#readOp(undefined, pg => vecDiskBytesPg(pg));
   }
 
   /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) rows with `gen < currentGen` using `atom_vec_ix_gen`. */

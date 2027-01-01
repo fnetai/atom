@@ -502,6 +502,18 @@ export async function vecQueueCountsPg(
   return { pending: Number(row?.pending ?? 0), parked: Number(row?.parked ?? 0) };
 }
 
+/** Exact allocated bytes for Format 19 vector tables and indexes from PostgreSQL. */
+export async function vecDiskBytesPg(pg: TransactionSQL): Promise<number> {
+  const [row] = await pg<{ bytes: string | number }[]>`
+    SELECT (
+      COALESCE(pg_total_relation_size('atom_vec'), 0) +
+      COALESCE(pg_total_relation_size('vec_state'), 0) +
+      COALESCE(pg_total_relation_size('vec_queue'), 0)
+    )::text AS bytes
+  `;
+  return Number(row?.bytes ?? 0);
+}
+
 /** SM9, SM12: deletes up to `limit` rows strictly older than `currentGen` using `atom_vec_ix_gen`. */
 export async function vecDrainOldGenPg(
   pg: TransactionSQL,

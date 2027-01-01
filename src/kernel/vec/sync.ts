@@ -31,6 +31,8 @@ export interface VecSyncOptions {
   readonly kernel: Kernel;
   readonly maxBytes?: number | null;
   readonly scan?: VecScanFn;
+  /** Optional lazy scanner resolver invoked on first `VectorIndex` creation (never while off). */
+  readonly resolveScan?: () => VecScanFn;
   readonly sliceLimit?: number;
   readonly catchUpLimit?: number;
   readonly maxMissingRowsRetries?: number;
@@ -51,6 +53,7 @@ export interface VecSyncStatus {
   readonly liveSlots: number;
   readonly byteSize: number;
   readonly maxBytes: number | null;
+  readonly oomWantedBytes: number | null;
   readonly retryAtMs: number | null;
 }
 
@@ -63,7 +66,9 @@ const defaultYield = (): Promise<void> => new Promise(resolve => setImmediate(re
 export class VecSync {
   readonly kernel: Kernel;
   readonly maxBytes: number | null;
-  readonly scan: VecScanFn;
+  scan: VecScanFn;
+  readonly #resolveScan?: () => VecScanFn;
+  #scanResolved = false;
   readonly sliceLimit: number;
   readonly catchUpLimit: number;
   readonly maxMissingRowsRetries: number;
@@ -88,6 +93,8 @@ export class VecSync {
     this.kernel = options.kernel;
     this.maxBytes = options.maxBytes === undefined ? computeRamCapBytes() : options.maxBytes;
     this.scan = options.scan ?? vecScanTs;
+    this.#resolveScan = options.resolveScan;
+    this.#scanResolved = options.resolveScan === undefined;
     const defaultSlice = options.kernel.storeKind === "postgres" ? VEC_PG_SLICE_LIMIT : VEC_SQLITE_SLICE_LIMIT;
     this.sliceLimit = Math.max(1, Math.min(options.sliceLimit ?? defaultSlice, defaultSlice));
     this.catchUpLimit = Math.max(1, options.catchUpLimit ?? DEFAULT_CATCHUP_LIMIT);
@@ -127,6 +134,7 @@ export class VecSync {
       liveSlots: s?.liveSlots ?? 0,
       byteSize: s?.byteSize ?? 0,
       maxBytes: this.maxBytes,
+      oomWantedBytes: s?.oomWantedBytes ?? null,
       retryAtMs: this.#retryAtMs,
     };
   }
@@ -361,6 +369,10 @@ export class VecSync {
 
   async #reload(meta: VecConfigState, startEpoch: number): Promise<"ok" | "oom" | "off" | "gen_changed" | "error"> {
     if (meta.model === null) return "off";
+    if (!this.#scanResolved && this.#resolveScan !== undefined) {
+      this.scan = this.#resolveScan();
+      this.#scanResolved = true;
+    }
     const dim = meta.model.dim;
     const gen = meta.gen;
     const startSeq = meta.seq;

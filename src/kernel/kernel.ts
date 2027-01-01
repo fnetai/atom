@@ -87,6 +87,7 @@ import type {
 import {
   vecAdvanceBackfillSqlite,
   vecClaimQueueSqlite,
+  vecDiskBytesSqlite,
   vecDrainOldGenSqlite,
   vecDropSubtreeSqlite,
   vecEnqueueManySqlite,
@@ -654,6 +655,8 @@ export interface Kernel extends ReadTx, WriteTx {
   vecNextWakeAt(nowMs: number, quietMs?: number): Promise<number | null>;
   /** SM8b (Format 19): pending and parked `vec_queue` counts (called rate-limited when Settings looks). */
   vecQueueCounts(nowMs: number): Promise<VecQueueCounts>;
+  /** Format 19: total allocated disk bytes for vector tables and indexes (called rate-limited by Settings while on). */
+  vecDiskBytes(): Promise<number>;
   /** SM8b, DI14 (Format 19): fires post-commit only when rows were actually put into `vec_queue` (never fires while meaning is off). */
   onVecQueued(listener: () => void): () => void;
   /** SM9, SM12 (Format 19): deletes up to `limit` (<= 2,000) `atom_vec` rows strictly older than `currentGen` (`gen < currentGen`). */
@@ -1791,6 +1794,10 @@ export class SqliteKernel implements Kernel {
   vecReadEligible(atomIds: readonly Id[]): Promise<VecEligibleResult> {
     const clean = atomIds.map(id => text(id, "atom_id"));
     return this.#readOp(undefined, () => vecReadEligibleSqlite(this.#vecHost(), clean));
+  }
+
+  vecDiskBytes(): Promise<number> {
+    return this.#readOp(undefined, () => vecDiskBytesSqlite(this.#vecHost()));
   }
 
   vecNextWakeAt(nowMs: number, quietMs?: number): Promise<number | null> {
