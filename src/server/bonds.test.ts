@@ -533,11 +533,19 @@ async function runGr10Sm16Suite(storeUrl: string) {
     const absNote = await rig.makeMd(rig.alice, folder.id, "AbsRef.md", "Body.", { supersedes: "/Heating/Pump draft renamed.md" });
     expect(await rig.kernel.edgesFrom([absNote.id], "supersedes")).toEqual([]);
 
-    // Copy carries over `supersedes` and `quote`, omitting unreadable external `quote` without pending.
+    // Copy carries over readable `supersedes` and `quote`, and drops unreadable external `quote` without pending.
     const quoteTarget = await rig.makeMd(rig.alice, folder.id, "Copy Target.md", "Copy target.");
-    const copySrc = await rig.makeMd(rig.alice, folder.id, "Copy Src.md", 'Mentions "Copy Target".', {
-      supersedes: "[[Copy Target]]",
-    });
+    const extSecret = await rig.makeMd(rig.alice, folder.id, "ExtSecretNote.md", "Alice-only target.");
+    const sharedCopyFolder = await rig.makeFolder(rig.alice, rig.aliceDir, "SharedCopy");
+    await rig.grantUser(sharedCopyFolder.id, rig.aliceId, rig.editorRole);
+    await rig.grantUser(sharedCopyFolder.id, rig.bobId, rig.editorRole);
+    const copySrc = await rig.makeMd(
+      rig.alice,
+      sharedCopyFolder.id,
+      "Copy Src.md",
+      'Mentions "Copy Target" and "ExtSecretNote".',
+      { supersedes: "[[Copy Target]]" },
+    );
     const copiedRes = await rig.ask("POST", `/api/v1/atoms/${copySrc.id}/copy`, {
       session: rig.alice,
       body: { parent_id: folder.id, name: "Copy Dst.md" },
@@ -546,8 +554,20 @@ async function runGr10Sm16Suite(storeUrl: string) {
     const copiedEdges = await rig.kernel.edgesFrom([copiedRes.body.id]);
     expect(copiedEdges.some(e => e.kind === "supersedes" && e.to_id === quoteTarget.id)).toBe(true);
     expect(copiedEdges.some(e => e.kind === "quote" && e.to_id === quoteTarget.id)).toBe(true);
+    expect(copiedEdges.some(e => e.kind === "quote" && e.to_id === extSecret.id)).toBe(true);
 
-    // Non-Markdown atom ignores `doc.fields.supersedes` (Security MUST #1).
+    // Bob can read `copySrc` but cannot read `extSecret` or `quoteTarget`: Bob's copy omits the unreadable
+    // `quote` edge without writing a pending row for `"extsecretnote"`.
+    const bobCopyRes = await rig.ask("POST", `/api/v1/atoms/${copySrc.id}/copy`, {
+      session: rig.bob,
+      body: { parent_id: rig.bobDir, name: "Bob Copy.md" },
+    });
+    expect(bobCopyRes.status).toBe(201);
+    const bobCopiedEdges = await rig.kernel.edgesFrom([bobCopyRes.body.id]);
+    expect(bobCopiedEdges.some(e => e.kind === "quote" && e.to_id === extSecret.id)).toBe(false);
+    expect((await rig.kernel.pendingLinksFrom([bobCopyRes.body.id])).map(p => p.key)).not.toContain("extsecretnote");
+
+    // Non-Markdown atoms ignore `doc.fields.supersedes` (both folder and text file with non-null `text`).
     const nonMd = await rig.ask("POST", "/api/v1/atoms", {
       session: rig.alice,
       body: {
@@ -559,12 +579,43 @@ async function runGr10Sm16Suite(storeUrl: string) {
     expect(await rig.kernel.edgesFrom([nonMd.body.id], "supersedes")).toEqual([]);
     expect(await rig.kernel.pendingLinksFrom([nonMd.body.id])).toEqual([]);
 
-    // Daily round resolves a pending `supersedes` target under live author rights.
-    const dailyPend = await rig.makeMd(rig.alice, folder.id, "Daily Pend.md", "Body.", { supersedes: "Daily Target" });
-    expect((await rig.kernel.pendingLinksFrom([dailyPend.id])).map(p => p.key)).toContain("daily target");
-    const dailyTarget = await rig.makeMd(rig.alice, folder.id, "Daily Target.md", "Now exists.");
-    await rig.waitWakes();
-    await runLinkDailySlice(rig.kernel, { clearFailedKeys() {}, kick() {} });
+    const rootId = (await rig.kernel.byUrn("user/root"))!.id;
+    const textNonMd = await rig.kernel.create(
+      {
+        parent_id: folder.id,
+        doc: {
+          name: "PlainWithField.txt",
+          type: "atom.file.text",
+          text: "Plain body with stored supersedes field.",
+          fields: { supersedes: "[[Copy Target]]" },
+        },
+      },
+      rootId,
+    );
+    await rig.ask("PATCH", `/api/v1/atoms/${textNonMd.id}`, {
+      session: rig.alice,
+      body: {
+        revision: textNonMd.revision,
+        doc: { ...textNonMd.doc, text: "Updated plain body." },
+      },
+    });
+    expect(await rig.kernel.edgesFrom([textNonMd.id], "supersedes")).toEqual([]);
+    expect(await rig.kernel.pendingLinksFrom([textNonMd.id])).toEqual([]);
+
+    // Daily round resolves a pending path `supersedes` target under live author rights (not woken by `wake.ts`).
+    const dailySub = await rig.makeFolder(rig.alice, folder.id, "DailySub");
+    const dailyPend = await rig.makeMd(rig.alice, folder.id, "Daily Pend.md", "Body.", {
+      supersedes: "DailySub/Daily Target",
+    });
+    expect((await rig.kernel.pendingLinksFrom([dailyPend.id])).map(p => p.key)).toContain("dailysub/daily target");
+    const dailyTarget = await rig.makeMd(rig.alice, dailySub.id, "Daily Target.md", "Now exists.");
+    expect((await rig.kernel.pendingLinksFrom([dailyPend.id])).map(p => p.key)).toContain("dailysub/daily target");
+    const dailyRes = await runLinkDailySlice(
+      rig.kernel,
+      { clearFailedKeys() {}, kick() {} },
+      { now: () => Date.now() + 86_400_000, intervalMs: 0 },
+    );
+    expect(dailyRes.resolved).toBeGreaterThan(0);
     expect((await rig.kernel.edgesFrom([dailyPend.id], "supersedes")).some(e => e.to_id === dailyTarget.id)).toBe(true);
 
     // Bin delete keeps `bin_link` strictly `'link'`-only; restoring source Markdown note re-enqueues `supersedes` wake.
@@ -638,6 +689,126 @@ async function runGr10Sm16Suite(storeUrl: string) {
   }
 }
 
+async function runContinuation70Suite(store: string): Promise<void> {
+  const rig = await openRig(store);
+  try {
+    const shared = await rig.makeFolder(rig.admin, rig.bobDir, "Shared70");
+    const secret = await rig.makeFolder(rig.admin, rig.aliceDir, "Secret70");
+    const target = await rig.makeMd(rig.bob, shared.id, "Popular Old.md", "Unique populartok body.", {
+      tags: ["pop70"],
+    });
+    const rootUser = (await rig.kernel.byUrn("user/root"))!.id;
+    // Create 71 notes in `secret`, sort by ID, then move the lexicographically LAST one to `shared`
+    // so all 70 hidden IDs sort strictly before `visNew.id` (deterministic overflow past FAST_PER_TARGET=64).
+    const pool: Atom[] = [];
+    for (let i = 0; i < 71; i++) {
+      pool.push(
+        await rig.kernel.create(
+          {
+            parent_id: secret.id,
+            doc: { name: `Pop${i}.md`, type: "atom.file.markdown", text: `Unique populartok note ${i}.` },
+          },
+          rootUser,
+        ),
+      );
+    }
+    pool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const visNew = pool.pop()!;
+    const moved = await rig.ask("POST", `/api/v1/atoms/${visNew.id}/move`, {
+      session: rig.admin,
+      body: { parent_id: shared.id },
+    });
+    expect(moved.status).toBe(200);
+    await rig.kernel.applyBulkEdgeOps({
+      insertEdges: [
+        ...pool.map((h, i) => ({
+          from_id: h.id,
+          kind: "supersedes" as const,
+          anchor_key: `h${i}`,
+          to_id: target.id,
+        })),
+        { from_id: visNew.id, kind: "supersedes" as const, anchor_key: "popular old", to_id: target.id },
+      ],
+    });
+
+    const sRes = await rig.ask("POST", "/api/v1/search", { session: rig.bob, body: { q: "populartok" } });
+    expect(sRes.status).toBe(200);
+    expect(sRes.body.atoms.find((a: any) => a.id === target.id)?.superseded).toBe(true);
+    const qRes = await rig.ask("POST", "/api/v1/query", { session: rig.bob, body: { query: "populartok" } });
+    const oldP = qRes.body.passages.find((p: any) => p.id === target.id);
+    expect(oldP.superseded).toBe(true);
+    expect(oldP.superseded_by.id).toBe(visNew.id);
+  } finally {
+    await rig.close();
+  }
+}
+
+async function runZeroOracleSuite(store: string): Promise<void> {
+  const rig = await openRig(store);
+  try {
+    const shared = await rig.makeFolder(rig.admin, rig.aliceDir, "Shared");
+    await rig.grantUser(shared.id, rig.bobId, rig.editorRole);
+    const secret = await rig.makeFolder(rig.admin, rig.aliceDir, "SecretOnly");
+
+    const oldNote = await rig.makeMd(
+      rig.bob,
+      shared.id,
+      "Oracle Target.md",
+      "Unique phrase quxoracle for baseline equality.",
+      { tags: ["oracletag"] },
+    );
+    const bobTok = await rig.makeToken(rig.bob, ["atom.get", "atom.list"]);
+    const bobSid = await rig.mcpInit(bobTok);
+
+    const snapshotAll = async () => {
+      const s = await rig.ask("POST", "/api/v1/search", { session: rig.bob, body: { q: "quxoracle" } });
+      const q = await rig.ask("POST", "/api/v1/query", { session: rig.bob, body: { query: "quxoracle" } });
+      const t = await rig.ask("GET", "/api/v1/tags/notes?tag=oracletag", { session: rig.bob });
+      const mq = await rig.mcpCall(bobTok, bobSid, "query", { query: "quxoracle" });
+      const ms = await rig.mcpCall(bobTok, bobSid, "atom_search", { q: "quxoracle" });
+      const bl = await rig.ask("GET", `/api/v1/atoms/${oldNote.id}/backlinks?kind=supersedes`, { session: rig.bob });
+      expect(s.status).toBe(200);
+      expect(q.status).toBe(200);
+      expect(t.status).toBe(200);
+      expect(bl.status).toBe(200);
+      return {
+        search: canonicalJson(s.body),
+        query: canonicalJson(q.body),
+        tags: canonicalJson(t.body),
+        mcpQuery: canonicalJson(mq.result),
+        mcpSearch: canonicalJson(ms.result),
+        backlinks: canonicalJson(bl.body),
+      };
+    };
+
+    const before = await snapshotAll();
+
+    // Admin adds a hidden newer note inside `secret` (unreadable to bob) superseding `oldNote`.
+    const hiddenNew = await rig.makeMd(
+      rig.admin,
+      secret.id,
+      "Hidden Replacement.md",
+      "Unique phrase quxoracle hidden replacement.",
+      { tags: ["oracletag"], supersedes: "[[Oracle Target]]" },
+    );
+    // Confirm admin DOES see the bond so the test is not vacuous.
+    const adminBack = await rig.ask("GET", `/api/v1/atoms/${oldNote.id}/backlinks?kind=supersedes`, {
+      session: rig.admin,
+    });
+    expect(adminBack.body.backlinks.map((b: any) => b.id)).toEqual([hiddenNew.id]);
+
+    const after = await snapshotAll();
+    expect(after.search).toBe(before.search);
+    expect(after.query).toBe(before.query);
+    expect(after.tags).toBe(before.tags);
+    expect(after.mcpQuery).toBe(before.mcpQuery);
+    expect(after.mcpSearch).toBe(before.mcpSearch);
+    expect(after.backlinks).toBe(before.backlinks);
+  } finally {
+    await rig.close();
+  }
+}
+
 describe("GR9, GR10, SM16: quoted titles, supersedes, zero-oracle, and PG parity", () => {
   test("SQLite GR9 quoted titles (write, no pending, sweep, rename, delete, backlinks, beyond)", async () => {
     await runGr9QuotesSuite(newSqlite());
@@ -648,129 +819,19 @@ describe("GR9, GR10, SM16: quoted titles, supersedes, zero-oracle, and PG parity
   }, 30_000);
 
   test("continuation paging: 70 hidden incoming supersedes edges do not starve 1 visible superseder", async () => {
-    const rig = await openRig(newSqlite());
-    try {
-      const shared = await rig.makeFolder(rig.admin, rig.bobDir, "Shared70");
-      const secret = await rig.makeFolder(rig.admin, rig.aliceDir, "Secret70");
-      const target = await rig.makeMd(rig.bob, shared.id, "Popular Old.md", "Unique populartok body.", {
-        tags: ["pop70"],
-      });
-      const rootUser = (await rig.kernel.byUrn("user/root"))!.id;
-      // Create 71 notes in `secret`, sort by ID, then move the lexicographically LAST one to `shared`
-      // so all 70 hidden IDs sort strictly before `visNew.id` (deterministic overflow past FAST_PER_TARGET=64).
-      const pool: Atom[] = [];
-      for (let i = 0; i < 71; i++) {
-        pool.push(
-          await rig.kernel.create(
-            {
-              parent_id: secret.id,
-              doc: { name: `Pop${i}.md`, type: "atom.file.markdown", text: `Unique populartok note ${i}.` },
-            },
-            rootUser,
-          ),
-        );
-      }
-      pool.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-      const visNew = pool.pop()!;
-      const moved = await rig.ask("POST", `/api/v1/atoms/${visNew.id}/move`, {
-        session: rig.admin,
-        body: { parent_id: shared.id },
-      });
-      expect(moved.status).toBe(200);
-      await rig.kernel.applyBulkEdgeOps({
-        insertEdges: [
-          ...pool.map((h, i) => ({
-            from_id: h.id,
-            kind: "supersedes" as const,
-            anchor_key: `h${i}`,
-            to_id: target.id,
-          })),
-          { from_id: visNew.id, kind: "supersedes" as const, anchor_key: "popular old", to_id: target.id },
-        ],
-      });
-
-      const sRes = await rig.ask("POST", "/api/v1/search", { session: rig.bob, body: { q: "populartok" } });
-      expect(sRes.status).toBe(200);
-      expect(sRes.body.atoms.find((a: any) => a.id === target.id)?.superseded).toBe(true);
-      const qRes = await rig.ask("POST", "/api/v1/query", { session: rig.bob, body: { query: "populartok" } });
-      const oldP = qRes.body.passages.find((p: any) => p.id === target.id);
-      expect(oldP.superseded).toBe(true);
-      expect(oldP.superseded_by.id).toBe(visNew.id);
-    } finally {
-      await rig.close();
-    }
+    await runContinuation70Suite(newSqlite());
   }, 30_000);
 
   test("zero-oracle: hidden newer note produces byte-for-byte identical JSON on /search, /query, /tags/notes, and MCP", async () => {
-    const rig = await openRig(newSqlite());
-    try {
-      const shared = await rig.makeFolder(rig.admin, rig.aliceDir, "Shared");
-      await rig.grantUser(shared.id, rig.bobId, rig.editorRole);
-      const secret = await rig.makeFolder(rig.admin, rig.aliceDir, "SecretOnly");
-
-      const oldNote = await rig.makeMd(
-        rig.bob,
-        shared.id,
-        "Oracle Target.md",
-        "Unique phrase quxoracle for baseline equality.",
-        { tags: ["oracletag"] },
-      );
-      const bobTok = await rig.makeToken(rig.bob, ["atom.get", "atom.list"]);
-      const bobSid = await rig.mcpInit(bobTok);
-
-      const snapshotAll = async () => {
-        const s = await rig.ask("POST", "/api/v1/search", { session: rig.bob, body: { q: "quxoracle" } });
-        const q = await rig.ask("POST", "/api/v1/query", { session: rig.bob, body: { query: "quxoracle" } });
-        const t = await rig.ask("GET", "/api/v1/tags/notes?tag=oracletag", { session: rig.bob });
-        const mq = await rig.mcpCall(bobTok, bobSid, "query", { query: "quxoracle" });
-        const ms = await rig.mcpCall(bobTok, bobSid, "atom_search", { q: "quxoracle" });
-        const bl = await rig.ask("GET", `/api/v1/atoms/${oldNote.id}/backlinks?kind=supersedes`, { session: rig.bob });
-        expect(s.status).toBe(200);
-        expect(q.status).toBe(200);
-        expect(t.status).toBe(200);
-        expect(bl.status).toBe(200);
-        return {
-          search: canonicalJson(s.body),
-          query: canonicalJson(q.body),
-          tags: canonicalJson(t.body),
-          mcpQuery: canonicalJson(mq.result),
-          mcpSearch: canonicalJson(ms.result),
-          backlinks: canonicalJson(bl.body),
-        };
-      };
-
-      const before = await snapshotAll();
-
-      // Admin adds a hidden newer note inside `secret` (unreadable to bob) superseding `oldNote`.
-      const hiddenNew = await rig.makeMd(
-        rig.admin,
-        secret.id,
-        "Hidden Replacement.md",
-        "Unique phrase quxoracle hidden replacement.",
-        { tags: ["oracletag"], supersedes: "[[Oracle Target]]" },
-      );
-      // Confirm admin DOES see the bond so the test is not vacuous.
-      const adminBack = await rig.ask("GET", `/api/v1/atoms/${oldNote.id}/backlinks?kind=supersedes`, {
-        session: rig.admin,
-      });
-      expect(adminBack.body.backlinks.map((b: any) => b.id)).toEqual([hiddenNew.id]);
-
-      const after = await snapshotAll();
-      expect(after.search).toBe(before.search);
-      expect(after.query).toBe(before.query);
-      expect(after.tags).toBe(before.tags);
-      expect(after.mcpQuery).toBe(before.mcpQuery);
-      expect(after.mcpSearch).toBe(before.mcpSearch);
-      expect(after.backlinks).toBe(before.backlinks);
-    } finally {
-      await rig.close();
-    }
+    await runZeroOracleSuite(newSqlite());
   }, 30_000);
 
-  pgTest("PostgreSQL parity: GR9 quotes, GR10 supersedes, wake, edges-pg.ts, and SM16", async () => {
+  pgTest("PostgreSQL parity: GR9 quotes, GR10 supersedes, wake, edges-pg.ts, continuation, zero-oracle, and SM16", async () => {
     await withFreshPg(async url => {
       await runGr9QuotesSuite(url);
       await runGr10Sm16Suite(url);
+      await runContinuation70Suite(url);
+      await runZeroOracleSuite(url);
     });
-  }, 60_000);
+  }, 120_000);
 });

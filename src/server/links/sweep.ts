@@ -15,7 +15,6 @@ import { fold } from "../../kernel/fold";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { extractLinks, type ParsedLink } from "../../kernel/links";
 import { extractQuotedTitles, type ParsedQuote } from "../../kernel/quotes";
-import { isMarkdownAtomType } from "../../kernel/text";
 import {
   extractSupersedesTargets,
   SUPERSEDES_MAX_PER_ATOM,

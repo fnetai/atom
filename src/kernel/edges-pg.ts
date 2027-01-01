@@ -74,6 +74,11 @@ export async function supersedesIncomingBatchPg(
   if (hitGlobal && rows[safeTotal]!.rn <= safePerTarget) {
     truncatedTargets.add(rows[safeTotal]!.to_id);
   }
+  if (hitGlobal && cutoffRn === 1) {
+    for (const id of unique) {
+      if (!byTarget.has(id)) truncatedTargets.add(id);
+    }
+  }
   return { byTarget, truncatedTargets };
 }
 

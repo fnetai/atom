@@ -96,7 +96,9 @@ export async function syncAtomEdgesOnSave(
   const isMd = mdTypes !== null && mdTypes.has(atom.type);
   const wasMd = mdTypes !== null && opts.prevType !== null && mdTypes.has(opts.prevType);
   const needLinkSync = textChanged || (typeChanged && (isMd || wasMd));
-  const needSupSync = isMd || wasMd ? supersedesChanged : false;
+  const textAppeared = prevText === null && nextText !== null;
+  const needSupSync =
+    isMd || wasMd ? supersedesChanged || (isMd && textAppeared && nextSupersedes.length > 0) : false;
 
   const deleteEdges: { kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
   const insertEdges: { kind: EdgeKind; anchor_key: string; to_id: Id }[] = [];
