@@ -159,6 +159,16 @@
 .find-heading + .find-passage {
   margin-top: 0;
 }
+/* SM5b: single-line plain passage under "Close in meaning" (no yellow marks, no scores). */
+.find-meaning-passage {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .find-hint {
   flex: none;
   margin: 0;
