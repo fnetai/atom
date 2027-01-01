@@ -622,17 +622,6 @@ export class VecFiller {
     this.#enterNeedsConsent(gen);
   }
 
-  /** Clears `needs_consent` when `/api/show` reports local again. */
-  clearNeedsConsent(gen: number): void {
-    if (this.#closed) return;
-    if (this.#needsConsentGen === gen) {
-      this.#needsConsentGen = null;
-      if (this.#state === "needs_consent" && this.#running) {
-        this.wake();
-      }
-    }
-  }
-
   /** Subscribes to `kernel.onVecQueued()` (fires only when meaning is on) and performs one startup check. */
   start(): void {
     if (this.#closed || this.#running) return;

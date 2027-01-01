@@ -651,6 +651,38 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
             resolve();
           });
         });
+      } else if (
+        meta.model !== null &&
+        filler.state === "needs_consent" &&
+        nowMs - lastAdminRetryAtMs >= adminRecoveryCheckAfterMs
+      ) {
+        // SM11: opening Settings when stopped in `needs_consent` performs one bounded `/api/show`
+        // check on 127.0.0.1 (at most once per 30 s) — zero text and zero probe unless local again.
+        const localCfg = getConfig();
+        if (localCfg !== null && localCfg.kind === "ollama_local") {
+          const startEpoch = configEpoch;
+          lastAdminRetryAtMs = nowMs;
+          lastShowOk = null;
+          const showCtrl = new AbortController();
+          let showRes: Awaited<ReturnType<typeof checkLocalConsent>>;
+          try {
+            showRes = await checkLocalConsent(localCfg, meta, showCtrl.signal, DEFAULT_ADMIN_RECOVERY_WAIT_MS);
+          } finally {
+            showCtrl.abort();
+          }
+          if (showRes.ok && !stopped && configEpoch === startEpoch && filler.state === "needs_consent") {
+            lastQuestionFailAtMs = -Infinity;
+            filler.retryNow();
+            await new Promise<void>(resolve => {
+              const timer = setTimeout(resolve, DEFAULT_ADMIN_RECOVERY_WAIT_MS);
+              if (typeof timer.unref === "function") timer.unref();
+              filler.idle().finally(() => {
+                clearTimeout(timer);
+                resolve();
+              });
+            });
+          }
+        }
       }
       const fs = await filler.status(nowMs);
       const syncStatus = sync.status();

@@ -51,6 +51,7 @@ interface FakeOllama {
   remoteModel: string | null;
   embedCalls: string[];
   showCalls: number;
+  onBeforeShow?: () => void;
   responseErrorBody: string | null;
   responseStatus: number;
   close(): Promise<void>;
@@ -90,6 +91,7 @@ async function createFakeOllama(fixedPort = 0): Promise<FakeOllama> {
           }
           if (req.url === "/api/show") {
             state.showCalls++;
+            state.onBeforeShow?.();
             const payload: Record<string, unknown> = { details: { family: "qwen3" } };
             if (state.remoteHost !== null) payload.remote_host = state.remoteHost;
             if (state.remoteModel !== null) payload.remote_model = state.remoteModel;
@@ -863,5 +865,84 @@ describe("server vec runtime (e6: lifecycle, outage backoff, abort, status, logs
     const prevProbeAt = app.vec.filler.lastProbeAtMs;
     app.vec.filler.noteExternalProbeOk(curGen + 99, 123);
     expect(app.vec.filler.lastProbeAtMs).toBe(prevProbeAt);
+  });
+
+  test("adminStatus checks /api/show on needs_consent at most once per 30 s and resumes when local again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-vec-e6-consent-status-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const ollama = await createFakeOllama();
+    cleanups.push(() => ollama.close());
+    ollama.remoteHost = "https://ollama.com";
+    let fakeNow = Date.now();
+
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_KEY_FILE: join(dir, "atom.key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_UPDATES: "no",
+    });
+    const { log } = capturingLog();
+    const app = await start(settings, log, {
+      vec: {
+        dataDirPath: join(dir, "data"),
+        endpoint: {
+          kind: "ollama_local",
+          endpoint: {
+            protocol: "ollama",
+            url: ollama.url,
+            model: "fake-embed",
+            allowPrivateHttp: false,
+            allowRemoteHttps: false,
+          },
+        },
+        now: () => fakeNow,
+        showMaxAgeMs: 60_000,
+        outageAskCooldownMs: 0,
+        adminRecoveryCheckAfterMs: 30_000,
+        filler: { quietMs: 0, noteRestMs: 0, backfillRestMs: 0, statsCacheMs: 0 },
+      },
+    });
+    cleanups.push(() => app.stop());
+
+    const types = (await app.kernel.byUrn("types"))!;
+    await app.kernel.create({
+      parent_id: types.id,
+      doc: { name: "note", type: "atom.type", paths: [{ name: "text", type: "string", search: true }] },
+    });
+    const root = (await app.kernel.byUrn("userdirs"))!;
+    const waiting = await app.kernel.create({
+      parent_id: root.id,
+      doc: { name: "WaitingLocal", type: "note", text: "garden tulip waiting for local" },
+    });
+    const model = makeModel();
+    await app.kernel.vecSetModel(model);
+    app.vec.notifyModelChanged(model);
+    await app.vec.filler.idle();
+    expect(app.vec.filler.state).toBe("needs_consent");
+    expect(app.vec.filler.hasTimer).toBe(false);
+    expect(ollama.embedCalls.length).toBe(0);
+
+    // Still remote: calling adminStatus twice within 30 s sends exactly ONE /api/show and ZERO embeds.
+    const showsBeforeRemote = ollama.showCalls;
+    const s1 = await app.vec.adminStatus(fakeNow);
+    const s2 = await app.vec.adminStatus(fakeNow + 10_000);
+    expect(s1.state).toBe("needs_consent");
+    expect(s2.state).toBe("needs_consent");
+    expect(ollama.showCalls - showsBeforeRemote).toBe(1);
+    expect(ollama.embedCalls.length).toBe(0);
+
+    // Flip back to local and advance >= 30 s: /api/show observes 0 embeds before the local reply, then resumes to "on".
+    let embedsAtShow = -1;
+    ollama.onBeforeShow = () => {
+      embedsAtShow = ollama.embedCalls.length;
+    };
+    ollama.remoteHost = null;
+    fakeNow += 31_000;
+    const resumed = await app.vec.adminStatus(fakeNow);
+    expect(embedsAtShow).toBe(0);
+    expect(resumed.state).toBe("on");
+    expect(await app.vec.publicStatus()).toEqual({ enabled: true, disclosure: "local_ollama" });
+    const rows = (await app.kernel.vecReadAtomRows([waiting.id], (await app.kernel.vecMeta()).gen)).get(waiting.id) ?? [];
+    expect(rows.length).toBeGreaterThan(0);
   });
 });
