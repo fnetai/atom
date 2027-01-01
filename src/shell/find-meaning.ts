@@ -5,7 +5,7 @@ export type MeaningSure = "high" | "middling" | "low";
 export type MeaningFoundBy = "words" | "meaning" | "both" | "question";
 export type MeaningState = "on" | "off" | "catching_up" | "unavailable";
 
-export interface AskPassageHit {
+export interface QueryPassageHit {
   id: string;
   path: string[];
   names: string[];
@@ -17,8 +17,8 @@ export interface AskPassageHit {
   found_by: MeaningFoundBy;
 }
 
-export interface AskAnswerShape {
-  passages: AskPassageHit[];
+export interface QueryAnswerShape {
+  passages: QueryPassageHit[];
   meaning: MeaningState;
   calibrated?: boolean;
   more?: boolean;
@@ -28,7 +28,7 @@ export interface AskAnswerShape {
 export const MEANING_DEBOUNCE_MS = 500;
 export const MEANING_TIMEOUT_MS = 5_000;
 export const MEANING_MAX_ROWS = 5;
-export const ASK_LIMIT = 10;
+export const QUERY_LIMIT = 10;
 
 export const MEANING_HEADING = "Close in meaning";
 export const MEANING_WAITING_TEXT = "No atom found with these words. Looking for what is close in meaning…";
@@ -44,23 +44,23 @@ export function meaningAnnouncement(count: number): string {
 }
 
 /**
- * Filter an `ask` answer down to at most 5 unique atoms for "Close in meaning":
+ * Filter a `query` answer down to at most 5 unique atoms for "Close in meaning":
  * - Hidden (empty) when `meaning` is `"off"` or `"unavailable"`.
  * - `"on"` and `"catching_up"` keep only `high`/`middling` hits returned by meaning/both/question
  *   (never `words`-only hits, never `low` hits).
  * - Atoms already listed above by word search are excluded.
- * - At most one row per atom (first qualifying passage in `ask` order).
+ * - At most one row per atom (first qualifying passage in `query` order).
  */
 export function pickMeaningHits(
-  answer: Pick<AskAnswerShape, "meaning" | "calibrated" | "passages"> | null | undefined,
+  answer: Pick<QueryAnswerShape, "meaning" | "calibrated" | "passages"> | null | undefined,
   wordIds: ReadonlySet<string>,
   maxRows: number = MEANING_MAX_ROWS,
-): AskPassageHit[] {
+): QueryPassageHit[] {
   if (!answer || (answer.meaning !== "on" && answer.meaning !== "catching_up")) return [];
   if (answer.calibrated !== true) return [];
   if (!Array.isArray(answer.passages) || answer.passages.length === 0) return [];
   const seen = new Set<string>(wordIds);
-  const picked: AskPassageHit[] = [];
+  const picked: QueryPassageHit[] = [];
   for (const hit of answer.passages) {
     if (picked.length >= maxRows) break;
     if (!hit || typeof hit.id !== "string" || seen.has(hit.id)) continue;

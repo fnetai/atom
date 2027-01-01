@@ -1,5 +1,5 @@
 // SM1 to SM13, GR6, SR11, SR12, SR14, SR15, SR16, W11, W14, AG2, AG3, MC8:
-// `POST /api/v1/ask` and MCP `ask` shared execution.
+// `POST /api/v1/query` and MCP `ask` shared execution.
 //
 // Two-phase design (SM6):
 // 1. Embed the question (and run `VecSync` catch-up) strictly OUTSIDE any DB snapshot/lock.
@@ -8,7 +8,7 @@
 //    certainty-first combining (no blind rank fusion), and `GR6` `related` atoms (<= 3 per passage).
 
 import { AtomError, NAME_LIMIT, type Id, type JsonObject } from "../../../contract/model";
-import { ASK_PASSAGES_PER_ATOM_MAX, ASK_QUESTION_MAX_CP, extractAskWordPlan, type AskWordPassageHit } from "../../kernel/ask-words";
+import { QUERY_PASSAGES_PER_ATOM_MAX, QUERY_INPUT_MAX_CP, extractQueryWordPlan, type QueryWordPassageHit } from "../../kernel/query-words";
 import { EDGE_CAP_PER_KIND, type EdgeKind } from "../../kernel/edges";
 import { ID_NAMED_TYPES, strip, wordsOf } from "../../kernel/fold";
 import {
@@ -41,8 +41,8 @@ import { searchPrincipalOf, SearchRate, searching, validateFolderTarget } from "
 import { searchAlso } from "./predicate";
 
 /** SM2a: default and maximum passages returned by HTTP/MCP `ask`. */
-export const ASK_HTTP_LIMIT_DEFAULT = 5;
-export const ASK_HTTP_LIMIT_MAX = 10;
+export const QUERY_HTTP_LIMIT_DEFAULT = 5;
+export const QUERY_HTTP_LIMIT_MAX = 10;
 
 /** SM7: wide-road vector scan candidate cap. */
 const WIDE_MEANING_CANDIDATES = 1_000;
@@ -55,16 +55,16 @@ const ASK_SIBLINGS_INSPECT_MAX = 20;
 /** SM8a: bounded caller-scoped dirty-queue probe limit. */
 const CATCHING_UP_PROBE_LIMIT = 65;
 
-export type AskFoundBy = "words" | "meaning" | "both" | "question";
-export type AskRelatedWhy = "links to" | "linked from" | "references" | "referenced by" | "in the same folder";
+export type QueryFoundBy = "words" | "meaning" | "both" | "question";
+export type QueryRelatedWhy = "links to" | "linked from" | "references" | "referenced by" | "in the same folder";
 
-export interface AskRelatedItem {
+export interface QueryRelatedItem {
   readonly id: Id;
   readonly name: string;
-  readonly why: AskRelatedWhy;
+  readonly why: QueryRelatedWhy;
 }
 
-export interface AskPassage {
+export interface QueryPassage {
   readonly id: Id;
   readonly path: Id[];
   readonly names: string[];
@@ -75,20 +75,20 @@ export interface AskPassage {
   readonly updated_at: string;
   readonly score: number | null;
   readonly sure: SureLevel;
-  readonly found_by: AskFoundBy;
-  readonly related: AskRelatedItem[];
+  readonly found_by: QueryFoundBy;
+  readonly related: QueryRelatedItem[];
 }
 
-export interface AskOutcome {
-  readonly passages: AskPassage[];
+export interface QueryOutcome {
+  readonly passages: QueryPassage[];
   readonly meaning: VecMeaningState;
   readonly calibrated: boolean;
   readonly more: boolean;
   readonly nothing_sure: boolean;
 }
 
-export interface RunAskOptions {
-  readonly question: string;
+export interface RunQueryOptions {
+  readonly query: string;
   readonly limit?: number;
   readonly under?: Id;
   readonly type?: string;
@@ -98,7 +98,7 @@ export interface RunAskOptions {
 }
 
 const SURE_RANK: Record<SureLevel, number> = { high: 2, middling: 1, low: 0 };
-const REL_WHY_RANK: Record<AskRelatedWhy, number> = {
+const REL_WHY_RANK: Record<QueryRelatedWhy, number> = {
   "links to": 0,
   "linked from": 1,
   references: 2,
@@ -173,8 +173,8 @@ function trimWholeParagraphs(text: string, maxCp = PASSAGE_MAX_CP): string {
   return [...text].slice(0, maxCp).join("");
 }
 
-function parseAskBody(body: JsonObject): {
-  question: string;
+function parseQueryBody(body: JsonObject): {
+  query: string;
   limit: number;
   under: Id | undefined;
   type: string | undefined;
@@ -191,22 +191,22 @@ function parseAskBody(body: JsonObject): {
     !/[\u0000-\u001f\u007f]/.test(v);
 
   if (
-    !keys.every(k => k === "question" || k === "limit" || k === "under" || k === "type" || k === "updated_since") ||
-    typeof body.question !== "string" ||
+    !keys.every(k => k === "query" || k === "limit" || k === "under" || k === "type" || k === "updated_since") ||
+    typeof body.query !== "string" ||
     (body.under !== undefined && !validFolderId(body.under)) ||
     (body.type !== undefined && !validType(body.type))
   ) {
-    throw new AtomError("input.invalid", "{ question, limit?, under?, type?, updated_since? }: invalid ask parameters");
+    throw new AtomError("input.invalid", "{ query, limit?, under?, type?, updated_since? }: invalid query parameters");
   }
-  const trimmed = body.question.trim();
+  const trimmed = body.query.trim();
   const cpLen = [...trimmed].length;
-  if (cpLen === 0 || cpLen > ASK_QUESTION_MAX_CP) {
-    throw new AtomError("input.invalid", `question: 1 to ${ASK_QUESTION_MAX_CP} characters`);
+  if (cpLen === 0 || cpLen > QUERY_INPUT_MAX_CP) {
+    throw new AtomError("input.invalid", `query: 1 to ${QUERY_INPUT_MAX_CP} characters`);
   }
-  let limit = ASK_HTTP_LIMIT_DEFAULT;
+  let limit = QUERY_HTTP_LIMIT_DEFAULT;
   if (body.limit !== undefined) {
-    if (typeof body.limit !== "number" || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > ASK_HTTP_LIMIT_MAX) {
-      throw new AtomError("input.invalid", `limit: an integer from 1 to ${ASK_HTTP_LIMIT_MAX}`);
+    if (typeof body.limit !== "number" || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > QUERY_HTTP_LIMIT_MAX) {
+      throw new AtomError("input.invalid", `limit: an integer from 1 to ${QUERY_HTTP_LIMIT_MAX}`);
     }
     limit = body.limit;
   }
@@ -222,7 +222,7 @@ function parseAskBody(body: JsonObject): {
     updatedSince = parsed;
   }
   return {
-    question: trimmed,
+    query: trimmed,
     limit,
     under: body.under as Id | undefined,
     type: body.type as string | undefined,
@@ -244,8 +244,8 @@ interface CombinedCandidate {
   rankScore: number | null;
   bm25: number;
   sure: SureLevel;
-  found_by: AskFoundBy;
-  nameEqualsQuestion: boolean;
+  found_by: QueryFoundBy;
+  nameEqualsQuery: boolean;
   nameHoldsAllWords: boolean;
   allWordsInPassage: boolean;
   wordSure: SureLevel | null;
@@ -258,7 +258,7 @@ interface CombinedCandidate {
 }
 
 /** True when `atomName` (without trailing file extension, folded) stands as whole words in `questionTokens`. */
-export function nameStandsInQuestion(atomName: string, questionTokens: readonly string[]): boolean {
+export function nameStandsInQuery(atomName: string, questionTokens: readonly string[]): boolean {
   const base = atomName.replace(/\.[^./]+$/, "");
   const nameTokens = wordsOf(strip(base));
   if (nameTokens.length === 0 || nameTokens.length > questionTokens.length) return false;
@@ -314,7 +314,7 @@ async function readAskRelated(
   placeIds: ReadonlySet<Id> | undefined,
   exact: boolean,
   placeCache?: Map<Id, Place | null>,
-): Promise<AskRelatedItem[]> {
+): Promise<QueryRelatedItem[]> {
   const scope = asker.scope;
   const visCache = new Map<Id, boolean>();
   const canSeePlace = async (p: PlaceMeta): Promise<boolean> => {
@@ -365,8 +365,8 @@ async function readAskRelated(
     return ok;
   };
 
-  const candById = new Map<Id, AskRelatedWhy>();
-  const addEdge = (id: Id, why: AskRelatedWhy) => {
+  const candById = new Map<Id, QueryRelatedWhy>();
+  const addEdge = (id: Id, why: QueryRelatedWhy) => {
     if (id === targetMeta.id) return;
     const prev = candById.get(id);
     if (prev === undefined || REL_WHY_RANK[why] < REL_WHY_RANK[prev]) candById.set(id, why);
@@ -379,12 +379,12 @@ async function readAskRelated(
   const inRef = await tx.backlinkFromIdsPage(targetMeta.id, "ref", "", 100);
   for (const fid of inRef) addEdge(fid, "referenced by");
 
-  const out: AskRelatedItem[] = [];
+  const out: QueryRelatedItem[] = [];
   const seen = new Set<Id>();
 
   if (candById.size > 0) {
     const metas = await tx.atomPlacesMeta([...candById.keys()]);
-    const ordered: Array<{ meta: PlaceMeta; why: AskRelatedWhy }> = [];
+    const ordered: Array<{ meta: PlaceMeta; why: QueryRelatedWhy }> = [];
     for (const [id, why] of candById) {
       const m = metas.get(id);
       if (m) ordered.push({ meta: m, why });
@@ -438,27 +438,27 @@ async function readAskRelated(
   return out;
 }
 
-/** SM1 to SM13, GR6: executes one complete `ask` request (zero DB locks across network waits). */
-export async function runAsk(
+/** SM1 to SM14, GR6: executes one complete `query` request (zero DB locks across network waits). */
+export async function runQuery(
   kernel: Kernel,
   vec: VecRuntime | null | undefined,
   asker: Asker,
-  opts: RunAskOptions,
-): Promise<AskOutcome> {
-  const trimmed = opts.question.trim();
+  opts: RunQueryOptions,
+): Promise<QueryOutcome> {
+  const trimmed = opts.query.trim();
   const cpLen = [...trimmed].length;
-  if (cpLen === 0 || cpLen > ASK_QUESTION_MAX_CP) {
-    throw new AtomError("input.invalid", `question: 1 to ${ASK_QUESTION_MAX_CP} characters`);
+  if (cpLen === 0 || cpLen > QUERY_INPUT_MAX_CP) {
+    throw new AtomError("input.invalid", `query: 1 to ${QUERY_INPUT_MAX_CP} characters`);
   }
-  const limit = opts.limit ?? ASK_HTTP_LIMIT_DEFAULT;
-  if (!Number.isInteger(limit) || limit < 1 || limit > ASK_HTTP_LIMIT_MAX) {
-    throw new AtomError("input.invalid", `limit: an integer from 1 to ${ASK_HTTP_LIMIT_MAX}`);
+  const limit = opts.limit ?? QUERY_HTTP_LIMIT_DEFAULT;
+  if (!Number.isInteger(limit) || limit < 1 || limit > QUERY_HTTP_LIMIT_MAX) {
+    throw new AtomError("input.invalid", `limit: an integer from 1 to ${QUERY_HTTP_LIMIT_MAX}`);
   }
   if (opts.updated_since !== undefined && parseStrictIsoTimestamp(opts.updated_since) === null) {
     throw new AtomError("input.invalid", "updated_since: a valid ISO-8601 timestamp with timezone");
   }
 
-  const plan = extractAskWordPlan(trimmed);
+  const plan = extractQueryWordPlan(trimmed);
 
   // Phase 1 (outside any DB lock/snapshot): embed the question if a vector runtime exists.
   const emb =
@@ -497,7 +497,7 @@ export async function runAsk(
         }
         const place: FindPlace | undefined =
           opts.under !== undefined ? (base ? { under: opts.under, ...base } : { under: opts.under }) : base;
-        const scope = await tx.askScopeOf(asker.user, "atom.get", { also, from: own, place });
+        const scope = await tx.queryScopeOf(asker.user, "atom.get", { also, from: own, place });
         return { scope };
       })
     : { scope: null };
@@ -581,7 +581,7 @@ export async function runAsk(
     };
 
     const wordFetchLimit = Math.max(limit * 4, 20);
-    const wordRes = await tx.askWordSearchAs(asker.user, "atom.get", trimmed, {
+    const wordRes = await tx.queryWordSearchAs(asker.user, "atom.get", trimmed, {
       limit: wordFetchLimit,
       also,
       from: own,
@@ -665,7 +665,7 @@ export async function runAsk(
       activeMeaningOk && wordAtomIds.length > 0 ? await tx.vecReadAtomRows(wordAtomIds, emb.gen) : new Map<Id, VecRowRecord[]>();
 
     const candidates = new Map<string, CombinedCandidate>();
-    const addWordHit = (h: AskWordPassageHit) => {
+    const addWordHit = (h: QueryWordPassageHit) => {
       const clipped = clipPathIds(h.path, own, placeIds, exact);
       const atomVecRows = activeMeaningOk ? wordVecRows.get(h.id) : undefined;
       const hasValidLiveVec =
@@ -695,7 +695,7 @@ export async function runAsk(
         bm25: h.bm25,
         sure: h.sure,
         found_by: "words",
-        nameEqualsQuestion: h.nameEqualsQuestion,
+        nameEqualsQuery: h.nameEqualsQuery,
         nameHoldsAllWords: h.nameHoldsAllWords,
         allWordsInPassage: h.allWordsInPassage,
         wordSure: h.sure,
@@ -953,7 +953,7 @@ export async function runAsk(
               bm25: 0,
               sure: mSure,
               found_by: isQuestionMatch ? "question" : "meaning",
-              nameEqualsQuestion: false,
+              nameEqualsQuery: false,
               nameHoldsAllWords: false,
               allWordsInPassage: false,
               wordSure: null,
@@ -969,7 +969,7 @@ export async function runAsk(
           if (!countedMeaningKeys.has(k)) {
             countedMeaningKeys.add(k);
             const used = meaningPerAtom.get(pm.id) ?? 0;
-            if (used < ASK_PASSAGES_PER_ATOM_MAX) {
+            if (used < QUERY_PASSAGES_PER_ATOM_MAX) {
               meaningPerAtom.set(pm.id, used + 1);
               verifiedMeaningEligible++;
               if (verifiedMeaningEligible >= verifyTarget) {
@@ -1016,7 +1016,7 @@ export async function runAsk(
     } else if (activeMeaningOk && emb.ok && meta !== null) {
       let catchingUp = meta.fillAfter !== null;
       if (!catchingUp) {
-        const scope = preScope.scope ?? (await tx.askScopeOf(asker.user, "atom.get", { also, from: own, place }));
+        const scope = preScope.scope ?? (await tx.queryScopeOf(asker.user, "atom.get", { also, from: own, place }));
         const dirtyIds = await tx.vecQueueIdsInPaths(scope.spans, scope.outRange, CATCHING_UP_PROBE_LIMIT);
         if (dirtyIds.length > 0) {
           const dirtyMetas = await tx.atomPlacesMeta(dirtyIds);
@@ -1049,7 +1049,7 @@ export async function runAsk(
 
     // Certainty-first deterministic order (no blind rank fusion).
     const tierOf = (c: CombinedCandidate): number => {
-      if (c.sure === "high") return c.nameEqualsQuestion ? 0 : 1;
+      if (c.sure === "high") return c.nameEqualsQuery ? 0 : 1;
       if (c.sure === "middling") {
         if (c.nameHoldsAllWords) return 0;
         if (c.fromWords && (c.allWordsInPassage || c.wordSure === "middling")) return 1;
@@ -1068,7 +1068,7 @@ export async function runAsk(
     const hasNameInQuestion = (c: CombinedCandidate): boolean => {
       const cached = nameInQuestionById.get(c.id);
       if (cached !== undefined) return cached;
-      const v = nameStandsInQuestion(c.name, questionTokens);
+      const v = nameStandsInQuery(c.name, questionTokens);
       nameInQuestionById.set(c.id, v);
       return v;
     };
@@ -1102,7 +1102,7 @@ export async function runAsk(
     const perAtom = new Map<Id, number>();
     for (const c of sorted) {
       const used = perAtom.get(c.id) ?? 0;
-      if (used >= ASK_PASSAGES_PER_ATOM_MAX) continue;
+      if (used >= QUERY_PASSAGES_PER_ATOM_MAX) continue;
       if (picked.length >= limit) {
         more = true;
         break;
@@ -1118,7 +1118,7 @@ export async function runAsk(
       const fetched = await tx.atomPlacesMeta(missingMetaIds);
       for (const [id, m] of fetched) finalMetasMap.set(id, m);
     }
-    const relatedCache = new Map<Id, AskRelatedItem[]>();
+    const relatedCache = new Map<Id, QueryRelatedItem[]>();
     for (const id of uniqueIds) {
       const pm = finalMetasMap.get(id);
       if (!pm) {
@@ -1137,7 +1137,7 @@ export async function runAsk(
       }
     }
 
-    const passages: AskPassage[] = picked.map(c => ({
+    const passages: QueryPassage[] = picked.map(c => ({
       id: c.id,
       path: c.path,
       names: c.path.map(id => knownNames.get(id) ?? ""),
@@ -1163,8 +1163,8 @@ export async function runAsk(
   });
 }
 
-/** `POST /api/v1/ask`. */
-export function askHandler(
+/** `POST /api/v1/query`. */
+export function queryHandler(
   kernel: Kernel,
   askerOf: AskerOf,
   guard: Guard,
@@ -1179,12 +1179,12 @@ export function askHandler(
     const asker = await askerOf(req);
     searching(asker);
     guard(req, asker);
-    const parsed = parseAskBody(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
+    const parsed = parseQueryBody(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
     rate.take(searchPrincipalOf(asker));
     const gateTarget = listingGateParams(asker, req);
     return await withListingGate(listGate, gateTarget, req.signal, async () => {
-      const out = await runAsk(kernel, vec, asker, {
-        question: parsed.question,
+      const out = await runQuery(kernel, vec, asker, {
+        query: parsed.query,
         limit: parsed.limit,
         under: parsed.under,
         type: parsed.type,

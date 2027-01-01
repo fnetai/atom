@@ -62,10 +62,10 @@ queries:
 > `backlinks`, and `related` endpoints + MCP tools) are built on the server. Format **19** derived
 > vector storage, `VectorIndex`, `vec-scan`, `embedder`, `passages`, background `VecFiller` /
 > `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
-> `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/ask`, and MCP
-> `ask` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
+> `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/query`, and MCP
+> `query` (step `f`), the Inspector Info sections (`d6`), and pressable note links in the reader
 > (`d7`), **Settings › Search by meaning**, and the `⌘K` "Close in meaning" box (step `g`) are built
-> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM13`, `SM17`, and `GR1`–`GR7`).
+> (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM14`, `SM17`, and `GR1`–`GR7`).
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -370,7 +370,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **Built** |
 | **d7** | Pressable `[[Plan]]` note links in the sandboxed Markdown reader (blue resolved, dashed unresolved only when complete, `Create “<Name>”?` app `Sheet`, non-shifting bottom status, focus return on Cancel) | **Built** |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings › Search by meaning built) |
-| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — works with or without a model; future door open for agents/flows to propose `queries:` |
+| **f** | `query` (`POST /api/v1/query` and MCP `query` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — renamed from `ask` in one cut with no alias (`SM14`); works with or without a model |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | **Built** — only calibrated `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `off` (0 `/ask` calls via `meaningStatus`), `unavailable` (no rows, no notice), `catching_up` (ready rows shown, no notice) |
 
 ## Open questions for the owner

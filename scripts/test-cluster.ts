@@ -19,8 +19,8 @@ export const DOCKER_TEST_LABEL = "com.avioos.test=1";
 /** Every test file that exercises PostgreSQL (`AVIOOS_TEST_POSTGRES` or `pgTest`). */
 export const CLUSTER_TEST_TARGETS: readonly string[] = [
   "src/kernel/postgres.test.ts",
-  "src/kernel/ask-words.test.ts",
-  "src/server/ask.test.ts",
+  "src/kernel/query-words.test.ts",
+  "src/server/query.test.ts",
   "src/server/links.test.ts",
   "src/server/links-read.test.ts",
   "src/server/tags.test.ts",

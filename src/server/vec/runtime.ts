@@ -4,7 +4,7 @@
 
 import type { Kernel } from "../../kernel/kernel";
 import {
-  ASK_TIMEOUT_MS,
+  QUERY_TIMEOUT_MS,
   checkOllamaModelLocal,
   embedOnce,
   type EmbedderEndpoint,
@@ -232,8 +232,8 @@ const DEFAULT_DISK_STATS_CACHE_MS = 60_000;
 const DEFAULT_ADMIN_RECOVERY_AFTER_MS = 30_000;
 const DEFAULT_ADMIN_RECOVERY_WAIT_MS = 2_000;
 const DEFAULT_STATS_CACHE_MS = 5_000;
-const DEFAULT_ASK_LIMIT = 20;
-const MAX_ASK_LIMIT = 200;
+const DEFAULT_QUERY_LIMIT = 20;
+const MAX_QUERY_LIMIT = 200;
 const MAX_SCAN_LIMIT = 1_000;
 const NEARLY_FULL_RATIO = 0.8;
 
@@ -475,7 +475,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         entry.controller.abort();
       }
       const showController = new AbortController();
-      const showTimeoutMs = Math.max(ASK_TIMEOUT_MS, timeoutMs);
+      const showTimeoutMs = Math.max(QUERY_TIMEOUT_MS, timeoutMs);
       const promise = (async () => {
         const show = await checkOllamaModelLocal({
           url: localOllamaBaseUrl(cfg.endpoint),
@@ -532,7 +532,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     if (cfg.kind !== "ollama_local" || meta.model === null) {
       return { ok: true as const };
     }
-    return await checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? ASK_TIMEOUT_MS);
+    return await checkLocalConsent(cfg, meta, signal, options.filler?.embedTimeoutMs ?? QUERY_TIMEOUT_MS);
   };
   const filler = new VecFiller({
     kernel,
@@ -592,7 +592,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         entry.controller.abort();
       }
       const probeController = new AbortController();
-      const probeTimeoutMs = Math.max(ASK_TIMEOUT_MS, remainingMs);
+      const probeTimeoutMs = Math.max(QUERY_TIMEOUT_MS, remainingMs);
       const promise = (async () => {
         const model = meta.model!;
         if (cfg.kind === "ollama_local") {
@@ -811,7 +811,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         return { ok: false, meaning: "unavailable", gen: meta.gen };
       }
 
-      const timeoutMs = Math.max(1, req.timeoutMs ?? ASK_TIMEOUT_MS);
+      const timeoutMs = Math.max(1, req.timeoutMs ?? QUERY_TIMEOUT_MS);
       const deadlineAt = t0 + timeoutMs;
       const linked = createLinkedController(timeoutMs, req.signal);
       activeQuestionControllers.add(linked.controller);
@@ -1021,7 +1021,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
     async searchMeaning(req: VecQuestionRequest): Promise<VecMeaningSearchResult> {
       const emb = await this.embedQuestion(req);
       if (!emb.ok) return emb;
-      const limit = Math.min(Math.max(1, Math.floor(req.limit ?? DEFAULT_ASK_LIMIT)), MAX_ASK_LIMIT);
+      const limit = Math.min(Math.max(1, Math.floor(req.limit ?? DEFAULT_QUERY_LIMIT)), MAX_QUERY_LIMIT);
       const scanRes = await this.syncAndScan(emb.qVec, emb.gen, limit, req.allowedAtomIds);
       if (!scanRes.ok) return scanRes;
       const meaning: "on" | "catching_up" = filler.state === "preparing" ? "catching_up" : "on";

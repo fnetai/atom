@@ -10,7 +10,7 @@ import {
   meaningAnnouncement,
   pickMeaningHits,
   singleLinePassage,
-  type AskPassageHit,
+  type QueryPassageHit,
 } from "../shell/find-meaning";
 import type { Asker } from "./asker";
 import type { Log } from "./serve";
@@ -20,7 +20,7 @@ import { standingAskers } from "./testing/askers";
 import { chromeOf, openChrome, pressFindKey, requireChromeInCi, type Page } from "./testing/chrome";
 import { testSettings } from "./testing/settings";
 
-function hit(overrides: Partial<AskPassageHit> & { id: string }): AskPassageHit {
+function hit(overrides: Partial<QueryPassageHit> & { id: string }): QueryPassageHit {
   return {
     path: ["u", overrides.id],
     names: ["My Atoms", overrides.name ?? overrides.id],
@@ -169,7 +169,7 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (url.endsWith("/api/v1/ask")) {
+        if (url.endsWith("/api/v1/query")) {
           const entry = { at: performance.now(), body: init?.body ? JSON.parse(init.body) : null, aborted: false };
           window.__askSpy.calls.push(entry);
           const signal = init?.signal;
@@ -224,15 +224,15 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
     await installAskSpy(page!);
 
     await openFind(page!);
-    // Type rapidly across 3 keys inside the 500 ms debounce window and verify zero /api/v1/ask calls fire.
+    // Type rapidly across 3 keys inside the 500 ms debounce window and verify zero /api/v1/query calls fire.
     await setInput(page!, "b");
-    // timer-wait: confirm rapid keystroke inside 500 ms debounce does not fire /api/v1/ask
+    // timer-wait: confirm rapid keystroke inside 500 ms debounce does not fire /api/v1/query
     await Bun.sleep(150);
     await setInput(page!, "ba");
-    // timer-wait: confirm rapid keystroke inside 500 ms debounce does not fire /api/v1/ask
+    // timer-wait: confirm rapid keystroke inside 500 ms debounce does not fire /api/v1/query
     await Bun.sleep(150);
     await setInput(page!, "back");
-    // timer-wait: confirm rapid keystroke inside 500 ms debounce does not fire /api/v1/ask
+    // timer-wait: confirm rapid keystroke inside 500 ms debounce does not fire /api/v1/query
     await Bun.sleep(150);
     expect(await page!.evaluate<number>(`window.__askSpy.calls.length`)).toBe(0);
 
@@ -268,7 +268,7 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
       top: document.querySelector(".find-body").scrollTop,
     })`);
 
-    // Wait until /api/v1/ask arrives (held), verify no waiting spinner while word hits exist, then release.
+    // Wait until /api/v1/query arrives (held), verify no waiting spinner while word hits exist, then release.
     expect(await page!.until(`window.__askSpy.release !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector(".find-box .waiting") === null`)).toBe(true);
     await page!.evaluate(`window.__askSpy.hold = false; window.__askSpy.release?.();`);
@@ -397,7 +397,7 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
     expect(await page!.until(`document.querySelector(".empty")?.textContent?.includes("Nothing matches")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector(".banner") === null`)).toBe(true);
 
-    // 5 s timeout aborts slow /api/v1/ask silently and switches waiting line to Nothing matches.
+    // 5 s timeout aborts slow /api/v1/query silently and switches waiting line to Nothing matches.
     await page!.evaluate(`(() => { window.__askSpy.status = 200; window.__askSpy.hang = true; window.__askSpy.payloads = null; })()`);
     await setInput(page!, "zzzzslowtimeout");
     expect(await page!.until(`document.querySelector(".empty")?.textContent === ${JSON.stringify(MEANING_WAITING_TEXT)}`)).toBe(true);
@@ -430,7 +430,7 @@ describe.skipIf(chrome === null)("⌘K Close in meaning (real Chrome, SM5b, SC7,
     expect(await page!.until(`document.querySelector(".side-search") !== null`)).toBe(true);
     await installAskSpy(page!);
 
-    // 1. Known off + no word hit -> 0 /api/v1/ask calls and waiting sentence never appears.
+    // 1. Known off + no word hit -> 0 /api/v1/query calls and waiting sentence never appears.
     await page!.evaluate(`(() => { window.__askSpy.enabled = false; window.__askSpy.disclosure = "off"; window.__askSpy.statusOk = true; })()`);
     const statusBefore1 = await page!.evaluate<number>(`window.__askSpy.statusCalls`);
     await openFind(page!);

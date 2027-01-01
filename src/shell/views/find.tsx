@@ -18,7 +18,7 @@ import { commandIcon } from "../commands/icons";
 import { viewCommands } from "../commands/view";
 import { selectionTargets, type AtomActionTarget } from "../changing";
 import {
-  ASK_LIMIT,
+  QUERY_LIMIT,
   MEANING_DEBOUNCE_MS,
   MEANING_HEADING,
   MEANING_TIMEOUT_MS,
@@ -26,8 +26,8 @@ import {
   meaningAnnouncement,
   pickMeaningHits,
   singleLinePassage,
-  type AskAnswerShape,
-  type AskPassageHit,
+  type QueryAnswerShape,
+  type QueryPassageHit,
 } from "../find-meaning";
 import { levels } from "../first-level";
 import { focusedAtomOn, focusShown } from "../focus";
@@ -266,11 +266,11 @@ export function Find() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
   // SM5b: separate second request for "Close in meaning" (~500 ms pause, 5 s timeout, silent on off/unavailable/catching_up).
-  const [meaningAnswer, setMeaningAnswer] = useState<Pick<AskAnswerShape, "meaning" | "calibrated" | "passages"> | null>(null);
+  const [meaningAnswer, setMeaningAnswer] = useState<Pick<QueryAnswerShape, "meaning" | "calibrated" | "passages"> | null>(null);
   const [meaningFor, setMeaningFor] = useState("");
   const [meaningPending, setMeaningPending] = useState(false);
   const [announcedMeaning, setAnnouncedMeaning] = useState("");
-  // Session-local (never persisted): once this ⌘K opening sees `meaning: "off"`, skip further `/api/v1/ask` calls until reopened.
+  // Session-local (never persisted): once this ⌘K opening sees `meaning: "off"`, skip further `/api/v1/query` calls until reopened.
   const [meaningOff, setMeaningOff] = useState(false);
   const announcedMeaningForRef = useRef("");
   // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none chosen.
@@ -515,7 +515,7 @@ export function Find() {
     meaningSnap.data.enabled &&
     meaningSnap.data.disclosure !== "stopped_needs_consent";
 
-  // SM5b: fetch "Close in meaning" via POST /api/v1/ask after a 500 ms typing pause (never on `>`,
+  // SM5b: fetch "Close in meaning" via POST /api/v1/query after a 500 ms typing pause (never on `>`,
   // empty, invalid, or when meaning is known off).
   useEffect(() => {
     announcedMeaningForRef.current = "";
@@ -552,9 +552,9 @@ export function Find() {
         setMeaningAnswer(null);
         setMeaningFor(trimmed);
       }, MEANING_TIMEOUT_MS);
-      void api<AskAnswerShape>("/api/v1/ask", {
+      void api<QueryAnswerShape>("/api/v1/query", {
         method: "POST",
-        body: { question: trimmed, limit: ASK_LIMIT },
+        body: { query: trimmed, limit: QUERY_LIMIT },
         signal: activeController.signal,
       }).then(answer => {
         if (timeoutTimer !== null) {
@@ -594,7 +594,7 @@ export function Find() {
     () => (foundFor === trimmed ? new Set(foundAtoms.map(atom => atom.id)) : new Set<string>()),
     [foundAtoms, foundFor, trimmed],
   );
-  const meaningHits: AskPassageHit[] = useMemo(() => {
+  const meaningHits: QueryPassageHit[] = useMemo(() => {
     if (trimmed === "" || commandOnly || foundFor !== trimmed || meaningFor !== trimmed) return [];
     return pickMeaningHits(meaningAnswer, wordIds);
   }, [trimmed, commandOnly, foundFor, meaningFor, meaningAnswer, wordIds]);

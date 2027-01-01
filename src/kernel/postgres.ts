@@ -192,8 +192,8 @@ import {
   levelOf,
 } from "./rules";
 import { nameIndexKeysOf } from "./search-rank";
-import type { AskScope, AskWordSearchResult } from "./ask-words";
-import { askScopeOfPg, askWordSearchAsPg } from "./search/postgres-ask";
+import type { QueryScope, QueryWordSearchResult } from "./query-words";
+import { queryScopeOfPg, queryWordSearchAsPg } from "./search/postgres-query";
 import { findAsPg, type PgSearchHost } from "./search/postgres";
 import {
   allTypeSearchPathsPg,
@@ -2342,7 +2342,7 @@ export class PostgresKernel implements Kernel {
     return this.#findAsOp(undefined, user_id, permission, sought, limit, also, from, within, place, filters);
   }
 
-  askWordSearchAs(
+  queryWordSearchAs(
     user_id: Id,
     permission: string,
     question: string,
@@ -2353,11 +2353,11 @@ export class PostgresKernel implements Kernel {
       readonly place?: FindPlace;
       readonly filters?: FindFilters;
     },
-  ): Promise<AskWordSearchResult> {
-    return this.#askWordSearchAsOp(undefined, user_id, permission, question, options);
+  ): Promise<QueryWordSearchResult> {
+    return this.#queryWordSearchAsOp(undefined, user_id, permission, question, options);
   }
 
-  askScopeOf(
+  queryScopeOf(
     user_id: Id,
     permission: string,
     options?: {
@@ -2365,8 +2365,8 @@ export class PostgresKernel implements Kernel {
       readonly from?: Id;
       readonly place?: FindPlace;
     },
-  ): Promise<AskScope> {
-    return this.#readOp(undefined, pg => askScopeOfPg(this.#searchHost(null), pg, user_id, permission, options));
+  ): Promise<QueryScope> {
+    return this.#readOp(undefined, pg => queryScopeOfPg(this.#searchHost(null), pg, user_id, permission, options));
   }
 
   async sweepPending(): Promise<string[]> {
@@ -2786,7 +2786,7 @@ export class PostgresKernel implements Kernel {
     }, undefined);
   }
 
-  async #askWordSearchAsOp(
+  async #queryWordSearchAsOp(
     explicit: PgTxContext | undefined,
     user_id: Id,
     permission: string,
@@ -2798,12 +2798,12 @@ export class PostgresKernel implements Kernel {
       readonly place?: FindPlace;
       readonly filters?: FindFilters;
     },
-  ): Promise<AskWordSearchResult> {
+  ): Promise<QueryWordSearchResult> {
     if (this.#closed) throw new AtomError("store.closed");
     const ctx = this.#resolveCtx(explicit);
     if (ctx !== null) {
       try {
-        return await askWordSearchAsPg(this.#searchHost(ctx.writeState), ctx.pg, user_id, permission, question, options);
+        return await queryWordSearchAsPg(this.#searchHost(ctx.writeState), ctx.pg, user_id, permission, question, options);
       } catch (error) {
         throw nameOf(error);
       }
@@ -2811,7 +2811,7 @@ export class PostgresKernel implements Kernel {
     return await this.#runReading(async () => {
       const inner = this.#als.getStore()!;
       try {
-        return await askWordSearchAsPg(this.#searchHost(null), inner.pg, user_id, permission, question, options);
+        return await queryWordSearchAsPg(this.#searchHost(null), inner.pg, user_id, permission, question, options);
       } catch (error) {
         throw nameOf(error);
       }
@@ -3249,10 +3249,10 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
-      askWordSearchAs: (user_id, permission, question, options) =>
-        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
-      askScopeOf: (user_id, permission, options) =>
-        this.#readOp(ctx, pg => askScopeOfPg(this.#searchHost(ctx.writeState), pg, user_id, permission, options)),
+      queryWordSearchAs: (user_id, permission, question, options) =>
+        this.#queryWordSearchAsOp(ctx, user_id, permission, question, options),
+      queryScopeOf: (user_id, permission, options) =>
+        this.#readOp(ctx, pg => queryScopeOfPg(this.#searchHost(ctx.writeState), pg, user_id, permission, options)),
       vecMeta: () => this.#readOp(ctx, pg => vecMetaPg(pg)),
       vecReadAtomRows: (atomIds, gen) => {
         if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");
@@ -3362,10 +3362,10 @@ export class PostgresKernel implements Kernel {
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within, place, filters) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within, place, filters),
-      askWordSearchAs: (user_id, permission, question, options) =>
-        this.#askWordSearchAsOp(ctx, user_id, permission, question, options),
-      askScopeOf: (user_id, permission, options) =>
-        this.#readOp(ctx, pg => askScopeOfPg(this.#searchHost(ctx.writeState), pg, user_id, permission, options)),
+      queryWordSearchAs: (user_id, permission, question, options) =>
+        this.#queryWordSearchAsOp(ctx, user_id, permission, question, options),
+      queryScopeOf: (user_id, permission, options) =>
+        this.#readOp(ctx, pg => queryScopeOfPg(this.#searchHost(ctx.writeState), pg, user_id, permission, options)),
       vecMeta: () => this.#readOp(ctx, pg => vecMetaPg(pg)),
       vecReadAtomRows: (atomIds, gen) => {
         if (!Number.isInteger(gen) || gen < 0) throw new AtomError("input.invalid", "gen must be a non-negative integer");

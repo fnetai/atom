@@ -13,7 +13,7 @@ Deterministic, model-free CI exam guarding search, ranking, calibration, and gra
   - Also stores public body calibration (`sureHigh=0.7790`, `sureMid=0.7564`) and max-of-K door calibration (`doorMid=0.7564`, `doorSpread=0.0341`).
   - Total raw size: **`1,556,394` bytes** (`~1.48 MiB` / `1.56 MB`, binary manifest + `1,497 × 772 B` vectors).
 - `format.ts` — tiny dependency-free reader/writer for `vectors.bin`.
-- `run.ts` — loads the frozen corpus and fixture into an in-memory SQLite `Kernel` and runs every query through the real `runAsk` code path (zero model, zero network).
+- `run.ts` — loads the frozen corpus and fixture into an in-memory SQLite `Kernel` and runs every query through the real `runQuery` code path (zero model, zero network).
 - `public-query-exam.test.ts` — CI suite verifying manifest integrity, register balance, and one-way non-regression floors.
 - `generate.ts` — regenerates `docs.json` and `vectors.bin` against a local Ollama model.
 

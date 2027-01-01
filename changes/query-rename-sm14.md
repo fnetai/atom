@@ -1,0 +1,1 @@
+- **Breaking:** Renamed the search `ask` tool and endpoint to `query` in one cut with no alias: `POST /api/v1/ask` is now `POST /api/v1/query`, MCP tool `ask` is now `query`, and the request field `question` is now `query`. Asking a person (flows and Waiting) keeps the name `ask`.

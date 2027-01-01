@@ -1,6 +1,6 @@
 // SM17: deterministic offline runner for the public-docs query exam.
 // Loads the frozen 16 public docs + precomputed `vectors.bin` into an in-memory SQLite Kernel
-// and executes every query through the real `runAsk` code path (zero network, zero model in CI).
+// and executes every query through the real `runQuery` code path (zero network, zero model in CI).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -13,7 +13,7 @@ import { cutUtf8, projectFieldsText } from "../../../src/kernel/text";
 import { cosineSimilarity, quantizeInt8, unpackQuantizedVec } from "../../../src/kernel/vec/quantize";
 import type { VecModelState, VecRowInput } from "../../../src/kernel/vec-store";
 import { prepareFileDoc } from "../../../src/server/files/prepare";
-import { runAsk } from "../../../src/server/search/ask";
+import { runQuery } from "../../../src/server/search/query";
 import { loadSeedFresh } from "../../../src/server/seed/upgrade";
 import type { VecRuntime } from "../../../src/server/vec/runtime";
 import {
@@ -294,11 +294,11 @@ export async function runPublicQueryExam(opts: { readonly maxQueries?: number; r
     const isSure = (s: string) => s === "middling" || s === "high";
     const results: PublicExamQueryResult[] = [];
     for (const q of queriesFile.questions) {
-      const outcome = await runAsk(
+      const outcome = await runQuery(
         kernel,
         fakeVec,
         { user: rootId, how: "session", session: "exam" },
-        { question: q.query, limit, under: ownerFolder.id, excludeSignIn: false },
+        { query: q.query, limit, under: ownerFolder.id, excludeSignIn: false },
       );
       const expectSet = new Set(q.expect_docs);
       const passages = outcome.passages;

@@ -4,16 +4,16 @@
 import { AtomError, PAGE_LIMIT, type Id, type JsonObject } from "../../../contract/model";
 import { sortKey } from "../../shared/sort-key";
 import {
-  ASK_LIMIT_DEFAULT,
-  ASK_LIMIT_MAX,
-  ASK_PER_WORD_LIMIT,
-  ASK_QUESTION_MAX_CP,
-  extractAskWordPlan,
-  rankAskWordPassages,
-  type AskScope,
-  type AskWordCandidateDoc,
-  type AskWordSearchResult,
-} from "../ask-words";
+  QUERY_LIMIT_DEFAULT,
+  QUERY_LIMIT_MAX,
+  QUERY_PER_WORD_LIMIT,
+  QUERY_INPUT_MAX_CP,
+  extractQueryWordPlan,
+  rankQueryWordPassages,
+  type QueryScope,
+  type QueryWordCandidateDoc,
+  type QueryWordSearchResult,
+} from "../query-words";
 import { fold, ID_NAMED_TYPES, normalizeNameSep, strip, wordsOf } from "../fold";
 import type { FindFilters, FindPlace, Place } from "../kernel";
 import { below, SEPARATOR, text } from "../rules";
@@ -41,8 +41,8 @@ function popcount16(mask: number): number {
   return popcount8(mask & 0xff) + popcount8((mask >>> 8) & 0xff);
 }
 
-/** Runs SQLite `askWordSearchAs`: SR11/SR12 places/index road split + drawn bounds + any-of BM25 passages. */
-export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
+/** Runs SQLite `queryWordSearchAs`: SR11/SR12 places/index road split + drawn bounds + any-of BM25 passages. */
+export async function queryWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   host: SqliteSearchHost<R, Who>,
   user_id: Id,
   permission: string,
@@ -54,15 +54,15 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     readonly place?: FindPlace;
     readonly filters?: FindFilters;
   },
-): Promise<AskWordSearchResult> {
+): Promise<QueryWordSearchResult> {
   const user = text(user_id, "user_id");
-  if (typeof question !== "string") throw new AtomError("input.invalid", "question: what is asked");
+  if (typeof question !== "string") throw new AtomError("input.invalid", "query: what is searched");
   const trimmed = question.trim();
   const cpLen = [...trimmed].length;
-  if (cpLen === 0 || cpLen > ASK_QUESTION_MAX_CP) {
-    throw new AtomError("input.invalid", `question: 1 to ${ASK_QUESTION_MAX_CP} characters`);
+  if (cpLen === 0 || cpLen > QUERY_INPUT_MAX_CP) {
+    throw new AtomError("input.invalid", `query: 1 to ${QUERY_INPUT_MAX_CP} characters`);
   }
-  const limit = host.whole(options?.limit, ASK_LIMIT_DEFAULT, 1, ASK_LIMIT_MAX, "limit");
+  const limit = host.whole(options?.limit, QUERY_LIMIT_DEFAULT, 1, QUERY_LIMIT_MAX, "limit");
   const filterType = options?.filters?.type !== undefined ? text(options.filters.type, "type") : undefined;
   const filterUpdatedSince =
     options?.filters?.updatedSince !== undefined ? parseStrictIsoTimestamp(options.filters.updatedSince) : null;
@@ -72,7 +72,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   if (!trimmed.isWellFormed()) return { hits: [], more: false };
   if (filterType !== undefined && ID_NAMED_TYPES.has(filterType)) return { hits: [], more: false };
 
-  const plan = extractAskWordPlan(trimmed);
+  const plan = extractQueryWordPlan(trimmed);
   if (plan.slots.length === 0) return { hits: [], more: false };
 
   const who = host.who();
@@ -83,7 +83,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   const place = options?.place;
 
   // Drawn bounds matching `atom_search` (`SR12`/`SR16`): never expose a fixed public cap oracle.
-  const perWordCap = drawSearchBudget(ASK_PER_WORD_LIMIT, null, user, "ask", plan.contentWords);
+  const perWordCap = drawSearchBudget(QUERY_PER_WORD_LIMIT, null, user, "query", plan.contentWords);
   const listLookAtMost = drawSearchBudget(
     host.listLookAtMost,
     searchBounds.matchesMost !== null ? host.listLookAtMost : null,
@@ -367,7 +367,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     readonly wordCount: number;
   }
 
-  const finalizeMetas = async (metas: CandMeta[], truncatedStart: boolean): Promise<AskWordSearchResult> => {
+  const finalizeMetas = async (metas: CandMeta[], truncatedStart: boolean): Promise<QueryWordSearchResult> => {
     let truncated = truncatedStart;
     if (metas.length === 0) return { hits: [], more: truncated };
 
@@ -442,7 +442,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     const docById = new Map<Id, SqlitePartialRow>();
     for (const r of docRows) docById.set(r.id, r);
 
-    const docs: AskWordCandidateDoc[] = [];
+    const docs: QueryWordCandidateDoc[] = [];
     for (const m of toRead) {
       const full = docById.get(m.row.id);
       if (!full) continue;
@@ -462,15 +462,15 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
         updated_at: m.row.updated_at,
         doc: parsed,
         paths: pathsFor(m.row.type),
-        nameEqualsQuestion: m.nameEquals,
+        nameEqualsQuery: m.nameEquals,
       });
     }
 
-    const hits = rankAskWordPassages(docs, plan, { limit });
+    const hits = rankQueryWordPassages(docs, plan, { limit });
     return { hits, more: truncated, ancestorNames };
   };
 
-  const runPlacesRows = async (rows: SqlitePlaceSeenRow[]): Promise<AskWordSearchResult> => {
+  const runPlacesRows = async (rows: SqlitePlaceSeenRow[]): Promise<QueryWordSearchResult> => {
     const filtered = rows.filter(r => !ID_NAMED_TYPES.has(r.type) && !secretIdSet.has(r.id) && !inSecretCut(r.path) && matchesBound(r) && matchesPlace(r.path));
     if (filtered.length === 0) return { hits: [], more: false };
     const allSlotIdxs = plan.slots.map((_, i) => i);
@@ -479,7 +479,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     for (const row of filtered) {
       const nameEquals =
         plan.checkExactName &&
-        (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
+        (fold(row.name.trim()) === plan.foldedQuery || strip(row.name.trim()) === plan.strippedQuery);
       const fullMask = addNameBits(row.name, bodyMask.get(row.id) ?? 0);
       if (!nameEquals && fullMask === 0) continue;
       metas.push({ row, nameEquals, wordCount: popcount16(fullMask) });
@@ -607,8 +607,8 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   //    `foldedKey === strippedKey`.
   if (plan.checkExactName) {
     const keyStmt = prepare<{ id: Id }>(everywhere ? SQLITE_ASK_NAME_KEY_EVERYWHERE_SQL : SQLITE_ASK_NAME_KEY_SCOPED_SQL);
-    const foldedKey = normalizeNameSep(plan.foldedQuestion);
-    const strippedKey = normalizeNameSep(plan.strippedQuestion);
+    const foldedKey = normalizeNameSep(plan.foldedQuery);
+    const strippedKey = normalizeNameSep(plan.strippedQuery);
     const foldRows = keyStmt.all({ ...scopeParams, $word: 0, $key: foldedKey, $limit: 201 });
     if (foldRows.length > 200) truncated = true;
     for (let j = 0; j < Math.min(foldRows.length, 200); j++) exactNameIds.add(foldRows[j]!.id);
@@ -714,7 +714,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
   if (candMask.size === 0) return { hits: [], more: truncated };
 
   // 5. Batch-load metadata for candidates and sort strictly by
-  //    (nameEqualsQuestion DESC, distinct matched question words DESC, updated_at DESC, id ASC).
+  //    (nameEqualsQuery DESC, distinct matched question words DESC, updated_at DESC, id ASC).
   const seenRows = loadSeenBatch([...candMask.keys()]);
   const metas: CandMeta[] = [];
   for (const row of seenRows) {
@@ -723,7 +723,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
     const mask = candMask.get(row.id) ?? 0;
     const nameEquals =
       exactNameIds.has(row.id) &&
-      (fold(row.name.trim()) === plan.foldedQuestion || strip(row.name.trim()) === plan.strippedQuestion);
+      (fold(row.name.trim()) === plan.foldedQuery || strip(row.name.trim()) === plan.strippedQuery);
     const fullMask = addNameBits(row.name, mask);
     // Drop substring-only `name_text` candidates that matched no real word boundary.
     if (!nameEquals && fullMask === 0) continue;
@@ -737,7 +737,7 @@ export async function askWordSearchAsSqlite<R extends SqlitePartialRow, Who>(
  * Resolves the caller's readable `spans`, `outRange`, and narrow-road `narrowIds` (`<= PLACES_MOST`)
  * for `ask` meaning scanning (`SM7`) and caller-scoped `catching_up` (`SM8a`).
  */
-export async function askScopeOfSqlite<R extends SqlitePartialRow, Who>(
+export async function queryScopeOfSqlite<R extends SqlitePartialRow, Who>(
   host: SqliteSearchHost<R, Who>,
   user_id: Id,
   permission: string,
@@ -746,7 +746,7 @@ export async function askScopeOfSqlite<R extends SqlitePartialRow, Who>(
     readonly from?: Id;
     readonly place?: FindPlace;
   },
-): Promise<AskScope> {
+): Promise<QueryScope> {
   const user = text(user_id, "user_id");
   const who = host.who();
   if (!who) return { everywhere: false, spans: [], outRange: null, narrowIds: [] };
