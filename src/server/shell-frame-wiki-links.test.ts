@@ -112,6 +112,18 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+async function waitUntil(pred: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!pred()) {
+    if (Date.now() >= deadline) throw new Error("waitUntil timed out");
+    await new Promise<void>(r => setTimeout(r, 10));
+  }
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await new Promise<void>(r => queueMicrotask(r));
+}
+
 describe("frame-wiki-links helpers (d7)", () => {
   test("validateWikiLinkKey accepts canonical folded keys and rejects unfolded, control, surrogate, or overlong keys", async () => {
     const { validateWikiLinkKey, WIKI_LINK_KEY_MAX_BYTES } = await loadWikiLinks();
@@ -198,7 +210,7 @@ describe("createFrameWikiLinksController (d7)", () => {
     });
     ctrl.start({ frame: "/f/1", atomId: "a1", parentId: "dir1", postState: s => sent.push(s) });
     ctrl.markDelivered("/f/1");
-    await Bun.sleep(0);
+    await flushMicrotasks();
     expect(calls).toBe(0);
     expect(sent).toEqual([]);
 
@@ -403,7 +415,7 @@ describe("createFrameWikiLinksController (d7)", () => {
 
     // Resolving the superseded first answer must NOT post `complete: true` and triggers one follow-up fetch.
     first.resolve(okLinks([{ key: "plan", id: "id-plan", name: "Plan.md", path: [], kind: "link" }]));
-    await Bun.sleep(0);
+    await flushMicrotasks();
     expect(calls).toBe(2);
     expect(sent).toEqual([]);
 
@@ -627,12 +639,13 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       emitMsg("null", frame1.contentWindow, { atom: "frame" }, [mkPort()]);
 
       // No eager /links fetch before frame asks `wiki-links-wanted`.
+      // timer-wait: confirm no eager /links fetch does not run before wiki-links-wanted
       await Bun.sleep(20);
       expect(linksAttempts).toBe(0);
 
       // Frame asks `wiki-links-wanted` -> single silent 429 retry honoring Retry-After (50 ms).
       emitMsg("null", frame1.contentWindow, { atom: "wiki-links-wanted" });
-      await Bun.sleep(160);
+      await waitUntil(() => linksAttempts === 2 && postedToFrame.length === 1);
       expect(linksAttempts).toBe(2);
       expect(postedToFrame).toEqual([{ atom: "wiki-links", resolved: ["plan"], complete: false }]);
 
@@ -640,6 +653,7 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       emitMsg("http://evil.example", frame1.contentWindow, { atom: "wiki-link-press", key: "plan", name: "Plan" });
       emitMsg("null", frame1.contentWindow, { atom: "wiki-link-press", key: "plan", name: "WrongName" });
       emitMsg("null", frame1.contentWindow, { atom: "wiki-link-press", key: "Plan", name: "Plan" });
+      // timer-wait: confirm ignored press does not produce outcomes
       await Bun.sleep(15);
       expect(outcomes.length).toBe(0);
 
@@ -651,7 +665,7 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
         id: "attacker-id",
         href: "https://evil.example",
       });
-      await Bun.sleep(30);
+      await waitUntil(() => outcomes.length === 1 && pushedUrls.includes("/atoms/secret-plan-id"));
       expect(outcomes).toEqual([
         {
           kind: "open",
@@ -680,9 +694,10 @@ describe("frame-host wiki-link wiring & security gating (d7)", () => {
       const frame2 = createdFrames.at(-1)!;
       frame2.fireLoad();
       emitMsg("null", frame2.contentWindow, { atom: "frame" }, [mkPort()]);
-      await Bun.sleep(10);
+      await flushMicrotasks();
       emitMsg("null", frame2.contentWindow, { atom: "wiki-links-wanted" });
       emitMsg("null", frame2.contentWindow, { atom: "wiki-link-press", key: "plan", name: "Plan" });
+      // timer-wait: confirm non-builtin frame does not fetch /links or emit outcomes
       await Bun.sleep(20);
       expect(fetchedUrls.filter(u => u.includes("/links")).length).toBe(beforeExt);
       expect(outcomes.length).toBe(1);
