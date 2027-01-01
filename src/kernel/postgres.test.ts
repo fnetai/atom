@@ -4710,7 +4710,7 @@ describe("search counts only asker's places (PostgreSQL)", () => {
 
         // Populate enough rows + ANALYZE and confirm EXPLAIN uses atom_tag indexes with zero Seq Scan.
         const extraIds: string[] = [];
-        for (let i = 0; i < 600; i++) extraIds.push(`pgt${String(i).padStart(9, "0")}`);
+        for (let i = 0; i < 3000; i++) extraIds.push(`pgt${String(i).padStart(9, "0")}`);
         await raw`
           INSERT INTO atom_tag (atom_id, tag_key, display, source)
           SELECT id, 'tag-' || id, 'Tag-' || id, 'frontmatter'

@@ -23,6 +23,7 @@ export const CLUSTER_TEST_TARGETS: readonly string[] = [
   "src/server/ask.test.ts",
   "src/server/links.test.ts",
   "src/server/links-read.test.ts",
+  "src/server/tags.test.ts",
   "src/server/links-sweep.test.ts",
   "src/server/links-wake.test.ts",
   "src/server/bin-copy.test.ts",

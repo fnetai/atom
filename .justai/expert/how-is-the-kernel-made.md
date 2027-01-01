@@ -71,7 +71,7 @@ queries:
   - "kernel.transaction(work, by)"
   - "key_fingerprint keyFingerprint setKeyFingerprint"
   - "governing listedBelow"
-  - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type atom_ix_order"
+  - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type_id atom_ix_order"
   - "How do I change the order names are listed in?"
   - "sortKey sort_key SORTING SORTING_VERSION"
   - "src/shared/sort-key.ts"
@@ -237,8 +237,8 @@ whole, as 3.54 does; older 3.43 reads each row it finds), natural name order und
 (`atom_ix_order` on `(coalesce(parent_id, ''), sort_key, name)`, H14), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
-a parent's children, T14), the atoms of one type over the whole store (`atom_ix_type`,
-for the counts of the types, T7, T14), the atoms of one type ordered by `(updated_at, id)` (`atom_ix_type_at`, for bounded type-change sweeps, SR5), and the reverse id maps for the FTS5 tables (`atom_ix_name_row` on `name_row`, and `atom_ix_text_row` on `atom_text_row`). The kernel
+a parent's children, T14), the atoms of one type ordered by `id` (`atom_ix_type_id`,
+for the counts of the types, T7, T14, and bounded visible-note counting in `Related`, GR8), the atoms of one type ordered by `(updated_at, id)` (`atom_ix_type_at`, for bounded type-change sweeps, SR5), and the reverse id maps for the FTS5 tables (`atom_ix_name_row` on `name_row`, and `atom_ix_text_row` on `atom_text_row`). The kernel
 checks the rules itself, inside the transaction that writes; the unique indexes stand
 behind those checks.
 
