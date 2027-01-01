@@ -68,7 +68,7 @@
     "manifest": "sha256-93aded2deb85924cf5e2576d5e35cd4634d4b824db374aedd12ab49fdbdacd6b"
   },
   "editor@1.0.13": {
-    "archive": "sha256-f4aa4ce9db5eb947a648b86aa4a10f52fa7a00e9ffcb81767ec9f2ada9cbb9f5",
-    "manifest": "sha256-270f3e634d3c16bd4fa7fc7e9221cea4e90c60c119d9fbd118c85d7f918bfa1b"
+    "archive": "sha256-3eb3971c43752cb4ec86804729445edfdac67834908d68e4ded2fa0cb92af997",
+    "manifest": "sha256-ed24e0fb28b2e8cd7611527dd8c7286061a410d981cb3be4f8dd2b46af6c4dda"
   }
 }

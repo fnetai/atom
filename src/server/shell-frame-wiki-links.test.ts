@@ -954,4 +954,39 @@ describe("apps/editor/wiki-links scanner & parser (d7)", () => {
     expect(links[1]!.el.dataset.wikiState).toBe("unresolved");
     expect(links[1]!.el.getAttribute("aria-label")).toBe("Budget, no note you can open");
   });
+
+  test("scanWikiLinksInText stays linear on 1 MB of repeated [[ before a closing ]]", async () => {
+    const modPath = "../../apps/editor/wiki-links";
+    const { scanWikiLinksInText, WIKI_LINK_KEY_MAX_BYTES } = (await import(modPath)) as {
+      scanWikiLinksInText: (text: string) => Array<{ start: number; end: number; link: { key: string; name: string; display: string } }>;
+      WIKI_LINK_KEY_MAX_BYTES: number;
+    };
+
+    const t1 = performance.now();
+    const brackets = scanWikiLinksInText("[[".repeat(500_000) + "]]");
+    expect(performance.now() - t1).toBeLessThan(500);
+    expect(brackets.length).toBe(1);
+    expect(new TextEncoder().encode(brackets[0]!.link.key).byteLength).toBeLessThanOrEqual(WIKI_LINK_KEY_MAX_BYTES);
+
+    const t2 = performance.now();
+    const invalid = scanWikiLinksInText("[[".repeat(500_000) + "\u0000]]");
+    expect(performance.now() - t2).toBeLessThan(500);
+    expect(invalid).toEqual([]);
+
+    const t3 = performance.now();
+    const trailing = scanWikiLinksInText("[[".repeat(500_000) + "\n![[Plan]]");
+    expect(performance.now() - t3).toBeLessThan(500);
+    expect(trailing.map(m => m.link.key)).toEqual(["plan"]);
+
+    // Repeated 3 KB blocks also stay well under the bound.
+    const t4 = performance.now();
+    const invalidBlocks = scanWikiLinksInText(("[[".repeat(1_500) + "\u0000]]").repeat(333));
+    expect(performance.now() - t4).toBeLessThan(500);
+    expect(invalidBlocks).toEqual([]);
+
+    const t5 = performance.now();
+    const blocks = scanWikiLinksInText(("[[".repeat(1_500) + "]]").repeat(333));
+    expect(performance.now() - t5).toBeLessThan(500);
+    expect(blocks.length).toBe(333);
+  });
 });

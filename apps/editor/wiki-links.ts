@@ -12,6 +12,7 @@ import { fold } from "../../src/shared/fold";
 export const WIKI_LINK_MAX_PER_NOTE = 500;
 export const WIKI_LINK_KEY_MAX_BYTES = 255;
 export const WIKI_TARGET_PREFOLD_MAX = 512;
+export const WIKI_SPAN_MAX = 2048;
 
 const WIKI_SCHEME_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|mailto:)/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -104,36 +105,59 @@ export function scanWikiLinksInText(text: string): WikiLinkMatch[] {
   if (!text.includes("[[")) return out;
 
   let pos = 0;
+  let nextClose = -1;
+  let closeEnd = -1;
+  let nextNl = -1;
+  let nextCr = -1;
+  let nlSearched = false;
+  let crSearched = false;
+
   while (pos < text.length) {
     const open = text.indexOf("[[", pos);
     if (open < 0) break;
 
-    let close = text.indexOf("]]", open + 2);
-    if (close < 0) break;
+    const innerStart = open + 2;
+    if (nextClose < innerStart) {
+      nextClose = text.indexOf("]]", innerStart);
+      if (nextClose < 0) break;
+      closeEnd = nextClose;
+      while (closeEnd + 2 < text.length && text.charCodeAt(closeEnd + 2) === 93) {
+        closeEnd++;
+      }
+    }
 
-    const nl = text.indexOf("\n", open + 2);
-    const cr = text.indexOf("\r", open + 2);
+    if (!nlSearched || (nextNl >= 0 && nextNl < innerStart)) {
+      nextNl = text.indexOf("\n", innerStart);
+      nlSearched = true;
+    }
+    if (!crSearched || (nextCr >= 0 && nextCr < innerStart)) {
+      nextCr = text.indexOf("\r", innerStart);
+      crSearched = true;
+    }
     const lineEnd =
-      nl >= 0 && cr >= 0 ? Math.min(nl, cr) : nl >= 0 ? nl : cr;
-    if (lineEnd >= 0 && lineEnd < close) {
+      nextNl >= 0 && nextCr >= 0 ? Math.min(nextNl, nextCr) : nextNl >= 0 ? nextNl : nextCr;
+    if (lineEnd >= 0 && lineEnd < nextClose) {
       pos = lineEnd + 1;
       continue;
     }
 
-    while (close + 2 < text.length && text.charCodeAt(close + 2) === 93) {
-      close++;
+    if (closeEnd - innerStart > WIKI_SPAN_MAX) {
+      // Skip directly into the trailing bounded window before this `]]`, keeping room for a leading `!`.
+      const jump = closeEnd - WIKI_SPAN_MAX - 3;
+      pos = jump > innerStart ? jump : innerStart;
+      continue;
     }
 
-    const inner = text.slice(open + 2, close);
+    const inner = text.slice(innerStart, closeEnd);
     const link = parseWikiLinkInner(inner);
     if (link === null) {
-      pos = open + 2;
+      pos = innerStart;
       continue;
     }
 
     const start = open > pos && text.charCodeAt(open - 1) === 33 ? open - 1 : open;
-    out.push({ start, end: close + 2, link });
-    pos = close + 2;
+    out.push({ start, end: closeEnd + 2, link });
+    pos = closeEnd + 2;
   }
 
   return out;
