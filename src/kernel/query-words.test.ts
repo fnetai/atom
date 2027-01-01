@@ -5,8 +5,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { strip, wordsOf } from "./fold";
 import { Kernel } from "./kernel";
-import { extractQueryWordPlan, rankQueryWordPassages } from "./query-words";
+import { bestQueryDoorMatch, buildQueryDoorMatcher, extractQueryWordPlan, rankQueryWordPassages } from "./query-words";
 import { PostgresKernel } from "./postgres";
 import { withSearchBounds } from "./search-rank";
 import { loadSeedFresh } from "../server/seed/upgrade";
@@ -759,6 +760,102 @@ describe("queryWordSearchAs integration (SQLite + PostgreSQL parity)", () => {
       await expect(kernel.queryWordSearchAs(alice.id, "atom.get", "a".repeat(1_001))).rejects.toThrow(/query/);
     } finally {
       await cleanup();
+    }
+  });
+
+  test("ASCII fast path in bestQueryDoorMatch equals wordsOf(strip(q)) across 5,000 seeded lines", () => {
+    const plans = [
+      extractQueryWordPlan("How do I rotate postgresql TLS certificates before 2027?"),
+      extractQueryWordPlan("backup 7 cafe inventory"),
+      extractQueryWordPlan("single"),
+      extractQueryWordPlan(
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
+      ),
+    ];
+    const matchers = plans.map(p => ({
+      slots: p.slots,
+      matcher: buildQueryDoorMatcher(p.slots),
+    }));
+
+    const slowMatch = (q: string, slots: typeof plans[number]["slots"]): { matched: number; ratio: number } => {
+      const toks = wordsOf(strip(q));
+      if (toks.length === 0) return { matched: 0, ratio: 0 };
+      let matched = 0;
+      for (const slot of slots) {
+        if (toks.some(t => slot.forms.has(t))) matched++;
+      }
+      if (matched === 0) return { matched: 0, ratio: 0 };
+      return { matched, ratio: Math.min(1, matched / toks.length) };
+    };
+
+    // Deterministic xorshift32 PRNG.
+    let state = 0x5eed15a1;
+    const next = () => {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return (state >>> 0) / 0x100000000;
+    };
+    const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(next() * arr.length)]!;
+
+    const vocab = [
+      "rotate", "rotating", "rotated", "ROTATE", "Rotation",
+      "postgresql", "PostgreSQL", "TLS", "tls", "cert", "certificates", "certificate",
+      "2027", "7", "0", "42", "backup", "backups", "cafe", "inventory", "single",
+      "alpha", "BETA", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu",
+      "don't", "v2_final", "foo.bar", "x-y-z", "`code`", "a", "B", "zz", "unmatched",
+    ];
+    const seps = [" ", "  ", "\t", "'", "_", ".", "-", "`", " - ", ", ", ": ", "/", "!", "?", "(", ")", ""];
+
+    // Targeted edge lines plus 5,000 generated ASCII lines (letters, digits, apostrophes,
+    // underscores, dots, hyphens, backquotes, tabs).
+    const lines: string[] = [
+      "",
+      "   \t  ",
+      "'_.-`\t",
+      "don't_rotate.v2-2027\t`TLS`",
+      "7\t7\t7",
+      "SINGLE's.`certificates`-backup_inventory",
+      "a_b.c-d'e`f\t7",
+      "Rotate\tROTATING\trotated",
+    ];
+    for (let i = 0; i < 5_000; i++) {
+      const nParts = 1 + Math.floor(next() * 8);
+      let line = next() < 0.25 ? pick(seps) : "";
+      for (let j = 0; j < nParts; j++) {
+        if (next() < 0.12) {
+          const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'_.-`\t ";
+          const len = 1 + Math.floor(next() * 10);
+          for (let k = 0; k < len; k++) line += chars[Math.floor(next() * chars.length)]!;
+        } else {
+          line += pick(vocab);
+        }
+        line += pick(seps);
+      }
+      lines.push(line);
+    }
+
+    for (const line of lines) {
+      for (let idx = 0; idx < line.length; idx++) {
+        expect(line.charCodeAt(idx)).toBeLessThan(0x80);
+      }
+      for (const { slots, matcher } of matchers) {
+        const fast = bestQueryDoorMatch([line], matcher);
+        const slow = slowMatch(line, slots);
+        expect(fast.matched).toBe(slow.matched);
+        expect(fast.ratio).toBe(slow.ratio);
+      }
+    }
+
+    // Also verify non-ASCII and mixed ASCII+non-ASCII lines match the slow path.
+    const mixedLines = ["inventory café", "café backup", "İzmir rotate", "zz😀 7", "TLS\tcafé's_backup"];
+    for (const line of mixedLines) {
+      for (const { slots, matcher } of matchers) {
+        const fast = bestQueryDoorMatch([line], matcher);
+        const slow = slowMatch(line, slots);
+        expect(fast.matched).toBe(slow.matched);
+        expect(fast.ratio).toBe(slow.ratio);
+      }
     }
   });
 

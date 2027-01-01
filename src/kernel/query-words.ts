@@ -234,7 +234,7 @@ function countSlotMatches(tokens: readonly string[], slots: readonly QueryWordSl
   return counts;
 }
 
-interface QueryDoorMatcher {
+export interface QueryDoorMatcher {
   readonly slotCount: number;
   readonly byForm: ReadonlyMap<string, number>;
   readonly minLen: number;
@@ -245,7 +245,7 @@ interface QueryDoorMatcher {
 const isAsciiAlnum = (c: number): boolean =>
   (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a);
 
-function buildQueryDoorMatcher(slots: readonly QueryWordSlot[]): QueryDoorMatcher {
+export function buildQueryDoorMatcher(slots: readonly QueryWordSlot[]): QueryDoorMatcher {
   const byForm = new Map<string, number>();
   const firstChar = new Uint8Array(128);
   let minLen = Infinity;
@@ -263,7 +263,7 @@ function buildQueryDoorMatcher(slots: readonly QueryWordSlot[]): QueryDoorMatche
   return { slotCount: slots.length, byForm, minLen, maxLen, firstChar };
 }
 
-function bestQueryDoorMatch(
+export function bestQueryDoorMatch(
   questions: readonly string[],
   matcher: QueryDoorMatcher,
 ): { matched: number; ratio: number } {
