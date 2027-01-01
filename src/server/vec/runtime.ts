@@ -222,6 +222,7 @@ const DEFAULT_ADMIN_RECOVERY_WAIT_MS = 2_000;
 const DEFAULT_STATS_CACHE_MS = 5_000;
 const DEFAULT_ASK_LIMIT = 20;
 const MAX_ASK_LIMIT = 200;
+const MAX_SCAN_LIMIT = 1_000;
 const NEARLY_FULL_RATIO = 0.8;
 
 function backendDetailOf(id: number): VecBackendDetail {
@@ -952,7 +953,7 @@ export function openVecRuntime(options: VecRuntimeOptions): VecRuntime {
         return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };
       }
 
-      const clampedLimit = Math.min(Math.max(1, Math.floor(limit)), MAX_ASK_LIMIT);
+      const clampedLimit = Math.min(Math.max(1, Math.floor(limit)), MAX_SCAN_LIMIT);
       const scanned = await syncRes.index.searchAsync(qVec.values, qVec.scale, clampedLimit, allowedAtomIds);
       if (!scanned.ok) {
         return { ok: false, meaning: "unavailable", gen: syncRes.index.gen };

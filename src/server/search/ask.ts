@@ -612,8 +612,6 @@ export async function runAsk(
           r =>
             r.kind === "passage" &&
             r.gen === emb.gen &&
-            r.startU16 === h.startU16 &&
-            r.endU16 === h.endU16 &&
             bytesEqual(r.contentHash, h.contentHash!),
         );
       const k = passageKey(h.id, h.startU16, h.endU16);
@@ -702,11 +700,9 @@ export async function runAsk(
         const batch = rawHits.slice(offset, offset + MEANING_VERIFY_BATCH);
         const needIds = [...new Set(batch.map(h => h.atomId).filter(id => !stateCache.has(id)))];
         if (needIds.length > 0) {
-          const [stFetched, metaFetched, rowsFetched] = await Promise.all([
-            tx.vecStateByAtomIds(needIds),
-            tx.atomPlacesMeta(needIds),
-            tx.vecReadAtomRows(needIds, emb.gen),
-          ]);
+          const stFetched = await tx.vecStateByAtomIds(needIds);
+          const metaFetched = await tx.atomPlacesMeta(needIds);
+          const rowsFetched = await tx.vecReadAtomRows(needIds, emb.gen);
           for (const id of needIds) {
             const s = stFetched.get(id);
             if (s) stateCache.set(id, s);
