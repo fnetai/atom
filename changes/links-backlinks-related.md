@@ -1,0 +1,2 @@
+- Your agents can ask for an atom's backlinks and related atoms (`atom_backlinks`, `atom_related`).
+- For programs: `GET /api/v1/atoms/:id/links`, `GET /api/v1/atoms/:id/backlinks`, and `GET /api/v1/atoms/:id/related` read outgoing links, backlinks, and one- or two-step related atoms, while links between notes wake automatically when targets are created or renamed and existing notes fill in the background.
