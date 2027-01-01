@@ -16,8 +16,9 @@ summary: |
   key-based waking, resumable sweep, daily round, outgoing `links`, `backlinks`, and `related`
   endpoints + MCP `atom_backlinks`/`atom_related`, Info sections (`"Links to"`, `"Linked from"`,
   `"Related"`), Format 19 vector storage/`VectorIndex`/`vec-scan`/`embedder`/`passages`,
-  background `VecFiller`/`VecSync`, and server `VecRuntime` are built; Settings screen, `⌘K`
-  meaning, `ask`, and the pressable link in the reader remain designed, not built).
+  background `VecFiller`/`VecSync`, server `VecRuntime`, `POST /api/v1/ask`, and MCP `ask` are
+  built; Settings screen, `⌘K` meaning, and the pressable link in the reader remain designed, not
+  built).
   Written in a person's words first, with storage, privacy, fairness,
   and operational mechanics after. Covers what stays unchanged without a model, exact disk, memory,
   and time costs, everyone's exact Settings wording, what leaves the machine, turning it off in
@@ -85,10 +86,10 @@ queries:
 > `embedder`, `passages`, background `VecFiller` / `VecSync`, and server `VecRuntime` lifecycle
 > (lazy native scanner with `vecScanTs` fallback, interactive question path, outage backoff,
 > `needs_consent` fail-closed local Ollama `/api/show` stop with bounded 30 s Settings-open check,
-> `vecDiskBytes`, and clean turn-off). `ask`, the Settings screen (no UI to turn a model on yet),
-> the `⌘K` "Close in meaning" box, and the pressable link in the reader (`d7`) remain designed, not
-> built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised behaviour (for both the built parts
-> and the remaining screens/`ask`). They build on
+> `vecDiskBytes`, and clean turn-off), plus `POST /api/v1/ask` and MCP `ask`. The Settings screen
+> (no UI to turn a model on yet), the `⌘K` "Close in meaning" box, and the pressable link in the
+> reader (`d7`) remain designed, not built. Rules `SM1`–`SM12` and `GR1`–`GR7` fix the promised
+> behaviour (for both the built parts and the remaining screens). They build on
 > `the-search.md` (`SR1`–`SR17`), `the-files.md` (`FL9`, `FL17`), `the-mcp-server.md` (`MC5`,
 > `MC8`–`MC10`), `the-cloud.md` (`CL1`–`CL16`), `the-store-and-its-upgrades.md` (`ST3`, `ST8`),
 > `the-distribution.md` (`DI14`), and `who-is-asking.md` (`A27`, `A47`).
@@ -157,7 +158,7 @@ Nothing in Atom requires an embedding model:
 
 ---
 
-## Meaning and `ask` rules (`SM1`–`SM12`, storage, filler, and server runtime built; `ask`, `⌘K`, and Settings screen designed)
+## Meaning and `ask` rules (`SM1`–`SM12`, storage, filler, server runtime, and `ask` built; `⌘K` and Settings screen designed)
 
 | Rule | In a person's words (and mechanics after) |
 | --- | --- |

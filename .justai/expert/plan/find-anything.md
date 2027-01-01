@@ -62,10 +62,10 @@ queries:
 > `backlinks`, and `related` endpoints + MCP tools) are built on the server. Format **19** derived
 > vector storage, `VectorIndex`, `vec-scan`, `embedder`, `passages`, background `VecFiller` /
 > `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
-> `needs_consent` fail-closed `/api/show` guard, and question path) are built (see
-> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`). `ask` (step `f`),
-> the Settings screen (no UI to turn a model on yet), the `⌘K` "Close in meaning" box (step `g`),
-> and Info sections (`d6`) remain designed, not built.
+> `needs_consent` fail-closed `/api/show` guard, and question path), `POST /api/v1/ask`, and MCP
+> `ask` (step `f`) are built (see `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12`
+> and `GR1`–`GR7`). The Settings screen (no UI to turn a model on yet), the `⌘K` "Close in meaning"
+> box (step `g`), and Info sections (`d6`) remain designed, not built.
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -369,7 +369,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d5** | `links`, `backlinks` & `related` HTTP; `backlinks` & `related` MCP | Implemented |
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **Built**; **d7** (pressable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is designed, not built |
 | **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings UI pending owner approval) |
-| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Designed, not built — works with or without a model; future door open for agents/flows to propose `queries:` |
+| **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (unmeasured models self-calibrate from 24 public pairs; `calibrated: false` keeps meaning-only hits `low`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | **Built** — works with or without a model; future door open for agents/flows to propose `queries:` |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Designed, not built — only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |
 
 ## Open questions for the owner
