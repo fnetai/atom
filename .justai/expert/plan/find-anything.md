@@ -57,10 +57,15 @@ queries:
 # Find anything: plan and design (Epic #233)
 
 > **Status:** Lexical search evaluation (`bench/find-eval/`, `#235`) and lexical improvements
-> (`#236`: word forms, local band ordering, and partial word matching) are built or in review.
-> Relations (`#237`) are built on the server, as are the store for vectors and the native scan
-> library; search by meaning in the server (`#238`) and `ask` are designed (see
-> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`).
+> (`#236`: word forms, local band ordering, and partial word matching) are built. Relations
+> (`#237`: Format **18** write-time links, background waking, sweep, daily round, outgoing `links`,
+> `backlinks`, and `related` endpoints + MCP tools) are built on the server. Format **19** derived
+> vector storage, `VectorIndex`, `vec-scan`, `embedder`, `passages`, background `VecFiller` /
+> `VecSync` (`e5`), and server `VecRuntime` (`e6`: lazy native scanner, outage backoff,
+> `needs_consent` fail-closed `/api/show` guard, and question path) are built (see
+> `../contract/the-meaning-and-relations.md`, rules `SM1`–`SM12` and `GR1`–`GR7`). `ask` (step `f`),
+> the Settings screen (no UI to turn a model on yet), the `⌘K` "Close in meaning" box (step `g`),
+> and Info sections (`d6`) remain designed, not built.
 > Priority: **English first**, keeping existing `SC9` Turkish `I/ı/İ/i` folding and pluggable
 > embedder/model seams intact so other languages can follow without rework.
 
@@ -364,7 +369,7 @@ Small PRs, rules first, each reviewed and preflighted before merge:
 | **d4** | `SR5`-style sweep | Implemented |
 | **d5** | `links`, `backlinks` & `related` HTTP; `backlinks` & `related` MCP | Implemented |
 | **d6** | Info sections (`"Links to"`, `"Linked from"`, `"Related"`) | **d7** (clickable `[[Plan]]` in sandboxed Editor without leaking hidden atoms, pictures to owner first) is tracked below |
-| **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash` | Off by default (`DI14`); bounded batch drain; no extra `CL` lease lock |
+| **e** | Format 19: pluggable embedder config (default local Ollama no `A27`; typed/private-HTTP `A47`; outside HTTPS `A27`), Vault/`CL16` origin-bound keys, `store['vec_gen']`, `probe_vec` cosine check, `vec_queue` (`retry_at` +60 s) + `vec_state`, `atom_vec` (normal `ROWID` / `bytea`), two-road scan + live `content_hash` + `input_hash`, background `VecFiller`/`VecSync`, and server `VecRuntime` | **Built** (off by default, `DI14`; Settings UI pending owner approval) |
 | **f** | `ask` (`POST /api/v1/ask` and MCP `ask` tool): passages up to ~1,500 cp, `score`, 3-step `sure` (`calibrated: false` cap at `middling`), deterministic word rescue (measured on the 50-question set), `found_by`, `meaning` status, up to 3 `related` atoms | Works with or without a model; future door open for agents/flows to propose `queries:` |
 | **g** | `⌘K` shell box integration (two-request flow with `~500 ms` pause; `"Close in meaning"`; pictures approved by owner before code) | Only `high`/`middling`, max 5, no scores/badges/yellow marks, silent on `unavailable`/`catching_up` |
 
