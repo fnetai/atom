@@ -1486,6 +1486,61 @@ describe("DI13: clean uninstall (keeps data unless confirmed, symlink-safe, leav
     expect(u1Json.kept).toContain(defDir);
     expect(u1Json.kept).toContain("keychain:default");
 
+    // 1b. Linux: `avioos uninstall` removes `<dataDir>/native` (the same directory `start.ts` and `dispatch.ts` use) while keeping the profile folder and key.
+    const lxHome = join(tmpRoot, "un-linux");
+    const lxEnv = { HOME: lxHome, XDG_DATA_HOME: join(lxHome, "data"), XDG_CONFIG_HOME: join(lxHome, "config"), USER: "bob" };
+    const lxBinDir = join(lxHome, "bin");
+    mkdirSync(lxBinDir, { recursive: true, mode: 0o700 });
+    const lxExec = join(lxBinDir, "avioos");
+    writeFileSync(lxExec, "linux-bin", { mode: 0o755 });
+    const lxCtx: DispatchContext = {
+      env: lxEnv,
+      platform: "linux",
+      execPath: lxExec,
+      version: { version: "1.0.0", channel: "stable", commit: "1234567" },
+      runner: mockRunner().runner,
+      io: scriptedIO([]),
+    };
+    expect((await dispatch(["profile", "create", "default", "--json"], lxCtx)).exitCode).toBe(EXIT_OK);
+    expect((await dispatch(["profile", "create", "clean", "--json"], lxCtx)).exitCode).toBe(EXIT_OK);
+    const lxProfDir = profileDir("default", lxEnv, "linux");
+    const lxCleanProfDir = profileDir("clean", lxEnv, "linux");
+    const lxNatDir = join(dataDir(lxEnv, "linux"), "native");
+    mkdirSync(lxNatDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(lxNatDir, `${"e".repeat(64)}.so`), "cached-so", { mode: 0o700 });
+    // Legacy copy kept inside `default/native` alongside a foreign file that must stay.
+    const lxLegacyDir = join(lxProfDir, "native");
+    const lxLegacySo = join(lxLegacyDir, `${"f".repeat(64)}.so`);
+    const lxForeignFile = join(lxLegacyDir, "keep.txt");
+    mkdirSync(lxLegacyDir, { recursive: true, mode: 0o700 });
+    writeFileSync(lxLegacySo, "legacy-so", { mode: 0o700 });
+    writeFileSync(lxForeignFile, "keep-me", { mode: 0o600 });
+    // Legacy copy alone inside `clean/native` so the empty directory is removed too.
+    const lxCleanLegacyDir = join(lxCleanProfDir, "native");
+    const lxCleanLegacySo = join(lxCleanLegacyDir, `${"a".repeat(64)}.so`);
+    mkdirSync(lxCleanLegacyDir, { recursive: true, mode: 0o700 });
+    writeFileSync(lxCleanLegacySo, "legacy-so", { mode: 0o700 });
+    const lxUn = await dispatch(["uninstall", "--json"], lxCtx);
+    expect(lxUn.exitCode).toBe(EXIT_OK);
+    const lxJson = JSON.parse(lxUn.stdout) as { removed: string[]; kept: string[] };
+    expect(existsSync(lxExec)).toBe(false);
+    expect(existsSync(lxNatDir)).toBe(false);
+    expect(lxJson.removed).toContain(lxNatDir);
+    expect(existsSync(lxLegacySo)).toBe(false);
+    expect(lxJson.removed).toContain(lxLegacySo);
+    expect(existsSync(lxForeignFile)).toBe(true);
+    expect(lxJson.removed).not.toContain(lxForeignFile);
+    expect(existsSync(lxLegacyDir)).toBe(true);
+    expect(lxJson.removed).not.toContain(lxLegacyDir);
+    expect(existsSync(lxCleanLegacySo)).toBe(false);
+    expect(lxJson.removed).toContain(lxCleanLegacySo);
+    expect(existsSync(lxCleanLegacyDir)).toBe(false);
+    expect(lxJson.removed).toContain(lxCleanLegacyDir);
+    expect(existsSync(lxProfDir)).toBe(true);
+    expect(lxJson.kept).toContain(lxProfDir);
+    expect(existsSync(lxCleanProfDir)).toBe(true);
+    expect(lxJson.kept).toContain(lxCleanProfDir);
+
     // 2. Homebrew uninstall: leaves binary alone and tells user to run `brew uninstall avioos`.
     writeFileSync(execPath, "hb-bin", { mode: 0o755 });
     const unHb = await dispatch(["uninstall"], { ...ctx, isHomebrew: true });

@@ -64,6 +64,10 @@ class Avioos < Formula
     end
   end
 
+  # Keep \`@rpath\` in \`Contents/Frameworks/libavioos_vec.dylib\` intact: rewriting it fails when
+  # the header lacks room for a Cellar path and would break/re-sign our Developer ID signature.
+  preserve_rpath
+
   def install
     if OS.mac?
       # DI15: Homebrew's UnpackStrategy::Zip strips the single top-level avioos.app/ folder;
